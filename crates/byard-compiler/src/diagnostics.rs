@@ -292,7 +292,8 @@ pub enum CompileError {
         written: String,
     },
     /// An intrinsic received the wrong number of positional `(...)` content
-    /// arguments (RFC-0005 §5).
+    /// arguments (RFC-0005 §5), or a `fn`, a method or a built-in capability
+    /// the wrong number of arguments.
     ArityMismatch {
         /// Source range of the element.
         span: Span,

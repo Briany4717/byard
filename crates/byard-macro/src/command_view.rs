@@ -157,7 +157,6 @@ fn build_dispatch(commands: &[Command], target: Target) -> syn::ImplItemFn {
                     ::byard::bridge::HostValue,
                     ::byard::bridge::HostValue,
                 > {
-                    let mut __args = __args.into_iter();
                     match __name {
                         #(#dispatches)*
                         _ => ::core::result::Result::Err(::byard::bridge::HostValue::Record(
@@ -458,23 +457,14 @@ fn result_error(ty: &Type) -> Option<&Type> {
 /// The match arm binding the arguments and calling the method.
 fn dispatch(command: &Command) -> TokenStream {
     let ident = &command.method.sig.ident;
-    let binds: Vec<TokenStream> = command
-        .args
-        .iter()
-        .enumerate()
-        .map(|(i, (ty, _))| {
-            let var = quote::format_ident!("__arg{i}");
-            quote! {
-                let #var: #ty = ::byard::bridge::FromHostValue::from_host(
-                    __args.next().unwrap_or(::byard::bridge::HostValue::Unit)
-                );
-            }
-        })
-        .collect();
-    let call_args: Vec<syn::Ident> = (0..command.args.len())
-        .map(|i| quote::format_ident!("__arg{i}"))
-        .collect();
     let public = &command.public;
+    let params = crate::parameters(&command.method);
+    let take = crate::take_arguments(
+        public,
+        &params,
+        &quote! { ::core::result::Result::Err(__error) },
+    );
+    let call_args = params.iter().map(|p| &p.var);
     let call = quote! { self.#ident(#(#call_args),*) };
     let fallible = match &command.method.sig.output {
         ReturnType::Type(_, ty) => result_error(ty),
@@ -522,7 +512,7 @@ fn dispatch(command: &Command) -> TokenStream {
     };
     quote! {
         #public => {
-            #(#binds)*
+            #take
             #body
         }
     }

@@ -21,6 +21,42 @@ pub fn picture(name: &str) -> PathBuf {
     )
 }
 
+/// Takes a picture again after a longer wait, in milliseconds, until `count`
+/// finds more than `enough` in it: the previews are drawn on threads of their
+/// own, which a busy machine is slow to run. `attempt` draws after the wait it
+/// is given and is false when there is no GPU, which gives `None`; otherwise
+/// what the last picture had.
+pub fn patiently(
+    enough: usize,
+    mut attempt: impl FnMut(u32) -> bool,
+    mut count: impl FnMut() -> usize,
+) -> Option<usize> {
+    let mut found = 0;
+    for ms in [4000, 12_000, 30_000] {
+        if !attempt(ms) {
+            return None;
+        }
+        found = count();
+        if found > enough {
+            break;
+        }
+    }
+    Some(found)
+}
+
+/// How many pixels of `png` are within `within` of `rgb` in every channel.
+pub fn near(png: &Path, rgb: [u8; 3], within: u8) -> usize {
+    let img = image::open(png).unwrap().to_rgba8();
+    img.pixels()
+        .filter(|p| {
+            p.0[..3]
+                .iter()
+                .zip(rgb)
+                .all(|(a, b)| a.abs_diff(b) <= within)
+        })
+        .count()
+}
+
 /// Glowjar on `root` with `file` open in `mode`, drawn after `ms` into
 /// `png`. False when there is no GPU.
 pub fn shoot(root: &Path, file: &str, mode: &str, png: &Path, size: (u32, u32), ms: u32) -> bool {
@@ -85,24 +121,17 @@ pub fn shoot_with(
 #[test]
 fn the_canvas_draws_the_previews_of_parts_in_light_and_dark() {
     let png = picture("g09-parts-design");
-    if !shoot(
-        &inventory(),
-        "src/parts.byd",
-        "design",
-        &png,
-        (1440, 900),
-        4000,
-    ) {
-        return;
-    }
-    let img = image::open(&png).unwrap().to_rgba8();
-    assert_eq!(img.dimensions(), (1440, 900));
+    let size = (1440, 900);
     // A light preview is drawn on paper, near white; the canvas around it
     // is the dark islands' grey.
-    let paper = img
-        .pixels()
-        .filter(|p| p.0[..3].iter().all(|c| *c >= 245))
-        .count();
+    let Some(paper) = patiently(
+        20_000,
+        |ms| shoot(&inventory(), "src/parts.byd", "design", &png, size, ms),
+        || near(&png, [0xFF; 3], 10),
+    ) else {
+        return;
+    };
+    assert_eq!(image::image_dimensions(&png).unwrap(), size);
     assert!(
         paper > 20_000,
         "no light preview was drawn ({paper} paper pixels)"
@@ -115,7 +144,7 @@ fn select_when_drawn(designer: &glowjar::Designer, cell: &'static str, kind: &'s
         return;
     };
     std::thread::spawn(move || {
-        for _ in 0..400 {
+        for _ in 0..3000 {
             let key = host
                 .read_record(cell, |record| {
                     record
@@ -137,29 +166,25 @@ fn select_when_drawn(designer: &glowjar::Designer, cell: &'static str, kind: &'s
 #[test]
 fn a_selected_element_shows_its_outline_handles_and_attributes() {
     let png = picture("g10-tile-selected");
-    let designer =
-        glowjar::Designer::with_clipboard(Box::new(byard_core::clipboard::MemoryClipboard::new()));
-    select_when_drawn(&designer, "Tile/stock value@360x120-l", "Column");
-    if !shoot_with(
-        &inventory(),
-        "src/parts.byd",
-        "design",
-        &png,
-        (1440, 900),
-        4000,
-        designer,
-    ) {
-        return;
-    }
-    let img = image::open(&png).unwrap().to_rgba8();
+    let attempt = |ms| {
+        let designer = glowjar::Designer::with_clipboard(Box::new(
+            byard_core::clipboard::MemoryClipboard::new(),
+        ));
+        select_when_drawn(&designer, "Tile/stock value@360x120-l", "Column");
+        shoot_with(
+            &inventory(),
+            "src/parts.byd",
+            "design",
+            &png,
+            (1440, 900),
+            ms,
+            designer,
+        )
+    };
     // The selection's outline is the accent colour, #4D73C8.
-    let accent = img
-        .pixels()
-        .filter(|p| {
-            let [r, g, b, _] = p.0;
-            r.abs_diff(0x4D) < 12 && g.abs_diff(0x73) < 12 && b.abs_diff(0xC8) < 12
-        })
-        .count();
+    let Some(accent) = patiently(400, attempt, || near(&png, [0x4D, 0x73, 0xC8], 11)) else {
+        return;
+    };
     assert!(
         accent > 400,
         "no selection outline ({accent} accent pixels)"
@@ -169,41 +194,37 @@ fn a_selected_element_shows_its_outline_handles_and_attributes() {
 #[test]
 fn a_picked_entry_shows_where_it_would_land_and_the_selection_its_actions() {
     let png = picture("g11-placing");
-    let designer =
-        glowjar::Designer::with_clipboard(Box::new(byard_core::clipboard::MemoryClipboard::new()));
     let cell = "Tile/stock value@360x120-l";
-    select_when_drawn(&designer, cell, "Column");
-    // The palette's Spacer picked, the pointer in the Tile under its texts:
-    // the insertion line at the end of its column.
-    let selection = designer.selection();
-    selection.set_placing(Some(glowjar::canvas::selection::Placing {
-        name: "Spacer".to_string(),
-        source: "Spacer".to_string(),
-    }));
-    selection.aim(Some(glowjar::canvas::selection::Aim {
-        cell: cell.to_string(),
-        at: (40.0, 100.0),
-        moving: false,
-    }));
-    if !shoot_with(
-        &inventory(),
-        "src/parts.byd",
-        "design",
-        &png,
-        (1440, 900),
-        4000,
-        designer,
-    ) {
+    let attempt = |ms| {
+        let designer = glowjar::Designer::with_clipboard(Box::new(
+            byard_core::clipboard::MemoryClipboard::new(),
+        ));
+        select_when_drawn(&designer, cell, "Column");
+        // The palette's Spacer picked, the pointer in the Tile under its
+        // texts: the insertion line at the end of its column.
+        let selection = designer.selection();
+        selection.set_placing(Some(glowjar::canvas::selection::Placing {
+            name: "Spacer".to_string(),
+            source: "Spacer".to_string(),
+        }));
+        selection.aim(Some(glowjar::canvas::selection::Aim {
+            cell: cell.to_string(),
+            at: (40.0, 100.0),
+            moving: false,
+        }));
+        shoot_with(
+            &inventory(),
+            "src/parts.byd",
+            "design",
+            &png,
+            (1440, 900),
+            ms,
+            designer,
+        )
+    };
+    let Some(accent) = patiently(400, attempt, || near(&png, [0x4D, 0x73, 0xC8], 11)) else {
         return;
-    }
-    let img = image::open(&png).unwrap().to_rgba8();
-    let accent = img
-        .pixels()
-        .filter(|p| {
-            let [r, g, b, _] = p.0;
-            r.abs_diff(0x4D) < 12 && g.abs_diff(0x73) < 12 && b.abs_diff(0xC8) < 12
-        })
-        .count();
+    };
     assert!(
         accent > 400,
         "no selection or insertion line ({accent} accent pixels)"
@@ -217,7 +238,7 @@ fn press_when_drawn(designer: &glowjar::Designer, address: &'static str, kind: &
         return;
     };
     std::thread::spawn(move || {
-        for _ in 0..400 {
+        for _ in 0..3000 {
             let cell = host
                 .state()
                 .cells
@@ -280,17 +301,13 @@ fn what_does_not_fit_is_marked_on_each_variant() {
             ),
         ],
     );
-    if !shoot(&root, "src/parts.byd", "design", &png, (1440, 900), 3000) {
-        return;
-    }
-    let img = image::open(&png).unwrap().to_rgba8();
     // The marks are the theme's `bad`, #E06C75.
-    let marked = img
-        .pixels()
-        .filter(|p| {
-            let [r, g, b, _] = p.0;
-            r.abs_diff(0xE0) < 14 && g.abs_diff(0x6C) < 14 && b.abs_diff(0x75) < 14
-        })
-        .count();
+    let Some(marked) = patiently(
+        100,
+        |ms| shoot(&root, "src/parts.byd", "design", &png, (1440, 900), ms),
+        || near(&png, [0xE0, 0x6C, 0x75], 13),
+    ) else {
+        return;
+    };
     assert!(marked > 100, "no overflow marks ({marked} pixels)");
 }

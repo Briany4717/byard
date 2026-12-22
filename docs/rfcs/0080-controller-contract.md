@@ -297,7 +297,8 @@ A descriptor has:
 - **`digest`**: the first 32 hex digits of the SHA-256 of the canonical text, which is
   the same JSON with no `digest`, no `doc`, no spaces and every object's keys sorted. It
   says "the same interface" in a log or a handshake. It is not a signature.
-- **`needs`**: what the controller asks of the system (§15).
+- **`needs`**: what the controller asks of the system (§15), each once and in the order
+  §15 lists them, so writing them in another order does not change the digest.
 - **`types`**: its records, enums and errors, by name.
 - **`methods`**: by Byld name (camelCase, or the `rename`), with `params` in order,
   either `ok` (a call) or `each` (a stream), `err` when it declares errors, a `mode`
@@ -313,8 +314,10 @@ because a view reads it the way it reads any stream (Q9).
 In Rust the descriptor is a static value:
 
 ```rust
-pub trait HostType {
-    const TYPE: TypeRef;
+pub trait FromHostValue: Sized {
+    /// What this type is to a view. `IntoHostValue` has the same constant.
+    const HOST_TYPE: TypeRef = TypeRef::Any;
+    // …
 }
 
 pub trait Controller: Send + Sync {
@@ -325,13 +328,12 @@ pub trait Controller: Send + Sync {
 }
 ```
 
-`HostType` is implemented for the types that cross today and derived with
-`FromHostValue`, `IntoHostValue` and `HostValue`. The macro names each parameter's and
+The types that cross today say their `HOST_TYPE`, and so do the derives of
+`FromHostValue`, `IntoHostValue`, `HostValue` and `HostError`. The macro names each parameter's and
 result's type and lets rustc resolve it, so an alias or a type from another crate works;
 reading the tokens, as `byard_field_type` does today, would not see through either. A
-type with conversions written by hand and no `HostType` is found by the same autoref
-specialization RFC-0077 Q4 uses and is described as `Any`, so an app that compiles today
-still compiles. A record refers to its fields' types through a function, so a recursive
+type with conversions written by hand keeps the default and is described as `Any`, so an
+app that compiles today still compiles, and a `Vec` of that type is `List<Any>`. A record refers to its fields' types through a function, so a recursive
 type does not need a constant that contains itself.
 
 `Descriptor`, `TypeRef`, the comparison and the value check live in `byard-core`
@@ -393,6 +395,9 @@ something it never used. The views of a package are held to the package's own fi
 | A plain stream became `latest` or `state` | No: the views may count on every item |
 | A `complete` or a `state` method became anything else | No: the views may count on its promise (§10) |
 | Any other change of mode | Yes |
+
+A field of an error kind that is already `T?` is compared as `T?` with a view that takes the
+error as a record, never as `T??`, which does not exist (§5).
 
 A parameter's name counts because it is the one change types do not show:
 `move(from, to)` and `move(to, from)` have the same types.
@@ -568,6 +573,10 @@ in that order (§10). For the rest, that what a method does before it first wait
 before the next call to the same controller begins, as the erratum on calls that fail and
 start order to RFC-0028 says. From there on they overlap. A method that blocks its thread
 holds the next one for 50 ms at most, and two controllers never wait for each other. A
+`complete` call that is waiting for its turn takes its place among the others when the one
+before it ends, so calls made after it may start first. In a controller written by hand,
+`invoke` is still called on the logic thread as each call is made, and what runs one at a
+time is the futures it returns. A
 process begins calls in the order the lines arrive (§14), which promises no more than that.
 
 **The end.** A call that is still wanted ends exactly once, in `ok` or `err`. A stream
@@ -671,8 +680,9 @@ from when it starts to run and not from when it joined a queue.
 should not take long has a deadline. There is no ping: a Python process inside a long
 native call cannot answer one, and killing it for that would be wrong.
 
-**Quitting.** No new call starts. Calls that are not `read` get two seconds between them,
-as today. Then a process is sent `bye` and its input is closed, and one that is still
+**Quitting.** No view makes a new call. Calls that are not `read` get two seconds between
+them, as today, and a `complete` call that was waiting for its turn may take it in that
+time. A `read` is dropped at its next `await`, one with no arms included. Then a process is sent `bye` and its input is closed, and one that is still
 there a second later is killed.
 
 **A reload in development** drops every continuation, as now. `complete` calls run on. A
@@ -952,7 +962,8 @@ Each step is useful alone and is its own change:
 
 1. The descriptor, the macro, `byard controllers` and the comparison at start.
 2. The checker, the language server and previews; descriptors for the capabilities.
-3. `read`, and `complete` one at a time. The rest of this step is built: panics answered,
+3. `read`, `complete` one at a time, and deadlines. `deadline` is refused by the macro until
+   something keeps it, so nobody writes one that does nothing. The rest of this step is built: panics answered,
    failures with no arms told, calls and streams started in order, `complete` never on a
    stream.
 4. The rules of edition 2027: strict values and one error shape.

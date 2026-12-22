@@ -14,10 +14,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+mod arguments;
 mod caught;
 mod order;
 mod stream;
 
+pub use arguments::{Arguments, HostValueError};
 pub use stream::{
     BoxStream, Feed, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
     StreamItem, feed, next_item,
@@ -86,7 +88,10 @@ impl HostValue {
 /// Converts a [`HostValue`] argument into a controller method's Rust parameter
 /// type (RFC-0028 §2). Total but lenient: a mismatched shape yields the type's
 /// [`Default`]-ish fallback rather than panicking (arguments are user-derived,
-/// and user data never panics). Implemented for scalars, `String`, `HostValue`
+/// and user data never panics). A number past the end of an integer type is what
+/// a call is refused for, by [`try_from_host`](Self::try_from_host).
+///
+/// Implemented for scalars, `String`, `HostValue`
 /// itself, `Option<T>` and `Vec<T>`. A struct with named fields derives it,
 /// from a [`HostValue::Record`]: `#[derive(FromHostValue)]`, re-exported by
 /// the `byard` crate. Anything else implements it by hand.
@@ -97,8 +102,30 @@ impl HostValue {
     note = "or take a `HostValue` and read it with `HostValue::field`"
 )]
 pub trait FromHostValue: Sized {
-    /// Builds `Self` from a boundary value.
+    /// Builds `Self` from a boundary value, whatever it is. A number past the
+    /// end of an integer type is the nearest number the type has.
     fn from_host(value: HostValue) -> Self;
+
+    /// Builds `Self` from a boundary value, or says why it cannot be one. A
+    /// call whose argument is refused is answered with that error, and its
+    /// method does not run.
+    ///
+    /// The default takes everything [`from_host`](Self::from_host) does. A type
+    /// that has a range, or that holds others, says more.
+    ///
+    /// # Errors
+    ///
+    /// Why the value is not one of this type, and where in it.
+    fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+        Ok(Self::from_host(value))
+    }
+
+    /// What a parameter of this type is when a call leaves it out. `None`, the
+    /// default, for a type that has to be given: only an `Option` need not be.
+    #[must_use]
+    fn left_out() -> Option<Self> {
+        None
+    }
 }
 
 /// Converts a controller method's return/error type into a [`HostValue`] to send
@@ -235,15 +262,26 @@ impl IntoHostValue for (f32, f32) {
 /// Generates `FromHostValue`/`IntoHostValue` for every signed/unsigned integer
 /// type, going through `i64` (the single integer `HostValue` variant).
 macro_rules! int_host_value {
-    ($($t:ty),*) => {$(
+    ($($t:ident),*) => {$(
         impl FromHostValue for $t {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
             fn from_host(value: HostValue) -> Self {
                 match value {
-                    HostValue::Int(n) => n as $t,
+                    HostValue::Int(n) => {
+                        $t::try_from(n).unwrap_or(if n < 0 { $t::MIN } else { $t::MAX })
+                    }
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a float past the end of the type becomes that end"
+                    )]
                     HostValue::Float(f) => f as $t,
                     _ => 0,
                 }
+            }
+            fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+                let (min, max) = (i64::from($t::MIN), i64::from($t::MAX));
+                arguments::integer_fits(&value, stringify!($t), min, max)?;
+                Ok(Self::from_host(value))
             }
         }
         impl IntoHostValue for $t {
@@ -264,6 +302,10 @@ impl FromHostValue for i64 {
             _ => 0,
         }
     }
+    fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+        arguments::integer_fits(&value, "i64", i64::MIN, i64::MAX)?;
+        Ok(Self::from_host(value))
+    }
 }
 impl IntoHostValue for i64 {
     fn into_host(self) -> HostValue {
@@ -280,6 +322,15 @@ impl<T: FromHostValue> FromHostValue for Option<T> {
             other => Some(T::from_host(other)),
         }
     }
+    fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+        match value {
+            HostValue::Unit => Ok(None),
+            other => T::try_from_host(other).map(Some),
+        }
+    }
+    fn left_out() -> Option<Self> {
+        Some(None)
+    }
 }
 impl<T: IntoHostValue> IntoHostValue for Option<T> {
     fn into_host(self) -> HostValue {
@@ -293,6 +344,15 @@ impl<T: FromHostValue> FromHostValue for Vec<T> {
             HostValue::List(xs) => xs.into_iter().map(T::from_host).collect(),
             _ => Vec::new(),
         }
+    }
+    fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+        let HostValue::List(xs) = value else {
+            return Ok(Self::from_host(value));
+        };
+        xs.into_iter()
+            .enumerate()
+            .map(|(i, x)| T::try_from_host(x).map_err(|e| e.in_item(i)))
+            .collect()
     }
 }
 impl<T: IntoHostValue> IntoHostValue for Vec<T> {

@@ -279,9 +279,21 @@ a native view, and byld reads it as nothing.
 A method's parameters are converted for you. The types that convert are `bool`,
 `String`, `f64`, `f32`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `(f32, f32)`, `Vec<T>`
 and `Option<T>` of any of them, `()`, and `HostValue` itself, which takes whatever was sent.
-The same types convert back out as return values. Conversion is lenient: a value of the wrong
-shape gives the type's empty value (`0`, `""`, an empty list, `None`) and never a panic,
-because the arguments are user data.
+The same types convert back out as return values. Conversion is lenient about shape: a value of
+the wrong shape gives the type's empty value (`0`, `""`, an empty list, `None`) and never a
+panic, because the arguments are user data.
+
+Two things are mistakes in the view, and the method does not run on them:
+
+- **A number its type cannot hold**: 300 for a `u8`, or -1 for a `u32`. A fraction is cut off
+  first, so 255.9 is a `u8`.
+- **The wrong number of arguments.** The last parameters may be left out when they are an
+  `Option`, and are then `None`. Every other one has to be given.
+
+The call answers its `err` arm with a record whose `kind` is `"bad_argument"`. Its `message`
+names the method and the argument (`` `setVolume` cannot take its argument `level`: 300 is not
+a `u8`, which goes from 0 to 255 ``), and its `path` says where the value is: `level`,
+`size.width` inside a record, `levels[2]` inside a list.
 
 ### A struct is a record
 
@@ -310,13 +322,16 @@ struct Customer {
 A struct can hold another one, and `Vec` and `Option` of them. A view sends it as a record
 literal and reads a reply's fields by name, `reply.address.street`. A field the record leaves
 out, or has in the wrong shape, takes its type's empty value, so an `Option` is the place for
-something that may be absent. A field keeps the name it was given, because it is data: a
+something that may be absent. A number a field's type cannot hold refuses the call, as in an
+argument. A field keeps the name it was given, because it is data: a
 `unit_price` is `unit_price` in the record, the same as in the struct's JSON.
 `#[host(rename = "…")]` gives it another name, used exactly as written, and a generic struct converts when its type
 parameters do.
 
 An `enum` cannot derive these, and the compiler says so. Send the variant's name as text, by
-implementing the traits yourself, or put the choice in a struct field.
+implementing the traits yourself, or put the choice in a struct field. An implementation of
+`FromHostValue` that also writes `try_from_host` can refuse a value, a name that is no variant
+for instance, with a `HostValueError` that says why.
 
 Reply with a record when a view needs several things, built from `HostValue::Record`. The
 fields `kind` and `message` are what a view expects of an error, which is what the

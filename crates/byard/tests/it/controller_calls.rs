@@ -61,6 +61,13 @@ impl Seen {
     }
 }
 
+#[derive(byard::FromHostValue)]
+struct Size {
+    width: u32,
+    #[host(rename = "tallAs")]
+    height: u32,
+}
+
 #[byard::byard_controller]
 #[derive(Clone)]
 struct Worker {
@@ -111,6 +118,33 @@ impl Worker {
         byard::feed(move |tx| async move {
             let _ = tx.send(n).await;
         })
+    }
+
+    fn level(&self, level: u8) -> i64 {
+        self.mark(i64::from(level))
+    }
+
+    async fn count(&self, by: u32) -> i64 {
+        pause().await;
+        self.mark(i64::from(by))
+    }
+
+    fn fade(&self, levels: Vec<u8>) -> i64 {
+        levels.into_iter().map(|n| self.level(n)).sum()
+    }
+
+    fn resize(&self, size: Size) -> i64 {
+        self.mark(i64::from(size.width) + i64::from(size.height))
+    }
+
+    fn tick_from(&self, start: i16) -> impl byard::Stream<Item = i64> {
+        self.mark_stream(i64::from(start))
+    }
+
+    /// The last parameter may be left out, because it is an `Option`.
+    fn note(&self, n: i64, label: Option<String>) -> String {
+        self.mark(n);
+        label.unwrap_or_else(|| "no label".to_string())
     }
 
     /// Answers whether two calls of this were running at once.
@@ -370,4 +404,111 @@ fn a_method_that_blocks_its_thread_does_not_hold_up_the_next_call() {
     app.go();
     app.settle();
     assert_eq!(app.texts()[0], "released");
+}
+
+// ── arguments that do not fit ────────────────────────────────────────────
+
+/// What the `err` arm of `call` read, and what the methods did before it.
+fn refusal(call: &str) -> (String, Vec<i64>) {
+    let arms = if call.starts_with("tickFrom") {
+        "each r => { status = \"ran\" }"
+    } else {
+        "ok r => { status = \"ran\" }"
+    };
+    let mut app = App::with_action(&format!(
+        "worker.{call} {arms} err e => {{ status = \"{{e.kind}} at {{e.path}}: {{e.message}}\" }}"
+    ));
+    app.go();
+    app.settle();
+    let ran = std::mem::take(&mut *app.seen.marks());
+    (app.texts().concat().replace("0go", ""), ran)
+}
+
+#[test]
+fn a_number_its_type_cannot_hold_is_refused_and_the_method_does_not_run() {
+    for (call, said) in [
+        (
+            "level(300)",
+            "bad_argument at level: `level` cannot take its argument `level`: \
+             300 is not a `u8`, which goes from 0 to 255",
+        ),
+        (
+            "count(-1)",
+            "bad_argument at by: `count` cannot take its argument `by`: \
+             -1 is not a `u32`, which goes from 0 to 4294967295",
+        ),
+        (
+            "level(255.5 + 1.0)",
+            "bad_argument at level: `level` cannot take its argument `level`: \
+             256.5 is not a `u8`, which goes from 0 to 255",
+        ),
+        (
+            "fade([1, 2, 256])",
+            "bad_argument at levels[2]: `fade` cannot take its argument `levels[2]`: \
+             256 is not a `u8`, which goes from 0 to 255",
+        ),
+        (
+            "resize({ width: 1, tallAs: -2 })",
+            "bad_argument at size.tallAs: `resize` cannot take its argument `size.tallAs`: \
+             -2 is not a `u32`, which goes from 0 to 4294967295",
+        ),
+        (
+            "tickFrom(40000)",
+            "bad_argument at start: `tickFrom` cannot take its argument `start`: \
+             40000 is not an `i16`, which goes from -32768 to 32767",
+        ),
+    ] {
+        assert_eq!(refusal(call), (said.to_string(), Vec::new()), "{call}");
+    }
+}
+
+#[test]
+fn a_number_at_either_end_of_its_type_is_taken() {
+    for (call, n) in [
+        ("level(0)", 0),
+        ("level(255)", 255),
+        ("level(255.9)", 255),
+        ("count(4294967295)", 4_294_967_295),
+    ] {
+        assert_eq!(refusal(call), ("ran".to_string(), vec![n]), "{call}");
+    }
+}
+
+#[test]
+fn the_wrong_number_of_arguments_is_refused_and_the_method_does_not_run() {
+    for (call, said) in [
+        (
+            "mark()",
+            "bad_argument at n: `mark(n)` needs `n`, and this call gives no arguments",
+        ),
+        (
+            "mark(1, 2, 3)",
+            "bad_argument at : `mark(n)` takes 1 argument, and this call gives 3",
+        ),
+        (
+            "release(1)",
+            "bad_argument at : `release()` takes no arguments, and this call gives 1",
+        ),
+        (
+            "note()",
+            "bad_argument at n: `note(n, label)` needs `n`, and this call gives no arguments",
+        ),
+        (
+            "tickFrom(1, 2)",
+            "bad_argument at : `tickFrom(start)` takes 1 argument, and this call gives 2",
+        ),
+    ] {
+        assert_eq!(refusal(call), (said.to_string(), Vec::new()), "{call}");
+    }
+}
+
+#[test]
+fn a_last_option_may_be_left_out() {
+    let mut app = App::with_action(
+        "worker.note(1) ok r => { status = r } \
+         worker.note(2, \"two\") ok r => { tries = r == \"two\" ? 2 : 0 }",
+    );
+    app.go();
+    app.settle();
+    assert_eq!(app.texts()[..2], ["no label", "2"]);
 }

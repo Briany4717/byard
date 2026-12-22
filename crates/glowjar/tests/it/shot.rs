@@ -12,6 +12,7 @@ use glowjar::{Glowjar, Start};
 use crate::common::{inventory, run_dir, scratch};
 
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn glowjar_with_a_project_draws_without_a_fault() {
     let _gpu = crate::common::shot_turn();
     let dir = scratch("shot");
@@ -42,6 +43,7 @@ fn glowjar_with_a_project_draws_without_a_fault() {
 /// Live tool window, drawn by `App::shot`. With `GLOWJAR_SHOTS` set to a
 /// folder, the picture is kept there.
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn glowjar_attached_to_an_app_draws_its_tree() {
     let _gpu = crate::common::shot_turn();
     let dir = scratch("shot-live");
@@ -80,6 +82,7 @@ fn glowjar_attached_to_an_app_draws_its_tree() {
 /// each style value with its tier and line. The tap lands where the same
 /// screen, run headless, puts the element's line.
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn glowjar_inspecting_an_element_draws_its_attributes() {
     let _gpu = crate::common::shot_turn();
     let dir = scratch("shot-attributes");

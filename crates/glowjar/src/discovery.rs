@@ -203,6 +203,10 @@ fn trusted(dir: &Path, meta: &std::fs::Metadata) -> Result<(), DiscoveryError> {
 /// `%LOCALAPPDATA%` is the user's own; the pipes it names are checked against
 /// their server's pid by the inspect client before a byte is sent.
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the check on Unix, of the same signature, can fail"
+)]
 fn trusted(_dir: &Path, _meta: &std::fs::Metadata) -> Result<(), DiscoveryError> {
     Ok(())
 }

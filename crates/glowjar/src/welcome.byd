@@ -27,7 +27,7 @@ View Welcome() {
     var query = ""
     let q = query.trim().toLower()
     let apps = desk.apps.filter(
-        a => q == "" || a.app.toLower().contains(q) || a.project.toLower().contains(q),
+        a => q == "" || a.app.toLower().contains(q) || a.folder.toLower().contains(q),
     )
     let recent = desk.recent.filter(
         r => q == "" || r.name.toLower().contains(q) || r.shown.toLower().contains(q),
@@ -224,7 +224,7 @@ View AppRow(app: RunningApp, on_attach: Fn() = {}) {
                     wrap: false,
                 ]
             }
-            Text(app.project) #[typo: t.uiSmall, color: t.text3, max_lines: 1]
+            Text(app.folder) #[typo: t.uiSmall, color: t.text3, max_lines: 1]
         }
         when app.compatible {
             Row #[

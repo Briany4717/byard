@@ -1238,7 +1238,8 @@ impl Interpreter {
                 if let Some(index) = index {
                     self.lambda_params.push(index.clone());
                 }
-                let mut run = self.lower_expr(body, payload_name);
+                let outer = payload_name.filter(|n| *n != var && Some(*n) != index.as_ref());
+                let mut run = self.lower_expr(body, outer);
                 self.lambda_params.truncate(shadowed);
                 let (var, index) = (var.clone(), index.clone());
                 Box::new(move |ctx| {
@@ -1284,6 +1285,9 @@ impl Interpreter {
             }
             Expr::Block(stmts, _) => {
                 let shadowed = self.lambda_params.len();
+                // The lambda's or the handler's own parameter, until a `let`
+                // here takes its name: what follows reads the `let`.
+                let mut payload_name = payload_name;
                 let mut cs: Vec<(Option<Symbol>, Lowered)> = Vec::with_capacity(stmts.len());
                 for (i, stmt) in stmts.iter().enumerate() {
                     if let Expr::Let { name, .. } = stmt {
@@ -1294,6 +1298,7 @@ impl Interpreter {
                             self.lower_expr(stmt, payload_name)
                         };
                         self.lambda_params.push(name.clone());
+                        payload_name = payload_name.filter(|n| *n != name);
                         cs.push((Some(name.clone()), c));
                     } else {
                         cs.push((None, self.lower_expr(stmt, payload_name)));

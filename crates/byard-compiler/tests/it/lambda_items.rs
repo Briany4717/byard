@@ -168,3 +168,19 @@ fn a_nested_filter_and_sort_keep_the_original_records_and_outer_payload() {
     );
     assert_eq!(drawn, ["70/100,6,40/70", "20,50"]);
 }
+
+#[test]
+fn a_binding_inside_a_lambda_hides_a_parameter_of_its_name() {
+    let drawn = texts(
+        "enum Load { idle, failed(message: Str) }\n\
+         View Main() {\n\
+         var loads = [Load.idle, Load.failed(message: \"off\")]\n\
+         var marks = [\"a\", \"b\"]\n\
+         Column {\n\
+         Text(\"{loads.map(it => match it { .failed(it) => it, .idle => \\\"idle\\\" }).join(\\\",\\\")}\")\n\
+         Text(\"{loads.map(it => match it { .failed(it) => marks.map(m => it + m).join(\\\"/\\\"), .idle => \\\"idle\\\" }).join(\\\",\\\")}\")\n\
+         Text(\"{marks.map(m => loads.map(it => match it { .failed(m) => m, .idle => m }).join(\\\"/\\\")).join(\\\",\\\")}\")\n\
+         }\n}",
+    );
+    assert_eq!(drawn, ["idle,off", "idle,offa/offb", "a/off,b/off"]);
+}

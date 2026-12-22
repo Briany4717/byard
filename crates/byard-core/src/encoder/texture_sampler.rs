@@ -308,7 +308,7 @@ impl TextureCache {
     /// the render thread.
     pub fn ensure(
         &mut self,
-        io_handle: &tokio::runtime::Handle,
+        io_handle: &crate::task::Handle,
         io_tx: &DecodeResultSender,
         src: &str,
     ) {
@@ -431,7 +431,7 @@ impl TextureCache {
     /// relative to where the app runs and a watcher reports it absolute.
     pub fn reload(
         &mut self,
-        io_handle: &tokio::runtime::Handle,
+        io_handle: &crate::task::Handle,
         io_tx: &DecodeResultSender,
         changed: &std::path::Path,
     ) -> usize {
@@ -488,7 +488,7 @@ impl TextureCache {
                     })
                 ) =>
             {
-                eprintln!(
+                crate::tell!(
                     "byard: warning: image changed but could not be decoded, keeping the previous one: '{}': {err}",
                     decoded.src
                 );
@@ -501,7 +501,7 @@ impl TextureCache {
                 // A missing/corrupt image simply does not draw. The
                 // warning fires once per path (the entry is now `Failed`, so
                 // `ensure` never re-spawns it).
-                eprintln!(
+                crate::tell!(
                     "byard: warning: image not found or could not be decoded: '{}': {err}",
                     decoded.src
                 );
@@ -538,21 +538,16 @@ impl TextureCache {
 /// Reads `src` on the I/O pool and decodes it on the decode threads
 /// (RFC-0074 §5); the result comes back through `tx`, which also wakes the
 /// render loop.
-fn spawn_decode(io_handle: &tokio::runtime::Handle, tx: &DecodeResultSender, src: &str) {
+fn spawn_decode(io_handle: &crate::task::Handle, tx: &DecodeResultSender, src: &str) {
     let src_owned = src.to_string();
     let tx = tx.clone();
     io_handle.spawn(async move {
-        let read = {
-            let src = src_owned.clone();
-            tokio::task::spawn_blocking(move || std::fs::read(src)).await
-        };
-        let result = match read {
-            Ok(Ok(encoded)) => crate::imaging::decode(encoded)
+        let result = match crate::files::read(src_owned.as_str().into()).await {
+            Ok(encoded) => crate::imaging::decode(encoded)
                 .await
                 .map(into_rgba)
                 .map_err(|e| e.to_string()),
-            Ok(Err(e)) => Err(not_found(&e)),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(not_found(&e)),
         };
         // The receiver (the render thread) may already be gone on shutdown;
         // a dropped send is fine, nothing left to paint into.
@@ -996,7 +991,7 @@ impl super::pipeline::RenderPipeline for TextureSamplerPipeline {
 fn log_unbatchable() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!(
+        crate::tell!(
             "  a native view emitted into `texture_sampler`, which draws one \
              image at a time and cannot take a batch. Draw a persistent texture \
              through `RenderCtx::draw_texture`, or register a pipeline that \

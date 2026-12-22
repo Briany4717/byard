@@ -643,7 +643,7 @@ pub struct TimedReply {
 /// "the timer stopped" the same event.
 #[cfg(feature = "runtime-io")]
 pub struct TimerHandle {
-    abort: tokio::task::AbortHandle,
+    abort: crate::task::AbortHandle,
 }
 
 #[cfg(feature = "runtime-io")]
@@ -662,12 +662,12 @@ impl Drop for TimerHandle {
 /// point. A call marked `#[byard(complete)]` gets a detached handle, which
 /// cancels nothing.
 pub struct CallHandle {
-    abort: Option<tokio::task::AbortHandle>,
+    abort: Option<crate::task::AbortHandle>,
 }
 
 impl CallHandle {
     /// A handle that aborts `task` when dropped.
-    fn aborting(task: tokio::task::AbortHandle) -> Self {
+    fn aborting(task: crate::task::AbortHandle) -> Self {
         Self { abort: Some(task) }
     }
 
@@ -704,7 +704,7 @@ pub struct TimerTick {
 /// The logic thread needs three things to place a call: the registry to look
 /// the controller up in, a runtime handle to spawn on, and the sender the
 /// reply comes back through. Bundling them here rather than handing the
-/// interpreter a `tokio::runtime::Handle` directly is what keeps
+/// interpreter a [`task::Handle`](crate::task::Handle) directly is what keeps
 /// `byard-compiler` free of any async dependency: it holds one `Dispatcher`,
 /// calls [`spawn_call`](Dispatcher::spawn_call), and never names a future, a
 /// runtime or a channel.
@@ -714,7 +714,7 @@ pub struct TimerTick {
 #[derive(Clone)]
 pub struct Dispatcher {
     registry: ControllerRegistry,
-    handle: tokio::runtime::Handle,
+    handle: crate::task::Handle,
     tx: crate::relay::IoSender,
     /// Whether calls are sent back as a [`TimedReply`], while an inspect tool
     /// logs them.
@@ -730,7 +730,7 @@ impl Dispatcher {
     #[must_use]
     pub fn new(
         registry: ControllerRegistry,
-        handle: tokio::runtime::Handle,
+        handle: crate::task::Handle,
         tx: crate::relay::IoSender,
     ) -> Self {
         let orders = registry
@@ -785,7 +785,7 @@ impl Dispatcher {
     /// task to outlive the scope that started it.
     ///
     /// A `0 ms` interval is refused rather than armed: a zero-period
-    /// `tokio::time::interval` fires as fast as the pool can send, which is a
+    /// interval fires as fast as the pool can send, which is a
     /// livelock dressed as a timer.
     #[cfg(feature = "runtime-io")]
     #[must_use]
@@ -802,19 +802,7 @@ impl Dispatcher {
         let tx = self.tx.clone();
         let task = self.handle.spawn(async move {
             if every {
-                let mut ticks = tokio::time::interval(period);
-                // A stalled runtime must not produce a burst. Tokio's default
-                // is `Burst`, which delivers every tick the stall swallowed as
-                // fast as it can once things recover: a laptop closed for an
-                // hour with `every 5min` running would wake to twelve
-                // back-to-back refreshes, which for a polling timer means
-                // twelve back-to-back requests. `Skip` resumes at the steady
-                // cadence, which is what "every five minutes" means.
-                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                // The first tick of a Tokio interval completes immediately;
-                // `every 5min` means "in five minutes", not "now and then every
-                // five minutes", so the immediate one is consumed here.
-                ticks.tick().await;
+                let mut ticks = crate::task::Every::new(period);
                 loop {
                     ticks.tick().await;
                     if tx.send(Box::new(TimerTick { continuation_id })).is_err() {
@@ -824,7 +812,7 @@ impl Dispatcher {
                     }
                 }
             } else {
-                tokio::time::sleep(period).await;
+                crate::task::sleep(period).await;
                 let _ = tx.send(Box::new(TimerTick { continuation_id }));
             }
         });
@@ -1013,7 +1001,7 @@ impl Dispatcher {
                         let first = starting.begin(next).await;
                         // The call after this one was woken on this thread, and
                         // runs when it is given back.
-                        tokio::task::yield_now().await;
+                        crate::task::yield_now().await;
                         first
                     }
                     None => next.await,

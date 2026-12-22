@@ -5,8 +5,8 @@
 //! fault and a reload cost one relaxed load more than they did, and nothing
 //! is built for the tool.
 
+use byard_core::time::Instant;
 use std::sync::OnceLock;
-use std::time::Instant;
 
 use byard_core::inspect::telemetry::{clock_ms, note_reload};
 use byard_core::inspect::{Answer, FaultEvent, ReloadEvent};

@@ -426,7 +426,7 @@ impl PersistentTextureStore {
 fn refused_desc(id: PersistentTextureId, desc: TextureDesc, max: u32) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!(
+        crate::tell!(
             "  a native view asked for texture {} of view {} at {}x{}, which the \
              device cannot make (its largest is {max}x{max}); nothing was kept.",
             id.key.raw(),
@@ -443,7 +443,7 @@ fn refused_desc(id: PersistentTextureId, desc: TextureDesc, max: u32) {
 fn refused_write(id: PersistentTextureId, expected: u64) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!(
+        crate::tell!(
             "  a native view wrote texture {} of view {}, which refused it: the \
              rectangle does not fit the texture, or the pixels are not exactly \
              its width x height x 4 bytes ({expected}).",

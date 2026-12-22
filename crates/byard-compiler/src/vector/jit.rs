@@ -321,8 +321,8 @@ impl VectorJit {
         let tx = self.sender.clone();
         let cache_dir = self.cache_dir.clone();
         let file = self.asset_root.join(&handle);
-        std::thread::spawn(move || {
-            let result = std::fs::read(&file)
+        byard_core::task::background(move || {
+            let result = byard_core::files::read_here(&file)
                 .map_err(|e| format!("failed to read {}: {e}", file.display()))
                 .and_then(|bytes| {
                     // RFC-0009 §5: a disk hit skips the field math entirely.
@@ -346,7 +346,7 @@ impl VectorJit {
     fn dispatch_bytes(&self, handle: String, bytes: Vec<u8>) {
         let tx = self.sender.clone();
         let cache_dir = self.cache_dir.clone();
-        std::thread::spawn(move || {
+        byard_core::task::background(move || {
             let result = super::cache::generate_cached(
                 &bytes,
                 GRID_SIZE,
@@ -365,7 +365,7 @@ impl VectorJit {
     /// fast the machine is, so the same command draws the same picture. A
     /// windowed app never calls it; its frames don't wait.
     pub fn wait_for_pending(&mut self, timeout: std::time::Duration) {
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = byard_core::time::Instant::now() + timeout;
         loop {
             let waiting = self
                 .entries
@@ -378,7 +378,7 @@ impl VectorJit {
             if waiting == 0 {
                 return;
             }
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = deadline.saturating_duration_since(byard_core::time::Instant::now());
             match self.receiver.recv_timeout(left) {
                 Ok(msg) => self.arrived.push(msg),
                 Err(_) => return,
@@ -442,7 +442,7 @@ impl VectorJit {
                     } else {
                         // Should never happen: eviction guarantees a cell unless
                         // every entry is Pending/Regenerating (no evictable target).
-                        eprintln!(
+                        byard_core::tell!(
                             "vector atlas is full with no evictable entry; {} could not be placed",
                             msg.handle
                         );
@@ -450,7 +450,7 @@ impl VectorJit {
                     }
                 }
                 Err(reason) => {
-                    eprintln!(
+                    byard_core::tell!(
                         "failed to generate an MSDF field for {}: {reason}",
                         msg.handle
                     );

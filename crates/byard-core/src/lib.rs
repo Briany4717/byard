@@ -30,10 +30,14 @@ pub mod bridge;
 pub mod cap;
 pub mod clipboard;
 pub mod color;
+pub mod console;
 pub mod edit;
 pub mod encoder;
 pub mod engine;
 pub mod evaluator;
+#[cfg(target_family = "wasm")]
+pub mod fetch;
+pub mod files;
 pub mod frame;
 pub mod gpu;
 pub mod imaging;
@@ -43,8 +47,10 @@ pub mod platform;
 pub mod relay;
 pub mod render;
 pub mod surface;
+pub mod task;
 pub mod telemetry;
 pub mod text;
+pub mod time;
 pub mod window;
 
 /// The borrowed-handle traits [`window::WindowContext`] implements, so an app
@@ -199,13 +205,13 @@ pub trait LogicRuntime {
     /// input (for example, a compiled view's next timer deadline).
     ///
     /// Defaulted to `None` so runtimes without scheduled wakes remain unaffected.
-    fn next_wake(&self) -> Option<std::time::Instant> {
+    fn next_wake(&self) -> Option<time::Instant> {
         None
     }
 
     /// Runs scheduled work due by `now` (such as a compiled view's timers)
     /// before input is handled. Returns whether state changed.
-    fn advance_timers(&mut self, _now: std::time::Instant) -> bool {
+    fn advance_timers(&mut self, _now: time::Instant) -> bool {
         false
     }
 

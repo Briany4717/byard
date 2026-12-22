@@ -39,8 +39,17 @@
 //! at build time and no platform certificate store to differ at run time, and
 //! the build is identical on every OS. Roots come from `webpki-roots`, bundled,
 //! so a machine with an empty system trust store still works.
+//!
+//! In a page there is no socket to open and the browser does all of this: see
+//! `http/web.rs` for what that changes.
 
-use std::sync::OnceLock;
+#[cfg(not(target_family = "wasm"))]
+#[path = "http/native.rs"]
+mod transport;
+#[cfg(target_family = "wasm")]
+#[path = "http/web.rs"]
+mod transport;
+
 use std::time::Duration;
 
 use crate::bridge::{BoxFuture, Controller, HostValue};
@@ -53,19 +62,8 @@ use crate::cap::json;
 /// forever. `http.request({ timeout_ms: … })` overrides it.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Maximum redirects followed before the request fails.
-const MAX_REDIRECTS: usize = 10;
-
-/// Idle connections kept alive per host, so a view that polls one endpoint
-/// reuses its connection instead of re-handshaking TLS every refresh.
-const POOL_IDLE_PER_HOST: usize = 4;
-
-/// The `Http` capability (RFC-0029 O2).
-///
-/// The `reqwest::Client` inside is built **once** and shared: it owns the
-/// connection pool and the TLS session cache, so constructing one per request
-/// would re-handshake every time and quietly turn a 40 ms refresh into a 300 ms
-/// one. Cloning `Http` clones a handle to the same client.
+/// The `Http` capability (RFC-0029 O2): which origins a program talks to.
+/// The connections are the transport's, one pool for the whole process.
 #[derive(Debug, Default, Clone)]
 pub struct Http {
     /// Prepended to any request path that is not already absolute, so an app
@@ -100,27 +98,6 @@ impl Http {
         self.hosts.retain(|(n, _)| *n != name);
         self.hosts.push((name, origin.into()));
         self
-    }
-
-    /// The process-wide client.
-    ///
-    /// A `OnceLock` rather than a field because the client is stateless from
-    /// the app's point of view and expensive to build (it constructs the TLS
-    /// root store), and because two `Http` values, the default one and an
-    /// app's `with_base_url`, should share one connection pool rather than
-    /// competing for sockets.
-    fn client() -> Option<&'static reqwest::Client> {
-        static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-        CLIENT
-            .get_or_init(|| {
-                reqwest::Client::builder()
-                    .timeout(DEFAULT_TIMEOUT)
-                    .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
-                    .pool_max_idle_per_host(POOL_IDLE_PER_HOST)
-                    .build()
-                    .ok()
-            })
-            .as_ref()
     }
 
     /// Resolves `url`: an absolute URL as written, `name:/path` against the
@@ -166,6 +143,15 @@ fn named_host(url: &str) -> Option<(&str, &str)> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     (valid && path.starts_with('/') && !path.starts_with("//")).then_some((name, path))
+}
+
+/// What a server answered, whichever transport asked it.
+struct Answer {
+    status: u16,
+    /// The `content-type` header, or nothing.
+    content_type: String,
+    /// The body, decoded with the character set the server named.
+    body: String,
 }
 
 /// One request, already normalised from whichever method built it.
@@ -235,21 +221,7 @@ impl Request {
     }
 
     /// Performs the request and shapes the reply.
-    async fn send(self) -> Result<HostValue, HostValue> {
-        let Some(client) = Http::client() else {
-            return Err(json::error(
-                "client_unavailable",
-                "the HTTP client could not be initialised (TLS roots unavailable)",
-            ));
-        };
-        let method = reqwest::Method::from_bytes(self.method.as_bytes()).map_err(|_| {
-            json::error(
-                "bad_request",
-                &format!("`{}` is not an HTTP method", self.method),
-            )
-        })?;
-
-        let mut builder = client.request(method, &self.url).timeout(self.timeout);
+    async fn send(mut self) -> Result<HostValue, HostValue> {
         // A *record* body implies JSON unless the caller said otherwise, so the
         // common case needs no `headers` at all. A string body does not: the
         // caller wrote those exact bytes and the server is entitled to be told
@@ -258,26 +230,17 @@ impl Request {
             .headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
-        for (name, value) in &self.headers {
-            builder = builder.header(name, value);
+        if self.body_is_json && !has_content_type {
+            self.headers
+                .push(("content-type".to_string(), "application/json".to_string()));
         }
-        if let Some(body) = self.body {
-            if self.body_is_json && !has_content_type {
-                builder = builder.header("content-type", "application/json");
-            }
-            builder = builder.body(body);
-        }
-
-        let response = builder.send().await.map_err(|e| transport_error(&e))?;
-        let status = i64::from(response.status().as_u16());
-        let ok = response.status().is_success();
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
-        let body = response.text().await.map_err(|e| transport_error(&e))?;
+        let Answer {
+            status,
+            content_type,
+            body,
+        } = transport::exchange(self).await?;
+        let ok = (200..300).contains(&status);
+        let status = i64::from(status);
 
         // Parsed when the server said JSON. A body that claims to be JSON and
         // is not leaves `json` as `Unit` with `body` intact, rather than
@@ -322,24 +285,6 @@ impl Request {
             ]))
         }
     }
-}
-
-/// Maps a transport failure onto the standard error record, naming *which*
-/// kind of failure so a view can tell "you are offline" from "that host does
-/// not exist" from "it took too long".
-fn transport_error(error: &reqwest::Error) -> HostValue {
-    let kind = if error.is_timeout() {
-        "timeout"
-    } else if error.is_connect() {
-        "connect"
-    } else if error.is_decode() {
-        "decode"
-    } else if error.is_builder() {
-        "bad_request"
-    } else {
-        "transport"
-    };
-    json::error(kind, &error.to_string())
 }
 
 /// A header value written as any scalar, rendered the way `Text` would render

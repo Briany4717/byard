@@ -202,7 +202,7 @@ impl ExternalTextureStore {
             Ok(imported) => imported,
             Err(error) => {
                 if chain.retains_active_buffer() {
-                    eprintln!("byard: external platform view: {error}");
+                    crate::tell!("byard: external platform view: {error}");
                 }
                 chain.mark_lost();
                 self.chains.remove(&chain_id);

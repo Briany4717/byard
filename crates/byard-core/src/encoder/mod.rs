@@ -132,7 +132,7 @@ pub use texture_sampler::DecodedImage;
 /// plain struct (not a `relay` import) so the encoder never depends on the
 /// relay subsystem (RFC-0001 §9: subsystems meet only at `frame.rs`).
 struct IoContext {
-    handle: tokio::runtime::Handle,
+    handle: crate::task::Handle,
     tx: texture_sampler::DecodeResultSender,
 }
 
@@ -2616,7 +2616,7 @@ impl EncoderSubsystem {
     /// back to a synchronous path (see [`Self::encode_frame_with_decorations`]).
     pub fn set_io_context(
         &mut self,
-        handle: tokio::runtime::Handle,
+        handle: crate::task::Handle,
         tx: texture_sampler::DecodeResultSender,
     ) {
         self.io = Some(IoContext { handle, tx });
@@ -3332,7 +3332,7 @@ fn unregistered_pipeline(key: crate::render::PipelineKey) {
     static SAID: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
     let Ok(mut said) = SAID.lock() else { return };
     if said.get_or_insert_with(HashSet::new).insert(key.name()) {
-        eprintln!(
+        crate::tell!(
             "  a native view drew through the `{}` pipeline, which is not \
              registered. Register it at startup, or the view paints nothing \
              (RFC-0039).",
@@ -4574,7 +4574,7 @@ pub(crate) fn clip_offset(idx: Option<u16>) -> u32 {
 fn refused_layer(pipeline: &str, layer: u32) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!(
+        crate::tell!(
             "  a native view wrote layer {layer} of `{pipeline}`, which refused it: the \
              shader declares no such layer, or the pixels are not exactly one layer \
              (width x height x 4 bytes)."

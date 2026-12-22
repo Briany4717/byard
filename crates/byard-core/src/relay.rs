@@ -377,7 +377,7 @@ pub struct Relay {
     /// frame in [`acquire_recycled`](Self::acquire_recycled), like
     /// `access_active`; nothing else of it is touched while nobody inspects.
     inspect: Arc<crate::inspect::InspectChannel>,
-    io_runtime: tokio::runtime::Runtime,
+    io: crate::task::Pool,
     calls: Arc<Calls>,
     io_result_tx: UnboundedSender<IoResult>,
     // `tokio::sync::mpsc::UnboundedReceiver` only allows a single consumer
@@ -425,7 +425,7 @@ pub struct Relay {
     /// or timer tick opens (RFC-0029 §2). See [`IdleGate`].
     idle: Arc<IdleGate>,
     wake_hub: Arc<WakeHub>,
-    next_wake: Mutex<Option<std::time::Instant>>,
+    next_wake: Mutex<Option<crate::time::Instant>>,
     publish_seq: AtomicU64,
 }
 
@@ -685,21 +685,7 @@ impl Relay {
             let _ = recycle_tx.try_send(RenderFrame::new());
         }
 
-        // RFC-0029 O1: the `runtime-io` feature turns on Tokio's `net` and
-        // `time` drivers, which is what a socket or a `tokio::time::sleep`
-        // needs to exist at all (without them either panics with "no reactor
-        // running"). It is default-on because every capability RFC-0029 adds
-        // depends on it; a headless or embedded build that wants none of them
-        // drops the feature and gets the original compute-only runtime back,
-        // with no `net`/`time` code compiled in.
-        let mut builder = tokio::runtime::Builder::new_multi_thread();
-        builder.thread_name("byard-io-worker");
-        #[cfg(feature = "runtime-io")]
-        builder.enable_all();
-        let io_runtime = builder
-            .build()
-            .map_err(|e| ByardError::RuntimeCreation(e.to_string()))?;
-
+        let io = crate::task::Pool::new()?;
         let (io_result_tx, io_result_rx) = mpsc::unbounded_channel();
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
@@ -730,7 +716,7 @@ impl Relay {
             shutdown: AtomicBool::new(false),
             access_active: AtomicBool::new(false),
             inspect,
-            io_runtime,
+            io,
             calls: Arc::default(),
             io_result_tx,
             io_result_rx: Mutex::new(io_result_rx),
@@ -752,7 +738,7 @@ impl Relay {
 
     /// Earliest monotonic deadline requested by the logic runtime, if any.
     #[must_use]
-    pub fn next_wake(&self) -> Option<std::time::Instant> {
+    pub fn next_wake(&self) -> Option<crate::time::Instant> {
         *self
             .next_wake
             .lock()
@@ -1164,13 +1150,14 @@ impl Relay {
         self.recycle_tx.clone()
     }
 
-    /// Returns a handle to the async I/O Tokio runtime.
+    /// Returns a handle to the async I/O pool: Tokio's own on native targets,
+    /// the page's event loop in a browser (see [`task`](crate::task)).
     ///
     /// The handle is cheap to clone and can be used to spawn tasks from any
     /// thread, including from inside the logic thread's tick closure.
     #[must_use]
-    pub fn io_handle(&self) -> tokio::runtime::Handle {
-        self.io_runtime.handle().clone()
+    pub fn io_handle(&self) -> crate::task::Handle {
+        crate::task::Handle::clone(self.io.handle())
     }
 
     /// Returns a cloneable sender that tasks spawned on [`Relay::io_handle`]
@@ -1277,7 +1264,10 @@ impl Relay {
         if let Some(reads) = self.calls.reads.get() {
             reads.send_replace(true);
         }
-        if self.calls.gave_up.load(Ordering::Relaxed) {
+        // A page cannot be held open, and its one thread is the one the calls
+        // run on: what must outlive it is asked of the browser when it is sent
+        // (`cap::http`).
+        if cfg!(target_family = "wasm") || self.calls.gave_up.load(Ordering::Relaxed) {
             return;
         }
         let running = self
@@ -1292,7 +1282,7 @@ impl Relay {
             .unwrap_or_else(PoisonError::into_inner);
         if waited.timed_out() {
             self.calls.gave_up.store(true, Ordering::Relaxed);
-            eprintln!(
+            crate::tell!(
                 "byard: quit with {} controller call(s) still running after {} s",
                 *running,
                 EXIT_GRACE.as_secs()
@@ -1454,7 +1444,7 @@ impl Relay {
                         results.push(result);
                     }
                     let applied = (!results.is_empty() && runtime.apply_io_results(results))
-                        || runtime.advance_timers(std::time::Instant::now());
+                        || runtime.advance_timers(crate::time::Instant::now());
                     let mut inputs = Vec::new();
                     while let Ok(ev) = relay.input_rx.try_recv() {
                         inputs.push(ev);

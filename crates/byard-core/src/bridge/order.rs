@@ -14,11 +14,11 @@
 //! A method that blocks its thread gets to neither, and must not hold up every
 //! call after it. [`HOLD`] is how long it is waited for.
 
+use crate::time::{Duration, Instant};
 use std::collections::BTreeMap;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
@@ -54,7 +54,7 @@ struct Orders {
     line: Mutex<Line>,
     // Separate from the start order. Spawning on a closed pool can drop
     // the task immediately, which gives its place back under the line lock.
-    tail: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    tail: Mutex<Option<crate::task::JoinHandle<()>>>,
 }
 
 #[derive(Default)]
@@ -88,7 +88,7 @@ impl StartOrder {
     /// would otherwise block every later call until its predecessor ends.
     pub(super) fn write<F: Future<Output = ()> + Send + 'static>(
         &self,
-        pool: &tokio::runtime::Handle,
+        pool: &crate::task::Handle,
         run: impl FnOnce(Place) -> F + Send + 'static,
     ) {
         let mut tail = self.0.tail.lock().unwrap_or_else(PoisonError::into_inner);
@@ -231,7 +231,7 @@ impl Drop for Starting {
 #[cfg(feature = "runtime-io")]
 async fn wait_for(woken: impl Future<Output = ()>, at_most: Duration) {
     // Either way the caller looks again.
-    let _ = tokio::time::timeout(at_most, woken).await;
+    let _ = crate::task::timeout(at_most, woken).await;
 }
 
 /// Waits for `woken`. This build has no timer, so a method that blocks holds up

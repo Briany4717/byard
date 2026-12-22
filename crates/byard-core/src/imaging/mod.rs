@@ -60,25 +60,12 @@ pub fn decode_file(
     path: impl Into<PathBuf>,
 ) -> impl Future<Output = Result<DecodedImage, DecodeError>> + Send + 'static {
     let path = path.into();
+    let name = path.display().to_string();
     async move {
-        let encoded = read_file(path).await?;
+        let encoded = crate::files::read(path)
+            .await
+            .map_err(|e| DecodeError::Corrupt(format!("{name}: {e}")))?;
         decode(encoded).await
-    }
-}
-
-/// Reads `path` on the runtime's blocking pool, or on this thread when there
-/// is no runtime to hand it to.
-pub(crate) async fn read_file(path: PathBuf) -> Result<Vec<u8>, DecodeError> {
-    let named = |e: std::io::Error| DecodeError::Corrupt(format!("{}: {e}", path.display()));
-    match tokio::runtime::Handle::try_current() {
-        Ok(rt) => {
-            let p = path.clone();
-            rt.spawn_blocking(move || std::fs::read(p))
-                .await
-                .map_err(|e| DecodeError::Corrupt(e.to_string()))?
-                .map_err(named)
-        }
-        Err(_) => std::fs::read(&path).map_err(named),
     }
 }
 

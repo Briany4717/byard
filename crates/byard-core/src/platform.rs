@@ -2017,7 +2017,7 @@ pub trait PlatformHost {
     ///
     /// A `Wait`-mode event loop uses this to schedule a single wake-up
     /// (`WaitUntil`) instead of polling. Defaults to `None`.
-    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
+    fn next_visibility_deadline(&self) -> Option<crate::time::Instant> {
         None
     }
 
@@ -2025,7 +2025,7 @@ pub trait PlatformHost {
     /// without OS events (for example, a compiled view's next timer deadline).
     ///
     /// Defaults to `None` (block indefinitely in `Wait` mode).
-    fn next_wake_deadline(&self) -> Option<std::time::Instant> {
+    fn next_wake_deadline(&self) -> Option<crate::time::Instant> {
         None
     }
 
@@ -2035,7 +2035,7 @@ pub trait PlatformHost {
     /// A host forwards this to
     /// [`Engine::release_hidden_surfaces`](crate::engine::Engine::release_hidden_surfaces).
     /// Defaults to a no-op.
-    fn release_hidden_surfaces(&mut self, _now: std::time::Instant) {}
+    fn release_hidden_surfaces(&mut self, _now: crate::time::Instant) {}
 
     // ── Memory pressure (RFC-0072 §4) ───────────────────────────────────
 

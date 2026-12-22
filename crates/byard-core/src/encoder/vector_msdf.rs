@@ -298,15 +298,18 @@ impl VectorAtlas {
         let mut applied = Vec::with_capacity(uploads.len());
         for up in uploads {
             if up.layer >= self.layers || up.width == 0 || up.height == 0 {
-                eprintln!(
+                crate::tell!(
                     "vector: dropping out-of-bounds atlas upload (layer {} of {}, {}x{})",
-                    up.layer, self.layers, up.width, up.height
+                    up.layer,
+                    self.layers,
+                    up.width,
+                    up.height
                 );
                 continue;
             }
             let expected = (up.width as usize) * (up.height as usize) * 4;
             if up.bytes.len() < expected {
-                eprintln!(
+                crate::tell!(
                     "vector: dropping undersized atlas upload ({} bytes, expected {expected})",
                     up.bytes.len()
                 );

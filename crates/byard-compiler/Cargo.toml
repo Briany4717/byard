@@ -39,6 +39,11 @@ unicode-segmentation = "1"
 # Only the clock is wanted: no parsing of zone names, no serde.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+# Without this the clock panics in a page; with it `now()` is the browser's
+# `Date`, in the time zone the browser is set to.
+[target.'cfg(target_family = "wasm")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+
 
 [features]
 platform-textures = ["byard-core/platform-textures"]

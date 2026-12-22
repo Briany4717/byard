@@ -34,9 +34,9 @@
 //!   [logic thread]                             acquire_recycled → tick → Relay::publish
 //! ```
 
+use crate::time::Instant;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Instant;
 
 use crate::ByardError;
 use crate::InputEvent;
@@ -940,7 +940,7 @@ fn alpha_mode_for(
             }
         }
         TOLD.call_once(|| {
-            eprintln!(
+            crate::tell!(
                 "  a window asked for `transparent: true`, but this surface offers only {offered:?}; \
                  it is drawn opaque"
             );
@@ -1192,6 +1192,10 @@ impl Engine {
             .map_err(|_| ByardError::UnsupportedBackend)?;
 
         // --- Surface format negotiation and configuration ---
+        #[allow(
+            clippy::arc_with_non_send_sync,
+            reason = "both everywhere but in a page, which has no other thread"
+        )]
         let device = Arc::new(device);
         let queue = Arc::new(queue);
         let config = configure_surface(&surface, &adapter, &device, width, height, transparent);

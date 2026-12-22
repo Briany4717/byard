@@ -43,22 +43,18 @@ pub(super) fn prop(attr: &Attr) -> Result<&Expr, Failure> {
 /// whether it is margin.
 fn sides(name: &str) -> Option<(bool, [bool; 4])> {
     Some(match name {
-        "p" | "padding" => (false, [true; 4]),
-        "pt" | "padding_top" | "padding-top" => (false, [true, false, false, false]),
-        "pr" | "padding_right" | "padding-right" => (false, [false, true, false, false]),
-        "pb" | "padding_bottom" | "padding-bottom" => (false, [false, false, true, false]),
-        "pl" | "padding_left" | "padding-left" => (false, [false, false, false, true]),
-        "m" | "margin" => (true, [true; 4]),
-        "mt" | "margin_top" | "margin-top" => (true, [true, false, false, false]),
-        "mr" | "margin_right" | "margin-right" => (true, [false, true, false, false]),
-        "mb" | "margin_bottom" | "margin-bottom" => (true, [false, false, true, false]),
-        "ml" | "margin_left" | "margin-left" => (true, [false, false, false, true]),
-        "mx" | "margin_x" | "margin_horizontal" | "margin-horizontal" => {
-            (true, [false, true, false, true])
-        }
-        "my" | "margin_y" | "margin_vertical" | "margin-vertical" => {
-            (true, [true, false, true, false])
-        }
+        "p" => (false, [true; 4]),
+        "pt" => (false, [true, false, false, false]),
+        "pr" => (false, [false, true, false, false]),
+        "pb" => (false, [false, false, true, false]),
+        "pl" => (false, [false, false, false, true]),
+        "m" => (true, [true; 4]),
+        "mt" => (true, [true, false, false, false]),
+        "mr" => (true, [false, true, false, false]),
+        "mb" => (true, [false, false, true, false]),
+        "ml" => (true, [false, false, false, true]),
+        "mx" => (true, [false, true, false, true]),
+        "my" => (true, [true, false, true, false]),
         _ => return None,
     })
 }
@@ -270,5 +266,29 @@ impl<'a> Lower<'a> {
         }
         literal.push_str("..Props::DEFAULT }");
         Ok(literal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sides;
+
+    #[test]
+    fn sides_matches_supported_names() {
+        for name in [
+            "p", "pt", "pr", "pb", "pl", "m", "mt", "mr", "mb", "ml", "mx", "my",
+        ] {
+            assert!(sides(name).is_some(), "{name}");
+        }
+        for name in [
+            "padding",
+            "margin",
+            "padding_top",
+            "padding-top",
+            "margin_x",
+            "margin-vertical",
+        ] {
+            assert!(sides(name).is_none(), "{name}");
+        }
     }
 }

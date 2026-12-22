@@ -492,8 +492,8 @@ Native schema 8 accepts the following constructs.
   visitor streams `Node::Open`, `Node::Close`, `Node::Spacer`, `Node::Text`,
   `Node::Button`, `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
   `Node::Slider`; every node carries a plain-data `Props` value. Container
-  properties are `width`, `height`, `gap`, `p`/`padding` and `pt`, `pr`, `pb`,
-  `pl`, `m`/`margin` and `mt`, `mr`, `mb`, `ml`, `mx`, `my` (single lengths, not
+  properties are `width`, `height`, `gap`, `p` and `pt`, `pr`, `pb`,
+  `pl`, `m` and `mt`, `mr`, `mb`, `ml`, `mx`, `my` (single lengths, not
   tuples), `align` (`start`, `center`, `end`, `stretch`), `justify` (`start`,
   `center`, `end`, `between`, `around`, `evenly`), `grow` (integer), `basis`,
   `direction` (`row` or `column`), `bg` (an integer color) and `radius` (one

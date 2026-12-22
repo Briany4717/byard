@@ -806,6 +806,79 @@ View Main() {
     );
 }
 
+/// The failures reported so far: what each says, and the source it points at.
+fn failures<'a>(harness: &Harness, source: &'a str) -> Vec<(String, &'a str)> {
+    harness
+        .interp
+        .errors()
+        .iter()
+        .filter(|e| e.kind() == "ControllerCallFailed")
+        .map(|e| {
+            let span = e.span();
+            (
+                e.headline(),
+                &source[span.start as usize..span.end as usize],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_failure_is_reported_the_same_way_with_no_arms_as_with_only_ok() {
+    let report = |call: &str| {
+        let source = format!(
+            r#"
+View Main() {{
+    inject Echo as echo
+    var status: Str = "idle"
+    Column {{
+        Text("{{status}}")
+        Button("go") #[width: 100, height: 40] => {{ {call} }}
+    }}
+}}
+"#
+        );
+        let mut harness = Harness::new(&source);
+        harness.tap(50.0, 40.0);
+        harness.pump();
+        failures(&harness, &source)
+            .into_iter()
+            .map(|(said, at)| {
+                assert!(at.starts_with("echo.fail"), "points at `{at}`");
+                said
+            })
+            .collect::<Vec<_>>()
+    };
+    let with_ok = report("echo.fail() ok r => { status = \"unreachable\" }");
+    assert_eq!(with_ok.len(), 1, "{with_ok:?}");
+    assert!(with_ok[0].contains("nope"), "{with_ok:?}");
+    assert_eq!(report("echo.fail()"), with_ok);
+}
+
+#[test]
+fn a_failure_with_no_arms_is_reported_after_its_block_is_gone() {
+    // A call with no arms is not cancelled when its block unmounts, so what
+    // became of it still has to be told.
+    let source = r#"
+View Main() {
+    inject Echo as echo
+    var open: Bool = true
+    Column {
+        when open {
+            Button("save") #[width: 100, height: 40] => { echo.fail() open = false }
+        }
+    }
+}
+"#;
+    let mut harness = Harness::new(source);
+    harness.tap(50.0, 20.0);
+    assert!(harness.texts().is_empty(), "{:?}", harness.texts());
+    harness.pump();
+    let failures = failures(&harness, source);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].1, "echo.fail");
+}
+
 // ── what an arm sees of the function it was written in ───────────────────
 
 /// A function's parameter read inside an arm is what the function was called

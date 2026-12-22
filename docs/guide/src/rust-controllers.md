@@ -357,6 +357,9 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   with `tokio::time::sleep`, never `std::thread::sleep`, and keep long synchronous work out
   of it. Blocking a worker
   is a smaller version of the mistake of blocking the window.
+- **An error nobody handles is told.** A call with no `err` arm that fails is reported as
+  [`ControllerCallFailed`](errors.md) at the call, whether it has an
+  `ok` arm or no arms at all. Write `err e => {}` on one that may fail and does not matter.
 - **Calls start in the order they are written.** What a method does before its first
   `.await`, all of it for a synchronous one, is done before the next call's method begins,
   so `notes.add("a")` and `notes.add("b")` in one action add in that order. From its first

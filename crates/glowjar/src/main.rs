@@ -88,8 +88,10 @@ mod tests {
 
     #[test]
     fn a_path_and_a_pid_are_read() {
-        let start = args(&["/p/shop", "--attach", "48211"]).unwrap();
-        assert_eq!(start.project, Some(PathBuf::from("/p/shop")));
+        // `/p/shop` is not absolute on Windows, where a path starts at a drive.
+        let shop = std::env::temp_dir().join("shop");
+        let start = args(&[&shop.to_string_lossy(), "--attach", "48211"]).unwrap();
+        assert_eq!(start.project, Some(shop));
         assert_eq!(start.attach, Some(48211));
         assert_eq!(args(&[]).unwrap(), glowjar::Start::default());
     }

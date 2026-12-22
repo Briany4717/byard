@@ -1145,6 +1145,8 @@ pub fn fetch_registry(registry: &Registry, entry: &IndexEntry) -> Result<PathBuf
 /// manifest for transitive deps. Roots are memoized so a diamond dependency
 /// loads once.
 pub struct FsProvider {
+    /// The first controller file that could not be read, for [`resolve_project`].
+    broken_controller: Option<ProjectError>,
     declarations: Vec<ViewDeclaration>,
     /// Package name → resolved root directory.
     roots: BTreeMap<String, PathBuf>,
@@ -1165,6 +1167,7 @@ impl FsProvider {
             roots: BTreeMap::new(),
             project_root: manifest.project_root.clone(),
             declarations: manifest.declared_views(),
+            broken_controller: None,
             project_deps: manifest.dependencies.clone(),
             lock,
         }
@@ -1234,7 +1237,11 @@ impl PackageProvider for FsProvider {
                 .get(package)
                 .ok_or_else(|| format!("missing package {package}"))?
         };
-        crate::controllers::load(root).map_err(|error| error.to_string())
+        crate::controllers::load(root).map_err(|error| {
+            let message = error.to_string();
+            self.broken_controller.get_or_insert(error);
+            message
+        })
     }
 
     fn declarations(&self) -> &[crate::manifest::ViewDeclaration] {
@@ -1427,6 +1434,10 @@ pub fn resolve_project(
     } else {
         byard_compiler::resolve::resolve_program_in(files, &mut provider, manifest.edition)
     };
+    // The error names the line of the JSON, which no span of a view does.
+    if let Some(error) = provider.broken_controller.take() {
+        return Err(error);
+    }
     // Every view carries the edition the manifest names.
     Ok((program, provider))
 }

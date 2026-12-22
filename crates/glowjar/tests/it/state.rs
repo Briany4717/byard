@@ -160,7 +160,7 @@ fn a_var_written_from_glowjar_changes_the_app() {
     glow.settle();
     glow.tap_control("New value of query");
     // The field starts from the value as JSON, `""`: replace it.
-    glow.press_key("ctrl+a");
+    glow.press_key("mod+a");
     glow.type_text("\"fuse\"");
     glow.press_key("Enter");
     app_draws(&app, "query fuse");

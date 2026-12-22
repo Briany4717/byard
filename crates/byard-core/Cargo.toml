@@ -44,9 +44,6 @@ futures-core = "0.3"
 # Channels and semaphores only. The runtime itself is native (below): a page has
 # an event loop of its own, and `task` is where the two meet.
 tokio = { workspace = true, features = ["sync"] }
-# Image decode for the `TextureSampler` pipeline. PNG/JPEG only
-# keeps the dependency tree small; the runner/host owns decode, not the interp.
-image = { workspace = true, features = ["png", "jpeg"] }
 # RFC-0069 §1: the borrowed window and display handles a view or a
 # controller receives. The crate is types and no code; the platform backend is
 # still the only place that makes a raw handle.
@@ -126,6 +123,10 @@ external-textures = [
 # its own. Each is reached through one module that has a side for the browser
 # (`task`, `time`, `files`, `cap::http`, `cap::store`).
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Image decode for the `TextureSampler` pipeline. PNG/JPEG only
+# keeps the dependency tree small; the runner/host owns decode, not the interp.
+# A page has the browser's decoders (`imaging/page.rs`).
+image = { workspace = true, features = ["png", "jpeg"] }
 sys-locale = "0.3"
 # `net` and `time` belong to the `runtime-io` feature, and are asked for here
 # because a feature of this crate that turned them on would reach the browser
@@ -159,11 +160,16 @@ sys-locale = { version = "0.3", features = ["js"] }
 web-sys = { version = "0.3", features = [
     "AbortController",
     "AbortSignal",
+    "Blob",
+    "ColorSpaceConversion",
     "Document",
     "Element",
     "Headers",
     "HtmlAnchorElement",
     "HtmlElement",
+    "ImageBitmap",
+    "ImageBitmapOptions",
+    "PremultiplyAlpha",
     "Request",
     "RequestInit",
     "Response",

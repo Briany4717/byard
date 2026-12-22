@@ -37,9 +37,9 @@ pub mod engine;
 pub mod evaluator;
 #[cfg(target_family = "wasm")]
 pub mod fetch;
-pub mod files;
 pub mod frame;
 pub mod gpu;
+#[cfg_attr(target_family = "wasm", path = "imaging/page.rs")]
 pub mod imaging;
 pub mod inspect;
 pub mod keyboard;

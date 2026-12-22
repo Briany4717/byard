@@ -13,6 +13,8 @@
 //! and its pixels are 8-bit sRGB RGBA in a pooled buffer: handing them on
 //! (`HostValue::Bytes`, `write_layer`) shares them, and the buffer returns to
 //! the pool when the last clone is dropped.
+//!
+//! In a page this module is `imaging/page.rs`: there the browser decodes.
 
 mod decode;
 mod decoder;
@@ -60,13 +62,71 @@ pub fn decode_file(
     path: impl Into<PathBuf>,
 ) -> impl Future<Output = Result<DecodedImage, DecodeError>> + Send + 'static {
     let path = path.into();
-    let name = path.display().to_string();
     async move {
-        let encoded = crate::files::read(path)
-            .await
-            .map_err(|e| DecodeError::Corrupt(format!("{name}: {e}")))?;
+        let encoded = read_file(path).await?;
         decode(encoded).await
     }
+}
+
+/// Reads `path` on the runtime's blocking pool, or on this thread when there
+/// is no runtime to hand it to.
+pub(crate) async fn read_file(path: PathBuf) -> Result<Vec<u8>, DecodeError> {
+    let named = |e: std::io::Error| DecodeError::Corrupt(format!("{}: {e}", path.display()));
+    match tokio::runtime::Handle::try_current() {
+        Ok(rt) => {
+            let p = path.clone();
+            rt.spawn_blocking(move || std::fs::read(p))
+                .await
+                .map_err(|e| DecodeError::Corrupt(e.to_string()))?
+                .map_err(named)
+        }
+        Err(_) => std::fs::read(&path).map_err(named),
+    }
+}
+
+/// The pixels of an image on their way to a texture.
+pub(crate) type Pixels = Bytes;
+
+/// What an `Image` draws: the file `src`, read on the runtime this is polled
+/// on and decoded on the decode threads, or why it cannot be drawn.
+pub(crate) async fn load(src: String) -> Result<DecodedImage, String> {
+    let read = tokio::task::spawn_blocking(move || std::fs::read(src)).await;
+    let encoded = read
+        .map_err(|e| e.to_string())?
+        .map_err(|e| not_found(&e))?;
+    decode(encoded).await.map_err(|e| e.to_string())
+}
+
+/// [`load`] on the calling thread, for an encoder with no runtime to hand the
+/// work to.
+pub(crate) fn load_blocking(src: &str) -> Result<DecodedImage, String> {
+    let encoded = std::fs::read(src).map_err(|e| not_found(&e))?;
+    decode_blocking(&encoded).map_err(|e| e.to_string())
+}
+
+/// What a file that could not be read is reported as, with where it was
+/// looked for.
+fn not_found(err: &std::io::Error) -> String {
+    let cwd = std::env::current_dir().map_or_else(|_| "?".to_string(), |p| p.display().to_string());
+    format!("searched relative to {cwd}: {err}")
+}
+
+/// What a texture an image is written to has to allow.
+pub(crate) const TEXTURE_USAGE: wgpu::TextureUsages =
+    wgpu::TextureUsages::TEXTURE_BINDING.union(wgpu::TextureUsages::COPY_DST);
+
+/// Writes RGBA8 `pixels` to the whole of `texture`.
+pub(crate) fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &Pixels) {
+    queue.write_texture(
+        texture.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * texture.width()),
+            rows_per_image: Some(texture.height()),
+        },
+        texture.size(),
+    );
 }
 
 /// Decodes `encoded` on the calling thread, into the shared pool. For a

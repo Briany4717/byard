@@ -51,7 +51,7 @@ impl DecodeResultSender {
     }
 }
 
-/// Raw decoded RGBA8 pixels produced off the render thread by the I/O pool
+/// Raw decoded RGBA8 pixels produced off the render thread by the I/O pool.
 /// Carries no `wgpu` handles, `Device`/`Queue` are used only on their
 /// owning (render) thread, where [`TextureCache::apply_decoded`] performs the
 /// upload.
@@ -64,7 +64,7 @@ pub struct DecodedRgba {
     /// Tightly packed RGBA8 rows (`4 * width * height` bytes), in a buffer
     /// of the decode pool that goes back to it once this is dropped after the
     /// upload (RFC-0074 §5).
-    pub bytes: bytes::Bytes,
+    pub bytes: crate::imaging::Pixels,
 }
 
 /// The result of one async decode, sent back through the I/O channel and
@@ -474,7 +474,18 @@ impl TextureCache {
             .as_ref()
             .map_or((self.frame, 0), |p| (p.last_used, p.bytes));
         self.resident_bytes = self.resident_bytes.saturating_sub(held);
-        let state = match decoded.result {
+        let largest = device.limits().max_texture_dimension_2d;
+        let result = decoded.result.and_then(|rgba| {
+            if rgba.width.max(rgba.height) <= largest {
+                return Ok(rgba);
+            }
+            Err(format!(
+                "it is {}x{}, and this graphics device takes no image wider or taller than \
+                 {largest} px",
+                rgba.width, rgba.height
+            ))
+        });
+        let state = match result {
             Ok(rgba) => TextureState::Ready(upload_rgba(device, queue, layout, sampler, &rgba)),
             // A reload that could not be read, most often a file caught half
             // written by the editor saving it: keep drawing what was there.
@@ -542,13 +553,9 @@ fn spawn_decode(io_handle: &crate::task::Handle, tx: &DecodeResultSender, src: &
     let src_owned = src.to_string();
     let tx = tx.clone();
     io_handle.spawn(async move {
-        let result = match crate::files::read(src_owned.as_str().into()).await {
-            Ok(encoded) => crate::imaging::decode(encoded)
-                .await
-                .map(into_rgba)
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(not_found(&e)),
-        };
+        let result = crate::imaging::load(src_owned.as_str().into())
+            .await
+            .map(into_rgba);
         // The receiver (the render thread) may already be gone on shutdown;
         // a dropped send is fine, nothing left to paint into.
         tx.send(Box::new(DecodedImage {
@@ -556,13 +563,6 @@ fn spawn_decode(io_handle: &crate::task::Handle, tx: &DecodeResultSender, src: &
             result,
         }));
     });
-}
-
-/// What a file that could not be read is reported as, with where it was
-/// looked for.
-fn not_found(err: &std::io::Error) -> String {
-    let cwd = std::env::current_dir().map_or_else(|_| "?".to_string(), |p| p.display().to_string());
-    format!("searched relative to {cwd}: {err}")
 }
 
 fn into_rgba(image: crate::imaging::DecodedImage) -> DecodedRgba {
@@ -577,10 +577,7 @@ fn into_rgba(image: crate::imaging::DecodedImage) -> DecodedRgba {
 /// pool (no `wgpu` calls). The encoder's no-relay fallback, which has no
 /// runtime to hand the work to. The result is uploaded by [`upload_rgba`].
 pub(crate) fn decode_rgba(src: &str) -> Result<DecodedRgba, String> {
-    let encoded = std::fs::read(src).map_err(|e| not_found(&e))?;
-    crate::imaging::decode_blocking(&encoded)
-        .map(into_rgba)
-        .map_err(|e| e.to_string())
+    crate::imaging::load_blocking(src).map(into_rgba)
 }
 
 /// Uploads decoded RGBA8 pixels to a fresh GPU texture + bind group. Runs on
@@ -613,25 +610,11 @@ fn upload_rgba(
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: crate::imaging::TEXTURE_USAGE,
             view_formats: &[],
         },
     );
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * width),
-            rows_per_image: Some(height),
-        },
-        size,
-    );
+    crate::imaging::write(queue, &texture, bytes);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ByardCore - Texture Bind Group"),
@@ -1299,6 +1282,34 @@ mod tests {
         entries.reverse(); // order in, must not matter
         let victims = choose_evictions(&mut entries, 1_000, 650);
         assert_eq!(victims, vec![0, 1, 2, 3]);
+    }
+
+    /// An image past what the device's textures hold is told about and draws
+    /// nothing. Asking for the texture would be a validation error.
+    #[test]
+    fn an_image_wider_than_any_texture_resolves_to_failed() {
+        let Some((device, queue, _turn)) = try_device() else {
+            eprintln!("no GPU adapter, skipping oversized image test");
+            return;
+        };
+        let mut cache = TextureCache::default();
+        let wide = DecodedImage {
+            src: "panorama.jpg".to_string(),
+            result: Ok(DecodedRgba {
+                width: device.limits().max_texture_dimension_2d + 1,
+                height: 1,
+                bytes: bytes::Bytes::new(),
+            }),
+        };
+        cache.apply_decoded(
+            &device,
+            &queue,
+            &bind_group_layout(&device),
+            &sampler(&device),
+            wide,
+        );
+        assert!(cache.get("panorama.jpg").is_none());
+        assert_eq!(cache.len(), 1, "and is not asked for again");
     }
 
     #[test]

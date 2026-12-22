@@ -80,8 +80,7 @@ fn field_of(
     file: &std::path::Path,
     cache_dir: Option<&std::path::Path>,
 ) -> Result<super::generate::MsdfGlyph, String> {
-    let svg = byard_core::files::read_here(file)
-        .map_err(|e| format!("failed to read {}: {e}", file.display()))?;
+    let svg = std::fs::read(file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
     super::generate_cached(&svg, GRID_SIZE, PX_RANGE, Span::new(0, 0), cache_dir)
         .map_err(|e| e.headline())
 }

@@ -43,8 +43,9 @@ jobs:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # A test that hangs fails its job here, with its log, rather than holding
-    # a runner for GitHub's six hours. Windows, the slowest, takes 45 minutes.
-    timeout-minutes: 90
+    # a runner for GitHub's six hours. The slowest takes 27 minutes when the
+    # lockfile changed and every dependency is built again.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -79,8 +80,16 @@ jobs:
       # committed, so a build that needs to change it is a build whose inputs
       # nobody chose. CI must refuse it rather than quietly resolve something
       # newer than what was reviewed.
+      #
+      # The three memory budgets are left to their own step below, which runs
+      # them alone and checks that all three ran: they take one to two
+      # minutes, and running them here too paid that twice.
       - name: test
-        run: cargo test --locked --workspace --no-fail-fast
+        run: >-
+          cargo test --locked --workspace --no-fail-fast --
+          --skip frame_budget::idle_gpu_memory_stays_within_budget
+          --skip memory::second_window_memory_stays_within_budget
+          --skip memory::aura_weather_memory_stays_within_budget
 
       # The resource budgets in ci/budgets.toml (RFC-0046) that are tests, run
       # again with their output shown, which a passing test does not give:

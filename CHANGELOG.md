@@ -122,6 +122,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`RenderCtx::upload_texture` and `TextureHandle`**, the one-frame texture path; use `RenderCtx::texture` for anything shown more than once (RFC-0069 §10a).
 ### Changed
 
+- `App::shot` evaluates and draws a frame only when something can have changed it, as a window does. An app that keeps a stream open is no longer drawn whole every 16 ms while a shot waits.
 - In every edition, `#[byard(complete)]` writes to one controller run one at a time in call order. Unmounting, `latest` and reloading leave queued writes in place. Other methods and controllers can still run.
 
 - **A native view registered again is no longer refused.** `byard_core::render::registry::register` answered `false` and kept the first entry whenever the name was taken, so a second `App` in one process (as tests make) could not register its views, and a view declared from a manifest as a stand-in (`declare`) could not be replaced by its Rust when that was linked after. Registering the same Rust type again is now `true` and changes nothing, and registering over a declared stand-in replaces it; two different Rust types under one name are still refused.

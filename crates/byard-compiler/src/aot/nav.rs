@@ -722,6 +722,7 @@ impl<'a> Lower<'a> {
             if args.len() != 1 {
                 return Err((callee.span(), "`back` takes a single navigation var"));
             }
+            self.flow.write(slot.code);
             return Ok(Some(format!(
                 "if let Some(_ns) = _rns.get(&{key}) && _ns.current > 0 && let Some(_prev) = _ns.paths.get(_ns.current - 1) {{ let _new = Str::Owned(String::from(_prev.as_str())); if _new != {place_code} {{ {place_code} = _new; update.changed = true; }} }}\n"
             )));
@@ -761,13 +762,13 @@ impl<'a> Lower<'a> {
             rhs,
             &path_arg.value,
         )?;
-        if action == "replace" {
-            Ok(Some(format!(
-                "{{ _rns.entry({key}).or_default().replace_next = true; {assign_code} }}\n"
-            )))
+        let code = if action == "replace" {
+            format!("{{ _rns.entry({key}).or_default().replace_next = true; {assign_code} }}\n")
         } else {
-            Ok(Some(assign_code))
-        }
+            assign_code
+        };
+        self.write_statement(code, Some(&slot), env, path_arg.value.span())
+            .map(Some)
     }
 
     /// Lower `back(var)` (or `!back(var)`) when used as a boolean condition/value inside an action.
@@ -815,6 +816,7 @@ impl<'a> Lower<'a> {
         let block = format!(
             "if let Some(_ns) = _rns.get(&{key}) && _ns.current > 0 && let Some(_prev) = _ns.paths.get(_ns.current - 1) {{ let _new = Str::Owned(String::from(_prev.as_str())); if _new != {place_code} {{ {place_code} = _new; update.changed = true; }} true }} else {{ false }}"
         );
+        self.flow.write(slot.code);
         if negated {
             Some(format!("!({block})"))
         } else {

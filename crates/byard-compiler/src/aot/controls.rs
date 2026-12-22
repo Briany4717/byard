@@ -3,6 +3,7 @@
 
 use super::action::{Place, write_target};
 use super::expr::{Kind, ValType};
+use super::flow::Flow;
 use super::layout::{prop, put};
 use super::{Bindings, Failure, Lower, ScopeKind};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, StrPart};
@@ -277,6 +278,9 @@ impl<'a> Lower<'a> {
         // Release the borrow on `self.expressions` before compiling handlers.
         let _ = target;
         if !edited_handlers.is_empty() {
+            // The field has written what was typed by the time these run.
+            let bound = write_target(prop(bind_attr)?).and_then(|(root, ..)| env.values.get(root));
+            self.flow = Flow::after(bound);
             self.expressions.mark_traits();
             for (payload, action) in edited_handlers {
                 text_body.push_str(&self.compile_text_handler(payload, action, env)?);
@@ -285,6 +289,7 @@ impl<'a> Lower<'a> {
         text_body.push_str("}\n");
 
         if !submit_handlers.is_empty() {
+            self.flow = Flow::default();
             self.expressions.mark_traits();
             for (payload, action) in submit_handlers {
                 submit_body.push_str(&self.compile_text_handler(payload, action, env)?);

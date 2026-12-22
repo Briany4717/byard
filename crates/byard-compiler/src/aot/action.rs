@@ -1,5 +1,6 @@
 //! Compile event bodies in statement order. All writes target resolved slots.
 use super::expr::ValType;
+use super::flow::Flow;
 use super::{Bindings, Failure, Kind, Lower, Value};
 use crate::parser::ast::{AssignOp, Expr, PostfixOp};
 use std::fmt::Write as _;
@@ -19,7 +20,59 @@ impl<'a> Lower<'a> {
         let was_in_action = self.expressions.set_in_action(true);
         let result = self.action_inner(expr, env, depth);
         self.expressions.set_in_action(was_in_action);
-        result
+        let code = result?;
+        if let Expr::Assign { target, .. } | Expr::Postfix { target, .. } = expr {
+            let slot = write_target(target).and_then(|(root, ..)| env.values.get(root));
+            return self.write_statement(code, slot, env, expr.span());
+        }
+        Ok(code)
+    }
+
+    /// The handler of an event, which runs on its own.
+    pub(super) fn handler(
+        &mut self,
+        expr: &'a Expr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        self.flow = Flow::default();
+        self.action(expr, env, 0)
+    }
+
+    /// `code`, which writes `slot`, after the `let`s it reads are up to date.
+    pub(super) fn write_statement(
+        &mut self,
+        code: String,
+        slot: Option<&Value>,
+        env: &Bindings<'a>,
+        span: crate::Span,
+    ) -> Result<String, Failure> {
+        let mut out = self
+            .flow
+            .refresh(&code, span, &env.lets, &self.lets, &self.expressions)?;
+        if let Some(slot) = slot {
+            self.flow.write(slot.code);
+        }
+        if out.is_empty() {
+            return Ok(code);
+        }
+        out.push_str(&code);
+        Ok(out)
+    }
+
+    /// The two branches of a choice. Only one runs, so neither reads after
+    /// what the other writes.
+    fn branches(
+        &mut self,
+        yes: impl FnOnce(&mut Self) -> Result<String, Failure>,
+        no: impl FnOnce(&mut Self) -> Result<String, Failure>,
+    ) -> Result<(String, String), Failure> {
+        let start = self.flow.open();
+        let yes = yes(self)?;
+        let written = self.flow.other_branch(start);
+        let no = no(self)?;
+        self.flow.close(start);
+        self.flow.join(written);
+        Ok((yes, no))
     }
 
     fn action_inner(
@@ -44,6 +97,7 @@ impl<'a> Lower<'a> {
             Expr::Block(body, _) => {
                 let mut code = String::from("{\n");
                 let mut local = env.child();
+                let block = self.flow.open();
                 for stmt in body {
                     if let Expr::Let {
                         name, value, ty, ..
@@ -76,6 +130,8 @@ impl<'a> Lower<'a> {
                         if value.kind == Kind::None {
                             return Err((stmt.span(), "none binding requires an optional type"));
                         }
+                        let read = self.refresh_for(value, &local, stmt.span())?;
+                        code.push_str(&read);
                         let name_code = format!("_local_{}_{}", depth, code.len());
                         let _ =
                             writeln!(code, "let {name_code} = {};", self.expressions.owned(value));
@@ -90,6 +146,7 @@ impl<'a> Lower<'a> {
                         code.push_str(&self.action(stmt, &local, depth + 1)?);
                     }
                 }
+                self.flow.close(block);
                 code.push_str("}\n");
                 Ok(code)
             }
@@ -108,15 +165,20 @@ impl<'a> Lower<'a> {
                 if test.kind != Kind::Bool || test.optional {
                     return Err(error);
                 }
-                let yes = self.action(then, env, depth + 1)?;
-                let no = if matches!(els.as_ref(), Expr::Ident(name, at) if name.as_str() == "none" && at == span)
-                {
-                    String::new()
-                } else {
-                    self.action(els, env, depth + 1)?
-                };
+                let read = self.refresh_for(test, env, cond.span())?;
+                let (yes, no) = self.branches(
+                    |s| s.action(then, env, depth + 1),
+                    |s| {
+                        if matches!(els.as_ref(), Expr::Ident(name, at) if name.as_str() == "none" && at == span)
+                        {
+                            Ok(String::new())
+                        } else {
+                            s.action(els, env, depth + 1)
+                        }
+                    },
+                )?;
                 Ok(format!(
-                    "if {} {{ {yes} }} else {{ {no} }}\n",
+                    "{read}if {} {{ {yes} }} else {{ {no} }}\n",
                     self.expressions.code(test)
                 ))
             }
@@ -124,18 +186,17 @@ impl<'a> Lower<'a> {
                 cond, then, els, ..
             } => {
                 if let Some(back_cond) = self.try_nav_back_expr(cond, env) {
-                    let yes = self.action(then, env, depth + 1)?;
-                    let no = els
-                        .as_deref()
-                        .map(|e| self.action(e, env, depth + 1))
-                        .transpose()?
-                        .unwrap_or_default();
+                    let (yes, no) = self.branches(
+                        |s| s.action(then, env, depth + 1),
+                        |s| s.else_action(els.as_deref(), env, depth + 1),
+                    )?;
                     return Ok(format!("if {back_cond} {{ {yes} }} else {{ {no} }}\n"));
                 }
                 let test = self.expressions.compile_in(cond, &env.values, None)?;
                 if test.kind != Kind::Bool {
                     return Err(error);
                 }
+                let read = self.refresh_for(test, env, cond.span())?;
                 let mut narrowed = None;
                 if let Expr::Binary {
                     op: crate::parser::ast::BinOp::Ne,
@@ -159,29 +220,26 @@ impl<'a> Lower<'a> {
                         .insert(name, self.expressions.place(value.kind, code));
                     narrowed = Some((value, local, binding));
                 }
-                let yes = self.action(
-                    then,
-                    narrowed.as_ref().map_or(env, |(_, local, _)| local),
-                    depth + 1,
+                let inner = narrowed.as_ref().map_or(env, |(_, local, _)| local);
+                let (yes, no) = self.branches(
+                    |s| s.action(then, inner, depth + 1),
+                    |s| s.else_action(els.as_deref(), env, depth + 1),
                 )?;
-                let no = els
-                    .as_deref()
-                    .map(|e| self.action(e, env, depth + 1))
-                    .transpose()?
-                    .unwrap_or_default();
                 if let Some((value, _, binding)) = narrowed {
                     return Ok(format!(
-                        "if let Some({binding}) = &({}) {{ {yes} }} else {{ {no} }}\n",
+                        "{read}if let Some({binding}) = &({}) {{ {yes} }} else {{ {no} }}\n",
                         self.expressions.code(value)
                     ));
                 }
                 let test_code = self.expressions.code(test);
                 if test.optional {
                     Ok(format!(
-                        "if matches!({test_code}, Some(true)) {{ {yes} }} else {{ {no} }}\n"
+                        "{read}if matches!({test_code}, Some(true)) {{ {yes} }} else {{ {no} }}\n"
                     ))
                 } else {
-                    Ok(format!("if {test_code} {{ {yes} }} else {{ {no} }}\n"))
+                    Ok(format!(
+                        "{read}if {test_code} {{ {yes} }} else {{ {no} }}\n"
+                    ))
                 }
             }
             Expr::Call { callee, args, .. } => {
@@ -352,6 +410,27 @@ impl<'a> Lower<'a> {
             }
             _ => Err(error),
         }
+    }
+
+    fn else_action(
+        &mut self,
+        els: Option<&'a Expr>,
+        env: &Bindings<'a>,
+        depth: usize,
+    ) -> Result<String, Failure> {
+        els.map_or_else(|| Ok(String::new()), |e| self.action(e, env, depth))
+    }
+
+    /// The `let`s to bring up to date before `value` is read.
+    fn refresh_for(
+        &mut self,
+        value: Value,
+        env: &Bindings<'a>,
+        span: crate::Span,
+    ) -> Result<String, Failure> {
+        let code = self.expressions.code(value);
+        self.flow
+            .refresh(code, span, &env.lets, &self.lets, &self.expressions)
     }
 
     pub(super) fn resolve_place(

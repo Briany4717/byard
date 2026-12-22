@@ -4,6 +4,7 @@
 mod action;
 mod controls;
 mod expr;
+mod flow;
 mod layout;
 mod nav;
 mod rust;
@@ -15,7 +16,7 @@ use crate::parser::ast::{ElementNode, Expr, LifecycleKind, Member, StrPart, Type
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
 use expr::{ElemKind, Expressions, Kind, ScalarKind, Scope, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 type Failure = (Span, &'static str);
@@ -253,6 +254,7 @@ struct Lower<'a> {
     nav_shared_owners: Vec<(usize, usize, usize)>,
     nav_reflect_ids: HashSet<usize>,
     next_nav_shared: usize,
+    flow: flow::Flow,
 }
 
 /// Emit a standalone model and visitor with no platform dependency.
@@ -339,6 +341,7 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         nav_shared_owners: Vec::new(),
         nav_reflect_ids: HashSet::new(),
         next_nav_shared: 0,
+        flow: flow::Flow::default(),
     };
     lower
         .component(root, None, &Bindings::default())
@@ -2045,7 +2048,7 @@ impl<'a> Lower<'a> {
         span: Span,
         env: &Bindings<'a>,
     ) -> Result<(), Failure> {
-        let body = self.action(action, env, 0)?;
+        let body = self.handler(action, env)?;
         let is_unmount = matches!(kind, LifecycleKind::Unmount);
         let (_dynamic, action_code) = if is_unmount {
             self.build_unmount_action_code(&body, env)
@@ -2091,7 +2094,7 @@ impl<'a> Lower<'a> {
         }
         let dur_code = dur_val.code;
         let dur_is_float = dur_val.kind == Kind::Float;
-        let body = self.action(action, env, 0)?;
+        let body = self.handler(action, env)?;
         let (_dynamic, action_code) = self.build_action_code(&body, env);
         let dur_setup = self.build_dur_setup(dur_code, dur_is_float, env);
         let cur = self.cur_scope;
@@ -2109,8 +2112,25 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// The `let`s in scope that `codes` read, in the order they were written.
+    fn lets_read<'c>(
+        &self,
+        codes: impl IntoIterator<Item = &'c str>,
+        env: &Bindings<'a>,
+    ) -> BTreeSet<usize> {
+        flow::reads(codes, &env.lets, &self.lets, &self.expressions)
+    }
+
     fn build_dur_setup(&self, dur_code: usize, dur_is_float: bool, env: &Bindings<'a>) -> String {
         let cur = self.cur_scope;
+        let chain = self.ancestors(cur);
+        // The rows on the way are bound again, each from its list.
+        let iterated = chain.iter().filter_map(|&id| match self.scopes[id].kind {
+            ScopeKind::Row { iter_code, .. } => Some(iter_code),
+            _ => None,
+        });
+        let codes = iterated.chain([dur_code]);
+        let read = self.lets_read(codes.map(|code| self.expressions.code_by_id(code)), env);
         let conv = if dur_is_float {
             "byld_dur_ms_float"
         } else {
@@ -2124,13 +2144,12 @@ impl<'a> Lower<'a> {
             if !self.model.fields.is_empty() {
                 out.push_str("let _rvars = &self.vars;\n");
             }
-            for &lid in &env.lets {
+            for &lid in &read {
                 self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
             }
             let _ = writeln!(out, "{conv}({})", self.expressions.code_by_id(dur_code));
             return out;
         }
-        let chain = self.ancestors(cur);
         let row_ids: Vec<usize> = chain
             .iter()
             .copied()
@@ -2210,7 +2229,7 @@ impl<'a> Lower<'a> {
         }
         for &id in &chain {
             if id == 0 {
-                for &lid in &env.lets {
+                for &lid in &read {
                     if self.lets[lid].scope == 0 {
                         self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
                     }
@@ -2247,7 +2266,7 @@ impl<'a> Lower<'a> {
             if !self.scopes[id].vars.is_empty() {
                 let _ = writeln!(out, "let _v{id} = &_s{id}.vars;");
             }
-            for &lid in &env.lets {
+            for &lid in &read {
                 if self.lets[lid].scope == id {
                     self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
                 }
@@ -2363,6 +2382,7 @@ impl<'a> Lower<'a> {
 
     fn build_unmount_action_code(&mut self, body: &str, env: &Bindings<'a>) -> (bool, String) {
         let cur = self.cur_scope;
+        let read = self.lets_read([body], env);
         if cur == 0 {
             let mut out = String::new();
             if !self.model.integers.is_empty() {
@@ -2371,7 +2391,7 @@ impl<'a> Lower<'a> {
             if !self.model.fields.is_empty() {
                 out.push_str("let _rvars = &mut self.vars;\n");
             }
-            for &lid in &env.lets {
+            for &lid in &read {
                 self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
             }
             out.push_str(body);
@@ -2459,7 +2479,7 @@ impl<'a> Lower<'a> {
         }
         for &id in &chain {
             if id == 0 {
-                for &lid in &env.lets {
+                for &lid in &read {
                     if self.lets[lid].scope == 0 {
                         self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
                     }
@@ -2492,7 +2512,7 @@ impl<'a> Lower<'a> {
             if !self.scopes[id].vars.is_empty() {
                 let _ = writeln!(out, "let _v{id} = &mut _s{id}.vars;");
             }
-            for &lid in &env.lets {
+            for &lid in &read {
                 if self.lets[lid].scope == id {
                     self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
                 }
@@ -2504,6 +2524,7 @@ impl<'a> Lower<'a> {
 
     fn build_action_code(&mut self, body: &str, env: &Bindings<'a>) -> (bool, String) {
         let cur = self.cur_scope;
+        let read = self.lets_read([body], env);
         if cur == 0 {
             let mut out = String::new();
             if !self.model.integers.is_empty() {
@@ -2512,7 +2533,7 @@ impl<'a> Lower<'a> {
             if !self.model.fields.is_empty() {
                 out.push_str("let _rvars = &mut self.vars;\n");
             }
-            for &lid in &env.lets {
+            for &lid in &read {
                 self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
             }
             out.push_str(body);
@@ -2598,7 +2619,7 @@ impl<'a> Lower<'a> {
         for &rid in row_ids.iter().rev() {
             let marker = format!("_item_{rid}");
             let used = body.contains(&marker)
-                || env.lets.iter().any(|&lid| {
+                || read.iter().any(|&lid| {
                     self.expressions
                         .code_by_id(self.lets[lid].rhs_code)
                         .contains(&marker)
@@ -2621,6 +2642,15 @@ impl<'a> Lower<'a> {
             .filter(|rid| needed.contains(rid))
             .collect();
         if !snap_ids.is_empty() {
+            let iterated = row_ids
+                .iter()
+                .filter_map(|&rid| match self.scopes[rid].kind {
+                    ScopeKind::Row { iter_code, .. } => {
+                        Some(self.expressions.code_by_id(iter_code))
+                    }
+                    _ => None,
+                });
+            let read = self.lets_read(iterated, env);
             let need_copy: Vec<(usize, bool)> = snap_ids
                 .iter()
                 .map(|&rid| {
@@ -2647,7 +2677,7 @@ impl<'a> Lower<'a> {
             }
             for &id in &chain {
                 if id == 0 {
-                    for &lid in &env.lets {
+                    for &lid in &read {
                         if self.lets[lid].scope == 0 {
                             self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
                         }
@@ -2684,7 +2714,7 @@ impl<'a> Lower<'a> {
                 if !self.scopes[id].vars.is_empty() {
                     let _ = writeln!(out, "let _v{id} = &_s{id}.vars;");
                 }
-                for &lid in &env.lets {
+                for &lid in &read {
                     if self.lets[lid].scope == id {
                         self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
                     }
@@ -2710,7 +2740,7 @@ impl<'a> Lower<'a> {
         }
         for &id in &chain {
             if id == 0 {
-                for &lid in &env.lets {
+                for &lid in &read {
                     if self.lets[lid].scope == 0 {
                         self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
                     }
@@ -2744,7 +2774,7 @@ impl<'a> Lower<'a> {
             if !self.scopes[id].vars.is_empty() {
                 let _ = writeln!(out, "let _v{id} = &mut _s{id}.vars;");
             }
-            for &lid in &env.lets {
+            for &lid in &read {
                 if self.lets[lid].scope == id {
                     self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
                 }
@@ -2813,7 +2843,7 @@ impl<'a> Lower<'a> {
             }
             ("Button", Some(action)) => {
                 let id = self.model.actions.len();
-                let body = self.action(action, env, 0)?;
+                let body = self.handler(action, env)?;
                 let (dynamic, code) = self.build_action_code(&body, env);
                 self.model.actions.push((dynamic, code));
                 let cur = self.cur_scope;

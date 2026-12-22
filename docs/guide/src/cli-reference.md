@@ -403,7 +403,10 @@ Native schema 8 accepts the following constructs.
 - Button assignments (including whole-record assignments, record field writes,
   whole-list assignments and list element writes), float `+=` and `-=`,
   integer increments, decrements, local bindings, conditional blocks and named
-  actions without parameters. (`++` and `--` on floats are rejected.)
+  actions without parameters. (`++` and `--` on floats are rejected.) A `let` of
+  the view that an action reads after it wrote what the `let` comes from has its
+  new value, as in the interpreter; a value bound by `when let` stops the build
+  if it is read so.
 - Lists of integers, floats, booleans, strings or supported records as `var`
   state, `let` constants, component parameters (including `bind`) and pure
   file-level helper parameters and return values. Constant literal lists borrow

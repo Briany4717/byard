@@ -5216,3 +5216,83 @@ View Main() {
     assert_eq!(lines, numbers);
     parity_effects("action-braces", source, None, &steps, "");
 }
+
+#[test]
+fn a_let_read_after_a_write_of_the_same_action_is_up_to_date() {
+    let source = r#"
+View Main() {
+    var n = 1
+    var q = ""
+    var log = ""
+    let d = n * 2
+    let e = d + 1
+    let fixed = "_l0 _l1 _rstate[0]"
+    let up = "<{q}>"
+    Column {
+        Button("go") => { log = "{e}"  n += 1  log = log + " {e} {d}"  n += 1  log = log + " {e} {fixed}" }
+        TextField #[bind: q, change(v) => { log = up + v }]
+        Button("if") => { if n > 5 { n = 1  log = "{d}" } else { log = "low {d}"  n = 20 }  log = log + "/{d}" }
+        Button("steps") => {
+            n = 7
+            let x = d
+            let y = d + x
+            n = 8
+            log = "{x} {y} {d}"
+            if d > 15 { n = 0 }
+            log = log + " {d}"
+        }
+        Text("{n} {d} {e} {log}")
+        for i in [1, 2] key i {
+            Cell(i, bind n: n, bind log: log)
+        }
+    }
+}
+View Cell(i: Int, bind n: Int, bind log: Str) {
+    let w = n * i
+    Button("r{i}") => { n += 1  log = "{w} {i}"  n += 1  log = log + " {w}" }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0),
+        NavStep::Type {
+            field: 0,
+            text: "ab",
+        },
+        NavStep::Tap(1),
+        NavStep::Tap(1),
+        NavStep::Tap(2),
+        NavStep::Tap(3),
+        NavStep::Tap(4),
+        NavStep::Tap(0),
+    ];
+    parity_nav("fresh_lets", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_when_let_value_read_after_its_source_is_written_is_refused() {
+    let project = Project::new("stale-when-let");
+    let source = r#"
+View Main() {
+    var p: Int? = 3
+    var log = ""
+    Column {
+        when let v = p {
+            Button("go") => { p = 7  log = "{v}" }
+        }
+        Text(log)
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{edition}");
+        assert!(output.stdout.is_empty(), "{edition}");
+        assert!(
+            stderr.contains(
+                "error[aot]: a value bound by `when let` is read after the action wrote what it came from"
+            ),
+            "{stderr}"
+        );
+    }
+}

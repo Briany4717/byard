@@ -32,6 +32,8 @@ pub struct RunningApp {
     pub compatible: bool,
     /// The folder of its project.
     pub project: String,
+    /// The same folder as the views show it.
+    pub folder: String,
     /// Its entry file, relative to the project folder.
     pub entry: String,
     /// The endpoint an inspect client connects to.
@@ -55,6 +57,7 @@ impl RunningApp {
             protocol: d.protocol.to_string(),
             compatible: d.protocol.major == PROTOCOL.major,
             project: d.project.clone(),
+            folder: crate::tree::shown(Path::new(&d.project)),
             entry: d.entry.clone(),
             endpoint: d.endpoint.clone(),
         }

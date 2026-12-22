@@ -284,11 +284,31 @@ fn slashed(path: &Path) -> String {
         .join("/")
 }
 
+/// `path` as a person writes it. On Windows a canonical path starts with
+/// `\\?\`, which is for the system's calls and not for reading.
+#[must_use]
+pub fn shown(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) { plain(&text) } else { text }
+}
+
+/// `text` without the prefix of a verbatim Windows path.
+fn plain(text: &str) -> String {
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_string(),
+        },
+        None => text.to_string(),
+    }
+}
+
 /// `path` with the home folder written `~`, as the Project window's root
 /// row shows it.
 #[must_use]
 pub fn home_relative(path: &Path) -> String {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let path = PathBuf::from(shown(path));
     if let Some(home) = home {
         if let Ok(rest) = path.strip_prefix(&home) {
             return if rest.as_os_str().is_empty() {

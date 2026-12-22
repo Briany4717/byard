@@ -119,40 +119,49 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
+    /// An absolute path on this system that does not exist, with its URI.
+    fn nowhere(name: &str) -> (PathBuf, lsp_types::Uri) {
+        let path = std::env::temp_dir().join("byld-nowhere").join(name);
+        let uri = byld_channel::text::uri_of(&path).unwrap();
+        (path, uri)
+    }
+
     #[test]
     fn a_plain_editor_gets_what_its_capabilities_allow() {
+        let (shop, uri) = nowhere("shop");
         let setup = Setup::from_params(&params(serde_json::json!({
             "capabilities": {
                 "workspace": { "applyEdit": true },
                 "window": { "showDocument": { "support": true } }
             },
             "clientInfo": { "name": "Neovim", "version": "0.11" },
-            "rootUri": "file:///nowhere/shop"
+            "rootUri": uri
         })));
         assert!(setup.channel);
         assert!(setup.editor.apply_edit && setup.editor.show_document);
         assert!(!setup.editor.cursor && !setup.editor.reveal);
         assert_eq!(setup.editor.name, "Neovim");
-        assert_eq!(setup.roots, vec![PathBuf::from("/nowhere/shop")]);
+        assert_eq!(setup.roots, vec![shop]);
         assert_eq!(setup.glowjar_path, None);
     }
 
     #[test]
     fn the_plugins_options_are_read_and_a_setting_changes_the_path() {
+        let ((a, a_uri), (b, b_uri)) = (nowhere("a"), nowhere("b"));
         let mut setup = Setup::from_params(&params(serde_json::json!({
             "capabilities": {},
             "initializationOptions": {
                 "glowjar": { "path": "/opt/glowjar", "cursor": true, "reveal": true }
             },
             "workspaceFolders": [
-                { "uri": "file:///a", "name": "a" },
-                { "uri": "file:///b", "name": "b" }
+                { "uri": a_uri, "name": "a" },
+                { "uri": b_uri, "name": "b" }
             ]
         })));
         assert!(setup.editor.cursor && setup.editor.reveal);
         assert!(!setup.editor.apply_edit);
         assert_eq!(setup.glowjar_path, Some(PathBuf::from("/opt/glowjar")));
-        assert_eq!(setup.roots, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert_eq!(setup.roots, vec![a, b]);
         setup.configure(&serde_json::json!({ "byld": { "glowjar": { "path": "  " } } }));
         assert_eq!(setup.glowjar_path, None);
         setup.configure(&serde_json::json!({ "byld": { "lsp": {} } }));

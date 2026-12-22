@@ -117,6 +117,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A drawn menu is no longer a black box.** The menus Byard draws asked the theme for `surface_container`, `on_surface`, `on_surface_variant` and `outline_variant`, but its tokens are `surfaceContainer` and so on; every lookup but `surface` found nothing and fell back to black, so an open menu was black with black labels. The roles are typed now, and one a theme leaves out falls back to the base scheme. A submenu inside an open menu is its title on a row, aligned with the items beside it, then its items, indented; it was one 26 px box that centred the title and let the items spill out of the menu. A drawn item is greyed out while its `enabled:` is false and shows a check mark while its `checked:` is true, as the guide says. An X11 popup is also created hidden and shown once its first frame is presented, and its screen position is computed in physical pixels, so it lands at its anchor on scaled and second monitors. RFC-0071.
 - **Wayland shell seat lookup.** `Devices::seat_mut` in `byard-platform` no longer uses `expect` after pushing a new seat, and the shell module now denies `unwrap` and `expect` outside tests.
 
+- **A controller method that panics answers.** The call's `err` arm never ran and the program waited for the answer for good, whether the method panicked at once, after an `.await` or while streaming. It answers now with `kind: "panicked"` and a `message` that says what the panic said; a stream delivers the items it had sent first.
+
 ## [0.2.0-beta.1] - 2026-12-05
 
 A beta of the next version, for people trying the language before 1.0. It is not on crates.io:

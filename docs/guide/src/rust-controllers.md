@@ -364,6 +364,11 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   write any `var` of the view that made the call.
 - **Calling an unknown method is an error reply**, never a panic. Calling a method by its
   Rust name, `export_csv`, is one too, and it says to write `exportCsv`.
+- **A method that panics is an error reply.** Its `err` arm gets a record whose `kind` is
+  `"panicked"` and whose `message` names the method and says what the panic said, before or
+  after an `.await`, and in a stream as well, after the items it had already sent. The pool
+  and the other calls go on. (An app built with `panic = "abort"` ends at the panic, as any
+  Rust program does.)
 - **Five names are taken.** `Http`, `Json`, `Store`, `System` and `Timer` are reserved for the
   engine's own capabilities. `App::provide` rejects a controller named one of them and
   `run` fails saying so. Name yours something else.

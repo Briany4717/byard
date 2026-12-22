@@ -14,6 +14,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+mod caught;
 mod stream;
 
 pub use stream::{
@@ -643,7 +644,8 @@ impl Dispatcher {
     /// Returns immediately: nothing here awaits, and the controller's own work
     /// runs entirely on the pool. An unregistered `id` yields an
     /// **error reply** rather than silence, so the call site's `err` arm runs
-    /// and the developer sees the mismatch instead of a call that vanished.
+    /// and the developer sees the mismatch instead of a call that vanished. So
+    /// does a method that panics, with the `kind` `panicked` and what it said.
     #[must_use]
     pub fn spawn_call(
         &self,
@@ -678,9 +680,13 @@ impl Dispatcher {
         // Called here, on the logic thread, and not inside the task: tasks
         // start in whatever order the pool picks them up, so two calls made one
         // after the other could reach the controller the other way round.
-        let call = controller.invoke(method, args);
+        let call = caught::caught(method, || controller.invoke(method, args));
+        let method = method.to_string();
         let task = self.handle.spawn(async move {
-            let result = call.await;
+            let result = match call {
+                Ok(call) => caught::answer(&method, call).await,
+                Err(panicked) => Err(panicked),
+            };
             drop(held);
             // The relay may already be gone on shutdown; a dropped send is
             // correct then, there is no logic thread left to apply it.
@@ -702,8 +708,9 @@ impl Dispatcher {
     ///
     /// At most [`STREAM_QUEUE`] items are queued for the logic thread; the
     /// task waits for the logic thread to apply one before polling again, so a
-    /// fast producer cannot fill memory. Returns the handle whose drop cancels
-    /// the stream, dropping the stream itself.
+    /// fast producer cannot fill memory. A stream that panics ends with a
+    /// [`StreamError`] too. Returns the handle whose drop cancels the stream,
+    /// dropping the stream itself.
     #[must_use]
     pub fn spawn_stream(
         &self,
@@ -729,18 +736,26 @@ impl Dispatcher {
         };
         let tx = self.tx.clone();
         let task = self.handle.spawn(async move {
-            let Some(mut stream) = controller.invoke_stream(&method, args) else {
-                let _ = tx.send(Box::new(StreamError {
-                    continuation_id,
-                    error: HostValue::Record(vec![
-                        ("kind".into(), HostValue::Str("not_a_stream".into())),
-                        (
-                            "message".into(),
-                            HostValue::Str(format!("`{method}` does not produce a stream")),
+            let started = caught::caught(&method, || controller.invoke_stream(&method, args));
+            let mut stream = match started {
+                Ok(Some(stream)) => stream,
+                Ok(None) => {
+                    let _ = tx.send(Box::new(StreamError {
+                        continuation_id,
+                        error: crate::cap::error(
+                            "not_a_stream",
+                            &format!("`{method}` does not produce a stream"),
                         ),
-                    ]),
-                }));
-                return;
+                    }));
+                    return;
+                }
+                Err(error) => {
+                    let _ = tx.send(Box::new(StreamError {
+                        continuation_id,
+                        error,
+                    }));
+                    return;
+                }
             };
             let permits = Arc::new(tokio::sync::Semaphore::new(STREAM_QUEUE));
             loop {
@@ -749,8 +764,7 @@ impl Dispatcher {
                 let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
                     break;
                 };
-                let next = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await;
-                match next {
+                match caught::next_item(&method, &mut stream).await {
                     Some(Ok(item)) => {
                         let message = StreamItem::with_permit(continuation_id, item, permit);
                         if tx.send(Box::new(message)).is_err() {

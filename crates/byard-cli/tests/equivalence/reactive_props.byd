@@ -1,0 +1,21 @@
+// Properties read state, and of two that say the same side the last wins.
+//# tap: More
+//# tap: More
+//# tap: More
+View Main() {
+    var n = 1
+    var on = false
+    let tint = on ? 0xAA0000 : 0x0000AA
+    Column #[gap: n * 3, p: 2, pl: n * 2, width: 200 + n, bg: tint] {
+        Text("n") #[size: 10 + n, color: tint, width: n * 5]
+        Button("More") #[width: 80 + n, size: 12 + n, color: tint] => {
+            n += 1
+            on = !on
+        }
+        Row #[pt: n, p: 8, radius: n / 2, grow: n] {
+            Spacer #[grow: n, basis: n * 2]
+            Text("r")
+        }
+        Box #[width: on ? 10 : 20.5, height: n * 1.5, m: n, mx: 1] {}
+    }
+}

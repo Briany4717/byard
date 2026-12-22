@@ -1,0 +1,14 @@
+// The root is the view named `Main`, wherever it is in the file.
+//# tap: 0
+//# tap: 1
+View Label(text: Str) {
+    Text("label {text}")
+}
+
+View Main() {
+    var n = 0
+    Column {
+        Label("{n}")
+        Button("{n}") => n += 1
+    }
+}

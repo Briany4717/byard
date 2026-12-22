@@ -1,0 +1,38 @@
+// `Column`, `Row`, `Box` and `Spacer` with every property they take.
+//# tap: Show
+View Main() {
+    var show = true
+    Column #[
+        width: 400,
+        height: 300,
+        gap: 8,
+        p: 4,
+        align: stretch,
+        justify: start,
+        bg: 0xF0F0F0,
+        radius: 6,
+    ] {
+        Row #[p: 3, pt: 1, pr: 2, pl: 5, m: 2, mt: 9, align: center, justify: between] {
+            Text("a") #[width: 40, height: 20, size: 14, color: 0x101010]
+            Spacer
+            Spacer #[grow: 2, basis: 10]
+            Text("b") #[size: 20]
+        }
+        Row #[pb: 6, m: 1, mb: 3, ml: 4, mr: 5, justify: around] {
+            Box #[width: 20, height: 20, bg: 0x80112233, radius: 10] {}
+            Box #[grow: 1, basis: 30, my: 2, align: end, justify: center] { Text("in") }
+        }
+        Box #[direction: row, mx: 7, justify: evenly] {
+            Text("x")
+            Text("y")
+        }
+        Box #[direction: column, justify: end, align: start] { Text("z") }
+        Button("Show") #[width: 120, height: 32, size: 16, color: 0x0000FF] => show = !show
+        when show {
+            Column {
+                Row {}
+                Text("shown")
+            }
+        }
+    }
+}

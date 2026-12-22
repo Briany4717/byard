@@ -1,0 +1,14 @@
+// A step that does not divide the range still ends at the range's end.
+//# slide: 0 1.0
+//# slide: 0 0.0
+//# slide: 1 1.0
+//# slide: 1 0.5
+View Main() {
+    var a = 0.0
+    var b = 1.0
+    Column {
+        Slider #[bind: a, min: 0.0, max: 1.0, step: 0.4]
+        Slider #[bind: b, min: 1.0, max: 6.0, step: 4.0]
+        Text("{a} {b}")
+    }
+}

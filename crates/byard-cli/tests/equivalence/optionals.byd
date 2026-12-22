@@ -1,0 +1,37 @@
+// Values that may be absent: fallbacks, projections and bindings.
+//# tap: Next
+//# tap: Next
+//# tap: Next
+type User = { name: Str, nick: Str? }
+
+fn shown(name: Str?) -> Str => name ?? "nobody"
+
+View Main() {
+    var user: User? = none
+    var age: Int? = none
+    var ages: List<Int?> = [3, false ? 1 : none]
+    var log = ""
+    var n = 1
+    Column {
+        Text("[{user?.name ?? ""}] [{user?.nick ?? "-"}] {age ?? 0} {shown(user?.name)}")
+        Text("{age == none} {user != none} {ages.len} {(ages[1] ?? 9) ?? 8}")
+        Button("Next") => {
+            if let u = user {
+                log = log + u.name
+                user = u.nick == none ? { name: u.name, nick: "n" } : none
+            } else {
+                user = { name: "Ana", nick: none }
+            }
+            age = age == none ? 40 : none
+            ages = [n > 0 ? n : none, 4]
+            n -= 1
+        }
+        when let u = user {
+            Text("hello {u.name} {u.nick ?? "?"}")
+            when let nick = u.nick { Text("aka {nick}") }
+        } else {
+            Text("nobody here")
+        }
+        Text(log)
+    }
+}

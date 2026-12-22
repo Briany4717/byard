@@ -1,0 +1,51 @@
+// Components: arguments, defaults, bindings and a state of their own.
+//# tap: a0
+//# tap: b0
+//# tap: b1
+//# tap: Shared
+type Person = { name: Str, age: Int }
+
+View Main() {
+    var total = 0
+    var people: Person = { name: "Eva", age: 30 }
+    Column {
+        Counter("a", bind total: total)
+        Counter("b", step: 5, bind total: total)
+        Button("Shared") => total = 0
+        Text("total {total}")
+        Card(person: people, extra: total * 2)
+        Text("{people.age}")
+        Half()
+        Half(3)
+        Half(whole: n_of(total))
+    }
+}
+
+View Counter(label: Str, step: Int = 1, bind total: Int) {
+    var mine = 0
+    let next = mine + step
+    Row {
+        Button("{label}{mine}") => {
+            mine += 1
+            total += step
+        }
+        Text("next {next}")
+        Nested(from: next)
+    }
+}
+
+View Nested(from: Int) {
+    var start = from * 10
+    Text("from {from} start {start}")
+    Button("more") => start += from
+}
+
+fn n_of(n: Int) -> Int => n + 1
+
+View Half(whole: Float = 1, by: Float = whole / 4) {
+    Text("{whole / 2} {by}")
+}
+
+View Card(person: Person, extra: Int) {
+    Text("{person.name} {person.age + extra}")
+}

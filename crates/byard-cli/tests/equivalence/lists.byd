@@ -1,0 +1,36 @@
+// Lists as values: what they are asked, and the lists made from them.
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Empty
+fn last_two(xs: List<Int>) -> List<Int> => xs.skip(xs.len - 2)
+
+View Main() {
+    var xs = [3, 1, 2, 3]
+    var fs = [0.5, -0.0, 2.5]
+    var words = ["b", "a", "b"]
+    var on = [true, false]
+    Column {
+        Button("Next") => {
+            xs = xs.push(xs.sum())
+            fs = fs + [fs.sum()]
+            words = words.reverse().push("c")
+            on = [!(on.first() ?? true)]
+        }
+        Button("Empty") => {
+            xs = []
+            fs = []
+            words = []
+            on = []
+        }
+        Text("{xs} {fs} {words} {on}")
+        Text("{xs.len} {xs.first() ?? -1} {xs.last() ?? -1} {xs[1] ?? -1} {xs[99] ?? -1} {xs.get(0) ?? -1}")
+        Text("{xs.contains(3)} {xs.indexOf(3)} {xs.min() ?? 0} {xs.max() ?? 0} {xs.sum()}")
+        Text("{xs.join("-")} {words.join("")} {last_two(xs).join("+")}")
+        Text("{xs.sort().join(" ")} {xs.unique().join(" ")} {xs.reverse().join(" ")} {fs.sort().join(" ")}")
+        Text("{xs.take(2).join(" ")} {xs.skip(2).join(" ")} {xs.slice(1, 3).join(" ")} {xs.take(-1).len}")
+        Text("{xs.push(9).len} {xs.removeAt(0).join(" ")} {xs.insertAt(1, 7).join(" ")} {xs.updateAt(0, 8).join(" ")}")
+        Text("{xs == [3, 1, 2, 3]} {words != ["b"]} {fs.min() ?? 0.0} {fs.max() ?? 0.0} {(xs + [1]).len}")
+        for i, x in xs.unique() key x { Text("{i}:{x}") }
+    }
+}

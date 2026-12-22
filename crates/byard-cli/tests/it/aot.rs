@@ -1,13 +1,16 @@
 //! Compile the CLI output in isolation and compare the labels before and
 //! after each action with a real interpreter frame.
 
+mod compare;
+mod equivalence;
+mod harness;
+
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::interp::events::EventKind as Handled;
 use byard_compiler::parser::ast::Member;
-use byard_core::frame::RenderFrame;
+use harness::{Project, Session};
 
 const SOURCE: &str = r#"
 View Main() {
@@ -22,116 +25,30 @@ View Main() {
 }
 "#;
 
-struct Project(PathBuf);
-
-impl Project {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("byard-aot-{name}-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-    fn emit(&self, edition: &str, source: &str) -> std::process::Output {
-        fs::write(
-            self.0.join("byard.toml"),
-            format!(
-                "[project]\nname = \"counter\"\nentry = \"main.byd\"\nedition = \"{edition}\"\n"
-            ),
-        )
-        .unwrap();
-        fs::write(self.0.join("main.byd"), source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_byard-cli"))
-            .args(["build", "--emit-rust"])
-            .arg(&self.0)
-            .output()
-            .unwrap()
-    }
-}
-
-impl Project {
-    /// Builds `module` with `host` and runs it, for a host that does the
-    /// checking itself.
-    fn run(&self, module: &[u8], host: &str) {
-        fs::write(self.0.join("native.rs"), module).unwrap();
-        fs::write(self.0.join("main.rs"), host).unwrap();
-        let exe = self
-            .0
-            .join(format!("checked{}", std::env::consts::EXE_SUFFIX));
-        let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(self.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&built.stderr);
-        assert!(built.status.success(), "{stderr}");
-        let ran = Command::new(exe).output().unwrap();
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        assert!(ran.status.success(), "{stderr}");
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn interpreted(dir: &Path, turns: usize, pointer: bool, taps: &[usize]) -> String {
-    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let mut interp = Interpreter::new();
-    interp.load_views(&program.views);
-    let root = &program.views[0];
-    let tree = interp.lower_view(root, &["Main"]);
-    let Member::Element(column) = root.body.last().unwrap() else {
+/// The labels of a program over `turns` frames. Before each one after the
+/// first, the button in the second place of the root column runs its action,
+/// or `taps` presses the buttons it names, counted from the top of the window.
+fn interpreted(project: &Project, turns: usize, pointer: bool, taps: &[usize]) -> String {
+    let program = project.program();
+    let Some(Member::Element(column)) = program.views[0].body.last() else {
         panic!("missing column")
     };
     let Member::Element(button) = &column.children[1] else {
         panic!("missing button")
     };
-    let mut output = String::new();
-    for turn in 0..turns {
-        if turn > 0 {
-            if pointer {
-                use byard_compiler::interp::events::EventKind as CompKind;
-                use byard_core::platform::{EventKind, InputEvent};
-                let mut targets: Vec<_> = interp
-                    .router
-                    .handler_rects()
-                    .into_iter()
-                    .filter(|(_, kind, _)| matches!(kind, CompKind::Tap))
-                    .collect();
-                let (_, _, rect) = if taps.is_empty() {
-                    targets[0]
-                } else {
-                    targets.sort_by(|a, b| a.2.y.total_cmp(&b.2.y));
-                    targets[taps[turn - 1]]
-                };
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                let event = |kind, offset| InputEvent {
-                    kind,
-                    pos,
-                    time_ms: 100 * turn as u64 + offset,
-                    ..InputEvent::default()
-                };
-                interp.dispatch_events(&[
-                    event(EventKind::PointerDown, 0),
-                    event(EventKind::PointerUp, 8),
-                ]);
-            } else {
-                interp.eval_action(button.action.as_ref().unwrap()).unwrap();
-            }
+    let mut session = Session::open(&program);
+    let mut output = session.labels();
+    for turn in 1..turns {
+        if pointer {
+            let target = taps.get(turn - 1).copied().unwrap_or(0);
+            session.press(session.places(Handled::Tap)[target]);
+        } else {
+            let action = button.action.as_ref().unwrap();
+            session.interp.eval_action(action).unwrap();
         }
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 800.0, 600.0);
-        for text in frame.texts() {
-            output.push_str(&text.text);
-            output.push('\n');
-        }
+        output.push_str(&session.labels());
     }
-    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    session.assert_no_errors();
     output
 }
 
@@ -200,33 +117,8 @@ fn parity_with_taps(
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let expected = interpreted(&project.0, turns, pointer, taps);
-        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), host).unwrap();
-        fs::remove_file(project.0.join("main.byd")).unwrap();
-        fs::remove_file(project.0.join("byard.toml")).unwrap();
-        let exe = project
-            .0
-            .join(format!("counter{}", std::env::consts::EXE_SUFFIX));
-        let result = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let native = Command::new(exe).arg(edition).output().unwrap();
-        assert!(
-            native.status.success(),
-            "{}",
-            String::from_utf8_lossy(&native.stderr)
-        );
-        assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+        let expected = interpreted(&project, turns, pointer, taps);
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
     }
 }
 
@@ -2546,106 +2438,14 @@ fn main() {
     );
 }
 
-const TREE_HOST: &str = r#"
-#![allow(dead_code)]
-mod native;
-use native::{Node, View};
-fn main() {
-    let mut view = View::default();
-    for turn in 0..4 {
-        if turn > 0 {
-            view.tap(0).unwrap();
-        }
-        let mut stack = Vec::new();
-        view.visit(|node| match node {
-            Node::Open { props } => stack.push(*props),
-            Node::Close => {
-                let p = stack.pop().unwrap();
-                println!(
-                    "{:?} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?} bg={:?} radii={:?}",
-                    p.shape, p.row, p.width, p.height, p.gap.unwrap_or(0.0),
-                    p.padding.unwrap_or([0.0; 4]), p.margin, p.align, p.justify,
-                    p.grow, p.basis, p.bg, p.radius
-                );
-            }
-            _ => {}
-        });
-        assert!(stack.is_empty());
-    }
-}
-"#;
-
-fn recorded(dir: &Path, turns: usize) -> String {
-    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let mut interp = Interpreter::new();
-    interp.load_views(&program.views);
-    let root = &program.views[0];
-    let tree = interp.lower_view(root, &["Main"]);
-    let Member::Element(column) = root.body.last().unwrap() else {
-        panic!("missing column")
-    };
-    let Member::Element(button) = &column.children[1] else {
-        panic!("missing button")
-    };
-    interp.record_layout(true);
-    let mut output = String::new();
-    for turn in 0..turns {
-        if turn > 0 {
-            interp.eval_action(button.action.as_ref().unwrap()).unwrap();
-        }
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 800.0, 600.0);
-        for line in interp.take_layout_records() {
-            output.push_str(&line);
-            output.push('\n');
-        }
-    }
-    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
-    output
-}
-
-fn tree_parity(name: &str, source: &str) {
-    let project = Project::new(name);
-    for edition in ["2026", "2027"] {
-        let result = project.emit(edition, source);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let expected = recorded(&project.0, 4);
-        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), TREE_HOST).unwrap();
-        let exe = project.0.join("tree");
-        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let native = Command::new(&exe).output().unwrap();
-        assert!(
-            native.status.success(),
-            "{}",
-            String::from_utf8_lossy(&native.stderr)
-        );
-        assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
-    }
-}
-
 #[test]
 fn layout_containers_and_reactive_props_match_the_interpreter() {
-    tree_parity(
+    compare::assert_equivalent(
         "tree",
         r#"
+//# tap: +
+//# tap: +
+//# tap: +
 View Main() {
     var n = 1
     var warm = false
@@ -2737,186 +2537,31 @@ enum TestInput<'a> {
     Type { field: usize, text: &'a str },
     Submit { field: usize },
     Toggle { idx: usize },
-    Slide { slider: usize, ratio: f64 },
+    Slide { slider: usize, ratio: f32 },
 }
 
-#[allow(clippy::too_many_lines)]
-fn interpreted_inputs(dir: &Path, steps: &[TestInput<'_>]) -> String {
-    use byard_compiler::interp::events::EventKind as CompKind;
-    use byard_core::platform::{EventKind, InputEvent, InputPayload, KeyModifiers};
-    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let mut interp = Interpreter::new();
-    interp.load_views(&program.views);
-    let root = &program.views[0];
-    let tree = interp.lower_view(root, &["Main"]);
-    let mut output = String::new();
-    let mut time_ms = 100_u64;
-    let shortcut = if byard_core::edit::Keymap::HERE.mac {
-        KeyModifiers {
-            meta: true,
-            ..KeyModifiers::default()
-        }
-    } else {
-        KeyModifiers {
-            ctrl: true,
-            ..KeyModifiers::default()
-        }
-    };
-
-    let render = |interp: &mut Interpreter, output: &mut String| {
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 800.0, 600.0);
-        for text in frame.texts() {
-            output.push_str(&text.text);
-            output.push('\n');
-        }
-    };
-
-    render(&mut interp, &mut output);
+/// The labels of a program before the first step and after each.
+fn interpreted_inputs(project: &Project, steps: &[TestInput<'_>]) -> String {
+    let mut session = project.interpreted();
+    let mut output = session.labels();
     for step in steps {
-        time_ms += 100;
-        let by_kind = |kind: CompKind| {
-            let mut rects: Vec<_> = interp
-                .router
-                .handler_rects()
-                .into_iter()
-                .filter(|(_, k, _)| *k == kind)
-                .map(|(_, _, r)| r)
-                .collect();
-            rects.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
-            rects
-        };
         match *step {
-            TestInput::TapButton(index) => {
-                let rects = by_kind(CompKind::Tap);
-                let rect = rects[index];
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                interp.dispatch_events(&[
-                    InputEvent {
-                        kind: EventKind::PointerDown,
-                        pos,
-                        time_ms,
-                        ..InputEvent::default()
-                    },
-                    InputEvent {
-                        kind: EventKind::PointerUp,
-                        pos,
-                        time_ms: time_ms + 8,
-                        ..InputEvent::default()
-                    },
-                ]);
-            }
-            TestInput::Toggle { idx } => {
-                let rects = by_kind(CompKind::Tap);
-                let rect = rects[idx];
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                interp.dispatch_events(&[
-                    InputEvent {
-                        kind: EventKind::PointerDown,
-                        pos,
-                        time_ms,
-                        ..InputEvent::default()
-                    },
-                    InputEvent {
-                        kind: EventKind::PointerUp,
-                        pos,
-                        time_ms: time_ms + 8,
-                        ..InputEvent::default()
-                    },
-                ]);
+            TestInput::TapButton(index) | TestInput::Toggle { idx: index } => {
+                session.press(session.places(Handled::Tap)[index]);
             }
             TestInput::Type { field, text } => {
-                let rects = by_kind(CompKind::TextInput);
-                let rect = rects[field];
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                let mut events = vec![
-                    InputEvent {
-                        kind: EventKind::PointerDown,
-                        pos,
-                        time_ms,
-                        ..InputEvent::default()
-                    },
-                    InputEvent {
-                        kind: EventKind::PointerUp,
-                        pos,
-                        time_ms: time_ms + 5,
-                        ..InputEvent::default()
-                    },
-                    InputEvent {
-                        kind: EventKind::KeyDown,
-                        mods: shortcut,
-                        payload: Some(InputPayload::Key("a".to_owned())),
-                        time_ms: time_ms + 10,
-                        ..InputEvent::default()
-                    },
-                    InputEvent {
-                        kind: EventKind::KeyDown,
-                        payload: Some(InputPayload::Key("Backspace".to_owned())),
-                        time_ms: time_ms + 15,
-                        ..InputEvent::default()
-                    },
-                ];
-                if !text.is_empty() {
-                    events.push(InputEvent {
-                        kind: EventKind::TextInput,
-                        payload: Some(InputPayload::Key(text.to_owned())),
-                        time_ms: time_ms + 20,
-                        ..InputEvent::default()
-                    });
-                }
-                interp.dispatch_events(&events);
+                session.retype(session.places(Handled::TextInput)[field], text);
             }
             TestInput::Submit { field } => {
-                let rects = by_kind(CompKind::TextInput);
-                let rect = rects[field];
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                interp.dispatch_events(&[
-                    InputEvent {
-                        kind: EventKind::PointerDown,
-                        pos,
-                        time_ms,
-                        ..InputEvent::default()
-                    },
-                    InputEvent {
-                        kind: EventKind::PointerUp,
-                        pos,
-                        time_ms: time_ms + 5,
-                        ..InputEvent::default()
-                    },
-                    InputEvent {
-                        kind: EventKind::KeyDown,
-                        payload: Some(InputPayload::Key("Enter".to_owned())),
-                        time_ms: time_ms + 10,
-                        ..InputEvent::default()
-                    },
-                ]);
+                session.submit(session.places(Handled::TextInput)[field]);
             }
             TestInput::Slide { slider, ratio } => {
-                let rects = by_kind(CompKind::PointerDrag);
-                let rect = rects[slider];
-                #[allow(clippy::cast_possible_truncation)]
-                let pos = (rect.x + rect.w * ratio as f32, rect.y + rect.h / 2.0);
-                interp.dispatch_events(&[
-                    InputEvent {
-                        kind: EventKind::PointerDown,
-                        pos,
-                        time_ms,
-                        ..InputEvent::default()
-                    },
-                    InputEvent {
-                        kind: EventKind::PointerUp,
-                        pos,
-                        time_ms: time_ms + 8,
-                        ..InputEvent::default()
-                    },
-                ]);
+                session.slide(session.places(Handled::PointerDrag)[slider], ratio);
             }
         }
-        render(&mut interp, &mut output);
+        output.push_str(&session.labels());
     }
-    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    session.assert_no_errors();
     output
 }
 
@@ -2929,33 +2574,8 @@ fn parity_inputs(name: &str, source: &str, host: &str, steps: &[TestInput<'_>]) 
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let expected = interpreted_inputs(&project.0, steps);
-        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), host).unwrap();
-        fs::remove_file(project.0.join("main.byd")).unwrap();
-        fs::remove_file(project.0.join("byard.toml")).unwrap();
-        let exe = project
-            .0
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let native = Command::new(&exe).arg(edition).output().unwrap();
-        assert!(
-            native.status.success(),
-            "{}",
-            String::from_utf8_lossy(&native.stderr)
-        );
-        assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+        let expected = interpreted_inputs(&project, steps);
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
     }
 }
 
@@ -3390,65 +3010,26 @@ enum EffectStep {
     Advance(u64),
 }
 
-fn interpreted_effects(dir: &Path, wall_clock: Option<&str>, steps: &[EffectStep]) -> String {
-    use byard_compiler::interp::events::EventKind as CompKind;
-    use byard_core::platform::{EventKind, InputEvent};
-    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let mut interp = Interpreter::new();
-    interp.use_virtual_timers();
+/// The labels of a program before the first step and after each, its timers
+/// following the steps' own clock.
+fn interpreted_effects(
+    project: &Project,
+    wall_clock: Option<&str>,
+    steps: &[EffectStep],
+) -> String {
+    let mut session = project.interpreted();
     if let Some(iso) = wall_clock {
-        interp.set_wall_clock(iso).unwrap();
+        session.interp.set_wall_clock(iso).unwrap();
     }
-    interp.set_now_ms(0);
-    interp.load_views(&program.views);
-    let root = &program.views[0];
-    let tree = interp.lower_view(root, &["Main"]);
-    let mut output = String::new();
-    let mut current_ms = 0_u64;
-
-    let render = |interp: &mut Interpreter, output: &mut String| {
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 800.0, 600.0);
-        for text in frame.texts() {
-            output.push_str(&text.text);
-            output.push('\n');
-        }
-    };
-
-    render(&mut interp, &mut output);
+    let mut output = session.labels();
     for step in steps {
         match *step {
-            EffectStep::Tap(idx) => {
-                let mut targets: Vec<_> = interp
-                    .router
-                    .handler_rects()
-                    .into_iter()
-                    .filter(|(_, kind, _)| matches!(kind, CompKind::Tap))
-                    .collect();
-                targets.sort_by(|a, b| a.2.y.total_cmp(&b.2.y).then(a.2.x.total_cmp(&b.2.x)));
-                let (_, _, rect) = targets[idx];
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                let event = |kind, offset| InputEvent {
-                    kind,
-                    pos,
-                    time_ms: current_ms + offset,
-                    ..InputEvent::default()
-                };
-                interp.dispatch_events(&[
-                    event(EventKind::PointerDown, 0),
-                    event(EventKind::PointerUp, 8),
-                ]);
-            }
-            EffectStep::Advance(ms) => {
-                current_ms = ms;
-                interp.set_now_ms(u32::try_from(ms).unwrap());
-            }
+            EffectStep::Tap(index) => session.press(session.places(Handled::Tap)[index]),
+            EffectStep::Advance(ms) => session.advance(ms),
         }
-        render(&mut interp, &mut output);
+        output.push_str(&session.labels());
     }
-    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    session.assert_no_errors();
     output
 }
 
@@ -3524,34 +3105,9 @@ fn main() {{
             "{name} ({edition}): {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let expected = interpreted_effects(&project.0, wall_clock, steps);
-        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), &host).unwrap();
-        fs::remove_file(project.0.join("main.byd")).unwrap();
-        fs::remove_file(project.0.join("byard.toml")).unwrap();
-        let exe = project
-            .0
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            build.status.success(),
-            "{name} ({edition}) rustc failed:\n{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let native = Command::new(&exe).arg(edition).output().unwrap();
-        assert!(
-            native.status.success(),
-            "{name} ({edition}) run failed:\n{}",
-            String::from_utf8_lossy(&native.stderr)
-        );
+        let expected = interpreted_effects(&project, wall_clock, steps);
         assert_eq!(
-            String::from_utf8(native.stdout).unwrap(),
+            project.printed(&result.stdout, &host, edition),
             expected,
             "{name} ({edition}) parity mismatch"
         );
@@ -3914,7 +3470,7 @@ View Main() {
 "#,
     )
     .unwrap();
-    assert_eq!(interpreted(&project.0, 1, false, &[]), "5\n5\nGo\n");
+    assert_eq!(interpreted(&project, 1, false, &[]), "5\n5\nGo\n");
     let output = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
         .args(["build", "--emit-rust"])
         .arg(&project.0)
@@ -4377,148 +3933,28 @@ enum NavStep<'a> {
     Advance(u64),
 }
 
-fn dispatch_nav_step(
-    interp: &mut Interpreter,
-    step: NavStep<'_>,
-    current_ms: &mut u64,
-    shortcut: byard_core::platform::KeyModifiers,
-) {
-    use byard_compiler::interp::events::EventKind as CompKind;
-    use byard_core::platform::{EventKind, InputEvent, InputPayload};
-    let by_kind = |interp: &Interpreter, want: fn(&CompKind) -> bool| {
-        let mut rects: Vec<_> = interp
-            .router
-            .handler_rects()
-            .into_iter()
-            .filter(|(_, kind, _)| want(kind))
-            .map(|(_, _, rect)| rect)
-            .collect();
-        rects.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
-        rects
-    };
-    match step {
-        NavStep::Tap(idx) | NavStep::Toggle { tap: idx, .. } => {
-            let rects = by_kind(interp, |k| matches!(k, CompKind::Tap));
-            let rect = rects[idx];
-            let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-            interp.dispatch_events(&[
-                InputEvent {
-                    kind: EventKind::PointerDown,
-                    pos,
-                    time_ms: *current_ms,
-                    ..InputEvent::default()
-                },
-                InputEvent {
-                    kind: EventKind::PointerUp,
-                    pos,
-                    time_ms: *current_ms + 8,
-                    ..InputEvent::default()
-                },
-            ]);
-        }
-        NavStep::Type { field, text } => {
-            let rects = by_kind(interp, |k| matches!(k, CompKind::TextInput));
-            let rect = rects[field];
-            let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-            let mut events = vec![
-                InputEvent {
-                    kind: EventKind::PointerDown,
-                    pos,
-                    time_ms: *current_ms,
-                    ..InputEvent::default()
-                },
-                InputEvent {
-                    kind: EventKind::PointerUp,
-                    pos,
-                    time_ms: *current_ms + 5,
-                    ..InputEvent::default()
-                },
-                InputEvent {
-                    kind: EventKind::KeyDown,
-                    mods: shortcut,
-                    payload: Some(InputPayload::Key("a".to_owned())),
-                    time_ms: *current_ms + 10,
-                    ..InputEvent::default()
-                },
-                InputEvent {
-                    kind: EventKind::KeyDown,
-                    payload: Some(InputPayload::Key("Backspace".to_owned())),
-                    time_ms: *current_ms + 15,
-                    ..InputEvent::default()
-                },
-            ];
-            if !text.is_empty() {
-                events.push(InputEvent {
-                    kind: EventKind::TextInput,
-                    payload: Some(InputPayload::Key(text.to_owned())),
-                    time_ms: *current_ms + 20,
-                    ..InputEvent::default()
-                });
+/// The labels of a program before the first step and after each.
+/// `allow_unmatched` is for a script that takes a stack to a path none of its
+/// routes match, which the interpreter also reports.
+fn interpreted_nav(project: &Project, steps: &[NavStep<'_>], allow_unmatched: bool) -> String {
+    let mut session = project.interpreted();
+    let mut output = session.labels();
+    for step in steps {
+        match *step {
+            NavStep::Tap(index) | NavStep::Toggle { tap: index, .. } => {
+                session.press(session.places(Handled::Tap)[index]);
             }
-            interp.dispatch_events(&events);
+            NavStep::Type { field, text } => {
+                session.retype(session.places(Handled::TextInput)[field], text);
+            }
+            NavStep::Advance(ms) => session.advance(ms),
         }
-        NavStep::Advance(ms) => {
-            *current_ms = ms;
-            interp.set_now_ms(u32::try_from(ms).unwrap());
-        }
-    }
-}
-
-fn interpreted_nav(
-    dir: &Path,
-    steps: &[NavStep<'_>],
-    virtual_timers: bool,
-    allow_unmatched: bool,
-) -> String {
-    use byard_core::platform::KeyModifiers;
-    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let mut interp = Interpreter::new();
-    if virtual_timers {
-        interp.use_virtual_timers();
-        interp.set_now_ms(0);
-    }
-    interp.load_views(&program.views);
-    let root = &program.views[0];
-    let tree = interp.lower_view(root, &["Main"]);
-    let mut output = String::new();
-    let mut current_ms = 0_u64;
-    let shortcut = if cfg!(target_os = "macos") {
-        KeyModifiers {
-            meta: true,
-            ..KeyModifiers::default()
-        }
-    } else {
-        KeyModifiers {
-            ctrl: true,
-            ..KeyModifiers::default()
-        }
-    };
-    let render = |interp: &mut Interpreter, output: &mut String| {
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 800.0, 600.0);
-        for text in frame.texts() {
-            output.push_str(&text.text);
-            output.push('\n');
-        }
-    };
-    render(&mut interp, &mut output);
-    for &step in steps {
-        dispatch_nav_step(&mut interp, step, &mut current_ms, shortcut);
-        render(&mut interp, &mut output);
+        output.push_str(&session.labels());
     }
     if allow_unmatched {
-        assert!(
-            interp.errors().iter().all(|e| matches!(
-                e,
-                byard_compiler::diagnostics::CompileError::UnmatchedRoute { .. }
-            )),
-            "{:?}",
-            interp.errors()
-        );
+        session.assert_only_unmatched_routes();
     } else {
-        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        session.assert_no_errors();
     }
     output
 }
@@ -4619,7 +4055,6 @@ fn parity_nav(
     name: &str,
     source: &str,
     steps: &[NavStep<'_>],
-    virtual_timers: bool,
     allow_unmatched: bool,
     extra_checks: &str,
 ) {
@@ -4632,34 +4067,12 @@ fn parity_nav(
             "{name} ({edition}): {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let expected = interpreted_nav(&project.0, steps, virtual_timers, allow_unmatched);
-        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), &host).unwrap();
-        fs::remove_file(project.0.join("main.byd")).unwrap();
-        fs::remove_file(project.0.join("byard.toml")).unwrap();
-        let exe = project
-            .0
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            build.status.success(),
-            "{name} ({edition}) rustc failed:\n{}",
-            String::from_utf8_lossy(&build.stderr)
+        let expected = interpreted_nav(&project, steps, allow_unmatched);
+        assert_eq!(
+            project.printed(&result.stdout, &host, edition),
+            expected,
+            "{name} ({edition}) label mismatch"
         );
-        let native = Command::new(&exe).arg(edition).output().unwrap();
-        assert!(
-            native.status.success(),
-            "{name} ({edition}) run failed:\n{}",
-            String::from_utf8_lossy(&native.stderr)
-        );
-        let actual = String::from_utf8(native.stdout).unwrap();
-        assert_eq!(actual, expected, "{name} ({edition}) label mismatch");
     }
 }
 
@@ -4712,7 +4125,7 @@ View Book(id: Str, full: Str, bind path: Str) {
         NavStep::Tap(2), // Back to / (preserves count=1, draft="hi")
         NavStep::Tap(1), // Push /book/1 again (fresh likes=0!)
     ];
-    parity_nav("nav_push_pop", source, &steps, false, false, "");
+    parity_nav("nav_push_pop", source, &steps, false, "");
 }
 
 #[test]
@@ -4780,7 +4193,7 @@ View Main() {
         NavStep::Tap(2), // replace -> /done (replaces /book/9)
         NavStep::Tap(0), // back -> /book (skipped /books and /book/9!)
     ];
-    parity_nav("nav_replace_prefix", source, &steps, false, false, "");
+    parity_nav("nav_replace_prefix", source, &steps, false, "");
 }
 
 #[test]
@@ -4851,7 +4264,7 @@ View HomeStack(bind homePath: Str) {
         NavStep::Tap(4),                     // back to / (root still 1!)
         NavStep::Tap(1),                     // tab -> settings (still on=true, settings=1!)
     ];
-    parity_nav("nav_tabs_nested", source, &steps, false, false, "");
+    parity_nav("nav_tabs_nested", source, &steps, false, "");
 }
 
 #[test]
@@ -4886,7 +4299,7 @@ View Main() {
         NavStep::Tap(0), // -> /still-missing (stays on Ok)
         NavStep::Tap(1), // back -> /
     ];
-    parity_nav("nav_unmatched", source, &steps, false, true, "");
+    parity_nav("nav_unmatched", source, &steps, true, "");
 }
 
 #[test]
@@ -4935,7 +4348,7 @@ View Tracked(name: Str, bind log: Str) {
         NavStep::Advance(500), // only root ticks -> 2
         NavStep::Tap(0),       // push /a again (fresh ticks=0!)
     ];
-    parity_nav("nav_lifecycle_timers", source, &steps, true, false, "");
+    parity_nav("nav_lifecycle_timers", source, &steps, false, "");
 }
 
 #[test]
@@ -4959,7 +4372,7 @@ View Main() {
         NavStep::Tap(0), // -> /2 (depth 2, allowed)
         NavStep::Tap(1), // -> /3 (refused, reflected back to /2)
     ];
-    parity_nav("nav_max_depth", source, &steps, false, false, "");
+    parity_nav("nav_max_depth", source, &steps, false, "");
 }
 
 #[test]
@@ -5093,7 +4506,7 @@ View Item(id: Str) {
         NavStep::Tap(5),
         NavStep::Tap(4),
     ];
-    parity_nav("nav_one_action", source, &steps, false, false, "");
+    parity_nav("nav_one_action", source, &steps, false, "");
 }
 
 /// A component that moves its caller's stack, two containers on one `var`,
@@ -5174,7 +4587,7 @@ View Card(name: Str) {
         NavStep::Tap(5),
         NavStep::Tap(2),
     ];
-    parity_nav("nav_rows", source, &steps, false, false, "");
+    parity_nav("nav_rows", source, &steps, false, "");
 }
 
 #[test]
@@ -5203,7 +4616,7 @@ View Main() {
     let steps = [0, 1, 2, 3, 4].map(EffectStep::Tap);
     let project = Project::new("action-braces-shown");
     assert!(project.emit("2027", source).status.success());
-    let shown = interpreted_effects(&project.0, None, &steps);
+    let shown = interpreted_effects(&project, None, &steps);
     let numbers = [
         "0  5",
         "2  5",
@@ -5265,7 +4678,7 @@ View Cell(i: Int, bind n: Int, bind log: Str) {
         NavStep::Tap(4),
         NavStep::Tap(0),
     ];
-    parity_nav("fresh_lets", source, &steps, false, false, "");
+    parity_nav("fresh_lets", source, &steps, false, "");
 }
 
 #[test]
@@ -5317,7 +4730,7 @@ View Counter(start: Int) {
 }
 "#;
     let steps = [1, 2, 0, 1, 4, 0, 1, 5].map(NavStep::Tap);
-    parity_nav("state_after_branch", source, &steps, false, false, "");
+    parity_nav("state_after_branch", source, &steps, false, "");
 }
 
 #[test]
@@ -5348,7 +4761,7 @@ View Bar(at: Str, done: Fn() = none, add: Fn(Int, Str) = none, one: Fn(Int) = no
 }
 "#;
     let steps = [1, 0, 1, 2, 3, 4, 5, 5, 7, 6, 7, 8, 9, 10, 11, 0].map(NavStep::Tap);
-    parity_nav("callback_forms", source, &steps, false, false, "");
+    parity_nav("callback_forms", source, &steps, false, "");
 }
 
 #[test]
@@ -5376,7 +4789,7 @@ View Inner(label: Str, go: Fn(Int), tell: Fn(Str), other: Fn()) {
 }
 "#;
     let steps = [0, 1, 2, 1, 1, 0, 2].map(NavStep::Tap);
-    parity_nav("callback_chain", source, &steps, false, false, "");
+    parity_nav("callback_chain", source, &steps, false, "");
 }
 
 #[test]
@@ -5405,7 +4818,7 @@ View Cell(name: Str, at: Int, gone: Fn(), add: Fn(Int, Str)) {
 }
 "#;
     let steps = [1, 3, 5, 0, 3, 1, 2, 0].map(NavStep::Tap);
-    parity_nav("callback_rows", source, &steps, false, false, "");
+    parity_nav("callback_rows", source, &steps, false, "");
 }
 
 #[test]
@@ -5463,7 +4876,7 @@ View Detail(id: Str, drop: Fn(), say: Fn(Str)) {
         NavStep::Tap(1),
         NavStep::Advance(2000),
     ];
-    parity_nav("callback_screens", source, &steps, true, false, "");
+    parity_nav("callback_screens", source, &steps, false, "");
 }
 
 #[test]
@@ -5604,7 +5017,7 @@ View Flip(set: Fn(Bool)) {
         NavStep::Toggle { tap: 2, ctrl: 0 },
         NavStep::Tap(1),
     ];
-    parity_nav("callback_fields", source, &steps, false, false, "");
+    parity_nav("callback_fields", source, &steps, false, "");
 }
 
 #[test]
@@ -5655,7 +5068,7 @@ View Named(pre: Str = "p", fmt: Fn(Int) -> Str, own: Fn(Int) -> Str = {|x| pre +
 View Wrap(fmt: Fn(Int) -> Str) { Column { Named(fmt: fmt)  Named(fmt: {|x| "[{fmt(x)}]" }, own: fmt) } }
 "#;
     let steps = [0, 3, 4, 1, 2, 5, 0].map(NavStep::Tap);
-    parity_nav("callback_values", source, &steps, false, false, "");
+    parity_nav("callback_values", source, &steps, false, "");
 }
 
 #[test]
@@ -5692,7 +5105,7 @@ View Form(u: U, at: Int, name: Fn(Str), tags: Fn(List<Str>), whole: Fn(U), maybe
 }
 "#;
     let steps = [0, 1, 2, 3, 0, 4, 1].map(NavStep::Tap);
-    parity_nav("callback_arguments", source, &steps, false, false, "");
+    parity_nav("callback_arguments", source, &steps, false, "");
 }
 
 #[test]
@@ -5731,7 +5144,7 @@ View Press(label: Str, go: Fn(Int)) {
 }
 "#;
     let steps = [0, 1, 2, 3, 0, 3].map(NavStep::Tap);
-    parity_nav("callback_lists", source, &steps, false, false, "");
+    parity_nav("callback_lists", source, &steps, false, "");
 }
 
 #[test]
@@ -5759,7 +5172,7 @@ View Bar(ready: Bool, fmt: Fn(Int) -> Str = none, pick: Fn(Int) -> Int = none) {
 }
 "#;
     let steps = [0, 1, 2, 3, 3, 2, 3].map(NavStep::Tap);
-    parity_nav("callback_given", source, &steps, false, false, "");
+    parity_nav("callback_given", source, &steps, false, "");
 }
 
 #[test]
@@ -5993,67 +5406,14 @@ fn main() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let manifest = byard_project::manifest::Manifest::discover(Some(&project.0)).unwrap();
-        let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-        let mut interp = Interpreter::new();
-        interp.load_views(&program.views);
-        let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
-        let Some(root) = byard_compiler::parser::ast::root_view(&program.views) else {
-            panic!("missing root view");
-        };
-        let tree = interp.lower_view(root, &known);
-        let mut expected = String::new();
-        for turn in 0..3 {
-            if turn != 0 {
-                use byard_compiler::interp::events::EventKind as CompKind;
-                use byard_core::platform::{EventKind, InputEvent};
-                let mut targets: Vec<_> = interp
-                    .router
-                    .handler_rects()
-                    .into_iter()
-                    .filter(|(_, kind, _)| matches!(kind, CompKind::Tap))
-                    .collect();
-                targets.sort_by(|a, b| a.2.y.total_cmp(&b.2.y));
-                let rect = targets[0].2;
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                let event = |kind, offset| InputEvent {
-                    kind,
-                    pos,
-                    time_ms: 100 * turn as u64 + offset,
-                    ..InputEvent::default()
-                };
-                interp.dispatch_events(&[
-                    event(EventKind::PointerDown, 0),
-                    event(EventKind::PointerUp, 8),
-                ]);
-            }
-            interp.tick();
-            let mut frame = RenderFrame::new();
-            interp.render(&tree, &mut frame, 800.0, 600.0);
-            for text in frame.texts() {
-                expected.push_str(&text.text);
-                expected.push('\n');
-            }
+        let mut session = project.interpreted();
+        let mut expected = session.labels();
+        for _ in 1..3 {
+            session.press(session.places(Handled::Tap)[0]);
+            expected.push_str(&session.labels());
         }
-        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
-        fs::write(project.0.join("native.rs"), &result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), host).unwrap();
-        let exe = project
-            .0
-            .join(format!("checked{}", std::env::consts::EXE_SUFFIX));
-        let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&built.stderr);
-        assert!(built.status.success(), "{stderr}");
-        let ran = Command::new(exe).output().unwrap();
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        assert!(ran.status.success(), "{stderr}");
-        assert_eq!(String::from_utf8(ran.stdout).unwrap(), expected);
+        session.assert_no_errors();
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
     }
 }
 
@@ -6113,49 +5473,13 @@ fn main() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let manifest = byard_project::manifest::Manifest::discover(Some(&project.0)).unwrap();
-        let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-        let mut interp = Interpreter::new();
-        interp.load_views(&program.views);
-        let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
-        let Some(root) = byard_compiler::parser::ast::root_view(&program.views) else {
-            panic!("missing root view");
-        };
-        let tree = interp.lower_view(root, &known);
-        let mut expected = String::new();
-        for turn in 0..3 {
-            if turn != 0 {
-                use byard_compiler::interp::events::EventKind as CompKind;
-                use byard_core::platform::{EventKind, InputEvent};
-                let mut targets: Vec<_> = interp
-                    .router
-                    .handler_rects()
-                    .into_iter()
-                    .filter(|(_, kind, _)| matches!(kind, CompKind::Tap))
-                    .collect();
-                targets.sort_by(|a, b| a.2.y.total_cmp(&b.2.y));
-                let rect = targets[0].2;
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                let event = |kind, offset| InputEvent {
-                    kind,
-                    pos,
-                    time_ms: 100 * turn as u64 + offset,
-                    ..InputEvent::default()
-                };
-                interp.dispatch_events(&[
-                    event(EventKind::PointerDown, 0),
-                    event(EventKind::PointerUp, 8),
-                ]);
-            }
-            interp.tick();
-            let mut frame = RenderFrame::new();
-            interp.render(&tree, &mut frame, 800.0, 600.0);
-            for text in frame.texts() {
-                expected.push_str(&text.text);
-                expected.push('\n');
-            }
+        let mut session = project.interpreted();
+        let mut expected = session.labels();
+        for _ in 1..3 {
+            session.press(session.places(Handled::Tap)[0]);
+            expected.push_str(&session.labels());
         }
-        let errors = interp.errors();
+        let errors = session.interp.errors();
         assert!(
             !errors.is_empty()
                 && errors.iter().all(|e| matches!(
@@ -6164,23 +5488,6 @@ fn main() {
                 )),
             "{errors:?}"
         );
-        fs::write(project.0.join("native.rs"), &result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), host).unwrap();
-        let exe = project
-            .0
-            .join(format!("checked{}", std::env::consts::EXE_SUFFIX));
-        let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&built.stderr);
-        assert!(built.status.success(), "{stderr}");
-        let ran = Command::new(exe).output().unwrap();
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        assert!(ran.status.success(), "{stderr}");
-        assert_eq!(String::from_utf8(ran.stdout).unwrap(), expected);
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
     }
 }

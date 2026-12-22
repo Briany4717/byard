@@ -1,0 +1,28 @@
+// Integer overflow wraps in 2026 and stops at the end from 2027 on.
+//# tap: Up
+//# tap: Up
+//# tap: Down
+//# tap: Down
+//# tap: Down
+//# tap: Item
+//# tap: Item
+type Box_ = { n: Int }
+
+View Main() {
+    var n = 9223372036854775806
+    var xs = [9223372036854775806]
+    var box: Box_ = { n: 9223372036854775807 }
+    Column {
+        Text("{n} {xs[0]} {box.n}")
+        Button("Up") => n += 1
+        Button("Down") => {
+            n -= 9223372036854775807
+            n -= 9223372036854775807
+        }
+        Button("Item") => {
+            xs[0] += 1
+            box.n++
+        }
+        Text("{n + 1} {n * 2} {-n} {xs.sum()}")
+    }
+}

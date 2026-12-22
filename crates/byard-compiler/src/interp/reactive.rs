@@ -364,6 +364,10 @@ pub struct ReactiveCtx {
     write_log: Option<Vec<SignalId>>,
     /// The signals that are fields of the record another holds.
     fields: Vec<FieldSignal>,
+    /// The signals whose changes are asked about, and whether one has changed
+    /// since it was asked last, between [`watch_changes`](Self::watch_changes)
+    /// on and off.
+    watched: Option<(Vec<SignalId>, bool)>,
     /// What was read since [`start_read_log`](Self::start_read_log), `None`
     /// when nobody is listening.
     read_log: Option<(Vec<SignalId>, Vec<ScopeId>)>,
@@ -865,9 +869,39 @@ impl ReactiveCtx {
         }
         self.seq += 1;
         let cell = &mut self.signals[sig.0 as usize];
+        if let Some((watched, changed)) = &mut self.watched {
+            // Told apart by what is written of them: `-0.0` is not `0.0`, and
+            // `NaN` is itself.
+            *changed |= watched.contains(&sig)
+                && format!("{:?}", cell.value.value()) != format!("{:?}", value.value());
+        }
         cell.value = value;
         cell.written = self.seq;
         self.mark(sig);
+    }
+
+    /// Starts or stops noticing writes that change a watched signal.
+    pub(super) fn watch_changes(&mut self, on: bool) {
+        self.watched = on.then(Default::default);
+    }
+
+    /// Watches `sig`, while changes are noticed.
+    pub(super) fn watch_signal(&mut self, sig: SignalId) {
+        if let Some((watched, _)) = &mut self.watched {
+            watched.push(sig);
+        }
+    }
+
+    /// The signals watched, in the order they were made.
+    pub(super) fn watched(&self) -> &[SignalId] {
+        self.watched.as_ref().map_or(&[], |(watched, _)| watched)
+    }
+
+    /// Whether a watched signal changed since the last call.
+    pub(super) fn take_changed(&mut self) -> bool {
+        self.watched
+            .as_mut()
+            .is_some_and(|(_, changed)| std::mem::take(changed))
     }
 
     /// Starts recording the signals and memos read, until

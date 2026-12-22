@@ -1,0 +1,38 @@
+// `every` and `after`: due, late, stopped with their scope and armed again.
+//# wait: 99
+//# wait: 1
+//# wait: 250
+//# wait: 50
+//# tap: Stop
+//# wait: 1000
+//# tap: Stop
+//# wait: 99
+//# wait: 1
+View Main() {
+    var running = true
+    var period = 300
+    var log = ""
+    after 400ms => log = log + "once "
+    every period * 2ms => log = log + "slow "
+    Column {
+        Button("Stop") => {
+            running = !running
+            period = 50
+        }
+        when running {
+            every 100ms => log = log + "t "
+            after 100ms => log = log + "a "
+        }
+        for id in [1, 2] key id { Tick(id, bind log: log) }
+        Text(log)
+    }
+}
+
+View Tick(id: Int, bind log: Str) {
+    var n = 0
+    every id * 150ms => {
+        n += 1
+        log = "{log}{id}.{n} "
+    }
+    Text("{id}: {n}")
+}

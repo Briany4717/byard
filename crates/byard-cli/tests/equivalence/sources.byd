@@ -1,0 +1,12 @@
+// Text: escapes, characters of more than one byte, and quotes in labels.
+//# tap: "é" {n}
+View Main() {
+    var n = 0
+    Column {
+        Text("tab\tnew\nline \\ \"quoted\" \{n\} {n}")
+        Text("日本 🇪🇸 é e\u{301}")
+        Text("")
+        Button("\"é\" \{n\}") => n += 1
+        Text("{"in {"side {n}"}"}")
+    }
+}

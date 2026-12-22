@@ -1,0 +1,47 @@
+// `TextField`: typing, handlers, a record's field and a row's own state.
+//# append: 0 héllo
+//# append: 0  you
+//# submit: 0
+//# clear: 0
+//# append: 1 x
+//# append: 2 off
+//# tap: Lock
+//# append: 0 no
+type Form = { name: Str, note: Str }
+
+View Main() {
+    var query = "a"
+    var form: Form = { name: "n", note: "" }
+    var log = ""
+    var locked = false
+    Column {
+        TextField #[
+            bind: query,
+            placeholder: "Find {form.name}",
+            disabled: locked,
+            change(next) => log = "{log}c{next}",
+            submit(now) => log = "{log}s{now}",
+        ]
+        TextField #[
+            bind: form.name,
+            width: 200,
+            height: 30,
+            size: 18,
+            color: 0x112233,
+            input(v) => form.note = v + "!",
+        ]
+        TextField #[bind: form.note, disabled: true]
+        Button("Lock") => locked = !locked
+        for row in ["p", "q"] key row { Field(row) }
+        Text("{query} {form.name} {form.note}")
+        Text(log)
+    }
+}
+
+View Field(name: Str) {
+    var text = name
+    Row {
+        TextField #[bind: text, submit(now) => text = now.contains("7") ? "" : now]
+        Text("{name}={text}")
+    }
+}

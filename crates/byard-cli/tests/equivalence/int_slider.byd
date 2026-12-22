@@ -1,0 +1,15 @@
+// A `Slider` on an `Int` gives whole numbers.
+//# slide: 0 0.37
+//# slide: 0 0.95
+//# slide: 1 0.4
+//# tap: Half
+View Main() {
+    var n = 1
+    var stepped = 0
+    Column {
+        Slider #[bind: n, min: 0.0, max: 9.0]
+        Slider #[bind: stepped, min: 0.0, max: 100.0, step: 10.0]
+        Button("Half") => n = n / 2
+        Text("{n} {n / 2} {n + 1} {stepped}")
+    }
+}

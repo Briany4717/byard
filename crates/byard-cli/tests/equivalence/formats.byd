@@ -1,0 +1,22 @@
+// Interpolation formats: decimals, thousands, percentages, width and fill.
+//# tap: Next
+//# tap: Next
+//# tap: Next
+View Main() {
+    var n = 1234567
+    var x = 0.125
+    var on = true
+    var word = "né"
+    Column {
+        Button("Next") => {
+            n = n / -1000
+            x = x * -1000.5
+            on = !on
+            word = word + "·"
+        }
+        Text("{n:,} {n:.1} {n:,.2} {n:%} {n:12} {n:012}")
+        Text("{x:.0} {x:.2} {x:,.1} {x:%} {x:.1%} {x:9.2} {x:09.2}")
+        Text("[{n:<12}] [{n:>12}] [{n:^12}] [{n:*^12}] [{x:_<9.1}]")
+        Text("[{word:6}] [{word:>6}] [{word:-^6}] [{on:7}] [{on:>7}] [{on:.2}]")
+    }
+}

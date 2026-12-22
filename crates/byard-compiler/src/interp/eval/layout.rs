@@ -521,8 +521,8 @@ impl Interpreter {
         self.measure_targets.clear();
         self.elem_uids.clear();
         self.elem_value_states.clear();
-        if let Some(records) = &mut self.layout_records {
-            records.clear();
+        if let Some(log) = &mut self.layout_records {
+            log.restart();
         }
         // Expand reactive `when`/`for` at the root, then build each concrete node.
         let root_children = self.build_children(tree, pools, flat_ids);
@@ -1662,6 +1662,7 @@ impl Interpreter {
         let attrs: &[Attr] = &attrs;
         let typo_size = self.eval_typo_size(attrs);
         let font_size = self.text_font_size(attrs, typo_size);
+        self.record_text(attrs, content, font_size);
         // RFC-0005 default text wrap: `wrap` defaults to `true`. A
         // wrapping `Text` becomes a measured leaf that the atlas sizes to
         // the width its parent offers during layout (via the shared
@@ -1765,6 +1766,7 @@ impl Interpreter {
                     flat_ids.push(id);
                     return Ok(id);
                 };
+                let opened = self.record_open();
                 let mut screen_ids = Vec::with_capacity(p.live.len());
                 let mut temp_flat = Vec::new();
                 for screen in &p.live {
@@ -1782,6 +1784,7 @@ impl Interpreter {
                     screen_ids.push(screen_id);
                 }
                 let style = self.eval_container_style("NavStack", &p.attrs);
+                self.record_close(opened, "Box", &p.attrs, &style, 0);
                 let id = self.atlas.add_container(style, &screen_ids)?;
                 flat_ids.push(id);
                 flat_ids.extend(temp_flat);
@@ -1794,6 +1797,7 @@ impl Interpreter {
                 // so they are reactive (and animatable) like any other value.
                 let grow = self.eval_float_prop(attrs, "grow").unwrap_or(1.0) as f32;
                 let basis = self.eval_float_prop(attrs, "basis").unwrap_or(0.0) as f32;
+                self.record_spacer(grow, basis);
                 let id = self.atlas.add_flex_leaf(grow, basis)?;
                 flat_ids.push(id);
                 Ok(id)
@@ -2176,6 +2180,7 @@ impl Interpreter {
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
+        self.record_control(name.as_str(), attrs, states.bound_sig);
         // Value widgets are leaf nodes with intrinsic default sizes.
         match name.as_str() {
             "Toggle" => {
@@ -2320,6 +2325,7 @@ impl Interpreter {
             return self.build_zstack(attrs, states, children, pools, flat_ids);
         }
         let parent = flat_ids.len();
+        let opened = self.record_open();
         // RFC-0018: expand reactive `when`/`for` children before layout.
         let child_ids = self.build_children(children, pools, flat_ids);
         // RFC-0061: with the children built, this container's place in the build
@@ -2327,37 +2333,13 @@ impl Interpreter {
         // <state>` blocks can move its layout properties.
         let attrs = self.with_layout_states(name.as_str(), attrs, states);
         let style = self.eval_container_style(name.as_str(), &attrs);
-        if self.layout_records.is_some() && matches!(name.as_str(), "Box" | "Column" | "Row") {
-            let bg = self.eval_color_prop(&attrs, "bg");
-            let radii = self.resolve_radii(&attrs, "radius");
-            let record = format!(
-                "{name} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?} bg={:?} radii={radii:?}",
-                style.direction == byard_core::atlas::layout::FlexDir::Row,
-                style.width,
-                style.height,
-                style.gap,
-                [
-                    style.padding.top,
-                    style.padding.right,
-                    style.padding.bottom,
-                    style.padding.left
-                ],
-                [
-                    style.margin.top,
-                    style.margin.right,
-                    style.margin.bottom,
-                    style.margin.left
-                ],
-                style.align,
-                style.justify,
-                style.grow,
-                style.basis,
-                bg.map(super::intrinsics::color_rgba_auto),
-            );
-            if let Some(records) = &mut self.layout_records {
-                records.push(record);
-            }
-        }
+        self.record_close(
+            opened,
+            name.as_str(),
+            &attrs,
+            &style,
+            self.atlas.next_build_slot(),
+        );
         let id = self.atlas.add_container(style, &child_ids)?;
         // A collapsing header's height is what it was written as: its measure
         // may not squeeze it when the content below is taller than the view

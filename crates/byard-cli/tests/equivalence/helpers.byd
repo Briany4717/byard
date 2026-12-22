@@ -1,0 +1,19 @@
+// File-level functions, constants and what they call.
+//# tap: Next
+//# tap: Next
+let BASE = 10
+let NAMES = ["zero", "one", "two"]
+
+fn twice(n: Int) -> Int => n * 2
+fn four(n: Int) -> Int => twice(twice(n))
+fn name_of(n: Int) -> Str => NAMES[n] ?? "#{n}"
+fn mix(a: Float, b: Float, t: Float) -> Float => a + (b - a) * t
+fn sign(n: Int) -> Str => n > 0 ? "+" : n < 0 ? "-" : "0"
+
+View Main() {
+    var n = 1
+    Column {
+        Text("{twice(n)} {four(n) + BASE} {name_of(n)} {mix(0.0, 10.0, n / 4.0)} {sign(n - 2)}")
+        Button("Next") => n = twice(n)
+    }
+}

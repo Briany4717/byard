@@ -9,7 +9,7 @@
 {head}<style>
 html, body { margin: 0; height: 100%; overflow: hidden; {light} }
 @media (prefers-color-scheme: dark) { html, body { {dark} } }
-canvas { display: block; width: 100%; height: 100% }
+canvas { display: block; width: 100%; height: 100%; outline: 0 }
 p { margin: 2rem; font: 1rem/1.5 system-ui, sans-serif }
 </style>
 <link rel="preload" href="byard_web_bg.wasm?{build}" as="fetch" crossorigin>
@@ -17,7 +17,7 @@ p { margin: 2rem; font: 1rem/1.5 system-ui, sans-serif }
 <script type="module" src="byard.js?{build}"></script>
 </head>
 <body>
-<canvas data-byard="app.byweb?{build}" aria-label="{title}"></canvas>
+<canvas data-byard="app.byweb?{build}" aria-label="{title}" tabindex="0" autofocus></canvas>
 <noscript><p>{title} needs JavaScript.</p></noscript>
 </body>
 </html>

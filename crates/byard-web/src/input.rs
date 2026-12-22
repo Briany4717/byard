@@ -6,7 +6,7 @@ use byard_core::{
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::wasm_bindgen;
-use web_sys::{KeyboardEvent, MouseEvent, PointerEvent, WheelEvent};
+use web_sys::{KeyboardEvent, MouseEvent, PointerEvent, WheelEvent, Window};
 
 #[wasm_bindgen]
 extern "C" {
@@ -87,16 +87,36 @@ fn modifiers(event: &MouseEvent) -> KeyModifiers {
 
 /// The modifiers held during a key event.
 pub(crate) fn key_modifiers(event: &KeyboardEvent) -> KeyModifiers {
+    // Windows holds `Ctrl` and `Alt` down for `AltGr`, which types.
+    let types = event.get_modifier_state("AltGraph");
     KeyModifiers {
         shift: event.shift_key(),
-        ctrl: event.ctrl_key(),
-        alt: event.alt_key(),
+        ctrl: event.ctrl_key() && !types,
+        alt: event.alt_key() && !types,
         meta: event.meta_key(),
     }
 }
 
+/// Whether pressing `key` with `mods` types it. On a Mac `Option` does: it is
+/// what `@` and `|` are typed with on half of its keyboards.
+pub(crate) fn types(key: &str, mods: KeyModifiers) -> bool {
+    key.chars().count() == 1
+        && !mods.ctrl
+        && !mods.meta
+        && (!mods.alt || byard_core::keyboard::is_mac())
+}
+
+/// Whether the keyboard in front of this browser is a Mac's, or a phone's or
+/// tablet's that acts like one.
+pub(crate) fn is_mac(window: &Window) -> bool {
+    let platform = window.navigator().platform().unwrap_or_default();
+    ["Mac", "iPhone", "iPad"]
+        .iter()
+        .any(|name| platform.starts_with(name))
+}
+
 /// An event of the page's one surface.
-pub(crate) fn event(
+fn event(
     kind: EventKind,
     at: (f32, f32),
     delta: (f32, f32),
@@ -104,6 +124,15 @@ pub(crate) fn event(
     mods: KeyModifiers,
 ) -> InputEvent {
     InputEvent::new(SurfaceId::MAIN, kind, at, delta, payload, now_ms(), mods)
+}
+
+/// An event with no place on the canvas.
+pub(crate) fn plain(
+    kind: EventKind,
+    payload: Option<InputPayload>,
+    mods: KeyModifiers,
+) -> InputEvent {
+    event(kind, (0.0, 0.0), (0.0, 0.0), payload, mods)
 }
 
 /// The button a DOM event names, and its bit in `buttons`.

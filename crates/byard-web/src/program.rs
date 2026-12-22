@@ -12,7 +12,7 @@ use byard_core::frame::{RenderFrame, TargetId};
 use byard_core::relay::IoResult;
 use byard_core::render::TextureLost;
 use byard_core::time::Instant;
-use byard_core::{InputEvent, LogicRuntime};
+use byard_core::{Clipboard, EventKind, InputEvent, InputPayload, LogicRuntime};
 
 use crate::bundle::{Bundle, Sources};
 
@@ -41,8 +41,10 @@ impl Program {
         drawn_fields: crossbeam_channel::Receiver<u64>,
         assets: &str,
         size: Size,
+        clipboard: impl Clipboard + 'static,
     ) -> Self {
         let mut interp = Interpreter::new();
+        interp.set_clipboard(Box::new(clipboard));
         interp.set_dispatcher(dispatcher);
         interp.set_asset_root(assets);
         interp.set_vector_ack_receiver(drawn_fields);
@@ -69,6 +71,36 @@ impl Program {
         };
         program.tell_news();
         program
+    }
+
+    /// Whether the last key pressed was of use to the program.
+    pub(crate) fn took_key(&self) -> bool {
+        self.interp.took_key()
+    }
+
+    /// Whether Tab, or Shift+Tab when `reverse`, goes past the program.
+    pub(crate) fn leaves_by_tab(&self, reverse: bool) -> bool {
+        self.interp.tab_leaves(reverse)
+    }
+
+    /// Whether anything in the program has the focus.
+    pub(crate) fn has_focus(&self) -> bool {
+        self.interp.has_focus()
+    }
+
+    /// Takes the focus from what has it in the program.
+    pub(crate) fn release_focus(&mut self) {
+        self.interp.release_focus();
+    }
+
+    /// Whether a wheel or a pinch would do anything.
+    pub(crate) fn takes(&self, event: &InputEvent) -> bool {
+        match &event.payload {
+            Some(InputPayload::Wheel { precise, .. }) => {
+                self.interp.takes_wheel(event.pos, event.delta, *precise)
+            }
+            _ => event.kind == EventKind::Pinch && self.interp.takes_pinch(event.pos),
+        }
     }
 
     /// Brings the interpreter's clock to now. Before anything that may start

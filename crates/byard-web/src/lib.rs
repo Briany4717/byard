@@ -1,18 +1,24 @@
 //! The web target (RFC-0082): a byld program drawn on a `<canvas>` in a
 //! browser tab, by the same interpreter and the same engine as on the desktop.
 //!
-//! [`bundle`] is what `byard build --web` writes and the page reads, and
-//! [`site`] the files around it; they build on every target. The rest is the host, for `wasm32` only: it owns the
-//! canvas, turns DOM events into the engine's own, and calls the logic loop
-//! and the renderer in turn from one animation frame, asking for another only
-//! while there is something to do.
+//! [`bundle`] is what `byard build --web` writes and the page reads. The rest
+//! is the host, for `wasm32` only: it owns the canvas, turns DOM events into
+//! the engine's own, and calls the logic loop and the renderer in turn from
+//! one animation frame, asking for another only while there is something to
+//! do.
 
 pub mod bundle;
 
 #[cfg(target_family = "wasm")]
+mod cursor;
+#[cfg(target_family = "wasm")]
+mod field;
+#[cfg(target_family = "wasm")]
 mod input;
 #[cfg(target_family = "wasm")]
 mod listen;
+#[cfg(target_family = "wasm")]
+mod mirror;
 #[cfg(target_family = "wasm")]
 mod page;
 #[cfg(target_family = "wasm")]

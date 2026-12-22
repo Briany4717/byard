@@ -13,18 +13,30 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use byard_core::relay::{LogicLoop, Pace};
-use byard_core::{Engine, EventKind, InputEvent, InputPayload};
+use byard_core::time::{Duration, Instant};
+use byard_core::{
+    CursorIcon, Engine, EventKind, InputEvent, InputPayload, KeyModifiers, SurfaceId,
+    SurfaceVisibility,
+};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsError, JsValue, wasm_bindgen};
 use web_sys::{
-    Event, EventTarget, FocusEvent, HtmlCanvasElement, KeyboardEvent, PointerEvent, ResizeObserver,
-    ResizeObserverEntry, ResizeObserverSize, WheelEvent, Window,
+    Document, HtmlCanvasElement, HtmlElement, ResizeObserver, ResizeObserverEntry,
+    ResizeObserverSize, Window,
 };
 
 use crate::bundle::Bundle;
+use crate::cursor;
+use crate::field::{Field, Held};
 use crate::input::{self, Input};
 use crate::listen::Listener;
+use crate::mirror::Mirror;
 use crate::program::{Program, Size};
+
+mod hear;
+
+/// How often, at most, the mirror follows a program that keeps moving.
+const MIRROR_PACE: Duration = Duration::from_millis(250);
 
 thread_local! {
     /// The programs of this page, by number. A waker has to be `Send`, and a
@@ -51,15 +63,15 @@ impl App {
     /// Ends the program and gives back what it held: its listeners, its
     /// timers and its memory on the GPU. The canvas is left as it is.
     pub fn stop(self) {
-        let gone = PAGES.with(|pages| pages.borrow_mut().remove(&self.id));
-        if let Some(page) = gone {
+        if let Some(page) = page(self.id) {
             page.end();
         }
     }
 }
 
 /// Runs the program in `bundle` on `canvas`. `assets` is the address its
-/// other files are served under.
+/// other files are served under. `lost` is called if the browser takes the
+/// graphics device back, after which the program is over.
 ///
 /// # Errors
 ///
@@ -70,11 +82,16 @@ pub async fn start(
     canvas: HtmlCanvasElement,
     bundle: Vec<u8>,
     assets: String,
+    lost: js_sys::Function,
 ) -> Result<App, JsError> {
     report_panics();
     let program = Bundle::from_bytes(&bundle)?;
     drop(bundle);
     let window = web_sys::window().ok_or_else(|| JsError::new("there is no window"))?;
+    let document = window
+        .document()
+        .ok_or_else(|| JsError::new("there is no document"))?;
+    byard_core::keyboard::set_mac(input::is_mac(&window));
     byard_core::text::set_page_fonts(program.faces().map(|face| Arc::new(Arc::clone(face)) as _));
 
     let id = NEXT.with(|next| next.replace(next.get() + 1));
@@ -109,12 +126,14 @@ pub async fn start(
     byard_core::cap::configure_system(&mut registry, &program.open_schemes);
     let size = Size::default();
     size.set(logical_size((width, height), scale));
+    let clipboard = Held::default();
     let program = Program::new(
         program,
         engine.dispatcher(registry),
         drawn_fields,
         &assets,
         Rc::clone(&size),
+        clipboard.clone(),
     );
     let logic = engine.logic_loop(
         Box::new(program),
@@ -126,26 +145,38 @@ pub async fn start(
         }),
     );
 
+    // Nobody can say whether a screen reader is there.
+    engine.set_access_active(true);
+
     let page = Rc::new(Page {
-        on_frame: Closure::new(move || {
+        id,
+        on_turn: Closure::new(move || {
             if let Some(page) = page(id) {
-                page.frame.set(None);
+                page.coming.set(None);
                 page.turn();
             }
         }),
+        field: Field::beside(&canvas, &document),
+        mirror: RefCell::new(Mirror::over(&canvas, &document, id)),
+        mirrored: Cell::new(None),
         window,
+        document,
         canvas,
+        lost,
         size,
+        clipboard,
         running: RefCell::new(Some(Running { logic, engine })),
         input: RefCell::default(),
-        frame: Cell::new(None),
+        cursor: Cell::new(CursorIcon::Default),
+        focus: Cell::default(),
+        coming: Cell::new(None),
         step_due: Cell::new(true),
         draw_due: Cell::new(true),
         turning: Cell::new(false),
         heard: RefCell::default(),
         resized: RefCell::default(),
     });
-    page.listen(id);
+    page.listen();
     PAGES.with(|pages| pages.borrow_mut().insert(id, Rc::clone(&page)));
     page.turn();
     Ok(App { id })
@@ -170,16 +201,26 @@ struct Running {
 }
 
 struct Page {
+    id: u32,
     window: Window,
+    document: Document,
     canvas: HtmlCanvasElement,
+    /// What is edited while a text field of the program is.
+    field: Option<Field>,
+    /// What a screen reader finds, and when it last changed.
+    mirror: RefCell<Option<Mirror>>,
+    mirrored: Cell<Option<Instant>>,
+    lost: js_sys::Function,
     size: Size,
+    clipboard: Held,
     /// Nothing once the program ended.
     running: RefCell<Option<Running>>,
     input: RefCell<Input>,
-    /// What the browser calls for an animation frame, and the number of the
-    /// one asked for, if any.
-    on_frame: Closure<dyn FnMut()>,
-    frame: Cell<Option<i32>>,
+    cursor: Cell<CursorIcon>,
+    focus: Cell<Focus>,
+    /// What the browser calls for a turn, and the one asked for, if any.
+    on_turn: Closure<dyn FnMut()>,
+    coming: Cell<Option<Turn>>,
     /// Whether the logic has something to do.
     step_due: Cell<bool>,
     /// Whether a frame was published that is not on the canvas yet.
@@ -188,6 +229,39 @@ struct Page {
     turning: Cell<bool>,
     heard: RefCell<Vec<Listener>>,
     resized: RefCell<Option<Resized>>,
+}
+
+/// A turn the browser was asked for, by the number it gave it.
+#[derive(Clone, Copy)]
+enum Turn {
+    /// Before the next picture.
+    Frame(i32),
+    /// As soon as it lets a page nobody sees do anything: such a page draws
+    /// no pictures, so it is given no frames.
+    Unseen(i32),
+}
+
+/// Where the page's focus is, as far as the program goes.
+#[derive(Clone, Copy, Default)]
+struct Focus {
+    place: Place,
+    /// Whether it is being moved from here, so the events it makes say
+    /// nothing new.
+    moving: bool,
+    /// Whether a finger is down. A phone shows its keyboard when the finger
+    /// is lifted, or not at all.
+    finger: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Place {
+    /// On something else in the page.
+    #[default]
+    Elsewhere,
+    /// Gone with the whole window, and back to where it was with it.
+    Away,
+    /// On the canvas or something that stands in for it.
+    Here,
 }
 
 /// Watches the canvas's size, for as long as this is kept.
@@ -203,46 +277,186 @@ impl Drop for Resized {
 }
 
 impl Page {
-    /// Asks the browser for an animation frame, unless one is coming already.
+    /// Asks the browser for a turn, unless one is coming already.
     fn ask(&self) {
-        if self.turning.get() || self.frame.get().is_some() {
+        if self.turning.get() || self.coming.get().is_some() {
             return;
         }
-        let asked = self
-            .window
-            .request_animation_frame(self.on_frame.as_ref().unchecked_ref());
-        self.frame.set(asked.ok());
+        let turn = self.on_turn.as_ref().unchecked_ref();
+        let asked = if self.document.hidden() {
+            self.window
+                .set_timeout_with_callback(turn)
+                .map(Turn::Unseen)
+        } else {
+            self.window.request_animation_frame(turn).map(Turn::Frame)
+        };
+        self.coming.set(asked.ok());
+    }
+
+    /// Takes back the turn that was asked for.
+    fn unask(&self) {
+        match self.coming.take() {
+            Some(Turn::Frame(number)) => {
+                let _ = self.window.cancel_animation_frame(number);
+            }
+            Some(Turn::Unseen(number)) => self.window.clear_timeout_with_handle(number),
+            None => {}
+        }
     }
 
     /// Steps the logic if it has something to do, draws if there is something
     /// new, and asks for another turn if the program still moves.
     fn turn(&self) {
-        let Ok(mut running) = self.running.try_borrow_mut() else {
-            return;
-        };
-        let Some(Running { logic, engine }) = running.as_mut() else {
-            return;
-        };
         self.turning.set(true);
-        let mut moves = false;
-        if self.step_due.replace(false) {
-            let pace = logic.step();
-            // A step that applied something says so, and may have left
-            // nothing more to do, which is what is asked here: a second step
-            // that finds nothing would be a frame laid out for no one.
-            moves = pace == Pace::Frame || logic.at_rest().is_none();
+        self.step(false);
+        let lost = self.draw();
+        self.turning.set(false);
+        if lost {
+            self.end();
+            let _ = self.lost.call0(&JsValue::NULL);
+        } else if self.step_due.get() || self.draw_due.get() {
+            self.ask();
+        }
+    }
+
+    /// Draws the last frame if it is not on the canvas yet. Returns whether
+    /// there is no device to draw with any more.
+    fn draw(&self) -> bool {
+        let Ok(mut running) = self.running.try_borrow_mut() else {
+            return false;
+        };
+        let Some(Running { engine, .. }) = running.as_mut() else {
+            return false;
+        };
+        if engine.is_device_lost() {
+            return true;
         }
         if self.draw_due.replace(false)
             && let Err(e) = engine.render_latest()
         {
             byard_core::tell!("byard: {e}");
         }
-        self.turning.set(false);
-        if moves {
-            self.step_due.set(true);
+        false
+    }
+
+    /// Steps the logic if it has something to do. An event whose answer the
+    /// browser waits for, whether a key was used, where the focus is now, is
+    /// stepped at once; its picture waits for the frame, like any other.
+    /// `pressed` says the user is pointing at the program, which gives it the
+    /// page's focus.
+    fn step(&self, pressed: bool) {
+        let Ok(mut running) = self.running.try_borrow_mut() else {
+            return;
+        };
+        let Some(Running { logic, engine }) = running.as_mut() else {
+            return;
+        };
+        if self.step_due.replace(false) {
+            let turning = self.turning.replace(true);
+            let pace = logic.step();
+            // A step that applied something says so, and may have left
+            // nothing more to do, which is what is asked here: a second step
+            // that finds nothing would be a frame laid out for no one.
+            let moves = pace == Pace::Frame || logic.at_rest().is_none();
+            self.turning.set(turning);
+            if moves {
+                self.step_due.set(true);
+            }
+            self.reflect(engine, moves);
         }
+        self.settle_focus(engine, pressed);
+        drop(running);
         if self.step_due.get() || self.draw_due.get() {
             self.ask();
+        }
+    }
+
+    /// Shows in the page what the last step changed besides the picture.
+    fn reflect(&self, engine: &Engine, moves: bool) {
+        let cursor = engine.cursor();
+        if self.cursor.replace(cursor) != cursor {
+            let _ = self
+                .canvas
+                .style()
+                .set_property("cursor", cursor::css(cursor));
+        }
+        if let (Some(field), Some(input)) = (&self.field, engine.text_input()) {
+            field.follow(&self.canvas, input.caret);
+        }
+        let due = !moves
+            || self
+                .mirrored
+                .get()
+                .is_none_or(|last| last.elapsed() >= MIRROR_PACE);
+        if due
+            && let Some(mirror) = self.mirror.borrow_mut().as_mut()
+            && let Some(frame) = engine.latest_frame()
+            && let Some(tree) = frame.access()
+            && mirror.update(tree)
+        {
+            mirror.fit(&self.canvas);
+            self.mirrored.set(Some(Instant::now()));
+        }
+    }
+
+    /// Puts the page's focus on what stands for the program's: the element
+    /// that takes text, the one a screen reader knows it by, or the canvas.
+    /// It never takes it from the rest of the page, unless the user `pressed`.
+    fn settle_focus(&self, engine: &Engine, pressed: bool) {
+        let focus = self.focus.get();
+        if focus.finger || !(focus.place == Place::Here || pressed) {
+            return;
+        }
+        let field = self
+            .field
+            .as_ref()
+            .filter(|_| engine.text_input().is_some());
+        let mirror = self.mirror.borrow();
+        let stands: &HtmlElement = if let Some(field) = field {
+            field.element()
+        } else {
+            let focused = engine
+                .latest_frame()
+                .and_then(|frame| frame.access().and_then(|tree| tree.focus));
+            focused
+                .and_then(|id| mirror.as_ref()?.element(id))
+                .unwrap_or(&self.canvas)
+        };
+        let there = self
+            .document
+            .active_element()
+            .is_some_and(|active| active.is_same_node(Some(stands)));
+        if !there {
+            self.move_focus(stands);
+        }
+    }
+
+    /// Moves the page's focus to `element` without the program hearing that
+    /// it went and came.
+    fn move_focus(&self, element: &HtmlElement) {
+        let focus = self.focus.get();
+        self.focus.set(Focus {
+            moving: true,
+            ..focus
+        });
+        let options = web_sys::FocusOptions::new();
+        options.set_prevent_scroll(true);
+        let _ = element.focus_with_options(&options);
+        self.focus.set(focus);
+        self.focused(Place::Here);
+    }
+
+    /// Tells the program whether the page's focus is on it.
+    fn focused(&self, place: Place) {
+        let focus = self.focus.get();
+        self.focus.set(Focus { place, ..focus });
+        let here = place == Place::Here;
+        if (focus.place == Place::Here) != here {
+            self.send([input::plain(
+                EventKind::WindowFocus,
+                Some(InputPayload::Bool(here)),
+                KeyModifiers::default(),
+            )]);
         }
     }
 
@@ -277,130 +491,67 @@ impl Page {
         {
             running.engine.on_resize(width, height, scale);
         }
+        if let Some(mirror) = self.mirror.borrow().as_ref() {
+            mirror.fit(&self.canvas);
+        }
         self.step_due.set(true);
         self.draw_due.set(true);
         self.turn();
     }
 
-    /// Starts listening to the canvas.
-    fn listen(&self, id: u32) {
-        let canvas = &self.canvas;
-        // The keys go to what has the focus, which a canvas can only have if
-        // it says so; and a finger on it is the program's, not a scroll of the
-        // page.
-        if !canvas.has_attribute("tabindex") {
-            canvas.set_tab_index(0);
-        }
-        let style = canvas.style();
-        let _ = style.set_property("touch-action", "none");
-        let _ = style.set_property("outline", "none");
-
-        let mut heard = self.heard.borrow_mut();
-        let target: &EventTarget = canvas;
-        for name in ["pointerdown", "pointerup", "pointermove"] {
-            heard.push(Listener::new(target, name, move |dom: &PointerEvent| {
-                let Some(page) = page(id) else { return };
-                if dom.type_() == "pointerdown" {
-                    // A drag that leaves the canvas still ends in it.
-                    let _ = page.canvas.set_pointer_capture(dom.pointer_id());
-                    let _ = page.canvas.focus();
-                }
-                let event = page.input.borrow_mut().pointer(dom);
-                page.send([event]);
-            }));
-        }
-        heard.push(Listener::new(
-            target,
-            "pointerleave",
-            move |dom: &PointerEvent| {
-                if let Some(page) = page(id) {
-                    page.send([input::left(dom)]);
-                }
-            },
-        ));
-        heard.push(Listener::new(
-            target,
-            "pointercancel",
-            move |dom: &PointerEvent| {
-                let Some(page) = page(id) else { return };
-                let events = page.input.borrow_mut().cancelled(dom);
-                page.send(events);
-            },
-        ));
-        heard.push(Listener::new(target, "wheel", move |dom: &WheelEvent| {
-            let Some(page) = page(id) else { return };
-            dom.prevent_default();
-            let events = page.input.borrow_mut().wheel(dom);
-            page.send(events.into_iter().flatten());
-        }));
-        // The program has a menu of its own for it, or none.
-        heard.push(Listener::new(target, "contextmenu", |dom: &Event| {
-            dom.prevent_default();
-        }));
-        for (name, pressed) in [("keydown", true), ("keyup", false)] {
-            heard.push(Listener::new(target, name, move |dom: &KeyboardEvent| {
-                if let Some(page) = page(id) {
-                    page.key(dom, pressed);
-                }
-            }));
-        }
-        for (name, focused) in [("focus", true), ("blur", false)] {
-            heard.push(Listener::new(target, name, move |_: &FocusEvent| {
-                let Some(page) = page(id) else { return };
-                page.send([input::event(
-                    EventKind::WindowFocus,
-                    (0.0, 0.0),
-                    (0.0, 0.0),
-                    Some(InputPayload::Bool(focused)),
-                    byard_core::KeyModifiers::default(),
-                )]);
-            }));
-        }
-        drop(heard);
-        self.watch_size(id);
-    }
-
-    fn key(&self, dom: &KeyboardEvent, pressed: bool) {
-        let Some(key) = input::key_name(dom) else {
+    /// Follows whether anyone can see the page (RFC-0072 §3).
+    fn seen(&self) {
+        let hidden = self.document.hidden();
+        let Ok(mut running) = self.running.try_borrow_mut() else {
             return;
         };
-        let mods = input::key_modifiers(dom);
-        let typed = pressed && key.chars().count() == 1 && !mods.ctrl && !mods.meta;
-        if typed || matches!(key.as_str(), "Tab" | "Backspace") {
-            dom.prevent_default();
-        }
-        let named = |kind, text: &str| {
-            input::event(
-                kind,
-                (0.0, 0.0),
-                (0.0, 0.0),
-                Some(InputPayload::Key(text.to_string())),
-                mods,
-            )
+        let Some(Running { engine, .. }) = running.as_mut() else {
+            return;
         };
-        let kind = if pressed {
-            EventKind::KeyDown
-        } else {
-            EventKind::KeyUp
-        };
-        let mut event = named(kind, &key);
-        event.repeat = dom.repeat();
-        self.send([event]);
-        if typed {
-            self.send([named(EventKind::TextInput, &key)]);
+        // A tab out of sight shows nothing at all, not even small in a list
+        // of windows, which is what a minimised window is.
+        engine.set_surface_visibility(
+            SurfaceId::MAIN,
+            if hidden {
+                SurfaceVisibility::Minimised
+            } else {
+                SurfaceVisibility::Visible
+            },
+        );
+        let release = engine.next_visibility_deadline();
+        drop(running);
+        // The turn that was coming may be of the kind that does not come any
+        // more.
+        self.unask();
+        self.step_due.set(true);
+        self.draw_due.set(!hidden);
+        self.ask();
+        if let Some(at) = release {
+            let id = self.id;
+            wasm_bindgen_futures::spawn_local(async move {
+                byard_core::task::sleep(at.saturating_duration_since(Instant::now())).await;
+                if let Some(page) = page(id)
+                    && let Ok(mut running) = page.running.try_borrow_mut()
+                    && let Some(running) = running.as_mut()
+                {
+                    running.engine.release_hidden_surfaces(Instant::now());
+                }
+            });
         }
     }
 
     fn watch_size(&self, id: u32) {
-        let call =
-            Closure::<dyn FnMut(js_sys::Array)>::new(move |entries: js_sys::Array| {
-                let Some(page) = page(id) else { return };
-                let entry = entries.get(entries.length().saturating_sub(1));
-                let entry: ResizeObserverEntry = entry.unchecked_into();
-                page.resize(exact_size(&entry).unwrap_or_else(|| {
-                    physical_size(&page.canvas, page.window.device_pixel_ratio())
-                }));
-            });
+        let call = Closure::<dyn FnMut(js_sys::Array)>::new(move |entries: js_sys::Array| {
+            let Some(page) = page(id) else { return };
+            let entry = entries.get(entries.length().saturating_sub(1));
+            let entry: ResizeObserverEntry = entry.unchecked_into();
+            let about = physical_size(&page.canvas, page.window.device_pixel_ratio());
+            page.resize(
+                exact_size(&entry)
+                    .filter(|exact| is_near(*exact, about))
+                    .unwrap_or(about),
+            );
+        });
         let Ok(observer) = ResizeObserver::new(call.as_ref().unchecked_ref()) else {
             return;
         };
@@ -422,11 +573,17 @@ impl Page {
 
     /// Stops everything that could still call the program, then drops it.
     fn end(&self) {
+        // First: an engine that is dropped wakes its host once more, which
+        // has to find nobody.
+        PAGES.with(|pages| {
+            if let Ok(mut pages) = pages.try_borrow_mut() {
+                pages.remove(&self.id);
+            }
+        });
+        self.unask();
         self.heard.borrow_mut().clear();
         self.resized.replace(None);
-        if let Some(frame) = self.frame.take() {
-            let _ = self.window.cancel_animation_frame(frame);
-        }
+        self.mirror.replace(None);
         self.running.replace(None);
     }
 }
@@ -439,6 +596,12 @@ fn exact_size(entry: &ResizeObserverEntry) -> Option<(u32, u32)> {
     let sizes: js_sys::Array = sizes.dyn_into().ok()?;
     let size: ResizeObserverSize = sizes.get(0).dyn_into().ok()?;
     Some((whole(size.inline_size()), whole(size.block_size())))
+}
+
+/// Whether two sizes differ by no more than rounding. Where the browser's
+/// tools pretend to be another screen, the exact size is still the real one's.
+const fn is_near(exact: (u32, u32), about: (u32, u32)) -> bool {
+    exact.0.abs_diff(about.0) <= 1 && exact.1.abs_diff(about.1) <= 1
 }
 
 /// [`exact_size`] where the browser does not say: worked out from the CSS

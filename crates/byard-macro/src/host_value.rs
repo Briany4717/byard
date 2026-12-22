@@ -9,7 +9,9 @@
 //! The conversions are total, as the hand-written ones are (arguments are user
 //! data, and user data never panics): a record that lacks a field gives that
 //! field what its type makes of nothing (`0`, `""`, an empty list, `None`), and
-//! a value that is not a record at all gives that for every field.
+//! a value that is not a record at all gives that for every field. An argument is
+//! read with `try_from_host`, which differs in one thing: a field whose type
+//! cannot hold its number refuses the record, and says which field it is.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -45,29 +47,50 @@ pub fn from_host_value(input: &DeriveInput) -> syn::Result<TokenStream> {
     let generics = bounded(input, &quote!(::byard::bridge::FromHostValue));
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let name = &input.ident;
-    let decodes = fields.iter().map(|f| {
-        let (ident, ty, key) = (f.ident, f.ty, &f.key);
-        quote! {
-            #ident: <#ty as ::byard::bridge::FromHostValue>::from_host(
+    let values: Vec<TokenStream> = fields
+        .iter()
+        .map(|f| {
+            let key = &f.key;
+            quote! {
                 __fields
                     .iter()
                     .position(|(__key, _)| __key == #key)
                     .map_or(::byard::bridge::HostValue::Unit, |__at| {
                         __fields.swap_remove(__at).1
                     })
-            )
-        }
-    });
+            }
+        })
+        .collect();
+    let idents: Vec<&syn::Ident> = fields.iter().map(|f| f.ident).collect();
+    let types: Vec<&Type> = fields.iter().map(|f| f.ty).collect();
+    let keys: Vec<&String> = fields.iter().map(|f| &f.key).collect();
+    let open = quote! {
+        // A struct with no fields never reads the vector it was given.
+        #[allow(unused_mut, unused_variables)]
+        let mut __fields = match value {
+            ::byard::bridge::HostValue::Record(__fields) => __fields,
+            _ => ::std::vec::Vec::new(),
+        };
+    };
     Ok(quote! {
         impl #impl_generics ::byard::bridge::FromHostValue for #name #ty_generics #where_clause {
             fn from_host(value: ::byard::bridge::HostValue) -> Self {
-                // A struct with no fields never reads the vector it was given.
-                #[allow(unused_mut, unused_variables)]
-                let mut __fields = match value {
-                    ::byard::bridge::HostValue::Record(__fields) => __fields,
-                    _ => ::std::vec::Vec::new(),
-                };
-                Self { #(#decodes,)* }
+                #open
+                Self {
+                    #(#idents: <#types as ::byard::bridge::FromHostValue>::from_host(#values),)*
+                }
+            }
+
+            fn try_from_host(
+                value: ::byard::bridge::HostValue,
+            ) -> ::core::result::Result<Self, ::byard::bridge::HostValueError> {
+                #open
+                ::core::result::Result::Ok(Self {
+                    #(
+                        #idents: <#types as ::byard::bridge::FromHostValue>::try_from_host(#values)
+                            .map_err(|__error| __error.in_field(#keys))?,
+                    )*
+                })
             }
         }
     })

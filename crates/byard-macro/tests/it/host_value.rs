@@ -243,3 +243,59 @@ fn a_field_is_a_record_key_exactly_as_declared() {
     assert_eq!(back.unit_price, 9);
     assert_eq!(back.on_hand, 1);
 }
+
+#[derive(Debug, PartialEq, byard::FromHostValue)]
+struct Pixel {
+    red: u8,
+    #[host(rename = "dimmedBy")]
+    dim: Option<i8>,
+}
+
+#[derive(Debug, PartialEq, byard::FromHostValue)]
+struct Strip {
+    pixels: Vec<Pixel>,
+}
+
+#[test]
+fn a_number_a_field_cannot_hold_refuses_the_record_and_says_where() {
+    let pixel = |red, dim| {
+        record(&[
+            ("red", HostValue::Int(red)),
+            ("dimmedBy", HostValue::Int(dim)),
+        ])
+    };
+    let strip = |last| record(&[("pixels", HostValue::List(vec![pixel(1, 1), last]))]);
+    assert_eq!(
+        Strip::try_from_host(strip(pixel(255, -128))),
+        Ok(Strip {
+            pixels: vec![
+                Pixel {
+                    red: 1,
+                    dim: Some(1)
+                },
+                Pixel {
+                    red: 255,
+                    dim: Some(-128)
+                }
+            ]
+        })
+    );
+    for (last, said) in [
+        (
+            pixel(256, 0),
+            "`pixels[1].red`: 256 is not a `u8`, which goes from 0 to 255",
+        ),
+        (
+            pixel(0, 128),
+            "`pixels[1].dimmedBy`: 128 is not an `i8`, which goes from -128 to 127",
+        ),
+    ] {
+        let refused = Strip::try_from_host(strip(last)).map_err(|e| e.to_string());
+        assert_eq!(refused, Err(said.to_string()));
+    }
+    // A field left out is still what its type makes of nothing.
+    assert_eq!(
+        Pixel::try_from_host(record(&[])),
+        Ok(Pixel { red: 0, dim: None })
+    );
+}

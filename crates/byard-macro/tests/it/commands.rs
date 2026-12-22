@@ -32,6 +32,13 @@ impl NativeView for CommandChart {
         self.total = 0;
     }
 
+    /// Notes the level it was given, to show whether it ran.
+    #[command]
+    fn dim(&mut self, by: u8) -> i64 {
+        self.total = i64::from(by);
+        self.total
+    }
+
     /// The byld spelling is the Rust one in camelCase unless renamed.
     #[byard(rename = "seekTo")]
     #[command]
@@ -52,14 +59,14 @@ impl NativeView for CommandChart {
 fn the_catalog_is_read_off_the_command_methods() {
     let commands = <CommandChart as NativeView>::commands();
     let names: Vec<&str> = commands.iter().map(|c| c.name).collect();
-    assert_eq!(names, ["bump", "fail", "ping", "seekTo", "zoomIn"]);
+    assert_eq!(names, ["bump", "fail", "ping", "dim", "seekTo", "zoomIn"]);
     assert_eq!(commands[0].args, &[NativePropType::Int]);
     assert_eq!(commands[0].returns, Some(NativePropType::Int));
     assert_eq!(commands[1].returns, Some(NativePropType::Int));
     assert_eq!(commands[2].returns, None, "`()` returns nothing");
-    assert_eq!(commands[3].args, &[NativePropType::Int]);
-    assert_eq!(commands[3].returns, Some(NativePropType::Bool));
-    assert_eq!(commands[4].returns, None);
+    assert_eq!(commands[4].args, &[NativePropType::Int]);
+    assert_eq!(commands[4].returns, Some(NativePropType::Bool));
+    assert_eq!(commands[5].returns, None);
 }
 
 #[test]
@@ -69,9 +76,9 @@ fn registering_a_view_keeps_its_commands_in_the_catalog() {
         assert!(byard::render::registry::register::<CommandChart>());
     });
     let info: NativeViewInfo = byard::render::registry::info("CommandChart").expect("registered");
-    assert_eq!(info.commands.len(), 5);
-    assert_eq!(info.commands[3].name, "seekTo");
-    assert_eq!(info.commands[4].name, "zoomIn");
+    assert_eq!(info.commands.len(), 6);
+    assert_eq!(info.commands[4].name, "seekTo");
+    assert_eq!(info.commands[5].name, "zoomIn");
 }
 
 #[test]
@@ -106,6 +113,22 @@ fn a_text_error_arrives_as_a_record_with_kind_and_message() {
             ("message".to_string(), HostValue::Str("no data".to_string())),
         ])
     );
+}
+
+#[test]
+fn a_number_a_command_cannot_hold_is_an_error_reply_and_it_does_not_run() {
+    let mut view = CommandChart::default();
+    let Err(error) = view.invoke_command("dim", vec![HostValue::Int(300)]) else {
+        panic!("300 is no `u8`");
+    };
+    assert_eq!(
+        error.field("message"),
+        Some(&HostValue::Str(
+            "`dim` cannot take its argument `by`: 300 is not a `u8`, which goes from 0 to 255"
+                .to_string()
+        ))
+    );
+    assert_eq!(view.total, 0, "it did not run");
 }
 
 #[test]

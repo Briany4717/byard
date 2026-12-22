@@ -398,7 +398,7 @@ impl NativeView for Sparkline {
 }
 ```
 
-A command takes `&mut self` and runs on the logic thread between frames, never inside `render`, so it may change the view and read its state without a lock. It may return a value byld can read, `()` or a `Result`: an `Ok` reaches the `ok` arm and an `Err` the `err` arm. A `String` error arrives as a record with `kind` and `message`, and so do the engine's own errors: a command on an element that is not mounted answers `kind: "not_mounted"` rather than failing. A command that has to wait does it through the view's own async path, a controller call or a thread that wakes the view, and returns.
+A command takes `&mut self` and runs on the logic thread between frames, never inside `render`, so it may change the view and read its state without a lock. It may return a value byld can read, `()` or a `Result`: an `Ok` reaches the `ok` arm and an `Err` the `err` arm. A `String` error arrives as a record with `kind` and `message`, and so do the engine's own errors: a command on an element that is not mounted answers `kind: "not_mounted"` rather than failing, and one given a number its parameter cannot hold (300 for a `u8`) answers `kind: "bad_argument"` and does not run. A command that has to wait does it through the view's own async path, a controller call or a thread that wakes the view, and returns.
 
 The Rust name is camelCase in byld, as a controller method is (`peak_value` is `peakValue`); `#[byard(rename = "…")]` overrides it.
 

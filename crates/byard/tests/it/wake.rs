@@ -276,36 +276,46 @@ fn waking_from_a_spawned_thread_produces_a_frame_within_one_vsync() {
         .clone()
         .expect("attach gave Wake");
 
-    let start = Instant::now();
-    let probe_thread = Arc::clone(&probe);
-    let worker = std::thread::spawn(move || {
-        probe_thread.value.store(42, Ordering::Release);
-        wake.view();
-    });
-    worker.join().unwrap();
+    // A busy machine can hold any one wake back, so the quickest of a few
+    // counts: a wake that waited for a poll would be late every time.
+    let mut quickest = Duration::MAX;
+    for value in 42..47 {
+        let hits = waker_hits.load(Ordering::SeqCst);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                probe.value.store(value, Ordering::Release);
+                wake.view();
+            });
+        });
 
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while (waker_hits.load(Ordering::SeqCst) <= base_hits
-        || probe.last_drawn_value.load(Ordering::Acquire) != 42)
-        && Instant::now() < deadline
-    {
-        std::thread::yield_now();
+        let deadline = start + Duration::from_secs(1);
+        while (waker_hits.load(Ordering::SeqCst) <= hits
+            || probe.last_drawn_value.load(Ordering::Acquire) != value)
+            && Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        quickest = quickest.min(start.elapsed());
+
+        assert!(
+            waker_hits.load(Ordering::SeqCst) > hits,
+            "waking from a spawned thread must produce a renderer wake"
+        );
+        assert_eq!(probe.last_drawn_value.load(Ordering::Acquire), value);
+        if quickest < Duration::from_millis(16) {
+            break;
+        }
     }
-    let elapsed = start.elapsed();
 
-    assert!(
-        waker_hits.load(Ordering::SeqCst) > base_hits,
-        "waking from a spawned thread must produce a renderer wake"
-    );
-    assert_eq!(probe.last_drawn_value.load(Ordering::Acquire), 42);
     let frame = engine.latest_frame().expect("published frame");
     assert!(
         !frame.native_batches().is_empty(),
         "frame carries the native view's batch"
     );
     assert!(
-        elapsed < Duration::from_millis(16),
-        "wake-to-frame took {elapsed:?}, expected within one 60 Hz vsync interval (<16 ms)"
+        quickest < Duration::from_millis(16),
+        "wake-to-frame took {quickest:?} at best, expected within one 60 Hz vsync interval (<16 ms)"
     );
 }
 

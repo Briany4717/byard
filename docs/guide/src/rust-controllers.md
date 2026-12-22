@@ -291,8 +291,11 @@ so `reply.text` reads its `text` field. `Bytes` is for pictures and file content
 a native view, and byld reads it as nothing.
 
 A method's parameters are converted for you. The types that convert are `bool`,
-`String`, `f64`, `f32`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `(f32, f32)`, `Vec<T>`
-and `Option<T>` of any of them, `()`, and `HostValue` itself, which takes whatever was sent.
+`String`, `f64`, `f32`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`,
+`std::time::Duration`, `(f32, f32)`, `Vec<T>`, `BTreeSet<T>`, `HashSet<T>`, `BTreeMap<String, V>`,
+`HashMap<String, V>` and `Option<T>` of any of them, `()`, and `HostValue` itself, which takes
+whatever was sent. Nested optionals (`Option<Option<T>>`, or `T??`) are a compile error, because
+byld has one `none` and cannot tell `Some(None)` from `None`.
 The same types convert back out as return values. Conversion is lenient about shape: a value of
 the wrong shape gives the type's empty value (`0`, `""`, an empty list, `None`) and never a
 panic, because the arguments are user data.
@@ -333,7 +336,8 @@ struct Customer {
 }
 ```
 
-A struct can hold another one, and `Vec` and `Option` of them. A view sends it as a record
+A struct can hold another one, recursive records through `Option<Box<Self>>` or `Vec<Self>`,
+and `Vec`, sets, maps and `Option` of them. A view sends it as a record
 literal and reads a reply's fields by name, `reply.address.street`. A field the record leaves
 out, or has in the wrong shape, takes its type's empty value, so an `Option` is the place for
 something that may be absent. A number a field's type cannot hold refuses the call, as in an
@@ -342,14 +346,124 @@ argument. A field keeps the name it was given, because it is data: a
 `#[host(rename = "…")]` gives it another name, used exactly as written, and a generic struct converts when its type
 parameters do.
 
-An `enum` cannot derive these, and the compiler says so. Send the variant's name as text, by
-implementing the traits yourself, or put the choice in a struct field. An implementation of
-`FromHostValue` that also writes `try_from_host` can refuse a value, a name that is no variant
-for instance, with a `HostValueError` that says why.
+### Enums and errors
 
-Reply with a record when a view needs several things, built from `HostValue::Record`. The
-fields `kind` and `message` are what a view expects of an error, which is what the
-engine's own capabilities send.
+An `enum` with unit or named-field variants can also derive `FromHostValue`, `IntoHostValue`
+and `HostValue`. Variant names convert to camelCase (`InProgress` becomes `inProgress`), and
+`#[host(rename = "…")]` overrides a variant or field name:
+
+```rust,ignore
+#[derive(Debug, Clone, byard::HostValue)]
+enum Status {
+    Draft,
+    InProgress { percent: u8 },
+    #[host(rename = "done")]
+    Finished,
+}
+```
+
+A value that does not match any variant is refused by `try_from_host` with a `HostValueError`.
+Hand-written implementations of `FromHostValue` or `IntoHostValue` (and `HostValue` itself)
+record their type as `Any` in a controller's descriptor.
+
+For the `Err` side of a `Result`, derive `HostError` on an enum. Each variant becomes an error
+record with a snake_case `kind` (overridable with `#[host(rename = "…")]`), a formatted
+`message` from `#[host(message = "…")]` (which can interpolate the variant's fields as `format!`
+does), and any extra named fields:
+
+```rust,ignore
+#[derive(Debug, byard::HostError)]
+enum NoteError {
+    #[host(message = "note `{id}` was not found")]
+    NotFound { id: String },
+    #[host(message = "disk is full")]
+    DiskFull,
+}
+```
+
+`#[derive(HostError)]` enforces three rules at compile time:
+
+- Variants may not declare fields named `kind` or `message`, because the derive supplies both.
+- Variant kinds may not collide with the thirteen kinds Byard reserves for itself
+  (`bad_argument`, `bad_reply`, `busy`, `disconnected`, `incompatible`, `not_a_future`,
+  `not_a_stream`, `panicked`, `shape`, `timed_out`, `too_large`, `unknown_method` and
+  `unregistered`).
+- When two variants share a field name, both must give it the same type.
+
+Reply with a record when a view needs several things, built from `HostValue::Record` or a
+derived struct. The fields `kind` and `message` are what a view expects of an error, which is
+what `HostError` and the engine's own capabilities send.
+
+## Controller descriptors
+
+`#[byard::byard_controller]` builds a static description of every controller it expands: its
+methods, parameter, result and error types, `needs`, `version`, doc comments, `format` version
+and a content `digest`. Writing that description to `controllers/<Name>.json` records the
+contract between the Rust half and the views.
+
+### Annotating a controller
+
+On the `impl` block, `#[byard_controller]` accepts two optional arguments:
+
+```rust,ignore
+#[byard::byard_controller(needs("files", "network"), version = 2)]
+impl Syncer {
+    #[byard(read)]
+    async fn status(&self) -> Status { /* … */ }
+
+    #[byard(state)]
+    fn progress(&self) -> impl byard::Stream<Item = u8> { /* … */ }
+}
+```
+
+- `needs("…")` declares what the controller touches outside the app. The allowed names are
+  `devices`, `files`, `network` and `processes`. It is a statement recorded in the descriptor,
+  not a sandbox.
+- `version = N` sets the controller's contract version (default `1`; `0` is refused). Bump it
+  when a semantic change is not visible in the method signatures alone.
+- On methods, `#[byard(read)]` (for one-shot methods that do not mutate state) and
+  `#[byard(state)]` (for a `latest` stream that emits an initial value) are accepted and
+  recorded in the descriptor alongside `complete` and `latest`. The dispatcher does not yet
+  change quit or initial-value behaviour for `read` and `state`; that comes in a later step.
+  `#[byard(deadline = "…")]` is not accepted yet. Marking a stream `#[byard(complete)]` is a
+  compile error.
+
+### Generating and checking descriptors
+
+Run [`byard controllers`](cli-reference.md#byard-controllers) to write or update
+`controllers/<Name>.json` in the project directory, and `byard controllers --check` in CI to
+fail without writing if any descriptor is missing or out of date.
+
+Under the hood, the command builds and runs the project's Rust binary in debug mode with
+`BYARD_DESCRIBE` set to a directory. In debug builds only, `App::run` and `App::shot` check
+`BYARD_DESCRIBE`, write every described controller's JSON into that directory, and return `Ok(())`
+before starting the engine, opening a window or running any controller method.
+
+`byard check`, the language server and previews do not yet read `controllers/<Name>.json`, so
+`byard check` still emits `warning[UncheckableInject]` for Rust controllers.
+
+### Startup contract comparison
+
+When a project (or one of its packages) has a `controllers/` directory, `App::run` and
+`App::shot` compare each provided controller against its `controllers/<Name>.json` before the
+views start. A project with no `controllers/` directory behaves as before.
+
+- If the descriptor's `digest` matches the controller's own digest, the check passes immediately.
+- Otherwise, Byard runs a structural comparison over `version` and every method the views
+  actually call (uncalled methods are ignored): parameter counts, names, ranges and optionality,
+  record fields, enum cases, method modes, and error kinds.
+- If anything would break the views, startup fails with a registration error naming the
+  controller, each incompatibility and the view call sites:
+
+```text
+the controller `Greeter` is not the one the views were written for
+  greet: parameter `name` is no longer optional
+         called at src/main.byd:14:9
+help: run `byard controllers`, then `byard check`
+```
+
+Regenerate the descriptors with `byard controllers` after changing a Rust controller's
+interface.
 
 ## The app's data directory
 

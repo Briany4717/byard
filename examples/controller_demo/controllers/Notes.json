@@ -1,0 +1,21 @@
+{
+  "format": [1, 0],
+  "name": "Notes",
+  "version": 1,
+  "digest": "4fe2e21ccf05a89a89521ea96d19e07d",
+  "needs": [],
+  "types": {},
+  "methods": {
+    "saveNote": {
+      "doc": "Writes `text` into the app's data directory and says where. A view calls it `notes.saveNote(...)`.",
+      "params": [{ "name": "text", "type": "Str" }],
+      "ok": "Str",
+      "err": "Str"
+    },
+    "where": {
+      "doc": "Named by hand: the automatic name would be `dataPath`.",
+      "params": [],
+      "ok": "Str"
+    }
+  }
+}

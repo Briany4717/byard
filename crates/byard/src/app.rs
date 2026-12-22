@@ -611,6 +611,8 @@ impl App {
             source_map,
             #[cfg(feature = "inspect")]
             place,
+            #[cfg(feature = "process-controllers")]
+            process_controllers,
         } = program;
         let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
         // Only with `system`: an app that did not ask for it forwards nothing,
@@ -633,6 +635,10 @@ impl App {
             None
         };
         let mut registry = self.registry();
+        #[cfg(feature = "process-controllers")]
+        for pc in process_controllers {
+            registry.insert(pc);
+        }
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
         byard_core::cap::configure_system(&mut registry, &system.open_schemes);
         #[cfg(feature = "system")]
@@ -875,6 +881,10 @@ pub(crate) struct Program {
     /// Where the project is, for an inspect server (RFC-0077 §1).
     #[cfg(feature = "inspect")]
     pub(crate) place: crate::inspect::Place,
+    /// Process controllers started from `byard.toml` `[controllers]`
+    /// (RFC-0080 §14).
+    #[cfg(feature = "process-controllers")]
+    pub(crate) process_controllers: Vec<Arc<byard_core::bridge::process::ProcessController>>,
 }
 
 /// Prints a [`ByardError::Compile`]'s diagnostics, as `byard check` would, and
@@ -913,7 +923,7 @@ pub(crate) fn load_program_and_previews(
     entry: &Path,
     provided: Option<&[Arc<dyn Controller>]>,
 ) -> Result<(Program, Vec<byard_compiler::preview::Preview>), ByardError> {
-    let manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
+    let mut manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
     let (program, packages) = byard_project::deps::resolve_project(&manifest)?;
     // A warning is told by `byard check`; it does not stop an app from opening.
     if program.errors.iter().any(|e| !e.is_warning()) {
@@ -928,9 +938,23 @@ pub(crate) fn load_program_and_previews(
     let manifest_path = manifest.project_root.join("byard.toml");
     check_declared_views(&manifest.native_views, &manifest_path, false)?;
     check_declared_views(&manifest.platform_views, &manifest_path, true)?;
-    if let Some(provided) = provided {
-        crate::controllers::check_contracts(
+    #[cfg(feature = "process-controllers")]
+    let process_controllers = if let Some(provided) = provided {
+        prepare_controllers(
             provided,
+            std::mem::take(&mut manifest.controllers),
+            &program,
+            &manifest.project_root,
+            packages.resolved_roots(),
+        )?
+    } else {
+        Vec::new()
+    };
+    #[cfg(not(feature = "process-controllers"))]
+    if let Some(provided) = provided {
+        prepare_controllers(
+            provided,
+            std::mem::take(&mut manifest.controllers),
             &program,
             &manifest.project_root,
             packages.resolved_roots(),
@@ -971,6 +995,8 @@ pub(crate) fn load_program_and_previews(
     let loaded = Program {
         #[cfg(feature = "inspect")]
         place,
+        #[cfg(feature = "process-controllers")]
+        process_controllers,
         icon,
         views: program.views,
         theme: manifest.theme,
@@ -988,6 +1014,53 @@ pub(crate) fn load_program_and_previews(
         source_map: program.source_map,
     };
     Ok((loaded, program_previews))
+}
+
+/// Validates controller conflicts and contracts and starts any configured
+/// process controllers (RFC-0080 §4, §14).
+#[cfg(feature = "process-controllers")]
+fn prepare_controllers(
+    provided: &[Arc<dyn Controller>],
+    configured: Vec<byard_project::manifest::ProcessControllerConfig>,
+    program: &byard_compiler::resolve::ResolvedProgram,
+    project_root: &Path,
+    package_roots: &std::collections::BTreeMap<String, PathBuf>,
+) -> Result<Vec<Arc<byard_core::bridge::process::ProcessController>>, ByardError> {
+    crate::controllers::check_no_conflicts(provided, &configured)?;
+    crate::controllers::check_contracts(provided, program, project_root, package_roots)?;
+    if configured.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::controllers::start_process_controllers(configured, program, project_root, package_roots)
+}
+
+/// Validates controller conflicts and contracts and rejects `[controllers]`
+/// when the `process-controllers` feature is disabled (RFC-0080 §4, §14).
+#[cfg(not(feature = "process-controllers"))]
+fn prepare_controllers(
+    provided: &[Arc<dyn Controller>],
+    configured: Vec<byard_project::manifest::ProcessControllerConfig>,
+    program: &byard_compiler::resolve::ResolvedProgram,
+    project_root: &Path,
+    package_roots: &std::collections::BTreeMap<String, PathBuf>,
+) -> Result<(), ByardError> {
+    crate::controllers::check_no_conflicts(provided, &configured)?;
+    crate::controllers::check_contracts(provided, program, project_root, package_roots)?;
+    if let Some(first) = configured.into_iter().next() {
+        let message = format!(
+            "byard.toml declares [controllers.{}], but this binary was built without \
+             the `process-controllers` feature; add \
+             `features = [\"process-controllers\"]` to `byard` in Cargo.toml",
+            first.name
+        );
+        return Err(ByardError::Registration(
+            RegistrationError::ProcessController(Box::new(byard_core::ProcessControllerError {
+                name: first.name,
+                message,
+            })),
+        ));
+    }
+    Ok(())
 }
 
 /// The URLs and files in this process's arguments: a link with a scheme, or an

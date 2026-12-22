@@ -364,18 +364,18 @@ impl Interpreter {
         let mut fields = byard_core::bridge::FieldsWriter::new();
         controller.inspect_fields(&mut fields);
         Shown::Controller {
-            name: controller.type_name().to_owned(),
+            name: controller.name().to_owned(),
             fields: fields.finish(),
         }
     }
 
     /// The type name of the controller `id` is registered as.
-    fn controller_name(&self, id: byard_core::bridge::ControllerId) -> &'static str {
+    fn controller_name(&self, id: byard_core::bridge::ControllerId) -> String {
         self.bridge
             .dispatcher
             .as_ref()
             .and_then(|d| d.registry().get(id))
-            .map_or("controller", |c| c.type_name())
+            .map_or_else(|| "controller".to_owned(), |c| c.name().to_owned())
     }
 
     /// Logs a call dispatched, while calls are watched.
@@ -383,7 +383,7 @@ impl Interpreter {
         if self.inspect.state.calls.is_none() {
             return;
         }
-        let name = self.controller_name(call.controller).to_owned();
+        let name = self.controller_name(call.controller);
         let span = self.inspect.enabled.then(|| self.inspect.locate(call.span));
         let (method, continuation, inst) = (call.method, call.continuation, call.inst);
         let Some(log) = self.inspect.state.calls.as_mut() else {

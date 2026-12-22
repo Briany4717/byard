@@ -59,19 +59,34 @@ pub const STREAM_QUEUE: usize = 64;
 /// How many items a [`feed`] producer may run ahead of the pool.
 const FEED_QUEUE: usize = 64;
 
+/// Type-erased stream credit guard so `StreamItem::drop` does not statically
+/// reference `bridge::process` in apps that never construct a process controller.
+pub(crate) trait StreamPermit: Send {}
+
+/// The backpressure slot held by a [`StreamItem`] until the logic thread
+/// applies or discards it.
+#[allow(
+    dead_code,
+    reason = "variants are held solely for their Drop side effects"
+)]
+enum StreamSlot {
+    Semaphore(OwnedSemaphorePermit),
+    Custom(Box<dyn StreamPermit>),
+}
+
 /// One stream item on its way from the pool to the logic thread.
 ///
 /// Sent over the relay's io-result channel as a `Box<dyn Any + Send>` and
-/// downcast by `Interpreter::apply_io_results`. The permit is what enforces
-/// [`STREAM_QUEUE`]: it is released when the logic thread has applied (or
-/// discarded) the item.
+/// downcast by `Interpreter::apply_io_results`. The slot is what enforces
+/// [`STREAM_QUEUE`] (or process credit): it is released when the logic thread
+/// has applied (or discarded) the item.
 pub struct StreamItem {
     /// The continuation of the subscription this item belongs to.
     pub continuation_id: u64,
     /// The item, already converted to the boundary type.
     pub item: HostValue,
     /// The queue slot this item occupies, released on drop.
-    _permit: Option<OwnedSemaphorePermit>,
+    _slot: Option<StreamSlot>,
 }
 
 impl StreamItem {
@@ -82,7 +97,7 @@ impl StreamItem {
         Self {
             continuation_id,
             item,
-            _permit: None,
+            _slot: None,
         }
     }
 
@@ -96,7 +111,21 @@ impl StreamItem {
         Self {
             continuation_id,
             item,
-            _permit: Some(permit),
+            _slot: Some(StreamSlot::Semaphore(permit)),
+        }
+    }
+
+    /// An item from a process controller that returns one credit when dropped.
+    #[cfg(feature = "process-controllers")]
+    pub(crate) fn with_credit(
+        continuation_id: u64,
+        item: HostValue,
+        guard: Box<dyn StreamPermit>,
+    ) -> Self {
+        Self {
+            continuation_id,
+            item,
+            _slot: Some(StreamSlot::Custom(guard)),
         }
     }
 }

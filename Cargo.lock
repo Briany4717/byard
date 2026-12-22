@@ -646,6 +646,7 @@ dependencies = [
  "fontcull-skrifa",
  "fontcull-write-fonts",
  "image",
+ "notify",
  "pollster 0.4.0",
  "semver",
  "sha2",
@@ -828,6 +829,18 @@ version = "0.2.0-beta.1"
 dependencies = [
  "byard-inspect-protocol",
  "x11rb",
+]
+
+[[package]]
+name = "byard-test-controller"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-compiler",
+ "byard-core",
+ "byard-project",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

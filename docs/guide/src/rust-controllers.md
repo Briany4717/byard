@@ -505,6 +505,83 @@ help: run `byard controllers`, then `byard check`
 Regenerate the descriptors with `byard controllers` after changing a Rust controller's
 interface.
 
+## Running a controller in another process
+
+A controller does not have to be linked into the app. A program in any language can serve
+the same controller boundary over standard input and output when declared under
+`[controllers.<Name>]` in `byard.toml`:
+
+```toml
+[controllers.Search]
+run = ["./bin/search-controller", "--index", "data/index"]
+start = "first"
+watch = ["bin/search-controller"]
+```
+
+- `run` is the program and its arguments, started in the project directory with no shell.
+- `start` is `"first"` (the default) or `"lazy"`. With `"first"`, the window waits up to
+  5 seconds for the process's `hello` and startup contract comparison before the views
+  start. With `"lazy"`, the process starts on the first call to it, and that call answers
+  with `incompatible` if its descriptor does not fit what the views expect.
+- `watch` lists paths whose change restarts the process under `byard dev`. When omitted,
+  it defaults to the directory of the program in `run` whenever that path lies inside the
+  project.
+
+A controller name cannot appear in both `[controllers]` and `App::provide`; registering the
+same name in both places fails at startup.
+
+### Descriptors and the `process-controllers` feature
+
+[`byard controllers`](cli-reference.md#byard-controllers) starts each configured process,
+reads its descriptor from `hello`, writes `controllers/<Name>.json`, and closes it. This
+works even in a project with no `Cargo.toml`. `byard controllers --check` verifies that
+the committed descriptor files match without writing.
+
+A Rust app whose `byard.toml` declares `[controllers]` must enable the opt-in
+`process-controllers` feature on `byard`:
+
+```toml
+[dependencies]
+byard = { version = "0.1", features = ["process-controllers"] }
+```
+
+Apps with no `[controllers]` table do not enable the feature and link none of the process
+runtime.
+
+### Development loop and previews
+
+`byard dev` starts configured process controllers alongside the app. When a watched path
+changes, only that controller restarts: views keep their `var`s, and open `state` streams
+reopen automatically. Editing a `.byd` file reloads the views without restarting the
+controller process.
+
+Previews (`byard shot --preview`, `byard test` and `App::shot` with a preview) never start
+a process controller; preview `answer` clauses stand in for its calls as they do for an
+in-process controller.
+
+### Channel and lifecycle
+
+The app and a process controller speak UTF-8 JSON lines on `stdin` and `stdout`, with a
+64 MiB limit per line; the child's `stderr` is copied to the app's log.
+
+- **Handshake.** Both sides exchange `hello` messages and negotiate a `[major, minor]`
+  protocol version before any call runs.
+- **Backpressure and limits.** Streams use credit-based backpressure: 64 credits for plain
+  streams and 1 for `latest` and `state` streams. Values are limited to 32 levels of
+  nesting and 16 MiB, with at most 1,024 calls and streams in flight at once. The outbound
+  queue is bounded; a call placed while it is full fails with `busy`.
+- **Shutdown.** When the app exits, it sends `bye`, closes the process's `stdin`, and
+  kills the process if it has not exited after 1 second.
+- **Crashes and restarts.** If a process exits unexpectedly, waiting calls and plain
+  streams receive `disconnected`, and calls placed while it is down receive `disconnected`
+  immediately. No call is ever sent twice. The host restarts the process after 250 ms,
+  1 s, and 4 s; on a fourth exit within a minute it stays down until the app restarts (or
+  a watched file changes in `byard dev`). Once the process is back, open `state` streams
+  reopen automatically under their own id.
+
+Per-method deadlines (`#[byard(deadline)]`) and edition 2027 strict in-process value rules
+are separate changes; `#[byard(deadline)]` is not accepted by the macro yet.
+
 ## The app's data directory
 
 An app keeps its saved data in one directory, the one `Store` writes its file in.

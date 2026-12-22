@@ -252,7 +252,8 @@ mod tests {
         // because one of them has to be answerable without instantiating a
         // controller. As *sets*: the registry's order is its `ControllerId`
         // assignment and is nobody else's business.
-        let mut registered: Vec<&str> = default_registry("test").names().collect();
+        let registry = default_registry("test");
+        let mut registered: Vec<&str> = registry.names().collect();
         let mut provided = provided_names();
         registered.sort_unstable();
         provided.sort_unstable();
@@ -320,7 +321,8 @@ mod tests {
 
     #[test]
     fn the_default_set_matches_the_features_this_build_enabled() {
-        let names: Vec<&str> = default_registry("test").names().collect();
+        let registry = default_registry("test");
+        let names: Vec<&str> = registry.names().collect();
         #[cfg(feature = "json")]
         assert!(names.contains(&"Json"), "{names:?}");
         #[cfg(feature = "net")]

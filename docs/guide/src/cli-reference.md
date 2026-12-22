@@ -645,13 +645,19 @@ Without either, it stops and says to pass `--registry` or set `BYARD_REGISTRY`.
 byard controllers [OPTIONS] [PATH]
 ```
 
-Writes or checks `controllers/<Name>.json` descriptor files for the Rust controllers registered
-by the project. See [controller descriptors](rust-controllers.md#controller-descriptors).
+Writes or checks `controllers/<Name>.json` descriptor files for the project's controllers:
+Rust controllers registered by the app and process controllers declared under
+`[controllers.<Name>]` in `byard.toml`. See
+[controller descriptors](rust-controllers.md#controller-descriptors) and
+[running a controller in another process](rust-controllers.md#running-a-controller-in-another-process).
 
-The project directory must contain a `Cargo.toml`. The command runs `cargo run` in debug mode
-with `BYARD_DESCRIBE` set to a temporary directory. In debug builds only, `App::run` and
-`App::shot` write each described controller's JSON and exit before the engine, window or any
-controller method runs.
+When the project directory contains a `Cargo.toml`, the command runs `cargo run` in debug
+mode with `BYARD_DESCRIBE` set to a temporary directory; in debug builds only, `App::run`
+and `App::shot` write each described Rust controller's JSON and exit before the engine,
+window or any controller method runs. For each `[controllers.<Name>]` entry in `byard.toml`,
+the command starts the process, reads its descriptor from `hello`, writes
+`controllers/<Name>.json`, and closes it. A project that only configures process controllers
+needs no `Cargo.toml`.
 
 | Argument or flag | |
 |------------------|-|
@@ -713,6 +719,7 @@ an error that suggests the closest one.
 | `[assets.fonts]` | Typefaces | [Theming](theming.md) |
 | `[assets.vectors]` | Icons to bake that no literal names | `byard build` above |
 | `[http]`, `[http.hosts]` | Where requests go | [Data and I/O](data-and-io.md) |
+| `[controllers.Name]` | Process controllers (`run`, `start`, `watch`) | [Controllers](rust-controllers.md#running-a-controller-in-another-process) |
 | `[native_views.Name]` | Elements the Rust half draws | [Native views](rust-native-views.md) |
 | `[platform_views.Name]` | OS views the app hosts | [Platform views](rust-platform-views.md) |
 | `[bundle]` | `name`, `id`, `version`, and for Linux `categories`, `summary`, `license` | [Shipping](shipping.md) |

@@ -25,8 +25,9 @@ byard-compiler.workspace = true
 # They sit behind the host the runner makes, so an app that depends on `byard`
 # and never turns its `system` feature on is not charged for this.
 byard-platform = { workspace = true, features = ["system"] }
-byard-core.workspace = true
+byard-core = { workspace = true, features = ["process-controllers"] }
 byard-project.workspace = true
+notify.workspace = true
 # RFC-0077: `byard dev` is always inspectable, so the command links the
 # server. An app's own binary does not: only the `byard` binary uses this
 # crate.

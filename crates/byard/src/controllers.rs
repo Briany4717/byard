@@ -35,6 +35,7 @@ pub(crate) fn maybe_describe(provided: &[Arc<dyn Controller>]) -> Result<bool, B
 
 /// Writes `controllers/<Name>.json` into `dir` for every described controller
 /// in `provided` (last provider wins, matching `App::registry()`).
+#[cfg(any(debug_assertions, test))]
 fn describe_to(dir: &Path, provided: &[Arc<dyn Controller>]) -> Result<(), ByardError> {
     let providers = provider_map(provided);
     for controller in providers.into_values() {

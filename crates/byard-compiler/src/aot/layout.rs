@@ -18,7 +18,7 @@ pub(super) enum Role {
 }
 
 /// A literal keyword such as `center`, as the interpreter reads one.
-fn token(value: &Expr) -> Option<&str> {
+pub(super) fn token(value: &Expr) -> Option<&str> {
     match value {
         Expr::Ident(name, _) | Expr::ClassRef(name, _) => Some(name.as_str()),
         Expr::StrLit(parts, _) => match parts.as_slice() {
@@ -120,11 +120,21 @@ impl<'a> Lower<'a> {
         role: Role,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
+        let refs: Vec<&'a Attr> = el.attrs.iter().collect();
+        self.props_from(&refs, role, env)
+    }
+
+    pub(super) fn props_from(
+        &mut self,
+        attrs: &[&'a Attr],
+        role: Role,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
         let mut fields: Vec<(&'static str, String)> = Vec::new();
         let mut spacing: [Vec<String>; 2] = [Vec::new(), Vec::new()];
         let mut row = matches!(role, Role::Container("Row"));
         let mut has = [false; 2];
-        for attr in &el.attrs {
+        for &attr in attrs {
             let name = attr.name.as_str();
             let unsupported = (attr.span, "unsupported native property");
             if let Some((margin, mask)) = sides(name) {

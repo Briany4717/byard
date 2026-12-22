@@ -48,6 +48,21 @@ impl<'a> Lower<'a> {
                         name, value, ty, ..
                     } = stmt
                     {
+                        if let Some(back_code) = self.try_nav_back_expr(value, &local) {
+                            let expected = ty
+                                .as_ref()
+                                .map(|ty| self.expressions.val_type_from_type(ty))
+                                .transpose()?;
+                            if expected.is_some_and(|e| e.kind != Kind::Bool || e.optional) {
+                                return Err((stmt.span(), "expected a Boolean binding for `back`"));
+                            }
+                            let name_code = format!("_local_{}_{}", depth, code.len());
+                            let _ = writeln!(code, "let {name_code} = {back_code};");
+                            local.writable.remove(name);
+                            let local_val = self.expressions.place(Kind::Bool, name_code);
+                            local.values.insert(name, local_val);
+                            continue;
+                        }
                         let expected = ty
                             .as_ref()
                             .map(|ty| self.expressions.val_type_from_type(ty))
@@ -107,6 +122,15 @@ impl<'a> Lower<'a> {
             Expr::If {
                 cond, then, els, ..
             } => {
+                if let Some(back_cond) = self.try_nav_back_expr(cond, env) {
+                    let yes = self.action(then, env, depth + 1)?;
+                    let no = els
+                        .as_deref()
+                        .map(|e| self.action(e, env, depth + 1))
+                        .transpose()?
+                        .unwrap_or_default();
+                    return Ok(format!("if {back_cond} {{ {yes} }} else {{ {no} }}\n"));
+                }
                 let test = self.expressions.compile_in(cond, &env.values, None)?;
                 if test.kind != Kind::Bool {
                     return Err(error);
@@ -159,7 +183,13 @@ impl<'a> Lower<'a> {
                     Ok(format!("if {test_code} {{ {yes} }} else {{ {no} }}\n"))
                 }
             }
-            Expr::Call { callee, args, .. } if args.is_empty() => {
+            Expr::Call { callee, args, .. } => {
+                if let Some(code) = self.try_nav_action(callee, args, env)? {
+                    return Ok(code);
+                }
+                if !args.is_empty() {
+                    return Err(error);
+                }
                 let Expr::Ident(name, _) = &**callee else {
                     return Err(error);
                 };
@@ -517,7 +547,7 @@ impl<'a> Lower<'a> {
         ))
     }
 
-    fn assign_place(
+    pub(super) fn assign_place(
         &mut self,
         place: &Place,
         slot_kind: ValType,

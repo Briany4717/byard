@@ -1251,6 +1251,7 @@ impl<V: View> Runtime<V> {
             .is_some_and(|t| !self.items.iter().any(|i| i.enabled && i.target() == t))
         {
             self.focus = None;
+            self.drop_unfocused_preedit();
             self.dirty = true;
         }
         if self
@@ -2706,6 +2707,65 @@ mod tests {
                 .enumerate()
                 .all(|(i, b)| matches!(i, 4 | 7 | 10 | 13 | 16) || b.is_ascii_digit()),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn text_field_leaving_screen_loses_focus_and_clears_preedit() {
+        struct TwoScreenView {
+            second: bool,
+            text: String,
+        }
+        impl View for TwoScreenView {
+            fn draw(&self, column: &mut Column<'_>) {
+                if self.second {
+                    column.text(format_args!("Second"), &Style::default());
+                } else {
+                    column.text_field(&self.text, format_args!("Name"), true, 0, &Style::default());
+                }
+                column.button(format_args!("Switch"), 1, &Style::default());
+            }
+            fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
+                if action == 1 {
+                    self.second = !self.second;
+                }
+                None
+            }
+            fn input(&mut self, event: Input<'_>) -> Option<std::ops::Range<u32>> {
+                if let Input::Text { control: 0, value } = event {
+                    self.text.clear();
+                    self.text.push_str(value);
+                }
+                None
+            }
+        }
+        let mut runtime = Runtime::new(
+            TwoScreenView {
+                second: false,
+                text: String::new(),
+            },
+            (320.0, 200.0),
+        );
+        let epoch = runtime.epoch;
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick_at(&mut frame, &[], epoch);
+        runtime.focus = Some(FocusTarget::Control(0));
+        runtime.composition = Some(Composition {
+            owner: 0,
+            text: "ni".into(),
+            cursor: Some((0, 2)),
+        });
+        assert!(runtime.composing());
+
+        // Switch away: the text field leaves the screen, so focus and preedit clear.
+        runtime.activate_button(1);
+        assert_eq!(runtime.focus, None);
+        assert!(!runtime.composing());
+        assert!(
+            runtime
+                .composition
+                .as_ref()
+                .is_none_or(|c| c.text.is_empty())
         );
     }
 }

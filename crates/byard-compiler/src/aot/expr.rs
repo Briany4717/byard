@@ -531,6 +531,12 @@ impl<'a> Expressions<'a> {
         format!("LIST_{id}")
     }
 
+    pub fn add_synthetic_record(&mut self, fields: Vec<RecordFieldInfo<'a>>) -> usize {
+        let id = self.records.len();
+        self.records.push(RecordInfo { fields });
+        id
+    }
+
     pub fn record_field(&self, rec_id: usize, field: &str) -> Option<(usize, ValType)> {
         self.records[rec_id]
             .fields

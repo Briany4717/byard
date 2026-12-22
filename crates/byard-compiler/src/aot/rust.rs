@@ -5,6 +5,32 @@ use std::fmt::Write as _;
 
 pub(super) const SCHEMA: u32 = 8;
 
+const NAV_HELPER: &str = r#"
+#[allow(dead_code)]
+#[derive(Default)]
+struct ByldNavShared {
+    paths: Vec<String>,
+    current: usize,
+    replace_next: bool,
+    reflected: Option<String>,
+}
+#[allow(dead_code)]
+fn byld_match_route<'a>(path: &'a str, pattern: &[&str]) -> Option<Vec<&'a str>> {
+    let mut params = Vec::new();
+    let mut actual = path.split('/').filter(|s| !s.is_empty());
+    for &seg in pattern {
+        if seg == "*" {
+            return Some(params);
+        } else if seg.starts_with(':') {
+            params.push(actual.next()?);
+        } else if actual.next()? != seg {
+            return None;
+        }
+    }
+    actual.next().is_none().then_some(params)
+}
+"#;
+
 const EFFECTS_HELPER: &str = r"
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
@@ -399,6 +425,85 @@ impl<T> Rows<T> {
 }
 ";
 
+const ROWS_TOK: &str = r"
+#[allow(dead_code)]
+enum OwnedKey {
+    Str(Box<str>),
+    Int(i64),
+}
+#[allow(dead_code)]
+impl OwnedKey {
+    fn borrowed(&self) -> Key<'_> {
+        match self {
+            Self::Str(key) => Key::Str(key),
+            Self::Int(key) => Key::Int(*key),
+        }
+    }
+}
+#[allow(dead_code)]
+struct WhenState<T> {
+    mounted: bool,
+    state: Option<T>,
+}
+#[allow(dead_code)]
+impl<T> WhenState<T> {
+    fn new() -> Self {
+        Self { mounted: false, state: None }
+    }
+}
+#[allow(dead_code)]
+struct Rows<T> {
+    keys: Vec<OwnedKey>,
+    visible: Vec<(usize, usize)>,
+    state: Vec<T>,
+}
+#[allow(dead_code)]
+impl<T> Rows<T> {
+    fn new() -> Self {
+        Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new() }
+    }
+
+    fn sync<I>(
+        &mut self,
+        next_token: &mut usize,
+        items: &[I],
+        key: impl Fn(&I) -> Key<'_>,
+        mut init: impl FnMut(usize, &I, usize) -> T,
+    ) {
+        if self.keys.len() == items.len()
+            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+        {
+            return;
+        }
+        // Move retained state into the new list order and discard retired keys.
+        let mut previous: std::collections::HashMap<_, _> = self.visible.drain(..)
+            .zip(self.state.drain(..))
+            .map(|((item_index, token), state)| (self.keys[item_index].borrowed(), (token, state)))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut keys = Vec::with_capacity(items.len());
+        for (item_index, item) in items.iter().enumerate() {
+            let key = key(item);
+            if seen.insert(key) {
+                let (token, state) = previous.remove(&key).unwrap_or_else(|| {
+                    let token = *next_token;
+                    *next_token += 1;
+                    let row_index = self.visible.len();
+                    (token, init(row_index, item, token))
+                });
+                self.visible.push((item_index, token));
+                self.state.push(state);
+            }
+            keys.push(match key {
+                Key::Int(value) => OwnedKey::Int(value),
+                Key::Str(value) => OwnedKey::Str(value.into()),
+            });
+        }
+        self.keys = keys;
+    }
+}
+";
+
 const ROWS_FX: &str = r"
 #[allow(dead_code)]
 enum OwnedKey {
@@ -728,9 +833,14 @@ pub type Str = std::borrow::Cow<'static, str>;
     if model.has_dynamic() {
         if lower.has_effects {
             out.push_str(ROWS_FX);
+        } else if lower.has_nav {
+            out.push_str(ROWS_TOK);
         } else {
             out.push_str(ROWS);
         }
+    }
+    if lower.has_nav {
+        out.push_str(NAV_HELPER);
     }
     if lower.has_effects {
         out.push_str(EFFECTS_HELPER);
@@ -811,6 +921,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     if model.has_dynamic() {
         out.push_str("next_token: usize,\n");
     }
+    if lower.has_nav {
+        out.push_str("nav_shared: std::collections::HashMap<(usize, usize), ByldNavShared>,\n");
+    }
     if lower.has_effects || model.uses_clock {
         out.push_str("now_ms: u64,\n");
     }
@@ -855,6 +968,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         }
         if model.has_dynamic() {
             out.push_str("next_token: 1,");
+        }
+        if lower.has_nav {
+            out.push_str("nav_shared: std::collections::HashMap::new(),");
         }
         if lower.has_effects {
             let _ = write!(
@@ -902,6 +1018,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         }
         if model.has_dynamic() {
             out.push_str("next_token: 1,");
+        }
+        if lower.has_nav {
+            out.push_str("nav_shared: std::collections::HashMap::new(),");
         }
         out.push_str("now_ms: 0, clock,");
         if lower.has_effects {
@@ -1015,6 +1134,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             );
             if model.uses_clock {
                 out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+            }
+            if lower.has_nav {
+                out.push_str("let _rns = &mut self.nav_shared;\n");
             }
             out.push_str("match effect {\n");
             for (eid, fx) in model.effects.iter().enumerate() {
@@ -1130,6 +1252,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if model.uses_clock {
             out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
         }
+        if lower.has_nav {
+            out.push_str("let _rns = &mut self.nav_shared;\n");
+        }
         out.push_str("let mut update=Update { changed:false, overflow:None }; match action % ACTION_COUNT {\n");
         for (id, (dynamic, code)) in model.actions.iter().enumerate() {
             if *dynamic {
@@ -1162,6 +1287,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     } else {
         if model.uses_clock {
             out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+        }
+        if lower.has_nav {
+            out.push_str("let _rns = &mut self.nav_shared;\n");
         }
         out.push_str(
             "let mut update = Update { changed: false, overflow: None };\nmatch event {\n",

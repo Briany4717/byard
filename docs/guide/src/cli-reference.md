@@ -488,11 +488,31 @@ Native schema 8 accepts the following constructs.
   `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
   `on leave`, `shortcut` and every other member stop the build with an
   `error[aot]` diagnostic.
+- Navigation containers `NavStack(path: …)` with `route "pattern" {|params| … }`
+  and `NavHost(active: …)` with `tab "name" { … }`, including nesting inside
+  components, `when` branches and tabs. Direct writes to the driving `var`,
+  `navigate(var, path)`, `replace(var, path)` and `back(var)` (including
+  `if back(var)` and `let ok = back(var)`) match the interpreter. Route patterns
+  support literal segments, `:name` parameters (available as `params` and
+  `route.params`) and trailing `*` wildcards in declaration order, with
+  `route.path` set to the concrete path. An unmatched path keeps showing the
+  last matched route. Each live stack entry or visited tab preserves its own
+  state while covered and unmounts its lifecycle effects and timers while off
+  screen; popping or replacing discards an entry, runs its `on unmount` once
+  with its state, stops its timers and mounts fresh on the next visit.
+  `max_depth` accepts an integer literal on `NavStack` (default `10`, `0`
+  disables) and reflects the current path back when a push is refused.
+  Navigation switches screens immediately. Layout and paint container
+  properties are supported; `transition` values other than `none`,
+  `swipe_back`, `gestures`, `deep_link`, `on open`, `route_change`, `max_depth`
+  on `NavHost`, non-literal `max_depth` and any other unsupported property fail
+  with an `error[aot]` diagnostic naming what to remove. The native window host
+  clears focus and any active IME preedit when a text field leaves the screen.
 
 This backend still lacks grids, scroll views, stacks, recursive and
 uninstantiated generic types, contexts, maps, sets, lambda list methods (`map`, `filter`,
 `reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
-navigation, `nowUtc()`, async I/O, streams and multiple surfaces.
+transitions, edge swipe, deep links, `nowUtc()`, async I/O, streams and multiple surfaces.
 Some list methods require concrete scalar or record elements. In a list
 literal, write an expression that produces an absent item, such as
 `present ? value : none`. A bare `none` item is a text token in Byld.

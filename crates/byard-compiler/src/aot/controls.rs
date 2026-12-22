@@ -139,7 +139,9 @@ impl<'a> Lower<'a> {
         } else {
             match self.scopes[cur].kind {
                 ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * CONTROL_COUNT"),
-                ScopeKind::Branch => format!("{id} + _s{cur}.token * CONTROL_COUNT"),
+                ScopeKind::Branch | ScopeKind::NavCase { .. } => {
+                    format!("{id} + _s{cur}.token * CONTROL_COUNT")
+                }
                 ScopeKind::Root => unreachable!(),
             }
         }

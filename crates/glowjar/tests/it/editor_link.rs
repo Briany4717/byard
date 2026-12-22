@@ -225,13 +225,15 @@ fn the_window_names_the_editor_opens_what_it_asks_for_and_outlines_its_cursor_in
         attach: None,
     };
     let mut glow = Glow::start_linked(&data, &run, start, (W, 1400.0), Some(Arc::clone(&link)));
-    server.hello();
 
+    // Glowjar says hello once its view has opened the project, which takes
+    // frames: they are drawn here, before the hello is read.
     glow.wait_until(
         "the editor in the status bar",
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |g| g.shows("Test Editor"),
     );
+    server.hello();
 
     // "Open in Glowjar" on a line opens the file there, beside its canvas.
     server.notify(

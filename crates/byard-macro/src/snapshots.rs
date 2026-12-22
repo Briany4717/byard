@@ -33,7 +33,9 @@ fn check(name: &str, tokens: &proc_macro2::TokenStream) {
         return;
     }
     let held = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{}: {e}; bless it with BYARD_MACRO_BLESS=1", path.display()));
+        .unwrap_or_else(|e| panic!("{}: {e}; bless it with BYARD_MACRO_BLESS=1", path.display()))
+        // Git may check the files out with `\r\n` on Windows.
+        .replace("\r\n", "\n");
     assert!(
         held == text,
         "the expansion of {name} changed:\n--- held ({})\n{held}\n--- now\n{text}",

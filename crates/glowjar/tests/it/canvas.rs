@@ -269,7 +269,8 @@ fn a_preview_that_faults_shows_it_where_it_was_and_the_others_keep_drawing() {
     let state = wait(&host, "a fault was told", |s| {
         s.cells
             .iter()
-            .any(|c| c.view == "Bad" && !c.fault.is_empty())
+            .filter(|c| c.view == "Bad")
+            .all(|c| !c.fault.is_empty())
             && s.cells
                 .iter()
                 .filter(|c| c.view == "Good")

@@ -561,13 +561,14 @@ or route, or the row (RFC-0070 §2). One made in `on unmount` belongs to the sco
 stays (RFC-0070 Q3).
 
 **Start.** An action's arguments are read when it runs. The calls of a tick start in the
-order the views made them, after the action, on the logic thread. A stream starts the
-same way: today `invoke_stream` is called inside the pool's task and has no order.
+order the views made them, after the action, on the logic thread, streams included.
 
 **What that order promises.** For `complete` methods, everything: they run one at a time
-in that order (§10). For the rest it promises nothing about the bodies. They overlap, and
-the second may begin and end before the first. A controller that needs more says
-`complete` or keeps a queue of its own.
+in that order (§10). For the rest, that what a method does before it first waits is done
+before the next call to the same controller begins, as the erratum on calls that fail and
+start order to RFC-0028 says. From there on they overlap. A method that blocks its thread
+holds the next one for 50 ms at most, and two controllers never wait for each other. A
+process begins calls in the order the lines arrive (§14), which promises no more than that.
 
 **The end.** A call that is still wanted ends exactly once, in `ok` or `err`. A stream
 gives zero or more `each` and then exactly one `done` or `err`. Items of one stream
@@ -935,7 +936,7 @@ Its status line still says Draft, and it is built.
 | §5 and §6 | A table of value, type and outcome run against the in-process dispatcher, a Python echo process and a native module, asserting equal results: 300 to `u8`, -1 to `u32`, 2^53 + 1, `u64::MAX`, `3.0` to `Int`, NaN with a payload, `-0.0`, a missing field, `none` in a field, 33 levels, 16 MiB and one byte more. A fuzz target over the JSON reader in `fuzz/`. |
 | §7 | Each reserved kind reaches the `err` arm with `kind` and `message`. A call with no arms that fails is told at its span. A derive test that a clash of fields does not compile. |
 | §8 | A conformance file in `crates/byard-cli/tests/conformance/` with a `controllers/` directory: a case per diagnostic, and the guide's view clean. An entry in the error index for each new name. |
-| §9 order | A synchronous method that records its argument, called 20 times from one action, 200 rounds: `complete` is always in order. Streams started in one action start in order. |
+| §9 order | A synchronous method that records its argument, called 20 times from one action, 200 rounds: always in order, `complete` or not, and so are streams. A blocked method of one controller does not hold up another. |
 | §9 batches, late, cancel | The cases of `crates/byard-compiler/tests/it/streams.rs` and `controller_boundary.rs` as they are, plus: a scope removed by the first answer of a batch still runs the second; an answer after `cancel` runs nothing. |
 | §10 | Each cell of the table: unmount, `latest`, reload and quit against each mode. Two `complete` calls never overlap. |
 | §11 | `a_fast_stream_is_held_at_the_queue_bound_and_resumes_after_a_drain`, run also against the Python process, where the number of `item` lines sent is counted. |
@@ -951,8 +952,9 @@ Each step is useful alone and is its own change:
 
 1. The descriptor, the macro, `byard controllers` and the comparison at start.
 2. The checker, the language server and previews; descriptors for the capabilities.
-3. Panics answered, failures with no arms told, streams started in order, `read`,
-   `complete` one at a time and never on a stream.
+3. `read`, and `complete` one at a time. The rest of this step is built: panics answered,
+   failures with no arms told, calls and streams started in order, `complete` never on a
+   stream.
 4. The rules of edition 2027: strict values and one error shape.
 5. The native backend.
 6. The process adapter and the Python SDK.

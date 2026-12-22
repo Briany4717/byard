@@ -851,7 +851,7 @@ impl Relay {
     /// Fires the installed [`FrameWaker`], if any. The `Arc` is cloned out of
     /// the lock first so the (host-supplied) callback never runs while the
     /// mutex is held.
-    fn wake_renderer(&self) {
+    pub(crate) fn wake_renderer(&self) {
         let waker = self
             .frame_waker
             .lock()

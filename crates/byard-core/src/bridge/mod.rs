@@ -817,6 +817,7 @@ impl Dispatcher {
             }));
             return CallHandle::detached();
         };
+        let tx = self.tx.clone();
         // On the logic thread, as a call's `invoke` is and for the same reason.
         // The pool's context is there all the same, for a stream made of a
         // timer or a socket.
@@ -833,7 +834,7 @@ impl Dispatcher {
         let mut stream = match started {
             Ok(stream) => stream,
             Err(error) => {
-                let _ = self.tx.send(Box::new(StreamError {
+                let _ = tx.send(Box::new(StreamError {
                     continuation_id,
                     error,
                 }));
@@ -841,7 +842,6 @@ impl Dispatcher {
             }
         };
         let place = self.order.place();
-        let tx = self.tx.clone();
         let task = self.handle.spawn(async move {
             let mut starting = Some(place.turn().await);
             let permits = Arc::new(tokio::sync::Semaphore::new(STREAM_QUEUE));

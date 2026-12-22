@@ -403,10 +403,30 @@ Native schema 8 accepts the following constructs.
 - Button assignments (including whole-record assignments, record field writes,
   whole-list assignments and list element writes), float `+=` and `-=`,
   integer increments, decrements, local bindings, conditional blocks and named
-  actions without parameters. (`++` and `--` on floats are rejected.) A `let` of
-  the view that an action reads after it wrote what the `let` comes from has its
-  new value, as in the interpreter; a value bound by `when let` stops the build
-  if it is read so.
+  actions, with or without parameters. (`++` and `--` on floats are rejected.) A
+  `let` of the view that an action reads after it wrote what the `let` comes from
+  has its new value, as in the interpreter; a value bound by `when let` stops the
+  build if it is read so.
+- Callback parameters of components: `done: Fn()`, `pick: Fn(Int, Str)` and
+  `label: Fn(Int) -> Str`, with a default (`= {}`, `= none`, a lambda) or
+  without. A call gives one by its name, as braces, a lambda, a named action,
+  another callback, handed on through any number of components, or `none`. Any
+  action the backend compiles can run it: buttons, field handlers, `on mount`,
+  `on unmount` and timers, as often as it is called, between writes and inside
+  `if`. It reads and writes the names of the view that wrote it (state, `bind`
+  parameters, constants, `let`s, the row or the route around the call, the state
+  of a covered screen) as they are when it runs, and its writes, `changed` and
+  `overflow` are those of the same code written in the caller. A callback that
+  only works out a value can be called wherever a value is accepted; one that
+  also runs an action gives its value to a `let` or a plain variable by itself
+  (`let x = pick(1)`, `total += pick(1)`). Each call is compiled as the code of
+  the callback in its place, so the module holds no closures, and a callback
+  nothing calls leaves no code. Which callback a component gets has to be known
+  when the module is made: one kept in state, a list or a record, chosen by a
+  condition (`n > 0 ? up : down`) or passed down a recursive component stops the
+  build with an `error[aot]` diagnostic, and so does a callback that takes a
+  callback or runs itself. Give one that decides instead,
+  `{ if n > 0 { up() } else { down() } }`.
 - Lists of integers, floats, booleans, strings or supported records as `var`
   state, `let` constants, component parameters (including `bind`) and pure
   file-level helper parameters and return values. Constant literal lists borrow
@@ -441,9 +461,10 @@ Native schema 8 accepts the following constructs.
   and saturates in 2027. A `sortBy` key must be a value that is never `none`, and
   not an enum with fields in some cases only. The result of a `reduce` is of the
   type it starts from, a `Float` when it starts from an `Int` and adds decimals,
-  or an optional when its lambda may give nothing. A lambda anywhere else, a
-  lambda that runs an action, a function given by name (`xs.map(double)`) and
-  `groupBy`, which gives a map, stop the build.
+  or an optional when its lambda may give nothing. Here a lambda that runs an
+  action, a function given by name (`xs.map(double)`) and `groupBy`, which gives
+  a map, stop the build, as does a lambda that is neither for a list method nor a
+  callback.
 - Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
   emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
   `Node::Slider` and driven through `View::input(Input::...)`. Each control

@@ -2,6 +2,7 @@
 //! All names in generated Rust come from numeric slots, never user identifiers.
 
 mod action;
+mod callback;
 mod controls;
 mod expr;
 mod flow;
@@ -29,7 +30,6 @@ struct Bindings<'a> {
     init_values: Scope<'a>,
     writable: HashSet<&'a Symbol>,
     list_literals: HashMap<usize, &'a [Expr]>,
-    callbacks: HashMap<&'a Symbol, &'a Expr>,
     lets: Vec<usize>,
 }
 
@@ -41,56 +41,24 @@ fn copy_ids(ids: &[usize]) -> Vec<usize> {
 
 impl<'a> Bindings<'a> {
     fn child(&self) -> Self {
-        Self {
-            values: self
-                .values
-                .iter()
-                .map(|(&name, &value)| (name, value))
-                .collect(),
-            init_values: self
-                .init_values
-                .iter()
-                .map(|(&name, &value)| (name, value))
-                .collect(),
-            writable: self.writable.iter().copied().collect(),
-            list_literals: self
-                .list_literals
-                .iter()
-                .map(|(&slot, &items)| (slot, items))
-                .collect(),
-            callbacks: self
-                .callbacks
-                .iter()
-                .map(|(&name, &body)| (name, body))
-                .collect(),
-            lets: copy_ids(&self.lets),
-        }
+        self.child_from(&self.init_values)
     }
 
     /// Child environment for a dynamic scope that mounts later against its
     /// parent's live references rather than its parent's mount-time locals.
     fn child_live(&self) -> Self {
+        self.child_from(&self.values)
+    }
+
+    fn child_from(&self, init_values: &Scope<'a>) -> Self {
         Self {
-            values: self
-                .values
-                .iter()
-                .map(|(&name, &value)| (name, value))
-                .collect(),
-            init_values: self
-                .values
-                .iter()
-                .map(|(&name, &value)| (name, value))
-                .collect(),
+            values: self.values.child(),
+            init_values: init_values.child(),
             writable: self.writable.iter().copied().collect(),
             list_literals: self
                 .list_literals
                 .iter()
                 .map(|(&slot, &items)| (slot, items))
-                .collect(),
-            callbacks: self
-                .callbacks
-                .iter()
-                .map(|(&name, &body)| (name, body))
                 .collect(),
             lets: copy_ids(&self.lets),
         }
@@ -257,6 +225,9 @@ struct Lower<'a> {
     nav_reflect_ids: HashSet<usize>,
     next_nav_shared: usize,
     flow: flow::Flow,
+    /// Whether the statement being compiled is one of a callback, which may
+    /// end in a value nobody takes.
+    in_callback: bool,
 }
 
 /// Emit a standalone model and visitor with no platform dependency.
@@ -356,6 +327,7 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         nav_reflect_ids: HashSet::new(),
         next_nav_shared: 0,
         flow: flow::Flow::default(),
+        in_callback: false,
     };
     lower
         .component(root, None, &Bindings::default())
@@ -1230,7 +1202,14 @@ impl<'a> Lower<'a> {
         }
         let sole_bind = view.params.iter().filter(|param| param.bind).count() == 1;
         let mut positional = args.iter().filter(|arg| arg.name.is_none());
+        let mut frame = None;
         for param in &view.params {
+            if matches!(param.ty, Some(Type::Function { .. })) {
+                // A callback is always given by name.
+                let arg = args.iter().find(|a| a.name.as_ref() == Some(&param.name));
+                self.callback_param(param, arg, parent, &mut env, &mut frame)?;
+                continue;
+            }
             let position = if param.bind { None } else { positional.next() };
             let arg = args
                 .iter()
@@ -1313,13 +1292,17 @@ impl<'a> Lower<'a> {
                     init:
                         Expr::Lambda {
                             params,
+                            types,
                             body,
                             slot: None,
                             ..
                         },
                     ..
-                } if params.is_empty() => {
-                    env.callbacks.insert(name, body);
+                } => {
+                    let action = self.expressions.named_action(params, types, body)?;
+                    env.writable.remove(name);
+                    env.values.insert_callback(name, action);
+                    env.init_values.insert_callback(name, action);
                 }
                 Member::Let { name, init, ty, .. } => {
                     self.bind_let(
@@ -1634,11 +1617,27 @@ impl<'a> Lower<'a> {
             return Err((cond.span(), "expected a Boolean condition"));
         }
         let test_code = self.expressions.code(test);
+        // Whether a callback was given is known here, and settles which branch
+        // there is. One with effects stays a branch, for they run in its turn.
+        let settled = self
+            .expressions
+            .known(test)
+            .map(|holds| if holds { then } else { els.unwrap_or_default() });
         let cond_expr = if test.optional {
             format!("matches!({test_code}, Some(true))")
+        } else if settled.is_some() {
+            "true".into()
         } else {
             format!("({test_code})")
         };
+        if let Some(members) = settled
+            && !members_have_effects(members, &self.program.views, &mut HashSet::new())
+        {
+            let mut local = env.child();
+            let dynamic = self.passive_depth == 0;
+            return self.branch_members(members, &mut local, None, dynamic);
+        }
+        let (then, els) = settled.map_or((then, els), |members| (members, None));
         let mut seen = HashSet::new();
         let then_dyn = members_have_dynamic(then, &self.program.views, &mut seen);
         seen.clear();

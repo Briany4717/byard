@@ -18,14 +18,76 @@ impl<'a> Lower<'a> {
         depth: usize,
     ) -> Result<String, Failure> {
         let was_in_action = self.expressions.set_in_action(true);
-        let result = self.action_inner(expr, env, depth);
+        let result = self
+            .assign_called(expr, env, depth)
+            .unwrap_or_else(|| self.written(expr, env, depth));
         self.expressions.set_in_action(was_in_action);
-        let code = result?;
+        result
+    }
+
+    fn written(
+        &mut self,
+        expr: &'a Expr,
+        env: &Bindings<'a>,
+        depth: usize,
+    ) -> Result<String, Failure> {
+        let code = self.action_inner(expr, env, depth)?;
         if let Expr::Assign { target, .. } | Expr::Postfix { target, .. } = expr {
             let slot = write_target(target).and_then(|(root, ..)| env.values.get(root));
             return self.write_statement(code, slot, env, expr.span());
         }
         Ok(code)
+    }
+
+    /// Statements in order, among the names of `local`, where the `let`s of
+    /// each go for those after it.
+    pub(super) fn statements(
+        &mut self,
+        body: &'a [Expr],
+        local: &mut Bindings<'a>,
+        depth: usize,
+        code: &mut String,
+    ) -> Result<(), Failure> {
+        for stmt in body {
+            let Expr::Let {
+                name, value, ty, ..
+            } = stmt
+            else {
+                code.push_str(&self.action(stmt, local, depth + 1)?);
+                continue;
+            };
+            let expected = ty
+                .as_ref()
+                .map(|ty| self.expressions.val_type_from_type(ty))
+                .transpose()?;
+            if let Some(back_code) = self.try_nav_back_expr(value, local) {
+                if expected.is_some_and(|e| e.kind != Kind::Bool || e.optional) {
+                    return Err((stmt.span(), "expected a Boolean binding for `back`"));
+                }
+                let name_code = format!("_local_{}_{}", depth, code.len());
+                let _ = writeln!(code, "let {name_code} = {back_code};");
+                let local_val = self.expressions.place(Kind::Bool, name_code);
+                local.writable.remove(name);
+                local.values.insert(name, local_val);
+                continue;
+            }
+            let (read, value) = self.kept_value(value, local, depth, expected)?;
+            self.expressions.check_val_type(value, ty.as_ref(), false)?;
+            if value.kind == Kind::None {
+                return Err((stmt.span(), "none binding requires an optional type"));
+            }
+            code.push_str(&read);
+            let name_code = format!("_local_{}_{}", depth, code.len());
+            let _ = writeln!(code, "let {name_code} = {};", self.expressions.owned(value));
+            let local_val = if value.optional {
+                self.expressions.place_opt(value.kind, name_code)
+            } else {
+                self.expressions.place(value.kind, name_code)
+            };
+            local.writable.remove(name);
+            local.values.insert(name, local_val);
+        }
+        Ok(())
     }
 
     /// The handler of an event, which runs on its own.
@@ -98,54 +160,7 @@ impl<'a> Lower<'a> {
                 let mut code = String::from("{\n");
                 let mut local = env.child();
                 let block = self.flow.open();
-                for stmt in body {
-                    if let Expr::Let {
-                        name, value, ty, ..
-                    } = stmt
-                    {
-                        if let Some(back_code) = self.try_nav_back_expr(value, &local) {
-                            let expected = ty
-                                .as_ref()
-                                .map(|ty| self.expressions.val_type_from_type(ty))
-                                .transpose()?;
-                            if expected.is_some_and(|e| e.kind != Kind::Bool || e.optional) {
-                                return Err((stmt.span(), "expected a Boolean binding for `back`"));
-                            }
-                            let name_code = format!("_local_{}_{}", depth, code.len());
-                            let _ = writeln!(code, "let {name_code} = {back_code};");
-                            local.writable.remove(name);
-                            let local_val = self.expressions.place(Kind::Bool, name_code);
-                            local.values.insert(name, local_val);
-                            continue;
-                        }
-                        let expected = ty
-                            .as_ref()
-                            .map(|ty| self.expressions.val_type_from_type(ty))
-                            .transpose()?;
-                        let value = self
-                            .expressions
-                            .compile_in(value, &local.values, expected)?;
-                        let value = self.expressions.coerce(value, expected);
-                        self.expressions.check_val_type(value, ty.as_ref(), false)?;
-                        if value.kind == Kind::None {
-                            return Err((stmt.span(), "none binding requires an optional type"));
-                        }
-                        let read = self.refresh_for(value, &local, stmt.span())?;
-                        code.push_str(&read);
-                        let name_code = format!("_local_{}_{}", depth, code.len());
-                        let _ =
-                            writeln!(code, "let {name_code} = {};", self.expressions.owned(value));
-                        local.writable.remove(name);
-                        let local_val = if value.optional {
-                            self.expressions.place_opt(value.kind, name_code)
-                        } else {
-                            self.expressions.place(value.kind, name_code)
-                        };
-                        local.values.insert(name, local_val);
-                    } else {
-                        code.push_str(&self.action(stmt, &local, depth + 1)?);
-                    }
-                }
+                self.statements(body, &mut local, depth, &mut code)?;
                 self.flow.close(block);
                 code.push_str("}\n");
                 Ok(code)
@@ -195,6 +210,12 @@ impl<'a> Lower<'a> {
                 let test = self.expressions.compile_in(cond, &env.values, None)?;
                 if test.kind != Kind::Bool {
                     return Err(error);
+                }
+                // Whether a callback was given is known here.
+                match self.expressions.known(test) {
+                    Some(true) => return self.action(then, env, depth + 1),
+                    Some(false) => return self.else_action(els.as_deref(), env, depth + 1),
+                    None => {}
                 }
                 let read = self.refresh_for(test, env, cond.span())?;
                 let mut narrowed = None;
@@ -246,13 +267,11 @@ impl<'a> Lower<'a> {
                 if let Some(code) = self.try_nav_action(callee, args, env)? {
                     return Ok(code);
                 }
-                if !args.is_empty() {
-                    return Err(error);
+                match self.run_callback(expr, env, depth) {
+                    Some(code) => code,
+                    None if self.in_callback => self.dropped_value(expr, env),
+                    None => Err(error),
                 }
-                let Expr::Ident(name, _) = &**callee else {
-                    return Err(error);
-                };
-                self.action(env.callbacks.get(name).ok_or(error)?, env, depth + 1)
             }
             Expr::Assign {
                 target, op, value, ..
@@ -408,8 +427,20 @@ impl<'a> Lower<'a> {
                 let one_val = self.expressions.value(Kind::Int, "1i64");
                 self.assign_place(&place, slot_kind, op, one_val, expr)
             }
+            Expr::Ident(name, span) if env.values.callback(name).is_some() => Err((
+                *span,
+                "an action or a callback runs when it is called: write `()` after its name",
+            )),
+            _ if self.in_callback => self.dropped_value(expr, env),
             _ => Err(error),
         }
+    }
+
+    /// The value a callback ends in, run for what it does: it is checked as any
+    /// other, and leaves no code.
+    fn dropped_value(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+        self.expressions.compile_in(expr, &env.values, None)?;
+        Ok(String::new())
     }
 
     fn else_action(
@@ -422,7 +453,7 @@ impl<'a> Lower<'a> {
     }
 
     /// The `let`s to bring up to date before `value` is read.
-    fn refresh_for(
+    pub(super) fn refresh_for(
         &mut self,
         value: Value,
         env: &Bindings<'a>,

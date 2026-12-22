@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 mod lambda;
 
 use self::lambda::LambdaCall;
-use super::Failure;
+use super::callback::{Callback, Runs};
+use super::{Bindings, Failure};
 use crate::Span;
 use crate::desugar::Desugared;
 use crate::parser::ast::{BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
@@ -216,7 +217,44 @@ enum Slot {
     Local(usize),
 }
 
-pub(super) type Scope<'a> = HashMap<&'a Symbol, Value>;
+/// What the names in sight stand for.
+#[derive(Default)]
+pub(super) struct Scope<'a> {
+    values: HashMap<&'a Symbol, Value>,
+    /// The names that are run instead of read. No name is in both tables.
+    callbacks: HashMap<&'a Symbol, Runs>,
+}
+
+impl<'a> Scope<'a> {
+    pub fn child(&self) -> Self {
+        Self {
+            values: self.values.iter().map(|(&k, &v)| (k, v)).collect(),
+            callbacks: self.callbacks.iter().map(|(&k, &v)| (k, v)).collect(),
+        }
+    }
+
+    pub fn get(&self, name: &Symbol) -> Option<&Value> {
+        self.values.get(name)
+    }
+
+    pub fn callback(&self, name: &Symbol) -> Option<Runs> {
+        self.callbacks.get(name).copied()
+    }
+
+    pub fn contains_key(&self, name: &Symbol) -> bool {
+        self.values.contains_key(name) || self.callbacks.contains_key(name)
+    }
+
+    pub fn insert(&mut self, name: &'a Symbol, value: Value) {
+        self.callbacks.remove(name);
+        self.values.insert(name, value);
+    }
+
+    pub fn insert_callback(&mut self, name: &'a Symbol, runs: Runs) {
+        self.values.remove(name);
+        self.callbacks.insert(name, runs);
+    }
+}
 
 const HELPER_FORMAT: u16 = 1 << 0;
 const HELPER_TRAITS: u16 = 1 << 1;
@@ -251,6 +289,11 @@ pub(super) struct Expressions<'a> {
     helpers: u16,
     in_action: bool,
     uses_clock: bool,
+    pub(super) callbacks: Vec<Callback<'a>>,
+    /// The names callbacks were written among.
+    pub(super) frames: Vec<Bindings<'a>>,
+    /// The callbacks whose bodies are being compiled, the innermost last.
+    pub(super) running: Vec<usize>,
 }
 
 impl<'a> Expressions<'a> {
@@ -278,7 +321,19 @@ impl<'a> Expressions<'a> {
             helpers: 0,
             in_action: false,
             uses_clock: false,
+            callbacks: Vec::new(),
+            frames: Vec::new(),
+            running: Vec::new(),
         }
+    }
+
+    pub fn in_action(&self) -> bool {
+        self.in_action
+    }
+
+    pub fn add_frame(&mut self, names: Bindings<'a>) -> usize {
+        self.frames.push(names);
+        self.frames.len() - 1
     }
 
     pub fn set_in_action(&mut self, on: bool) -> bool {
@@ -332,6 +387,39 @@ impl<'a> Expressions<'a> {
             place: true,
             optional: false,
             decimal: false,
+        }
+    }
+
+    /// What a condition answers, when that is known here: whether a callback
+    /// was given is.
+    pub fn known(&self, test: Value) -> Option<bool> {
+        match self.code(test) {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The id the next code gets, for a name no other code has.
+    pub fn next_code(&self) -> usize {
+        self.codes.len()
+    }
+
+    /// `value` read from the place `code`, which holds it or lends it.
+    pub fn stand_in(&mut self, value: Value, code: impl Into<String>) -> Value {
+        let place = self.place(value.kind, code);
+        Value {
+            code: place.code,
+            place: true,
+            ..value
+        }
+    }
+
+    /// `value` as `code` works it out.
+    pub fn retold(&mut self, value: Value, code: impl Into<String>) -> Value {
+        Value {
+            place: false,
+            ..self.stand_in(value, code)
         }
     }
 
@@ -621,7 +709,10 @@ impl<'a> Expressions<'a> {
             return Ok(scalar);
         }
         let Type::Named { name, args, span } = ty else {
-            return Err((ty.span(), "unsupported native type"));
+            return Err((
+                ty.span(),
+                "a callback is only supported as a parameter of a component",
+            ));
         };
         if name.as_str() == "List" {
             let elem = self.list_elem_from_type(ty)?;
@@ -927,6 +1018,12 @@ impl<'a> Expressions<'a> {
                 if let Some(&value) = scope.get(name) {
                     return Ok(value);
                 }
+                if scope.callback(name).is_some() {
+                    return Err((
+                        expr.span(),
+                        "a callback is not a value: it can be called, handed to a component by its name, or compared with `none`",
+                    ));
+                }
                 match name.as_str() {
                     "true" | "false" => {
                         return Ok(self.value(Kind::Bool, name.as_str()));
@@ -1018,10 +1115,7 @@ impl<'a> Expressions<'a> {
                 let (tail, prefix) = stmts
                     .split_last()
                     .ok_or((*span, "expected a value in expression block"))?;
-                let mut local = Scope::new();
-                for (k, v) in scope {
-                    local.insert(*k, *v);
-                }
+                let mut local = scope.child();
                 let mut bindings = String::new();
                 for stmt in prefix {
                     let Expr::Let {
@@ -1066,7 +1160,9 @@ impl<'a> Expressions<'a> {
                 let code = self.code(value);
                 match (op, value.kind) {
                     (UnOp::Not, Kind::Bool) => {
-                        if value.optional {
+                        if let Some(known) = self.known(value) {
+                            Ok(self.value(Kind::Bool, if known { "false" } else { "true" }))
+                        } else if value.optional {
                             Ok(self.value_opt(Kind::Bool, format!("({code}).map(|_v| !_v)")))
                         } else {
                             Ok(self.value(Kind::Bool, format!("(!({code}))")))
@@ -1108,6 +1204,11 @@ impl<'a> Expressions<'a> {
                 let cond_val = self.compile_in(cond, scope, None)?;
                 if cond_val.kind != Kind::Bool {
                     return Err(error);
+                }
+                match self.known(cond_val) {
+                    Some(true) => return self.compile_in(then, scope, expected),
+                    Some(false) => return self.compile_in(els, scope, expected),
+                    None => {}
                 }
                 let yes = self.compile_in(then, scope, expected)?;
                 let no_exp = expected.or(if yes.kind == Kind::None {
@@ -1164,6 +1265,9 @@ impl<'a> Expressions<'a> {
                 if let Expr::OptionalMember { span, .. } = callee.as_ref() {
                     return Err((*span, "unsupported method call through `?.`"));
                 }
+                if let Some(value) = self.compile_callback(expr, scope, expected) {
+                    return value;
+                }
                 if let Some(call) = LambdaCall::of(expr) {
                     return self.compile_lambda_method(call, scope, expected);
                 }
@@ -1211,7 +1315,7 @@ impl<'a> Expressions<'a> {
                 let Some(index) = index else {
                     if name == "now"
                         && args.is_empty()
-                        && !scope.keys().any(|k| k.as_str() == "now")
+                        && !scope.contains_key(&Symbol::intern("now"))
                     {
                         if !self.in_action {
                             return Err((
@@ -1336,6 +1440,12 @@ impl<'a> Expressions<'a> {
         expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         let error = (span, "unsupported native expression");
+        if matches!(op, BinOp::Eq | BinOp::Ne)
+            && let Some(given) = callback_is_given(lhs, rhs, scope)
+        {
+            let holds = given == (op == BinOp::Ne);
+            return Ok(self.value(Kind::Bool, if holds { "true" } else { "false" }));
+        }
         if op == BinOp::Otherwise {
             let mut left = self.compile_token(lhs, scope, expected)?;
             if left.kind == Kind::None {
@@ -1379,10 +1489,27 @@ impl<'a> Expressions<'a> {
                 self.compile_in(rhs, scope, None)?,
             )
         } else {
-            (
-                self.compile_token(lhs, scope, None)?,
-                self.compile_token(rhs, scope, None)?,
-            )
+            let left = self.compile_token(lhs, scope, None)?;
+            // A side that is known settles the answer, or leaves it to the
+            // other one.
+            let logical = matches!(op, BinOp::And | BinOp::Or);
+            let settles = |known| known == (op == BinOp::Or);
+            let known = if logical { self.known(left) } else { None };
+            if known.is_some_and(settles) {
+                return Ok(left);
+            }
+            let right = self.compile_token(rhs, scope, None)?;
+            let plain = |side: Value| side.kind == Kind::Bool && !side.optional;
+            if logical && plain(left) && plain(right) {
+                match (known, self.known(right)) {
+                    (Some(_), _) => return Ok(right),
+                    (None, Some(known)) => {
+                        return Ok(if settles(known) { right } else { left });
+                    }
+                    (None, None) => {}
+                }
+            }
+            (left, right)
         };
         // Comparisons with `none`.
         if matches!(op, BinOp::Eq | BinOp::Ne)
@@ -3177,7 +3304,7 @@ impl<'a> Expressions<'a> {
         expr: &Expr,
     ) -> Result<(Kind, Value, String), Failure> {
         let error = (expr.span(), "unsupported helper signature");
-        let mut scope = Scope::new();
+        let mut scope = Scope::default();
         let mut params = Vec::new();
         let (body, ret) = if constant {
             let decl = &self.root.consts[index];
@@ -3254,13 +3381,37 @@ fn float_literal(f: f64) -> String {
 
 /// Whether `expr` writes state or takes a decision between statements, and so
 /// is more than a value to work out.
-fn runs_action(expr: &Expr) -> bool {
+pub(super) fn runs_action(expr: &Expr) -> bool {
     match expr {
         Expr::Assign { .. } | Expr::Postfix { .. } | Expr::If { .. } => true,
         Expr::Let { value, .. } => runs_action(value),
-        Expr::Block(stmts, _) => stmts.iter().any(runs_action),
+        Expr::Block(stmts, _) => stmts.split_last().is_some_and(|(last, before)| {
+            runs_action(last)
+                || before
+                    .iter()
+                    .any(|stmt| !matches!(stmt, Expr::Let { .. }) || runs_action(stmt))
+        }),
         _ => false,
     }
+}
+
+/// Whether the component was given the callback that `lhs == rhs` compares
+/// with `none`, when it does that.
+fn callback_is_given(lhs: &Expr, rhs: &Expr, scope: &Scope<'_>) -> Option<bool> {
+    let (Expr::Ident(lhs, _), Expr::Ident(rhs, _)) = (lhs, rhs) else {
+        return None;
+    };
+    let is_none = |name: &Symbol| name.as_str() == "none" && !scope.contains_key(name);
+    let callback = if is_none(rhs) {
+        lhs
+    } else if is_none(lhs) {
+        rhs
+    } else {
+        return None;
+    };
+    scope
+        .callback(callback)
+        .map(|runs| !matches!(runs, Runs::Nothing))
 }
 
 pub(super) fn is_const_item(expr: &Expr) -> bool {
@@ -3314,11 +3465,17 @@ mod tests {
 
     #[test]
     fn boolean_and_ternary_are_typed() {
-        let view = view("View Main() { let result = (true && !false) ? 1 : 2 }");
+        let view = view("View Main() { let result = (on && !off) ? 1 : 2 }");
         let desugared = Desugared::default();
         let mut expressions = Expressions::new(&view, &desugared);
+        let names = ["on", "off"].map(Symbol::intern);
+        let mut scope = Scope::default();
+        for name in &names {
+            let slot = expressions.place(Kind::Bool, "state");
+            scope.insert(name, slot);
+        }
         let value = expressions
-            .compile(initializer(&view), &Scope::new())
+            .compile(initializer(&view), &scope)
             .expect("scalar");
         assert_eq!(value.kind, Kind::Int);
         assert!(expressions.code(value).contains("&&"));
@@ -3326,11 +3483,32 @@ mod tests {
     }
 
     #[test]
+    fn a_condition_that_is_known_leaves_the_branch_it_takes() {
+        for (condition, answer) in [
+            ("true && !false", "(1_i64)"),
+            ("on && false", "(2_i64)"),
+            ("false || !(on || true)", "(2_i64)"),
+        ] {
+            let view = view(&format!(
+                "View Main() {{ let result = ({condition}) ? 1 : 2 }}"
+            ));
+            let desugared = Desugared::default();
+            let mut expressions = Expressions::new(&view, &desugared);
+            let on = Symbol::intern("on");
+            let mut scope = Scope::default();
+            let slot = expressions.place(Kind::Bool, "state");
+            scope.insert(&on, slot);
+            let value = expressions.compile(initializer(&view), &scope).unwrap();
+            assert_eq!(expressions.code(value), answer, "{condition}");
+        }
+    }
+
+    #[test]
     fn a_method_called_through_optional_chaining_is_refused() {
         let view = view("View Main() { let result = name?.trim() }");
         let desugared = Desugared::default();
         let mut expressions = Expressions::new(&view, &desugared);
-        let Err((span, why)) = expressions.compile(initializer(&view), &Scope::new()) else {
+        let Err((span, why)) = expressions.compile(initializer(&view), &Scope::default()) else {
             panic!("compiled a call through `?.`");
         };
         assert_eq!(why, "unsupported method call through `?.`");
@@ -3343,7 +3521,7 @@ mod tests {
         let desugared = Desugared::default();
         let mut expressions = Expressions::new(&view, &desugared);
         let value = expressions
-            .compile(initializer(&view), &Scope::new())
+            .compile(initializer(&view), &Scope::default())
             .expect("scalar");
         assert!(expressions.code(value).contains("if rhs == 0"));
     }
@@ -3351,7 +3529,7 @@ mod tests {
     #[test]
     fn scoped_names_do_not_become_rust_identifiers() {
         let view = view("View Main() { let result = count + 1 }");
-        let mut scope = Scope::new();
+        let mut scope = Scope::default();
         let desugared = Desugared::default();
         let mut expressions = Expressions::new(&view, &desugared);
         let slot = expressions.place(Kind::Int, "state[0]");
@@ -3380,7 +3558,8 @@ mod tests {
             let mut expressions = Expressions::new(&view, &desugared);
             let slot = expressions.place(Kind::Int, "state[0]");
             let name = Symbol::intern("n");
-            let scope = Scope::from([(&name, slot)]);
+            let mut scope = Scope::default();
+            scope.insert(&name, slot);
             let refused = expressions.compile(initializer(&view), &scope).err();
             assert_eq!(refused.map(|(_, reason)| reason), Some(reason), "{body}");
         }
@@ -3394,7 +3573,7 @@ mod tests {
         let desugared = Desugared::default();
         let mut expressions = Expressions::new(&view, &desugared);
         let value = expressions
-            .compile(initializer(&view), &Scope::new())
+            .compile(initializer(&view), &Scope::default())
             .expect("scalar");
         assert_eq!(expressions.code(value).matches("byld_scalar_0(").count(), 2);
         assert_eq!(
@@ -3409,7 +3588,7 @@ mod tests {
         let desugared = Desugared::default();
         let mut expressions = Expressions::new(&plain, &desugared);
         expressions
-            .compile(initializer(&plain), &Scope::new())
+            .compile(initializer(&plain), &Scope::default())
             .expect("plain");
         assert!(!expressions.uses_format());
 
@@ -3417,7 +3596,7 @@ mod tests {
         let desugared = Desugared::default();
         let mut expressions = Expressions::new(&formatted, &desugared);
         let value = expressions
-            .compile(initializer(&formatted), &Scope::new())
+            .compile(initializer(&formatted), &Scope::default())
             .expect("formatted");
         assert!(expressions.uses_format());
         assert!(expressions.code(value).contains("byld_format("));

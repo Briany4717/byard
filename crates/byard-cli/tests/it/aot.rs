@@ -5321,6 +5321,618 @@ View Counter(start: Int) {
 }
 
 #[test]
+fn a_callback_parameter_runs_what_the_caller_gave_it() {
+    let source = r#"
+View Main() {
+    var n = 1
+    var log = ""
+    let up = () => { n += 10 }
+    let twice = (by: Int) => { n += by  log = "{log}({by})"  n += by }
+    let shown = "{n}{log}"
+    Column {
+        Bar("block", done: { n += 1  log = "{log}[{n}]" })
+        Bar("lambda", done: () => { n += 1 }, add: {|by, why| n += by  log = "{log}{why}{shown}" })
+        Bar("named", done: up, one: twice)
+        Bar("nothing", done: none)
+        Text("{n} {log} {shown}")
+    }
+}
+View Bar(at: Str, done: Fn() = none, add: Fn(Int, Str) = none, one: Fn(Int) = none, more: Fn() = {}) {
+    var mine = 0
+    Column {
+        Button("{at}{mine}") => { mine += 1  done()  mine += 10  done() }
+        Button("some") => { if mine > 5 { done() } else { done()  one(mine)  done() } }
+        Button("add") => { add(mine, at)  add(why: "w", by: 2)  one(3)  more() }
+        when done != none { Text("given") } else { Text("missing") }
+    }
+}
+"#;
+    let steps = [1, 0, 1, 2, 3, 4, 5, 5, 7, 6, 7, 8, 9, 10, 11, 0].map(NavStep::Tap);
+    parity_nav("callback_forms", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_callback_is_handed_on_through_components() {
+    let source = r#"
+View Main() {
+    var text = "ab"
+    var n = 1
+    let bump = (by: Int) => { n += by  text = "{text}{by}" }
+    Column {
+        Outer(bind text: text, bump: bump, say: {|s| text = text + s  text = "{text}.{s}" })
+        Text("{text} {n}")
+    }
+}
+View Outer(bind text: Str, bump: Fn(Int), say: Fn(Str), other: Fn() = {}) {
+    var open = false
+    Column {
+        Inner(label: "x", go: bump, tell: say, other: other)
+        Button("open") => { open = !open  if open { say(text) } }
+        when open { Inner(label: text, go: bump, tell: say, other: { say("o{open}")  bump(3) }) }
+    }
+}
+View Inner(label: Str, go: Fn(Int), tell: Fn(Str), other: Fn()) {
+    Button("go {label}") => { go(2)  tell(label)  other()  tell("lit")  go(1) }
+}
+"#;
+    let steps = [0, 1, 2, 1, 1, 0, 2].map(NavStep::Tap);
+    parity_nav("callback_chain", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_callback_reads_the_row_around_the_call_and_may_remove_it() {
+    let source = r#"
+type Item = { id: Int, name: Str }
+View Main() {
+    var xs: List<Item> = [{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]
+    var log = ""
+    var total = 0
+    let count = xs.len
+    let tag = "{count}/{total}"
+    Column {
+        for i, x in xs key x.id {
+            Cell(x.name, at: i, gone: { log = "{log}-{x.name}{i}{tag}"  xs = xs.removeAt(i)  log = log + tag }, add: {|by, why| total += by  log = "{log}+{why}{x.name}{by}{tag}" })
+        }
+        Text("{log} {tag}")
+    }
+}
+View Cell(name: Str, at: Int, gone: Fn(), add: Fn(Int, Str)) {
+    var mine = 0
+    Column {
+        Button("del {name}{at} {mine}") => { mine += 1  gone()  mine += 1 }
+        Button("add {name}") => { mine += 5  let was = name  add(mine, was + "!")  add(by: mine * 2, why: name)  mine = 0 }
+    }
+}
+"#;
+    let steps = [1, 3, 5, 0, 3, 1, 2, 0].map(NavStep::Tap);
+    parity_nav("callback_rows", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_callback_reaches_the_state_of_a_covered_screen_and_its_route() {
+    let source = r#"
+type Row = { id: Int, name: Str }
+View Main() {
+    var path = "/"
+    var log = ""
+    var rows: List<Row> = [{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]
+    Column {
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                Shelf(bind rows: rows, open: {|r| navigate(path, "/r/{r.id}")  log = "{log}o{r.name}" }, tick: { log = "{log}." })
+            }
+            route "/r/:id" {|p|
+                Detail(id: p.id, drop: { rows = rows.filter(r => "{r.id}" != p.id)  back(path) }, say: {|s| log = "{log}[{s}{p.id}{route.path}]" })
+            }
+        }
+        Text("{log} {rows.len}")
+    }
+}
+View Shelf(bind rows: List<Row>, open: Fn(Row), tick: Fn()) {
+    var seen = 0
+    every 1000ms => { seen += 1  tick() }
+    Column {
+        Text("seen {seen}")
+        for i, r in rows key r.id {
+            Line(row: r, at: i, bind rows: rows, open: { seen += 100  open(r) })
+        }
+    }
+}
+View Line(row: Row, at: Int, bind rows: List<Row>, open: Fn()) {
+    var opened = 0
+    Button("{at}:{row.name}{opened}") => { opened += 1  open()  opened += 1 }
+}
+View Detail(id: Str, drop: Fn(), say: Fn(Str)) {
+    var n = 0
+    on unmount => say("bye{n}")
+    after 1000ms => say("late")
+    Column {
+        Text("d{id}")
+        Button("say") => { n += 1  say("{n}")  if n > 1 { drop()  say("dropped") } }
+        Button("drop") => { drop()  n += 5  say("after{n}") }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0),
+        NavStep::Tap(0),
+        NavStep::Advance(1000),
+        NavStep::Tap(0),
+        NavStep::Tap(1),
+        NavStep::Tap(0),
+        NavStep::Tap(1),
+        NavStep::Advance(2000),
+    ];
+    parity_nav("callback_screens", source, &steps, true, false, "");
+}
+
+#[test]
+fn lifecycle_effects_and_timers_run_callbacks() {
+    let source = r#"
+View Main() {
+    var on = false
+    var log = ""
+    var xs = [1, 2]
+    Column {
+        Button("toggle") => on = !on
+        Button("drop") => { xs = xs.removeAt(0) }
+        when on {
+            Life(who: "w", up: {|s| log = "{log}+{s}" }, down: {|s| log = "{log}-{s}{on}" })
+        }
+        for i, x in xs key x {
+            on unmount => { log = "{log}~{x}{i}" }
+            Life(who: "r{x}", up: {|s| log = "{log}+{s}{i}" }, down: {|s| log = "{log}-{s}{x}{i}{xs.len}" })
+        }
+        Asks(done: { log = "{log}!" })
+        Asks()
+        Text(log)
+    }
+}
+View Life(who: Str, up: Fn(Str), down: Fn(Str), tick: Fn() = none) {
+    var n = 0
+    on mount => up(who)
+    on unmount => { n += 1  down("{who}{n}") }
+    every 1000ms => { n += 1  if n > 1 { up("t{n}") }  tick() }
+    Text("{who} {n}")
+}
+View Asks(done: Fn() = none) {
+    on mount => done()
+    when done != none { Life(who: "in", up: {|s| done()  done() }, down: {|s| done() }, tick: done) } else { Text("nobody") }
+    on mount => done()
+}
+"#;
+    parity_effects(
+        "callback-effects",
+        source,
+        None,
+        &[
+            EffectStep::Tap(0),
+            EffectStep::Advance(500),
+            EffectStep::Advance(1000),
+            EffectStep::Advance(2000),
+            EffectStep::Tap(0),
+            EffectStep::Advance(3000),
+            EffectStep::Tap(0),
+            EffectStep::Tap(1),
+            EffectStep::Advance(4000),
+            EffectStep::Advance(5000),
+        ],
+        "",
+    );
+}
+
+#[test]
+fn a_branch_settled_by_a_callback_keeps_the_turn_of_its_effects() {
+    let source = r#"
+View Main() {
+    var log = ""
+    var n = 0
+    Column {
+        Card(name: "a", pick: {|x| n += x  n * 2 })
+        Card(name: "b")
+        Card(name: "c", save: { log = "{log}s" }, note: {|s| log = "{log}{s}" })
+        Text("{log} {n}")
+    }
+}
+View Card(name: Str, pick: Fn(Int) -> Int = none, save: Fn() = none, note: Fn(Str) = none) {
+    var k = 0
+    Column {
+        Text("{name}{k}")
+        when pick != none { Button("p") => { let v = pick(3)  k = v } } else { Text("no pick") }
+        when save != none {
+            on mount => save()
+            every 1000ms => { save()  note("t") }
+            Button("s") => { save()  k += 1 }
+        } else {
+            on mount => { k = 7 }
+            Text("no save")
+        }
+        when note == none { on mount => { k += 1 } Text("no note") }
+    }
+}
+"#;
+    parity_effects(
+        "callback-branches",
+        source,
+        None,
+        &[
+            EffectStep::Tap(0),
+            EffectStep::Tap(1),
+            EffectStep::Tap(0),
+            EffectStep::Advance(1500),
+        ],
+        "",
+    );
+}
+
+#[test]
+fn fields_toggles_and_shared_parameters_run_callbacks() {
+    let source = r#"
+View Main() {
+    var log = ""
+    var q = "q"
+    let up = "<{q}>"
+    Column {
+        Search(bind q: q, found: {|v| log = "{log}{v}{up}|"  q = v + "!" })
+        Flip(set: {|b| log = "{log}{b}" })
+        Text("{log} {q}")
+    }
+}
+View Search(bind q: Str, found: Fn(Str)) {
+    var mine = ""
+    Column {
+        TextField #[bind: mine, input(v) => found(v)]
+        Button("again") => { q = "r"  found(mine + q) }
+        Text("{mine} {q}")
+    }
+}
+View Flip(set: Fn(Bool)) {
+    var on = false
+    Column {
+        Button("flip") => { on = !on  set(on)  set(!on) }
+        Toggle #[bind: on]
+    }
+}
+"#;
+    let steps = [
+        NavStep::Type {
+            field: 0,
+            text: "ab",
+        },
+        NavStep::Tap(0),
+        NavStep::Tap(1),
+        NavStep::Toggle { tap: 2, ctrl: 0 },
+        NavStep::Tap(1),
+    ];
+    parity_nav("callback_fields", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_callback_gives_a_value_to_a_view_or_to_an_action() {
+    let source = r#"
+type Item = { id: Int, name: Str }
+enum Mode { idle, busy(by: Int) }
+View Main() {
+    var n = 1
+    var title = "T"
+    var items: List<Item> = [{ id: 1, name: "a" }]
+    var on = false
+    let base = n * 3
+    Column {
+        Pick(
+            title: title,
+            next: {|by| n += by  let was = n  title = "{title}{by}"  was * 10 },
+            put: {|x| items = items.push(x)  items = items.push({ ..x, id: x.id + 1 })  title = x.name },
+            mode: {|m| match m { .idle => { n = 0 } .busy(by) => { n = by } } },
+            label: {|x| let y = "{x}{base}"  "{y}/{y}" },
+            half: {|v| v / 2 },
+            name: {|v| v ?? "nobody" }
+        )
+        Button("on") => { on = !on  n += 1 }
+        when on { Wrap(fmt: {|x| "w{x}{base}" }) }
+        Text("{n} {title} {items.len}")
+    }
+}
+View Pick(title: Str, next: Fn(Int) -> Int, put: Fn(Item), mode: Fn(Mode), label: Fn(Int) -> Str, half: Fn(Float) -> Float, name: Fn(Str?) -> Str) {
+    var got = 0
+    var opt: Int? = none
+    var f = 0.5
+    let twice = got * 2
+    let file = (s: Str) => { put({ id: 7, name: s }) }
+    Column {
+        Button("next") => { let a = next(1)  got = next(a)  got += next(2)  opt = next(3)  f = next(4)  file(label(got)) }
+        Button("put") => { put({ id: 5, name: title })  put({ id: got, name: "z" }) }
+        Button("mode") => { mode(Mode.busy(by: 4))  got = twice + 1  mode(got > 100 ? Mode.idle : Mode.busy(by: twice)) }
+        Text("{got} {opt ?? 0} {f} {label(got)} {label(twice)} {half(got)} {half(3)} {name(none)} {name(title)}")
+    }
+}
+View Named(pre: Str = "p", fmt: Fn(Int) -> Str, own: Fn(Int) -> Str = {|x| pre + fmt(x) }) {
+    var first = fmt(1)
+    var second = own(2) + first
+    let live = fmt(3)
+    Column { Text("{first} {second} {live} {own(4)}")  Button("again") => { first = fmt(5)  second = live } }
+}
+View Wrap(fmt: Fn(Int) -> Str) { Column { Named(fmt: fmt)  Named(fmt: {|x| "[{fmt(x)}]" }, own: fmt) } }
+"#;
+    let steps = [0, 3, 4, 1, 2, 5, 0].map(NavStep::Tap);
+    parity_nav("callback_values", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_callback_keeps_the_value_it_was_called_with_while_it_writes() {
+    let source = r#"
+type U = { name: Str, tags: List<Str> }
+View Main() {
+    var u: U = { name: "ann", tags: ["x"] }
+    var all: List<Str> = []
+    var last: Str? = none
+    var at = 0
+    let title = "{u.name}/{u.tags.len}"
+    Column {
+        Form(
+            u: u,
+            at: at,
+            name: {|s| u = { ..u, name: s }  u.tags = u.tags.push(s) },
+            tags: {|ts| all = all.push(ts.join("-"))  u.tags = ts  all = all.push(ts.join("+")) },
+            whole: {|v| let before = title  u = v  last = "{before}>{title}"  all = all.push(v.name) },
+            maybe: {|m| last = m  all = all.push(last ?? "none") },
+            step: {|a, b| at = b  at += a  all[0] = "{a}{b}{at}" }
+        )
+        Text("{u.name} {u.tags.join(",")} {all.join(",")} {last ?? "-"} {title} {at}")
+    }
+}
+View Form(u: U, at: Int, name: Fn(Str), tags: Fn(List<Str>), whole: Fn(U), maybe: Fn(Str?), step: Fn(Int, Int)) {
+    Column {
+        Button("name") => { name(u.name + "!")  name(u.name)  name("lit") }
+        Button("tags") => { tags(u.tags)  tags(["p", u.name])  tags(u.tags) }
+        Button("whole") => { whole(u)  whole({ ..u, name: "w" })  whole({ name: "z", tags: [] }) }
+        Button("maybe") => { maybe(none)  maybe("s")  maybe(u.name) }
+        Button("step") => { step(at, at + 1)  step(at + 1, at)  step(at, at) }
+    }
+}
+"#;
+    let steps = [0, 1, 2, 3, 0, 4, 1].map(NavStep::Tap);
+    parity_nav("callback_arguments", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_callback_works_on_lists_and_in_rows_that_own_state() {
+    let source = r#"
+type It = { id: Int, name: Str }
+View Main() {
+    var xs = [3, 1, 2]
+    var k = 2
+    var it: It = { id: 1, name: "a" }
+    Column {
+        Board(xs: xs, fmt: {|x| "<{x * k}>" }, keep: {|x| x >= k }, more: {|n| xs.map(x => x + n) }, pick: {|a| a.id > k ? none : { ..a, id: a.id + k } }, set: {|a| it = a ?? it  k += 1 }, it: it)
+        Text("{it.id}{it.name} {k}")
+    }
+}
+View Board(xs: List<Int>, fmt: Fn(Int) -> Str, keep: Fn(Int) -> Bool, more: Fn(Int) -> List<Int>, pick: Fn(It) -> It?, set: Fn(It?), it: It) {
+    var seen: List<Str> = []
+    Column {
+        Text(xs.filter(x => keep(x)).map(x => fmt(x)).join(","))
+        for x in more(10) key x { Text(fmt(x)) }
+        for x in xs key x { Owner(x: x, fmt: fmt) }
+        Button("set") => { set(pick(it))  seen = seen.push(fmt(xs[0] ?? 0)) }
+        Text("{pick(it)?.id ?? -1} {seen.join("")} {more(1).len} {keep(1) && keep(2)}")
+    }
+}
+View Owner(x: Int, fmt: Fn(Int) -> Str) {
+    var own = x
+    let label = fmt(own)
+    Column {
+        when own < 5 { Press(label: label, go: {|by| own += by * x }) } else { Press(label: "big", go: {|by| own = by }) }
+    }
+}
+View Press(label: Str, go: Fn(Int)) {
+    var times = 0
+    Button("{label}{times}") => { times += 1  go(times)  go(1) }
+}
+"#;
+    let steps = [0, 1, 2, 3, 0, 3].map(NavStep::Tap);
+    parity_nav("callback_lists", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_component_may_ask_whether_a_callback_was_given_among_other_things() {
+    let source = r#"
+View Main() {
+    var n = 1
+    Column {
+        Bar(ready: true)
+        Bar(ready: n > 1, fmt: {|x| "<{x}>" }, pick: {|x| n += x  n })
+        Text("{n}")
+    }
+}
+View Bar(ready: Bool, fmt: Fn(Int) -> Str = none, pick: Fn(Int) -> Int = none) {
+    var k = 0
+    let shown = fmt == none ? "{k}!" : fmt(k)
+    Column {
+        Text(fmt != none ? fmt(k) : "{k}")
+        Text(shown)
+        Button("go") => { if pick != none && ready { k = pick(1) } else { k -= 1 } }
+        Button("or") => { if pick == none || !ready { k += 2 } else { let v = pick(5)  k = v } }
+        when fmt != none && ready { Text(fmt(9)) } else { Text("plain") }
+        when ready && !(fmt == none) { Text(fmt(8)) }
+    }
+}
+"#;
+    let steps = [0, 1, 2, 3, 3, 2, 3].map(NavStep::Tap);
+    parity_nav("callback_given", source, &steps, false, false, "");
+}
+
+#[test]
+fn a_write_through_a_callback_is_reported_as_the_same_write_of_the_caller() {
+    let source = r#"
+View Main() {
+    var n = 9223372036854775800
+    var m = 9223372036854775800
+    var same = 1
+    Column {
+        Button("own") => { n += 5 }
+        Button("own again") => { same = 1 }
+        Add(add: {|by| m += by }, keep: { same = 1 }, never: { m = 0 })
+        Text("{n} {m} {same}")
+    }
+}
+View Add(add: Fn(Int), keep: Fn(), never: Fn(), absent: Fn() = none) {
+    Column {
+        Button("add") => add(5)
+        Button("keep") => keep()
+        Button("absent") => absent()
+        Button("if") => { if absent != none { never() } }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::View;
+fn main() {
+    let source = include_str!("main.byd");
+    let mut view = View::default();
+    for turn in 0..3 {
+        let own = view.tap(0).unwrap();
+        let through = view.tap(2).unwrap();
+        assert_eq!(own.changed, through.changed, "turn {turn}");
+        assert_eq!(own.overflow.is_some(), through.overflow.is_some(), "turn {turn}");
+        let text = |span: std::ops::Range<u32>| &source[span.start as usize..span.end as usize];
+        assert_eq!(own.overflow.map(text), (turn == 1 || turn == 2 && native::EDITION == "2027").then_some("n += 5"));
+        assert_eq!(through.overflow.map(text), (turn == 1 || turn == 2 && native::EDITION == "2027").then_some("m += by"));
+    }
+    for quiet in [1, 3, 4, 5] {
+        let update = view.tap(quiet).unwrap();
+        assert!(!update.changed && update.overflow.is_none(), "action {quiet}");
+    }
+}
+"#;
+    let project = Project::new("callback-reports");
+    for edition in ["2026", "2027"] {
+        let module = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&module.stderr);
+        assert!(module.status.success(), "{stderr}");
+        project.run(&module.stdout, host);
+    }
+}
+
+#[test]
+fn a_callback_leaves_only_the_code_of_its_calls() {
+    let source = r#"
+type U = { name: Str, tags: List<Str> }
+View Main() {
+    var u: U = { name: "ann", tags: ["x"] }
+    var log = "log"
+    Column {
+        Bar(u: u, used: {|v| log = "{v.name}{v.tags.len} once" }, unused: { log = "never written" }, dead: { log = "never reached" })
+        Text(log)
+    }
+}
+View Bar(u: U, used: Fn(U), unused: Fn(), dead: Fn(), absent: Fn(Str) = none) {
+    Column {
+        Button("go") => { used(u)  absent("never worked out") }
+        when absent != none { Button("dead") => dead() }
+    }
+}
+"#;
+    let project = Project::new("callback-code");
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let module = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(module.matches(" once").count(), 1, "{module}");
+        assert!(!module.contains("never"), "{module}");
+        for word in ["dyn ", "Box<", "Rc<", "RefCell"] {
+            assert!(!module.contains(word), "{word}: {module}");
+        }
+        // What it is given is lent, not copied.
+        let tap = module.split("fn tap(").nth(1).unwrap();
+        let tap = tap.split("Some(update)").next().unwrap();
+        assert!(!tap.contains("clone"), "{tap}");
+    }
+}
+
+/// The declarations beside `View Main` of a refused program, the members of
+/// `Main`, and what refuses it.
+const CALLBACK_REJECTIONS: &[(&str, &str, &str)] = &[
+    (
+        "View Bar(done: Fn()) { var keep: Fn()? = none  Button(\"a\") => { keep = done } }",
+        "Bar(done: up)",
+        "a callback is only supported as a parameter of a component",
+    ),
+    (
+        "View Bar(done: Fn()) { var kept = done  Button(\"a\") => done() }",
+        "Bar(done: up)",
+        "a callback is not a value: it can be called, handed to a component by its name, or compared with `none`",
+    ),
+    (
+        "View Bar(done: Fn()) { let all = [done]  Button(\"a\") => done() }",
+        "Bar(done: up)",
+        "a callback is not a value",
+    ),
+    (
+        "type Job = { run: Fn() }\nView Bar(job: Job) { Button(\"a\") => job.run() }",
+        "Bar(job: { run: up })",
+        "a callback is only supported as a parameter of a component",
+    ),
+    (
+        "View Bar(done: Fn()) { Button(\"a\") => done() }",
+        "Bar(done: n > 0 ? up : down)",
+        "which callback a component gets cannot depend on a running program",
+    ),
+    (
+        "View Bar(done: Fn()) { Button(\"a\") => done() }",
+        "Bar(done: n)",
+        "a parameter of type `Fn(…)` takes a block, a lambda, an action or a callback by its name, or `none`",
+    ),
+    (
+        "View Tree(depth: Int, done: Fn()) { Column { Button(\"a\") => done()  when depth > 0 { Tree(depth: depth - 1, done: done) } } }",
+        "Tree(depth: 2, done: up)",
+        "recursive or excessively nested view",
+    ),
+    (
+        "View Bar(run: Fn(Fn())) { Button(\"a\") => run({}) }",
+        "Bar(run: {|f| f() })",
+        "a callback is only supported as a parameter of a component",
+    ),
+    (
+        "View Bar(done: Fn()) { Button(\"a\") => done }",
+        "Bar(done: up)",
+        "an action or a callback runs when it is called: write `()` after its name",
+    ),
+    (
+        "View Bar(pick: Fn(Int) -> Int) { Text(\"{pick(1)}\") }",
+        "Bar(pick: {|x| n += x  n })",
+        "a callback that runs an action can only be called in an action",
+    ),
+    (
+        "View Bar(pick: Fn(Int) -> Int) { var k = 0  Button(\"{k}\") => { k = pick(1) + pick(2) } }",
+        "Bar(pick: {|x| n += x  n })",
+        "a callback that runs an action gives its value to a `let` or a `var` by itself",
+    ),
+];
+
+#[test]
+fn a_callback_that_is_not_known_when_the_module_is_made_is_refused() {
+    let project = Project::new("callback-rejections");
+    for &(beside, member, reason) in CALLBACK_REJECTIONS {
+        let source = format!(
+            "View Main() {{\n    var n = 0\n    let up = () => {{ n += 1 }}\n    let down = () => {{ n -= 1 }}\n    Column {{\n        {member}\n        Text(\"{{n}}\")\n    }}\n}}\n{beside}\n"
+        );
+        for edition in ["2026", "2027"] {
+            let output = project.emit(edition, &source);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{source}");
+            assert!(output.stdout.is_empty(), "{source}");
+            assert!(
+                stderr.contains(&format!("error[aot]: {reason}")),
+                "{source}\n{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_view_named_like_a_built_in_one_is_refused() {
     let project = Project::new("shadowed-view");
     let source = "View Main() { Column { Grid(n: 1) } }\nView Grid(n: Int) { Text(\"{n}\") }\n";

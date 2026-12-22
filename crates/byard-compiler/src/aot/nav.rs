@@ -686,7 +686,8 @@ impl<'a> Lower<'a> {
             return Ok(None);
         };
         let action = name.as_str();
-        if !matches!(action, "navigate" | "back" | "replace") || env.callbacks.contains_key(name) {
+        if !matches!(action, "navigate" | "back" | "replace") || env.values.callback(name).is_some()
+        {
             return Ok(None);
         }
         let Some(first) = args.first() else {
@@ -791,7 +792,7 @@ impl<'a> Lower<'a> {
         let Expr::Ident(name, _) = callee.as_ref() else {
             return None;
         };
-        if name.as_str() != "back" || env.callbacks.contains_key(name) || args.len() != 1 {
+        if name.as_str() != "back" || env.values.callback(name).is_some() || args.len() != 1 {
             return None;
         }
         let first = &args[0];

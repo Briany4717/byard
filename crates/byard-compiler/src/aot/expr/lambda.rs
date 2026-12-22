@@ -128,7 +128,7 @@ impl Source {
 /// The scope of a lambda's body: `scope` with `name` standing for `value`,
 /// whatever it stood for outside.
 fn within<'s>(scope: &Scope<'s>, name: &'s Symbol, value: Value) -> Scope<'s> {
-    let mut inner: Scope<'s> = scope.iter().map(|(&name, &value)| (name, value)).collect();
+    let mut inner = scope.child();
     inner.insert(name, value);
     inner
 }

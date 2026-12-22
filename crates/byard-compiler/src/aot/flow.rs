@@ -104,6 +104,11 @@ impl Flow {
             .any(|&slot| mentions(code, x.code_by_id(slot)))
     }
 
+    /// Whether the slot `value` is read from was written since `mark`.
+    pub fn wrote_since(&self, mark: Mark, value: Value, x: &Expressions<'_>) -> bool {
+        self.wrote(mark.written, x.code(value), x)
+    }
+
     /// How many writes there were when the `let` was last worked out.
     fn seen_by(&self, let_id: usize) -> usize {
         self.refreshed

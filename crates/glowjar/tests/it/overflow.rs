@@ -116,3 +116,29 @@ fn cut_text_and_an_element_past_its_parent_are_marked_and_a_fitting_one_is_not()
             .all(|o| (o.x - 100.0).abs() < 0.01 && (o.w - 60.0).abs() < 0.01)
     );
 }
+
+#[test]
+fn changing_another_preview_keeps_the_marks_of_an_idle_cell() {
+    let root = project(
+        "overflow-plan",
+        &[
+            ("main.byd", "View Main() { Text(\"main\") }\n"),
+            ("parts.byd", PARTS),
+        ],
+    );
+    let host = PreviewHost::start().unwrap();
+    host.show(show(&root, "src/parts.byd"));
+    let before = wait(&host, "the strip was marked", |state| {
+        drawn(state) && !overflows_of(state, "Strip/strip").is_empty()
+    });
+    let mut next = show(&root, "src/parts.byd");
+    next.matrix = Some("Label/short".to_owned());
+    host.show(next);
+    let after = wait(&host, "the matrix was published", |state| {
+        state.matrix == "Label/short"
+    });
+    assert_eq!(
+        overflows_of(&after, "Strip/strip"),
+        overflows_of(&before, "Strip/strip")
+    );
+}

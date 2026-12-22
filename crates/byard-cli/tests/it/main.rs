@@ -23,6 +23,7 @@ mod composed_slider_example;
 mod composing_components_example;
 mod conformance;
 mod context_and_optional_example;
+mod controllers;
 mod corner_smoothing_example;
 mod custom_titlebar_example;
 mod data_ops_example;

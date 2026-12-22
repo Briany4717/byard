@@ -3,6 +3,7 @@ pub mod build;
 pub mod bundle;
 pub mod check;
 pub mod clean;
+pub mod controllers;
 pub mod dev;
 pub mod doc;
 pub mod explain;

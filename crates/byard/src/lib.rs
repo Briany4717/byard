@@ -23,6 +23,7 @@
 //! ```
 
 pub mod app;
+mod controllers;
 pub mod host;
 #[cfg(feature = "inspect")]
 mod inspect;
@@ -83,20 +84,24 @@ pub use byard_core::bridge;
 /// [`Stream`], [`feed`] and the [`Sender`] it hands the producer.
 pub use byard_core::bridge::{Sender, Stream, feed};
 
-/// Marks a Rust struct as a byard controller (field metadata) and, on its `impl`
-/// block, generates the method dispatch shim (`impl Controller`) for every
-/// method that takes `&self`, `async` or not.
+/// Marks a Rust struct as a byard controller and, on its `impl` block, generates
+/// the method dispatch shim (`impl Controller`) for every method that takes
+/// `&self`, `async` or not, and the description of those methods that
+/// `byard controllers` writes to a file (RFC-0080).
 pub use byard_macro::byard_controller;
 
-/// Derives for a struct that crosses the controller boundary as a record:
-/// [`FromHostValue`] (the argument side), [`IntoHostValue`] (the reply side) and
-/// [`HostValue`], both. They share their names with the traits in
-/// [`bridge`], which they implement.
+/// Derives for a struct that crosses the controller boundary as a record, or an
+/// enum that crosses as its case: [`FromHostValue`] (the argument side),
+/// [`IntoHostValue`] (the reply side) and [`HostValue`], both. They share their
+/// names with the traits in [`bridge`], which they implement. [`HostError`]
+/// makes an enum the error of a method, with a kind and a message for each of
+/// its variants.
 ///
 /// [`FromHostValue`]: byard_macro::FromHostValue
 /// [`IntoHostValue`]: byard_macro::IntoHostValue
 /// [`HostValue`]: byard_macro::HostValue
-pub use byard_macro::{FromHostValue, HostValue, IntoHostValue};
+/// [`HostError`]: byard_macro::HostError
+pub use byard_macro::{FromHostValue, HostError, HostValue, IntoHostValue};
 
 /// The accessibility tree (RFC-0042): the roles a native view can declare with
 /// `#[native_view(role = "…")]`.

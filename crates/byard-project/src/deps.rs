@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Lowercase hex encoding of `bytes` (avoids a `format!`-per-byte allocation).
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s
@@ -70,6 +70,11 @@ pub fn package_checksum(root: &Path) -> Result<String, ProjectError> {
         files.push(("byard.toml".to_string(), manifest));
     }
     for (rel, path) in declared_assets(root)? {
+        if !files.iter().any(|(r, _)| *r == rel) {
+            files.push((rel, path));
+        }
+    }
+    for (rel, path) in collect_controller_files(root)? {
         if !files.iter().any(|(r, _)| *r == rel) {
             files.push((rel, path));
         }
@@ -171,6 +176,7 @@ pub fn publishable_files(root: &Path) -> Result<Vec<(String, PathBuf)>, ProjectE
         files.push(("byard.toml".to_string(), root.join("byard.toml")));
     }
     files.extend(declared_assets(root)?);
+    files.extend(collect_controller_files(root)?);
     let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
         .map_err(|e| ProjectError::io(root, e))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -239,6 +245,29 @@ fn is_licence_name(name: &str) -> bool {
     ["LICENSE", "LICENCE", "COPYING", "OFL", "NOTICE"]
         .iter()
         .any(|p| upper.starts_with(p))
+}
+
+/// Collects `(relative path, absolute path)` for every `.json` file directly
+/// under `root/controllers/`, sorted for determinism. Returns an empty list
+/// when the directory does not exist.
+fn collect_controller_files(root: &Path) -> Result<Vec<(String, PathBuf)>, ProjectError> {
+    let dir = root.join(crate::controllers::DIR);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = std::fs::read_dir(&dir).map_err(|e| ProjectError::io(&dir, e))?;
+    let mut out = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| ProjectError::io(&dir, e))?.path();
+        if !path.is_file() || path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            out.push((format!("{}/{name}", crate::controllers::DIR), path));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// Collects `(relative path, absolute path)` for every `.byd` under `root`

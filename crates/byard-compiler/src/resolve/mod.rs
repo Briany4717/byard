@@ -29,6 +29,7 @@
 //! file's byte offset in the program-wide [`SourceMap`], so any diagnostic,
 //! parse-time or lower-time, can be located back to `file:line:col`.
 
+mod controller_calls;
 mod generics;
 mod persist;
 pub(crate) mod previews;
@@ -36,6 +37,7 @@ mod rebase;
 mod shorthand;
 pub(crate) mod walk;
 
+pub use controller_calls::{ControllerCallSite, controller_calls};
 pub use shorthand::rewrite as resolve_shorthand;
 
 use std::collections::HashMap;

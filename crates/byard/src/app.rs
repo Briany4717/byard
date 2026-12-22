@@ -92,7 +92,7 @@ pub struct App {
     /// chain went made every method that touched it (`app_id`, which re-keys
     /// `Store`; `without_default_capabilities`) discard whatever an earlier
     /// call had put there, so the chain's order changed what ran.
-    provided: Vec<Arc<dyn Controller>>,
+    pub(crate) provided: Vec<Arc<dyn Controller>>,
     /// Controllers rejected for taking a reserved capability name (RFC-0029
     /// §7), reported by [`App::run`].
     ///
@@ -582,7 +582,12 @@ impl App {
         // (RFC-0072 §4).
         byard_core::telemetry::limit_heap_arenas();
         self.check_registrations()?;
-        let program = load_program(&self.entry).map_err(announced)?;
+        if crate::controllers::maybe_describe(&self.provided)? {
+            return Ok(());
+        }
+        let program = load_program_and_previews(&self.entry, Some(&self.provided))
+            .map(|(program, _)| program)
+            .map_err(announced)?;
         self.run_program(program, None)
     }
 
@@ -899,16 +904,17 @@ pub(crate) fn announced(error: ByardError) -> ByardError {
 pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
     // A running app draws no preview (RFC-0077 §7): they are dropped here,
     // right after the program is read.
-    load_program_and_previews(entry).map(|(program, _)| program)
+    load_program_and_previews(entry, None).map(|(program, _)| program)
 }
 
 /// [`load_program`], with the project's previews (RFC-0077 §7), for a shot of
 /// one of them.
 pub(crate) fn load_program_and_previews(
     entry: &Path,
+    provided: Option<&[Arc<dyn Controller>]>,
 ) -> Result<(Program, Vec<byard_compiler::preview::Preview>), ByardError> {
     let manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
-    let (program, _) = byard_project::deps::resolve_project(&manifest)?;
+    let (program, packages) = byard_project::deps::resolve_project(&manifest)?;
     // A warning is told by `byard check`; it does not stop an app from opening.
     if program.errors.iter().any(|e| !e.is_warning()) {
         return Err(ByardError::compile(CompileReport::new(
@@ -922,6 +928,14 @@ pub(crate) fn load_program_and_previews(
     let manifest_path = manifest.project_root.join("byard.toml");
     check_declared_views(&manifest.native_views, &manifest_path, false)?;
     check_declared_views(&manifest.platform_views, &manifest_path, true)?;
+    if let Some(provided) = provided {
+        crate::controllers::check_contracts(
+            provided,
+            &program,
+            &manifest.project_root,
+            packages.resolved_roots(),
+        )?;
+    }
     let icon = match &manifest.icon {
         Some(path) => {
             let image = image::open(path)

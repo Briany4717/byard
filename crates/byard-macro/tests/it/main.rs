@@ -7,6 +7,7 @@
 
 mod commands;
 mod controller;
+mod descriptor;
 mod host_value;
 #[cfg(feature = "inspect")]
 mod inspect;

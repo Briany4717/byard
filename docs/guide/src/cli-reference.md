@@ -18,6 +18,7 @@ byard <COMMAND>
 | [`add`](#byard-add) | Add a dependency, then fetch and lock it |
 | [`get`](#byard-get) | Fetch dependencies and write `byard.lock` |
 | [`publish`](#byard-publish) | Publish a package to a registry |
+| [`controllers`](#byard-controllers) | Write or check `controllers/<Name>.json` descriptor files |
 | [`clean`](#byard-clean) | Remove generated files and caches |
 | [`explain`](#byard-explain) | Say what an error means |
 | [`doc`](#byard-doc) | Write the page of a package from its `///` comments |
@@ -637,6 +638,26 @@ flag to skip it.
 | `--registry <DIR>` | The registry directory. Defaults to the `BYARD_REGISTRY` environment variable. |
 
 Without either, it stops and says to pass `--registry` or set `BYARD_REGISTRY`.
+
+## `byard controllers`
+
+```text
+byard controllers [OPTIONS] [PATH]
+```
+
+Writes or checks `controllers/<Name>.json` descriptor files for the Rust controllers registered
+by the project. See [controller descriptors](rust-controllers.md#controller-descriptors).
+
+The project directory must contain a `Cargo.toml`. The command runs `cargo run` in debug mode
+with `BYARD_DESCRIBE` set to a temporary directory. In debug builds only, `App::run` and
+`App::shot` write each described controller's JSON and exit before the engine, window or any
+controller method runs.
+
+| Argument or flag | |
+|------------------|-|
+| `[PATH]` | The project directory or `byard.toml`. Defaults to the current project. |
+| `--check` | Writes nothing. Lists missing or out-of-date files under `controllers/` and exits 1 if there are any. |
+| `--bin <NAME>` | Selects the binary target to run when the Cargo package has more than one. |
 
 ## `byard clean`
 

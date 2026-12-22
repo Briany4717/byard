@@ -1,0 +1,21 @@
+{
+  "format": [1, 0],
+  "name": "Greeter",
+  "version": 1,
+  "digest": "67248be8407e4f16bcbcebdb37735e28",
+  "needs": [],
+  "types": {},
+  "methods": {
+    "greet": {
+      "doc": "Greets `name` after a deliberate delay.",
+      "params": [{ "name": "name", "type": "Str" }],
+      "ok": "Any",
+      "err": "Any"
+    },
+    "countdown": {
+      "doc": "Counts down from `from` to zero, one value every 150 ms, as a stream.",
+      "params": [{ "name": "from", "type": "Int" }],
+      "each": "Int"
+    }
+  }
+}

@@ -334,6 +334,17 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         registry: Option<PathBuf>,
     },
+    /// Write or check `controllers/<Name>.json` descriptor files for the project's controllers
+    Controllers {
+        /// Exit 1 without writing if any descriptor file is missing or out of date
+        #[arg(long)]
+        check: bool,
+        /// Binary target to run when the package has more than one
+        #[arg(long)]
+        bin: Option<String>,
+        /// Project directory or `byard.toml` (defaults to the current directory)
+        path: Option<PathBuf>,
+    },
     /// Remove generated artifacts and caches under `.byard/` (RFC-0009 §5).
     Clean {
         /// Path to a `.byd` file or project dir. Defaults to `byard.toml`.
@@ -662,6 +673,9 @@ pub fn main() {
             layout.unwrap_or_else(commands::bundle::Layout::host),
             archive,
         ),
+        Command::Controllers { check, bin, path } => {
+            commands::controllers::run(path.as_deref(), bin.as_deref(), check)
+        }
         Command::Clean { file } => commands::clean::run(file.as_deref()),
         Command::Jar { path, attach } => commands::jar::run(&commands::jar::JarArgs {
             path: path.as_deref(),

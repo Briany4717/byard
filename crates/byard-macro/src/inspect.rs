@@ -92,6 +92,57 @@ pub fn record(
     TokenStream::new()
 }
 
+/// A variant of an enum for [`cases`]: the pattern that takes it apart, its
+/// case, and the variable and the name of each of its fields.
+pub type Case<'a> = (TokenStream, &'a str, Vec<(syn::Ident, &'a str)>);
+
+/// `impl InspectValue` for an enum that derives `IntoHostValue`: its case, as a
+/// view has it.
+#[cfg(feature = "inspect")]
+pub fn cases(
+    input: &syn::DeriveInput,
+    generics: &syn::Generics,
+    cases: &[Case<'_>],
+) -> TokenStream {
+    use quote::quote;
+    let name = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let arms = cases.iter().map(|(pattern, case, fields)| {
+        if fields.is_empty() {
+            return quote!(#pattern => __out.text(#case),);
+        }
+        let writes = fields.iter().map(|(var, key)| {
+            quote! {
+                (&::byard::bridge::inspect::specialize::Probe(#var)).field_to(#key, __fields);
+            }
+        });
+        quote! {
+            #pattern => __out.record(|__fields| {
+                #[allow(unused_imports)]
+                use ::byard::bridge::inspect::specialize::{ByType as _, ByValue as _};
+                __fields.field("case", #case);
+                #(#writes)*
+            }),
+        }
+    });
+    quote! {
+        impl #impl_generics ::byard::bridge::InspectValue for #name #ty_generics #where_clause {
+            fn inspect(&self, __out: &mut ::byard::bridge::ValueWriter) {
+                match self { #(#arms)* }
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "inspect"))]
+pub fn cases(
+    _input: &syn::DeriveInput,
+    _generics: &syn::Generics,
+    _cases: &[Case<'_>],
+) -> TokenStream {
+    TokenStream::new()
+}
+
 /// One write to `out` for each field of a struct, named by its name, or by
 /// its index in a tuple struct.
 #[cfg(feature = "inspect")]

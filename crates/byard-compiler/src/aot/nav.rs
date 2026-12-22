@@ -133,6 +133,8 @@ impl<'a> Lower<'a> {
 
         // Partition attributes: nav-specific options vs layout/paint props.
         let mut max_depth = DEFAULT_MAX_DEPTH;
+        // Left out, the interpreter slides a stack and fades tabs.
+        let mut at_once = false;
         let mut layout_attrs: Vec<&'a Attr> = Vec::new();
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -159,9 +161,10 @@ impl<'a> Lower<'a> {
                         if token(expr) != Some("none") {
                             return Err((
                                 attr.span,
-                                "native views switch screens immediately; remove `transition` or set `transition: none`",
+                                "native views switch screens at once; write `transition: none`",
                             ));
                         }
+                        at_once = true;
                     }
                     "swipe_back" => {
                         let expr = prop(attr)?;
@@ -215,6 +218,16 @@ impl<'a> Lower<'a> {
                     _ => layout_attrs.push(attr),
                 },
             }
+        }
+        if !at_once {
+            return Err((
+                el.span,
+                if is_stack {
+                    "a NavStack slides unless it says otherwise, and native views switch screens at once; write `transition: none`"
+                } else {
+                    "a NavHost fades unless it says otherwise, and native views switch screens at once; write `transition: none`"
+                },
+            ));
         }
         let props = self.props_from(&layout_attrs, Role::Container("Box"), env)?;
 

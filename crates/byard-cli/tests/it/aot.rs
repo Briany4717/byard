@@ -4159,7 +4159,7 @@ fn nav_stack_push_pop_preserves_state_and_inputs() {
     let source = r#"
 View Main() {
     var path = "/"
-    NavStack(path: path) {
+    NavStack(path: path) #[transition: none] {
         route "/" {
             Home(bind path: path)
         }
@@ -4221,7 +4221,7 @@ View Main() {
                 info = "root"
             }
         }
-        NavStack(path: path) {
+        NavStack(path: path) #[transition: none] {
             route "/" {
                 Column {
                     Text("At root")
@@ -4286,7 +4286,7 @@ View Main() {
         Button("Settings") => tab = "settings"
         Button("ToggleNav") => showNav = !showNav
         when showNav {
-            NavHost(active: tab) {
+            NavHost(active: tab) #[transition: none] {
                 tab "home" {
                     HomeStack(bind homePath: homePath)
                 }
@@ -4313,7 +4313,7 @@ View SettingsTab() {
     }
 }
 View HomeStack(bind homePath: Str) {
-    NavStack(path: homePath) {
+    NavStack(path: homePath) #[transition: none] {
         route "/" {
             Column {
                 Counter("root")
@@ -4352,7 +4352,7 @@ View Main() {
     var path = "/"
     Column {
         Text("path={path}")
-        NavStack(path: path) {
+        NavStack(path: path) #[transition: none] {
             route "/" {
                 Column {
                     Text("Home")
@@ -4438,7 +4438,7 @@ View Main() {
         Text("path={path}")
         Button("Push 2") => path = "/2"
         Button("Push 3") => path = "/3"
-        NavStack(path: path) #[max_depth: 2] {
+        NavStack(path: path) #[transition: none, max_depth: 2] {
             route "/:n" {|p|
                 Text("Screen {p.n}")
             }
@@ -4458,6 +4458,14 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
     let project = Project::new("nav_reject");
     let cases = [
         (
+            r#"View Main() { var p = "/" NavStack(path: p) { route "/" { Text("a") } } }"#,
+            "write `transition: none`",
+        ),
+        (
+            r#"View Main() { var t = "a" NavHost(active: t) { tab "a" { Text("a") } } }"#,
+            "write `transition: none`",
+        ),
+        (
             r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide] { route "/" { Text("a") } } }"#,
             "transition",
         ),
@@ -4470,19 +4478,19 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
             "transition",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[swipe_back: true] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, swipe_back: true] { route "/" { Text("a") } } }"#,
             "swipe_back",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[gestures: true] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, gestures: true] { route "/" { Text("a") } } }"#,
             "gestures",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[deep_link: true] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, deep_link: true] { route "/" { Text("a") } } }"#,
             "deep_link",
         ),
         (
-            r#"View Main() { var p = "/" var last = "" NavStack(path: p) #[route_change => last = "changed"] { route "/" { Text("{last}") } } }"#,
+            r#"View Main() { var p = "/" var last = "" NavStack(path: p) #[transition: none, route_change => last = "changed"] { route "/" { Text("{last}") } } }"#,
             "route_change",
         ),
         (
@@ -4490,15 +4498,15 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
             "transition",
         ),
         (
-            r#"View Main() { var t = "a" NavHost(active: t) #[max_depth: 5] { tab "a" { Text("a") } } }"#,
+            r#"View Main() { var t = "a" NavHost(active: t) #[transition: none, max_depth: 5] { tab "a" { Text("a") } } }"#,
             "max_depth",
         ),
         (
-            r#"View Main() { var p = "/" var limit = 3 NavStack(path: p) #[max_depth: limit] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" var limit = 3 NavStack(path: p) #[transition: none, max_depth: limit] { route "/" { Text("a") } } }"#,
             "max_depth",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[opacity: 0.5] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, opacity: 0.5] { route "/" { Text("a") } } }"#,
             "unsupported native property",
         ),
         (
@@ -4516,4 +4524,146 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
             "expected error[aot] mentioning {expected} for:\n{source}\ngot:\n{err}"
         );
     }
+}
+
+/// Several moves in one action, a move to where the stack already is, and a
+/// `replace` that has nothing to replace until the next move.
+#[test]
+fn nav_moves_within_one_action_match() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    var log = ""
+    Column {
+        Text("{path} {log}")
+        Button("Two") => {
+            navigate(path, "/item/1")
+            navigate(path, "/item/2")
+        }
+        Button("Same") => replace(path, path)
+        Button("There and back") => {
+            path = "/item/7"
+            if back(path) {
+                log = "{log}+"
+            }
+        }
+        Button("Next") => navigate(path, "/item/{path}/x")
+        Button("Back twice") => {
+            back(path)
+            back(path)
+        }
+        NavStack(path: path) #[transition: none] {
+            route "/" { Text("root") }
+            route "/item/:id" {|p|
+                Item(id: p.id)
+            }
+            route "/item/*" { Text("rest {route.path}") }
+        }
+    }
+}
+
+View Item(id: Str) {
+    var n = 0
+    Column {
+        Text("item {id} {n}")
+        Button("Count") => n += 1
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0),
+        NavStep::Tap(5),
+        NavStep::Tap(1),
+        NavStep::Tap(0),
+        NavStep::Tap(2),
+        NavStep::Tap(3),
+        NavStep::Tap(1),
+        NavStep::Tap(4),
+        NavStep::Tap(4),
+        NavStep::Tap(0),
+        NavStep::Tap(5),
+        NavStep::Tap(4),
+    ];
+    parity_nav("nav_one_action", source, &steps, false, false, "");
+}
+
+/// A component that moves its caller's stack, two containers on one `var`,
+/// and a stack of its own in every keyed row.
+#[test]
+fn nav_in_components_and_keyed_rows_matches() {
+    let source = r#"
+View Main() {
+    var path = "/a"
+    var left = 0
+    var names = ["x", "y"]
+    Column {
+        Text("{path} {left}")
+        Bar(bind at: path, bind left: left)
+        NavStack(path: path) #[transition: none] {
+            route "/a" { Text("a") }
+            route "/b" { Text("b") }
+        }
+        NavStack(path: path) #[transition: none] {
+            route "/a" { Text("second a") }
+            route "/*" { Text("second {route.path}") }
+        }
+        Button("Drop") => names = names.removeAt(0)
+        Button("Add") => names = names.push("z")
+        for name in names key name {
+            Card(name: name)
+        }
+    }
+}
+
+View Bar(bind at: Str, bind left: Int) {
+    Column {
+        Button("Open") => navigate(at, "/b")
+        Button("Leave") => {
+            if back(at) {
+                left += 1
+            }
+        }
+    }
+}
+
+View Inside(name: Str) {
+    var taps = 0
+    Column {
+        Text("{name} in {taps}")
+        Button("tap") => taps += 1
+    }
+}
+
+View Card(name: Str) {
+    var here = "/"
+    var seen = 0
+    Column {
+        Text("{name} {here} {seen}")
+        Button("in") => {
+            navigate(here, "/in")
+            seen += 1
+        }
+        Button("out") => back(here)
+        NavStack(path: here) #[transition: none] {
+            route "/" { Text("{name} home") }
+            route "/in" { Inside(name: name) }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(1),
+        NavStep::Tap(0),
+        NavStep::Tap(4),
+        NavStep::Tap(6),
+        NavStep::Tap(7),
+        NavStep::Tap(1),
+        NavStep::Tap(9),
+        NavStep::Tap(2),
+        NavStep::Tap(3),
+        NavStep::Tap(4),
+        NavStep::Tap(5),
+        NavStep::Tap(2),
+    ];
+    parity_nav("nav_rows", source, &steps, false, false, "");
 }

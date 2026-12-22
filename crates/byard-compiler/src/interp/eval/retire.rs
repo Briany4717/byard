@@ -7,15 +7,17 @@
 //! knows what going away means, so that it is the same for all of them.
 //!
 //! Nothing is dropped on the spot. A popped screen's `on unmount` still has to
-//! run, and it reads the screen's `let`s, so the scopes are queued here and
-//! released by [`release_retired`](Interpreter::release_retired) once the frame's
-//! effects have settled. Between the two, a scope is still alive and still
-//! answers; after, its id is refused (see [`ScopeId`]) and its slot is free for
-//! the next screen.
+//! run, and it reads the screen's `let`s and the items of its rows, so both are
+//! queued here and released by
+//! [`release_retired`](Interpreter::release_retired) once the frame's effects
+//! have settled. Between the two, a scope is still alive and still answers;
+//! after, its id is refused (see [`ScopeId`]) and its slot is free for the next
+//! screen.
 
 use super::layout::{ForPool, WhenPool};
 use super::navigation::NavPool;
 use super::{Interpreter, RenderNode};
+use crate::interp::env::SignalId;
 use crate::interp::reactive::ScopeId;
 
 /// Fewest `for` rows a pool keeps lowered however short its list gets. A list
@@ -38,6 +40,9 @@ pub(super) struct Retired {
     effects: Vec<usize>,
     /// `on measure` slots whose element is gone.
     measures: Vec<u32>,
+    /// The item and position signals of rows that are gone. The signals stay
+    /// for the next rows; what they hold is let go.
+    pub(super) items: Vec<SignalId>,
 }
 
 impl Interpreter {
@@ -130,21 +135,16 @@ impl Interpreter {
         f.recycling = None;
         let keyed = f.keyed.take();
         self.free_for_pools.push(pool);
-        // A keyed `for` has a position signal per row as well.
-        if let Some(keyed) = keyed {
-            for slot in keyed
-                .index_slots
-                .into_iter()
-                .chain(keyed.spare.into_iter().flat_map(|(a, b)| [a, b]))
-            {
-                self.ctx.reset_signal_silent(slot, super::Value::Unit);
-            }
-        }
         // The signals themselves stay in the table (signals are not recycled),
-        // but nothing reads them again, so what they hold is let go.
-        for slot in slots {
-            self.ctx.reset_signal_silent(slot, super::Value::Unit);
+        // but nothing reads them after the row's `on unmount`, so what they hold
+        // is let go then. A keyed `for` has a position signal per row as well.
+        if let Some(keyed) = keyed {
+            self.retired.items.extend(keyed.index_slots);
+            self.retired
+                .items
+                .extend(keyed.spare.into_iter().flat_map(|(a, b)| [a, b]));
         }
+        self.retired.items.extend(slots);
         for scopes in slot_scopes {
             self.retired.scopes.extend(scopes);
         }
@@ -251,7 +251,11 @@ impl Interpreter {
     /// Releases everything retired since the last call: the scopes (their slots
     /// go back to the arena), and the closures of the effects and `on measure`
     /// slots that belonged to the subtrees, which would otherwise sit in their
-    /// tables holding the environment they captured.
+    /// tables holding the environment they captured. The items of the rows that
+    /// left are let go too, or a list that shrank would keep them alive behind
+    /// rows nobody can see: silently, because the scopes that read them are not
+    /// on screen to be recomputed, and a row that comes back is written, and so
+    /// marked, before it paints.
     ///
     /// Called once the frame's effects have settled, so a screen's `on unmount`
     /// has run against scopes that were still there.
@@ -259,11 +263,15 @@ impl Interpreter {
         if self.retired.scopes.is_empty()
             && self.retired.effects.is_empty()
             && self.retired.measures.is_empty()
+            && self.retired.items.is_empty()
         {
             return;
         }
         for scope in self.retired.scopes.drain(..) {
             self.ctx.drop_scope(scope);
+        }
+        for item in self.retired.items.drain(..) {
+            self.ctx.reset_signal_silent(item, super::Value::Unit);
         }
         for index in std::mem::take(&mut self.retired.effects) {
             self.release_effect(index);

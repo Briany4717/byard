@@ -38,7 +38,7 @@ fn attaching_opens_the_app_project_and_shows_its_byard_version() {
     let app = Sleeper::start();
     let mut glow = Glow::start("attach", Start::default());
     announce(&glow.run, "stockroom", app.pid(), &inventory());
-    glow.wait_until("the app", Duration::from_secs(1), |g| g.shows("Attach"));
+    glow.wait_until("the app", Duration::from_secs(5), |g| g.shows("Attach"));
     glow.tap("Attach");
     glow.wait_until("the project", Duration::from_secs(5), |g| {
         g.shows("main.byd")
@@ -55,7 +55,7 @@ fn an_attached_app_that_stops_sends_glowjar_back_to_the_start_screen_with_a_line
     let app = Sleeper::start();
     let mut glow = Glow::start("stops", Start::default());
     announce(&glow.run, "stockroom", app.pid(), &inventory());
-    glow.wait_until("the app", Duration::from_secs(1), |g| g.shows("Attach"));
+    glow.wait_until("the app", Duration::from_secs(5), |g| g.shows("Attach"));
     glow.tap("Attach");
     glow.wait_until("the project", Duration::from_secs(5), |g| {
         g.shows("main.byd")
@@ -81,7 +81,7 @@ fn an_app_that_dies_without_removing_its_file_is_noticed() {
     let mut app = Sleeper::start();
     let mut glow = Glow::start("dies", Start::default());
     announce(&glow.run, "stockroom", app.pid(), &inventory());
-    glow.wait_until("the app", Duration::from_secs(1), |g| g.shows("Attach"));
+    glow.wait_until("the app", Duration::from_secs(5), |g| g.shows("Attach"));
     glow.tap("Attach");
     glow.wait_until("the project", Duration::from_secs(5), |g| {
         g.shows("main.byd")

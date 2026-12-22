@@ -28,8 +28,7 @@ use tokio::sync::Notify;
 /// then run beside it, as they would if they had been made a moment later.
 const HOLD: Duration = Duration::from_millis(50);
 
-/// The calls of one [`Dispatcher`](super::Dispatcher), in the order they were
-/// made.
+/// The calls of one controller, in the order they were made.
 #[derive(Clone, Default)]
 pub(super) struct StartOrder(Arc<Mutex<Line>>);
 
@@ -120,6 +119,19 @@ impl Place {
             order: StartOrder(Arc::clone(&self.order.0)),
             number: self.number,
         })
+    }
+}
+
+#[cfg(all(test, feature = "runtime-io"))]
+impl Place {
+    /// Whether no call made before this one is waiting to start.
+    pub(super) fn is_next(&self) -> bool {
+        let line = self.order.line();
+        line.starting.is_none()
+            && line
+                .waiting
+                .first_key_value()
+                .is_some_and(|(number, _)| *number == self.number)
     }
 }
 

@@ -602,15 +602,17 @@ pub struct TimerTick {
 /// calls [`spawn_call`](Dispatcher::spawn_call), and never names a future, a
 /// runtime or a channel.
 ///
-/// Cheap to clone (three handles) and `Send`, so it can be moved into the
+/// Cheap to clone (a few handles) and `Send`, so it can be moved into the
 /// logic-thread factory closure alongside the compiled views.
 #[derive(Clone)]
 pub struct Dispatcher {
     registry: ControllerRegistry,
     handle: tokio::runtime::Handle,
     tx: crate::relay::IoSender,
-    /// The calls placed so far, in the order they start in. Shared by clones.
-    order: order::StartOrder,
+    /// The calls placed so far on each controller, by its id, in the order they
+    /// start in: a slow method holds up its own controller and no other. Shared
+    /// by clones.
+    orders: Arc<[order::StartOrder]>,
 }
 
 impl Dispatcher {
@@ -621,12 +623,23 @@ impl Dispatcher {
         handle: tokio::runtime::Handle,
         tx: crate::relay::IoSender,
     ) -> Self {
+        let orders = registry
+            .controllers
+            .iter()
+            .map(|_| order::StartOrder::default())
+            .collect();
         Self {
             registry,
             handle,
             tx,
-            order: order::StartOrder::default(),
+            orders,
         }
+    }
+
+    /// The next place among the calls of the controller at `id`, which the
+    /// registry has.
+    fn place(&self, id: ControllerId) -> order::Place {
+        self.orders[id.0 as usize].place()
     }
 
     /// The registered controllers, so the interpreter can seed one ambient
@@ -705,10 +718,11 @@ impl Dispatcher {
     /// result to arrive on the logic thread as a [`ControllerReply`] tagged
     /// with `continuation_id` (RFC-0028 §5 steps 2–3).
     ///
-    /// Calls start in the order they are made: what a method does before its
-    /// first `.await` is done before the next call's method begins, and from
-    /// there on they overlap. A method that keeps its thread for long lets the
-    /// next one begin all the same.
+    /// Calls of one controller start in the order they are made: what a method
+    /// does before its first `.await` is done before the next call's method
+    /// begins, and from there on they overlap. A method that keeps its thread
+    /// for long lets the next one begin all the same. Calls of two controllers
+    /// do not wait for each other.
     ///
     /// Returns the handle whose drop **cancels** the call (RFC-0070 §2),
     /// unless the controller marked the method `complete`. The caller keeps it
@@ -756,7 +770,7 @@ impl Dispatcher {
         // body of a macro-made method is in the future, so that is polled in
         // the same order.
         let call = caught::caught(method, || controller.invoke(method, args));
-        let place = self.order.place();
+        let place = self.place(id);
         let method = method.to_string();
         let task = self.handle.spawn(async move {
             let result = match call {
@@ -787,8 +801,8 @@ impl Dispatcher {
     ///
     /// At most [`STREAM_QUEUE`] items are queued for the logic thread; the
     /// task waits for the logic thread to apply one before polling again, so a
-    /// fast producer cannot fill memory. A stream has its place among the calls
-    /// around it, and starts in order with them, as [`spawn_call`] says; its
+    /// fast producer cannot fill memory. A stream has its place among its
+    /// controller's calls, and starts in order with them, as [`spawn_call`] says; its
     /// start is its first poll. A stream that panics ends with a
     /// [`StreamError`] too. Returns the handle whose drop cancels the stream,
     /// dropping the stream itself.
@@ -841,7 +855,7 @@ impl Dispatcher {
                 return CallHandle::detached();
             }
         };
-        let place = self.order.place();
+        let place = self.place(id);
         let task = self.handle.spawn(async move {
             let mut starting = Some(place.turn().await);
             let permits = Arc::new(tokio::sync::Semaphore::new(STREAM_QUEUE));
@@ -973,6 +987,20 @@ mod tests {
             let every = std::time::Duration::from_millis(1);
             Some(Box::pin(Ticks(tokio::time::interval(every))))
         }
+    }
+
+    #[cfg(feature = "runtime-io")]
+    #[test]
+    fn a_method_that_has_not_begun_holds_up_its_own_controller_alone() {
+        let mut registry = ControllerRegistry::new();
+        let ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let slow = registry.insert(Arc::new(Slow(ended)));
+        let clock = registry.insert(Arc::new(Clock));
+        let relay = crate::relay::Relay::new().unwrap_or_else(|e| panic!("no relay: {e}"));
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let _first = dispatcher.place(slow);
+        assert!(!dispatcher.place(slow).is_next());
+        assert!(dispatcher.place(clock).is_next());
     }
 
     #[cfg(feature = "runtime-io")]

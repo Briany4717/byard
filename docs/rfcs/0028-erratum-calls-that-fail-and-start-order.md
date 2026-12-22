@@ -23,19 +23,20 @@ tasks in whatever order it likes, so `notes.add("a")` and `notes.add("b")` in on
 could reach the controller either way round. A stream was started inside its task, so it had
 no order with the calls around it at all.
 
-**Correction.** Each call and each stream takes a place in line on the logic thread, and its
-task waits for its turn before it polls the controller's future. The turn passes to the next
-call when this one reaches its first `.await`, or its end; for a stream, also at its first
-item. So:
+**Correction.** Each call and each stream takes a place in its controller's line on the logic
+thread, and its task waits for its turn before it polls the controller's future. The turn
+passes to the next call when this one reaches its first `.await`, or its end; for a stream,
+also at its first item. So:
 
 - what a method does before it first waits, which for a synchronous method is all of it, is
   done before the next call's method begins;
 - past that point calls overlap as they did.
 
-The order is that of all the calls of an app, whichever controller each is on.
+The order is that of the calls of one controller. Two controllers share no state the engine
+knows of, so a slow method of one never holds up the other.
 
-A method that blocks its thread reaches no `.await`, and may not hold up every call after it.
-It is waited for 50 ms, and then the next call begins beside it. Without the `runtime-io`
+A method that blocks its thread reaches no `.await`, and may not hold up every call of its
+controller after it. It is waited for 50 ms, and then the next call begins beside it. Without the `runtime-io`
 feature the pool has no timer, and such a method is waited for until it ends.
 
 `Controller::invoke_stream` is called on the logic thread, as `invoke` is. A controller

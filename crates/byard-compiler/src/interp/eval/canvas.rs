@@ -1258,7 +1258,7 @@ impl Interpreter {
     }
 
     /// RFC-0020 §2 Tier 2: a `path(d: …)` command rasterized through the
-    /// MSDF pipeline. The synthetic SVG's viewBox equals the canvas size, so
+    /// MSDF pipeline. The field covers the canvas, so
     /// `d` coordinates are canvas-local 1:1; the resulting glyph is drawn
     /// over the whole canvas rect and tinted by `fill`. Content-keyed, so a
     /// re-render of an unchanged path is a pure cache hit; only a genuinely
@@ -1297,12 +1297,7 @@ impl Interpreter {
             h.to_bits().hash(&mut hasher);
             format!("canvas-path:{:016x}", hasher.finish())
         };
-        let glyph = self.vector_jit.lookup_or_dispatch_svg(&key, || {
-            format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><path d="{d}" fill="#000000"/></svg>"##
-            )
-            .into_bytes()
-        });
+        let glyph = self.vector_jit.lookup_or_dispatch_path(&key, &d, (w, h));
         // Cache miss: skip this tick (the render thread never blocks on
         // generation, so the frame ships without stalling); the generated field
         // lands via the ordinary JIT drain.

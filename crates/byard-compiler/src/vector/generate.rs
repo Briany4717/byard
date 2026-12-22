@@ -1,10 +1,9 @@
-//! `svg bytes → MsdfGlyph`: the field generator (RFC-0009 §2, §5).
+//! `outline → MsdfGlyph`: the field generator (RFC-0009 §2, §5).
 //!
-//! Parsing and normalization go through `usvg` (it resolves groups,
-//! transforms, other shape elements, and paint info, including the paint
-//! introspection [`super::validate`] needs); the flattened, absolute-command
-//! path geometry is then adapted into a `bymsdfgen_core::Shape` ourselves and
-//! handed to the vendored generator for the distance-field math itself.
+//! Outlines come from an SVG file (`document`) or from the path data of a
+//! `Canvas` (RFC-0020 §2). They are adapted into a
+//! `bymsdfgen_core::Shape` here and handed to the vendored generator for the
+//! distance-field math itself.
 
 use bymsdfgen_core::coloring::edge_coloring_simple;
 use bymsdfgen_core::correction::msdf_error_correction;
@@ -13,10 +12,9 @@ use bymsdfgen_core::generator::{
 };
 use bymsdfgen_core::raster::{Scanline, shape_scanline};
 use bymsdfgen_core::{Bitmap, Contour, EdgeSegment, FillRule, Range, Shape, Vector2};
+use svgtypes::SimplePathSegment;
 
 use crate::diagnostics::{CompileError, Span};
-
-use super::validate::validate_vector_complexity;
 
 /// Generation grid: 32×32; high-PPI targets may opt into 64×64.
 pub const GRID_SIZE: u32 = 32;
@@ -24,6 +22,8 @@ pub const GRID_SIZE: u32 = 32;
 pub const PX_RANGE: f32 = 4.0;
 /// Edge-coloring angular threshold in degrees (RFC-0009 §5).
 pub const EDGE_ANGLE_DEGREES: f64 = 48.0;
+/// Default path-segment budget before a shape is rejected (tunable).
+pub const MAX_NODES: usize = 500;
 /// Generator algorithm version (RFC-0009 §5). Folded into the persistent
 /// disk-cache key so that any change to the field math, this file, the
 /// `bymsdfgen` dependency, or the parameters above, invalidates every cached
@@ -48,100 +48,167 @@ pub struct MsdfGlyph {
 
 crate::wire::wire_struct! { MsdfGlyph { bitmap, width, height, px_range } }
 
-/// Parses `svg_bytes`, validates it against the RFC-0009 §2 complexity
-/// guardrail, and generates an MSDF field on a `grid × grid` bitmap with the
-/// given baked `px_range`. `span` anchors any [`CompileError`] at the
-/// `VectorIcon` call site that requested this asset.
-pub fn generate(
-    svg_bytes: &[u8],
+/// Draws an outline into a [`Shape`], as SVG's commands go: Y down, on a
+/// canvas `height` tall, which the generator's Y-up math (RFC-0009 §5) gets
+/// turned over.
+pub(super) struct Outline {
+    shape: Shape,
+    contour: Option<Contour>,
+    height: f64,
+    start: Vector2,
+    at: Vector2,
+}
+
+impl Outline {
+    pub(super) fn new(height: f32) -> Self {
+        Self {
+            shape: Shape::new(),
+            contour: None,
+            height: f64::from(height),
+            start: Vector2::new(0.0, 0.0),
+            at: Vector2::new(0.0, 0.0),
+        }
+    }
+
+    fn point(&self, (x, y): (f32, f32)) -> Vector2 {
+        Vector2::new(f64::from(x), self.height - f64::from(y))
+    }
+
+    fn edge(&mut self, edge: EdgeSegment, to: Vector2) {
+        if let Some(contour) = &mut self.contour {
+            contour.add_edge(edge);
+        }
+        self.at = to;
+    }
+
+    pub(super) fn move_to(&mut self, to: (f32, f32)) {
+        self.end();
+        self.start = self.point(to);
+        self.at = self.start;
+        self.contour = Some(Contour::new());
+    }
+
+    pub(super) fn line_to(&mut self, to: (f32, f32)) {
+        let to = self.point(to);
+        if to != self.at {
+            self.edge(EdgeSegment::line(self.at, to), to);
+        }
+    }
+
+    pub(super) fn quad_to(&mut self, by: (f32, f32), to: (f32, f32)) {
+        let (by, to) = (self.point(by), self.point(to));
+        self.edge(EdgeSegment::quadratic(self.at, by, to), to);
+    }
+
+    pub(super) fn cubic_to(&mut self, by: (f32, f32), then: (f32, f32), to: (f32, f32)) {
+        let (by, then, to) = (self.point(by), self.point(then), self.point(to));
+        self.edge(EdgeSegment::cubic(self.at, by, then, to), to);
+    }
+
+    pub(super) fn close(&mut self) {
+        if self.at != self.start {
+            self.edge(EdgeSegment::line(self.at, self.start), self.start);
+        }
+    }
+
+    fn end(&mut self) {
+        if let Some(contour) = self.contour.take().filter(|c| !c.is_empty()) {
+            self.shape.add_contour(contour);
+        }
+    }
+
+    /// The field of what was drawn, on a canvas of `size` centred in a
+    /// `grid × grid` bitmap. `union` says the contours are one picture filled
+    /// by the nonzero rule; otherwise they are told apart by how they nest.
+    pub(super) fn field(
+        mut self,
+        size: (f32, f32),
+        union: bool,
+        grid: u32,
+        px_range: f32,
+    ) -> MsdfGlyph {
+        self.end();
+        let mut shape = self.shape;
+        if shape.contours.is_empty() {
+            return empty_glyph(grid, px_range);
+        }
+        if union {
+            orient_nonzero(&mut shape);
+            shape.normalize();
+        } else {
+            shape.normalize();
+            shape.orient_contours();
+        }
+        edge_coloring_simple(&mut shape, EDGE_ANGLE_DEGREES.to_radians(), 0);
+
+        let (width, height) = (f64::from(size.0), f64::from(size.1));
+        let scale = f64::from(grid) / width.max(height).max(1e-6);
+        // Centre the (possibly non-square) document canvas within the square
+        // grid: pixel = scale * (shape_coord + translate).
+        let half_grid_in_shape_units = f64::from(grid) / (2.0 * scale);
+        let translate = Vector2::new(
+            half_grid_in_shape_units - width / 2.0,
+            half_grid_in_shape_units - height / 2.0,
+        );
+
+        let projection = Projection::new(Vector2::splat(scale), translate);
+        let distance_mapping =
+            DistanceMapping::from_range(Range::symmetric(f64::from(px_range) / scale));
+        let transformation = SdfTransformation::new(projection, distance_mapping);
+
+        let mut bitmap: Bitmap<f32, 3> = Bitmap::new(grid as usize, grid as usize);
+        let config = MsdfGeneratorConfig::default();
+        generate_msdf(&mut bitmap, &shape, &transformation, &config);
+        msdf_error_correction(&mut bitmap, &shape, &transformation, &config);
+        bitmap_to_rgba8(&bitmap, px_range)
+    }
+}
+
+/// Generates the field of the path data `d`, an SVG `d` attribute, filled by
+/// the nonzero rule on a canvas of `size` (RFC-0020 §2, Tier 2). As in an SVG,
+/// what comes after a mistake in `d` is not drawn. `span` anchors a
+/// [`CompileError`] at the command that has it.
+///
+/// # Errors
+///
+/// [`CompileError::SvgTooComplexForMssdf`] past [`MAX_NODES`] segments.
+pub fn generate_path(
+    d: &str,
+    size: (f32, f32),
     grid: u32,
     px_range: f32,
     span: Span,
 ) -> Result<MsdfGlyph, CompileError> {
-    let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_data(svg_bytes, &opt).map_err(|e| CompileError::Project {
-        span,
-        message: format!("invalid SVG: {e}"),
-    })?;
-
-    validate_vector_complexity(&tree, span)?;
-
-    let size = tree.size();
-    let doc_height = f64::from(size.height());
-    let mut shape = Shape::new();
-    collect_paths(tree.root(), doc_height, &mut shape);
-
-    if shape.contours.is_empty() {
-        return Ok(empty_glyph(grid, px_range));
+    #[allow(clippy::cast_possible_truncation, reason = "the engine's precision")]
+    const fn at(x: f64, y: f64) -> (f32, f32) {
+        (x as f32, y as f32)
     }
-
-    if draws_as_one_nonzero_fill(tree.root()) {
-        orient_nonzero(&mut shape);
-        shape.normalize();
-    } else {
-        shape.normalize();
-        shape.orient_contours();
-    }
-    edge_coloring_simple(&mut shape, EDGE_ANGLE_DEGREES.to_radians(), 0);
-
-    let dim = f64::from(size.width())
-        .max(f64::from(size.height()))
-        .max(1e-6);
-    let scale = f64::from(grid) / dim;
-    // Centre the (possibly non-square) document canvas within the square
-    // grid: pixel = scale * (shape_coord + translate).
-    let half_grid_in_shape_units = f64::from(grid) / (2.0 * scale);
-    let translate = Vector2::new(
-        half_grid_in_shape_units - f64::from(size.width()) / 2.0,
-        half_grid_in_shape_units - f64::from(size.height()) / 2.0,
-    );
-
-    let projection = Projection::new(Vector2::splat(scale), translate);
-    let distance_mapping =
-        DistanceMapping::from_range(Range::symmetric(f64::from(px_range) / scale));
-    let transformation = SdfTransformation::new(projection, distance_mapping);
-
-    let mut bitmap: Bitmap<f32, 3> = Bitmap::new(grid as usize, grid as usize);
-    let config = MsdfGeneratorConfig::default();
-    generate_msdf(&mut bitmap, &shape, &transformation, &config);
-    msdf_error_correction(&mut bitmap, &shape, &transformation, &config);
-
-    Ok(bitmap_to_rgba8(&bitmap, px_range))
-}
-
-/// Recursively collects every filled path into `shape`'s contours, applying
-/// each path's absolute transform and flipping Y (SVG is Y-down; the
-/// generator's winding/orientation math is Y-up, RFC-0009 §5).
-fn collect_paths(group: &usvg::Group, doc_height: f64, shape: &mut Shape) {
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(g) => collect_paths(g, doc_height, shape),
-            usvg::Node::Path(p) => {
-                if p.is_visible() && p.fill().is_some() {
-                    add_path_contours(p.data(), p.abs_transform(), doc_height, shape);
-                }
-            }
-            usvg::Node::Image(_) | usvg::Node::Text(_) => {}
+    let mut outline = Outline::new(size.1);
+    let mut segments = 0;
+    for segment in svgtypes::SimplifyingPathParser::from(d).map_while(Result::ok) {
+        segments += 1;
+        match segment {
+            SimplePathSegment::MoveTo { x, y } => outline.move_to(at(x, y)),
+            SimplePathSegment::LineTo { x, y } => outline.line_to(at(x, y)),
+            SimplePathSegment::Quadratic { x1, y1, x, y } => outline.quad_to(at(x1, y1), at(x, y)),
+            SimplePathSegment::CurveTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => outline.cubic_to(at(x1, y1), at(x2, y2), at(x, y)),
+            SimplePathSegment::ClosePath => outline.close(),
         }
     }
-}
-
-/// Whether every path is filled by the nonzero rule in one paint, so the
-/// picture is the union of them. Otherwise the contours are told apart by how
-/// they nest: that is the even-odd rule, and a part of another colour on top
-/// reads as cut out, since a field has one colour.
-fn draws_as_one_nonzero_fill(root: &usvg::Group) -> bool {
-    fn same<'a>(group: &'a usvg::Group, first: &mut Option<&'a usvg::Paint>) -> bool {
-        group.children().iter().all(|node| match node {
-            usvg::Node::Group(g) => same(g, first),
-            usvg::Node::Path(p) if p.is_visible() => p.fill().is_none_or(|fill| {
-                fill.rule() == usvg::FillRule::NonZero
-                    && *first.get_or_insert(fill.paint()) == fill.paint()
-            }),
-            _ => true,
-        })
+    if segments > MAX_NODES {
+        return Err(CompileError::SvgTooComplexForMssdf {
+            span,
+            found_nodes: segments,
+        });
     }
-    same(root, &mut None)
+    Ok(outline.field(size, true, grid, px_range))
 }
 
 /// Where along an edge the fill on its two sides is looked at.
@@ -196,81 +263,6 @@ fn orient_nonzero(shape: &mut Shape) {
     });
 }
 
-fn to_shape_point(
-    mut pt: usvg::tiny_skia_path::Point,
-    transform: usvg::tiny_skia_path::Transform,
-    doc_height: f64,
-) -> Vector2 {
-    transform.map_point(&mut pt);
-    Vector2::new(f64::from(pt.x), doc_height - f64::from(pt.y))
-}
-
-fn add_path_contours(
-    path: &usvg::tiny_skia_path::Path,
-    transform: usvg::tiny_skia_path::Transform,
-    doc_height: f64,
-    shape: &mut Shape,
-) {
-    let mut contour: Option<Contour> = None;
-    let mut start = Vector2::new(0.0, 0.0);
-    let mut cur = Vector2::new(0.0, 0.0);
-
-    for seg in path.segments() {
-        match seg {
-            usvg::tiny_skia_path::PathSegment::MoveTo(p) => {
-                if let Some(c) = contour.take() {
-                    if !c.is_empty() {
-                        shape.add_contour(c);
-                    }
-                }
-                let v = to_shape_point(p, transform, doc_height);
-                start = v;
-                cur = v;
-                contour = Some(Contour::new());
-            }
-            usvg::tiny_skia_path::PathSegment::LineTo(p) => {
-                let v = to_shape_point(p, transform, doc_height);
-                if let Some(c) = contour.as_mut() {
-                    if v != cur {
-                        c.add_edge(EdgeSegment::line(cur, v));
-                    }
-                }
-                cur = v;
-            }
-            usvg::tiny_skia_path::PathSegment::QuadTo(p1, p2) => {
-                let v1 = to_shape_point(p1, transform, doc_height);
-                let v2 = to_shape_point(p2, transform, doc_height);
-                if let Some(c) = contour.as_mut() {
-                    c.add_edge(EdgeSegment::quadratic(cur, v1, v2));
-                }
-                cur = v2;
-            }
-            usvg::tiny_skia_path::PathSegment::CubicTo(p1, p2, p3) => {
-                let v1 = to_shape_point(p1, transform, doc_height);
-                let v2 = to_shape_point(p2, transform, doc_height);
-                let v3 = to_shape_point(p3, transform, doc_height);
-                if let Some(c) = contour.as_mut() {
-                    c.add_edge(EdgeSegment::cubic(cur, v1, v2, v3));
-                }
-                cur = v3;
-            }
-            usvg::tiny_skia_path::PathSegment::Close => {
-                if let Some(c) = contour.as_mut() {
-                    if cur != start {
-                        c.add_edge(EdgeSegment::line(cur, start));
-                    }
-                }
-                cur = start;
-            }
-        }
-    }
-    if let Some(c) = contour.take() {
-        if !c.is_empty() {
-            shape.add_contour(c);
-        }
-    }
-}
-
 /// An all-background field: every sample reads as "far outside" (channel
 /// `0.0` → `median - 0.5 = -0.5`), so an empty shape paints nothing.
 fn empty_glyph(grid: u32, px_range: f32) -> MsdfGlyph {
@@ -308,172 +300,5 @@ fn bitmap_to_rgba8(bitmap: &Bitmap<f32, 3>, px_range: f32) -> MsdfGlyph {
         width: w as u32,
         height: h as u32,
         px_range,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fmt::Write as _;
-
-    use super::*;
-
-    fn gear_svg() -> &'static str {
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-             <path d="M4 4 L20 4 L20 20 L4 20 Z M8 8 L16 8 L16 16 L8 16 Z" fill="#000000" fill-rule="evenodd"/>
-           </svg>"##
-    }
-
-    #[test]
-    fn generation_is_deterministic() {
-        let a = generate(gear_svg().as_bytes(), GRID_SIZE, PX_RANGE, Span::new(0, 0)).unwrap();
-        let b = generate(gear_svg().as_bytes(), GRID_SIZE, PX_RANGE, Span::new(0, 0)).unwrap();
-        assert_eq!(
-            a, b,
-            "same SVG + params must generate byte-identical fields"
-        );
-    }
-
-    #[test]
-    fn dimensions_match_the_requested_grid() {
-        let glyph = generate(gear_svg().as_bytes(), GRID_SIZE, PX_RANGE, Span::new(0, 0)).unwrap();
-        assert_eq!(glyph.width, GRID_SIZE);
-        assert_eq!(glyph.height, GRID_SIZE);
-        assert_eq!(glyph.bitmap.len(), (GRID_SIZE as usize).pow(2) * 4);
-        assert!((glyph.px_range - PX_RANGE).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn a_hole_is_distinguishable_from_a_solid_square() {
-        let ring = generate(gear_svg().as_bytes(), 32, PX_RANGE, Span::new(0, 0)).unwrap();
-        let solid = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                          <path d="M4 4 L20 4 L20 20 L4 20 Z" fill="#000000"/>
-                        </svg>"##;
-        let filled = generate(solid.as_bytes(), 32, PX_RANGE, Span::new(0, 0)).unwrap();
-        // Centre pixel: inside the ring's hole (outside the shape) vs. inside
-        // the solid square (inside the shape) must decode to different medians.
-        let center = (16 * 32 + 16) * 4;
-        let median = |b: &[u8]| {
-            f32::from(b[0])
-                .max(f32::from(b[1]))
-                .min(f32::from(b[0]).max(f32::from(b[1])).max(f32::from(b[2])))
-        };
-        assert_ne!(
-            median(&ring.bitmap[center..center + 3]).total_cmp(&128.0),
-            median(&filled.bitmap[center..center + 3]).total_cmp(&128.0),
-            "the ring's hole must read as outside where the solid square reads inside"
-        );
-    }
-
-    /// Whether the field reads as filled at `(x, y)` of a 24 by 24 drawing.
-    fn filled_at(glyph: &MsdfGlyph, x: usize, y: usize) -> bool {
-        let texel = (y * 32 / 24 * 32 + x * 32 / 24) * 4;
-        let mut channels = [0; 3];
-        channels.copy_from_slice(&glyph.bitmap[texel..texel + 3]);
-        channels.sort_unstable();
-        channels[1] > 127
-    }
-
-    fn field_of(paths: &str) -> MsdfGlyph {
-        let svg =
-            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{paths}</svg>"#);
-        generate(svg.as_bytes(), GRID_SIZE, PX_RANGE, Span::new(0, 0)).unwrap()
-    }
-
-    #[test]
-    fn a_handle_over_its_ring_is_filled_whichever_way_it_is_drawn() {
-        const RING: &str = "M17.25 10.5 A6.75 6.75 0 1 1 3.75 10.5 A6.75 6.75 0 1 1 17.25 10.5 Z \
-                            M15.75 10.5 A5.25 5.25 0 1 0 5.25 10.5 A5.25 5.25 0 1 0 15.75 10.5 Z";
-        for handle in [
-            "M15 13.94 L21.06 20 L20 21.06 L13.94 15 Z",
-            "M13.94 15 L20 21.06 L21.06 20 L15 13.94 Z",
-        ] {
-            for drawing in [
-                format!(r#"<path d="{RING} {handle}"/>"#),
-                format!(r#"<path d="{RING}"/><path d="{handle}"/>"#),
-            ] {
-                let glyph = field_of(&drawing);
-                assert!(filled_at(&glyph, 18, 18), "the handle: {drawing}");
-                assert!(!filled_at(&glyph, 21, 17), "right of it: {drawing}");
-                assert!(!filled_at(&glyph, 17, 21), "under it: {drawing}");
-                assert!(!filled_at(&glyph, 10, 10), "the lens: {drawing}");
-                assert!(!filled_at(&glyph, 1, 22), "the corner: {drawing}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_contour_inside_a_fill_draws_nothing_unless_it_is_a_hole() {
-        let outer = "M3 3 L21 3 L21 21 L3 21 Z";
-        let same_way = field_of(&format!(r#"<path d="{outer} M8 8 L16 8 L16 16 L8 16 Z"/>"#));
-        assert!(filled_at(&same_way, 12, 12));
-        let other_way = field_of(&format!(r#"<path d="{outer} M8 8 L8 16 L16 16 L16 8 Z"/>"#));
-        assert!(!filled_at(&other_way, 12, 12));
-        assert!(filled_at(&other_way, 5, 12));
-    }
-
-    #[test]
-    fn a_part_of_another_colour_on_top_is_cut_out() {
-        let glyph = field_of(
-            r##"<path d="M3 3 L21 3 L21 21 L3 21 Z"/>
-                <path d="M8 8 L16 8 L16 16 L8 16 Z" fill="#ffffff"/>"##,
-        );
-        assert!(!filled_at(&glyph, 12, 12));
-        assert!(filled_at(&glyph, 5, 12));
-    }
-
-    #[test]
-    fn gradient_svg_is_rejected() {
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                        <defs>
-                          <linearGradient id="g">
-                            <stop offset="0" stop-color="#000"/>
-                            <stop offset="1" stop-color="#fff"/>
-                          </linearGradient>
-                        </defs>
-                        <path d="M0 0 L24 0 L24 24 L0 24 Z" fill="url(#g)"/>
-                      </svg>"##;
-        assert!(matches!(
-            generate(svg.as_bytes(), GRID_SIZE, PX_RANGE, Span::new(1, 2)),
-            Err(CompileError::SvgUnsupportedFeatures { span }) if span == Span::new(1, 2)
-        ));
-    }
-
-    #[test]
-    fn oversized_svg_is_rejected() {
-        let mut d = String::from("M0 0 ");
-        for i in 0..600 {
-            let _ = write!(d, "L{} {} ", i % 24, (i * 3) % 24);
-        }
-        let svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                 <path d="{d}Z" fill="#000000"/>
-               </svg>"##
-        );
-        assert!(matches!(
-            generate(svg.as_bytes(), GRID_SIZE, PX_RANGE, Span::new(0, 0)),
-            Err(CompileError::SvgTooComplexForMssdf { .. })
-        ));
-    }
-
-    #[test]
-    fn sharp_right_angle_corner_stays_sharp_at_8x_scale() {
-        // A plain right-angle square should keep a crisp corner even when the
-        // field is sampled far outside its native 32x32 baking resolution,
-        // i.e. the corner reconstructs from the *median*, not a rounded blend.
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                        <path d="M2 2 L22 2 L22 22 L2 22 Z" fill="#000000"/>
-                      </svg>"##;
-        let glyph = generate(svg.as_bytes(), GRID_SIZE, PX_RANGE, Span::new(0, 0)).unwrap();
-        // Sample the four texels immediately around the top-left corner
-        // (shape-space (2,2) maps near pixel (2,2) at this framing) and assert
-        // at least one channel discriminates strongly across it (no uniform
-        // blur that would indicate a rounded, non-median reconstruction).
-        let idx = |x: usize, y: usize| (y * GRID_SIZE as usize + x) * 4;
-        let inside = glyph.bitmap[idx(6, 6)];
-        let outside = glyph.bitmap[idx(1, 1)];
-        assert!(
-            u32::from(inside).abs_diff(u32::from(outside)) > 40,
-            "corner region must discriminate inside vs. outside sharply"
-        );
     }
 }

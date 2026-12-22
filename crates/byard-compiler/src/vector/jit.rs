@@ -20,7 +20,7 @@ use byard_core::encoder::vector_msdf::{ATLAS_LAYERS, ATLAS_SIZE};
 use byard_core::frame::{AtlasUpload, Rect};
 use crossbeam_channel::{Receiver, Sender};
 
-use super::generate::{GRID_SIZE, PX_RANGE};
+use super::generate::{GRID_SIZE, PX_RANGE, generate_path};
 use crate::diagnostics::Span;
 
 /// A resident glyph's location in the atlas, everything a `VectorInstance`
@@ -71,6 +71,31 @@ enum CacheEntry {
 struct JitMessage {
     handle: String,
     result: Result<super::generate::MsdfGlyph, String>,
+}
+
+/// Reads the icon at `file` and generates its field. A disk hit skips the
+/// field math entirely (RFC-0009 §5).
+#[cfg(not(target_family = "wasm"))]
+fn field_of(
+    file: &std::path::Path,
+    cache_dir: Option<&std::path::Path>,
+) -> Result<super::generate::MsdfGlyph, String> {
+    let svg = byard_core::files::read_here(file)
+        .map_err(|e| format!("failed to read {}: {e}", file.display()))?;
+    super::generate_cached(&svg, GRID_SIZE, PX_RANGE, Span::new(0, 0), cache_dir)
+        .map_err(|e| e.headline())
+}
+
+/// Says there is none: the icons of a page came with it, as fields.
+#[cfg(target_family = "wasm")]
+fn field_of(
+    file: &std::path::Path,
+    _: Option<&std::path::Path>,
+) -> Result<super::generate::MsdfGlyph, String> {
+    Err(format!(
+        "{} did not come with the page: name it in `[assets.vectors] include`",
+        file.display()
+    ))
 }
 
 const CELLS_PER_ROW: u32 = ATLAS_SIZE / GRID_SIZE;
@@ -240,19 +265,18 @@ impl VectorJit {
     }
 
     /// RFC-0020 §2 Tier 2: like [`lookup_or_dispatch`](Self::lookup_or_dispatch),
-    /// but for a **synthetic** asset whose SVG bytes are supplied by the
-    /// caller, a `Canvas` `path(d: …)` command, instead of read from disk.
-    /// `handle` must be a stable content key (derived from the path data and
-    /// canvas size), so an unchanged path re-rendered every tick is a pure
+    /// but for a `Canvas` `path(d: …)` command on a canvas of `size`, instead of
+    /// a file. `handle` must be a stable content key (derived from the path data
+    /// and canvas size), so an unchanged path re-rendered every tick is a pure
     /// cache hit and only a genuinely new `d` string dispatches a generation.
-    /// `svg` is invoked only on that first miss.
     ///
     /// Everything downstream, dedup, the free-cell allocator, LRU eviction,
     /// re-emitted uploads until ack, is shared with the file-backed path.
-    pub fn lookup_or_dispatch_svg(
+    pub fn lookup_or_dispatch_path(
         &mut self,
         handle: &str,
-        svg: impl FnOnce() -> Vec<u8>,
+        d: &str,
+        size: (f32, f32),
     ) -> Option<ResidentGlyph> {
         if handle.is_empty() {
             return None;
@@ -273,7 +297,7 @@ impl VectorJit {
             None => {}
         }
         self.entries.insert(handle.to_string(), CacheEntry::Pending);
-        self.dispatch_bytes(handle.to_string(), svg());
+        self.dispatch_path(handle.to_string(), d.to_string(), size);
         None
     }
 
@@ -334,37 +358,25 @@ impl VectorJit {
         let cache_dir = self.cache_dir.clone();
         let file = self.asset_root.join(&handle);
         byard_core::task::background(move || {
-            let result = byard_core::files::read_here(&file)
-                .map_err(|e| format!("failed to read {}: {e}", file.display()))
-                .and_then(|bytes| {
-                    // RFC-0009 §5: a disk hit skips the field math entirely.
-                    super::cache::generate_cached(
-                        &bytes,
-                        GRID_SIZE,
-                        PX_RANGE,
-                        Span::new(0, 0),
-                        cache_dir.as_deref(),
-                    )
-                    .map_err(|e| e.headline())
-                });
+            let result = field_of(&file, cache_dir.as_deref());
             let _ = tx.send(JitMessage { handle, result });
         });
     }
 
-    /// [`dispatch`](Self::dispatch) for caller-supplied SVG bytes (RFC-0020
-    /// Tier 2), same worker-thread + channel discipline (never on the render or
-    /// logic thread), same persistent field cache (the disk key hashes the
-    /// bytes, so a synthetic path caches exactly like a file-backed icon).
-    fn dispatch_bytes(&self, handle: String, bytes: Vec<u8>) {
+    /// [`dispatch`](Self::dispatch) for path data (RFC-0020 Tier 2): the same
+    /// worker-thread + channel discipline (never on the render or logic
+    /// thread) and the same persistent field cache.
+    fn dispatch_path(&self, handle: String, d: String, size: (f32, f32)) {
         let tx = self.sender.clone();
         let cache_dir = self.cache_dir.clone();
         byard_core::task::background(move || {
-            let result = super::cache::generate_cached(
-                &bytes,
+            let source = format!("path {} {} {d}", size.0, size.1);
+            let result = super::cache::cached(
+                source.as_bytes(),
                 GRID_SIZE,
                 PX_RANGE,
-                Span::new(0, 0),
                 cache_dir.as_deref(),
+                || generate_path(&d, size, GRID_SIZE, PX_RANGE, Span::new(0, 0)),
             )
             .map_err(|e| e.headline());
             let _ = tx.send(JitMessage { handle, result });

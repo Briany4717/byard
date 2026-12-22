@@ -672,6 +672,7 @@ dependencies = [
  "proptest",
  "rustc-hash 2.1.2",
  "smallvec",
+ "svgtypes",
  "toml",
  "unicode-segmentation",
  "usvg",

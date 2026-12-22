@@ -150,7 +150,7 @@ pub fn bake_fields(
             // RFC-0009 §5: a build reuses the same on-disk field cache as
             // the dev JIT, so an unchanged icon is not re-generated on rebuild.
             Ok(bytes) => {
-                match super::cache::generate_cached(&bytes, GRID_SIZE, PX_RANGE, span, cache_dir) {
+                match super::generate_cached(&bytes, GRID_SIZE, PX_RANGE, span, cache_dir) {
                     Ok(glyph) => glyphs.push((handle, glyph)),
                     Err(e) => errors.push(e),
                 }
@@ -429,14 +429,10 @@ mod tests {
 
         // (a) Field parity: the atlas region at the glyph's cell equals the raw
         // generated field bytes (the dev path uploads exactly these).
-        let dev_field = crate::vector::generate::generate(
-            SQUARE.as_bytes(),
-            GRID_SIZE,
-            PX_RANGE,
-            Span::new(0, 0),
-        )
-        .unwrap()
-        .bitmap;
+        let dev_field =
+            crate::vector::generate(SQUARE.as_bytes(), GRID_SIZE, PX_RANGE, Span::new(0, 0))
+                .unwrap()
+                .bitmap;
         let size = baked.size as usize;
         let (cx, cy) = (0usize, 0usize); // first packed cell
         for row in 0..GRID_SIZE as usize {

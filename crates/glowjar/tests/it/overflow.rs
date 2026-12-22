@@ -58,7 +58,17 @@ fn cut_text_and_an_element_past_its_parent_are_marked_and_a_fitting_one_is_not()
     );
     let host = PreviewHost::start().unwrap();
     host.show(show(&root, "src/parts.byd"));
-    let state = wait(&host, "the previews drew", drawn);
+    // A preview's first frame may come before its text is measured, so the
+    // marks are waited for too.
+    let state = wait(&host, "the previews drew and were marked", |state| {
+        drawn(state)
+            && state
+                .cells
+                .iter()
+                .all(|c| c.address != "Label/long" || !c.overflows.is_empty())
+            && !overflows_of(state, "Name/fixed").is_empty()
+            && !overflows_of(state, "Strip/strip").is_empty()
+    });
     assert_eq!(state.problem, "", "{state:#?}");
 
     // Every variant of the long label marks its cut text, and only it.

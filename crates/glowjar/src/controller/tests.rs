@@ -232,3 +232,22 @@ fn the_problems_of_a_project_come_from_the_checker() {
     assert_eq!(none.unwrap_err().kind, "check");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_call_that_changes_something_outlives_the_field_that_made_it() {
+    use byard::bridge::Controller as _;
+    // A dialog or a field closes as it makes its call, which would cancel it
+    // before the pool started it (RFC-0070 §2).
+    let dir = scratch("complete");
+    let jar = controller(&dir.join("data"));
+    for method in [
+        "saveLayout",
+        "saveSettings",
+        "forgetRecent",
+        "runApp",
+        "stopApp",
+    ] {
+        assert!(jar.completes_on_unmount(method), "{method}");
+    }
+    assert!(!jar.completes_on_unmount("problems"));
+}

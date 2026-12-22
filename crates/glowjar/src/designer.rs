@@ -285,6 +285,7 @@ impl Designer {
     /// Writes the made-up preview of `view` in `file` of the project at
     /// `root` into the file, after the view, as a `preview` block.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn write_preview(&self, root: String, file: String, view: String) -> Result<(), Failure> {
         let editor = self.editor(&root);
         crate::canvas::edits::write_made_up_preview(&editor, &file, &view)
@@ -335,30 +336,35 @@ impl Designer {
     /// number, a text, a colour (`#1E8E3E`, `0x1E8E3E`) or a theme token,
     /// as its kind reads it.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn set_value(&self, root: String, name: String, typed: String) -> Result<(), Failure> {
         self.write(&root, &name, Input::Typed(typed))
     }
 
     /// Sets the selected element's `name` to `true` or `false`.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn set_bool(&self, root: String, name: String, value: bool) -> Result<(), Failure> {
         self.write(&root, &name, Input::Bool(value))
     }
 
     /// Sets the selected element's `name` to the case `value`.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn set_case(&self, root: String, name: String, value: String) -> Result<(), Failure> {
         self.write(&root, &name, Input::Case(value))
     }
 
     /// Sets the selected element's `name` to the theme's token `value`.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn set_token(&self, root: String, name: String, value: String) -> Result<(), Failure> {
         self.write(&root, &name, Input::Token(value))
     }
 
     /// Sets the part `part` of the selected element's tuple `name`.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn set_part(
         &self,
         root: String,
@@ -374,6 +380,7 @@ impl Designer {
 
     /// Writes the selected element's `name` as a tuple of its sides.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn split(&self, root: String, name: String) -> Result<(), Failure> {
         let editor = self.editor(&root);
         self.inspecting()?
@@ -402,6 +409,7 @@ impl Designer {
     /// Lets the handle `name` go at `delta` from where the drag `gesture`
     /// began, writing its value.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn release_handle(
         &self,
         root: String,
@@ -416,6 +424,7 @@ impl Designer {
     }
 
     /// Drops the dragged handle without writing.
+    #[byard(complete)]
     fn cancel_handle(&self) -> Result<(), Failure> {
         self.inspecting()?.cancel();
         Ok(())
@@ -441,6 +450,7 @@ impl Designer {
 
     /// Undoes the canvas's last edit, byte for byte.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn undo(&self, root: String) -> Result<(), Failure> {
         self.editor(&root).undo().map_err(Failure::from)?;
         self.redraw();
@@ -449,6 +459,7 @@ impl Designer {
 
     /// Makes the last undone edit again.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn redo(&self, root: String) -> Result<(), Failure> {
         self.editor(&root).redo().map_err(Failure::from)?;
         self.redraw();
@@ -476,6 +487,7 @@ impl Designer {
 
     /// Wraps the selected siblings in a `Row`, a `Column` or a `Box`.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn wrap(&self, root: String, wrapper: String) -> Result<(), Failure> {
         let wrapper = match wrapper.as_str() {
             "Row" => Wrapper::Row,
@@ -488,18 +500,21 @@ impl Designer {
 
     /// Replaces the selected container with its children.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn unwrap(&self, root: String) -> Result<(), Failure> {
         self.structure(&root, Inspector::unwrap)
     }
 
     /// Deletes the selected elements.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn delete(&self, root: String) -> Result<(), Failure> {
         self.structure(&root, Inspector::delete)
     }
 
     /// Writes a copy of the selected element after it.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn duplicate(&self, root: String) -> Result<(), Failure> {
         self.structure(&root, Inspector::duplicate)
     }
@@ -514,6 +529,7 @@ impl Designer {
 
     /// Writes the byld on the clipboard after the selected element.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn paste(&self, root: String) -> Result<(), Failure> {
         let text = lock(&self.inner.clipboard)
             .read_text()
@@ -524,6 +540,7 @@ impl Designer {
     /// Makes a view `name` of the selected elements, called where they
     /// were.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn extract(&self, root: String, name: String) -> Result<(), Failure> {
         self.structure(&root, |inspector, editor| inspector.extract(editor, &name))
     }
@@ -583,6 +600,7 @@ impl Designer {
     /// Writes an empty handler for the event `name` of the selected
     /// element, and answers where, for the editor to open there.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn add_handler(&self, root: String, name: String) -> Result<Place, Failure> {
         let editor = self.editor(&root);
         let (file, line, column) = self
@@ -718,5 +736,15 @@ preview \"main\" #[size: (200, 100)] { Main() }
         let _ = std::fs::remove_dir_all(&root);
         // Dropping the controller stops the gesture thread: no hang here.
         drop(designer);
+    }
+
+    #[test]
+    fn an_edit_outlives_the_field_that_made_it() {
+        use byard::bridge::Controller as _;
+        let designer = Designer::new();
+        for method in ["setValue", "setPart", "releaseHandle", "wrap", "extract"] {
+            assert!(designer.completes_on_unmount(method), "{method}");
+        }
+        assert!(!designer.completes_on_unmount("palette"));
     }
 }

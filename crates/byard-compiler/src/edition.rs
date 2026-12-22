@@ -56,6 +56,9 @@ impl EditionMap {
     }
 }
 
+crate::wire::wire_struct! { EditionMap { files } }
+crate::wire::wire_enum! { Edition { E2026, E2027 } }
+
 /// A rewrite that keeps a program of one edition meaning what it meant in the
 /// next: the text of a file in, the text it should have out, or `None` when
 /// the file has nothing to change.

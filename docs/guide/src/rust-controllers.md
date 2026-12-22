@@ -426,8 +426,8 @@ Rust. Reach for a controller when you need a library, a secret that must not liv
 
 ## Reaching a window
 
-A controller runs on the logic thread, and the window it is drawn in belongs to the
-platform, so a controller that needs the window's handle does not have it. `byard::on_main`
+A controller runs on the async pool, and the window it is drawn in belongs to the
+platform's thread, so a controller that needs the window's handle does not have it. `byard::on_main`
 hands a closure to the thread that owns the window, waits for it, and answers with a
 future, so a call that asks for a handle is a call that gets one:
 

@@ -394,6 +394,14 @@ impl Keymap {
                 "y" => Some("redo"),
                 _ => None,
             },
+            // On macOS, Control with a letter or the space bar makes a control
+            // character, which types nothing.
+            _ if self.mac
+                && mods.ctrl
+                && (key == " " || matches!(key.as_bytes(), [b] if b.is_ascii_alphabetic())) =>
+            {
+                None
+            }
             // A plain character is typing, even though the text itself
             // arrives as `TextInput`: a one-key shortcut must not fire into
             // what the user is writing.
@@ -1350,6 +1358,15 @@ mod tests {
 
     fn none() -> KeyModifiers {
         KeyModifiers::default()
+    }
+
+    #[test]
+    fn control_with_a_letter_is_not_typing_on_macos() {
+        assert_eq!(MAC.editing_key("g", ctrl()), None);
+        assert_eq!(MAC.editing_key(" ", ctrl()), None);
+        assert_eq!(MAC.editing_key("g", none()), Some("typing"));
+        assert_eq!(MAC.editing_key("1", ctrl()), Some("typing"));
+        assert_eq!(LINUX.editing_key("g", ctrl()), None);
     }
 
     fn shift() -> KeyModifiers {

@@ -480,7 +480,13 @@ impl<'a> Lower<'a> {
 
         let min_code = min_expr.unwrap_or_else(|| "0.0f64".to_owned());
         let max_code = max_expr.unwrap_or_else(|| "1.0f64".to_owned());
-        let step_code = step_expr.map_or_else(|| "None".to_owned(), |s| format!("Some({s})"));
+        // A step on an `Int` is a whole one at least.
+        let step_code = match step_expr {
+            Some(step) if is_int => format!("Some(f64::max({step}, 1.0))"),
+            Some(step) => format!("Some({step})"),
+            None if is_int => "Some(1.0f64)".to_owned(),
+            None => "None".to_owned(),
+        };
         let enabled_expr = disabled
             .as_deref()
             .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
@@ -529,5 +535,67 @@ impl<'a> Lower<'a> {
         });
         self.site += 1;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::aot::compile;
+    use crate::edition::Edition;
+    use crate::resolve::{PackageProvider, SourceFile, resolve_program_in};
+
+    fn compile_module(source: &str) -> String {
+        struct NoPackages;
+        impl PackageProvider for NoPackages {
+            fn package_files(
+                &mut self,
+                _dependent: &str,
+                _package: &str,
+            ) -> Result<Vec<SourceFile>, String> {
+                Ok(Vec::new())
+            }
+        }
+        let program = resolve_program_in(
+            vec![SourceFile {
+                name: "main.byd".to_owned(),
+                source: source.to_owned(),
+            }],
+            &mut NoPackages,
+            Edition::BASELINE,
+        );
+        match compile(&program) {
+            Ok(view) => view.module(),
+            Err(err) => panic!("aot::compile failed: {err}"),
+        }
+    }
+
+    #[test]
+    fn slider_int_defaults_step_to_one() {
+        let code = compile_module("View Main() {\n    var n = 0\n    Slider #[bind: n]\n}\n");
+        assert!(code.contains("step: Some(1.0f64),"), "{code}");
+    }
+
+    #[test]
+    fn slider_int_clamps_step_to_at_least_one() {
+        let code =
+            compile_module("View Main() {\n    var n = 0\n    Slider #[bind: n, step: 0.25]\n}\n");
+        assert!(
+            code.contains("step: Some(f64::max(((0.25_f64)), 1.0)),"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn slider_float_preserves_optional_step() {
+        let none_code =
+            compile_module("View Main() {\n    var x = 0.0\n    Slider #[bind: x]\n}\n");
+        assert!(none_code.contains("step: None,"), "{none_code}");
+
+        let step_code =
+            compile_module("View Main() {\n    var x = 0.0\n    Slider #[bind: x, step: 0.4]\n}\n");
+        assert!(
+            step_code.contains("step: Some(((0.4_f64))),"),
+            "{step_code}"
+        );
     }
 }

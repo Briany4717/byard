@@ -1,6 +1,6 @@
 # RFC-0015: Polyglot Controller Bridge (isolated guest runtimes)
 
-- **Status:** Draft, design proposal
+- **Status:** Superseded by RFC-0080. Never built.
 - **Author(s):** Brian (byard_v2)
 - **Created:** 2026-07-01
 - **Last updated:** 2026-07-01

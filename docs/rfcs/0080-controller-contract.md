@@ -1,17 +1,17 @@
-# RFC (draft): One typed contract for controllers
+# RFC-0080: One typed contract for controllers
 
-- **Status:** Draft, for a decision. It has no number yet.
+- **Status:** Accepted
 - **Author(s):** Briany4717
 - **Created:** 2026-12-21
 - **Last updated:** 2026-12-21
-- **Amends:** RFC-0015 (controllers in other languages), RFC-0028 and its erratum
-  (the controller boundary), RFC-0070 (streams and cancellation).
+- **Supersedes:** RFC-0015 (controllers in other languages).
+- **Amends:** RFC-0028 and its erratum (the controller boundary), RFC-0070 (streams
+  and cancellation).
 - **Depends on:** RFC-0004 (the tick), RFC-0029 and its erratum (capabilities),
   RFC-0043 (`ByardError`), RFC-0065 (optional values), RFC-0077 (the inspect
   protocol, previews).
 
-> **Placement:** `docs/rfcs/drafts/controller-contract.md` until it is accepted and
-> numbered.
+> **Placement:** `docs/rfcs/0080-controller-contract.md`
 
 ---
 
@@ -592,7 +592,7 @@ a reload in development, `DiscardedControllerReply` says why nothing happened. R
 
 **A call with no arms** is not cancelled when its scope goes, unless it was made with
 `latest`. RFC-0070 §2 says every call is; the code detaches it. This RFC keeps the code's
-behaviour, and it is the first of the open questions. Its id is kept until it ends, so
+behaviour (Q10). Its id is kept until it ends, so
 that a failure is told (§7).
 
 ### §10 What a method promises: `mode`
@@ -806,9 +806,10 @@ and the process answers with its whole descriptor:
 
 (the methods are left out here). Versions are agreed as in RFC-0077 §1: majors match or
 it ends, and both use the lower minor. The app does the comparison of §4, so there is one
-implementation of it and an old SDK cannot get it wrong. With `"first"` the window waits
-up to 5 seconds for this; a process that does not come, or does not fit, is an error of
-`App::run` with the end of its standard error. With `"lazy"` the views are compared with
+implementation of it and an old SDK cannot get it wrong. With `"first"` the process
+is started before the engine and the graphics device, so its start overlaps theirs, and
+the window waits up to 5 seconds for this; a process that does not come, or does not
+fit, is an error of `App::run` with the end of its standard error. With `"lazy"` the views are compared with
 the file before the window opens, and the process at its first call, which gets
 `incompatible` if it does not fit.
 
@@ -852,6 +853,12 @@ restart timer. The logic thread puts a message in a bounded queue and goes on, a
 queue is `busy`. An app with no `[controllers]` table links this behind a feature it does
 not turn on and pays nothing for it.
 
+**In a bundle** a Python controller brings its interpreter and its packages: `byard bundle`
+puts both beside the app, so it starts on a machine with no Python and never on a version
+nobody tested. `python = "system"` in `[bundle]` leaves the interpreter out, for a
+distribution that packages it. In development it is the project's virtual environment, or
+the `python3` that is found. An app with no Python controller carries none of this.
+
 **What a process isolates.** It keeps a crash, a leak or a held lock away
 from the frame. It runs as the same user with the same permissions as the app. Running a
 controller nobody trusts needs the system's own sandbox, and this RFC does not provide one.
@@ -874,7 +881,7 @@ written by hand has no descriptor and stays as it is.
 
 With a file, what depends on the edition is what an accepted program would lose:
 
-| | Up to the edition before | From the new edition |
+| | Up to edition 2026 | From edition 2027 |
 |---|---|---|
 | The errors of §8 | warnings with the same names | errors |
 | An argument that does not fit at run time | converted, as today | `bad_argument`, and the method does not run |
@@ -884,8 +891,8 @@ With a file, what depends on the edition is what an accepted program would lose:
 The edition is that of the file the call is written in (`EditionMap`), so a package of an
 older edition keeps its behaviour inside a newer app. `byard fix` rewrites `"{e}"` to
 `"{e.message}"` in the `err` arms of methods whose descriptor says `String`; that is the
-one rewrite that keeps a meaning. The native backend takes typed calls only in the new
-edition, so it has one behaviour to compile.
+one rewrite that keeps a meaning. The native backend takes typed calls only from
+edition 2027, so it has one behaviour to compile.
 
 These are not tied to an edition, because no program can count on them: a panic answers,
 a failure with no arms is told, `complete` calls of one controller queue, a stream starts in order, and quitting does not
@@ -904,8 +911,8 @@ never waits for it; a failure is told, never swallowed (X4); it reloads alone an
 keep their `var`s (X5); one description shared by both sides. Replaced: in-process
 runtimes by default (X1), `GuestValue` and the shared rings (X2), "latest wins" towards
 the guest (X3, since a call is not state), and capabilities as something enforced (X6,
-now §15). Its example, `weather.temp` read in a view as if it were a variable, is an open
-question. Its two unresolved questions are answered by §15 and §4.
+now §15). Its example, `weather.temp` read in a view as if it were a variable, is left for
+later (Q9). Its two unresolved questions are answered by §15 and §4.
 
 **RFC-0028.** §2: the macro also writes the descriptor. §5: a late reply is told only
 after a reload. §8: replaced by §13. §9: `UnknownControllerMethod` as it was meant,
@@ -946,7 +953,7 @@ Each step is useful alone and is its own change:
 2. The checker, the language server and previews; descriptors for the capabilities.
 3. Panics answered, failures with no arms told, streams started in order, `read`,
    `complete` one at a time and never on a stream.
-4. The new edition's rules: strict values and one error shape.
+4. The rules of edition 2027: strict values and one error shape.
 5. The native backend.
 6. The process adapter and the Python SDK.
 
@@ -1024,7 +1031,7 @@ to one exact build. The structure is there on both sides, so the app can look at
 **Options.** (a) It is converted, as today. (b) It is an error and the method does not
 run. (c) It is converted and a warning is told.
 
-**Resolution: (b), from the new edition.** The arguments are user data, which was the
+**Resolution: (b), from edition 2027.** The arguments are user data, which was the
 reason for (a) and is the reason against it: a controller asked to take 4,294,967,295
 parts has no way to know that the view said -1. The error goes where errors go, the `err`
 arm. (c) tells the developer and still sends the wrong number.
@@ -1093,38 +1100,57 @@ read in an expression, with the subscription implied.
 subscription, and before the first value the view shows what its `var` says. (b) reads
 better, and needs an answer to what the expression is before there is a value and to how
 many subscriptions ten rows make. The descriptor already marks `state`, so (b) can be
-added without changing any file. It is the sixth open question.
+added without changing any file. It gets an RFC of its own, which has to answer those two.
+
+### Q10, whether a call with no arms stops when its scope goes
+
+**Options.** (a) It is cancelled like the rest, and `complete` is the only way to
+survive. (b) It runs to its end.
+
+**Resolution: (b).** `room.save(x)` works today, and (a) would lose writes in apps that
+never asked for that. The cost is that adding an `err` arm makes the call cancellable. A
+write that matters says `complete`, and then neither the arms nor the scope count.
+
+### Q11, which edition
+
+**Resolution: 2027,** before it is frozen, so that strict calls and strict integers
+arrive together and an app moves once.
+
+### Q12, whether `complete` methods queue in every app
+
+**Resolution: yes, with no edition.** Their order was never promised, so no program can
+count on two of them overlapping, and two writes landing in the wrong order lose data.
+
+### Q13, whether the window waits for a process
+
+**Options.** (a) It waits, up to 5 seconds. (b) It opens at once.
+
+**Resolution: (a) by default,** and `"lazy"` for (b). An interface that opens and then says
+it cannot work is what the comparison is for. The process starts first and in parallel with
+the engine, so what is left to wait is the time it takes beyond that. No frame ever waits.
+
+### Q14, the numbers of §6 and §12
+
+**Resolution: as written, as defaults:** 16 MiB, 1,024 calls, three restarts. None is
+measured yet. The bench of §18 and the first Python app measure them, and an erratum fixes
+what turns out wrong.
+
+### Q15, what becomes of RFC-0015
+
+**Resolution: superseded.** Its runtimes inside the app cost memory in every app that
+links them, and a fault in one takes the frame with it. Nothing in it was built.
+
+### Q16, who ships Python
+
+**Options.** (a) The system. (b) The bundle.
+
+**Resolution: (b),** with `python = "system"` for (a). An app that works only where the
+right Python is already installed is not finished. It costs disk, and only in the bundles
+that use it.
 
 ## Open questions
 
-For the author. Each has a recommendation, and this section has to be empty before the
-RFC is accepted.
-
-1. **Does a call with no arms stop when its scope goes?** RFC-0070 says it does, the code
-   lets it run. Recommended: keep the code's behaviour. `room.save(x)` with no arms works
-   today, and cancelling it would lose writes in apps that never asked for that. The cost
-   is a trap: adding an `err` arm to that call makes it cancellable, and only `complete`
-   on the method avoids it. The other answer is to cancel it like the rest and let
-   `complete` be the only way to survive.
-2. **Which edition?** 2027 is not frozen yet. Recommended: 2027, before it is frozen, so
-   that strict calls and strict integers arrive together. If it is frozen first, the next.
-3. **Do `complete` methods queue in every app at once?** §16 says yes, with no edition,
-   because their order was never promised. It changes the timing of an app that relies on
-   two of them overlapping. Recommended: yes.
-4. **Does the window wait for a Python controller?** Recommended: yes, up to 5 seconds,
-   because an interface that opens and then says it cannot work is what the comparison is
-   for. The other default is `lazy`, which opens at once.
-5. **The numbers of §6 and §12:** 16 MiB, 1,024 calls, three restarts. They are guesses
-   with a reason. Recommended: accept them as defaults, measure with the first Python app
-   and fix them in an erratum.
-6. **Is `stock.lowStock` in an expression wanted?** Recommended: yes, later, in an RFC of
-   its own that answers what Q9 asks.
-7. **What becomes of RFC-0015?** Recommended: mark it superseded by this one, and leave
-   JavaScript inside the app as a possibility with no date. The other choice is to keep it
-   open with X1 rewritten.
-8. **Who ships Python?** A bundle with a Python controller needs an interpreter: the
-   system's, or one in the bundle. This RFC works with either and says nothing. The
-   choice is needed before the SDK is announced, not before this is accepted.
+None.
 
 ## Future possibilities
 

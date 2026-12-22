@@ -106,6 +106,14 @@ fn a_client_that_stops_reading_is_skipped_then_told_once_and_sent_the_tree() {
                     break;
                 }
             }
+            // On a loaded machine the frame can come before the tree has
+            // left the buffer, and be skipped in its turn.
+            ServerMessage::Dropped { .. } => {
+                mirror = read_to_fresh_tree(&mut slow).0;
+                if mirror.frame() == last + 1 {
+                    break;
+                }
+            }
             other => panic!("{other:?}"),
         }
     }

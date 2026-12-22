@@ -39,7 +39,13 @@ impl<'s> Stages<'s> {
     /// (Formatting there could even lose what the author wrote: the
     /// formatter takes out blank lines between a `{` and its first token,
     /// comments or not.) The ranges touched so far follow the edits.
-    pub(super) fn push_quiet(&mut self, edits: Vec<Edit>) {
+    /// A line written into a file with `\r\n` line ends gets one too.
+    pub(super) fn push_quiet(&mut self, mut edits: Vec<Edit>) {
+        if crate::fmt::is_crlf(self.source) {
+            for edit in &mut edits {
+                with_crlf(&mut edit.text);
+            }
+        }
         for range in &mut self.touched {
             *range = map(range.start, &edits, false)..map(range.end, &edits, true);
         }
@@ -104,6 +110,19 @@ impl<'s> Stages<'s> {
             .into_iter()
             .filter_map(|edit| trim(self.source, edit))
             .collect()
+    }
+}
+
+/// Gives every line end of `text` that is a bare `\n` the `\r` of a CRLF.
+fn with_crlf(text: &mut String) {
+    let mut from = 0;
+    while let Some(at) = text[from..].find('\n').map(|i| from + i) {
+        if text[..at].ends_with('\r') {
+            from = at + 1;
+        } else {
+            text.insert(at, '\r');
+            from = at + 2;
+        }
     }
 }
 

@@ -73,7 +73,8 @@ fn byard_dev_can_be_inspected() {
             .env("TMPDIR", &runtime)
             .env("LOCALAPPDATA", &runtime)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            // Said in the test's log, so a run that stops says why.
+            .stderr(Stdio::inherit())
             .spawn()
             .unwrap(),
     );

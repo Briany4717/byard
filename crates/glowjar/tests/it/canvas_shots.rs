@@ -120,6 +120,7 @@ pub fn shoot_with(
 
 #[test]
 fn the_canvas_draws_the_previews_of_parts_in_light_and_dark() {
+    let _gpu = crate::common::shot_turn();
     let png = picture("g09-parts-design");
     let size = (1440, 900);
     // A light preview is drawn on paper, near white; the canvas around it
@@ -165,6 +166,7 @@ fn select_when_drawn(designer: &glowjar::Designer, cell: &'static str, kind: &'s
 
 #[test]
 fn a_selected_element_shows_its_outline_handles_and_attributes() {
+    let _gpu = crate::common::shot_turn();
     let png = picture("g10-tile-selected");
     let attempt = |ms| {
         let designer = glowjar::Designer::with_clipboard(Box::new(
@@ -193,6 +195,7 @@ fn a_selected_element_shows_its_outline_handles_and_attributes() {
 
 #[test]
 fn a_picked_entry_shows_where_it_would_land_and_the_selection_its_actions() {
+    let _gpu = crate::common::shot_turn();
     let png = picture("g11-placing");
     let cell = "Tile/stock value@360x120-l";
     let attempt = |ms| {
@@ -268,6 +271,7 @@ fn press_when_drawn(designer: &glowjar::Designer, address: &'static str, kind: &
 
 #[test]
 fn a_pressed_preview_lists_its_whens_and_outlines_the_drawn_branch() {
+    let _gpu = crate::common::shot_turn();
     let png = picture("g12-branches");
     let designer =
         glowjar::Designer::with_clipboard(Box::new(byard_core::clipboard::MemoryClipboard::new()));
@@ -288,6 +292,7 @@ fn a_pressed_preview_lists_its_whens_and_outlines_the_drawn_branch() {
 
 #[test]
 fn what_does_not_fit_is_marked_on_each_variant() {
+    let _gpu = crate::common::shot_turn();
     let png = picture("g12-overflow");
     let root = crate::canvas::project(
         "shot-overflow",

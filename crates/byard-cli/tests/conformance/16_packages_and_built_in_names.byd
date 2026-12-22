@@ -233,3 +233,17 @@ View Main() {
     }
     Text("{shown}")
 }
+
+//# case: a-misspelt-method-of-a-capability-is-an-error
+//# error: UnknownMethod
+View Main() {
+    inject Http as http
+    Button("load") => { http.gett("/x") ok r => {} }
+}
+
+//# case: too-many-arguments-to-a-capability-are-an-error
+//# error: ArityMismatch
+View Main() {
+    inject Http as http
+    Button("load") => { http.get("/x", 2, 3, 4) ok r => {} }
+}

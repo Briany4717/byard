@@ -31,6 +31,21 @@ fn settle_the_watch(glow: &mut Glow) {
         glow.apply();
     }
     glow.settle();
+    // What starting asked for, the first listing and the icons, is done: a
+    // busy machine takes its time. Something that polls never gets here, or
+    // is counted afterwards.
+    let started = Instant::now();
+    let mut last = started;
+    while last.elapsed() < Duration::from_millis(250) {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "it still wakes 20 s after it started"
+        );
+        if glow.wakes() > 0 {
+            last = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

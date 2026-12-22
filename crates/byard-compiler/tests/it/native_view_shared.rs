@@ -85,3 +85,61 @@ fn a_view_of_an_app_that_shares_nothing_finds_nothing() {
     // Mounting must not panic or find another test's value.
     mount(None);
 }
+
+#[derive(Default)]
+struct LateProbe;
+
+impl NativeProps for LateProbe {}
+
+impl NativeView for LateProbe {
+    fn attach(&mut self, cx: &AttachCtx<'_>) {
+        if let Some(counter) = cx.shared::<Counter>() {
+            counter.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
+}
+
+impl NativeViewMeta for LateProbe {
+    const INFO: NativeViewInfo = NativeViewInfo {
+        name: "LateProbe",
+        props: &[],
+        events: &[],
+        commands: &[],
+    };
+
+    fn create() -> Box<dyn NativeView> {
+        Box::new(Self)
+    }
+}
+
+/// A project is read before its Rust registers the view it declares: what is
+/// mounted is the view, not the stand-in of the declaration.
+#[test]
+fn a_view_registered_after_its_project_was_read_is_mounted() {
+    let declared = [Arc::new(byard_compiler::resolve::NativeViewDecl {
+        platform: false,
+        name: "LateProbe".to_string(),
+        props: Vec::new(),
+        events: Vec::new(),
+        commands: Vec::new(),
+    })];
+    let parsed = byard_compiler::parser::parse_with_views(
+        "View Main() { Row { LateProbe } }",
+        byard_compiler::edition::Edition::default(),
+        &declared,
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    byard_core::render::registry::register::<LateProbe>();
+
+    let counter = Arc::new(Counter::default());
+    let mut shared = Shared::new();
+    shared.insert(Arc::clone(&counter));
+    let mut interp = Interpreter::new();
+    interp.set_native_shared(shared);
+    interp.load_views(&parsed.views);
+    let _ = interp.lower_view(&parsed.views[0], &["Main"]);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+}

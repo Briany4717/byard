@@ -685,15 +685,9 @@ impl Relay {
             let _ = recycle_tx.try_send(RenderFrame::new());
         }
 
-        // RFC-0029 O1: the `runtime-io` feature turns on Tokio's `net` and
-        // `time` drivers, which is what a socket or a `tokio::time::sleep`
-        // needs to exist at all (without them either panics with "no reactor
-        // running"). It is default-on because every capability RFC-0029 adds
-        // depends on it; a headless or embedded build that wants none of them
-        // drops the feature and gets the original compute-only runtime back,
-        // with no `net`/`time` code compiled in.
+        // Even without networking, controller deadlines need the clock.
         let mut builder = tokio::runtime::Builder::new_multi_thread();
-        builder.thread_name("byard-io-worker");
+        builder.thread_name("byard-io-worker").enable_time();
         #[cfg(feature = "runtime-io")]
         builder.enable_all();
         let io_runtime = builder

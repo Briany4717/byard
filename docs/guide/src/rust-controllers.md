@@ -300,7 +300,7 @@ pub enum HostValue {
 ```
 
 A byld number becomes `Int` or `Float`, text becomes `Str`, a list becomes `List`, a record
-becomes `Record`, and a tuple becomes a `List`. A `Record` arrives in a view as a record,
+becomes `Record`. Only legacy calls turn a tuple into a `List`. A `Record` arrives in a view as a record,
 so `reply.text` reads its `text` field. `Bytes` is for pictures and file contents given to
 a native view, and byld reads it as nothing.
 
@@ -310,11 +310,16 @@ A method's parameters are converted for you. The types that convert are `bool`,
 `HashMap<String, V>` and `Option<T>` of any of them, `()`, and `HostValue` itself, which takes
 whatever was sent. Nested optionals (`Option<Option<T>>`, or `T??`) are a compile error, because
 byld has one `none` and cannot tell `Some(None)` from `None`.
-The same types convert back out as return values. Conversion is lenient about shape: a value of
+The same types convert back out as return values.
+
+### Which conversions apply
+
+A call uses the edition of the file that contains it, including inside a dependency.
+Through 2026, or without a controller file, conversion is lenient about shape. A value of
 the wrong shape gives the type's empty value (`0`, `""`, an empty list, `None`) and never a
 panic, because the arguments are user data.
 
-Two things are mistakes in the view, and the method does not run on them:
+Even a legacy call refuses two mistakes before running the method.
 
 - **A number its type cannot hold**: 300 for a `u8`, or -1 for a `u32`. A fraction is cut off
   first, so 255.9 is a `u8`.
@@ -325,6 +330,33 @@ The call answers its `err` arm with a record whose `kind` is `"bad_argument"`. I
 names the method and the argument (`` `setVolume` cannot take its argument `level`: 300 is not
 a `u8`, which goes from 0 to 255 ``), and its `path` says where the value is: `level`,
 `size.width` inside a record, `levels[2]` inside a list.
+
+From edition 2027, calls with a controller file and calls to built-in capabilities check
+arguments before the method runs and replies before the view reads them. Use a record
+for a tuple or an angle. A color crosses as an integer. An integer can become a float,
+rounding past 2^53, but even `3.0` cannot become an integer. Finite numbers must stay
+finite when rounded to `f32`. NaNs share one representation and negative zero survives.
+A `u64` or `usize` reply must fit a signed 64-bit integer. Text keeps its UTF-8 bytes,
+including embedded NULs.
+
+Each call can send up to 16 MiB of arguments together. Each reply or stream item gets
+its own 16 MiB. Count eight bytes per value including containers, plus the bytes of text.
+Nesting stops at 32 levels. One controller can have 1,024 calls in flight per app.
+
+In these calls `err e` always has `e.kind` and `e.message`. A string failure has kind
+`failed`. When moving to 2027, `byard fix` rewrites `"{e}"` to `"{e.message}"` for
+methods declared to fail with text.
+
+| Kind | Meaning |
+| --- | --- |
+| `bad_argument`, `bad_reply` | The value at `path` failed its declared type. |
+| `shape` | An `as Type` check failed at `path`. |
+| `too_large` | A message exceeded the depth or size limit. A stream ends on this error. |
+| `busy` | The controller has no free call slot. |
+| `unregistered`, `unknown_method` | The handle or method is missing. |
+| `not_a_stream`, `not_a_future` | The arms require another kind of method. |
+| `panicked`, `timed_out` | The method panicked or passed its deadline. |
+| `disconnected`, `incompatible` | Reserved for controllers in another process. |
 
 ### A struct is a record
 
@@ -352,9 +384,9 @@ struct Customer {
 
 A struct can hold another one, recursive records through `Option<Box<Self>>` or `Vec<Self>`,
 and `Vec`, sets, maps and `Option` of them. A view sends it as a record
-literal and reads a reply's fields by name, `reply.address.street`. A field the record leaves
-out, or has in the wrong shape, takes its type's empty value, so an `Option` is the place for
-something that may be absent. A number a field's type cannot hold refuses the call, as in an
+literal and reads a reply's fields by name, `reply.address.street`. In a checked 2027 call a missing required field,
+`none` in its place, or the wrong field type fails the call. Extra fields are ignored.
+Use `Option` for a field that may be absent. Legacy calls supply empty defaults. A number a field's type cannot hold refuses the call, as in an
 argument. A field keeps the name it was given, because it is data: a
 `unit_price` is `unit_price` in the record, the same as in the struct's JSON.
 `#[host(rename = "…")]` gives it another name, used exactly as written, and a generic struct converts when its type
@@ -438,8 +470,12 @@ impl Syncer {
 - The mode of a method is recorded too: [`read` or `complete`](#reads-and-writes) for one that
   answers once, `latest` or `state` for a stream. `state` is a `latest` stream that starts with
   its current value. Nothing checks yet that the first value arrives.
-  `#[byard(deadline = "…")]` is not accepted yet. Marking a stream `#[byard(complete)]` is a
-  compile error.
+  Marking a stream `#[byard(complete)]` is a compile error.
+- `#[byard(deadline = "30s")]` gives a method 30 seconds from its first poll. Use a
+  positive whole number with `ms`, `s`, `m` or `h`. By default there is no deadline.
+  The limit covers the whole stream. On expiry the call fails with `timed_out`.
+  A `complete` write keeps running and holds its place in the queue. Its late reply
+  is ignored. Other calls are cancelled. A synchronous poll cannot be interrupted.
 
 ### Generating and checking descriptors
 

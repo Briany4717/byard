@@ -32,7 +32,49 @@ struct Echo {
     seen: Seen,
 }
 
+use byard_compiler::edition::Edition;
+use byard_compiler::resolve::{Controllers, PackageProvider, SourceFile, resolve_program_in};
+use byard_core::bridge::contract::{
+    AnswerRef, Descriptor, FieldRef, Interface, MethodRef, TypeRef,
+};
+
+const TAKE: MethodRef = MethodRef {
+    name: "take",
+    doc: "",
+    params: &[FieldRef {
+        name: "count",
+        ty: TypeRef::Int { min: 0, max: 255 },
+    }],
+    answer: AnswerRef::Once(TypeRef::Bool),
+    err: Some(TypeRef::Str),
+    mode: None,
+};
+static ECHO: Descriptor = Descriptor {
+    name: "Echo",
+    version: 1,
+    needs: &[],
+    methods: &[TAKE],
+};
+
+struct Files(bool);
+impl PackageProvider for Files {
+    fn controllers(&mut self, _: &str) -> Result<Controllers, String> {
+        let mut table = Controllers::new();
+        if self.0 {
+            table.insert("Echo".into(), Interface::of(&ECHO).unwrap());
+        }
+        Ok(table)
+    }
+    fn package_files(&mut self, _: &str, _: &str) -> Result<Vec<SourceFile>, String> {
+        unreachable!()
+    }
+}
+
 impl Controller for Echo {
+    fn descriptor(&self) -> Option<&'static Descriptor> {
+        Some(&ECHO)
+    }
+
     fn type_name(&self) -> &'static str {
         "Echo"
     }
@@ -48,6 +90,11 @@ impl Controller for Echo {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((method.to_string(), args.clone()));
         let out = match method {
+            "take" => match args.first() {
+                Some(HostValue::Int(1)) => Err(HostValue::Str("empty".into())),
+                Some(HostValue::Int(2)) => Ok(HostValue::Int(2)),
+                _ => Ok(HostValue::Bool(true)),
+            },
             "say" => Ok(HostValue::Record(vec![(
                 "text".to_string(),
                 args.into_iter().next().unwrap_or(HostValue::Unit),
@@ -82,6 +129,10 @@ impl Harness {
     fn new(source: &str) -> Self {
         let parsed = parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        Self::with_views(&parsed.views)
+    }
+
+    fn with_views(views: &[byard_compiler::parser::ast::ViewDecl]) -> Self {
         let relay = Relay::new().expect("relay");
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -94,9 +145,9 @@ impl Harness {
 
         let mut interp = Interpreter::new();
         interp.set_dispatcher(dispatcher);
-        interp.load_views(&parsed.views);
-        let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-        let tree = interp.lower_view(&parsed.views[0], &known);
+        interp.load_views(views);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let tree = interp.lower_view(&views[0], &known);
         interp.tick();
         let mut harness = Self {
             interp,
@@ -1237,4 +1288,72 @@ fn an_err_arm_reads_its_own_error_under_the_handlers_payload_name() {
         "the arm read the error: {:?}",
         harness.texts()
     );
+}
+
+#[test]
+fn the_callers_edition_and_controller_file_select_the_boundary() {
+    for (edition, file) in [
+        (Edition::E2026, true),
+        (Edition::E2027, false),
+        (Edition::E2027, true),
+    ] {
+        let strict = edition == Edition::E2027 && file;
+        for (argument, error, expected) in [
+            ("3.0", "{e.kind} {e.path}", "bad_argument count"),
+            ("300", "{e.kind} {e.path}", "bad_argument count"),
+            ("2", "{e.kind}", "bad_reply"),
+            (
+                "1",
+                if strict {
+                    "{e.kind} {e.message}"
+                } else {
+                    "{e}"
+                },
+                "failed empty",
+            ),
+            ("3", "{e.kind}", "ran"),
+        ] {
+            let source = format!(
+                r#"View Main() {{
+    inject Echo as echo
+    var status = ""
+    on mount => {{
+        echo.take({argument}) ok v => {{ status = "ran" }} err e => {{ status = "{error}" }}
+    }}
+    Text(status)
+}}"#
+            );
+            if error == "{e}" && file {
+                let migrated = edition
+                    .migrate_with_controllers(&source, &Files(true).controllers("").unwrap())
+                    .unwrap()
+                    .unwrap();
+                assert!(migrated.contains("{e.message}"), "{migrated}");
+            }
+            let program = resolve_program_in(
+                vec![SourceFile {
+                    name: "main.byd".into(),
+                    source,
+                }],
+                &mut Files(file),
+                edition,
+            );
+            let mut h = Harness::with_views(&program.views);
+            assert!(h.pump(), "{argument}");
+            let ran = !strict || !expected.starts_with("bad_argument");
+            assert_eq!(
+                h.calls.load(Ordering::SeqCst),
+                usize::from(ran),
+                "{argument}"
+            );
+            let text = if strict {
+                expected
+            } else if argument == "1" {
+                "empty"
+            } else {
+                "ran"
+            };
+            assert_eq!(h.texts(), [text], "{edition:?} {file} {argument}");
+        }
+    }
 }

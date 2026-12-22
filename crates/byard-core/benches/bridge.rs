@@ -127,4 +127,58 @@ fn main() {
     bench.dispatcher.time_calls(false);
     // Off again: the dispatcher is back to placing calls as before.
     bench.measure("no tool again");
+    typed(&bench, 1);
+    typed(&bench, 10_000);
+}
+
+/// A typed list through both directions. Reuse the reply as the next
+/// argument so building the list does not dominate the measurement.
+fn typed(bench: &Bench, rows: i64) {
+    use byard_core::bridge::contract::{AnswerRef, FieldRef, MethodRef, TypeRef};
+    use byard_core::bridge::{ControllerReply, FromHostValue, Message};
+    static SAY: MethodRef = MethodRef {
+        name: "say",
+        doc: "",
+        params: &[FieldRef {
+            name: "rows",
+            ty: TypeRef::List(&i64::HOST_TYPE),
+        }],
+        answer: AnswerRef::Once(TypeRef::List(&i64::HOST_TYPE)),
+        err: None,
+        mode: None,
+    };
+    let mut value = HostValue::List((0..rows).map(HostValue::Int).collect());
+    let mut best = Duration::MAX;
+    for _ in 0..BATCHES {
+        let start = Instant::now();
+        let Ok(arg) = Message::default().argument(&SAY, 0, value) else {
+            panic!("invalid argument")
+        };
+        let _handle = bench.dispatcher.spawn_view(
+            bench.echo,
+            "say".into(),
+            vec![arg],
+            1,
+            false,
+            Ok(Some(&SAY)),
+        );
+        let reply = loop {
+            if let Some(reply) = bench.relay.try_recv_io_result() {
+                break reply;
+            }
+            std::hint::spin_loop();
+        };
+        let Ok(reply) = reply.downcast::<ControllerReply>() else {
+            panic!("expected a reply")
+        };
+        let Ok(rows) = reply.result else {
+            panic!("invalid reply")
+        };
+        value = rows;
+        best = best.min(start.elapsed());
+    }
+    println!(
+        "bridge: typed round trip, {rows} rows  {} ns/op",
+        best.as_nanos()
+    );
 }

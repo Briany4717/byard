@@ -65,6 +65,7 @@ struct MathController {
 
 #[byard_controller]
 impl MathController {
+    #[byard(deadline = "30s")]
     async fn add(&self, n: i64) -> Result<i64, ()> {
         Ok(self.base + n)
     }
@@ -85,6 +86,8 @@ fn impl_form_dispatches_async_methods_by_name() {
         label: "hi".to_string(),
     };
     assert_eq!(c.type_name(), "MathController");
+    assert_eq!(c.deadline("add"), Some(std::time::Duration::from_secs(30)));
+    assert_eq!(c.deadline("greet"), None);
 
     let ok = pollster::block_on(c.invoke("add", vec![HostValue::Int(2)]));
     assert_eq!(ok, Ok(HostValue::Int(42)));

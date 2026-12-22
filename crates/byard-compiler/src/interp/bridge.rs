@@ -93,6 +93,185 @@ pub fn host_to_value(host: &HostValue) -> Value {
     }
 }
 
+use byard_core::bridge::{Cross, HostValueError, Message, contract::TypeRef};
+
+impl Cross for &Value {
+    fn cross(
+        self,
+        message: &mut Message,
+        ty: TypeRef,
+        depth: usize,
+    ) -> Result<HostValue, HostValueError> {
+        use TypeRef as T;
+        let mismatch = || HostValueError::new("wrong collection type");
+        match self {
+            Value::List(_) | Value::Set(_) => {
+                let (items, element) = match (self, message.collection(ty, depth)?) {
+                    (Value::List(items), T::List(t)) => (items.as_slice(), *t),
+                    (Value::Set(set), T::Set(t)) => (set.items(), *t),
+                    (Value::List(items), T::Any) => (items.as_slice(), T::Any),
+                    (Value::Set(set), T::Any) => (set.items(), T::Any),
+                    _ => return Err(mismatch()),
+                };
+                let mut out = Vec::with_capacity(items.len());
+                for (i, v) in items.iter().enumerate() {
+                    out.push(
+                        v.cross(message, element, depth + 1)
+                            .map_err(|e| e.in_item(i))?,
+                    );
+                }
+                Ok(HostValue::List(out))
+            }
+            Value::Map(map) => {
+                let (key, value) = match message.collection(ty, depth)? {
+                    T::Map(k, v) => (*k, *v),
+                    T::Any => (T::Any, T::Any),
+                    _ => return Err(mismatch()),
+                };
+                let mut out = Vec::with_capacity(map.len());
+                for (i, (k, v)) in map.pairs().iter().enumerate() {
+                    out.push(HostValue::Record(vec![
+                        (
+                            "key".into(),
+                            k.cross(message, key, depth + 1)
+                                .map_err(|e| e.in_field("key").in_item(i))?,
+                        ),
+                        (
+                            "value".into(),
+                            v.cross(message, value, depth + 1)
+                                .map_err(|e| e.in_field("value").in_item(i))?,
+                        ),
+                    ]));
+                }
+                Ok(HostValue::List(out))
+            }
+            Value::Record(fields) => {
+                let case = fields.iter().find_map(|(name, v)| match v {
+                    Value::Str(text) if name.as_str() == "case" => Some(text.as_str()),
+                    _ => None,
+                });
+                let types = message.record(ty, depth, case, |key| {
+                    fields.iter().any(|(name, _)| name.as_str() == key)
+                })?;
+                let mut out = Vec::with_capacity(fields.len());
+                for (name, v) in fields {
+                    let key = name.as_str();
+                    let ty = types
+                        .iter()
+                        .find(|f| f.name == key)
+                        .map_or(T::Any, |f| f.ty);
+                    let field = v
+                        .cross(message, ty, depth + 1)
+                        .map_err(|e| e.in_field(key))?;
+                    out.push((key.into(), field));
+                }
+                Ok(HostValue::Record(out))
+            }
+            Value::Tuple(_) => Err(HostValueError::new("use a record instead of a tuple")),
+            scalar => message.scalar(
+                value_to_host(scalar).ok_or_else(|| HostValueError::new("expected data"))?,
+                ty,
+                depth,
+            ),
+        }
+    }
+}
+
+/// The wire uses lists for maps and sets. Recover the declared collection
+/// at the same time as interning the record keys in a reply.
+pub(super) fn answer_value(
+    host: HostValue,
+    method: Option<&byard_core::bridge::contract::MethodRef>,
+    success: bool,
+) -> Value {
+    use byard_core::bridge::contract::AnswerRef;
+    let Some(m) = method else {
+        return host_to_value(&host);
+    };
+    let (AnswerRef::Once(ty) | AnswerRef::Each(ty)) = m.answer;
+    typed_value(
+        host,
+        if success {
+            ty
+        } else {
+            m.err.unwrap_or(TypeRef::Any)
+        },
+    )
+}
+
+fn typed_value(host: HostValue, ty: TypeRef) -> Value {
+    use super::collections::{MapData, SetData};
+    use byard_core::bridge::contract::{ShapeRef, TypeRef as T};
+    let ty = if let T::Optional(t) = ty { *t } else { ty };
+    match host {
+        HostValue::Str(text) => Value::Str(text),
+        HostValue::List(xs) => match ty {
+            T::Set(t) => Value::Set(SetData::from_items(
+                xs.into_iter().map(|x| typed_value(x, *t)).collect(),
+            )),
+            T::Map(k, v) => Value::Map(MapData::from_pairs(
+                xs.into_iter()
+                    .map(|entry| {
+                        let (mut key, mut value) = (Value::Unit, Value::Unit);
+                        if let HostValue::Record(fields) = entry {
+                            for (name, field) in fields {
+                                match name.as_str() {
+                                    "key" => key = typed_value(field, *k),
+                                    "value" => value = typed_value(field, *v),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        (key, value)
+                    })
+                    .collect(),
+            )),
+            _ => {
+                let item = if let T::List(t) = ty { *t } else { T::Any };
+                Value::List(xs.into_iter().map(|x| typed_value(x, item)).collect())
+            }
+        },
+        HostValue::Record(fields) => {
+            let tag = |key: &str| {
+                fields.iter().find_map(|(name, value)| match value {
+                    HostValue::Str(s) if name == key => Some(s.as_str()),
+                    _ => None,
+                })
+            };
+            let types = match ty {
+                T::Named { shape, .. } => match shape() {
+                    ShapeRef::Record(types) => *types,
+                    ShapeRef::Enum(cases) | ShapeRef::Error(cases) => {
+                        let name = tag(if matches!(shape(), ShapeRef::Enum(_)) {
+                            "case"
+                        } else {
+                            "kind"
+                        });
+                        cases
+                            .iter()
+                            .find(|c| Some(c.name) == name)
+                            .map_or(&[][..], |c| c.fields)
+                    }
+                },
+                _ => &[][..],
+            };
+            Value::Record(
+                fields
+                    .into_iter()
+                    .map(|(name, v)| {
+                        let ty = types
+                            .iter()
+                            .find(|f| f.name == name)
+                            .map_or(T::Any, |f| f.ty);
+                        (Symbol::intern(&name), typed_value(v, ty))
+                    })
+                    .collect(),
+            )
+        }
+        leaf => host_to_value(&leaf),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

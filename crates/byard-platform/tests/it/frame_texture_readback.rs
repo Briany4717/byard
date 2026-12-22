@@ -200,10 +200,11 @@ fn a_frame_handed_to_a_view_is_drawn_where_the_view_is_and_kept() {
     let px = draw(&mut view, &mut enc);
     assert_eq!(pixel(&px, 70, 50), [255, 0, 0], "kept without a new frame");
 
-    // A new picture replaces it, through the same surface.
-    view.next = Some(picture(30.0, 20.0, [0.0, 1.0, 0.0, 1.0]));
+    // A new picture replaces it, through the same surface, and a colour
+    // between black and full comes out as the window itself draws it.
+    view.next = Some(picture(30.0, 20.0, [0.0, 0.0, 0.2, 1.0]));
     let px = draw(&mut view, &mut enc);
-    assert_eq!(pixel(&px, 70, 50), [0, 255, 0], "the new picture");
+    assert_eq!(pixel(&px, 70, 50), [0, 0, 124], "the new picture");
     assert_eq!(enc.frame_texture_count(), 1);
     let targets = enc.target_count();
 

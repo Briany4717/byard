@@ -14,9 +14,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+mod arguments;
+mod caught;
 pub mod inspect;
+mod order;
 mod stream;
 
+pub use arguments::{Arguments, HostValueError};
 pub use inspect::{FieldsWriter, InspectFields, InspectValue, ValueWriter};
 pub use stream::{
     BoxStream, Feed, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
@@ -86,7 +90,10 @@ impl HostValue {
 /// Converts a [`HostValue`] argument into a controller method's Rust parameter
 /// type (RFC-0028 §2). Total but lenient: a mismatched shape yields the type's
 /// [`Default`]-ish fallback rather than panicking (arguments are user-derived,
-/// and user data never panics). Implemented for scalars, `String`, `HostValue`
+/// and user data never panics). A number past the end of an integer type is what
+/// a call is refused for, by [`try_from_host`](Self::try_from_host).
+///
+/// Implemented for scalars, `String`, `HostValue`
 /// itself, `Option<T>` and `Vec<T>`. A struct with named fields derives it,
 /// from a [`HostValue::Record`]: `#[derive(FromHostValue)]`, re-exported by
 /// the `byard` crate. Anything else implements it by hand.
@@ -97,8 +104,30 @@ impl HostValue {
     note = "or take a `HostValue` and read it with `HostValue::field`"
 )]
 pub trait FromHostValue: Sized {
-    /// Builds `Self` from a boundary value.
+    /// Builds `Self` from a boundary value, whatever it is. A number past the
+    /// end of an integer type is the nearest number the type has.
     fn from_host(value: HostValue) -> Self;
+
+    /// Builds `Self` from a boundary value, or says why it cannot be one. A
+    /// call whose argument is refused is answered with that error, and its
+    /// method does not run.
+    ///
+    /// The default takes everything [`from_host`](Self::from_host) does. A type
+    /// that has a range, or that holds others, says more.
+    ///
+    /// # Errors
+    ///
+    /// Why the value is not one of this type, and where in it.
+    fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+        Ok(Self::from_host(value))
+    }
+
+    /// What a parameter of this type is when a call leaves it out. `None`, the
+    /// default, for a type that has to be given: only an `Option` need not be.
+    #[must_use]
+    fn left_out() -> Option<Self> {
+        None
+    }
 }
 
 /// Converts a controller method's return/error type into a [`HostValue`] to send
@@ -235,15 +264,26 @@ impl IntoHostValue for (f32, f32) {
 /// Generates `FromHostValue`/`IntoHostValue` for every signed/unsigned integer
 /// type, going through `i64` (the single integer `HostValue` variant).
 macro_rules! int_host_value {
-    ($($t:ty),*) => {$(
+    ($($t:ident),*) => {$(
         impl FromHostValue for $t {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
             fn from_host(value: HostValue) -> Self {
                 match value {
-                    HostValue::Int(n) => n as $t,
+                    HostValue::Int(n) => {
+                        $t::try_from(n).unwrap_or(if n < 0 { $t::MIN } else { $t::MAX })
+                    }
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a float past the end of the type becomes that end"
+                    )]
                     HostValue::Float(f) => f as $t,
                     _ => 0,
                 }
+            }
+            fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+                let (min, max) = (i64::from($t::MIN), i64::from($t::MAX));
+                arguments::integer_fits(&value, stringify!($t), min, max)?;
+                Ok(Self::from_host(value))
             }
         }
         impl IntoHostValue for $t {
@@ -264,6 +304,10 @@ impl FromHostValue for i64 {
             _ => 0,
         }
     }
+    fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+        arguments::integer_fits(&value, "i64", i64::MIN, i64::MAX)?;
+        Ok(Self::from_host(value))
+    }
 }
 impl IntoHostValue for i64 {
     fn into_host(self) -> HostValue {
@@ -280,6 +324,15 @@ impl<T: FromHostValue> FromHostValue for Option<T> {
             other => Some(T::from_host(other)),
         }
     }
+    fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+        match value {
+            HostValue::Unit => Ok(None),
+            other => T::try_from_host(other).map(Some),
+        }
+    }
+    fn left_out() -> Option<Self> {
+        Some(None)
+    }
 }
 impl<T: IntoHostValue> IntoHostValue for Option<T> {
     fn into_host(self) -> HostValue {
@@ -293,6 +346,15 @@ impl<T: FromHostValue> FromHostValue for Vec<T> {
             HostValue::List(xs) => xs.into_iter().map(T::from_host).collect(),
             _ => Vec::new(),
         }
+    }
+    fn try_from_host(value: HostValue) -> Result<Self, HostValueError> {
+        let HostValue::List(xs) = value else {
+            return Ok(Self::from_host(value));
+        };
+        xs.into_iter()
+            .enumerate()
+            .map(|(i, x)| T::try_from_host(x).map_err(|e| e.in_item(i)))
+            .collect()
     }
 }
 impl<T: IntoHostValue> IntoHostValue for Vec<T> {
@@ -352,8 +414,11 @@ pub trait Controller: Send + Sync {
     ///
     /// `None` when `method` is not a stream method (or is unknown). The
     /// default is `None`; `#[byard_controller]` implements it for the methods
-    /// [`stream_methods`](Self::stream_methods) names. The stream runs on the
-    /// pool and is dropped (cancelled) when its subscription ends.
+    /// [`stream_methods`](Self::stream_methods) names. Like
+    /// [`invoke`](Self::invoke) it is called on the logic thread, in the order
+    /// the program makes its calls, so it makes the stream and leaves the work
+    /// to its polls: those run on the pool, and the stream is dropped
+    /// (cancelled) when its subscription ends.
     fn invoke_stream(&self, method: &str, args: Vec<HostValue>) -> Option<BoxStream> {
         let _ = (method, args);
         None
@@ -362,7 +427,8 @@ pub trait Controller: Send + Sync {
     /// Whether a call of `method` still running when its scope unmounts must
     /// run to its end (RFC-0070 §2). By default it is cancelled with the
     /// scope; answer `true` for a write that must not be cut short, marked
-    /// `#[byard(complete)]`.
+    /// `#[byard(complete)]`. Not asked about a stream, which has no end to run
+    /// to: it always stops with its scope.
     fn completes_on_unmount(&self, _method: &str) -> bool {
         false
     }
@@ -568,7 +634,7 @@ pub struct TimerTick {
 /// calls [`spawn_call`](Dispatcher::spawn_call), and never names a future, a
 /// runtime or a channel.
 ///
-/// Cheap to clone (three handles) and `Send`, so it can be moved into the
+/// Cheap to clone (a few handles) and `Send`, so it can be moved into the
 /// logic-thread factory closure alongside the compiled views.
 #[derive(Clone)]
 pub struct Dispatcher {
@@ -578,6 +644,10 @@ pub struct Dispatcher {
     /// Whether calls are sent back as a [`TimedReply`], while an inspect tool
     /// logs them.
     timed: bool,
+    /// The calls placed so far on each controller, by its id, in the order they
+    /// start in: a slow method holds up its own controller and no other. Shared
+    /// by clones.
+    orders: Arc<[order::StartOrder]>,
 }
 
 impl Dispatcher {
@@ -588,12 +658,24 @@ impl Dispatcher {
         handle: tokio::runtime::Handle,
         tx: crate::relay::IoSender,
     ) -> Self {
+        let orders = registry
+            .controllers
+            .iter()
+            .map(|_| order::StartOrder::default())
+            .collect();
         Self {
             registry,
             handle,
             tx,
             timed: false,
+            orders,
         }
+    }
+
+    /// The next place among the calls of the controller at `id`, which the
+    /// registry has.
+    fn place(&self, id: ControllerId) -> order::Place {
+        self.orders[id.0 as usize].place()
     }
 
     /// Times each call on the pool from now on, and sends it back as a
@@ -680,6 +762,12 @@ impl Dispatcher {
     /// result to arrive on the logic thread as a [`ControllerReply`] tagged
     /// with `continuation_id` (RFC-0028 §5 steps 2–3).
     ///
+    /// Calls of one controller start in the order they are made: what a method
+    /// does before its first `.await` is done before the next call's method
+    /// begins, and from there on they overlap. A method that keeps its thread
+    /// for long lets the next one begin all the same. Calls of two controllers
+    /// do not wait for each other.
+    ///
     /// Returns the handle whose drop **cancels** the call (RFC-0070 §2),
     /// unless the controller marked the method `complete`. The caller keeps it
     /// with the continuation; a fire-and-forget call detaches it instead.
@@ -687,7 +775,8 @@ impl Dispatcher {
     /// Returns immediately: nothing here awaits, and the controller's own work
     /// runs entirely on the pool. An unregistered `id` yields an
     /// **error reply** rather than silence, so the call site's `err` arm runs
-    /// and the developer sees the mismatch instead of a call that vanished.
+    /// and the developer sees the mismatch instead of a call that vanished. So
+    /// does a method that panics, with the `kind` `panicked` and what it said.
     #[must_use]
     pub fn spawn_call(
         &self,
@@ -721,37 +810,45 @@ impl Dispatcher {
         let held = (!controller.abandoned_on_exit(method)).then(|| tx.hold_exit());
         // Called here, on the logic thread, and not inside the task: tasks
         // start in whatever order the pool picks them up, so two calls made one
-        // after the other could reach the controller the other way round.
-        let call = controller.invoke(method, args);
-        let task = if self.timed {
-            self.handle.spawn(async move {
-                let started_ns = crate::telemetry::now_ns();
-                let result = call.await;
-                let finished_ns = crate::telemetry::now_ns();
-                drop(held);
-                let _ = tx.send(Box::new(TimedReply {
-                    reply: ControllerReply {
-                        continuation_id,
-                        result,
-                    },
+        // after the other could reach the controller the other way round. The
+        // body of a macro-made method is in the future, so that is polled in
+        // the same order.
+        let call = caught::caught(method, || controller.invoke(method, args));
+        let place = self.place(id);
+        let method = method.to_string();
+        let timed = self.timed;
+        let task = self.handle.spawn(async move {
+            // Timed from its turn, not from when it was placed: what it waited
+            // for is the call before it.
+            let clock = || timed.then(crate::telemetry::now_ns);
+            let (started_ns, result) = match call {
+                Ok(call) => {
+                    let starting = place.turn().await;
+                    let started_ns = clock();
+                    let answer = starting.begin(caught::answer(&method, call)).await;
+                    (started_ns, answer)
+                }
+                Err(panicked) => (clock(), Err(panicked)),
+            };
+            let finished_ns = clock();
+            drop(held);
+            let reply = ControllerReply {
+                continuation_id,
+                result,
+            };
+            // The relay may already be gone on shutdown; a dropped send is
+            // correct then, there is no logic thread left to apply it.
+            let _ = match started_ns.zip(finished_ns) {
+                Some((started_ns, finished_ns)) => tx.send(Box::new(TimedReply {
+                    reply,
                     pool: PoolTimes {
                         started_ns,
                         finished_ns,
                     },
-                }));
-            })
-        } else {
-            self.handle.spawn(async move {
-                let result = call.await;
-                drop(held);
-                // The relay may already be gone on shutdown; a dropped send is
-                // correct then, there is no logic thread left to apply it.
-                let _ = tx.send(Box::new(ControllerReply {
-                    continuation_id,
-                    result,
-                }));
-            })
-        };
+                })),
+                None => tx.send(Box::new(reply)),
+            };
+        });
         if complete {
             CallHandle::detached()
         } else {
@@ -765,8 +862,13 @@ impl Dispatcher {
     ///
     /// At most [`STREAM_QUEUE`] items are queued for the logic thread; the
     /// task waits for the logic thread to apply one before polling again, so a
-    /// fast producer cannot fill memory. Returns the handle whose drop cancels
-    /// the stream, dropping the stream itself.
+    /// fast producer cannot fill memory. A stream has its place among its
+    /// controller's calls, and starts in order with them, as [`spawn_call`] says; its
+    /// start is its first poll. A stream that panics ends with a
+    /// [`StreamError`] too. Returns the handle whose drop cancels the stream,
+    /// dropping the stream itself.
+    ///
+    /// [`spawn_call`]: Self::spawn_call
     #[must_use]
     pub fn spawn_stream(
         &self,
@@ -791,20 +893,32 @@ impl Dispatcher {
             return CallHandle::detached();
         };
         let tx = self.tx.clone();
-        let task = self.handle.spawn(async move {
-            let Some(mut stream) = controller.invoke_stream(&method, args) else {
+        // On the logic thread, as a call's `invoke` is and for the same reason.
+        // The pool's context is there all the same, for a stream made of a
+        // timer or a socket.
+        let started = {
+            let _pool = self.handle.enter();
+            caught::caught(&method, || controller.invoke_stream(&method, args))
+        };
+        let started = started.and_then(|stream| {
+            stream.ok_or_else(|| {
+                let message = format!("`{method}` does not produce a stream");
+                crate::cap::error("not_a_stream", &message)
+            })
+        });
+        let mut stream = match started {
+            Ok(stream) => stream,
+            Err(error) => {
                 let _ = tx.send(Box::new(StreamError {
                     continuation_id,
-                    error: HostValue::Record(vec![
-                        ("kind".into(), HostValue::Str("not_a_stream".into())),
-                        (
-                            "message".into(),
-                            HostValue::Str(format!("`{method}` does not produce a stream")),
-                        ),
-                    ]),
+                    error,
                 }));
-                return;
-            };
+                return CallHandle::detached();
+            }
+        };
+        let place = self.place(id);
+        let task = self.handle.spawn(async move {
+            let mut starting = Some(place.turn().await);
             let permits = Arc::new(tokio::sync::Semaphore::new(STREAM_QUEUE));
             loop {
                 // One slot before the poll, so that at most STREAM_QUEUE
@@ -812,7 +926,17 @@ impl Dispatcher {
                 let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
                     break;
                 };
-                let next = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await;
+                let next = caught::next_item(&method, &mut stream);
+                let next = match starting.take() {
+                    Some(starting) => {
+                        let first = starting.begin(next).await;
+                        // The call after this one was woken on this thread, and
+                        // runs when it is given back.
+                        tokio::task::yield_now().await;
+                        first
+                    }
+                    None => next.await,
+                };
                 match next {
                     Some(Ok(item)) => {
                         let message = StreamItem::with_permit(continuation_id, item, permit);
@@ -885,6 +1009,78 @@ mod tests {
         drop(relay);
         assert_eq!(ended.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(asked.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// A stream made of a timer, which only the pool can make.
+    #[cfg(feature = "runtime-io")]
+    struct Ticks(tokio::time::Interval);
+
+    #[cfg(feature = "runtime-io")]
+    impl Stream for Ticks {
+        type Item = Result<HostValue, HostValue>;
+
+        fn poll_next(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            self.0.poll_tick(cx).map(|_| Some(Ok(HostValue::Unit)))
+        }
+    }
+
+    #[cfg(feature = "runtime-io")]
+    struct Clock;
+
+    #[cfg(feature = "runtime-io")]
+    impl Controller for Clock {
+        fn type_name(&self) -> &'static str {
+            "Clock"
+        }
+
+        fn invoke(
+            &self,
+            _method: &str,
+            _args: Vec<HostValue>,
+        ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+            Box::pin(async { Ok(HostValue::Unit) })
+        }
+
+        fn invoke_stream(&self, _method: &str, _args: Vec<HostValue>) -> Option<BoxStream> {
+            let every = std::time::Duration::from_millis(1);
+            Some(Box::pin(Ticks(tokio::time::interval(every))))
+        }
+    }
+
+    #[cfg(feature = "runtime-io")]
+    #[test]
+    fn a_method_that_has_not_begun_holds_up_its_own_controller_alone() {
+        let mut registry = ControllerRegistry::new();
+        let ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let slow = registry.insert(Arc::new(Slow(ended)));
+        let clock = registry.insert(Arc::new(Clock));
+        let relay = crate::relay::Relay::new().unwrap_or_else(|e| panic!("no relay: {e}"));
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let _first = dispatcher.place(slow);
+        assert!(!dispatcher.place(slow).is_next());
+        assert!(dispatcher.place(clock).is_next());
+    }
+
+    #[cfg(feature = "runtime-io")]
+    #[test]
+    fn a_stream_is_made_where_the_pool_can_be_asked_for_a_timer() {
+        let mut registry = ControllerRegistry::new();
+        let clock = registry.insert(Arc::new(Clock));
+        let relay = crate::relay::Relay::new().unwrap_or_else(|e| panic!("no relay: {e}"));
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let _ticks = dispatcher.spawn_stream(clock, "ticks".into(), Vec::new(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let first = loop {
+            if let Some(result) = relay.try_recv_io_result() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline, "no tick");
+            std::thread::yield_now();
+        };
+        assert!(first.downcast_ref::<StreamItem>().is_some());
     }
 
     #[test]

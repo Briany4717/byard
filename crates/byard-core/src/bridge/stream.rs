@@ -20,9 +20,12 @@
 //! aborted, which drops the stream, which is what tells a [`Sender`] its view
 //! went away.
 
+use std::any::Any;
 use std::fmt;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use tokio::sync::OwnedSemaphorePermit;
@@ -175,9 +178,16 @@ impl<T> Sender<T> {
 /// Poll it like any other `Stream`. The producer future runs inside the same
 /// poll, so no task is spawned for it, and dropping the stream drops the
 /// producer: a [`Sender`] it kept then finds the channel closed.
+///
+/// If the producer panics, the items it had sent still come out, and the poll
+/// after the last of them panics.
 pub struct Feed<T, Fut> {
     rx: tokio::sync::mpsc::Receiver<T>,
     producer: Option<Pin<Box<Fut>>>,
+    /// The panic that ended the producer, until every item sent before it has
+    /// been read. Never locked: the mutex is what lets a feed be shared between
+    /// threads whenever its producer can.
+    panic: Mutex<Option<Box<dyn Any + Send>>>,
 }
 
 impl<T, Fut> Stream for Feed<T, Fut>
@@ -188,18 +198,33 @@ where
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
         let this = self.get_mut();
+        let panic = this.panic.get_mut().unwrap_or_else(PoisonError::into_inner);
         // What the producer already made comes first, so a full channel never
         // hides a ready item behind a pending send.
-        if let Poll::Ready(item) = this.rx.poll_recv(cx) {
-            return Poll::Ready(item);
+        match this.rx.poll_recv(cx) {
+            Poll::Ready(None) if panic.is_some() => {}
+            Poll::Ready(item) => return Poll::Ready(item),
+            Poll::Pending => {}
         }
         if let Some(producer) = this.producer.as_mut() {
-            match producer.as_mut().poll(cx) {
-                Poll::Ready(()) => this.producer = None,
-                Poll::Pending => {}
+            // Held back while there are items to read: one poll of the
+            // producer can send several and then panic.
+            match catch_unwind(AssertUnwindSafe(|| producer.as_mut().poll(cx))) {
+                Ok(Poll::Pending) => {}
+                Ok(Poll::Ready(())) => this.producer = None,
+                Err(payload) => {
+                    *panic = Some(payload);
+                    this.producer = None;
+                }
             }
         }
-        this.rx.poll_recv(cx)
+        let next = this.rx.poll_recv(cx);
+        if !matches!(next, Poll::Ready(Some(_)))
+            && let Some(payload) = panic.take()
+        {
+            resume_unwind(payload);
+        }
+        next
     }
 }
 
@@ -232,6 +257,7 @@ where
     Feed {
         rx,
         producer: Some(Box::pin(make(Sender { tx }))),
+        panic: Mutex::new(None),
     }
 }
 
@@ -276,6 +302,28 @@ mod tests {
                 seen.push(item);
             }
             assert_eq!(seen, [0, 1, 2]);
+        });
+    }
+
+    #[test]
+    fn what_a_feed_sent_before_it_panicked_is_read_first() {
+        let rt = runtime();
+        rt.block_on(async {
+            let mut stream = feed(|tx| async move {
+                for n in 0..3 {
+                    let _ = tx.send(n).await;
+                }
+                panic!("out of numbers");
+            });
+            for n in 0..3 {
+                assert_eq!(next_item(&mut stream).await, Some(n));
+            }
+            let after = catch_unwind(AssertUnwindSafe(|| {
+                let mut cx = Context::from_waker(std::task::Waker::noop());
+                Pin::new(&mut stream).poll_next(&mut cx)
+            }));
+            let said = after.err().and_then(|p| p.downcast_ref::<&str>().copied());
+            assert_eq!(said, Some("out of numbers"));
         });
     }
 

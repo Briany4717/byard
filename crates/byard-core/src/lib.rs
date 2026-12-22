@@ -193,6 +193,18 @@ pub trait LogicRuntime {
     fn was_woken(&self) -> bool {
         false
     }
+
+    /// Whether another tick with nothing queued would give the frame already
+    /// published, and if so how long the logic thread may sleep before it
+    /// asks again.
+    ///
+    /// Input, async results, wakes and lost textures end the sleep by
+    /// themselves; the answer has to cover what the runtime learns some other
+    /// way: a flag another thread sets, a field being made on another thread,
+    /// a press that is being held. `None`, the default, ticks on.
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 use std::fmt;

@@ -8,7 +8,7 @@
 - **Depends on:** RFC-0001 (§5.1 thread layout / Tokio I/O pool, §"Rust controller", the two-layer split, the crate dependency direction: `byard-core` never depends on `byard-compiler`), RFC-0002 (`inject`, `Env::provide`, `Value`), RFC-0003 (events / `Action`, reference-freedom, E1 write-back), RFC-0004 (reactive tick, `apply_io_results` timing), RFC-0019 (callback props / `Fn`, the result-handler arms), RFC-0027 (`Value::Record`, the data shape controllers return).
 - **Extends:** RFC-0001 §5.1 (turns the "Tokio pool executes async I/O from controllers" sentence into a wired path), the `byard-macro` crate (the `#[byard_controller]` macro gains a dispatch shim), `relay.rs` (the logic-thread loop drains I/O results into the interpreter).
 - **Enables:** Any `.byd` view calling into Rust for networking, disk, OS, or long compute and receiving the result reactively. Hard prerequisite for RFC-0029 (async I/O capabilities) to be reachable from `byld`.
-- **Amended by:** [erratum `0001-erratum-controller-boundary.md`](0001-erratum-controller-boundary.md) (corrects the pre-existing `#[byard_controller]` doc-comment).
+- **Amended by:** [erratum `0001-erratum-controller-boundary.md`](0001-erratum-controller-boundary.md) (corrects the pre-existing `#[byard_controller]` doc-comment), [erratum `0028-erratum-names-and-data-directory.md`](0028-erratum-names-and-data-directory.md) (how a name is spelled in Byld, and where an app's data lives) and [erratum `0028-erratum-calls-that-fail-and-start-order.md`](0028-erratum-calls-that-fail-and-start-order.md) (the order calls start in, and what a call that panics, does not fit or has no arms answers).
 
 ---
 

@@ -218,17 +218,108 @@ fn a_remainder_of_non_numbers_is_a_type_mismatch() {
     );
 }
 
+/// The checker does not know the methods of a controller the app wrote.
 #[test]
-fn a_call_on_a_controller_handle_is_not_checked() {
+fn a_call_on_the_apps_own_controller_is_not_checked() {
+    assert_clean(
+        "inject Weather as weather\n\
+         Button(\"go\") => { weather.anything_at_all(1) }",
+    );
+}
+
+#[test]
+fn every_method_of_the_built_in_capabilities_checks_clean() {
     assert_clean(
         "inject Http as http\n\
          inject Store as store\n\
+         inject Json as json\n\
          on mount => {\n\
              http.get(\"https://example.com\")\n\
                  ok r => { store.set(\"k\", r) }\n\
                  err e => { store.remove(\"k\") }\n\
-         }\n\
-         Button(\"go\") => { http.anything_at_all(1) }",
+             http.post(\"https://example.com\")\n\
+             http.post(\"https://example.com\", { a: 1 })\n\
+             http.request({ url: \"https://example.com\" })\n\
+             store.get(\"k\") ok v => { json.stringify(v) }\n\
+             store.get(\"k\", []) ok v => { json.parse(\"1\") }\n\
+             store.keys()\n\
+         }",
+    );
+}
+
+#[test]
+fn a_misspelt_method_of_a_built_in_capability_is_reported() {
+    for (capability, call, name, hint) in [
+        ("Http", "gett(\"/x\")", "gett", Some("get")),
+        ("Http", "delete(\"/x\")", "delete", None),
+        ("Json", "pars(\"1\")", "pars", Some("parse")),
+        ("Store", "wipe(\"k\")", "wipe", None),
+        ("Store", "removee(\"k\")", "removee", Some("remove")),
+        ("System", "openUr(\"u\")", "openUr", Some("openUrl")),
+    ] {
+        let found = unknown_methods(&format!(
+            "inject {capability} as api\nButton(\"go\") => {{ api.{call} ok r => {{}} }}"
+        ));
+        assert_eq!(found, one(name, hint), "{capability}.{call}");
+    }
+}
+
+/// The `(expected, found)` of every `ArityMismatch` of a button that does
+/// `call` on a handle to `capability`.
+fn arity_errors(capability: &str, call: &str) -> Vec<(usize, usize)> {
+    resolve(&format!(
+        "inject {capability} as api\nButton(\"go\") => {{ api.{call} }}"
+    ))
+    .errors
+    .iter()
+    .filter_map(|e| match e {
+        CompileError::ArityMismatch {
+            expected, found, ..
+        } => Some((*expected, *found)),
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn the_wrong_number_of_arguments_to_a_built_in_capability_is_reported() {
+    for (capability, call, expected, found) in [
+        ("Http", "get(1, 2, 3, 4)", 1, 4),
+        ("Http", "get()", 1, 0),
+        ("Http", "post()", 1, 0),
+        ("Http", "post(\"u\", 1, 2)", 2, 3),
+        ("Json", "stringify()", 1, 0),
+        ("Store", "set(\"k\")", 2, 1),
+        ("Store", "keys(1)", 0, 1),
+        ("System", "badge(\"1\", \"2\")", 1, 2),
+    ] {
+        let errors = arity_errors(capability, call);
+        assert_eq!(errors, [(expected, found)], "{capability}.{call}");
+    }
+}
+
+/// A name the program gives to a type of its own is that type.
+#[test]
+fn a_context_with_the_name_of_a_capability_is_not_taken_for_it() {
+    let source = "context Store { count: Int = 0 }\n\
+                  View Main() {\n\
+                  inject Store as store\n\
+                  Button(\"go\") => { store.add(1, 2, 3) }\n\
+                  }";
+    let program = resolve_program(
+        vec![SourceFile {
+            name: "main.byd".to_string(),
+            source: source.to_string(),
+        }],
+        &mut NoPackages,
+    );
+    assert!(
+        !program.errors.iter().any(|e| matches!(
+            e,
+            CompileError::UnknownMethod { .. } | CompileError::ArityMismatch { .. }
+        )),
+        "{:?}",
+        program.errors
     );
 }
 

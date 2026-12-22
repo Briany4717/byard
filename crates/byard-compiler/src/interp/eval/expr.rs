@@ -975,9 +975,24 @@ impl Interpreter {
                     return Box::new(|_| Value::Unit);
                 };
                 let _ = call_span;
-                if let Some(lowered) =
-                    self.lower_command_call(callee, args, ok.as_ref(), err.as_ref(), *span)
+                // `api?.load() ok r => …`: a handle is never nothing.
+                if let Expr::OptionalMember {
+                    base,
+                    field,
+                    span: at,
+                } = callee.as_ref()
+                    && self.never_none(base, payload_name).is_some()
                 {
+                    return self.lower_optional_method(base, field, *at, args, payload_name);
+                }
+                if let Some(lowered) = self.lower_command_call(
+                    callee,
+                    args,
+                    payload_name,
+                    ok.as_ref(),
+                    err.as_ref(),
+                    *span,
+                ) {
                     // A command answers once (RFC-0070 §4): `each`/`done`
                     // would be arms that never run.
                     if each.is_some() || done.is_some() {
@@ -994,6 +1009,7 @@ impl Interpreter {
                 self.lower_controller_call(
                     callee,
                     args,
+                    payload_name,
                     super::controller::WrittenArms {
                         each: each.as_ref(),
                         done: done.as_ref(),
@@ -1016,6 +1032,7 @@ impl Interpreter {
                     // developer at the call instead of the cause.
                     if self.receiver_is_bound(callee) {
                         self.errors.push(CompileError::UnknownControllerMethod {
+                            hint: None,
                             span: *span,
                             controller: "this receiver".to_string(),
                             name: "an arm needs an injected controller".to_string(),
@@ -1222,7 +1239,8 @@ impl Interpreter {
                 if let Some(index) = index {
                     self.lambda_params.push(index.clone());
                 }
-                let mut run = self.lower_expr(body, payload_name);
+                let outer = payload_name.filter(|n| *n != var && Some(*n) != index.as_ref());
+                let mut run = self.lower_expr(body, outer);
                 self.lambda_params.truncate(shadowed);
                 let (var, index) = (var.clone(), index.clone());
                 Box::new(move |ctx| {
@@ -1268,6 +1286,9 @@ impl Interpreter {
             }
             Expr::Block(stmts, _) => {
                 let shadowed = self.lambda_params.len();
+                // The lambda's or the handler's own parameter, until a `let`
+                // here takes its name: what follows reads the `let`.
+                let mut payload_name = payload_name;
                 let mut cs: Vec<(Option<Symbol>, Lowered)> = Vec::with_capacity(stmts.len());
                 for (i, stmt) in stmts.iter().enumerate() {
                     if let Expr::Let { name, .. } = stmt {
@@ -1278,6 +1299,7 @@ impl Interpreter {
                             self.lower_expr(stmt, payload_name)
                         };
                         self.lambda_params.push(name.clone());
+                        payload_name = payload_name.filter(|n| *n != name);
                         cs.push((Some(name.clone()), c));
                     } else {
                         cs.push((None, self.lower_expr(stmt, payload_name)));
@@ -1972,12 +1994,16 @@ impl Interpreter {
         })
     }
 
-    fn lower_call(
+    pub(super) fn lower_call(
         &mut self,
         callee: &Expr,
         args: &[crate::parser::ast::Arg],
         payload_name: Option<&Symbol>,
     ) -> Lowered {
+        // `x?.trim()`: nothing when `x` is, its method otherwise.
+        if let Expr::OptionalMember { base, field, span } = callee {
+            return self.lower_optional_method(base, field, *span, args, payload_name);
+        }
         // What a text shows of a `Color`, a `Duration` or an `Angle`, and the
         // decimal an `Int` is where arithmetic is of a `Float`: written in by
         // the pass after the checks.
@@ -2100,7 +2126,9 @@ impl Interpreter {
         // both a `Set`'s and a command's, and the receiver decides. A name
         // bound as a value is not an element, which is what keeps
         // `xs.add(x)` the `Set` method.
-        if let Some(lowered) = self.lower_command_call(callee, args, None, None, callee.span()) {
+        if let Some(lowered) =
+            self.lower_command_call(callee, args, payload_name, None, None, callee.span())
+        {
             return lowered;
         }
         // Collection method calls (RFC-0027 §4): `xs.push(v)`, `.removeAt(i)`,
@@ -2116,6 +2144,7 @@ impl Interpreter {
         if let Some(lowered) = self.lower_controller_call(
             callee,
             args,
+            payload_name,
             super::controller::WrittenArms::default(),
             false,
             callee.span(),
@@ -3621,7 +3650,8 @@ impl Interpreter {
                 }))
             }
             // `xs.any(f)`, `xs.all(f)` and `xs.count(f)`: whether some, whether
-            // every, or how many of the items `f` holds for.
+            // every, or how many of the items `f` holds for. The first two stop
+            // at the item that settles them.
             "any" | "all" | "count" => {
                 let (param, body) = match &args.first()?.value {
                     Expr::Lambda { params, body, .. } => (params.first().cloned(), body.clone()),
@@ -3634,23 +3664,17 @@ impl Interpreter {
                         Value::List(xs) => xs,
                         _ => Vec::new(),
                     };
-                    let mut held = 0_i64;
-                    let mut all = true;
-                    for x in items {
-                        if with_item(named.as_ref(), x, || body_c(ctx))
+                    let mut items = items.into_iter();
+                    let mut holds = |x| {
+                        with_item(named.as_ref(), x, || body_c(ctx))
                             .0
                             .as_bool()
                             .unwrap_or(false)
-                        {
-                            held += 1;
-                        } else {
-                            all = false;
-                        }
-                    }
+                    };
                     match which.as_str() {
-                        "any" => Value::Bool(held > 0),
-                        "all" => Value::Bool(all),
-                        _ => Value::Int(held),
+                        "any" => Value::Bool(items.any(holds)),
+                        "all" => Value::Bool(items.all(holds)),
+                        _ => Value::Int(items.fold(0, |held, x| held + i64::from(holds(x)))),
                     }
                 }))
             }

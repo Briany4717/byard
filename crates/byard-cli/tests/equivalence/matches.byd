@@ -1,0 +1,52 @@
+// `match` as a value, in a body and in an action, with every pattern.
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+enum Shape { dot, box(w: Int, h: Int), line(len: Float) }
+
+View Main() {
+    var n = 0
+    var words: List<Str?> = ["a"]
+    var shape: Shape = Shape.dot
+    var log = ""
+    Column {
+        Text(match n { 0 => "zero", 1 => "one", else => "many" })
+        Button("Next") => {
+            n += 1
+            match shape {
+                .dot => shape = Shape.box(w: n, h: 2)
+                .box(w, h) => {
+                    log = log + "b{w * h}"
+                    shape = Shape.line(len: w / 2.0)
+                }
+                .line(len) => {
+                    log = "{log}l{len}"
+                    shape = Shape.dot
+                }
+            }
+            match n {
+                2 => words = [n > 9 ? "z" : none]
+                3 => words = ["b"]
+                else => log = log + "."
+            }
+        }
+        match words[0] {
+            none => Text("nothing")
+            "a" => Text("an a")
+            else => Text("some")
+        }
+        match shape {
+            .dot => Text("dot")
+            .box(w, h) => Row {
+                Text("{w}")
+                Text("{h}")
+            }
+            .line(len) => {
+                Text("line")
+                Text("{len:.1}")
+            }
+        }
+        Text(log)
+    }
+}

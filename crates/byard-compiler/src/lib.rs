@@ -18,13 +18,17 @@
 )]
 
 pub mod aot;
+#[cfg(feature = "code-editor")]
+pub mod code;
 pub mod consts;
 pub(crate) mod desugar;
 pub mod diagnostics;
 pub mod doc;
+pub mod edit;
 pub mod edition;
 pub mod explain;
 pub mod fmt;
+pub mod highlight;
 pub mod icons;
 pub mod infer;
 pub mod interp;
@@ -32,6 +36,7 @@ pub mod lexer;
 pub mod menus;
 pub mod names;
 pub mod parser;
+pub mod preview;
 pub mod resolve;
 pub mod surfaces;
 pub mod symbol;

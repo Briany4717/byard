@@ -85,25 +85,18 @@ impl Interpreter {
     pub(super) fn mount_platform_view(
         &mut self,
         name: &str,
-        anchor: Option<Symbol>,
-        span: crate::diagnostics::Span,
+        anchor: Option<&Symbol>,
+        contract: std::rc::Rc<super::intrinsics::Contract>,
     ) -> usize {
-        if byard_core::render::platform::info(name).is_none() {
-            self.errors
-                .push(crate::diagnostics::CompileError::UnknownView {
-                    span,
-                    name: name.to_string(),
-                    hint: None,
-                });
-        }
         let p = self.platform_mut();
         let slot = p.views.len();
         let id = PlatformViewId::new(p.next_id);
         p.next_id = p.next_id.wrapping_add(1);
         p.views.push(Some(PlatformEntry {
+            contract,
             id,
             type_name: name.to_string(),
-            anchor,
+            anchor: anchor.cloned(),
             // Replaced by the surface the element is first drawn in. Lowering
             // happens before any window has been reached, so no surface id here
             // would be the right one.
@@ -139,9 +132,6 @@ impl Interpreter {
     /// configured yet, has no OS view until it is first drawn, which is also
     /// the first moment `Create` can name the right surface.
     fn create_platform_view(&mut self, name: &str, slot: usize) {
-        if byard_core::render::platform::info(name).is_none() {
-            return;
-        }
         let surface = self.current_surface;
         let wake_hub = std::sync::Arc::clone(&self.wake_hub);
         let Some(p) = self.platform.as_mut() else {
@@ -153,7 +143,12 @@ impl Interpreter {
         // Every frame, not only the first: the placement and the hide that
         // follows it must name the surface the element is drawn in now.
         entry.surface = surface;
-        if entry.created {
+        if entry.created
+            || matches!(
+                entry.contract.as_ref(),
+                super::intrinsics::Contract::Declared(_)
+            )
+        {
             return;
         }
         let Some(input) = p.input.clone() else {
@@ -181,10 +176,16 @@ impl Interpreter {
     /// to the main thread (RFC-0069 §2).
     pub(super) fn apply_platform_props(&mut self, name: &str, slot: usize, attrs: &[Attr]) {
         self.create_platform_view(name, slot);
-        let Some(info) = byard_core::render::platform::info(name) else {
+        let Some(entry) = self
+            .platform
+            .as_ref()
+            .and_then(|p| p.views.get(slot))
+            .and_then(Option::as_ref)
+        else {
             return;
         };
-        for prop in info.props {
+        let info = std::rc::Rc::clone(&entry.contract);
+        for prop in info.props() {
             let Some(attr) = attrs
                 .iter()
                 .find(|a| a.name.as_str() == prop.name && matches!(a.kind, AttrKind::Prop { .. }))
@@ -246,11 +247,12 @@ impl Interpreter {
         receiver: &Symbol,
         method: String,
         args: &[Arg],
+        payload_name: Option<&Symbol>,
         span: crate::diagnostics::Span,
     ) -> Lowered {
         let mut arg_computes: Vec<Lowered> = args
             .iter()
-            .map(|a| self.lower_expr(&a.value, None))
+            .map(|a| self.lower_expr(&a.value, payload_name))
             .collect();
         let queue = std::rc::Rc::clone(&self.pending_platform_commands);
         let diagnostics = std::rc::Rc::clone(&self.bridge.diagnostics);
@@ -323,26 +325,23 @@ impl Interpreter {
         event: &str,
         value: HostValue,
     ) -> Result<(), String> {
-        let (id, type_name) = {
-            let entry = self.platform_entry_named(view)?;
-            (entry.id, entry.type_name.clone())
-        };
-        if let Some(info) = byard_core::render::platform::info(&type_name) {
-            if !info.events.contains(&event) {
-                let known = if info.events.is_empty() {
-                    "it raises none".to_string()
-                } else {
-                    format!(
-                        "it raises {}",
-                        info.events
-                            .iter()
-                            .map(|e| format!("`{e}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                return Err(format!("`{type_name}` raises no event `{event}`: {known}"));
-            }
+        let entry = self.platform_entry_named(view)?;
+        let id = entry.id;
+        let type_name = &entry.type_name;
+        let info = &entry.contract;
+        if !info.events().any(|e| e == event) {
+            let known = if info.events().next().is_none() {
+                "it raises none".to_string()
+            } else {
+                format!(
+                    "it raises {}",
+                    info.events()
+                        .map(|e| format!("`{e}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            return Err(format!("`{type_name}` raises no event `{event}`: {known}"));
         }
         self.dispatch_events(&[byard_core::InputEvent {
             kind: byard_core::EventKind::PlatformEvent,
@@ -447,12 +446,11 @@ impl Interpreter {
         if let Some(entry) = p.views.get_mut(slot).and_then(Option::as_mut) {
             entry.hit = Some((hit_rect, drawn_at));
         }
-        let Some(info) = byard_core::render::platform::info(name) else {
-            return;
-        };
+
         let Some(entry) = p.views.get(slot).and_then(Option::as_ref) else {
             return;
         };
+        let info = std::rc::Rc::clone(&entry.contract);
         let view_id = entry.id;
         #[cfg(feature = "platform-textures")]
         let texture = entry.texture.clone();
@@ -569,11 +567,12 @@ impl Interpreter {
                 view_id,
             );
         }
-        let headless = self
-            .platform
-            .as_ref()
-            .and_then(|p| p.input.as_ref())
-            .is_none();
+        let headless = matches!(info.as_ref(), super::intrinsics::Contract::Declared(_))
+            || self
+                .platform
+                .as_ref()
+                .and_then(|p| p.input.as_ref())
+                .is_none();
 
         #[cfg(feature = "platform-textures")]
         if self.overlay_paint_depth == 0
@@ -593,7 +592,7 @@ impl Interpreter {
             }
             let visible_rect = probe.visible_rect();
             let placeholder_lines = if shown && (headless || !texture.has_subsurface_frame()) {
-                self.collect_placeholder_lines(name, attrs, anchor.as_ref())
+                self.collect_placeholder_lines(&info, name, attrs, anchor.as_ref())
             } else {
                 Vec::new()
             };
@@ -623,6 +622,7 @@ impl Interpreter {
                 });
         } else {
             self.paint_non_deferred_platform_view(
+                &info,
                 frame,
                 slot,
                 view_id,
@@ -642,6 +642,7 @@ impl Interpreter {
         {
             let _ = (elem, has_transform, has_shaped_clip);
             self.paint_non_deferred_platform_view(
+                &info,
                 frame,
                 slot,
                 view_id,
@@ -660,7 +661,7 @@ impl Interpreter {
         // element's scope. Rebuilt every frame, as a native view's are.
         let mut handlers = Vec::new();
         for attr in attrs {
-            if !info.events.contains(&attr.name.as_str()) {
+            if !info.events().any(|e| e == attr.name.as_str()) {
                 continue;
             }
             let AttrKind::Event { payload, action } = &attr.kind else {
@@ -706,6 +707,7 @@ impl Interpreter {
     #[allow(clippy::too_many_arguments)]
     fn paint_non_deferred_platform_view(
         &mut self,
+        info: &super::intrinsics::Contract,
         frame: &mut byard_core::frame::RenderFrame,
         slot: usize,
         view_id: PlatformViewId,
@@ -774,10 +776,10 @@ impl Interpreter {
         #[cfg(not(feature = "platform-textures"))]
         let placeholder = headless;
         if shown && placeholder {
-            let lines = self.collect_placeholder_lines(name, attrs, anchor);
+            let lines = self.collect_placeholder_lines(info, name, attrs, anchor);
             self.paint_platform_placeholder_lines(
                 frame,
-                Some(view_id),
+                matches!(info, super::intrinsics::Contract::Linked { .. }).then_some(view_id),
                 name,
                 lines,
                 crate::interp::intrinsics::Rect::new(
@@ -919,18 +921,17 @@ impl Interpreter {
 
     fn collect_placeholder_lines(
         &mut self,
+        info: &super::intrinsics::Contract,
         name: &str,
         attrs: &[Attr],
         anchor: Option<&Symbol>,
     ) -> Vec<String> {
         let mut lines = default_placeholder_lines(name, anchor);
-        if let Some(info) = byard_core::render::platform::info(name) {
-            for prop in info.props {
-                if prop.ty == byard_core::render::NativePropType::Str
-                    && let Some(value) = self.eval_str_prop(attrs, prop.name)
-                {
-                    lines.push(format!("{}: {value}", prop.name));
-                }
+        for prop in info.props() {
+            if prop.ty == byard_core::render::NativePropType::Str
+                && let Some(value) = self.eval_str_prop(attrs, prop.name)
+            {
+                lines.push(format!("{}: {value}", prop.name));
             }
         }
         lines
@@ -947,10 +948,10 @@ impl Interpreter {
     ) {
         // A linked Rust view may know how to draw itself; a stand-in never
         // does. Asking costs one registry lookup per headless frame.
-        if let Some(view) = byard_core::render::platform::create(name)
+        if let Some(id) = id
+            && let Some(view) = byard_core::render::platform::create(name)
             && let Some(image) = view.snapshot()
         {
-            let Some(id) = id else { return };
             let src = format!("platform-snapshot:{}", id.index());
             frame.push_texture(byard_core::frame::TextureSampler {
                 rect: [rect.x, rect.y, rect.w, rect.h],

@@ -218,6 +218,11 @@ pub trait ByardErrorExt {
     /// The [`CompileReport`] behind a [`ByardError::Compile`]. `None` for any
     /// other error.
     fn as_compile(&self) -> Option<&CompileReport>;
+
+    /// The [`PreviewNotFound`](crate::PreviewNotFound) behind a
+    /// [`ByardError::Project`], when [`Shot::preview`](crate::Shot::preview)
+    /// named a preview the app does not have. `None` for any other error.
+    fn as_preview_not_found(&self) -> Option<&crate::PreviewNotFound>;
 }
 
 impl ByardErrorExt for ByardError {
@@ -231,6 +236,13 @@ impl ByardErrorExt for ByardError {
     fn as_compile(&self) -> Option<&CompileReport> {
         match self {
             Self::Compile(e) => e.downcast_ref(),
+            _ => None,
+        }
+    }
+
+    fn as_preview_not_found(&self) -> Option<&crate::PreviewNotFound> {
+        match self {
+            Self::Project(e) => e.downcast_ref(),
             _ => None,
         }
     }

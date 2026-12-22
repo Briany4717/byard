@@ -87,6 +87,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         views: program.views.len(),
         errors: program.errors.clone(),
         source_map: program.source_map.clone(),
+        inspect: None,
         started,
     };
 
@@ -179,6 +180,10 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         title: title.clone(),
         namespace: manifest.name.clone(),
         system_bridge: None,
+        inspect_entry: Some(manifest.entry_from_root()),
+        inspect_source_dir: manifest.source_dir(),
+        inspect: None,
+        tap: ToolTap::default(),
     };
     run_app(app, &title, panels, host)
 }
@@ -302,6 +307,11 @@ impl PendingReload {
         // views afterwards would undo an edit the developer already made.
         self.slot = Some((views, kind));
         !was
+    }
+
+    /// Whether a reload is held.
+    fn is_waiting(&self) -> bool {
+        self.slot.is_some()
     }
 
     /// Releases the held reload once the gesture is over, clearing the flag in
@@ -441,6 +451,8 @@ struct ByldRuntime {
     error_state: Option<Vec<CompileError>>,
     width_bits: Arc<AtomicU32>,
     height_bits: Arc<AtomicU32>,
+    /// The size the last frame was drawn at, as [`Self::size_bits`] has it.
+    drawn: (u32, u32),
     /// Epoch for the animation clock (RFC-0010): `with` animations sample
     /// against ms elapsed since the logic runtime started.
     start: std::time::Instant,
@@ -463,6 +475,9 @@ struct ByldRuntime {
     source_map: byard_compiler::resolve::SourceMap,
     /// The files of a program that parsed and is not applied yet.
     next_source_map: Option<byard_compiler::resolve::SourceMap>,
+    /// The project's source directory from its root, for the files an
+    /// inspect tool is told about (RFC-0077 §2).
+    inspect_source_dir: String,
     /// The RFC-0010 active-animation set, published for the render thread
     /// (`AtomicBool` because that is the only way it may cross).
     ///
@@ -488,7 +503,7 @@ struct ByldRuntime {
     /// The render thread's `Mod+Shift+D` toggle.
     hud_visible: Arc<AtomicBool>,
     /// Fresh HUD readings from the render thread, latest wins.
-    hud_telemetry: crossbeam_channel::Receiver<crate::hud::HudTelemetry>,
+    hud_telemetry: crossbeam_channel::Receiver<byard_core::telemetry::dev::DevTelemetry>,
     /// Whether the error overlay was up on the previous tick, so the two
     /// frames that change the composition wholesale can ask for a full redraw
     /// and no others do.
@@ -531,7 +546,8 @@ impl ByldRuntime {
         (self.waker)();
     }
 
-    fn apply_reload(&mut self, new_views: &[ViewDecl], kind: ReloadKind) {
+    fn apply_reload(&mut self, new_views: &[ViewDecl], kind: ReloadKind, deferred: bool) {
+        let started = std::time::Instant::now();
         // The flash is triggered here rather than at the call sites so it
         // cannot be forgotten by one of them, and so it fires on *every*
         // applied reload, including the ones that changed nothing visible,
@@ -544,9 +560,20 @@ impl ByldRuntime {
         // re-derive its tree, so compute the affected set (changed views ∪
         // transitive callers, RFC-0007 §5) and re-lower only when the root is
         // in it, siblings unrelated to the root keep their state.
+        // RFC-0077 §2: the new program's files, before it is lowered.
+        if let Some(map) = &self.next_source_map {
+            self.interp
+                .set_inspect_sources(map, &self.inspect_source_dir);
+        }
         if let Some(tree) = reload_views(&mut self.interp, &self.current_views, new_views) {
             self.tree = tree;
         }
+        // RFC-0077 §6: a tool that watches telemetry is told what changed.
+        self.interp.inspect_note_reload(
+            &self.current_views,
+            new_views,
+            byard_compiler::interp::eval::AppliedReload { started, deferred },
+        );
         self.current_views = new_views.to_vec();
         self.error_state = None;
         // The new program's faults are its own.
@@ -560,10 +587,38 @@ impl ByldRuntime {
     }
 }
 
+/// How often a program at rest looks for a saved file: often enough that a
+/// reload is as quick as when every tick looked.
+const REST_PACE: std::time::Duration = std::time::Duration::from_millis(6);
+
+impl ByldRuntime {
+    /// Milliseconds since the logic runtime started, the clock the animations
+    /// go by (RFC-0010).
+    fn elapsed_ms(&self) -> u32 {
+        u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    /// Brings the interpreter's clock to now. Before anything that may start
+    /// a motion or a press: after a rest it is behind by as long as the rest.
+    fn set_clock(&mut self) {
+        let elapsed = self.elapsed_ms();
+        self.interp.set_now_ms(elapsed);
+    }
+
+    /// The window's size now, as the bits of its logical width and height.
+    fn size_bits(&self) -> (u32, u32) {
+        (
+            self.width_bits.load(Ordering::Relaxed),
+            self.height_bits.load(Ordering::Relaxed),
+        )
+    }
+}
+
 impl LogicRuntime for ByldRuntime {
     fn apply_io_results(&mut self, results: Vec<byard_core::relay::IoResult>) -> bool {
         // Tick step 0 (RFC-0028 §6): every controller reply and timer tick the
         // pool completed, applied before input and before the pull.
+        self.set_clock();
         self.interp.apply_io_results(results)
     }
 
@@ -576,6 +631,17 @@ impl LogicRuntime for ByldRuntime {
 
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame()
+    }
+
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        let resized = !self.multi && self.size_bits() != self.drawn;
+        let news = resized || !self.reload_channel.is_empty() || !self.asset_changes.is_empty();
+        // The HUD shows readings that change with every frame.
+        let live = self.hud_visible.load(Ordering::Relaxed)
+            || self.flash.is_active(self.elapsed_ms())
+            || self.pending_reload.is_waiting()
+            || self.pending_deep_link.is_some();
+        (!news && !live && self.interp.is_at_rest()).then_some(REST_PACE)
     }
 
     fn is_surface_hidden(&self) -> bool {
@@ -621,6 +687,7 @@ impl LogicRuntime for ByldRuntime {
         _dirty: &[TargetId],
     ) {
         self.reload_steps();
+        self.set_clock();
 
         // ── Step 1: dispatch input events ─────────────────────────────────────
         self.interp.dispatch_events(input_events);
@@ -629,12 +696,9 @@ impl LogicRuntime for ByldRuntime {
         self.interp.tick();
 
         // ── Step 3: render ────────────────────────────────────────────────────
-        // Advance the animation clock (RFC-0010) before rendering so `with`
-        // curves sample against the current elapsed time.
-        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.interp.set_now_ms(elapsed);
-        let w = f32::from_bits(self.width_bits.load(Ordering::Relaxed));
-        let h = f32::from_bits(self.height_bits.load(Ordering::Relaxed));
+        let elapsed = self.elapsed_ms();
+        self.drawn = self.size_bits();
+        let (w, h) = (f32::from_bits(self.drawn.0), f32::from_bits(self.drawn.1));
 
         // Mounting and dismissing the overlay both change the entire
         // composition at once, and the encoder's scissor union is derived from
@@ -725,10 +789,10 @@ impl ByldRuntime {
                 }
             }
         }
+        self.set_clock();
         self.interp.dispatch_events(input_events);
         self.interp.tick();
-        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.interp.set_now_ms(elapsed);
+        let elapsed = self.elapsed_ms();
 
         // Where the dev surfaces go this tick, and which windows have to be
         // drawn whole because they gained or lost them.
@@ -851,7 +915,7 @@ impl ByldRuntime {
                         });
                 match gate(worst, pointer_pressed) {
                     Gated::Apply => {
-                        self.apply_reload(&parsed.views, worst);
+                        self.apply_reload(&parsed.views, worst, false);
                         // A reload changes the frame with no input behind it, so
                         // an idle loop has to be told to present it.
                         self.wake_render_loop();
@@ -873,7 +937,7 @@ impl ByldRuntime {
         // ── Step 0b: apply deferred reload once pointer released ───────────────
         let pressed = self.interp.router.is_pointer_pressed();
         if let Some((new_views, kind)) = self.pending_reload.take_if_released(pressed) {
-            self.apply_reload(&new_views, kind);
+            self.apply_reload(&new_views, kind, true);
             self.wake_render_loop();
         }
 
@@ -1196,7 +1260,7 @@ struct App {
     /// The `Mod+Shift+D` toggle, mirrored to the logic thread.
     hud_visible: Arc<AtomicBool>,
     /// The sender half of the HUD's telemetry feed, taken in `on_resume`.
-    hud_telemetry: Option<crossbeam_channel::Sender<crate::hud::HudTelemetry>>,
+    hud_telemetry: Option<crossbeam_channel::Sender<byard_core::telemetry::dev::DevTelemetry>>,
     /// When the previous redraw happened, so the sparkline plots the frame
     /// *period*, which is what a developer sees, rather than the sum of the
     /// scopes that happened to be instrumented.
@@ -1229,6 +1293,34 @@ struct App {
     /// panels, handed over by the window host before the program starts
     /// (RFC-0073 §5).
     system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
+    /// The entry from the project's directory (`src/main.byd`), for the
+    /// inspect server (RFC-0077), until it starts with the engine.
+    inspect_entry: Option<String>,
+    /// The project's source directory from its root (`src`), which the
+    /// interpreter puts in front of the resolver's file names.
+    inspect_source_dir: String,
+    /// The running inspect server. Dropped with the runner, which tells every
+    /// client `bye` and removes the endpoint and the discovery file.
+    inspect: Option<byard_inspect::InspectServer>,
+    /// What a tool that watches telemetry is fed (RFC-0077 §6).
+    tap: ToolTap,
+}
+
+/// The channel a watching tool is sent telemetry and its trace through,
+/// while the server runs, and the meter of the frames it is sent: one
+/// relaxed load a frame while no tool watches (RFC-0077 §6).
+struct ToolTap {
+    channel: Option<Arc<byard_core::inspect::InspectChannel>>,
+    meter: byard_core::inspect::TelemetryMeter,
+}
+
+impl Default for ToolTap {
+    fn default() -> Self {
+        Self {
+            channel: None,
+            meter: byard_core::inspect::TelemetryMeter::new(DEFAULT_FRAME_BUDGET_NS),
+        }
+    }
 }
 
 impl App {
@@ -1350,10 +1442,15 @@ impl App {
         let image_reloader = engine.image_reloader();
         let (multi, panels, title) = (self.multi, self.panels, self.title.clone());
         let namespace = self.namespace.clone();
+        let inspect_channel = engine.inspect_channel();
+        self.start_inspect(&inspect_channel);
+        let inspect_source_dir = self.inspect_source_dir.clone();
 
         engine.start_logic_from_view(move |_arena| {
             let (mut interp, tree, current_views) = if initial_views.is_empty() {
                 let mut interp = Interpreter::new();
+                interp.enable_inspect(inspect_channel);
+                interp.set_inspect_sources(&initial_source_map, &inspect_source_dir);
                 interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 interp.set_dispatcher(dispatcher);
                 interp.set_theme(initial_theme);
@@ -1365,6 +1462,10 @@ impl App {
                 (interp, vec![], vec![])
             } else {
                 let mut interp = Interpreter::new();
+                // Before lowering, so every element lowered is noted
+                // (RFC-0077 §2).
+                interp.enable_inspect(inspect_channel);
+                interp.set_inspect_sources(&initial_source_map, &inspect_source_dir);
                 interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 // Both of these provide ambient values, and both must land
                 // before lowering: `inject` resolves against the ambient chain
@@ -1401,6 +1502,7 @@ impl App {
                 error_state: initial_errors,
                 width_bits: w_clone,
                 height_bits: h_clone,
+                drawn: (0, 0),
                 start: std::time::Instant::now(),
                 reported_perf: std::collections::HashSet::new(),
                 reload_count: 0,
@@ -1408,6 +1510,7 @@ impl App {
                 faults_pub: faults_logic,
                 source_map: initial_source_map,
                 next_source_map: None,
+                inspect_source_dir,
                 animating: animating_logic,
                 waker: waker_for_logic,
                 flash: ReloadFlash::default(),
@@ -1456,6 +1559,7 @@ impl App {
             }
         }
 
+        self.tap.meter.set_budget(budget_ns);
         let mut statusline = StatusLine::new(self.dev.statusline, budget_ns);
         if self.want_profile {
             statusline.set_profile(true);
@@ -1529,50 +1633,25 @@ fn hud_reading(
     engine: &Engine,
     frame_ns: u64,
     faults: u32,
-) -> crate::hud::HudTelemetry {
-    use byard_core::telemetry::Owner;
-    let hud_cost_ns =
-        logic.owner_total_ns(Owner::DevTools) + render.owner_total_ns(Owner::DevTools);
-    let idle_ns = crate::statusline::idle_ns(logic, render);
+) -> byard_core::telemetry::dev::DevTelemetry {
+    // The per-scope figures come from the one function every surface uses,
+    // an attached tool's included, so they cannot disagree for a frame.
+    let scopes = byard_core::telemetry::dev::scopes(logic, render);
     let census = engine.latest_census();
     let (retained, window, fps, spark) = statusline.hud_fields();
-    crate::hud::HudTelemetry {
+    byard_core::telemetry::dev::DevTelemetry {
         fps,
         frame_ns,
         budget_ns: statusline.budget_ns(),
-        // No `saturating_sub` anywhere below: `work_ns` and the per-scope
-        // totals are already app-only, because the samples say so.
-        work_ns: crate::statusline::work_ns(logic, render, idle_ns),
-        interp_ns: scope_total(logic, "interp.render"),
-        layout_ns: scope_total(logic, "layout.taffy"),
-        encode_ns: scope_total(render, "encode.frame"),
-        gpu_ns: render.sum_by_kind(byard_core::telemetry::ScopeKind::Gpu),
         boxes: census.instances,
         texts: census.texts,
         vectors: census.vectors,
         retained,
         window,
         spark,
-        hud_cost_ns,
         faults,
+        ..scopes
     }
-}
-
-/// Total inclusive time of every depth-0, **app-owned** sample named `scope`.
-///
-/// The owner filter is what stops the HUD's own `interp.render` from being
-/// added to the app's when both ran on this thread this frame (RFC-0030 §V4).
-fn scope_total(block: &byard_core::telemetry::SampleBlock, scope: &str) -> u64 {
-    block
-        .samples
-        .iter()
-        .filter(|s| {
-            s.depth() == 0
-                && s.owner() == byard_core::telemetry::Owner::App
-                && byard_core::telemetry::scope_name(s.scope) == Some(scope)
-        })
-        .map(byard_core::telemetry::Sample::duration_ns)
-        .sum()
 }
 
 /// Nanoseconds as milliseconds. Frame times never approach `f64`'s limit.
@@ -1618,6 +1697,9 @@ struct Header {
     errors: Vec<CompileError>,
     /// The source map they point into, so the header can draw caret blocks.
     source_map: byard_compiler::resolve::SourceMap,
+    /// Where a tool connects to inspect the app (RFC-0077 §1), once the
+    /// server listens.
+    inspect: Option<String>,
     started: std::time::Instant,
 }
 
@@ -1636,6 +1718,9 @@ impl Header {
         crate::style::fact("entry", &self.entry);
         if !self.packages.is_empty() {
             crate::style::fact("packages", &self.packages);
+        }
+        if let Some(endpoint) = &self.inspect {
+            crate::style::fact("inspect", endpoint);
         }
         let gpu = if engine.gpu_timing_available() {
             "timestamp-query ✓".to_string()
@@ -1669,6 +1754,30 @@ impl Header {
 }
 
 impl App {
+    /// Starts the inspect server on the engine's channel (RFC-0077 §1): `byard
+    /// dev` is always inspectable. Names its endpoint in the startup header.
+    /// A server that cannot start is said once; the session runs on without
+    /// it.
+    fn start_inspect(&mut self, channel: &Arc<byard_core::inspect::InspectChannel>) {
+        let Some(entry) = self.inspect_entry.take() else {
+            return;
+        };
+        // The runner keeps the name and the directory for the `Store`
+        // capability and the assets; the server keeps copies of its own.
+        let config =
+            byard_inspect::ServerConfig::new(self.project.clone(), self.asset_root.clone(), entry);
+        match byard_inspect::InspectServer::start(config, Arc::clone(channel)) {
+            Ok(server) => {
+                if let Some(header) = self.header.as_mut() {
+                    header.inspect = Some(server.endpoint().to_owned());
+                }
+                self.inspect = Some(server);
+                self.tap.channel = Some(Arc::clone(channel));
+            }
+            Err(e) => crate::style::warn(&format!("inspect is off for this session: {e}")),
+        }
+    }
+
     /// Tells the program the size a window now has, in logical pixels.
     fn push_resized(&self, surface: byard_core::SurfaceId, size: WindowSize) {
         if let Some(engine) = &self.engine {
@@ -1775,6 +1884,26 @@ impl App {
                 });
             }
 
+            // RFC-0077 §6: a tool that watches telemetry is sent the same
+            // figures, and the frame goes into the trace it started. One
+            // relaxed load each while no tool does.
+            if let Some(channel) = self.tap.channel.as_deref() {
+                channel
+                    .telemetry()
+                    .write_trace(Some(&logic), &self.last_render_telemetry);
+                self.tap.meter.on_frame(
+                    channel,
+                    &byard_core::inspect::FrameInput {
+                        frame_ns,
+                        logic: &logic,
+                        render: &self.last_render_telemetry,
+                        census: e.latest_census(),
+                        atlas: e.latest_atlas_paths(),
+                        faults: self.faults.load(Ordering::Relaxed),
+                    },
+                );
+            }
+
             if self.hud_visible.load(Ordering::Relaxed) {
                 if let (Some(tx), Some(sl)) =
                     (self.hud_telemetry.as_ref(), self.statusline.as_ref())
@@ -1870,6 +1999,7 @@ impl PlatformHost for App {
             if let Some(b) = &self.height_bits {
                 b.store(h.to_bits(), Ordering::Relaxed);
             }
+            e.wake_logic();
         }
     }
 

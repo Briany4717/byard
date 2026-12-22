@@ -71,11 +71,18 @@ impl PlatformViewMeta for Probe {
             },
         ],
         events: &["picked", "session"],
-        commands: &[byard_core::render::NativeCommand {
-            name: "doThing",
-            args: &[NativePropType::Int],
-            returns: None,
-        }],
+        commands: &[
+            byard_core::render::NativeCommand {
+                name: "doThing",
+                args: &[NativePropType::Int],
+                returns: None,
+            },
+            byard_core::render::NativeCommand {
+                name: "moveTo",
+                args: &[NativePropType::Float],
+                returns: None,
+            },
+        ],
     };
 
     fn create() -> Box<dyn PlatformView> {
@@ -659,6 +666,42 @@ fn an_event_from_the_view_reaches_the_elements_handler() {
     interp.dispatch_events(&[event]);
     let count = signal(&mut interp, "count");
     assert_eq!(interp.ctx.read_signal(count), Value::Int(7));
+}
+
+/// A command given a field of its handler's payload is sent the value, not
+/// `Unit`: the arguments are lowered with the payload name like every other
+/// expression in the action.
+#[test]
+fn a_command_given_a_payload_field_is_sent_its_value() {
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            Column #[width: 300, height: 200] {
+                Box #[width: 200, height: 50, pointer_down(e) => probe.moveTo(e.x)]
+                Probe #[label: \"x\", picked(v) => probe.doThing(v)] as probe
+            }
+        }",
+    );
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    interp.tick();
+    render(&mut interp, &tree);
+    interp.dispatch_events(&[press(40.0, 10.0)]);
+    interp.tick();
+    let view = probe(&interp).0;
+    interp.dispatch_events(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::EventKind::PlatformEvent,
+        payload: Some(byard_core::InputPayload::Platform {
+            view,
+            event: "picked".to_string(),
+            value: byard_core::bridge::HostValue::Int(7),
+        }),
+        ..byard_core::platform::InputEvent::default()
+    }]);
+    interp.tick();
+    assert_eq!(
+        interp.platform_commands("probe").unwrap(),
+        ["moveTo(40)", "doThing(7)"]
+    );
 }
 
 // Focus and keyboard (RFC-0069 §7)

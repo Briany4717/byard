@@ -29,12 +29,15 @@
 //! file's byte offset in the program-wide [`SourceMap`], so any diagnostic,
 //! parse-time or lower-time, can be located back to `file:line:col`.
 
+mod controller_calls;
 mod generics;
 mod persist;
+pub(crate) mod previews;
 mod rebase;
 mod shorthand;
 pub(crate) mod walk;
 
+pub use controller_calls::{ControllerCallSite, controller_calls};
 pub use shorthand::rewrite as resolve_shorthand;
 
 use std::collections::HashMap;
@@ -46,9 +49,39 @@ use crate::interp::intrinsics;
 use crate::parser::ast::{
     ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Type, UseDecl, ViewDecl,
 };
-use crate::parser::parse_in;
 use crate::symbol::Symbol;
 use crate::util::closest_match;
+
+/// One element of `[native_views]` or `[platform_views]`: a name, the properties it takes, the
+/// events it raises and the commands it exposes (RFC-0070 §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeViewDecl {
+    /// Whether the view lives on the platform thread.
+    pub platform: bool,
+    /// The element's name, as `byld` writes it.
+    pub name: String,
+    /// Its properties, in the order written.
+    pub props: Vec<byard_core::render::registry::DeclaredProp>,
+    /// The events it can raise, written as `events = ["title", …]` (RFC-0069
+    /// §Q8): what a handler in `byld` may name on the element.
+    pub events: Vec<String>,
+    /// Its commands, in the order written.
+    pub commands: Vec<byard_core::render::registry::DeclaredCommand>,
+}
+
+/// A declaration shared by the manifest and every element that uses it.
+pub type ViewDeclaration = std::sync::Arc<NativeViewDecl>;
+
+/// A linked type supplies its own contract, even when a manifest names it.
+pub(crate) fn declaration<'a>(
+    views: &'a [ViewDeclaration],
+    name: &str,
+) -> Option<&'a ViewDeclaration> {
+    let view = views.iter().rev().find(|v| v.name == name)?;
+    (byard_core::render::registry::info(name).is_none()
+        && byard_core::render::platform::info(name).is_none())
+    .then_some(view)
+}
 
 /// The reserved name of the root package (the project being built). Displayed
 /// as "this project" in diagnostics.
@@ -64,11 +97,24 @@ pub struct SourceFile {
     pub source: String,
 }
 
+/// Controller descriptions supplied by a package, indexed by injection name.
+pub type Controllers = std::collections::BTreeMap<String, byard_core::bridge::contract::Interface>;
+
 /// Supplies package sources to the resolver. Implemented by the CLI (manifest,
 /// lockfile, and cache) and the LSP; tests use an in-memory map. The resolver
 /// itself never touches the filesystem, acquisition policy lives one layer up
 /// (RFC-0008 Pillar C).
 pub trait PackageProvider {
+    /// Reads this package's controller interfaces once per resolution.
+    fn controllers(&mut self, _package: &str) -> Result<Controllers, String> {
+        Ok(Controllers::new())
+    }
+
+    /// Views declared by the root manifest.
+    fn declarations(&self) -> &[ViewDeclaration] {
+        &[]
+    }
+
     /// Returns the `.byd` files of package `package`, requested by
     /// `dependent` ([`ROOT_PACKAGE`] for the project). Order must be
     /// deterministic (the CLI sorts by path). An `Err` explains why the
@@ -94,6 +140,18 @@ pub struct MapEntry {
     pub base: u32,
     /// The file's source text.
     pub source: String,
+    /// The package the file belongs to: [`ROOT_PACKAGE`] for a file of the
+    /// project itself, a dependency's name otherwise.
+    pub package: String,
+}
+
+impl MapEntry {
+    /// Whether the file belongs to the project being built, not to a package
+    /// it depends on.
+    #[must_use]
+    pub fn is_project(&self) -> bool {
+        self.package == ROOT_PACKAGE
+    }
 }
 
 /// Maps program-wide spans back to `(file, local span)`, the multi-file
@@ -101,18 +159,41 @@ pub struct MapEntry {
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
     entries: Vec<MapEntry>,
+    controllers: HashMap<Symbol, std::sync::Arc<Controllers>>,
 }
 
 impl SourceMap {
+    /// The controller interfaces visible at this source location.
+    #[must_use]
+    pub fn controllers_at(&self, span: Span) -> Option<&Controllers> {
+        if self.controllers.is_empty() {
+            return None;
+        }
+        self.controllers
+            .get(&Symbol::intern(&self.locate(span)?.0.package))
+            .map(AsRef::as_ref)
+    }
+
     /// Registers `source` under `file`, returning the base offset its spans
     /// were rebased by.
-    fn add(&mut self, file: String, source: String) -> u32 {
+    fn add(&mut self, file: String, source: String, package: &str) -> u32 {
         let base = self
             .entries
             .last()
             .map_or(0, |e| e.base + e.source.len() as u32 + 1);
-        self.entries.push(MapEntry { file, base, source });
+        self.entries.push(MapEntry {
+            file,
+            base,
+            source,
+            package: package.to_string(),
+        });
         base
+    }
+
+    /// Every file of the program, in the order their spans are laid out.
+    #[must_use]
+    pub fn entries(&self) -> &[MapEntry] {
+        &self.entries
     }
 
     /// The entry containing `span`, plus the span rebased back to file-local
@@ -247,6 +328,8 @@ pub fn line_col(src: &str, byte: usize) -> (usize, usize) {
 /// on it.
 #[derive(Debug, Default)]
 pub struct ResolvedProgram {
+    /// Root manifest declarations, including names not yet used in source.
+    pub declarations: Vec<ViewDeclaration>,
     /// Every view in the program, canonically named (`material.Card`), spans
     /// rebased into [`Self::source_map`] space. Root-project views come first,
     /// in file order, so `views.first()` is still the dev-runner's root.
@@ -263,6 +346,11 @@ pub struct ResolvedProgram {
     pub packages: Vec<String>,
     /// Side-table recorded when `match` and payload enum constructors were desugared.
     pub desugared: crate::desugar::Desugared,
+    /// The root project's previews (RFC-0077 §7), in file order, each checked
+    /// as the program's views are. Listed whether or not the program has an
+    /// error, so a checker can tell which errors are in a preview; a preview
+    /// of a program with an error is no picture of it, and is not drawn.
+    pub previews: Vec<crate::preview::Preview>,
 }
 
 /// The names a view binds itself (its parameters and its top-level `var`,
@@ -387,6 +475,11 @@ struct ParsedModule {
     records: Vec<crate::parser::ast::RecordDecl>,
     consts: Vec<ConstDecl>,
     enums: Vec<EnumDecl>,
+    /// The file's previews (RFC-0077 §7), kept for the root project alone:
+    /// a package's previews are its own author's, and no app shows them.
+    previews: Vec<crate::parser::ast::PreviewDecl>,
+    /// The carriers of `previews` once their names are canonical, in order.
+    carriers: Vec<ViewDecl>,
 }
 
 /// A loaded package: its parsed files and flat export table.
@@ -447,6 +540,67 @@ impl Resolver<'_> {
     }
 }
 
+/// What a resolution is of, and what it looks for beyond what running the
+/// program needs. [`resolve_program`] and the other `resolve_*` functions
+/// are this with its defaults; a tool that only runs the program, as a
+/// design canvas redrawing on each save does, leaves the lints out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resolution<'a> {
+    library: Option<&'a str>,
+    edition: Edition,
+    lints: bool,
+}
+
+impl<'a> Resolution<'a> {
+    /// A program written in `edition`, with its lints.
+    #[must_use]
+    pub fn program(edition: Edition) -> Self {
+        Self {
+            library: None,
+            edition,
+            lints: true,
+        }
+    }
+
+    /// Library package `name` on its own, written in `edition`, with its
+    /// lints (see [`resolve_library`]).
+    #[must_use]
+    pub fn library(name: &'a str, edition: Edition) -> Self {
+        Self {
+            library: Some(name),
+            edition,
+            lints: true,
+        }
+    }
+
+    /// Leaves out the lints: [`ResolvedProgram::lints`] is empty. The errors
+    /// are the same.
+    #[must_use]
+    pub fn without_lints(self) -> Self {
+        Self {
+            lints: false,
+            ..self
+        }
+    }
+
+    /// Resolves `root_files` (entry first, siblings sorted by the caller)
+    /// and every package reachable through `use`.
+    #[must_use]
+    pub fn resolve(
+        self,
+        root_files: Vec<SourceFile>,
+        provider: &mut dyn PackageProvider,
+    ) -> ResolvedProgram {
+        resolve_root(
+            root_files,
+            provider,
+            self.library.map(str::to_string),
+            self.edition,
+            self.lints,
+        )
+    }
+}
+
 /// Resolves the whole program: `root_files` (entry first, siblings sorted by
 /// the caller) plus every package reachable through `use`, recursively.
 #[must_use]
@@ -454,7 +608,7 @@ pub fn resolve_program(
     root_files: Vec<SourceFile>,
     provider: &mut dyn PackageProvider,
 ) -> ResolvedProgram {
-    resolve_root(root_files, provider, None, Edition::BASELINE)
+    Resolution::program(Edition::BASELINE).resolve(root_files, provider)
 }
 
 /// [`resolve_program`] for a project written in `edition`: the root files are
@@ -465,7 +619,7 @@ pub fn resolve_program_in(
     provider: &mut dyn PackageProvider,
     edition: Edition,
 ) -> ResolvedProgram {
-    resolve_root(root_files, provider, None, edition)
+    Resolution::program(edition).resolve(root_files, provider)
 }
 
 /// Resolves the files of library package `name` on their own, as `byard check`
@@ -478,12 +632,7 @@ pub fn resolve_library(
     root_files: Vec<SourceFile>,
     provider: &mut dyn PackageProvider,
 ) -> ResolvedProgram {
-    resolve_root(
-        root_files,
-        provider,
-        Some(name.to_string()),
-        Edition::BASELINE,
-    )
+    Resolution::library(name, Edition::BASELINE).resolve(root_files, provider)
 }
 
 /// [`resolve_library`] for a package written in `edition`.
@@ -494,7 +643,7 @@ pub fn resolve_library_in(
     provider: &mut dyn PackageProvider,
     edition: Edition,
 ) -> ResolvedProgram {
-    resolve_root(root_files, provider, Some(name.to_string()), edition)
+    Resolution::library(name, edition).resolve(root_files, provider)
 }
 
 fn resolve_root(
@@ -502,6 +651,7 @@ fn resolve_root(
     provider: &mut dyn PackageProvider,
     root_library: Option<String>,
     edition: Edition,
+    lints: bool,
 ) -> ResolvedProgram {
     let mut r = Resolver {
         editions: EditionMap::default(),
@@ -517,6 +667,20 @@ fn resolve_root(
     let mut stack = Vec::new();
     r.load_package(ROOT_PACKAGE, root_files, edition, &mut stack);
     r.rewrite_all();
+    for package in &r.order {
+        match r.provider.controllers(package) {
+            Ok(table) if !table.is_empty() => {
+                r.map
+                    .controllers
+                    .insert(Symbol::intern(package), std::sync::Arc::new(table));
+            }
+            Ok(_) => {}
+            Err(message) => r.errors.push(CompileError::Project {
+                span: Span::new(0, 0),
+                message,
+            }),
+        }
+    }
 
     // Merge: root first (file order), then packages in load order.
     let mut views = Vec::new();
@@ -524,6 +688,16 @@ fn resolve_root(
     let mut records: Vec<crate::parser::ast::RecordDecl> = Vec::new();
     let mut consts: Vec<ConstDecl> = Vec::new();
     let mut enums: Vec<EnumDecl> = vec![crate::parser::ast::memory_pressure_enum()];
+    // Previews are the root project's alone (a package's are left behind
+    // when it is read), each with its carrier.
+    let mut preview_decls = Vec::new();
+    let mut carriers = Vec::new();
+    if let Some(root) = r.packages.get_mut(ROOT_PACKAGE) {
+        for module in &mut root.modules {
+            preview_decls.append(&mut module.previews);
+            carriers.append(&mut module.carriers);
+        }
+    }
     for name in &r.order {
         if let Some(pkg) = r.packages.get(name) {
             for module in &pkg.modules {
@@ -546,6 +720,13 @@ fn resolve_root(
             }
         }
     }
+    // What an `answer` may name, from the views as they were written.
+    let controllers = previews::controllers(&views, &records);
+    // From here on the carriers of the previews go through every pass with
+    // the views, after them, so `views.first()` is still the program's root;
+    // `written` is where they start.
+    let written = views.len();
+    views.append(&mut carriers);
     // Each use of a type with parameters, `Page<Item>`, made a type of its own.
     generics::instantiate(
         &mut views,
@@ -557,7 +738,7 @@ fn resolve_root(
     );
     // A store with a `persist` key is read when the program starts and
     // written when it changes, by code written into the view it runs.
-    persist::keep(&mut views, &records, &r.editions);
+    persist::keep(&mut views[..written], &records, &r.editions);
     // One table of every function, canonically named, and one of every
     // record type, shared by every view.
     let helpers = std::sync::Arc::new(fns);
@@ -579,7 +760,7 @@ fn resolve_root(
     // already program-wide. Held back while the program has parse or resolve
     // errors: a broken tree would only add follow-on noise to the real one.
     // A program, as against a package, with no `View` in it draws nothing.
-    if r.root_library.is_none() && views.is_empty() && r.errors.is_empty() {
+    if r.root_library.is_none() && written == 0 && r.errors.is_empty() {
         r.errors.push(crate::diagnostics::CompileError::Project {
             span: crate::diagnostics::Span::new(0, 0),
             message: "the program declares no `View`".to_string(),
@@ -587,25 +768,34 @@ fn resolve_root(
     }
     let mut checked = crate::infer::Inference::default();
     if r.errors.is_empty() {
-        checked = crate::infer::check_views(&views);
+        checked = crate::infer::check_resolved(&views, &r.map, &preview_decls);
         r.errors.append(&mut checked.errors);
     }
     // The lints are of what was written, so they are looked for now too.
-    let lints = if r.errors.iter().all(CompileError::is_warning) {
-        crate::names::lints(&views, &helpers, &consts)
+    let lints = if lints && r.errors.iter().all(CompileError::is_warning) {
+        crate::names::lints(&views[..written], &helpers, &consts, &checked.typed_replies)
     } else {
         Vec::new()
     };
     // What was written has been checked; what runs is the chain it means.
     let desugared = crate::desugar::matches(&mut views, &checked);
 
+    let carriers = views.split_off(written);
+    let previews = previews::finish(preview_decls, carriers, &controllers, &mut r.errors);
     ResolvedProgram {
+        declarations: r
+            .provider
+            .declarations()
+            .iter()
+            .map(std::sync::Arc::clone)
+            .collect(),
         views,
         errors: r.errors,
         lints,
         source_map: r.map,
         packages: r.order,
         desugared,
+        previews,
     }
 }
 
@@ -632,8 +822,12 @@ impl Resolver<'_> {
         let mut dep_requests: Vec<(String, Span)> = Vec::new();
 
         for file in files {
-            let parsed = parse_in(&file.source, edition);
-            let base = self.map.add(file.name, file.source);
+            let parsed = crate::parser::parse_with_views(
+                &file.source,
+                edition,
+                self.provider.declarations(),
+            );
+            let base = self.map.add(file.name, file.source, name);
             self.editions.push(base, edition);
 
             for mut err in parsed.errors {
@@ -648,6 +842,15 @@ impl Resolver<'_> {
             let mut views = parsed.views;
             for view in &mut views {
                 rebase::shift_view(view, rebase::Move::By(base));
+                if name == ROOT_PACKAGE
+                    && self.root_library.is_none()
+                    && declaration(self.provider.declarations(), view.name.as_str()).is_some()
+                {
+                    self.errors.push(CompileError::IntrinsicShadowed {
+                        span: view.span,
+                        name: format!("{}", view.name),
+                    });
+                }
                 if view.private {
                     data.private_views.insert(view.name.clone());
                 }
@@ -749,6 +952,14 @@ impl Resolver<'_> {
                 }
             }
             enums.retain(|e| e.name.as_str() != "MemoryPressure");
+            let mut previews = parsed.previews;
+            if name == ROOT_PACKAGE {
+                for decl in &mut previews {
+                    rebase::shift_preview(decl, rebase::Move::By(base));
+                }
+            } else {
+                previews.clear();
+            }
             modules.push(ParsedModule {
                 imports,
                 views,
@@ -756,6 +967,8 @@ impl Resolver<'_> {
                 records,
                 consts,
                 enums,
+                previews,
+                carriers: Vec::new(),
             });
         }
 
@@ -878,7 +1091,17 @@ impl Resolver<'_> {
         let local: HashMap<Symbol, Span> = self.packages[pkg_name].exports.clone();
         let mut views =
             std::mem::take(&mut self.packages.get_mut(pkg_name).unwrap().modules[module_idx].views);
-        self.collect_callee_kinds(pkg_name, &views);
+        // A preview's call and answers are rewritten as a view's body is, in
+        // a carrier view that goes with the file's views and is split off
+        // again at the end.
+        let written = views.len();
+        if let Some(package) = self.packages.get_mut(pkg_name) {
+            let module = &mut package.modules[module_idx];
+            for (index, decl) in module.previews.iter_mut().enumerate() {
+                views.push(previews::carrier(decl, module_idx, index));
+            }
+        }
+        self.collect_callee_kinds(pkg_name, &views[..written]);
         let mut errors = Vec::new();
         for view in &mut views {
             if let Some(prefix) = self.prefix(pkg_name) {
@@ -1014,6 +1237,7 @@ impl Resolver<'_> {
             }
         }
         let module = &mut self.packages.get_mut(pkg_name).unwrap().modules[module_idx];
+        module.carriers = views.split_off(written);
         module.views = views;
         module.fns = fns;
         module.consts = consts;
@@ -1404,7 +1628,9 @@ impl Resolver<'_> {
             // Still record the binding so downstream references resolve to
             // *something* and don't cascade extra UnknownView noise.
         }
-        if intrinsics::lookup_shared(sym.as_str()).is_some() {
+        if declaration(self.provider.declarations(), sym.as_str()).is_some()
+            || intrinsics::lookup_shared(sym.as_str()).is_some()
+        {
             self.errors.push(CompileError::ImportShadowsBuiltin {
                 span,
                 name: sym.as_str().to_string(),
@@ -1530,7 +1756,7 @@ impl Resolver<'_> {
                     detail: format!("no `use {head}` in this file"),
                 });
             }
-        } else if intrinsics::lookup_shared(name).is_some() {
+        } else if el.declaration.is_some() || intrinsics::lookup_shared(name).is_some() {
             // The closed intrinsic catalog always wins (RFC-0005).
         } else if local.contains_key(&el.name) {
             if let Some(prefix) = self.prefix(pkg_name) {
@@ -1650,6 +1876,20 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_resolution_without_lints_has_the_same_errors_and_no_lints() {
+        let source = "View App() {\n  var unread = 1\n  Text(\"a\")\n}";
+        let mut p = MemProvider(BTreeMap::new());
+        let with = resolve_program(root(source), &mut p);
+        let without = Resolution::program(Edition::BASELINE)
+            .without_lints()
+            .resolve(root(source), &mut p);
+        assert!(!with.lints.is_empty(), "the unread `var` is a lint");
+        assert!(without.lints.is_empty(), "{:?}", without.lints);
+        assert_eq!(with.errors, without.errors);
+        assert_eq!(names(&with), names(&without));
     }
 
     #[test]

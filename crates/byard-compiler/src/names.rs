@@ -54,12 +54,13 @@ pub(crate) fn lints(
     views: &[ViewDecl],
     helpers: &[FnDecl],
     consts: &[ConstDecl],
+    typed_replies: &HashSet<u32>,
 ) -> Vec<CompileError> {
     let drawn = views_drawn(views);
     let ours = |name: &Symbol| !name.as_str().contains('.');
     let mut out = Vec::new();
     for view in views.iter().filter(|v| ours(&v.name)) {
-        lint_view(view, &drawn, &mut out);
+        lint_view(view, &drawn, typed_replies, &mut out);
     }
     for helper in helpers.iter().filter(|f| ours(&f.name)) {
         let defaults = helper.params.iter().filter_map(|p| p.default.as_ref());
@@ -544,7 +545,12 @@ fn handle_of(call: &Expr) -> Option<&Symbol> {
     }
 }
 
-fn lint_view(view: &ViewDecl, drawn: &HashSet<Symbol>, out: &mut Vec<CompileError>) {
+fn lint_view(
+    view: &ViewDecl,
+    drawn: &HashSet<Symbol>,
+    typed_replies: &HashSet<u32>,
+    out: &mut Vec<CompileError>,
+) {
     let http = http_handles(&view.body);
     let system = system_handles(&view.body);
     for member in &view.body {
@@ -556,6 +562,9 @@ fn lint_view(view: &ViewDecl, drawn: &HashSet<Symbol>, out: &mut Vec<CompileErro
                 ..
             } = e
             {
+                if typed_replies.contains(&call.span().start) {
+                    return;
+                }
                 let handle = handle_of(call);
                 // A `System` reply is a list of paths or one path, both built
                 // by the framework, so there is no untyped field to warn about.
@@ -815,9 +824,9 @@ mod tests {
     #[test]
     fn a_dependencys_views_are_not_linted() {
         let mut parsed = parse("View Card(a: Int) { Text(\"x\") }");
-        assert_eq!(lints(&parsed.views, &[], &[]).len(), 1);
+        assert_eq!(lints(&parsed.views, &[], &[], &HashSet::new()).len(), 1);
         parsed.views[0].name = Symbol::intern("kit.Card");
-        assert_eq!(lints(&parsed.views, &[], &[]).len(), 0);
+        assert_eq!(lints(&parsed.views, &[], &[], &HashSet::new()).len(), 0);
     }
 
     #[test]

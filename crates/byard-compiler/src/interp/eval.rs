@@ -39,6 +39,8 @@ mod animation;
 mod fn_cache;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
+#[cfg(feature = "code-editor")]
+mod code_editor;
 mod commands;
 mod context;
 mod controller;
@@ -49,26 +51,44 @@ mod expr;
 mod fault;
 mod focus;
 mod follow;
+mod forced;
+mod inspect;
+mod inspect_events;
+mod inspect_service;
+mod inspect_state;
 mod instance;
+mod kept_state;
 mod layout;
 mod measure;
 mod menus;
 mod navigation;
+mod optional_call;
 mod overlay;
 mod paint;
 mod platform_views;
 mod popups;
+mod preview;
 mod props;
 mod radio_tree;
 mod reach;
+mod record;
 mod retire;
 mod scroll;
 mod shortcuts;
 mod states;
 mod surfaces;
 mod text_field;
+mod text_size;
 mod typography;
 mod wiring;
+
+/// What a wheel over an element that scrolls its own content does: scrolls
+/// it by `(dx, dy)` and says whether it moved (RFC-0079).
+pub(super) type WheelHandler =
+    std::rc::Rc<dyn Fn(&mut crate::interp::reactive::ReactiveCtx, (f32, f32)) -> bool>;
+
+pub use inspect_events::AppliedReload;
+pub use record::{Recorded, RecordedControl};
 
 use animation::{AnimKey, AnimSlot, Instances, LoopClock};
 use canvas::{CachedMesh, MESH_CACHE_FRAMES};
@@ -279,7 +299,8 @@ pub enum RenderNode {
         /// what lets two calls of one view keep their own animations.
         inst: u32,
         /// The identity the run's `as name` gave it (`a11y_described_by`,
-        /// `anchor_to`); `None` for a run that is not tagged.
+        /// `anchor_to`), or the one it was lowered with while inspection is
+        /// enabled (RFC-0077 §2); `None` for a run that is neither.
         uid: Option<u32>,
     },
     /// A flexible gap (layout-only, RFC-0005): absorbs its parent's free space
@@ -293,6 +314,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// A texture-sampled image.
     Image {
@@ -311,6 +335,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// A package-authored native view (RFC-0039): an element whose drawing,
     /// measurement and event handling are compiled-in Rust rather than an
@@ -346,6 +373,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// A platform view (RFC-0069 §2): an element whose OS view lives on the
     /// main thread and which Byard places but never draws.
@@ -365,6 +395,9 @@ pub enum RenderNode {
         slot: usize,
         /// The view instance this node was lowered inside, as on `Native`.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// An MSDF vector glyph, the `VectorIcon` intrinsic (RFC-0009 §1)
     /// routed to the `VectorMSDF` pipeline.
@@ -380,6 +413,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// A `Canvas`, the RFC-0020 programmatic drawing surface. A fixed-size
     /// leaf whose children are *shape commands*, not views: each render tick
@@ -408,6 +444,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// An `Overlay`, the RFC-0017 escape-hatch. Its children leave the normal
     /// layout flow and render in the overlay layer, above all main content and
@@ -505,6 +544,13 @@ impl RenderNode {
         }
     }
 }
+
+// RFC-0077 §2: the inspect record sits beside the tree, never inside it.
+// The one thing inspection added to `RenderNode` is a `uid` on the drawn
+// leaves that lacked one, and the enum is no larger for it: its size is set
+// by `Box`. This holds that, at the size it had before inspection existed.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RenderNode>() <= 312);
 
 /// A lowered reactive computation (see the module docs).
 pub(super) type Lowered = Box<dyn FnMut(&mut ReactiveCtx) -> Value>;
@@ -631,9 +677,9 @@ thread_local! {
 )]
 #[derive(Default)]
 pub struct Interpreter {
-    /// Evaluated container styles of the last layout walk, in build order,
-    /// while recording is on (see [`Interpreter::record_layout`]).
-    layout_records: Option<Vec<String>>,
+    /// What the last layout walk evaluated, while recording is on (see
+    /// [`Interpreter::record_layout`]).
+    layout_records: Option<record::Log>,
     ctx: ReactiveCtx,
     env: Env<'static>,
     next_target: u32,
@@ -646,6 +692,13 @@ pub struct Interpreter {
     /// `var` must keep its signal there too, or the state the reload kept is
     /// replaced by its initial value one step later.
     kept_vars: std::collections::HashSet<Symbol>,
+    /// The `var`s of user view instances, kept across a reload when asked
+    /// (`keep_instance_state`, RFC-0077 §7).
+    kept_state: kept_state::KeptState,
+    /// The `when`s drawn with a branch of a tool's choosing, by the start of
+    /// their span in the program (`force_when`, RFC-0078 §3). Empty in an
+    /// app, which then reads nothing more than the condition.
+    forced_whens: forced::ForcedWhens,
     /// The program's record types (`type Place = …`), by name.
     records: std::rc::Rc<super::shape::Records>,
     /// The declared type of each `var` whose type names a record, which is
@@ -1095,6 +1148,13 @@ pub struct Interpreter {
     /// The multiline fields drawn last render and where the pointer reaches
     /// them (RFC-0064): a wheel over one scrolls its text first.
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, editing::FieldHandle)>,
+    /// The code editors drawn last render (RFC-0079): a wheel over one
+    /// scrolls its text, ahead of anything around it.
+    wheel_code: Vec<(crate::interp::intrinsics::Rect, WheelHandler)>,
+    /// The code editors' views, measured widths and events to fire
+    /// (RFC-0079).
+    #[cfg(feature = "code-editor")]
+    code: std::rc::Rc<std::cell::RefCell<code_editor::CodeState>>,
     /// Live native-view instances (RFC-0039), indexed by a lowered element's
     /// `slot`. `None` once retired so slots stay stable without shifting.
     native_views: Vec<Option<NativeEntry>>,
@@ -1110,6 +1170,9 @@ pub struct Interpreter {
     /// Shared wake state for [`Wake`](byard_core::Wake) handles handed to
     /// native views in `attach`.
     wake_hub: std::sync::Arc<byard_core::relay::WakeHub>,
+    /// What the app shares with its native views, handed to each in
+    /// `attach` (RFC-0077 §7).
+    native_shared: byard_core::render::Shared,
     /// Per-tick wake flags for the interpreter.
     wake_state: WakeState,
     /// Native-view slots painted during the current surface's render walk.
@@ -1320,6 +1383,10 @@ pub struct Interpreter {
     /// RFC-0042: the accessibility tree being built by the paint walk, when
     /// the frame asked for one. Empty, and unallocated, otherwise.
     access: access::AccessScratch,
+    /// RFC-0077: where each element is written and the record of a frame's
+    /// elements, for an inspect tool. Off, and unallocated, unless the host
+    /// called [`enable_inspect`](Self::enable_inspect).
+    inspect: inspect::Inspect,
     /// The surfaces of a program with `Window`s (RFC-0068 §5). `None`, and
     /// nothing else of this feature built, for every program that has one
     /// window.
@@ -1366,6 +1433,7 @@ pub struct Interpreter {
 /// One mounted native view, its persistent-texture identity, and the wake slot
 /// its [`Wake`](byard_core::Wake) points to with a `Weak`.
 pub(super) struct NativeEntry {
+    contract: std::rc::Rc<super::intrinsics::Contract>,
     pub(super) view: Box<dyn byard_core::render::NativeView>,
     /// The view's identity, never reused: the engine scopes its persistent
     /// textures by it (RFC-0069 §10a), so a late notice cannot land in a view
@@ -1407,6 +1475,7 @@ pub(super) struct PlatformState {
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).
 pub(super) struct PlatformEntry {
+    contract: std::rc::Rc<super::intrinsics::Contract>,
     /// The id the main thread knows its OS view by.
     pub(super) id: PlatformViewId,
     /// The registered element name, as `byld` writes it.
@@ -1629,21 +1698,6 @@ fn deepest_rect_overlap(rects: &[[f32; 4]]) -> usize {
 }
 
 impl Interpreter {
-    /// Starts or stops recording the evaluated style of every `Box`, `Column`
-    /// and `Row` of each layout walk. A walk replaces the previous records.
-    pub fn record_layout(&mut self, on: bool) {
-        self.layout_records = on.then(Vec::new);
-    }
-
-    /// The records of the last layout walk, one line per container in build
-    /// order (children before their parent), or nothing when not recording.
-    pub fn take_layout_records(&mut self) -> Vec<String> {
-        self.layout_records
-            .as_mut()
-            .map(std::mem::take)
-            .unwrap_or_default()
-    }
-
     /// Creates an empty interpreter.
     #[must_use]
     pub fn new() -> Self {
@@ -1912,6 +1966,7 @@ impl Interpreter {
             self.set_surface_clocks(u64::from(ms));
         }
         self.fire_due_timers(u64::from(ms));
+        self.deliver_preview_replies(u64::from(ms));
     }
 
     /// Fixes the wall clock `now()` and `nowUtc()` read at `iso` (an ISO date
@@ -1942,6 +1997,12 @@ impl Interpreter {
     /// never remounts. Returns `true` if a cached asset matched `path`.
     pub fn invalidate_vector_asset(&mut self, path: &std::path::Path) -> bool {
         self.vector_jit.invalidate_path(path)
+    }
+
+    /// Sets what the app shares with its native views: each view mounted
+    /// after this can take a value of it in `attach` (RFC-0077 §7).
+    pub fn set_native_shared(&mut self, shared: byard_core::render::Shared) {
+        self.native_shared = shared;
     }
 
     /// Sets the project's directory, which a relative path given to `Image`
@@ -2048,7 +2109,9 @@ impl Interpreter {
         if self.main_hidden {
             return false;
         }
-        self.has_active_animations() || self.measure_fired
+        // RFC-0077 §4: an outline a tool asked for is drawn on a frame of its
+        // own, as nothing else would ask for one.
+        self.has_active_animations() || self.measure_fired || self.inspect.service.repaint
     }
 
     /// Whether work started on another thread, a vector field being
@@ -2057,6 +2120,18 @@ impl Interpreter {
     #[must_use]
     pub fn has_background_work(&self) -> bool {
         self.vector_jit.is_generating()
+    }
+
+    /// Whether evaluating again, with no input and no result to apply, would
+    /// give the frame just drawn: nothing moves, nothing is being made on
+    /// another thread, and no press is held that time alone could turn into a
+    /// long press.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        !self.needs_another_frame()
+            && !self.has_background_work()
+            && !self.router.is_pointer_pressed()
+            && !self.any_surface_pressed()
     }
 
     /// Waits, up to `timeout`, for the work [`has_background_work`] reports,
@@ -2108,7 +2183,15 @@ impl Interpreter {
                         return;
                     }
                 }
+                // An instance's, when instance state is kept.
+                if let Some(sig) = self.kept_take(name) {
+                    self.env.push(name.clone(), Value::Signal(sig));
+                    self.var_sigs.insert(name.clone(), sig);
+                    self.kept_note(name, sig);
+                    return;
+                }
                 let sig = self.define_typed_var(name.clone(), init, ty.as_ref());
+                self.kept_note(name, sig);
                 if let Some(ty) = ty
                     .as_ref()
                     .filter(|t| super::shape::names_a_record(t, &self.records))
@@ -2211,6 +2294,7 @@ impl Interpreter {
             initial = coerce_to(initial, ty);
         }
         let sig = self.ctx.create_signal(initial);
+        self.ctx.watch_signal(sig);
         self.env.push(name.clone(), Value::Signal(sig));
         self.var_sigs.insert(name, sig);
         sig
@@ -2232,6 +2316,14 @@ impl Interpreter {
     #[must_use]
     pub fn peek(&self, sig: SignalId) -> Value {
         self.ctx.peek_signal(sig)
+    }
+
+    /// Whether something asked for a frame through a [`byard_core::Wake`]
+    /// since the last one was drawn. Test-facing: the witness that an edit
+    /// made from another thread is drawn.
+    #[must_use]
+    pub fn has_pending_wake(&self) -> bool {
+        self.wake_hub.has_pending()
     }
 
     /// The number of nodes in the last-computed layout atlas, the direct
@@ -2285,6 +2377,7 @@ impl Interpreter {
         self.faults.clear();
         self.faults.follow(&mut self.ctx);
         self.reloads += 1;
+        self.kept_reload(matches!(kind, ReloadKind::ReactiveCompatible));
         let old = std::mem::take(&mut self.var_sigs);
         self.env = Env::new();
         // A reload replaces the program, so every continuation now names a
@@ -2366,18 +2459,6 @@ impl Interpreter {
             ..
         } = init
         {
-            // `() => { ... }` parses its block as a block literal, which is a
-            // parameterless lambda of its own (the `on_tap: { count++ }`
-            // form). The body to inline is the block, not a lambda that would
-            // only produce itself when called.
-            let body = match body.as_ref() {
-                Expr::Lambda {
-                    params: inner,
-                    body: block,
-                    ..
-                } if inner.is_empty() && matches!(block.as_ref(), Expr::Block(..)) => block,
-                other => other,
-            };
             self.define_callable(name, params.clone(), types.clone(), body);
         } else {
             self.define_let(name.clone(), init);
@@ -2584,6 +2665,8 @@ impl Interpreter {
         // RFC-0042: reads the frame's flag once. Every accessibility hook in
         // the walk below starts with the plain `bool` this leaves behind.
         self.access_begin(frame);
+        // RFC-0077 §3: the same for the inspect record.
+        self.inspect_begin(frame);
         // What hides a whole surface is written outside the tree it walks.
         if self.access.on && self.popup.a11y_hidden {
             self.access.hide();
@@ -2672,6 +2755,7 @@ impl Interpreter {
         self.placed.clear();
         self.scroll_parent = None;
         self.wheel_fields.clear();
+        self.wheel_code.clear();
         self.scroll_item_bounds.clear();
         // RFC-0039: where each native view ended up is re-recorded every
         // render, for the same reason the scroll targets are, a rect from two
@@ -2852,6 +2936,7 @@ impl Interpreter {
                 byard_core::atlas::layout::path_counters::snapshot(),
             ));
             self.access_end(frame);
+            self.inspect_end(frame);
             return;
         };
         // Drive layout with the shared text measurer so wrapping `Text` leaves
@@ -3029,6 +3114,7 @@ impl Interpreter {
         // hidden, not destroyed, so it keeps its state.
         self.finish_platform_frame(frame);
         self.access_end(frame);
+        self.inspect_end(frame);
         // RFC-0066: what drew this frame is what "was drawn" means for the
         // next one, so an `on enter` plays when an element comes back.
         if self.state_uses.enter {
@@ -3037,6 +3123,8 @@ impl Interpreter {
         }
 
         self.settle_text_editing();
+        #[cfg(feature = "code-editor")]
+        self.settle_code_editors();
 
         frame.set_atlas_paths(path_delta(
             paths_before,
@@ -3159,7 +3247,10 @@ impl Interpreter {
     /// is a warning with the span of what did it; the program has gone on with
     /// the answer it always gives.
     pub fn take_faults(&mut self) -> Vec<CompileError> {
-        self.faults.take()
+        let faults = self.faults.take();
+        // RFC-0077 §6: a tool that watches telemetry is told each one too.
+        self.inspect_send_faults(&faults);
+        faults
     }
 
     /// Lowers with `lower` an expression that may well be nothing.
@@ -3194,6 +3285,9 @@ impl Interpreter {
         }
         self.check_anchor_refs(view);
         self.check_font_families(view);
+        // RFC-0077 §2: the paths of this tree start at its root.
+        self.inspect_begin_tree(&view.name);
+        self.kept_begin_tree();
         // The root is outside every call, whatever the last lowering left.
         self.cur_inst = 0;
         self.ctx_chain = None;
@@ -3245,10 +3339,15 @@ impl Interpreter {
         // its parameters shadow whatever the last lowering left. An unset one
         // is the zero of its declared type, so a number is a number where a
         // number goes (`radius: v`) and a `Str` there is still the mismatch it
-        // should be; a type with no obvious zero stays `Unit`.
+        // should be; a type with no obvious zero stays `Unit`. One with a
+        // default has it, as in a call that leaves the parameter out.
         for param in &view.params {
             if another_view || self.env.lookup(&param.name).is_none() {
-                let unset = unset_param(param);
+                let unset = match self.standalone_default(param) {
+                    Some(scope) if param.bind => self.ctx.read_memo(scope),
+                    Some(scope) => Value::Memo(scope),
+                    None => unset_param(param),
+                };
                 // A binding is the caller's `var`, which the view writes:
                 // standalone it is a cell of its own, so a write to it is one.
                 let value = if param.bind {
@@ -3283,6 +3382,8 @@ impl Interpreter {
         if has_slots {
             self.slot_stack.pop();
         }
+        // RFC-0077 §5: the root view's bindings, for a tool to watch.
+        self.inspect_note_bindings(0, 0, &view.params);
         nodes
     }
 }
@@ -3368,5 +3469,38 @@ fn coerce_to(value: Value, ty: &Type) -> Value {
                 .collect(),
         ),
         (value, _) => value,
+    }
+}
+
+#[cfg(not(feature = "code-editor"))]
+impl Interpreter {
+    /// A `CodeEditor` in a build without the `code-editor` feature: it draws
+    /// nothing, and says once what is missing (RFC-0079 §8).
+    #[allow(clippy::too_many_arguments)]
+    fn render_code_editor(
+        &mut self,
+        attrs: &[crate::parser::ast::Attr],
+        _rect: crate::interp::intrinsics::Rect,
+        _hit_rect: crate::interp::intrinsics::Rect,
+        _bounds: crate::interp::intrinsics::Rect,
+        _elem_idx: Option<u32>,
+        _transform: byard_core::frame::Transform,
+        _opacity: f32,
+        _frame: &mut byard_core::frame::RenderFrame,
+    ) {
+        let Some(at) = attrs.iter().find(|a| a.name.as_str() == "document") else {
+            return;
+        };
+        let already = self.errors.iter().any(|e| {
+            matches!(e, CompileError::InvalidAttributeCombination { span, .. } if *span == at.span)
+        });
+        if !already {
+            self.errors.push(CompileError::InvalidAttributeCombination {
+                span: at.span,
+                message: "a `CodeEditor` needs byard's `code-editor` feature: \
+                          `byard = { features = [\"code-editor\"] }`"
+                    .to_string(),
+            });
+        }
     }
 }

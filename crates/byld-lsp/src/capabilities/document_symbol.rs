@@ -153,6 +153,50 @@ pub fn handle_document_symbol(doc: &Document) -> Option<DocumentSymbolResponse> 
         });
     }
 
+    // A preview is listed by the address it is drawn by, `View/name`, with
+    // its `answer` clauses under it.
+    for preview in &doc.parsed.previews {
+        let range = doc.line_index.span_to_range(&doc.content, preview.span);
+        let selection_range = doc
+            .line_index
+            .span_to_range(&doc.content, preview.name_span);
+        let answers: Vec<DocumentSymbol> = preview
+            .answers
+            .iter()
+            .map(|answer| {
+                let range = doc.line_index.span_to_range(&doc.content, answer.span);
+                #[allow(deprecated)]
+                DocumentSymbol {
+                    name: format!("answer {}.{}", answer.controller, answer.method),
+                    detail: Some("Answer".to_string()),
+                    kind: SymbolKind::METHOD,
+                    tags: None,
+                    deprecated: None,
+                    range,
+                    selection_range: doc
+                        .line_index
+                        .span_to_range(&doc.content, answer.target_span),
+                    children: None,
+                }
+            })
+            .collect();
+        #[allow(deprecated)]
+        symbols.push(DocumentSymbol {
+            name: format!("{}/{}", preview.call.name, preview.name),
+            detail: Some("Preview".to_string()),
+            kind: SymbolKind::OBJECT,
+            tags: None,
+            deprecated: None,
+            range,
+            selection_range,
+            children: if answers.is_empty() {
+                None
+            } else {
+                Some(answers)
+            },
+        });
+    }
+
     Some(DocumentSymbolResponse::Nested(symbols))
 }
 

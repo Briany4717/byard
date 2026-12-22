@@ -19,6 +19,7 @@
 //! | `dialogs` | off | the open and save panels of [`System`] (`rfd`) |
 //! | `notifications` | off | the XDG notification portal client behind `System.notify` (Linux) |
 
+mod contracts;
 #[cfg(feature = "net")]
 pub mod http;
 #[cfg(feature = "json")]
@@ -31,6 +32,7 @@ mod linux_portal;
 #[cfg(feature = "storage")]
 pub mod store;
 pub mod system;
+pub use contracts::interfaces;
 
 #[cfg(feature = "net")]
 pub use http::Http;
@@ -104,6 +106,55 @@ pub fn provided_names() -> Vec<&'static str> {
 #[must_use]
 pub fn is_reserved(name: &str) -> bool {
     RESERVED_NAMES.contains(&name)
+}
+
+/// One method of a built-in capability, as `byard check` holds a call to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapabilityMethod {
+    /// The name a view calls it by.
+    pub name: &'static str,
+    /// How many arguments a call has to give.
+    pub least: usize,
+    /// How many it may give.
+    pub most: usize,
+}
+
+/// Names and arities derived from the capability interfaces.
+#[must_use]
+pub fn methods_of(name: &str) -> &'static [CapabilityMethod] {
+    use crate::bridge::contract::TypeRef;
+    use std::sync::LazyLock;
+    static METHODS: LazyLock<Vec<(&str, Vec<CapabilityMethod>)>> = LazyLock::new(|| {
+        RESERVED_NAMES
+            .iter()
+            .filter_map(|name| {
+                let api = contracts::descriptor(name)?;
+                let methods = api
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        let most = m.params.len();
+                        let least = most
+                            - usize::from(
+                                m.params
+                                    .last()
+                                    .is_some_and(|p| matches!(p.ty, TypeRef::Optional(_))),
+                            );
+                        CapabilityMethod {
+                            name: m.name,
+                            least,
+                            most,
+                        }
+                    })
+                    .collect();
+                Some((api.name, methods))
+            })
+            .collect()
+    });
+    METHODS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(&[], |(_, methods)| methods)
 }
 
 /// The stream method names exposed by the built-in capability `name`, so
@@ -206,6 +257,44 @@ mod tests {
         registered.sort_unstable();
         provided.sort_unstable();
         assert_eq!(registered, provided);
+    }
+
+    #[test]
+    fn every_method_listed_for_a_capability_is_one_it_answers() {
+        // A list is no URL, key, path or record, so every method that would do
+        // something refuses it, and `keys` and `stringify` only read.
+        let Ok(runtime) = tokio::runtime::Runtime::new() else {
+            panic!("a runtime starts");
+        };
+        let registry = default_registry("test");
+        for name in provided_names() {
+            assert!(!methods_of(name).is_empty(), "`{name}` lists its methods");
+            let Some(capability) = registry.id_of(name).and_then(|id| registry.get(id)) else {
+                panic!("`{name}` is provided");
+            };
+            let Some(descriptor) = capability.descriptor() else {
+                panic!("missing {name} descriptor");
+            };
+            let described = crate::bridge::contract::Interface::of(descriptor).unwrap();
+            assert_eq!(described.name, name);
+            assert!(interfaces().contains(&described));
+            assert_eq!(described.methods.len(), methods_of(name).len());
+            for method in methods_of(name) {
+                let args = vec![crate::bridge::HostValue::List(Vec::new()); method.most];
+                let reply = runtime.block_on(capability.invoke(method.name, args));
+                let kind = reply.as_ref().err().and_then(|e| e.field("kind"));
+                assert_ne!(
+                    kind,
+                    Some(&crate::bridge::HostValue::Str("unknown_method".into())),
+                    "`{name}` has no method `{}`",
+                    method.name
+                );
+            }
+            let unknown = runtime.block_on(capability.invoke("noSuchMethod", Vec::new()));
+            assert!(unknown.is_err(), "`{name}` answered a method it has not");
+        }
+        // Reserved with no controller behind it, and an app's own.
+        assert!(methods_of("Timer").is_empty() && methods_of("Stockroom").is_empty());
     }
 
     #[test]

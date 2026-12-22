@@ -110,6 +110,7 @@ fn builtin(name: &str, value: Expr, at: Span) -> Expr {
             name: None,
             value,
             bind: false,
+            span: at,
         }],
         span: at,
     }

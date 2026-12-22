@@ -65,7 +65,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use byard_core::Census;
-use byard_core::telemetry::{SampleBlock, scope_name};
+use byard_core::telemetry::SampleBlock;
 
 use crate::style::{Glyphs, Palette, display_width, glyphs, palette};
 
@@ -89,8 +89,6 @@ const MIN_WIDTH: usize = 24;
 /// Repaint cadence. Fast enough to read an fps change, slow enough that the
 /// write is invisible (≈ 120 bytes × 10/s).
 const REPAINT_INTERVAL: Duration = Duration::from_millis(100);
-/// The scope whose duration *is* the idle half of a frame.
-const IDLE_SCOPE: &str = "present.acquire";
 
 // ── The painter: the only thing that writes to the terminal ────────────────
 
@@ -290,9 +288,9 @@ pub struct Fields {
     pub animating: bool,
     /// Redraws in the last measured interval.
     pub fps: u32,
-    /// Frame time minus [`IDLE_SCOPE`], what the engine actually did.
+    /// Frame time minus [`IDLE_SCOPE`](byard_core::telemetry::dev::IDLE_SCOPE), what the engine actually did.
     pub work_ns: u64,
-    /// [`IDLE_SCOPE`], what the display made it wait.
+    /// [`IDLE_SCOPE`](byard_core::telemetry::dev::IDLE_SCOPE), what the display made it wait.
     pub idle_ns: u64,
     /// Box-class draw instances in the last published frame.
     pub instances: usize,
@@ -880,59 +878,15 @@ fn resolve_width() -> usize {
         .unwrap_or(DEFAULT_WIDTH)
 }
 
-/// The idle half of a frame: the wall time the display made the engine wait.
-///
-/// Shared with the non-TTY summary in `dev.rs` so both readouts split the frame
-/// the same way. Two places computing "idle" from two definitions is how a
-/// profiler ends up disagreeing with itself.
-#[must_use]
-pub fn idle_ns(logic: &SampleBlock, render: &SampleBlock) -> u64 {
-    sum_scope(logic, IDLE_SCOPE) + sum_scope(render, IDLE_SCOPE)
-}
-
-/// The work half of a frame: the **longer** of the two threads' non-idle
-/// totals, not their sum.
-///
-/// The logic and render threads run concurrently. Adding their totals reports
-/// 20 ms of work inside a 16 ms frame, the same double count RFC-0030 §I2
-/// exists to prevent between nested scopes, one level up between threads. And
-/// taking only the render thread's would hide the interpreter entirely, which
-/// is the number a developer is usually looking for.
-///
-/// The frame is late when *either* thread overruns, so the pipeline's critical
-/// path is the honest single figure: it moves when the interpreter gets slower
-/// and when the encoder does, and it never claims more work than the frame
-/// contained.
-///
-/// **App-owned only** (RFC-0030 §V4 / the self-accounting erratum). This is the
-/// headline number a developer optimises their app against, so it must not move
-/// when they open the HUD: `work` climbing by two milliseconds the moment you
-/// ask to see it is the observer effect reported as an app regression. The dev
-/// runner's own cost is a separate, displayed figure, never a silent addend
-/// here.
-#[must_use]
-pub fn work_ns(logic: &SampleBlock, render: &SampleBlock, idle_ns: u64) -> u64 {
-    let app = |b: &SampleBlock| b.owner_total_ns(byard_core::telemetry::Owner::App);
-    app(logic).max(app(render).saturating_sub(idle_ns))
-}
-
-/// Total inclusive time of every depth-0, app-owned sample naming `scope`.
-fn sum_scope(block: &SampleBlock, scope: &str) -> u64 {
-    block
-        .samples
-        .iter()
-        .filter(|s| {
-            s.depth() == 0
-                && s.owner() == byard_core::telemetry::Owner::App
-                && scope_name(s.scope) == Some(scope)
-        })
-        .map(byard_core::telemetry::Sample::duration_ns)
-        .sum()
-}
+/// How a frame splits into work and the wait the display imposed: computed in
+/// `byard-core`, so the statusline, the HUD, the non-TTY summary and an
+/// attached inspect tool split it the same way (RFC-0077 §6).
+pub use byard_core::telemetry::dev::{idle_ns, work_ns};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use byard_core::telemetry::dev::IDLE_SCOPE;
 
     const BUDGET: u64 = 16_667_000;
 

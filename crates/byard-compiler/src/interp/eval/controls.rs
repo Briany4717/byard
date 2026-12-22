@@ -9,8 +9,9 @@
 
 use super::Interpreter;
 use super::paint::dim_alpha;
-use crate::interp::env::Value;
-use crate::parser::ast::{Attr, AttrKind};
+use crate::interp::env::{SignalId, Value};
+use crate::interp::reactive::ReactiveCtx;
+use crate::parser::ast::{Attr, AttrKind, Expr};
 
 /// Decimal places a `Slider` without an explicit `step` quantises its value to.
 ///
@@ -50,6 +51,34 @@ fn step_decimals(step: f64) -> i32 {
 fn round_to_decimals(val: f64, decimals: i32) -> f64 {
     let factor = 10f64.powi(decimals);
     (val * factor).round() / factor
+}
+
+/// A step a value can be moved by: zero and less are none.
+fn usable(step: Option<f64>) -> Option<f64> {
+    step.filter(|step| step.is_finite() && *step > 0.0)
+}
+
+/// The value a `Slider` takes when it is asked for `raw`: the nearest of its
+/// steps, or one readable without them (`SLIDER_DEFAULT_DECIMALS`), and never
+/// outside its range, which the steps may not divide.
+fn slider_value(raw: f64, (min, max): (f64, f64), step: Option<f64>) -> f64 {
+    let (low, high) = if min <= max { (min, max) } else { (max, min) };
+    let near = match usable(step) {
+        Some(step) => round_to_decimals((raw / step).round() * step, step_decimals(step)),
+        None => round_to_decimals(raw, SLIDER_DEFAULT_DECIMALS),
+    };
+    near.max(low).min(high)
+}
+
+/// Writes a slider's value to its `var`, which stays of the type it is: an
+/// `Int` takes the nearest whole number.
+fn write_number(ctx: &mut ReactiveCtx, sig: SignalId, value: f64) {
+    #[allow(clippy::cast_possible_truncation)]
+    let value = match ctx.peek_signal(sig) {
+        Value::Int(_) => Value::Int(value.round() as i64),
+        _ => Value::Float(value),
+    };
+    ctx.write_signal(sig, value);
 }
 
 /// Pushes a single rounded stroke quad from `a` to `b` of thickness `t`,
@@ -92,31 +121,9 @@ fn push_stroke_quad(
 impl Interpreter {
     /// Resolves the `bind:` or `value:` attribute of a value widget to a
     /// `SignalId`. Returns `None` if no such attribute exists or it doesn't
-    /// name a `var`.
-    pub(super) fn resolve_bind_sig(&self, attrs: &[Attr]) -> Option<super::env::SignalId> {
-        use crate::parser::ast::Expr;
-        for attr in attrs {
-            if matches!(attr.name.as_str(), "bind" | "value") {
-                match &attr.kind {
-                    AttrKind::Prop {
-                        value: Expr::Ident(name, _),
-                    } => {
-                        if let Some(super::env::Value::Signal(sig)) = self.env.lookup(name) {
-                            return Some(*sig);
-                        }
-                    }
-                    // `bind: theme.dark` binds a toggle straight to the reactive
-                    // scheme flag (RFC-0022 §1), tapping it recolors the tree.
-                    AttrKind::Prop { value } => {
-                        if let Some(sig) = self.resolve_theme_scheme_target(value) {
-                            return Some(sig);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        None
+    /// name a place that can be written.
+    pub(super) fn resolve_bind_sig(&mut self, attrs: &[Attr]) -> Option<SignalId> {
+        self.first_bound(attrs, &["bind", "value"])
     }
 
     /// Resolves *only* the `bind:` attribute of a `RadioButton` (RFC-0018) to the
@@ -124,21 +131,49 @@ impl Interpreter {
     /// `value:`, for a radio, `value` is the button's literal identity string,
     /// not a signal binding. Returns `None` if `bind:` is absent or doesn't name
     /// a `var`.
-    pub(super) fn resolve_group_bind_sig(&self, attrs: &[Attr]) -> Option<super::env::SignalId> {
-        use crate::parser::ast::Expr;
-        for attr in attrs {
-            if attr.name.as_str() == "bind" {
-                if let AttrKind::Prop {
-                    value: Expr::Ident(name, _),
-                } = &attr.kind
-                {
-                    if let Some(super::env::Value::Signal(sig)) = self.env.lookup(name) {
-                        return Some(*sig);
-                    }
-                }
+    pub(super) fn resolve_group_bind_sig(&mut self, attrs: &[Attr]) -> Option<SignalId> {
+        self.first_bound(attrs, &["bind"])
+    }
+
+    fn first_bound(&mut self, attrs: &[Attr], names: &[&str]) -> Option<SignalId> {
+        attrs.iter().find_map(|attr| match &attr.kind {
+            AttrKind::Prop { value } if names.contains(&attr.name.as_str()) => {
+                self.bound_signal(value)
             }
+            _ => None,
+        })
+    }
+
+    /// The signal a control bound to `target` reads and writes: a `var`'s or a
+    /// binding's, the scheme flag of `theme.dark` (RFC-0022 §1), a store's, or
+    /// a field of the record one of those holds (`form.name`).
+    fn bound_signal(&mut self, target: &Expr) -> Option<SignalId> {
+        let mut names = Vec::new();
+        let mut at = target;
+        let whole = loop {
+            match at {
+                Expr::Ident(name, _) => match self.env.lookup(name) {
+                    Some(Value::Signal(sig)) => break *sig,
+                    _ => return None,
+                },
+                Expr::Member { base, field, .. } => {
+                    if let Some(sig) = self
+                        .resolve_theme_scheme_target(at)
+                        .or_else(|| self.store_signal(base, field))
+                    {
+                        break sig;
+                    }
+                    names.push(field.as_str());
+                    at = base;
+                }
+                _ => return None,
+            }
+        };
+        if names.is_empty() {
+            return Some(whole);
         }
-        None
+        names.reverse();
+        self.ctx.field_signal(whole, names.join("."))
     }
 
     /// Resolves the attribute `name`'s value to a writable `var`'s `SignalId`
@@ -150,7 +185,6 @@ impl Interpreter {
         attrs: &[Attr],
         name: &str,
     ) -> Option<super::env::SignalId> {
-        use crate::parser::ast::Expr;
         for attr in attrs {
             if attr.name.as_str() == name {
                 if let AttrKind::Prop {
@@ -618,6 +652,15 @@ impl Interpreter {
         }
     }
 
+    /// The `step` of a `Slider`, which on an `Int` is a whole one at least.
+    pub(super) fn slider_step(&mut self, attrs: &[Attr], bound: Option<SignalId>) -> Option<f64> {
+        let step = self.eval_float_prop(attrs, "step");
+        match bound.map(|sig| self.ctx.peek_signal(sig)) {
+            Some(Value::Int(_)) => Some(step.unwrap_or(1.0).max(1.0)),
+            _ => step,
+        }
+    }
+
     /// Renders a `Slider` widget: track + fill + thumb, and registers
     /// PointerDown + PointerDrag handlers to write the value.
     #[allow(clippy::too_many_arguments)]
@@ -639,7 +682,7 @@ impl Interpreter {
         // visual layout (track/fill/thumb), where the noise is invisible.
         let min_f = self.eval_float_prop(attrs, "min").unwrap_or(0.0);
         let max_f = self.eval_float_prop(attrs, "max").unwrap_or(1.0);
-        let step_f = self.eval_float_prop(attrs, "step");
+        let step_f = self.slider_step(attrs, bound_sig);
         let min = min_f as f32;
         let max = max_f as f32;
         let cur_val = bound_sig.map_or(min, |s| match self.ctx.peek_signal(s) {
@@ -719,14 +762,7 @@ impl Interpreter {
                         let t = ((f64::from(pos.0) - f64::from(track_x)) / f64::from(track_w))
                             .clamp(0.0, 1.0);
                         let raw = min + t * (max - min);
-                        // Quantise so the value never carries more decimals than
-                        // the step (or, with no step, a readable default), see
-                        // `step_decimals`/`SLIDER_DEFAULT_DECIMALS`.
-                        let val = match step {
-                            Some(s) => round_to_decimals((raw / s).round() * s, step_decimals(s)),
-                            None => round_to_decimals(raw, SLIDER_DEFAULT_DECIMALS),
-                        };
-                        ctx.write_signal(sig, Value::Float(val));
+                        write_number(ctx, sig, slider_value(raw, (min, max), step));
                     })
                 };
             // RFC-0063 §3: what the element wrote runs too, and for the kinds
@@ -757,20 +793,28 @@ impl Interpreter {
             // Change write-back (RFC-0003 E1), as the other value widgets
             // have: the way a value set from outside the pointer, an
             // assistive technology (RFC-0042), reaches the `var`.
-            let change = self.composed(
-                attrs,
-                "change",
-                super::events::EventKind::Change,
-                rect,
-                super::events::write_back_action(sig),
-            );
+            let (low, high) = if min_f <= max_f {
+                (min_f, max_f)
+            } else {
+                (max_f, min_f)
+            };
+            let set: super::events::Action = Box::new(move |ctx, payload| {
+                #[allow(clippy::cast_precision_loss)]
+                let asked = match payload {
+                    Some(Value::Float(asked)) => *asked,
+                    Some(Value::Int(asked)) => *asked as f64,
+                    _ => return,
+                };
+                write_number(ctx, sig, asked.clamp(low, high));
+            });
+            let change =
+                self.composed(attrs, "change", super::events::EventKind::Change, rect, set);
             self.router
                 .on(idx, hit_rect, super::events::EventKind::Change, change);
 
             // Arrow keys step the value while it has focus (WAI-ARIA slider
             // pattern): by `step:`, or a tenth of the range without one.
-            let key_step = step_f.unwrap_or((max_f - min_f) / 10.0);
-            let decimals = step_f.map_or(SLIDER_DEFAULT_DECIMALS, step_decimals);
+            let key_step = usable(step_f).unwrap_or((max_f - min_f) / 10.0);
             let arrows: super::events::Action = Box::new(move |ctx, payload| {
                 let Some(Value::Str(key)) = payload else {
                     return;
@@ -786,8 +830,8 @@ impl Interpreter {
                     Value::Int(n) => n as f64,
                     _ => min_f,
                 };
-                let next = (current + direction * key_step).clamp(min_f, max_f);
-                ctx.write_signal(sig, Value::Float(round_to_decimals(next, decimals)));
+                let next = current + direction * key_step;
+                write_number(ctx, sig, slider_value(next, (min_f, max_f), step_f));
             });
             let arrows = self.composed(
                 attrs,
@@ -810,5 +854,84 @@ impl Interpreter {
             self.register_event_attrs(attrs, hit_rect, rect, elem_idx);
             self.register_focusable(attrs, hit_rect, elem_idx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::Span;
+    use crate::symbol::Symbol;
+
+    #[test]
+    fn slider_value_clamps_stepped_bounds() {
+        assert_eq!(
+            slider_value(1.0, (0.0, 1.0), Some(0.4)).to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            slider_value(0.0, (0.0, 1.0), Some(0.4)).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            slider_value(6.0, (1.0, 6.0), Some(4.0)).to_bits(),
+            6.0_f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn slider_value_ignores_non_usable_steps() {
+        for bad in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                slider_value(0.12345, (0.0, 1.0), Some(bad)).to_bits(),
+                0.123_f64.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn slider_value_handles_inverted_bounds() {
+        assert_eq!(
+            slider_value(1.0, (1.0, 0.0), Some(0.4)).to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            slider_value(-0.5, (1.0, 0.0), Some(0.4)).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            slider_value(1.5, (1.0, 0.0), Some(0.4)).to_bits(),
+            1.0_f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn write_number_preserves_signal_type() {
+        let mut ctx = ReactiveCtx::new();
+        let int_sig = ctx.create_signal(Value::Int(0));
+        let float_sig = ctx.create_signal(Value::Float(0.0));
+
+        write_number(&mut ctx, int_sig, 2.6);
+        assert_eq!(ctx.peek_signal(int_sig), Value::Int(3));
+
+        write_number(&mut ctx, float_sig, 2.6);
+        assert_eq!(ctx.peek_signal(float_sig), Value::Float(2.6));
+    }
+
+    #[test]
+    fn slider_step_enforces_whole_step_for_int_signal() {
+        let mut interp = Interpreter::new();
+        let int_sig = interp.ctx.create_signal(Value::Int(0));
+        assert_eq!(interp.slider_step(&[], Some(int_sig)), Some(1.0));
+
+        let step_attr = Attr {
+            name: Symbol::intern("step"),
+            axis: None,
+            kind: AttrKind::Prop {
+                value: Expr::FloatLit(0.25, Span::new(0, 0)),
+            },
+            span: Span::new(0, 0),
+        };
+        assert_eq!(interp.slider_step(&[step_attr], Some(int_sig)), Some(1.0));
     }
 }

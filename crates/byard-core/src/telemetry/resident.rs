@@ -633,6 +633,32 @@ fn parse_status_kb(status: &str, prefix: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// Whether this process runs the test `name` of this module and nothing
+    /// else. When it does not, a process that does is run here, and must pass.
+    ///
+    /// The allocator and the pages of the process belong to every test of this
+    /// binary, so one that measures them does it where no other test runs.
+    fn runs_alone(name: &str) -> bool {
+        const PROBE: &str = "BYARD_RESIDENT_PROBE";
+        if std::env::var_os(PROBE).is_some() {
+            return true;
+        }
+        let path = format!("telemetry::resident::tests::{name}");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &path, "--test-threads=1", "--nocapture"])
+            .env(PROBE, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(stdout.contains("1 passed"), "the probe did not run");
+        false
+    }
+
     /// After a large mmapped block is freed, a smaller one past 128 KiB is
     /// still served by `mmap`, not from an arena that would keep its pages.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -644,32 +670,9 @@ mod tests {
         }
         /// glibc's chunk header flag for a block that has its own mapping.
         const IS_MMAPPED: usize = 0x2;
-        const PROBE: &str = "BYARD_HEAP_THRESHOLD_PROBE";
-        // The allocator is shared by every test in this binary, and one that
-        // freed a large block before the threshold was fixed leaves free arena
-        // chunks a 512 KiB request can be served from. Measure in a process of
-        // its own that runs nothing else.
-        if std::env::var_os(PROBE).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "telemetry::resident::tests::a_freed_large_block_does_not_raise_the_mmap_threshold",
-                    "--test-threads=1",
-                    "--nocapture",
-                ])
-                .env(PROBE, "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert!(
-                String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-                "the probe did not run"
-            );
+        // A test that freed a large block before the threshold was fixed leaves
+        // free arena chunks a 512 KiB request can be served from.
+        if !runs_alone("a_freed_large_block_does_not_raise_the_mmap_threshold") {
             return;
         }
         // SAFETY: glibc keeps each block's size and flags in the word just
@@ -699,6 +702,9 @@ mod tests {
 
     #[test]
     fn resident_bytes_reports_live_process_footprint() {
+        if !runs_alone("resident_bytes_reports_live_process_footprint") {
+            return;
+        }
         let initial = resident_bytes().expect("resident_bytes is supported on this OS");
         assert!(initial > 0);
 

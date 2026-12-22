@@ -8,6 +8,7 @@
 //! lockfile in `~/.byard/cache`), plus the content-hashed lockfile that makes
 //! builds reproducible.
 
+use byard_compiler::resolve::ViewDeclaration;
 use std::collections::BTreeMap;
 
 use crate::error::{ProjectError, ResolveError};
@@ -16,7 +17,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Lowercase hex encoding of `bytes` (avoids a `format!`-per-byte allocation).
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s
@@ -70,6 +71,11 @@ pub fn package_checksum(root: &Path) -> Result<String, ProjectError> {
         files.push(("byard.toml".to_string(), manifest));
     }
     for (rel, path) in declared_assets(root)? {
+        if !files.iter().any(|(r, _)| *r == rel) {
+            files.push((rel, path));
+        }
+    }
+    for (rel, path) in collect_controller_files(root)? {
         if !files.iter().any(|(r, _)| *r == rel) {
             files.push((rel, path));
         }
@@ -171,6 +177,7 @@ pub fn publishable_files(root: &Path) -> Result<Vec<(String, PathBuf)>, ProjectE
         files.push(("byard.toml".to_string(), root.join("byard.toml")));
     }
     files.extend(declared_assets(root)?);
+    files.extend(collect_controller_files(root)?);
     let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
         .map_err(|e| ProjectError::io(root, e))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -239,6 +246,29 @@ fn is_licence_name(name: &str) -> bool {
     ["LICENSE", "LICENCE", "COPYING", "OFL", "NOTICE"]
         .iter()
         .any(|p| upper.starts_with(p))
+}
+
+/// Collects `(relative path, absolute path)` for every `.json` file directly
+/// under `root/controllers/`, sorted for determinism. Returns an empty list
+/// when the directory does not exist.
+fn collect_controller_files(root: &Path) -> Result<Vec<(String, PathBuf)>, ProjectError> {
+    let dir = root.join(crate::controllers::DIR);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = std::fs::read_dir(&dir).map_err(|e| ProjectError::io(&dir, e))?;
+    let mut out = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| ProjectError::io(&dir, e))?.path();
+        if !path.is_file() || path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            out.push((format!("{}/{name}", crate::controllers::DIR), path));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// Collects `(relative path, absolute path)` for every `.byd` under `root`
@@ -1115,6 +1145,9 @@ pub fn fetch_registry(registry: &Registry, entry: &IndexEntry) -> Result<PathBuf
 /// manifest for transitive deps. Roots are memoized so a diamond dependency
 /// loads once.
 pub struct FsProvider {
+    /// The first controller file that could not be read, for [`resolve_project`].
+    broken_controller: Option<ProjectError>,
+    declarations: Vec<ViewDeclaration>,
     /// Package name → resolved root directory.
     roots: BTreeMap<String, PathBuf>,
     /// Root project directory (declarer of the root `[dependencies]`).
@@ -1133,6 +1166,8 @@ impl FsProvider {
         Self {
             roots: BTreeMap::new(),
             project_root: manifest.project_root.clone(),
+            declarations: manifest.declared_views(),
+            broken_controller: None,
             project_deps: manifest.dependencies.clone(),
             lock,
         }
@@ -1191,6 +1226,28 @@ impl FsProvider {
 }
 
 impl PackageProvider for FsProvider {
+    fn controllers(
+        &mut self,
+        package: &str,
+    ) -> Result<byard_compiler::resolve::Controllers, String> {
+        let root = if package == ROOT_PACKAGE {
+            &self.project_root
+        } else {
+            self.roots
+                .get(package)
+                .ok_or_else(|| format!("missing package {package}"))?
+        };
+        crate::controllers::load(root).map_err(|error| {
+            let message = error.to_string();
+            self.broken_controller.get_or_insert(error);
+            message
+        })
+    }
+
+    fn declarations(&self) -> &[crate::manifest::ViewDeclaration] {
+        &self.declarations
+    }
+
     /// The compiler's resolver reports a package it cannot get as text, in a
     /// diagnostic of its own, so the typed error is rendered here at the
     /// boundary.
@@ -1358,36 +1415,6 @@ pub fn project_source_files(manifest: &Manifest) -> Result<Vec<SourceFile>, Proj
         .collect()
 }
 
-/// Declares the elements `manifest`'s `[native_views]` names: the ones the
-/// app's Rust half draws. An app has registered the real ones by now and these
-/// change nothing; a tool that cannot link that Rust gets a stand-in for each,
-/// so the program still means what it says. A name already registered is left
-/// alone, so a second call is harmless.
-pub fn declare_native_views(manifest: &Manifest) {
-    for view in &manifest.native_views {
-        byard_core::render::registry::declare(
-            &view.name,
-            &view.props,
-            &view.events,
-            &view.commands,
-        );
-    }
-}
-
-/// Declares the elements `manifest`'s `[platform_views]` names (RFC-0069 §2):
-/// the OS views the app hosts. As `declare_native_views`, an app that
-/// registered the real ones is left alone, and a tool gets a stand-in.
-pub fn declare_platform_views(manifest: &Manifest) {
-    for view in &manifest.platform_views {
-        byard_core::render::platform::declare(
-            &view.name,
-            &view.props,
-            &view.events,
-            &view.commands,
-        );
-    }
-}
-
 /// Resolves the whole program for `manifest`: project sources + dependencies.
 /// The shared entry point `byard check` and `byard dev` both use, so the two
 /// commands can never disagree about what the program *is*.
@@ -1397,8 +1424,6 @@ pub fn resolve_project(
     let lock = Lockfile::read(&manifest.project_root)?;
     let mut provider = FsProvider::new(manifest, lock);
     let files = project_source_files(manifest)?;
-    declare_native_views(manifest);
-    declare_platform_views(manifest);
     let program = if manifest.library {
         byard_compiler::resolve::resolve_library_in(
             &manifest.name,
@@ -1409,6 +1434,10 @@ pub fn resolve_project(
     } else {
         byard_compiler::resolve::resolve_program_in(files, &mut provider, manifest.edition)
     };
+    // The error names the line of the JSON, which no span of a view does.
+    if let Some(error) = provider.broken_controller.take() {
+        return Err(error);
+    }
     // Every view carries the edition the manifest names.
     Ok((program, provider))
 }

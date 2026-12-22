@@ -1,0 +1,31 @@
+// `Slider`: its range, its steps and what it is bound to.
+//# slide: 0 0.31
+//# slide: 1 0.5
+//# slide: 1 1.0
+//# slide: 2 0.77
+//# slide: 3 0.5
+//# slide: 4 0.62
+//# tap: Wider
+//# slide: 0 1.0
+View Main() {
+    var plain = 0.2
+    var stepped = 0.0
+    var wide = 50.0
+    var high = 10.0
+    var off = 0.5
+    Column {
+        Slider #[bind: plain, max: high]
+        Slider #[bind: stepped, min: -1.0, max: 1.0, step: 0.25, width: 300]
+        Slider #[bind: wide, min: 10.0, max: 90.0, step: 5.0, height: 24, bg: 0x884422]
+        Slider #[bind: off, disabled: true]
+        Level("x")
+        Button("Wider") => high += 7.5
+        Text("{plain} {stepped} {wide} {off}")
+    }
+}
+
+View Level(name: Str) {
+    var level = 1.0
+    Slider #[bind: level, min: 1.0, max: 3.0, step: 0.5]
+    Text("{name} {level}")
+}

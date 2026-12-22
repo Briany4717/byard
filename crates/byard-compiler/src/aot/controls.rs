@@ -1,0 +1,601 @@
+//! Editable controls (`TextField`, `Toggle`, `Checkbox`, `Slider`) lowered to
+//! plain-data nodes and typed `View::input` arms matching the interpreter.
+
+use super::action::{Place, write_target};
+use super::expr::{Kind, ValType};
+use super::flow::Flow;
+use super::layout::{prop, put};
+use super::{Bindings, Failure, Lower, ScopeKind};
+use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, StrPart};
+use crate::symbol::Symbol;
+use std::fmt::Write as _;
+
+#[derive(Clone, Copy)]
+pub(super) enum ControlKind {
+    TextField,
+    Toggle,
+    Slider,
+}
+
+pub(super) struct ControlCode {
+    pub(super) kind: ControlKind,
+    pub(super) dynamic: bool,
+    pub(super) code: String,
+    pub(super) submit: String,
+}
+
+fn place_code<'a>(place: &'a Place, x: &'a super::expr::Expressions<'_>) -> &'a str {
+    match place {
+        Place::Slot(val) => x.code(*val),
+        Place::Field(text) => text.as_str(),
+    }
+}
+
+impl<'a> Lower<'a> {
+    pub(super) fn control(
+        &mut self,
+        el: &'a ElementNode,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        if !el.content.is_empty()
+            || el.action.is_some()
+            || el.anchor_name.is_some()
+            || !el.children.is_empty()
+        {
+            return Err((
+                el.span,
+                "expected a control without content arguments, children, action or anchor",
+            ));
+        }
+        match el.name.as_str() {
+            "TextField" => self.lower_text_field(el, env),
+            "Toggle" => self.lower_toggle(el, env, false),
+            "Checkbox" => self.lower_toggle(el, env, true),
+            "Slider" => self.lower_slider(el, env),
+            _ => Err((el.span, "unsupported native control")),
+        }
+    }
+
+    fn resolve_bind(
+        &self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<(Place, ValType), Failure> {
+        let expr = prop(attr)?;
+        let Some((root, None, fields)) = write_target(expr) else {
+            return Err((
+                expr.span(),
+                "bind target must be writable state or a record field",
+            ));
+        };
+        let (place, ty) = self.resolve_place(env, root, &fields, expr.span())?;
+        if ty.optional {
+            return Err((expr.span(), "bind target cannot be optional"));
+        }
+        Ok((place, ty))
+    }
+
+    fn compile_bool_prop(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+        let expr = prop(attr)?;
+        let val = self.expressions.compile_in(expr, &env.values, None)?;
+        if val.optional || val.kind != Kind::Bool {
+            return Err((attr.span, "expected a boolean property"));
+        }
+        Ok(format!("({})", self.expressions.code(val)))
+    }
+
+    fn compile_f64_prop(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+        let expr = prop(attr)?;
+        let val =
+            self.expressions
+                .compile_in(expr, &env.values, Some(ValType::plain(Kind::Float)))?;
+        let val = self
+            .expressions
+            .coerce(val, Some(ValType::plain(Kind::Float)));
+        if val.optional || val.kind != Kind::Float {
+            return Err((attr.span, "expected a numeric property"));
+        }
+        Ok(format!("({})", self.expressions.code(val)))
+    }
+
+    fn compile_placeholder(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let expr = prop(attr)?;
+        let mut args = String::new();
+        let mut count = 0usize;
+        if let Expr::StrLit(items, _) = expr {
+            for item in items {
+                if count > 0 {
+                    args.push_str(", ");
+                }
+                match item {
+                    StrPart::Text(text) => {
+                        let _ = write!(args, "{text:?}");
+                    }
+                    StrPart::Interp(inner, spec) => {
+                        self.expressions
+                            .compile_interp(inner, *spec, &env.values, &mut args)?;
+                    }
+                }
+                count += 1;
+            }
+        } else {
+            let value = self.expressions.compile_in(expr, &env.values, None)?;
+            if value.kind != Kind::Str || value.optional {
+                return Err((attr.span, "expected a string placeholder"));
+            }
+            args.push_str(self.expressions.code(value));
+            count = 1;
+        }
+        Ok(format!("format_args!({:?}, {args})", "{}".repeat(count)))
+    }
+
+    fn control_id_expr(&self, id: usize) -> String {
+        let cur = self.cur_scope;
+        if cur == 0 {
+            format!("{id}")
+        } else {
+            match self.scopes[cur].kind {
+                ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * CONTROL_COUNT"),
+                ScopeKind::Branch | ScopeKind::NavCase { .. } => {
+                    format!("{id} + _s{cur}.token * CONTROL_COUNT")
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+    }
+
+    fn finish_props(&self, fields: &[(&'static str, String)]) -> String {
+        let mut literal = String::from("Props { ");
+        for (name, body) in fields {
+            let _ = write!(literal, "{name}: {body}, ");
+        }
+        literal.push_str("..Props::DEFAULT }");
+        literal
+    }
+
+    fn compile_text_handler(
+        &mut self,
+        payload: Option<&'a Symbol>,
+        action: &'a Expr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let mut local = env.child();
+        let val = self.expressions.place(Kind::Str, "_payload");
+        if let Some(name) = payload {
+            local.writable.remove(name);
+            local.values.insert(name, val);
+        } else {
+            // Explicit payload name is required to reference the payload value.
+        }
+        self.action(action, &local, 0)
+    }
+
+    fn lower_text_field(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
+        let mut bind_attr: Option<&'a Attr> = None;
+        let mut placeholder: Option<String> = None;
+        let mut disabled: Option<String> = None;
+        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+        let mut edited_handlers: Vec<(Option<&'a Symbol>, &'a Expr)> = Vec::new();
+        let mut submit_handlers: Vec<(Option<&'a Symbol>, &'a Expr)> = Vec::new();
+
+        for attr in &el.attrs {
+            let name = attr.name.as_str();
+            match (&attr.kind, name) {
+                (AttrKind::Prop { .. }, "bind" | "value") => {
+                    if bind_attr.is_some() {
+                        return Err((attr.span, "duplicate bind/value attribute"));
+                    }
+                    bind_attr = Some(attr);
+                }
+                (AttrKind::Prop { .. }, "placeholder") => {
+                    placeholder = Some(self.compile_placeholder(attr, env)?);
+                }
+                (AttrKind::Prop { .. }, "disabled") => {
+                    disabled = Some(self.compile_bool_prop(attr, env)?);
+                }
+                (AttrKind::Prop { .. }, "width") => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut style_fields, "width", format!("Some({value})"));
+                }
+                (AttrKind::Prop { .. }, "height") => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut style_fields, "height", format!("Some({value})"));
+                }
+                (AttrKind::Prop { .. }, "size") => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut style_fields, "size", format!("Some({value})"));
+                }
+                (AttrKind::Prop { .. }, "color") => {
+                    let value = self.color(attr, env)?;
+                    put(&mut style_fields, "color", format!("Some({value})"));
+                }
+                (AttrKind::Event { payload, action }, "input" | "change") => {
+                    edited_handlers.push((payload.as_ref(), action));
+                }
+                (AttrKind::Event { payload, action }, "submit") => {
+                    submit_handlers.push((payload.as_ref(), action));
+                }
+                (AttrKind::Prop { .. }, "lines" | "min_lines" | "max_lines") => {
+                    return Err((
+                        attr.span,
+                        "multiline TextField is not supported in native views",
+                    ));
+                }
+                _ => return Err((attr.span, "unsupported native TextField attribute")),
+            }
+        }
+
+        let Some(bind_attr) = bind_attr else {
+            return Err((el.span, "TextField requires a bind or value attribute"));
+        };
+        let (place, ty) = self.resolve_bind(bind_attr, env)?;
+        if ty.kind != Kind::Str {
+            return Err((bind_attr.span, "TextField bind must have type Str"));
+        }
+
+        let placeholder_code = placeholder.unwrap_or_else(|| "format_args!(\"\")".to_owned());
+        let enabled_expr = disabled
+            .as_deref()
+            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
+        let props = self.finish_props(&style_fields);
+        let id = self.model.controls.len();
+        let control_expr = self.control_id_expr(id);
+
+        let target = place_code(&place, &self.expressions);
+        let _ = writeln!(
+            self.scopes[self.cur_scope].visit_body,
+            "send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
+        );
+
+        let mut text_body = String::new();
+        if let Some(d) = &disabled {
+            let _ = writeln!(text_body, "if {d} {{ return None; }}");
+        }
+        let _ = writeln!(
+            text_body,
+            "if (&({target})).as_ref() != _text {{\nupdate.changed = true;\n{target} = Str::Owned(String::from(_text));"
+        );
+        if !edited_handlers.is_empty() {
+            let _ = writeln!(
+                text_body,
+                "let _payload = ByldCopy::byld_copy(&({target}));"
+            );
+        }
+        let mut submit_body = String::new();
+        if let Some(d) = &disabled {
+            let _ = writeln!(submit_body, "if {d} {{ return None; }}");
+        }
+        if !submit_handlers.is_empty() {
+            let _ = writeln!(
+                submit_body,
+                "let _payload = ByldCopy::byld_copy(&({target}));"
+            );
+        }
+        // Release the borrow on `self.expressions` before compiling handlers.
+        let _ = target;
+        if !edited_handlers.is_empty() {
+            // The field has written what was typed by the time these run.
+            let bound = write_target(prop(bind_attr)?).and_then(|(root, ..)| env.values.get(root));
+            self.flow = Flow::after(bound);
+            self.expressions.mark_traits();
+            for (payload, action) in edited_handlers {
+                text_body.push_str(&self.compile_text_handler(payload, action, env)?);
+            }
+        }
+        text_body.push_str("}\n");
+
+        if !submit_handlers.is_empty() {
+            self.flow = Flow::default();
+            self.expressions.mark_traits();
+            for (payload, action) in submit_handlers {
+                submit_body.push_str(&self.compile_text_handler(payload, action, env)?);
+            }
+        }
+
+        let (dynamic, code) = self.build_action_code(&text_body, env);
+        let (_, submit) = self.build_action_code(&submit_body, env);
+        self.model.controls.push(ControlCode {
+            kind: ControlKind::TextField,
+            dynamic,
+            code,
+            submit,
+        });
+        self.site += 1;
+        Ok(())
+    }
+
+    fn lower_toggle(
+        &mut self,
+        el: &'a ElementNode,
+        env: &Bindings<'a>,
+        checkbox: bool,
+    ) -> Result<(), Failure> {
+        let mut bind_attr: Option<&'a Attr> = None;
+        let mut disabled: Option<String> = None;
+        let mut indeterminate: Option<String> = None;
+        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+
+        for attr in &el.attrs {
+            let name = attr.name.as_str();
+            match (&attr.kind, name) {
+                (AttrKind::Prop { .. }, "bind" | "value") => {
+                    if bind_attr.is_some() {
+                        return Err((attr.span, "duplicate bind/value attribute"));
+                    }
+                    bind_attr = Some(attr);
+                }
+                (AttrKind::Prop { .. }, "disabled") => {
+                    disabled = Some(self.compile_bool_prop(attr, env)?);
+                }
+                (AttrKind::Prop { .. }, "indeterminate") if checkbox => {
+                    indeterminate = Some(self.compile_bool_prop(attr, env)?);
+                }
+                (AttrKind::Prop { .. }, "width") => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut style_fields, "width", format!("Some({value})"));
+                }
+                (AttrKind::Prop { .. }, "height") => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut style_fields, "height", format!("Some({value})"));
+                }
+                (AttrKind::Prop { .. }, "bg") => {
+                    let value = self.color(attr, env)?;
+                    put(&mut style_fields, "bg", format!("Some({value})"));
+                }
+                (AttrKind::Prop { .. }, "color") if checkbox => {
+                    let value = self.color(attr, env)?;
+                    put(&mut style_fields, "color", format!("Some({value})"));
+                }
+                _ => {
+                    return Err((
+                        attr.span,
+                        if checkbox {
+                            "unsupported native Checkbox attribute"
+                        } else {
+                            "unsupported native Toggle attribute"
+                        },
+                    ));
+                }
+            }
+        }
+
+        let Some(bind_attr) = bind_attr else {
+            return Err((
+                el.span,
+                if checkbox {
+                    "Checkbox requires a bind or value attribute"
+                } else {
+                    "Toggle requires a bind or value attribute"
+                },
+            ));
+        };
+        let (place, ty) = self.resolve_bind(bind_attr, env)?;
+        if ty.kind != Kind::Bool {
+            return Err((
+                bind_attr.span,
+                if checkbox {
+                    "Checkbox bind must have type Bool"
+                } else {
+                    "Toggle bind must have type Bool"
+                },
+            ));
+        }
+
+        let enabled_expr = disabled
+            .as_deref()
+            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
+        let props = self.finish_props(&style_fields);
+        let id = self.model.controls.len();
+        let control_expr = self.control_id_expr(id);
+        let target = place_code(&place, &self.expressions);
+
+        if checkbox {
+            let ind = indeterminate.as_deref().unwrap_or("false");
+            let _ = writeln!(
+                self.scopes[self.cur_scope].visit_body,
+                "send(Node::Checkbox {{ checked: {target}, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
+            );
+        } else {
+            let _ = writeln!(
+                self.scopes[self.cur_scope].visit_body,
+                "send(Node::Toggle {{ checked: {target}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
+            );
+        }
+
+        let mut body = String::new();
+        if let Some(d) = &disabled {
+            let _ = writeln!(body, "if {d} {{ return None; }}");
+        }
+        let _ = writeln!(body, "{target} = !{target};\nupdate.changed = true;");
+
+        let (dynamic, code) = self.build_action_code(&body, env);
+        self.model.controls.push(ControlCode {
+            kind: ControlKind::Toggle,
+            dynamic,
+            code,
+            submit: String::new(),
+        });
+        self.site += 1;
+        Ok(())
+    }
+
+    fn lower_slider(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
+        let mut bind_attr: Option<&'a Attr> = None;
+        let mut disabled: Option<String> = None;
+        let mut min_expr: Option<String> = None;
+        let mut max_expr: Option<String> = None;
+        let mut step_expr: Option<String> = None;
+        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+
+        for attr in &el.attrs {
+            let name = attr.name.as_str();
+            match (&attr.kind, name) {
+                (AttrKind::Prop { .. }, "bind" | "value") => {
+                    if bind_attr.is_some() {
+                        return Err((attr.span, "duplicate bind/value attribute"));
+                    }
+                    bind_attr = Some(attr);
+                }
+                (AttrKind::Prop { .. }, "disabled") => {
+                    disabled = Some(self.compile_bool_prop(attr, env)?);
+                }
+                (AttrKind::Prop { .. }, "min") => {
+                    min_expr = Some(self.compile_f64_prop(attr, env)?);
+                }
+                (AttrKind::Prop { .. }, "max") => {
+                    max_expr = Some(self.compile_f64_prop(attr, env)?);
+                }
+                (AttrKind::Prop { .. }, "step") => {
+                    step_expr = Some(self.compile_f64_prop(attr, env)?);
+                }
+                (AttrKind::Prop { .. }, "width") => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut style_fields, "width", format!("Some({value})"));
+                }
+                (AttrKind::Prop { .. }, "height") => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut style_fields, "height", format!("Some({value})"));
+                }
+                (AttrKind::Prop { .. }, "bg") => {
+                    let value = self.color(attr, env)?;
+                    put(&mut style_fields, "bg", format!("Some({value})"));
+                }
+                _ => return Err((attr.span, "unsupported native Slider attribute")),
+            }
+        }
+
+        let Some(bind_attr) = bind_attr else {
+            return Err((el.span, "Slider requires a bind or value attribute"));
+        };
+        let (place, ty) = self.resolve_bind(bind_attr, env)?;
+        let is_int = match ty.kind {
+            Kind::Int => true,
+            Kind::Float => false,
+            _ => return Err((bind_attr.span, "Slider bind must have type Int or Float")),
+        };
+
+        let min_code = min_expr.unwrap_or_else(|| "0.0f64".to_owned());
+        let max_code = max_expr.unwrap_or_else(|| "1.0f64".to_owned());
+        // A step on an `Int` is a whole one at least.
+        let step_code = match step_expr {
+            Some(step) if is_int => format!("Some(f64::max({step}, 1.0))"),
+            Some(step) => format!("Some({step})"),
+            None if is_int => "Some(1.0f64)".to_owned(),
+            None => "None".to_owned(),
+        };
+        let enabled_expr = disabled
+            .as_deref()
+            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
+        let props = self.finish_props(&style_fields);
+        let id = self.model.controls.len();
+        let control_expr = self.control_id_expr(id);
+        let target = place_code(&place, &self.expressions);
+        if is_int {
+            let _ = writeln!(
+                self.scopes[self.cur_scope].visit_body,
+                "send(Node::Slider {{ value: ({target}) as f64, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
+            );
+        } else {
+            let _ = writeln!(
+                self.scopes[self.cur_scope].visit_body,
+                "send(Node::Slider {{ value: {target}, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
+            );
+        }
+
+        let mut body = String::new();
+        if let Some(d) = &disabled {
+            let _ = writeln!(body, "if {d} {{ return None; }}");
+        }
+        let _ = writeln!(
+            body,
+            "let _next_f = byld_slider_value(_raw, {min_code}, {max_code}, {step_code});"
+        );
+        if is_int {
+            let _ = writeln!(
+                body,
+                "let _old = {target};\nlet _next = _next_f.round() as i64;\nif _old != _next {{ {target} = _next; update.changed = true; }}"
+            );
+        } else {
+            let _ = writeln!(
+                body,
+                "let _old = {target};\nif _old.to_bits() != _next_f.to_bits() {{ {target} = _next_f; update.changed = true; }}"
+            );
+        }
+
+        let (dynamic, code) = self.build_action_code(&body, env);
+        self.model.controls.push(ControlCode {
+            kind: ControlKind::Slider,
+            dynamic,
+            code,
+            submit: String::new(),
+        });
+        self.site += 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::aot::compile;
+    use crate::edition::Edition;
+    use crate::resolve::{PackageProvider, SourceFile, resolve_program_in};
+
+    fn compile_module(source: &str) -> String {
+        struct NoPackages;
+        impl PackageProvider for NoPackages {
+            fn package_files(
+                &mut self,
+                _dependent: &str,
+                _package: &str,
+            ) -> Result<Vec<SourceFile>, String> {
+                Ok(Vec::new())
+            }
+        }
+        let program = resolve_program_in(
+            vec![SourceFile {
+                name: "main.byd".to_owned(),
+                source: source.to_owned(),
+            }],
+            &mut NoPackages,
+            Edition::BASELINE,
+        );
+        match compile(&program) {
+            Ok(view) => view.module(),
+            Err(err) => panic!("aot::compile failed: {err}"),
+        }
+    }
+
+    #[test]
+    fn slider_int_defaults_step_to_one() {
+        let code = compile_module("View Main() {\n    var n = 0\n    Slider #[bind: n]\n}\n");
+        assert!(code.contains("step: Some(1.0f64),"), "{code}");
+    }
+
+    #[test]
+    fn slider_int_clamps_step_to_at_least_one() {
+        let code =
+            compile_module("View Main() {\n    var n = 0\n    Slider #[bind: n, step: 0.25]\n}\n");
+        assert!(
+            code.contains("step: Some(f64::max(((0.25_f64)), 1.0)),"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn slider_float_preserves_optional_step() {
+        let none_code =
+            compile_module("View Main() {\n    var x = 0.0\n    Slider #[bind: x]\n}\n");
+        assert!(none_code.contains("step: None,"), "{none_code}");
+
+        let step_code =
+            compile_module("View Main() {\n    var x = 0.0\n    Slider #[bind: x, step: 0.4]\n}\n");
+        assert!(
+            step_code.contains("step: Some(((0.4_f64))),"),
+            "{step_code}"
+        );
+    }
+}

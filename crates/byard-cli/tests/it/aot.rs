@@ -1,13 +1,16 @@
 //! Compile the CLI output in isolation and compare the labels before and
 //! after each action with a real interpreter frame.
 
+mod compare;
+mod equivalence;
+mod harness;
+
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::interp::events::EventKind as Handled;
 use byard_compiler::parser::ast::Member;
-use byard_core::frame::RenderFrame;
+use harness::{Project, Session};
 
 const SOURCE: &str = r#"
 View Main() {
@@ -22,92 +25,30 @@ View Main() {
 }
 "#;
 
-struct Project(PathBuf);
-
-impl Project {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("byard-aot-{name}-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-    fn emit(&self, edition: &str, source: &str) -> std::process::Output {
-        fs::write(
-            self.0.join("byard.toml"),
-            format!(
-                "[project]\nname = \"counter\"\nentry = \"main.byd\"\nedition = \"{edition}\"\n"
-            ),
-        )
-        .unwrap();
-        fs::write(self.0.join("main.byd"), source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_byard-cli"))
-            .args(["build", "--emit-rust"])
-            .arg(&self.0)
-            .output()
-            .unwrap()
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn interpreted(dir: &Path, turns: usize, pointer: bool, taps: &[usize]) -> String {
-    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let mut interp = Interpreter::new();
-    interp.load_views(&program.views);
-    let root = &program.views[0];
-    let tree = interp.lower_view(root, &["Main"]);
-    let Member::Element(column) = root.body.last().unwrap() else {
+/// The labels of a program over `turns` frames. Before each one after the
+/// first, the button in the second place of the root column runs its action,
+/// or `taps` presses the buttons it names, counted from the top of the window.
+fn interpreted(project: &Project, turns: usize, pointer: bool, taps: &[usize]) -> String {
+    let program = project.program();
+    let Some(Member::Element(column)) = program.views[0].body.last() else {
         panic!("missing column")
     };
     let Member::Element(button) = &column.children[1] else {
         panic!("missing button")
     };
-    let mut output = String::new();
-    for turn in 0..turns {
-        if turn > 0 {
-            if pointer {
-                use byard_compiler::interp::events::EventKind as CompKind;
-                use byard_core::platform::{EventKind, InputEvent};
-                let mut targets: Vec<_> = interp
-                    .router
-                    .handler_rects()
-                    .into_iter()
-                    .filter(|(_, kind, _)| matches!(kind, CompKind::Tap))
-                    .collect();
-                let (_, _, rect) = if taps.is_empty() {
-                    targets[0]
-                } else {
-                    targets.sort_by(|a, b| a.2.y.total_cmp(&b.2.y));
-                    targets[taps[turn - 1]]
-                };
-                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                let event = |kind, offset| InputEvent {
-                    kind,
-                    pos,
-                    time_ms: 100 * turn as u64 + offset,
-                    ..InputEvent::default()
-                };
-                interp.dispatch_events(&[
-                    event(EventKind::PointerDown, 0),
-                    event(EventKind::PointerUp, 8),
-                ]);
-            } else {
-                interp.eval_action(button.action.as_ref().unwrap()).unwrap();
-            }
+    let mut session = Session::open(&program);
+    let mut output = session.labels();
+    for turn in 1..turns {
+        if pointer {
+            let target = taps.get(turn - 1).copied().unwrap_or(0);
+            session.press(session.places(Handled::Tap)[target]);
+        } else {
+            let action = button.action.as_ref().unwrap();
+            session.interp.eval_action(action).unwrap();
         }
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 800.0, 600.0);
-        for text in frame.texts() {
-            output.push_str(&text.text);
-            output.push('\n');
-        }
+        output.push_str(&session.labels());
     }
-    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    session.assert_no_errors();
     output
 }
 
@@ -115,7 +56,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,6);
+    assert_eq!(native::SCHEMA,8);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -128,7 +69,7 @@ fn main() {
         }
         let mut keys=Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label,row,.. } => {
                 if let Some((site,Key::Str(key)))=row {keys.push((site,key.to_owned()));}
                 println!("{label}");
@@ -176,33 +117,8 @@ fn parity_with_taps(
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let expected = interpreted(&project.0, turns, pointer, taps);
-        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), host).unwrap();
-        fs::remove_file(project.0.join("main.byd")).unwrap();
-        fs::remove_file(project.0.join("byard.toml")).unwrap();
-        let exe = project
-            .0
-            .join(format!("counter{}", std::env::consts::EXE_SUFFIX));
-        let result = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let native = Command::new(exe).arg(edition).output().unwrap();
-        assert!(
-            native.status.success(),
-            "{}",
-            String::from_utf8_lossy(&native.stderr)
-        );
-        assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+        let expected = interpreted(&project, turns, pointer, taps);
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
     }
 }
 
@@ -355,7 +271,7 @@ fn main() {
     for turn in 0..3 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
         });
     }
@@ -404,7 +320,7 @@ fn main() {
     for turn in 0..4 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
         });
     }
@@ -467,7 +383,7 @@ fn main() {
     for turn in 0..4 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
         });
     }
@@ -614,7 +530,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -624,7 +540,7 @@ fn main() {
         }
         let mut row_keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     row_keys.push(match key {
@@ -687,7 +603,7 @@ fn main() {
         }
         let mut keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     keys.push(match key {
@@ -735,7 +651,7 @@ fn main() {
             assert_eq!(update.changed, turn != 2 || native::EDITION == "2026");
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -774,7 +690,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -818,14 +734,14 @@ fn main() {
     assert!(view.tap(1).unwrap().changed);
     let mut lines = Vec::new();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
     });
     assert_eq!(lines[2], "a:1 hit:11");
     assert!(view.tap(0).unwrap().changed);
     lines.clear();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
     });
     assert_eq!(lines[2], "hit:2 hit:11");
@@ -1030,7 +946,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1038,7 +954,7 @@ fn main() {
         }
         let mut int_keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((site, Key::Int(k))) = row {
                     int_keys.push((site, k));
@@ -1102,7 +1018,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1177,7 +1093,7 @@ fn main() {
             assert!(update.changed, "step always increments on turn {turn}");
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1292,14 +1208,14 @@ fn main() {
     assert!(view.tap(1).unwrap().changed);
     let mut lines = Vec::new();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
     });
     assert_eq!(lines[2], "[1, 2] | [11, 9, 20] | [false] | [false]");
     assert!(view.tap(0).unwrap().changed);
     lines.clear();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
     });
     assert_eq!(lines[2], "[2, 9, 2] | [11, 9, 20] | [true] | [false]");
@@ -1390,7 +1306,7 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "View Main() { var xs = [1, 2, 3]\nColumn { Text(\"{xs.map(x => x + 1)}\") } }",
+        "View Main() { var xs = [1, 2, 3]\nColumn { Text(\"{xs.chunk(2).len}\") } }",
         "error[aot]",
     ),
     (
@@ -1495,14 +1411,14 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1562,7 +1478,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1617,7 +1533,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1686,14 +1602,14 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1901,7 +1817,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 8);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1910,7 +1826,7 @@ fn main() {
         }
         assert_eq!(view.state(), &[turn]);
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, native::Key::Int(key))) = row {
                     assert_eq!(key, 1);
@@ -2007,7 +1923,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 8);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -2021,7 +1937,7 @@ fn main() {
         assert_eq!(view.state().len(), 3);
         actions.clear();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     assert!(matches!(key, native::Key::Str(_)));
@@ -2055,151 +1971,481 @@ fn main() {
 }
 
 #[test]
-fn rejects_conditional_mounts_of_stateful_row_components() {
-    let source = r#"
-View Main() {
-    Column {
-        for item in [1, 2] key item {
-            when item == 1 { Counter() }
-        }
-    }
-}
-View Counter() {
-    var count = 0
-    Text("{count}")
-}
-"#;
-    let conditional_button = r#"
-View Main() {
-    var count = 0
-    Column {
-        for item in [1, 2] key item {
-            when item == 1 { Button("Tap") => count++ }
-        }
-    }
-}
-"#;
-    let project = Project::new("conditional-row-state");
+fn rejects_unsupported_nested_and_conditional_forms() {
+    let cases = [
+        (
+            "View Main() { Column { for o in [1, 2] key o { for i in [\"a\"] { Text(\"{o}:{i}\") } } } }",
+            "error[aot]",
+            "for item",
+        ),
+        (
+            "View Main() { Column { for o in [1, 2] key o { for i in [1.0, 2.0] key i { Text(\"{o}:{i}\") } } } }",
+            "error[aot]",
+            "loop key must be a Str or Int",
+        ),
+        (
+            "View Main() { Column { for o in [1, 2] key o { for i in [\"x\", \"x\"] key i { Text(\"{o}:{i}\") } } } }",
+            "error[aot]",
+            "duplicate row key",
+        ),
+        (
+            "View Main() { var s = true\nColumn { when s { Bad() } } }\nView Bad() { var x = none\nText(\"b\") }",
+            "error[aot]",
+            "none state requires an optional type",
+        ),
+        (
+            "View Main() { Column { for o in [1, 2] key o { when o == 1 { Grid { Text(\"no\") } } } } }",
+            "error[aot]",
+            "expected a native element",
+        ),
+        (
+            "View Main() { var c = 0\nColumn { for o in [1, 2] key o { Button(\"T\") => c = [[1]].len } } }",
+            "error[aot]",
+            "nested lists",
+        ),
+    ];
+    let optional_inner = "type Group = { id: Str, items: List<Str>? }\nView Main() { var gs: List<Group> = [{ id: \"g\", items: none }]\nColumn { for g in gs key g.id { for it in g.items key it { Text(it) } } } }";
+    let project = Project::new("unsupported-structure");
     for edition in ["2026", "2027"] {
-        for (fixture, diagnostic) in [
-            (source, "stateful components need a stable mount site"),
-            (
-                conditional_button,
-                "row actions need an unconditional mount site",
-            ),
-        ] {
+        let opt = if edition == "2026" {
+            ("error[aot]", "cannot iterate over an optional list")
+        } else {
+            ("error[NoneNotHandled]", "g.items")
+        };
+        for (fixture, prefix, diagnostic) in
+            cases
+                .iter()
+                .copied()
+                .chain(std::iter::once((optional_inner, opt.0, opt.1)))
+        {
             let output = project.emit(edition, fixture);
-            assert!(!output.status.success());
+            assert!(!output.status.success(), "{fixture}");
             assert_eq!(output.stdout, b"");
             let error = String::from_utf8_lossy(&output.stderr);
             assert!(
-                error.contains(&format!("error[aot]: {diagnostic}")),
+                error.contains(prefix) && error.contains(diagnostic),
                 "{error}"
             );
         }
     }
 }
 
-const TREE_HOST: &str = r#"
-#![allow(dead_code)]
-mod native;
+#[test]
+fn nested_loops_keep_inner_state_scoped_to_each_outer_row() {
+    let source = r#"
+type Item = { id: Str, label: Str }
+type Group = { id: Str, items: List<Item> }
+View Main() {
+    var step = 0
+    var groups: List<Group> = [
+        { id: "g1", items: [{ id: "shared", label: "one" }, { id: "a", label: "alpha" }] },
+        { id: "g2", items: [{ id: "shared", label: "two" }] }
+    ]
+    Column {
+        Text("step={step}")
+        Button("Mutate") => {
+            step++
+            if step == 1 { groups = groups.reverse() }
+            if step == 2 {
+                groups = groups.updateAt(1, { id: "g1", items: [
+                    { id: "a", label: "alpha" }, { id: "new", label: "fresh" }, { id: "shared", label: "one-moved" }
+                ] })
+            }
+            if step == 3 {
+                groups = groups.updateAt(1, { id: "g1", items: [
+                    { id: "a", label: "alpha" }, { id: "new", label: "fresh" }
+                ] })
+            }
+            if step == 4 {
+                groups = groups.updateAt(1, { id: "g1", items: [
+                    { id: "shared", label: "reborn" }, { id: "a", label: "alpha" }
+                ] })
+            }
+            if step == 5 { groups = groups.removeAt(0) }
+            if step == 6 { groups = groups.push({ id: "g2", items: [{ id: "shared", label: "g2-reborn" }] }) }
+        }
+        for gi, g in groups key g.id {
+            Text("G {gi}:{g.id}")
+            for ii, item in g.items key item.id {
+                ItemCounter(g.id, gi, item.id, ii, item.label)
+            }
+        }
+    }
+}
+View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
+    var count = 0
+    Button("{gid}/{iid} {gi}.{ii} {label} = {count}") => count++
+}
+"#;
+    let taps = [1, 3, 0, 2, 0, 3, 0, 0, 0, 0];
+    let host = r#"
+pub mod native;
 use native::{Node, View};
 fn main() {
+    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
-    for turn in 0..4 {
-        if turn > 0 {
-            view.tap(0).unwrap();
-        }
-        let mut stack = Vec::new();
+    let _ = view.state();
+    let taps = [1, 3, 0, 2, 0, 3, 0, 0, 0, 0];
+    let mut actions = Vec::new();
+    let (mut g1_orig, mut g2_orig) = (0, 0);
+    for turn in 0..=taps.len() {
+        if turn > 0 { assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed); }
+        actions.clear();
         view.visit(|node| match node {
-            Node::Open { props } => stack.push(*props),
-            Node::Close => {
-                let p = stack.pop().unwrap();
-                println!(
-                    "{:?} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?} bg={:?} radii={:?}",
-                    p.shape, p.row, p.width, p.height, p.gap.unwrap_or(0.0),
-                    p.padding.unwrap_or([0.0; 4]), p.margin, p.align, p.justify,
-                    p.grow, p.basis, p.bg, p.radius
-                );
-            }
-            _ => {}
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
+            Node::Text { label, .. } => println!("{label}"),
+            Node::Button { label, action, .. } => { println!("{label}"); actions.push(action); }
         });
-        assert!(stack.is_empty());
+        if turn == 0 { g1_orig = actions[1]; g2_orig = actions[3]; assert_ne!(g1_orig, g2_orig); }
+        if turn == 3 { assert_eq!(actions[1], g2_orig); assert_eq!(actions[2], g1_orig); }
+        if turn == 5 { assert_eq!(actions[1], g2_orig); assert_eq!(actions[4], g1_orig); }
+        if turn >= 7 { assert!(view.tap(g1_orig).is_none()); }
+        if turn == 8 { assert_ne!(actions[2], g1_orig); }
+        if turn >= 9 { assert!(view.tap(g2_orig).is_none()); }
+        if turn == 10 { assert_ne!(actions[3], g2_orig); }
     }
 }
 "#;
-
-fn recorded(dir: &Path, turns: usize) -> String {
-    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let mut interp = Interpreter::new();
-    interp.load_views(&program.views);
-    let root = &program.views[0];
-    let tree = interp.lower_view(root, &["Main"]);
-    let Member::Element(column) = root.body.last().unwrap() else {
-        panic!("missing column")
-    };
-    let Member::Element(button) = &column.children[1] else {
-        panic!("missing button")
-    };
-    interp.record_layout(true);
-    let mut output = String::new();
-    for turn in 0..turns {
-        if turn > 0 {
-            interp.eval_action(button.action.as_ref().unwrap()).unwrap();
-        }
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 800.0, 600.0);
-        for line in interp.take_layout_records() {
-            output.push_str(&line);
-            output.push('\n');
-        }
-    }
-    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
-    output
+    parity_with_taps("nested-loops", source, host, taps.len() + 1, true, &taps);
 }
 
-fn tree_parity(name: &str, source: &str) {
-    let project = Project::new(name);
-    for edition in ["2026", "2027"] {
-        let result = project.emit(edition, source);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let expected = recorded(&project.0, 4);
-        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), TREE_HOST).unwrap();
-        let exe = project.0.join("tree");
-        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(project.0.join("main.rs"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let native = Command::new(&exe).output().unwrap();
-        assert!(
-            native.status.success(),
-            "{}",
-            String::from_utf8_lossy(&native.stderr)
-        );
-        assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+#[test]
+fn deeply_nested_scalar_and_record_loops_match_interpreter() {
+    let source = r#"
+type Bucket = { id: Int, tags: List<Str> }
+View Main() {
+    var xs: List<Int> = [1, 2]
+    var buckets: List<Bucket> = [
+        { id: 10, tags: ["p", "q"] }
+    ]
+    var step = 0
+    Column {
+        Text("s={step}")
+        Button("Step") => {
+            step++
+            if step == 1 {
+                buckets = [{ id: 10, tags: ["q", "r"] }, { id: 20, tags: ["p"] }]
+            }
+            if step == 2 {
+                xs = [2]
+            }
+        }
+        for x in xs key x {
+            for b in buckets key b.id {
+                for tag in b.tags key tag {
+                    Cell(x, b.id, tag)
+                }
+            }
+        }
     }
+}
+View Cell(x: Int, bid: Int, tag: Str) {
+    var hits = x + bid
+    Button("{x}/{bid}/{tag}:{hits}") => hits++
+}
+"#;
+    let taps = [1, 4, 0, 1, 0];
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let _ = view.state();
+    let taps = [1, 4, 0, 1, 0];
+    let mut actions = Vec::new();
+    for turn in 0..=taps.len() {
+        if turn > 0 {
+            assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed);
+        }
+        actions.clear();
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
+            Node::Text { label, .. } => println!("{label}"),
+            Node::Button { label, action, .. } => {
+                println!("{label}");
+                actions.push(action);
+            }
+        });
+    }
+}
+"#;
+    parity_with_taps("nested-3-levels", source, host, taps.len() + 1, true, &taps);
+}
+
+#[test]
+fn stateful_components_in_when_and_else_match_interpreter() {
+    let source = r#"
+type RowItem = { id: Str, show: Bool, seed: Int }
+View Main() {
+    var show = false
+    var seed = 10
+    var step = 0
+    var rows: List<RowItem> = [{ id: "r1", show: true, seed: 5 }]
+    Column {
+        Text("seed={seed}")
+        Button("Toggle") => show = !show
+        Button("Step") => {
+            step++
+            if step == 1 { seed = 20 }
+            if step == 2 { seed = 30 }
+            if step == 3 { rows = [] }
+            if step == 4 { rows = [{ id: "r1", show: true, seed: 99 }] }
+        }
+        when show {
+            Counter("then", seed)
+        } else {
+            Counter("else", seed)
+        }
+        for i, item in rows key item.id {
+            when item.show {
+                Counter("row-{item.id}", item.seed)
+            }
+        }
+    }
+}
+View Counter(name: Str, start: Int) {
+    var count = start
+    Button("{name}:{count}/{start}") => count++
+}
+"#;
+    // Buttons:
+    // t0: [Toggle, Step, else:10/10, row-r1:5/5]
+    //   tap 2 -> else becomes 11/10
+    // t1: tap 3 -> row-r1 becomes 6/5
+    // t2: tap 1 -> Step (seed = 20)
+    // t3: tap 0 -> Toggle (show = true: else hidden, then mounts lazily at seed=20!)
+    //   buttons: [Toggle, Step, then:20/20, row-r1:6/5]
+    // t4: tap 2 -> then becomes 21/20
+    // t5: tap 1 -> Step (seed = 30)
+    // t6: tap 0 -> Toggle (show = false: then hidden, else shown again keeping 11/10!)
+    //   buttons: [Toggle, Step, else:11/30, row-r1:6/5]
+    // t7: tap 0 -> Toggle (show = true: then shown again keeping 21/20!)
+    // t8: tap 1 -> Step (remove row r1 -> drops row's when branch state!)
+    // t9: tap 1 -> Step (re-add row r1 with seed=99 -> fresh 99/99!)
+    let taps = [2, 3, 1, 0, 2, 1, 0, 0, 1, 1];
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let _ = view.state();
+    let taps = [2, 3, 1, 0, 2, 1, 0, 0, 1, 1];
+    let mut actions = Vec::new();
+    let mut else_btn = 0;
+    let mut then_btn = 0;
+    let mut row_btn = 0;
+    for turn in 0..=taps.len() {
+        if turn > 0 {
+            assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed);
+        }
+        actions.clear();
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
+            Node::Text { label, .. } => println!("{label}"),
+            Node::Button { label, action, .. } => {
+                println!("{label}");
+                actions.push(action);
+            }
+        });
+        if turn == 0 {
+            else_btn = actions[2];
+            row_btn = actions[3];
+        }
+        if turn == 4 {
+            then_btn = actions[2];
+            assert!(view.tap(else_btn).is_none());
+        }
+        if turn == 7 {
+            assert!(view.tap(then_btn).is_none());
+        }
+        if turn >= 9 {
+            assert!(view.tap(row_btn).is_none());
+        }
+        if turn == 10 {
+            assert_ne!(actions[3], row_btn);
+        }
+    }
+}
+"#;
+    parity_with_taps("when-stateful", source, host, taps.len() + 1, true, &taps);
+}
+
+#[test]
+fn non_constant_var_initializers_run_once_at_mount() {
+    let source = r#"
+fn triple(n: Int) -> Int => n * 3
+type Item = { id: Str, start: Int }
+View Main() {
+    var seed = 2
+    let base = seed + 3
+    var snap_root = base + 1
+    var snap_fn = triple(snap_root)
+    var tag: Str = "s{seed}"
+    var items: List<Item> = [{ id: "a", start: 1 }, { id: "b", start: 4 }]
+    var step = 0
+    Column {
+        Text("root={seed}/{base}/{snap_root}/{snap_fn}/{tag}")
+        Button("Update") => {
+            step++
+            if step == 1 {
+                seed = 50
+                items = items.reverse()
+            }
+            if step == 2 {
+                items = items.push({ id: "c", start: 7 })
+            }
+        }
+        Badge(seed, base)
+        when seed > 10 {
+            let bonus = seed + 5
+            Captured(bonus)
+        }
+        for i, item in items key item.id {
+            RowInit(item.id, item.start, seed, i)
+        }
+    }
+}
+View Badge(s: Int, b: Int) {
+    let local_base = s + b
+    var captured = triple(local_base)
+    var live_tag = "t{s}"
+    Text("badge={captured}/{local_base}/{live_tag}")
+}
+View Captured(x: Int) {
+    var saved = x * 2
+    Text("late={saved}/{x}")
+}
+View RowInit(id: Str, start: Int, seed: Int, idx: Int) {
+    var init_val = start + seed + idx
+    Text("row {id}:{init_val}/{start + seed}/{idx}")
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let _ = view.state();
+    for turn in 0..3 {
+        if turn > 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity("init-once", source, host);
+}
+
+#[test]
+fn conditional_buttons_in_rows_and_containers_match_interpreter() {
+    let source = r#"
+type Entry = { id: Str, active: Bool, value: Int, note: Str? }
+View Main() {
+    var total = 0
+    var entries: List<Entry> = [
+        { id: "a", active: true, value: 10, note: "hi" },
+        { id: "b", active: false, value: 20, note: none }
+    ]
+    Column {
+        Text("total={total}")
+        Button("Flip") => {
+            entries = entries.updateAt(0, { ..entries[0] ?? { id: "a", active: false, value: 0, note: none }, active: false })
+            entries = entries.updateAt(1, { ..entries[1] ?? { id: "b", active: false, value: 0, note: none }, active: true, note: "now" })
+        }
+        for i, entry in entries key entry.id {
+            RowEditor(i, entry, bind total: total, bind entries: entries)
+        }
+    }
+}
+View RowEditor(i: Int, entry: Entry, bind total: Int, bind entries: List<Entry>) {
+    var clicks = 0
+    Text("E {entry.id}:{entry.value}:{clicks}")
+    Row {
+        when entry.active {
+            Button("Act {entry.id}") => {
+                clicks++
+                total += entry.value
+                entries = entries.updateAt(i, { ..entry, value: entry.value + 1 })
+            }
+        }
+    }
+    Box {
+        when let note = entry.note {
+            Button("Note {entry.id}:{note}") => {
+                total += 100
+                entries = entries.updateAt(i, { ..entry, note: none })
+            }
+        }
+    }
+}
+"#;
+    // t0: [Flip, Act a, Note a:hi]
+    //   tap 1 -> Act a (a.clicks=1, total=10, a.value=11)
+    // t1: tap 2 -> Note a:hi (total=110, a.note=none)
+    // t2: tap 0 -> Flip (a inactive, b active with note="now")
+    //   buttons: [Flip, Act b, Note b:now]
+    // t3: tap 1 -> Act b (b.clicks=1, total=130, b.value=21)
+    // t4: tap 2 -> Note b:now (total=230, b.note=none)
+    let taps = [1, 2, 0, 1, 2];
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let _ = view.state();
+    let taps = [1, 2, 0, 1, 2];
+    let mut actions = Vec::new();
+    let mut act_a = 0;
+    let mut note_a = 0;
+    for turn in 0..=taps.len() {
+        if turn > 0 {
+            assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed);
+        }
+        actions.clear();
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
+            Node::Text { label, .. } => println!("{label}"),
+            Node::Button { label, action, .. } => {
+                println!("{label}");
+                actions.push(action);
+            }
+        });
+        if turn == 0 {
+            act_a = actions[1];
+            note_a = actions[2];
+        }
+        if turn >= 2 {
+            assert!(view.tap(note_a).is_none());
+        }
+        if turn >= 3 {
+            assert!(view.tap(act_a).is_none());
+        }
+    }
+}
+"#;
+    parity_with_taps(
+        "conditional-row-buttons",
+        source,
+        host,
+        taps.len() + 1,
+        true,
+        &taps,
+    );
 }
 
 #[test]
 fn layout_containers_and_reactive_props_match_the_interpreter() {
-    tree_parity(
+    compare::assert_equivalent(
         "tree",
         r#"
+//# tap: +
+//# tap: +
+//# tap: +
 View Main() {
     var n = 1
     var warm = false
@@ -2261,5 +2507,2987 @@ fn unsupported_layout_properties_fail_strictly() {
             err.contains("error[aot]") && err.contains(reason),
             "{body}: {err}"
         );
+    }
+}
+
+/// RFC-0077 §7: a native build reads no preview, so a program with one emits
+/// the same Rust as the program without it.
+#[test]
+fn a_preview_adds_nothing_to_the_native_build() {
+    let with = Project::new("previews");
+    let without = Project::new("no-previews");
+    let preview = "\npreview \"high\" #[size: (200, 100)] { Main() }\n";
+    let built = with.emit("2026", &format!("{SOURCE}{preview}"));
+    let plain = without.emit("2026", SOURCE);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert!(plain.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&plain.stdout)
+    );
+}
+
+#[derive(Clone, Copy)]
+enum TestInput<'a> {
+    TapButton(usize),
+    Type { field: usize, text: &'a str },
+    Submit { field: usize },
+    Toggle { idx: usize },
+    Slide { slider: usize, ratio: f32 },
+}
+
+/// The labels of a program before the first step and after each.
+fn interpreted_inputs(project: &Project, steps: &[TestInput<'_>]) -> String {
+    let mut session = project.interpreted();
+    let mut output = session.labels();
+    for step in steps {
+        match *step {
+            TestInput::TapButton(index) | TestInput::Toggle { idx: index } => {
+                session.press(session.places(Handled::Tap)[index]);
+            }
+            TestInput::Type { field, text } => {
+                session.retype(session.places(Handled::TextInput)[field], text);
+            }
+            TestInput::Submit { field } => {
+                session.submit(session.places(Handled::TextInput)[field]);
+            }
+            TestInput::Slide { slider, ratio } => {
+                session.slide(session.places(Handled::PointerDrag)[slider], ratio);
+            }
+        }
+        output.push_str(&session.labels());
+    }
+    session.assert_no_errors();
+    output
+}
+
+fn parity_inputs(name: &str, source: &str, host: &str, steps: &[TestInput<'_>]) {
+    let project = Project::new(name);
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = interpreted_inputs(&project, steps);
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
+    }
+}
+
+#[test]
+fn text_field_drives_text_filter_and_payload_handlers() {
+    let source = r#"
+View Main() {
+    var query = ""
+    var last = "none"
+    var sent = "idle"
+    let items = ["apple", "apricot", "banana"]
+    Column {
+        TextField #[bind: query, placeholder: "Filter", change(next) => last = next, submit(val) => sent = val]
+        Text("q={query} last={last} sent={sent}")
+        for item in items key item {
+            when query == "" || item.contains(query) {
+                Text("{item}")
+            }
+        }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn show(view: &View) -> Vec<usize> {
+    let mut fields = Vec::new();
+    view.visit(|node| match node {
+        Node::Text { label, .. } => println!("{label}"),
+        Node::TextField { value, placeholder, control, .. } => {
+            fields.push(control);
+            if value.is_empty() {
+                println!("{placeholder}");
+            } else {
+                println!("{value}");
+            }
+        }
+        _ => {}
+    });
+    fields
+}
+fn main() {
+    assert_eq!(native::SCHEMA, 8);
+    let mut view = View::default();
+    let f = show(&view);
+    assert_eq!(f.len(), 1);
+    let u = view.input(Input::Text { control: f[0], value: "ap" }).unwrap();
+    assert!(u.changed);
+    let _ = show(&view);
+    let u = view.input(Input::Text { control: f[0], value: "ap" }).unwrap();
+    assert!(!u.changed);
+    let _ = show(&view);
+    let u = view.input(Input::Submit { control: f[0] }).unwrap();
+    assert!(u.changed);
+    let _ = show(&view);
+    let u = view.input(Input::Text { control: f[0], value: "nan" }).unwrap();
+    assert!(u.changed);
+    let _ = show(&view);
+}
+"#;
+    parity_inputs(
+        "text-filter-payload",
+        source,
+        host,
+        &[
+            TestInput::Type {
+                field: 0,
+                text: "ap",
+            },
+            TestInput::Type {
+                field: 0,
+                text: "ap",
+            },
+            TestInput::Submit { field: 0 },
+            TestInput::Type {
+                field: 0,
+                text: "nan",
+            },
+        ],
+    );
+}
+
+#[test]
+fn toggles_and_sliders_in_keyed_rows_follow_reordering() {
+    let source = r#"
+type RowItem = { id: Str, name: Str }
+View Main() {
+    var rows: List<RowItem> = [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }]
+    Column {
+        Button("Swap") => rows = rows.reverse()
+        for item in rows key item.id {
+            RowControl(item.name)
+        }
+    }
+}
+View RowControl(label: Str) {
+    var on = false
+    var level = 0.0
+    Row {
+        Toggle #[bind: on]
+        Slider #[bind: level, min: 0.0, max: 1.0, step: 0.25, width: 100]
+        Text("{label}:{on}:{level}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn show(view: &View) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    let mut buttons = Vec::new();
+    let mut toggles = Vec::new();
+    let mut sliders = Vec::new();
+    view.visit(|node| match node {
+        Node::Text { label, .. } => println!("{label}"),
+        Node::Button { label, action, .. } => {
+            println!("{label}");
+            buttons.push(action);
+        }
+        Node::Toggle { control, .. } => toggles.push(control),
+        Node::Slider { control, .. } => sliders.push(control),
+        _ => {}
+    });
+    (buttons, toggles, sliders)
+}
+fn main() {
+    let mut view = View::default();
+    let (btns, togs, slds) = show(&view);
+    assert!(view.input(Input::Toggle { control: togs[0] }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.input(Input::Slide { control: slds[0], value: 0.75 }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.tap(btns[0]).unwrap().changed);
+    let (_, togs2, slds2) = show(&view);
+    // Swapped order preserves each row's control ID and state.
+    assert_eq!(togs2[1], togs[0]);
+    assert_eq!(slds2[1], slds[0]);
+    assert!(view.input(Input::Toggle { control: togs2[0] }).unwrap().changed);
+    let _ = show(&view);
+}
+"#;
+    parity_inputs(
+        "keyed-row-controls",
+        source,
+        host,
+        &[
+            TestInput::Toggle { idx: 1 },
+            TestInput::Slide {
+                slider: 0,
+                ratio: 0.75,
+            },
+            TestInput::TapButton(0),
+            TestInput::Toggle { idx: 1 },
+        ],
+    );
+}
+
+#[test]
+fn slider_clamps_and_steps_matching_the_interpreter() {
+    let source = r#"
+View Main() {
+    var stepped = 0.0
+    var smooth = 0.0
+    Column {
+        Slider #[bind: stepped, min: 0.0, max: 1.0, step: 0.1, width: 100]
+        Slider #[bind: smooth, min: 0.0, max: 1.0, width: 100]
+        Text("{stepped} {smooth}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn show(view: &View) -> Vec<usize> {
+    let mut sliders = Vec::new();
+    view.visit(|node| match node {
+        Node::Text { label, .. } => println!("{label}"),
+        Node::Slider { control, .. } => sliders.push(control),
+        _ => {}
+    });
+    sliders
+}
+fn main() {
+    let mut view = View::default();
+    let s = show(&view);
+    assert!(view.input(Input::Slide { control: s[0], value: 0.6 }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.input(Input::Slide { control: s[1], value: 0.37 }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.input(Input::Slide { control: s[0], value: 5.0 }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.input(Input::Slide { control: s[1], value: -2.0 }).unwrap().changed);
+    let _ = show(&view);
+}
+"#;
+    parity_inputs(
+        "slider-clamp-step",
+        source,
+        host,
+        &[
+            TestInput::Slide {
+                slider: 0,
+                ratio: 0.6,
+            },
+            TestInput::Slide {
+                slider: 1,
+                ratio: 0.37,
+            },
+            TestInput::Slide {
+                slider: 0,
+                ratio: 1.0,
+            },
+            TestInput::Slide {
+                slider: 1,
+                ratio: 0.0,
+            },
+        ],
+    );
+}
+
+#[test]
+fn hidden_when_ignores_stale_control_inputs_and_preserves_state() {
+    let source = r#"
+View Main() {
+    var open = true
+    Column {
+        Button("Toggle") => open = !open
+        when open {
+            NotePanel()
+        }
+    }
+}
+View NotePanel() {
+    var note = ""
+    var checked = false
+    Column {
+        TextField #[bind: note, placeholder: "Note"]
+        Checkbox #[bind: checked]
+        Text("note={note} checked={checked}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn collect(view: &View) -> (usize, Option<(usize, usize)>) {
+    let mut btn = 0;
+    let mut field = None;
+    let mut check = None;
+    view.visit(|node| match node {
+        Node::Text { label, .. } => println!("{label}"),
+        Node::Button { label, action, .. } => {
+            println!("{label}");
+            btn = action;
+        }
+        Node::TextField { value, placeholder, control, .. } => {
+            if value.is_empty() {
+                println!("{placeholder}");
+            } else {
+                println!("{value}");
+            }
+            field = Some(control);
+        }
+        Node::Checkbox { control, .. } => check = Some(control),
+        _ => {}
+    });
+    (btn, field.zip(check))
+}
+fn main() {
+    let mut view = View::default();
+    let (btn, pair) = collect(&view);
+    let (field, check) = pair.unwrap();
+    assert!(view.input(Input::Text { control: field, value: "saved" }).unwrap().changed);
+    let _ = collect(&view);
+    assert!(view.input(Input::Toggle { control: check }).unwrap().changed);
+    let _ = collect(&view);
+    assert!(view.tap(btn).unwrap().changed);
+    // Inputs to hidden controls must be ignored.
+    assert!(view.input(Input::Text { control: field, value: "stale" }).is_none());
+    assert!(view.input(Input::Toggle { control: check }).is_none());
+    let _ = collect(&view);
+    assert!(view.tap(btn).unwrap().changed);
+    let _ = collect(&view);
+}
+"#;
+    parity_inputs(
+        "hidden-when-controls",
+        source,
+        host,
+        &[
+            TestInput::Type {
+                field: 0,
+                text: "saved",
+            },
+            TestInput::Toggle { idx: 1 },
+            TestInput::TapButton(0),
+            TestInput::TapButton(0),
+        ],
+    );
+}
+
+#[test]
+fn record_field_and_component_bind_params_and_int_sliders_compile() {
+    let project = Project::new("record-bind-controls");
+    let source = r#"
+type Form = { name: Str, on: Bool, count: Int }
+View Main() {
+    var form: Form = { name: "hi", on: false, count: 2 }
+    var shared = ""
+    Column {
+        TextField #[bind: form.name]
+        Toggle #[bind: form.on]
+        Slider #[bind: form.count, min: 0, max: 10, step: 1]
+        Child(bind value: shared)
+        Text("{form.name}|{form.on}|{form.count}|{shared}")
+    }
+}
+View Child(bind value: Str) {
+    TextField #[bind: value]
+}
+"#;
+    let output = project.emit("2026", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn main() {
+    let mut view = View::default();
+    let mut fields = Vec::new();
+    let mut toggle = None;
+    let mut slider = None;
+    let mut summary = String::new();
+    view.visit(|node| match node {
+        Node::TextField { control, .. } => fields.push(control),
+        Node::Toggle { control, .. } => toggle = Some(control),
+        Node::Slider { control, .. } => slider = Some(control),
+        Node::Text { label, .. } => summary = format!("{label}"),
+        _ => {}
+    });
+    assert_eq!(summary, "hi|false|2|");
+    assert!(view.input(Input::Text { control: fields[0], value: "ok" }).unwrap().changed);
+    assert!(view.input(Input::Toggle { control: toggle.unwrap() }).unwrap().changed);
+    assert!(view.input(Input::Slide { control: slider.unwrap(), value: 99.0 }).unwrap().changed);
+    assert!(view.input(Input::Text { control: fields[1], value: "sub" }).unwrap().changed);
+    view.visit(|node| {
+        if let Node::Text { label, .. } = node {
+            summary = format!("{label}");
+        }
+    });
+    assert_eq!(summary, "ok|true|10|sub");
+}
+"#;
+    fs::write(project.0.join("native.rs"), output.stdout).unwrap();
+    fs::write(project.0.join("main.rs"), host).unwrap();
+    let exe = project.0.join("record-bind-controls");
+    let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--edition=2024", "-Dwarnings"])
+        .arg(project.0.join("main.rs"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn unsupported_controls_and_invalid_binds_fail_strictly() {
+    let project = Project::new("controls-reject");
+    for (source, reason) in [
+        ("View Main() { Column { CodeEditor #[] } }", "error[aot]"),
+        (
+            "View Main() { var s = \"a\"\n Column { RadioButton #[bind: s, value: \"a\"] } }",
+            "error[aot]",
+        ),
+        (
+            "View Main() { var s = \"\"\n Column { TextField #[bind: s, lines: 3] } }",
+            "multiline TextField",
+        ),
+        (
+            "View Main() { let s = \"\"\n Column { TextField #[bind: s] } }",
+            "bind",
+        ),
+        (
+            "View Main() { var xs = [\"\"]\n Column { TextField #[bind: xs[0]] } }",
+            "bind target",
+        ),
+        (
+            "View Main() { Column { TextField #[] } }",
+            "requires a bind",
+        ),
+        (
+            "View Main() { var a = \"\"\n var b = \"\"\n Column { TextField #[bind: a, value: b] } }",
+            "duplicate bind",
+        ),
+        (
+            "View Main() { var n = 0\n Column { Toggle #[bind: n] } }",
+            "Bool",
+        ),
+        (
+            "View Main() { var s = \"\"\n Column { Slider #[bind: s] } }",
+            "Int or Float",
+        ),
+        (
+            "View Main() { var on = false\n Column { Toggle #[bind: on, opacity: 0.5] } }",
+            "unsupported native Toggle attribute",
+        ),
+    ] {
+        let output = project.emit("2026", source);
+        assert!(!output.status.success(), "{source}");
+        assert_eq!(output.stdout, b"");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains(reason), "{source}: {err}");
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EffectStep {
+    Tap(usize),
+    Advance(u64),
+}
+
+/// The labels of a program before the first step and after each, its timers
+/// following the steps' own clock.
+fn interpreted_effects(
+    project: &Project,
+    wall_clock: Option<&str>,
+    steps: &[EffectStep],
+) -> String {
+    let mut session = project.interpreted();
+    if let Some(iso) = wall_clock {
+        session.interp.set_wall_clock(iso).unwrap();
+    }
+    let mut output = session.labels();
+    for step in steps {
+        match *step {
+            EffectStep::Tap(index) => session.press(session.places(Handled::Tap)[index]),
+            EffectStep::Advance(ms) => session.advance(ms),
+        }
+        output.push_str(&session.labels());
+    }
+    session.assert_no_errors();
+    output
+}
+
+fn parity_effects(
+    name: &str,
+    source: &str,
+    wall_clock: Option<&str>,
+    steps: &[EffectStep],
+    extra_checks: &str,
+) {
+    let project = Project::new(name);
+    let mut script = String::new();
+    for step in steps {
+        match *step {
+            EffectStep::Tap(idx) => {
+                use std::fmt::Write as _;
+                let _ = writeln!(
+                    script,
+                    "let btns = buttons(&view); let _ = view.tap(btns[{idx}]);"
+                );
+            }
+            EffectStep::Advance(ms) => {
+                use std::fmt::Write as _;
+                let _ = writeln!(script, "let _ = view.advance({ms});");
+            }
+        }
+        script.push_str("let _ = collect(&view);\n");
+    }
+    let init = if let Some(iso) = wall_clock {
+        format!("View::with_wall_clock({iso:?}).unwrap()")
+    } else {
+        "View::default()".to_owned()
+    };
+    let host = format!(
+        r#"
+pub mod native;
+use native::{{Node, View}};
+fn collect(view: &View) -> Vec<usize> {{
+    let mut buttons = Vec::new();
+    view.visit(|node| match node {{
+        Node::Text {{ label, .. }} => println!("{{label}}"),
+        Node::Button {{ label, action, .. }} => {{
+            buttons.push(action);
+            println!("{{label}}");
+        }}
+        _ => {{}}
+    }});
+    buttons
+}}
+#[allow(dead_code)]
+fn buttons(view: &View) -> Vec<usize> {{
+    let mut out = Vec::new();
+    view.visit(|node| {{
+        if let Node::Button {{ action, .. }} = node {{
+            out.push(action);
+        }}
+    }});
+    out
+}}
+fn main() {{
+    assert_eq!(native::SCHEMA, 8);
+    let mut view = {init};
+    let _ = collect(&view);
+    {script}
+    {extra_checks}
+}}
+"#
+    );
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{name} ({edition}): {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = interpreted_effects(&project, wall_clock, steps);
+        assert_eq!(
+            project.printed(&result.stdout, &host, edition),
+            expected,
+            "{name} ({edition}) parity mismatch"
+        );
+    }
+}
+
+#[test]
+fn lifecycle_order_in_nested_components_when_and_keyed_rows() {
+    let source = r#"
+type Item = { id: Str, val: Int }
+View Main() {
+    var show = false
+    var items: List<Item> = [{ id: "a", val: 1 }, { id: "b", val: 2 }]
+    var log = ""
+    on mount => {
+        log = log + "M0,"
+        show = true
+    }
+    when show {
+        on mount => log = log + "Mw,"
+        on unmount => log = log + "Uw,"
+        Child(bind log: log)
+    }
+    Column {
+        Text("{log}")
+        Button("Toggle") => show = !show
+        Button("Reorder") => items = [{ id: "b", val: 2 }, { id: "a", val: 1 }]
+        Button("DropB") => items = [{ id: "a", val: 1 }]
+        Button("ReAddB") => items = [{ id: "a", val: 1 }, { id: "b", val: 3 }]
+        for i, item in items key item.id {
+            RowItem(item: item, idx: i, bind log: log)
+        }
+    }
+}
+View RowItem(item: Item, idx: Int, bind log: Str) {
+    var local = item.val * 10
+    on mount => log = log + "MR{item.id}:{idx}:{local},"
+    on unmount => log = log + "UR{item.id}:{idx}:{local},"
+    Text("{item.id}={local}")
+}
+View Child(bind log: Str) {
+    on mount => log = log + "Mc,"
+    on unmount => log = log + "Uc,"
+    Text("child")
+}
+"#;
+    parity_effects(
+        "lifecycle-order",
+        source,
+        None,
+        &[
+            EffectStep::Tap(1), // Reorder: no mount/unmount
+            EffectStep::Tap(2), // DropB: unmount b with its index/state
+            EffectStep::Tap(0), // Toggle off: unmount when & child
+            EffectStep::Tap(0), // Toggle on: mount when & child again
+            EffectStep::Tap(3), // ReAddB: fresh mount b with val=3
+        ],
+        "",
+    );
+}
+
+#[test]
+fn timer_in_when_cancels_on_close_and_restarts_on_reopen() {
+    let source = r#"
+View Main() {
+    var open = true
+    var delay = 200
+    var ticks = 0
+    when open {
+        every delay * 1ms => ticks += 1
+        Text("open")
+    } else {
+        Text("closed")
+    }
+    Column {
+        Text("ticks={ticks} delay={delay}")
+        Button("Close") => open = false
+        Button("Reopen") => {
+            delay = 500
+            open = true
+        }
+    }
+}
+"#;
+    parity_effects(
+        "timer-when-cancel",
+        source,
+        None,
+        &[
+            EffectStep::Advance(100),
+            EffectStep::Tap(0), // Close before 200ms tick
+            EffectStep::Advance(250),
+            EffectStep::Advance(400),
+            EffectStep::Tap(1), // Reopen at 400ms with delay=500 -> due at 900ms
+            EffectStep::Advance(899),
+            EffectStep::Advance(900),
+        ],
+        "assert_eq!(view.next_wake(), Some(1400));",
+    );
+}
+
+#[test]
+fn timers_in_keyed_rows_survive_move_and_stop_on_remove() {
+    let source = r#"
+type RowItem = { id: Str, period: Int }
+View Main() {
+    var rows: List<RowItem> = [{ id: "a", period: 300 }, { id: "b", period: 200 }]
+    var log = ""
+    Column {
+        Text("{log}")
+        Button("Move") => rows = [{ id: "b", period: 200 }, { id: "a", period: 300 }]
+        Button("DropB") => rows = [{ id: "a", period: 300 }]
+        for item in rows key item.id {
+            every item.period * 1ms => log = log + "{item.id},"
+            Text("{item.id}")
+        }
+    }
+}
+"#;
+    parity_effects(
+        "timer-keyed-rows",
+        source,
+        None,
+        &[
+            EffectStep::Advance(100),
+            EffectStep::Tap(0),       // Move: keep both deadlines (b=200, a=300)
+            EffectStep::Advance(200), // b fires, next b=400
+            EffectStep::Tap(1),       // DropB: cancel b
+            EffectStep::Advance(300), // a fires, next a=600
+            EffectStep::Advance(500), // b must not fire
+            EffectStep::Advance(600), // a fires again
+        ],
+        "assert_eq!(view.next_wake(), Some(900));",
+    );
+}
+
+#[test]
+fn simultaneous_timers_and_large_advance_drift() {
+    let source = r#"
+View Main() {
+    var log = ""
+    var n = 0
+    every 100ms => {
+        n += 1
+        log = log + "e{n},"
+    }
+    after 100ms => log = log + "a,"
+    Column {
+        Text("{log}")
+    }
+}
+"#;
+    parity_effects(
+        "timer-simul-drift",
+        source,
+        None,
+        &[
+            EffectStep::Advance(100), // both fire in arm order
+            EffectStep::Advance(550), // large advance: fires ONCE, drifts to 650
+            EffectStep::Advance(649), // not due yet
+            EffectStep::Advance(650), // fires again, next 750
+        ],
+        "assert_eq!(view.next_wake(), Some(750));",
+    );
+}
+
+#[test]
+fn after_removing_own_scope_and_timer_starting_another() {
+    let source = r#"
+View Main() {
+    var stage = 0
+    var log = ""
+    when stage == 0 {
+        after 150ms => {
+            log = log + "s0,"
+            stage = 1
+        }
+        on unmount => log = log + "u0,"
+    }
+    when stage == 1 {
+        after 250ms => {
+            log = log + "s1,"
+            stage = 2
+        }
+        on unmount => log = log + "u1,"
+    }
+    Column {
+        Text("stage={stage} log={log}")
+    }
+}
+"#;
+    parity_effects(
+        "timer-chain-self-remove",
+        source,
+        None,
+        &[
+            EffectStep::Advance(149),
+            EffectStep::Advance(150), // s0 fires, unmounts stage 0, mounts stage 1 (due 400)
+            EffectStep::Advance(399),
+            EffectStep::Advance(400), // s1 fires, unmounts stage 1, no timers left
+            EffectStep::Advance(1000),
+        ],
+        "assert_eq!(view.next_wake(), None);",
+    );
+}
+
+#[test]
+fn dynamic_zero_duration_timer_is_never_armed() {
+    let source = r#"
+View Main() {
+    var delay = 0
+    var n = 0
+    every delay * 1ms => n += 1
+    Column {
+        Text("n={n}")
+    }
+}
+"#;
+    parity_effects(
+        "timer-dyn-zero",
+        source,
+        None,
+        &[EffectStep::Advance(1000)],
+        "assert_eq!(view.next_wake(), None);",
+    );
+}
+
+#[test]
+fn now_in_mount_every_and_button_matches_fixed_clock() {
+    let source = r#"
+View Main() {
+    var mounted = ""
+    var ticked = ""
+    var clicked = ""
+    on mount => mounted = now()
+    every 1s => ticked = now()
+    Column {
+        Text("m={mounted} t={ticked} c={clicked}")
+        Button("Stamp") => clicked = now()
+    }
+}
+"#;
+    parity_effects(
+        "clock-now",
+        source,
+        Some("2026-11-05T09:00:00"),
+        &[
+            EffectStep::Advance(1000),
+            EffectStep::Advance(3500),
+            EffectStep::Tap(0),
+            EffectStep::Advance(4500),
+        ],
+        "assert_eq!(view.next_wake(), Some(5500));",
+    );
+}
+
+#[test]
+fn unsupported_members_and_clock_uses_fail_strictly() {
+    let project = Project::new("effects-reject");
+    let aot_cases = [
+        // Controller inject / call (Http, Store)
+        "View Main() {\n inject Http as h\n var x = \"\"\n Button(\"Go\") => h.get(\"https://example.com\") ok r => x = \"ok\"\n Column { Text(\"{x}\") }\n}",
+        "View Main() {\n inject Store as s\n var x = \"\"\n Button(\"Go\") => s.get(\"k\") ok r => x = \"ok\"\n Column { Text(\"{x}\") }\n}",
+        // Controller stream
+        "View Main() {\n inject Page as page\n var title = \"\"\n on mount => {\n page.events() each e => title = e\n }\n Column { Text(\"{title}\") }\n}",
+        // Unsupported lifecycle variants
+        "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
+        "View Main() {\n var x = \"\"\n on notification_click(id) => x = id\n Column { Text(\"{x}\") }\n}",
+        // on memory_pressure, on change, on measure, shortcut, style, fn, provide, route, on leave, key_down
+        "View Main() {\n var x = \"\"\n on memory_pressure(level) => x = \"low\"\n Column { Text(\"{x}\") }\n}",
+        "View Main() {\n var n = 0\n var c = 0\n on change(n) => c += 1\n Column { Text(\"{c}\") }\n}",
+        "View Main() {\n var w = 0.0\n Column {\n on measure => w = it.w\n Text(\"{w}\")\n }\n}",
+        "View Main() {\n var n = 0\n shortcut \"mod+k\" => n += 1\n Column { Text(\"{n}\") }\n}",
+        "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
+        "View Main() {\n fn double(x: Int) -> Int => x * 2\n Column { Text(\"{double(2)}\") }\n}",
+        "context Ctx {\n v: Int = 0\n}\nView Main() {\n provide Ctx(v: 1)\n Column { Text(\"hi\") }\n}",
+        "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
+        "View Main() {\n var n = 0\n Column #[key_down(e) => n += 1] { Text(\"{n}\") }\n}",
+        "View Main() {\n var show = true\n Column {\n when show {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
+        // nowUtc()
+        "View Main() {\n var t = \"\"\n on mount => t = nowUtc()\n Column { Text(\"{t}\") }\n}",
+    ];
+    for source in aot_cases {
+        let output = project.emit("2026", source);
+        assert!(!output.status.success(), "expected failure for:\n{source}");
+        assert_eq!(output.stdout, b"", "unexpected stdout for:\n{source}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("error[aot]"),
+            "expected error[aot] for:\n{source}\ngot:\n{err}"
+        );
+    }
+    let checker_cases = [
+        // Zero literal timers
+        (
+            "View Main() {\n var n = 0\n every 0ms => n += 1\n Column { Text(\"{n}\") }\n}",
+            "0ms",
+        ),
+        (
+            "View Main() {\n var n = 0\n after 0ms => n += 1\n Column { Text(\"{n}\") }\n}",
+            "0ms",
+        ),
+        // now() outside actions
+        (
+            "View Main() {\n let t = now()\n Column { Text(\"{t}\") }\n}",
+            "error[aot]",
+        ),
+        (
+            "View Main() {\n var t = now()\n Column { Text(\"{t}\") }\n}",
+            "error[aot]",
+        ),
+        (
+            "View Main() {\n Column { Text(\"{now()}\") }\n}",
+            "error[aot]",
+        ),
+        (
+            "fn stamp() -> Str => now()\nView Main() {\n Column { Text(\"{stamp()}\") }\n}",
+            "ImpureFunction",
+        ),
+    ];
+    for (source, expected) in checker_cases {
+        let output = project.emit("2026", source);
+        assert!(!output.status.success(), "expected failure for:\n{source}");
+        assert_eq!(output.stdout, b"", "unexpected stdout for:\n{source}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains(expected),
+            "expected {expected} for:\n{source}\ngot:\n{err}"
+        );
+    }
+}
+
+#[test]
+fn a_bound_name_hides_the_package_of_its_name() {
+    let project = Project::new("bound-package");
+    fs::create_dir(project.0.join("kit")).unwrap();
+    fs::write(
+        project.0.join("kit/byard.toml"),
+        "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(project.0.join("kit/lib.byd"), "let gap = 77\n").unwrap();
+    fs::write(
+        project.0.join("byard.toml"),
+        "[project]\nname = \"counter\"\nentry = \"main.byd\"\n\n[dependencies]\nkit = { path = \"kit\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("main.byd"),
+        r#"use kit
+type Item = { gap: Int }
+View Main() {
+    var items = [{ gap: 5 }]
+    Column {
+        for kit in items key kit.gap { Text("{kit.gap}") }
+        Text("{items.map(kit => kit.gap).sum()}")
+        Button("Go") => items = []
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(interpreted(&project, 1, false, &[]), "5\n5\nGo\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .args(["build", "--emit-rust"])
+        .arg(&project.0)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let module = String::from_utf8_lossy(&output.stdout);
+    assert!(!module.contains("77"), "{module}");
+}
+
+/// Prints every label of three turns, and presses the first button between
+/// them.
+const LABELS_HOST: &str = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 { assert!(view.tap(0).unwrap().changed); }
+        view.visit(|node| if let Node::Text { label, .. } | Node::Button { label, .. } = node {
+            println!("{label}");
+        });
+    }
+}
+"#;
+
+const LAMBDA_KINDS: &str = r#"
+enum Mood { calm, happy, angry }
+enum Load { idle, failed(message: Str, code: Int) }
+type Item = { id: Int, name: Str, price: Float, mood: Mood }
+let LIMIT = 2
+let NAMES = ["x", "yy", "zzz"]
+fn double(x: Int) -> Int => x * 2
+fn longer(s: Str, part: Str) -> Bool => s.contains(part)
+View Main() {
+    var n = 1
+    var xs = [3, 1, 2, 3]
+    var fs: List<Float> = [2.5, 1.0, 4.25]
+    var bs = [true, false, true]
+    var ss = ["pear", "fig", "apple"]
+    var ms: List<Mood> = [Mood.happy, Mood.calm, Mood.angry]
+    var ls: List<Load> = [Load.idle, Load.failed(message: "off", code: 3)]
+    var os: List<Int?> = [1, false ? 2 : none, 3]
+    var items: List<Item> = [{ id: 1, name: "b", price: 2.5, mood: Mood.happy }, { id: 2, name: "a", price: 1.5, mood: Mood.calm }]
+    Column {
+        Text("{n}")
+        Button("Go") => { n += 1
+            xs = xs.map(x => x + n)
+            items = items.map(i => i.id == 1 ? { ..i, price: i.price + 1.0 } : i)
+            ss = ss.filter(s => s != "fig").push("kiwi")
+            ms = ms.sortBy(m => m)
+            os = os.map(o => (o ?? n) + 1)
+        }
+        Text("int {xs.map(x => x * 2)} {xs.map(x => x + n).sum()} {xs.filter(x => x > LIMIT).len} {xs.map(x => double(x)).join(\"-\")}")
+        Text("float {fs.map(x => x * 2.0).join(\"-\")} {fs.filter(x => x > 2.0).sum()} {fs.sortBy(x => 0.0 - x).join(\"-\")} {xs.map(x => x * 0.5).sum()} {xs.map(x => x.toFloat() / 2).join(\"/\")}")
+        Text("bool {bs.map(b => !b).join(\"-\")} {bs.filter(b => b).len} {bs.any(b => b)} {bs.all(b => b)} {bs.count(b => b)} {bs.sortBy(b => b).join(\"-\")}")
+        Text("str {ss.map(s => s + \"!\").join(\"-\")} {ss.filter(s => longer(s, \"e\")).join(\"-\")} {ss.sortBy(s => s).join(\"-\")} {ss.sortBy(s => s.contains(\"p\") ? 1 : 0).join(\"-\")} {ss.map(s => s.contains(\"a\") ? 1 : 0).sum()}")
+        Text("enum {ms.map(m => m == Mood.happy ? 1 : 0).sum()} {ms.filter(m => m != Mood.calm).len} {ms.map(m => m).len} {ms.sortBy(m => m).map(m => match m { .calm => \"c\", .happy => \"h\", .angry => \"a\" }).join(\"-\")} {xs.map(x => x > 2 ? Mood.happy : Mood.calm).count(m => m == Mood.calm)}")
+        Text("load {ls.map(l => match l { .idle => \"idle\", .failed(m, c) => \"{m} {c + n}\" }).join(\"-\")} {ls.count(l => l == Load.idle)}")
+        Text("opt {os.map(o => o ?? 9).sum()} {os.filter((o: Int?) => o != none).len} {os.map(o => o)} {xs.map(x => x > 2 ? x : none).filter((o: Int?) => o == none).len}")
+        Text("rec {items.map(i => i.name).join(\"-\")} {items.map(i => i.price).sum()} {items.filter(i => i.mood == Mood.calm).map(i => i.name).join(\"-\")} {items.sortBy(i => i.name).map(i => i.id).join(\"-\")} {items.sortBy(i => i.price).map(i => i.id).join(\"-\")}")
+        Text("made {xs.map(x => { id: x, name: \"n{x}\", price: 1.5, mood: Mood.calm }).map(i => i.name).join(\"-\")}")
+        Text("find {xs.find(x => x > 2) ?? 0} {xs.find(x => x > 100) ?? 0} {ss.find(s => s.contains(\"l\")) ?? \"none\"} {ss.find(s => s == \"zz\") ?? \"-\"} {items.find(i => i.id == 2)?.name ?? \"?\"}")
+        Text("find {fs.find(x => x > 2.6) ?? 0.0} {bs.find(b => !b) ?? true} {ms.find(m => m != Mood.calm) == Mood.happy} {os.find((o: Int?) => o != none) ?? 0} {ls.filter(l => l != Load.idle).find(l => true) == Load.idle}")
+        Text("fold {xs.reduce(0, (acc, x) => acc + x)} {ss.reduce(\"\", (acc, s) => acc + s)} {xs.reduce(1.0, (acc, x) => acc * x)} {bs.reduce(true, (acc, b) => acc && b)} {xs.reduce(n, (a, x) => a > x ? a : x)}")
+        Text("flat {xs.flatMap(x => [x, x * 10]).join(\"-\")} {ss.flatMap(s => [s, s + \"!\"]).join(\"-\")} {xs.flatMap(x => x + 1).join(\"-\")} {xs.flatMap(x => NAMES).len}")
+        Text("nest {xs.map(x => xs.filter(y => y < x).len).join(\"-\")} {NAMES.map(a => ss.map(b => a + b).join(\"+\")).join(\"|\")} {xs.map(x => [10, 20].map(x => x + 1).sum()).join(\"-\")}")
+        Text("const {NAMES.map(s => s + s).join(\"-\")} {NAMES.filter(s => s > \"x\").join(\"-\")} {[1, 2, 3].map(x => x + LIMIT).join(\"-\")}")
+    }
+}
+"#;
+
+#[test]
+fn lambda_list_methods_match_over_every_element_kind() {
+    parity("lambda-kinds", LAMBDA_KINDS, LABELS_HOST);
+}
+
+const LAMBDA_PLACES: &str = r#"
+type Todo = { id: Int, title: Str, done: Bool, tags: List<Str> }
+let BIG = 9223372036854775807
+fn doubled(xs: List<Int>) -> List<Int> => xs.map(x => x * 2)
+fn total(xs: List<Int>, from: Int) -> Int => xs.filter(x => x >= from).reduce(0, (acc, x) => acc + x)
+fn titles(todos: List<Todo>) -> Str => todos.map(t => t.title).join("+")
+fn pick(todos: List<Todo>, id: Int) -> Todo? => todos.find(t => t.id == id)
+View Main() {
+    var n = 0
+    var x = 100
+    var xs = [3, 1, 2]
+    var todos: List<Todo> = [
+        { id: 1, title: "a", done: false, tags: ["x", "y"] },
+        { id: 2, title: "b", done: true, tags: [] },
+        { id: 3, title: "c", done: false, tags: ["z"] }
+    ]
+    let open = todos.filter(t => !t.done)
+    Column {
+        Text("{n}")
+        Button("Go") => {
+            let step = n + 1
+            n = step
+            xs = xs.map(v => v + step).filter(v => v % 2 == 0 || v > 3).push(step)
+            todos = todos.map(t => t.id == step ? { ..t, done: !t.done, tags: t.tags.push("{step}") } : t)
+            if xs.any(v => v == 4) { x = xs.count(v => v > 2) }
+        }
+        Text("shadow {xs.map(x => x + 1).join(\"-\")} {x} {xs.map(n => n).sum()} {n}")
+        Text("{doubled(xs).join(\"-\")} {total(xs.map(v => v * 3), 6)} {titles(open)} {pick(todos, 2)?.title ?? \"none\"} {titles(todos.filter(t => t.done))}")
+        Text("chain {xs.filter(v => v > 1).map(v => v * 10).len} {xs.filter(v => v > 1).map(v => v * 10).filter(v => v < 40).first() ?? 0} {xs.map(v => v * 2)[1]} {xs.map(v => v * 2)[50]}")
+        when open.len > 1 && open.all(t => t.id > 0) { Text("many {open.len}") } else { Text("few {open.len}") }
+        when xs.any(v => v > 3) { Text("some big") }
+        for t in todos.filter(t => !t.done).sortBy(t => 0 - t.id) key t.id {
+            TodoRow(t, factor: t.tags.count(g => g != "x"), all: xs.map(v => v + t.id))
+        }
+        for i, v in xs.map(v => v * 100 + v) key v { Text("{i}={v}") }
+        for t in todos key t.id {
+            for g in t.tags.map(g => g + t.title) key g { Text("tag {g} {t.tags.filter(o => o + t.title == g).len}") }
+        }
+        Count("done", n: todos.filter(t => t.done).len)
+        Text("fault {xs.map(v => v + BIG).join(\"/\")} {xs.map(v => v * BIG).sum()} {xs.map(v => v / 0).join(\"/\")} {xs.map(v => v % 0).sum()} {xs.map(v => xs[v] ?? -1).join(\"/\")} {xs.reduce(BIG, (a, v) => a + v)} {xs.map(v => BIG).sum()} {xs.map(v => 0 - BIG - 2).sum()}")
+        Text("nest {xs.map(a => xs.map(b => a * b + n).filter(b => b > a).len).join(\"-\")} {xs.map(x => xs.reduce(x, (x, y) => x * 2 + y)).join(\"-\")} {todos.map(t => t.tags.map(g => \"{t.id}{g}{n}\").join(\"\")).join(\",\")}")
+        Text("empty {xs.filter(v => v > 1000).map(v => v * 2).sum()} {xs.filter(v => v > 1000).all(v => v > 1)} {xs.filter(v => v > 1000).any(v => v > 1)} {xs.filter(v => v > 1000).max() ?? 7} {xs.filter(v => v > 1000).reduce(5, (a, v) => a + v)}")
+        Text("text {todos.map(t => t.done ? \"[x]\" : \"[ ]\").join(\"\")} {xs.map(v => \"{v:05}\").join(\"|\")}")
+        Text(xs.map(v => "{v}").join(", "))
+    }
+}
+View TodoRow(todo: Todo, factor: Int, all: List<Int>) {
+    var seen = 1
+    Text("row {todo.title} {todo.tags.filter(t => t != \"x\").len} {all.map(a => a * factor + seen).sum()}")
+}
+View Count(label: Str, n: Int) { Text("{label}:{n}") }
+"#;
+
+#[test]
+fn lambda_list_methods_match_in_text_conditions_loops_and_arguments() {
+    parity("lambda-places", LAMBDA_PLACES, LABELS_HOST);
+}
+
+const LAMBDA_ACTIONS: &str = r#"
+type Item = { id: Int, count: Int, tags: List<Str> }
+enum Mood { calm, happy }
+let MAX = 9223372036854775807
+View Main() {
+    var n = 0
+    var total = 0
+    var xs = [3, 1, 2]
+    var fs: List<Float> = [3, 1.5]
+    var ys: List<Float> = []
+    var picked: Int? = none
+    var best: Item? = none
+    var moods: List<Mood> = [Mood.calm]
+    var log = ""
+    var items: List<Item> = [{ id: 1, count: 0, tags: ["a"] }, { id: 2, count: 5, tags: [] }]
+    var seeded = [1, 2, 3].map(x => x * x).sum()
+    let avg: Float = fs.reduce(0, (a, f) => a + f)
+    let t: Float = fs.find(f => f > 2.0) ?? 0
+    let kept = fs.reduce(0.0, (a, f) => a + f)
+    Column {
+        Text("{n}")
+        Button("Go") => {
+            n += xs.filter(x => x > 1).len
+            total += xs.map(x => x + MAX).sum()
+            let big = xs.filter(x => x >= 2)
+            xs[xs.count(x => x > 1)] = 5
+            xs[0] = xs.reduce(0, (a, b) => a + b)
+            items[0].count = items.map(i => i.count).sum() + 1
+            items = items.map(i => { ..i, tags: i.tags.map(t => t + "!").push("n") })
+            items = items.push({ id: (items.map(i => i.id).max() ?? 0) + 1, count: big.len, tags: big.map(b => "{b}") })
+            picked = xs.find(x => x == 5)
+            best = items.sortBy(i => 0 - i.count).first()
+            moods = xs.map(x => x > 2 ? Mood.happy : Mood.calm)
+            ys = xs.map(x => x)
+            fs = fs.map(f => f * 2).push(n)
+            if xs.any(x => x == 5) && !items.all(i => i.count > 100) {
+                log = xs.map(x => "{x}").join(",") + "/" + log
+            } else { log = "no" }
+        }
+        Text("{n} {total} {xs.map(x => \"{x}\").join(\" \")} {picked ?? -1} {best?.id ?? -1} {seeded} {log}")
+        Text("{items.map(i => \"{i.id}:{i.count}:{i.tags.join(\"|\")}\").join(\" \")} {moods.count(m => m == Mood.happy)}")
+        Text("{avg / 2} {t / 2} {kept / 2} {ys.map(y => y / 2).join(\" \")} {fs.map(f => f / 2).join(\" \")}")
+        when let b = items.find(i => i.count > 2) { Text("found {b.id} {b.tags.map(t => t + \"{b.id}\").join(\"\")}") }
+        for i, it in items.filter(i => i.count > 0) key it.id {
+            Text("{i} {it.id} {it.tags.any(t => t == \"5\")}")
+            Editor(i, bind rows: items)
+        }
+        Panel2(values: xs.filter(x => x > 1), f: xs.map(x => x * 0.5).sum())
+    }
+}
+View Editor(i: Int, bind rows: List<Item>) {
+    var opened = rows.filter(r => r.count > 1).len
+    on mount => opened += rows.map(r => r.id).sum()
+    Text("ed {i} {opened} {rows.filter(r => r.id != i).len}")
+}
+View Panel2(values: List<Int>, f: Float) {
+    let doubled = values.map(v => v * 2)
+    Text("{doubled.join(\"-\")} {f / 2} {values.map(v => v * f).join(\"_\")}")
+}
+"#;
+
+#[test]
+fn lambda_list_methods_match_inside_actions_and_bindings() {
+    parity("lambda-actions", LAMBDA_ACTIONS, LABELS_HOST);
+}
+
+const LAMBDA_NAMES: &str = r#"
+enum Load { idle, failed(message: Str) }
+type Pair = { left: Int, right: Int }
+let limit = 2
+fn over(x: Int, limit: Int) -> Bool => x > limit
+View Main() {
+    var n = 0
+    var x = 10
+    var loads: List<Load> = [Load.idle, Load.failed(message: "off")]
+    var pairs = [{ left: 1, right: 2 }, { left: 3, right: 4 }]
+    var marks = ["a", "b"]
+    Column {
+        Text("{n}")
+        Button("Go") => {
+            let x = n + 1
+            n = [1, 2].map(x => x * 2).sum() + x
+            marks = marks.map(n => n + "{x}")
+        }
+        Text("{pairs.map(x => x.left).join(\"-\")} {x} {pairs.map(n => n.right).join(\"-\")} {n}")
+        Text("{loads.map(it => match it { .failed(it) => it, .idle => \"idle\" }).join(\",\")}")
+        Text("{loads.map(it => match it { .failed(it) => marks.map(m => it + m).join(\"/\"), .idle => \"-\" }).join(\",\")}")
+        Text("{marks.map(m => loads.map(it => match it { .failed(m) => m, .idle => m }).join(\"/\")).join(\",\")}")
+        Text("{[1, 2].map(x => [10, 20].map(x => x + 1).join(\"-\")).join(\",\")}")
+        Text("{[1, 2, 3].map(limit => over(limit, 1) ? limit : 0).join(\"-\")} {[1, 2, 3].filter(x => over(x, limit)).len}")
+        Text("{[1, 2].map(m => [1, 2, 3].reduce(m, (m, x) => m * 10 + x)).join(\"-\")}")
+        Text("{[1, 2].filter(a => a > 1).filter(b => b < 3).map(c => c + x).join(\"-\")}")
+        for x in marks.map(x => x + "{n}") key x { Text("{x} {marks.filter(m => x.contains(m)).len}") }
+    }
+}
+"#;
+
+#[test]
+fn a_lambda_parameter_hides_outer_names_and_is_hidden_by_inner_ones() {
+    parity("lambda-names", LAMBDA_NAMES, LABELS_HOST);
+}
+
+#[test]
+fn an_overflow_is_reported_for_a_list_method_as_for_any_other_value() {
+    let source = r#"
+let BIG = 9223372036854775807
+View Main() {
+    var plain = 1
+    var mapped = 1
+    var total = 1
+    var xs = [1, 2]
+    Column {
+        Text("{plain} {mapped} {total}")
+        Button("Plain") => plain = (xs[0] ?? 0) + BIG
+        Button("Mapped") => mapped = xs.map(x => x + BIG).first() ?? 0
+        Button("Total") => total += xs.map(x => x * BIG).max() ?? 0
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let plain = view.tap(0).unwrap();
+    let mapped = view.tap(1).unwrap();
+    let total = view.tap(2).unwrap();
+    assert_eq!(plain.overflow.is_some(), mapped.overflow.is_some());
+    assert!(total.overflow.is_some());
+    view.visit(|node| if let Node::Text { label, .. } = node {
+        let label = label.to_string();
+        let shown: Vec<_> = label.split(' ').collect();
+        assert_eq!(shown[0], shown[1], "{label}");
+    });
+}
+"#;
+    let project = Project::new("lambda-overflow");
+    for edition in ["2026", "2027"] {
+        let module = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&module.stderr);
+        assert!(module.status.success(), "{stderr}");
+        project.run(&module.stdout, host);
+    }
+}
+
+#[test]
+fn list_methods_with_lambdas_copy_nothing_they_only_read() {
+    let source = r#"
+type Todo = { id: Int, title: Str, done: Bool }
+View Main() {
+    var todos: List<Todo> = [{ id: 1, title: "a", done: false }]
+    Column {
+        Text("{todos.filter(t => !t.done).len} {todos.any(t => t.done)} {todos.all(t => t.done)}")
+        Text("{todos.count(t => t.title == \"a\")} {todos.filter(t => t.done).map(t => t.id).sum()}")
+        Text("{todos.filter(t => t.id > 0).reduce(0, (sum, t) => sum + t.id)}")
+        Button("Go") => todos = []
+    }
+}
+"#;
+    let project = Project::new("lambda-in-place");
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let module = String::from_utf8_lossy(&output.stdout);
+        let labels: Vec<&str> = module
+            .lines()
+            .filter(|line| line.contains("Node::Text") && line.contains("_xs.iter()"))
+            .collect();
+        assert_eq!(labels.len(), 3, "{module}");
+        for label in labels {
+            assert!(!label.contains("byld_copy"), "{label}");
+            assert!(!label.contains("byld_filter"), "{label}");
+            assert!(!label.contains("clone"), "{label}");
+        }
+    }
+}
+
+/// The part of `View Main` a refused program is about, and what refuses it.
+const LAMBDA_REJECTIONS: &[(&str, &str)] = &[
+    (r#"Text("{apply(xs, x => x + 1)}")"#, "error[aot]"),
+    (
+        "Button(\"b\") => {\n let f = (x: Int) => x + 1\n n = 1\n }",
+        "error[aot]: a lambda is only supported in a list method",
+    ),
+    (
+        r#"Text("{xs.map(x => { n = x }).len}")"#,
+        "error[EffectInPureLambda]",
+    ),
+    (
+        r#"Button("b") => xs = xs.map(x => n++)"#,
+        "error[EffectInPureLambda]",
+    ),
+    (
+        r#"Text("{xs.groupBy(x => x % 2).len}")"#,
+        "error[aot]: groupBy",
+    ),
+    (
+        r#"Text("{xs.enumerate().map(e => e.item).len}")"#,
+        "error[aot]",
+    ),
+    (
+        r#"Text("{xs.zip(xs).map(e => e.first).len}")"#,
+        "error[aot]",
+    ),
+    (r#"Text("{xs.chunk(2).map(e => e.len).len}")"#, "error[aot]"),
+    (r#"Text("{xs.map(twice).len}")"#, "error[aot]"),
+    (
+        r#"Text("{xs.map(x => [x]).len}")"#,
+        "error[aot]: nested lists",
+    ),
+    (r#"Text("{xs.map(x => none).len}")"#, "error[aot]"),
+    (
+        r#"Text("{xs.sortBy(x => x > 1 ? x : none).len}")"#,
+        "error[aot]: sortBy needs a key",
+    ),
+    (
+        r#"Text("{loads.sortBy(l => l).len}")"#,
+        "error[aot]: sortBy cannot order",
+    ),
+    (
+        r#"Text("{xs.reduce(\"\", (acc, x) => x)}")"#,
+        "error[aot]: the lambda of reduce",
+    ),
+    (
+        r#"Text("{xs.reduce(none, (acc, x) => x)}")"#,
+        "error[aot]: the lambda of reduce",
+    ),
+];
+
+#[test]
+fn rejects_lambdas_the_native_backend_cannot_match() {
+    let project = Project::new("lambda-rejections");
+    for edition in ["2026", "2027"] {
+        for (member, expected) in LAMBDA_REJECTIONS {
+            let source = format!(
+                r"enum Load {{ idle, failed(message: Str) }}
+fn apply(xs: List<Int>, f: Fn(Int) -> Int) -> Int => f(xs[0])
+fn twice(x: Int) -> Int => x * 2
+View Main() {{
+    var n = 0
+    var xs = [3, 1, 2]
+    var loads: List<Load> = [Load.idle]
+    Column {{
+        {member}
+    }}
+}}
+"
+            );
+            let output = project.emit(edition, &source);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{member}");
+            assert!(output.stdout.is_empty(), "{member}");
+            assert!(stderr.contains(expected), "{member}\n{stderr}");
+        }
+    }
+}
+
+const DECIMALS: &str = r#"
+type Item = { id: Int, price: Float }
+let FIXED: List<Float> = [3, 5]
+View Main() {
+    var n = 1
+    var xs: List<Float> = [3]
+    var items: List<Item> = [{ id: 1, price: 3 }]
+    let top: Float = xs.max() ?? 0
+    let whole: Float = xs.reduce(0, (a, x) => a + x)
+    let found: Float = xs.find(x => x > 0.0) ?? 0
+    let kept = xs.reduce(0.0, (a, x) => a + x)
+    let shares = xs.map(x => x / 2)
+    Column {
+        Text("{n}")
+        Button("Go") => {
+            n += 2
+            xs = [n]
+            items = items.push({ id: n, price: n })
+        }
+        Text("{top / 2} {FIXED[0] / 2} {FIXED.max() / 2.0}")
+        for item in items key item.id { Text("{item.price / 2}") }
+        Text("{(xs.max() ?? 0) / 2.0} {(xs.max() ?? 0) + 1} {xs.max() - 1.5} {(xs.last() ?? 0) / 2}")
+        Text("{whole / 2} {found / 2} {kept / 2} {shares.join(\"-\")}")
+        Text("{FIXED.map(x => x / 2).join(\"-\")} {FIXED.reduce(1.0, (a, x) => a / x)} {FIXED.reduce(1, (a, x) => a / x)}")
+        Text("{items.map(i => i.price / 2).join(\"-\")} {items.reduce(0.0, (a, i) => a + i.price) / 2}")
+        Text("{(xs.find(x => x > 0.0) ?? 0) * 0.5} {xs.map(x => x * 2 + 1).sum()} {xs.reduce(0, (a, x) => a + x)}")
+        Text("{xs.map(x => \"{x:.2}\").join(\" \")} {xs.map(x => x % 2).join(\" \")} {xs.map(x => x.round() ?? 0).sum()}")
+    }
+}
+"#;
+
+#[test]
+fn whole_numbers_kept_as_decimals_divide_as_the_interpreter_divides_them() {
+    parity("decimals", DECIMALS, LABELS_HOST);
+    // `[n]` holds an `Int` the interpreter divides as one here, and a list
+    // that began with `1.5` holds decimals: which is known when it runs.
+    let project = Project::new("unsure-decimals");
+    for edition in ["2026", "2027"] {
+        for value in [
+            "xs.max() / 2",
+            "xs.min() % 2",
+            "xs.max() * n",
+            "(xs.find(x => x > 0.0) ?? 0) / 2",
+            "xs.reduce(0, (a, x) => a + x) / 2",
+        ] {
+            let source = format!(
+                "View Main() {{\n var n = 3\n var xs: List<Float> = [1.5]\n Column {{\n Text(\"{{{value}}}\")\n Button(\"Go\") => xs = [n]\n }}\n}}\n"
+            );
+            let output = project.emit(edition, &source);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{value}");
+            assert!(output.stdout.is_empty(), "{value}");
+            assert!(
+                stderr.contains("only known at run time"),
+                "{value}\n{stderr}"
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NavStep<'a> {
+    Tap(usize),
+    Type { field: usize, text: &'a str },
+    Toggle { tap: usize, ctrl: usize },
+    Advance(u64),
+}
+
+/// The labels of a program before the first step and after each.
+/// `allow_unmatched` is for a script that takes a stack to a path none of its
+/// routes match, which the interpreter also reports.
+fn interpreted_nav(project: &Project, steps: &[NavStep<'_>], allow_unmatched: bool) -> String {
+    let mut session = project.interpreted();
+    let mut output = session.labels();
+    for step in steps {
+        match *step {
+            NavStep::Tap(index) | NavStep::Toggle { tap: index, .. } => {
+                session.press(session.places(Handled::Tap)[index]);
+            }
+            NavStep::Type { field, text } => {
+                session.retype(session.places(Handled::TextInput)[field], text);
+            }
+            NavStep::Advance(ms) => session.advance(ms),
+        }
+        output.push_str(&session.labels());
+    }
+    if allow_unmatched {
+        session.assert_only_unmatched_routes();
+    } else {
+        session.assert_no_errors();
+    }
+    output
+}
+
+fn nav_host_source(steps: &[NavStep<'_>], extra_checks: &str) -> String {
+    use std::fmt::Write as _;
+    let mut script = String::new();
+    for step in steps {
+        match *step {
+            NavStep::Tap(idx) => {
+                let _ = writeln!(
+                    script,
+                    "let _btns = buttons(&view); let _ = view.tap(_btns[{idx}]);"
+                );
+            }
+            NavStep::Type { field, text } => {
+                let _ = writeln!(
+                    script,
+                    "let _ctrls = text_fields(&view); let _ = view.input(Input::Text {{ control: _ctrls[{field}], value: {text:?} }});"
+                );
+            }
+            NavStep::Toggle { ctrl, .. } => {
+                let _ = writeln!(
+                    script,
+                    "let _ctrls = toggles(&view); let _ = view.input(Input::Toggle {{ control: _ctrls[{ctrl}] }});"
+                );
+            }
+            NavStep::Advance(ms) => {
+                let _ = writeln!(script, "let _ = view.advance({ms});");
+            }
+        }
+        script.push_str("collect(&view);\n");
+    }
+    format!(
+        r#"
+pub mod native;
+#[allow(unused_imports)]
+use native::{{Input, Node, View}};
+fn collect(view: &View) {{
+    view.visit(|node| match node {{
+        Node::Text {{ label, .. }} => println!("{{label}}"),
+        Node::Button {{ label, .. }} => println!("{{label}}"),
+        Node::TextField {{ value, placeholder, .. }} => {{
+            if !value.is_empty() {{
+                println!("{{value}}");
+            }} else {{
+                let ph = format!("{{placeholder}}");
+                if !ph.is_empty() {{
+                    println!("{{ph}}");
+                }}
+            }}
+        }}
+        _ => {{}}
+    }});
+}}
+#[allow(dead_code)]
+fn buttons(view: &View) -> Vec<usize> {{
+    let mut out = Vec::new();
+    view.visit(|node| {{
+        if let Node::Button {{ action, .. }} = node {{
+            out.push(action);
+        }}
+    }});
+    out
+}}
+#[allow(dead_code)]
+fn text_fields(view: &View) -> Vec<usize> {{
+    let mut out = Vec::new();
+    view.visit(|node| {{
+        if let Node::TextField {{ control, .. }} = node {{
+            out.push(control);
+        }}
+    }});
+    out
+}}
+#[allow(dead_code)]
+fn toggles(view: &View) -> Vec<usize> {{
+    let mut out = Vec::new();
+    view.visit(|node| {{
+        if let Node::Toggle {{ control, .. }} | Node::Checkbox {{ control, .. }} = node {{
+            out.push(control);
+        }}
+    }});
+    out
+}}
+fn main() {{
+    assert_eq!(native::SCHEMA, 8);
+    let mut view = View::default();
+    collect(&view);
+    {script}
+    {extra_checks}
+}}
+"#
+    )
+}
+
+fn parity_nav(
+    name: &str,
+    source: &str,
+    steps: &[NavStep<'_>],
+    allow_unmatched: bool,
+    extra_checks: &str,
+) {
+    let project = Project::new(name);
+    let host = nav_host_source(steps, extra_checks);
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{name} ({edition}): {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = interpreted_nav(&project, steps, allow_unmatched);
+        assert_eq!(
+            project.printed(&result.stdout, &host, edition),
+            expected,
+            "{name} ({edition}) label mismatch"
+        );
+    }
+}
+
+#[test]
+fn nav_stack_push_pop_preserves_state_and_inputs() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    NavStack(path: path) #[transition: none] {
+        route "/" {
+            Home(bind path: path)
+        }
+        route "/book/:id" {|params|
+            Book(id: params.id, full: route.path, bind path: path)
+        }
+    }
+}
+View Home(bind path: Str) {
+    var count = 0
+    var draft = ""
+    Column {
+        Text("Home count={count} draft={draft}")
+        Button("+1") => count += 1
+        TextField #[bind: draft, placeholder: "note"]
+        Button("Book 1") => path = "/book/1"
+    }
+}
+View Book(id: Str, full: Str, bind path: Str) {
+    var likes = 0
+    Column {
+        Text("Book {id} ({full}) likes={likes}")
+        Button("Like") => likes += 1
+        Button("Book 2") => navigate(path, "/book/2")
+        Button("Back") => back(path)
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0), // Home count -> 1
+        NavStep::Type {
+            field: 0,
+            text: "hi",
+        }, // Home draft -> "hi"
+        NavStep::Tap(1), // Push /book/1
+        NavStep::Tap(0), // Book 1 likes -> 1
+        NavStep::Tap(1), // Push /book/2 (same route, different params)
+        NavStep::Tap(0), // Book 2 likes -> 1
+        NavStep::Tap(0), // Book 2 likes -> 2
+        NavStep::Tap(2), // Back to /book/1 (preserves likes=1)
+        NavStep::Tap(2), // Back to / (preserves count=1, draft="hi")
+        NavStep::Tap(1), // Push /book/1 again (fresh likes=0!)
+    ];
+    parity_nav("nav_push_pop", source, &steps, false, "");
+}
+
+#[test]
+fn nav_stack_replace_root_pop_and_prefix_paths() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    var info = "start"
+    Column {
+        Text("path={path} info={info}")
+        Button("Back") => {
+            if back(path) {
+                info = "popped"
+            } else {
+                info = "root"
+            }
+        }
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                Column {
+                    Text("At root")
+                    Button("Go /book") => path = "/book"
+                }
+            }
+            route "/book" {
+                Column {
+                    Text("List")
+                    Button("Go /books") => path = "/books"
+                    Button("Go /book/1") => path = "/book/1"
+                }
+            }
+            route "/books" {
+                Column {
+                    Text("Books plural")
+                    Button("Replace /book/9") => replace(path, "/book/9")
+                }
+            }
+            route "/book/special" {
+                Text("Special")
+            }
+            route "/book/:id" {|p|
+                Column {
+                    Text("Param {p.id}")
+                    Button("Special") => path = "/book/special"
+                    Button("Replace /done") => replace(path, "/done")
+                }
+            }
+            route "/done" {
+                Text("Done")
+            }
+            route "*" {
+                Text("Wildcard {route.path}")
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0), // back at root -> info="root"
+        NavStep::Tap(1), // -> /book
+        NavStep::Tap(1), // -> /books (shares prefix with /book)
+        NavStep::Tap(1), // replace -> /book/9 (replaces /books)
+        NavStep::Tap(1), // -> /book/special (precedence over /book/:id)
+        NavStep::Tap(0), // back -> /book/9
+        NavStep::Tap(2), // replace -> /done (replaces /book/9)
+        NavStep::Tap(0), // back -> /book (skipped /books and /book/9!)
+    ];
+    parity_nav("nav_replace_prefix", source, &steps, false, "");
+}
+
+#[test]
+fn nav_host_tabs_preserve_nested_stack_and_when() {
+    let source = r#"
+View Main() {
+    var tab = "home"
+    var homePath = "/"
+    var showNav = true
+    Column {
+        Button("Home") => tab = "home"
+        Button("Settings") => tab = "settings"
+        Button("ToggleNav") => showNav = !showNav
+        when showNav {
+            NavHost(active: tab) #[transition: none] {
+                tab "home" {
+                    HomeStack(bind homePath: homePath)
+                }
+                tab "settings" {
+                    SettingsTab()
+                }
+            }
+        }
+    }
+}
+View Counter(name: Str) {
+    var n = 0
+    Column {
+        Text("{name}={n}")
+        Button("+") => n += 1
+    }
+}
+View SettingsTab() {
+    var on = false
+    Column {
+        Counter("settings")
+        Text("on={on}")
+        Toggle #[bind: on]
+    }
+}
+View HomeStack(bind homePath: Str) {
+    NavStack(path: homePath) #[transition: none] {
+        route "/" {
+            Column {
+                Counter("root")
+                Button("Detail") => homePath = "/detail"
+            }
+        }
+        route "/detail" {
+            Column {
+                Counter("detail")
+                Button("Back") => back(homePath)
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(3),                     // home root + -> 1
+        NavStep::Tap(4),                     // push /detail
+        NavStep::Tap(3),                     // detail + -> 1
+        NavStep::Tap(1),                     // tab -> settings
+        NavStep::Tap(3),                     // settings + -> 1
+        NavStep::Toggle { tap: 4, ctrl: 0 }, // settings toggle -> true
+        NavStep::Tap(0),                     // tab -> home (still on /detail with 1!)
+        NavStep::Tap(2),                     // hide when
+        NavStep::Tap(2),                     // show when (still on /detail with 1!)
+        NavStep::Tap(4),                     // back to / (root still 1!)
+        NavStep::Tap(1),                     // tab -> settings (still on=true, settings=1!)
+    ];
+    parity_nav("nav_tabs_nested", source, &steps, false, "");
+}
+
+#[test]
+fn nav_unmatched_path_keeps_last_route() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    Column {
+        Text("path={path}")
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                Column {
+                    Text("Home")
+                    Button("Bad") => path = "/missing"
+                    Button("Ok") => path = "/ok"
+                }
+            }
+            route "/ok" {
+                Column {
+                    Text("Ok screen")
+                    Button("Bad") => path = "/still-missing"
+                    Button("Back") => back(path)
+                }
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0), // -> /missing (stays on Home)
+        NavStep::Tap(1), // -> /ok
+        NavStep::Tap(0), // -> /still-missing (stays on Ok)
+        NavStep::Tap(1), // back -> /
+    ];
+    parity_nav("nav_unmatched", source, &steps, true, "");
+}
+
+#[test]
+fn nav_lifecycle_order_and_timer_in_popped_screen() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    var log = ""
+    Column {
+        Text("log={log}")
+        Button("Push A") => path = "/a"
+        Button("Push B") => path = "/b"
+        Button("Pop") => back(path)
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                Tracked("root", bind log: log)
+            }
+            route "/a" {
+                Tracked("a", bind log: log)
+            }
+            route "/b" {
+                Tracked("b", bind log: log)
+            }
+        }
+    }
+}
+View Tracked(name: Str, bind log: Str) {
+    var ticks = 0
+    on mount => log = "{log}+M({name}:{ticks})"
+    on unmount => log = "{log}-U({name}:{ticks})"
+    every 100ms => ticks += 1
+    Column {
+        Text("{name} ticks={ticks}")
+    }
+}
+"#;
+    let steps = [
+        NavStep::Advance(100), // root ticks -> 1
+        NavStep::Tap(0),       // push /a (root unmounts with ticks=1, a mounts with ticks=0)
+        NavStep::Advance(200), // only a ticks -> 1 (root stays stopped while covered!)
+        NavStep::Tap(1),       // push /b (a unmounts with ticks=1, b mounts with ticks=0)
+        NavStep::Advance(300), // only b ticks -> 1
+        NavStep::Tap(2),       // pop /b -> /a (b unmounts with ticks=1, a re-mounts with ticks=1)
+        NavStep::Advance(400), // only a ticks -> 2 (b's timer stopped!)
+        NavStep::Tap(2),       // pop /a -> / (a unmounts with ticks=2, root re-mounts with ticks=1)
+        NavStep::Advance(500), // only root ticks -> 2
+        NavStep::Tap(0),       // push /a again (fresh ticks=0!)
+    ];
+    parity_nav("nav_lifecycle_timers", source, &steps, false, "");
+}
+
+#[test]
+fn nav_max_depth_refuses_push_and_reflects_path() {
+    let source = r#"
+View Main() {
+    var path = "/1"
+    Column {
+        Text("path={path}")
+        Button("Push 2") => path = "/2"
+        Button("Push 3") => path = "/3"
+        NavStack(path: path) #[transition: none, max_depth: 2] {
+            route "/:n" {|p|
+                Text("Screen {p.n}")
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0), // -> /2 (depth 2, allowed)
+        NavStep::Tap(1), // -> /3 (refused, reflected back to /2)
+    ];
+    parity_nav("nav_max_depth", source, &steps, false, "");
+}
+
+#[test]
+fn nav_rejects_unsupported_transitions_gestures_and_properties() {
+    let project = Project::new("nav_reject");
+    let cases = [
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) { route "/" { Text("a") } } }"#,
+            "write `transition: none`",
+        ),
+        (
+            r#"View Main() { var t = "a" NavHost(active: t) { tab "a" { Text("a") } } }"#,
+            "write `transition: none`",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide] { route "/" { Text("a") } } }"#,
+            "transition",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide_up] { route "/" { Text("a") } } }"#,
+            "transition",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: fade] { route "/" { Text("a") } } }"#,
+            "transition",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, swipe_back: true] { route "/" { Text("a") } } }"#,
+            "swipe_back",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, gestures: true] { route "/" { Text("a") } } }"#,
+            "gestures",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, deep_link: true] { route "/" { Text("a") } } }"#,
+            "deep_link",
+        ),
+        (
+            r#"View Main() { var p = "/" var last = "" NavStack(path: p) #[transition: none, route_change => last = "changed"] { route "/" { Text("{last}") } } }"#,
+            "route_change",
+        ),
+        (
+            r#"View Main() { var t = "a" NavHost(active: t) #[transition: fade] { tab "a" { Text("a") } } }"#,
+            "transition",
+        ),
+        (
+            r#"View Main() { var t = "a" NavHost(active: t) #[transition: none, max_depth: 5] { tab "a" { Text("a") } } }"#,
+            "max_depth",
+        ),
+        (
+            r#"View Main() { var p = "/" var limit = 3 NavStack(path: p) #[transition: none, max_depth: limit] { route "/" { Text("a") } } }"#,
+            "max_depth",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, opacity: 0.5] { route "/" { Text("a") } } }"#,
+            "unsupported native property",
+        ),
+        (
+            r#"View Main() { var x = "" on open(item) => x = item.url ?? "" Column { Text("{x}") } }"#,
+            "on open",
+        ),
+    ];
+    for (source, expected) in cases {
+        let output = project.emit("2026", source);
+        assert!(!output.status.success(), "expected failure for:\n{source}");
+        assert_eq!(output.stdout, b"", "unexpected stdout for:\n{source}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("error[aot]") && err.contains(expected),
+            "expected error[aot] mentioning {expected} for:\n{source}\ngot:\n{err}"
+        );
+    }
+}
+
+/// Several moves in one action, a move to where the stack already is, and a
+/// `replace` that has nothing to replace until the next move.
+#[test]
+fn nav_moves_within_one_action_match() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    var log = ""
+    Column {
+        Text("{path} {log}")
+        Button("Two") => {
+            navigate(path, "/item/1")
+            navigate(path, "/item/2")
+        }
+        Button("Same") => replace(path, path)
+        Button("There and back") => {
+            path = "/item/7"
+            if back(path) {
+                log = "{log}+"
+            }
+        }
+        Button("Next") => navigate(path, "/item/{path}/x")
+        Button("Back twice") => {
+            back(path)
+            back(path)
+        }
+        NavStack(path: path) #[transition: none] {
+            route "/" { Text("root") }
+            route "/item/:id" {|p|
+                Item(id: p.id)
+            }
+            route "/item/*" { Text("rest {route.path}") }
+        }
+    }
+}
+
+View Item(id: Str) {
+    var n = 0
+    Column {
+        Text("item {id} {n}")
+        Button("Count") => n += 1
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0),
+        NavStep::Tap(5),
+        NavStep::Tap(1),
+        NavStep::Tap(0),
+        NavStep::Tap(2),
+        NavStep::Tap(3),
+        NavStep::Tap(1),
+        NavStep::Tap(4),
+        NavStep::Tap(4),
+        NavStep::Tap(0),
+        NavStep::Tap(5),
+        NavStep::Tap(4),
+    ];
+    parity_nav("nav_one_action", source, &steps, false, "");
+}
+
+/// A component that moves its caller's stack, two containers on one `var`,
+/// and a stack of its own in every keyed row.
+#[test]
+fn nav_in_components_and_keyed_rows_matches() {
+    let source = r#"
+View Main() {
+    var path = "/a"
+    var left = 0
+    var names = ["x", "y"]
+    Column {
+        Text("{path} {left}")
+        Bar(bind at: path, bind left: left)
+        NavStack(path: path) #[transition: none] {
+            route "/a" { Text("a") }
+            route "/b" { Text("b") }
+        }
+        NavStack(path: path) #[transition: none] {
+            route "/a" { Text("second a") }
+            route "/*" { Text("second {route.path}") }
+        }
+        Button("Drop") => names = names.removeAt(0)
+        Button("Add") => names = names.push("z")
+        for name in names key name {
+            Card(name: name)
+        }
+    }
+}
+
+View Bar(bind at: Str, bind left: Int) {
+    Column {
+        Button("Open") => navigate(at, "/b")
+        Button("Leave") => {
+            if back(at) {
+                left += 1
+            }
+        }
+    }
+}
+
+View Inside(name: Str) {
+    var taps = 0
+    Column {
+        Text("{name} in {taps}")
+        Button("tap") => taps += 1
+    }
+}
+
+View Card(name: Str) {
+    var here = "/"
+    var seen = 0
+    Column {
+        Text("{name} {here} {seen}")
+        Button("in") => {
+            navigate(here, "/in")
+            seen += 1
+        }
+        Button("out") => back(here)
+        NavStack(path: here) #[transition: none] {
+            route "/" { Text("{name} home") }
+            route "/in" { Inside(name: name) }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(1),
+        NavStep::Tap(0),
+        NavStep::Tap(4),
+        NavStep::Tap(6),
+        NavStep::Tap(7),
+        NavStep::Tap(1),
+        NavStep::Tap(9),
+        NavStep::Tap(2),
+        NavStep::Tap(3),
+        NavStep::Tap(4),
+        NavStep::Tap(5),
+        NavStep::Tap(2),
+    ];
+    parity_nav("nav_rows", source, &steps, false, "");
+}
+
+#[test]
+fn braces_inside_an_action_run_as_in_the_interpreter() {
+    let source = r#"
+enum Mode { idle, busy(by: Int) }
+View Main() {
+    var n = 0
+    var idle = Mode.idle
+    var busy = Mode.busy(by: 5)
+    let ten = () => { n += 10 }
+    let hundred = () => n += 100
+    let name = "out"
+    let odd = [1, 2].map(x => { let twice = x * 2  twice + 1 })
+    var log = ""
+    Column {
+        Button("nested") => { { n += 1 } if n > 0 { { n += 1 } } }
+        Button("named") => { ten() hundred() }
+        Button("scoped") => { { let name = "in"  log = log + name } log = log + name }
+        Button("idle") => match idle { .idle => { { n += 1000 } } .busy(by) => { n = by } }
+        Button("busy") => { match busy { .idle => { n = 0 } .busy(by) => { n = by  n += by } } {} }
+        Text("{n} {log} {odd[1] ?? 0}")
+    }
+}
+"#;
+    let steps = [0, 1, 2, 3, 4].map(EffectStep::Tap);
+    let project = Project::new("action-braces-shown");
+    assert!(project.emit("2027", source).status.success());
+    let shown = interpreted_effects(&project, None, &steps);
+    let numbers = [
+        "0  5",
+        "2  5",
+        "112  5",
+        "112 inout 5",
+        "1112 inout 5",
+        "10 inout 5",
+    ];
+    let lines: Vec<&str> = shown.lines().filter(|line| line.ends_with(" 5")).collect();
+    assert_eq!(lines, numbers);
+    parity_effects("action-braces", source, None, &steps, "");
+}
+
+#[test]
+fn a_let_read_after_a_write_of_the_same_action_is_up_to_date() {
+    let source = r#"
+View Main() {
+    var n = 1
+    var q = ""
+    var log = ""
+    let d = n * 2
+    let e = d + 1
+    let fixed = "_l0 _l1 _rstate[0]"
+    let up = "<{q}>"
+    Column {
+        Button("go") => { log = "{e}"  n += 1  log = log + " {e} {d}"  n += 1  log = log + " {e} {fixed}" }
+        TextField #[bind: q, change(v) => { log = up + v }]
+        Button("if") => { if n > 5 { n = 1  log = "{d}" } else { log = "low {d}"  n = 20 }  log = log + "/{d}" }
+        Button("steps") => {
+            n = 7
+            let x = d
+            let y = d + x
+            n = 8
+            log = "{x} {y} {d}"
+            if d > 15 { n = 0 }
+            log = log + " {d}"
+        }
+        Text("{n} {d} {e} {log}")
+        for i in [1, 2] key i {
+            Cell(i, bind n: n, bind log: log)
+        }
+    }
+}
+View Cell(i: Int, bind n: Int, bind log: Str) {
+    let w = n * i
+    Button("r{i}") => { n += 1  log = "{w} {i}"  n += 1  log = log + " {w}" }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0),
+        NavStep::Type {
+            field: 0,
+            text: "ab",
+        },
+        NavStep::Tap(1),
+        NavStep::Tap(1),
+        NavStep::Tap(2),
+        NavStep::Tap(3),
+        NavStep::Tap(4),
+        NavStep::Tap(0),
+    ];
+    parity_nav("fresh_lets", source, &steps, false, "");
+}
+
+#[test]
+fn a_when_let_value_read_after_its_source_is_written_is_refused() {
+    let project = Project::new("stale-when-let");
+    let source = r#"
+View Main() {
+    var p: Int? = 3
+    var log = ""
+    Column {
+        when let v = p {
+            Button("go") => { p = 7  log = "{v}" }
+        }
+        Text(log)
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{edition}");
+        assert!(output.stdout.is_empty(), "{edition}");
+        assert!(
+            stderr.contains(
+                "error[aot]: a value bound by `when let` is read after the action wrote what it came from"
+            ),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_component_with_state_after_a_branch_or_a_row_compiles() {
+    let source = r#"
+View Main() {
+    var n = 1
+    var on = true
+    Column {
+        Button("toggle") => on = !on
+        when on { Counter(start: n) } else { Text("off") }
+        for x in [1, 2] key x { Counter(start: x) }
+        Counter(start: n + 5)
+        Counter(start: n + 6)
+    }
+}
+View Counter(start: Int) {
+    var k = start
+    Button("{k}") => k += 1
+}
+"#;
+    let steps = [1, 2, 0, 1, 4, 0, 1, 5].map(NavStep::Tap);
+    parity_nav("state_after_branch", source, &steps, false, "");
+}
+
+#[test]
+fn a_callback_parameter_runs_what_the_caller_gave_it() {
+    let source = r#"
+View Main() {
+    var n = 1
+    var log = ""
+    let up = () => { n += 10 }
+    let twice = (by: Int) => { n += by  log = "{log}({by})"  n += by }
+    let shown = "{n}{log}"
+    Column {
+        Bar("block", done: { n += 1  log = "{log}[{n}]" })
+        Bar("lambda", done: () => { n += 1 }, add: {|by, why| n += by  log = "{log}{why}{shown}" })
+        Bar("named", done: up, one: twice)
+        Bar("nothing", done: none)
+        Text("{n} {log} {shown}")
+    }
+}
+View Bar(at: Str, done: Fn() = none, add: Fn(Int, Str) = none, one: Fn(Int) = none, more: Fn() = {}) {
+    var mine = 0
+    Column {
+        Button("{at}{mine}") => { mine += 1  done()  mine += 10  done() }
+        Button("some") => { if mine > 5 { done() } else { done()  one(mine)  done() } }
+        Button("add") => { add(mine, at)  add(why: "w", by: 2)  one(3)  more() }
+        when done != none { Text("given") } else { Text("missing") }
+    }
+}
+"#;
+    let steps = [1, 0, 1, 2, 3, 4, 5, 5, 7, 6, 7, 8, 9, 10, 11, 0].map(NavStep::Tap);
+    parity_nav("callback_forms", source, &steps, false, "");
+}
+
+#[test]
+fn a_callback_is_handed_on_through_components() {
+    let source = r#"
+View Main() {
+    var text = "ab"
+    var n = 1
+    let bump = (by: Int) => { n += by  text = "{text}{by}" }
+    Column {
+        Outer(bind text: text, bump: bump, say: {|s| text = text + s  text = "{text}.{s}" })
+        Text("{text} {n}")
+    }
+}
+View Outer(bind text: Str, bump: Fn(Int), say: Fn(Str), other: Fn() = {}) {
+    var open = false
+    Column {
+        Inner(label: "x", go: bump, tell: say, other: other)
+        Button("open") => { open = !open  if open { say(text) } }
+        when open { Inner(label: text, go: bump, tell: say, other: { say("o{open}")  bump(3) }) }
+    }
+}
+View Inner(label: Str, go: Fn(Int), tell: Fn(Str), other: Fn()) {
+    Button("go {label}") => { go(2)  tell(label)  other()  tell("lit")  go(1) }
+}
+"#;
+    let steps = [0, 1, 2, 1, 1, 0, 2].map(NavStep::Tap);
+    parity_nav("callback_chain", source, &steps, false, "");
+}
+
+#[test]
+fn a_callback_reads_the_row_around_the_call_and_may_remove_it() {
+    let source = r#"
+type Item = { id: Int, name: Str }
+View Main() {
+    var xs: List<Item> = [{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]
+    var log = ""
+    var total = 0
+    let count = xs.len
+    let tag = "{count}/{total}"
+    Column {
+        for i, x in xs key x.id {
+            Cell(x.name, at: i, gone: { log = "{log}-{x.name}{i}{tag}"  xs = xs.removeAt(i)  log = log + tag }, add: {|by, why| total += by  log = "{log}+{why}{x.name}{by}{tag}" })
+        }
+        Text("{log} {tag}")
+    }
+}
+View Cell(name: Str, at: Int, gone: Fn(), add: Fn(Int, Str)) {
+    var mine = 0
+    Column {
+        Button("del {name}{at} {mine}") => { mine += 1  gone()  mine += 1 }
+        Button("add {name}") => { mine += 5  let was = name  add(mine, was + "!")  add(by: mine * 2, why: name)  mine = 0 }
+    }
+}
+"#;
+    let steps = [1, 3, 5, 0, 3, 1, 2, 0].map(NavStep::Tap);
+    parity_nav("callback_rows", source, &steps, false, "");
+}
+
+#[test]
+fn a_callback_reaches_the_state_of_a_covered_screen_and_its_route() {
+    let source = r#"
+type Row = { id: Int, name: Str }
+View Main() {
+    var path = "/"
+    var log = ""
+    var rows: List<Row> = [{ id: 1, name: "a" }, { id: 2, name: "b" }, { id: 3, name: "c" }]
+    Column {
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                Shelf(bind rows: rows, open: {|r| navigate(path, "/r/{r.id}")  log = "{log}o{r.name}" }, tick: { log = "{log}." })
+            }
+            route "/r/:id" {|p|
+                Detail(id: p.id, drop: { rows = rows.filter(r => "{r.id}" != p.id)  back(path) }, say: {|s| log = "{log}[{s}{p.id}{route.path}]" })
+            }
+        }
+        Text("{log} {rows.len}")
+    }
+}
+View Shelf(bind rows: List<Row>, open: Fn(Row), tick: Fn()) {
+    var seen = 0
+    every 1000ms => { seen += 1  tick() }
+    Column {
+        Text("seen {seen}")
+        for i, r in rows key r.id {
+            Line(row: r, at: i, bind rows: rows, open: { seen += 100  open(r) })
+        }
+    }
+}
+View Line(row: Row, at: Int, bind rows: List<Row>, open: Fn()) {
+    var opened = 0
+    Button("{at}:{row.name}{opened}") => { opened += 1  open()  opened += 1 }
+}
+View Detail(id: Str, drop: Fn(), say: Fn(Str)) {
+    var n = 0
+    on unmount => say("bye{n}")
+    after 1000ms => say("late")
+    Column {
+        Text("d{id}")
+        Button("say") => { n += 1  say("{n}")  if n > 1 { drop()  say("dropped") } }
+        Button("drop") => { drop()  n += 5  say("after{n}") }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0),
+        NavStep::Tap(0),
+        NavStep::Advance(1000),
+        NavStep::Tap(0),
+        NavStep::Tap(1),
+        NavStep::Tap(0),
+        NavStep::Tap(1),
+        NavStep::Advance(2000),
+    ];
+    parity_nav("callback_screens", source, &steps, false, "");
+}
+
+#[test]
+fn lifecycle_effects_and_timers_run_callbacks() {
+    let source = r#"
+View Main() {
+    var on = false
+    var log = ""
+    var xs = [1, 2]
+    Column {
+        Button("toggle") => on = !on
+        Button("drop") => { xs = xs.removeAt(0) }
+        when on {
+            Life(who: "w", up: {|s| log = "{log}+{s}" }, down: {|s| log = "{log}-{s}{on}" })
+        }
+        for i, x in xs key x {
+            on unmount => { log = "{log}~{x}{i}" }
+            Life(who: "r{x}", up: {|s| log = "{log}+{s}{i}" }, down: {|s| log = "{log}-{s}{x}{i}{xs.len}" })
+        }
+        Asks(done: { log = "{log}!" })
+        Asks()
+        Text(log)
+    }
+}
+View Life(who: Str, up: Fn(Str), down: Fn(Str), tick: Fn() = none) {
+    var n = 0
+    on mount => up(who)
+    on unmount => { n += 1  down("{who}{n}") }
+    every 1000ms => { n += 1  if n > 1 { up("t{n}") }  tick() }
+    Text("{who} {n}")
+}
+View Asks(done: Fn() = none) {
+    on mount => done()
+    when done != none { Life(who: "in", up: {|s| done()  done() }, down: {|s| done() }, tick: done) } else { Text("nobody") }
+    on mount => done()
+}
+"#;
+    parity_effects(
+        "callback-effects",
+        source,
+        None,
+        &[
+            EffectStep::Tap(0),
+            EffectStep::Advance(500),
+            EffectStep::Advance(1000),
+            EffectStep::Advance(2000),
+            EffectStep::Tap(0),
+            EffectStep::Advance(3000),
+            EffectStep::Tap(0),
+            EffectStep::Tap(1),
+            EffectStep::Advance(4000),
+            EffectStep::Advance(5000),
+        ],
+        "",
+    );
+}
+
+#[test]
+fn a_branch_settled_by_a_callback_keeps_the_turn_of_its_effects() {
+    let source = r#"
+View Main() {
+    var log = ""
+    var n = 0
+    Column {
+        Card(name: "a", pick: {|x| n += x  n * 2 })
+        Card(name: "b")
+        Card(name: "c", save: { log = "{log}s" }, note: {|s| log = "{log}{s}" })
+        Text("{log} {n}")
+    }
+}
+View Card(name: Str, pick: Fn(Int) -> Int = none, save: Fn() = none, note: Fn(Str) = none) {
+    var k = 0
+    Column {
+        Text("{name}{k}")
+        when pick != none { Button("p") => { let v = pick(3)  k = v } } else { Text("no pick") }
+        when save != none {
+            on mount => save()
+            every 1000ms => { save()  note("t") }
+            Button("s") => { save()  k += 1 }
+        } else {
+            on mount => { k = 7 }
+            Text("no save")
+        }
+        when note == none { on mount => { k += 1 } Text("no note") }
+    }
+}
+"#;
+    parity_effects(
+        "callback-branches",
+        source,
+        None,
+        &[
+            EffectStep::Tap(0),
+            EffectStep::Tap(1),
+            EffectStep::Tap(0),
+            EffectStep::Advance(1500),
+        ],
+        "",
+    );
+}
+
+#[test]
+fn fields_toggles_and_shared_parameters_run_callbacks() {
+    let source = r#"
+View Main() {
+    var log = ""
+    var q = "q"
+    let up = "<{q}>"
+    Column {
+        Search(bind q: q, found: {|v| log = "{log}{v}{up}|"  q = v + "!" })
+        Flip(set: {|b| log = "{log}{b}" })
+        Text("{log} {q}")
+    }
+}
+View Search(bind q: Str, found: Fn(Str)) {
+    var mine = ""
+    Column {
+        TextField #[bind: mine, input(v) => found(v)]
+        Button("again") => { q = "r"  found(mine + q) }
+        Text("{mine} {q}")
+    }
+}
+View Flip(set: Fn(Bool)) {
+    var on = false
+    Column {
+        Button("flip") => { on = !on  set(on)  set(!on) }
+        Toggle #[bind: on]
+    }
+}
+"#;
+    let steps = [
+        NavStep::Type {
+            field: 0,
+            text: "ab",
+        },
+        NavStep::Tap(0),
+        NavStep::Tap(1),
+        NavStep::Toggle { tap: 2, ctrl: 0 },
+        NavStep::Tap(1),
+    ];
+    parity_nav("callback_fields", source, &steps, false, "");
+}
+
+#[test]
+fn a_callback_gives_a_value_to_a_view_or_to_an_action() {
+    let source = r#"
+type Item = { id: Int, name: Str }
+enum Mode { idle, busy(by: Int) }
+View Main() {
+    var n = 1
+    var title = "T"
+    var items: List<Item> = [{ id: 1, name: "a" }]
+    var on = false
+    let base = n * 3
+    Column {
+        Pick(
+            title: title,
+            next: {|by| n += by  let was = n  title = "{title}{by}"  was * 10 },
+            put: {|x| items = items.push(x)  items = items.push({ ..x, id: x.id + 1 })  title = x.name },
+            mode: {|m| match m { .idle => { n = 0 } .busy(by) => { n = by } } },
+            label: {|x| let y = "{x}{base}"  "{y}/{y}" },
+            half: {|v| v / 2 },
+            name: {|v| v ?? "nobody" }
+        )
+        Button("on") => { on = !on  n += 1 }
+        when on { Wrap(fmt: {|x| "w{x}{base}" }) }
+        Text("{n} {title} {items.len}")
+    }
+}
+View Pick(title: Str, next: Fn(Int) -> Int, put: Fn(Item), mode: Fn(Mode), label: Fn(Int) -> Str, half: Fn(Float) -> Float, name: Fn(Str?) -> Str) {
+    var got = 0
+    var opt: Int? = none
+    var f = 0.5
+    let twice = got * 2
+    let file = (s: Str) => { put({ id: 7, name: s }) }
+    Column {
+        Button("next") => { let a = next(1)  got = next(a)  got += next(2)  opt = next(3)  f = next(4)  file(label(got)) }
+        Button("put") => { put({ id: 5, name: title })  put({ id: got, name: "z" }) }
+        Button("mode") => { mode(Mode.busy(by: 4))  got = twice + 1  mode(got > 100 ? Mode.idle : Mode.busy(by: twice)) }
+        Text("{got} {opt ?? 0} {f} {label(got)} {label(twice)} {half(got)} {half(3)} {name(none)} {name(title)}")
+    }
+}
+View Named(pre: Str = "p", fmt: Fn(Int) -> Str, own: Fn(Int) -> Str = {|x| pre + fmt(x) }) {
+    var first = fmt(1)
+    var second = own(2) + first
+    let live = fmt(3)
+    Column { Text("{first} {second} {live} {own(4)}")  Button("again") => { first = fmt(5)  second = live } }
+}
+View Wrap(fmt: Fn(Int) -> Str) { Column { Named(fmt: fmt)  Named(fmt: {|x| "[{fmt(x)}]" }, own: fmt) } }
+"#;
+    let steps = [0, 3, 4, 1, 2, 5, 0].map(NavStep::Tap);
+    parity_nav("callback_values", source, &steps, false, "");
+}
+
+#[test]
+fn a_callback_keeps_the_value_it_was_called_with_while_it_writes() {
+    let source = r#"
+type U = { name: Str, tags: List<Str> }
+View Main() {
+    var u: U = { name: "ann", tags: ["x"] }
+    var all: List<Str> = []
+    var last: Str? = none
+    var at = 0
+    let title = "{u.name}/{u.tags.len}"
+    Column {
+        Form(
+            u: u,
+            at: at,
+            name: {|s| u = { ..u, name: s }  u.tags = u.tags.push(s) },
+            tags: {|ts| all = all.push(ts.join("-"))  u.tags = ts  all = all.push(ts.join("+")) },
+            whole: {|v| let before = title  u = v  last = "{before}>{title}"  all = all.push(v.name) },
+            maybe: {|m| last = m  all = all.push(last ?? "none") },
+            step: {|a, b| at = b  at += a  all[0] = "{a}{b}{at}" }
+        )
+        Text("{u.name} {u.tags.join(",")} {all.join(",")} {last ?? "-"} {title} {at}")
+    }
+}
+View Form(u: U, at: Int, name: Fn(Str), tags: Fn(List<Str>), whole: Fn(U), maybe: Fn(Str?), step: Fn(Int, Int)) {
+    Column {
+        Button("name") => { name(u.name + "!")  name(u.name)  name("lit") }
+        Button("tags") => { tags(u.tags)  tags(["p", u.name])  tags(u.tags) }
+        Button("whole") => { whole(u)  whole({ ..u, name: "w" })  whole({ name: "z", tags: [] }) }
+        Button("maybe") => { maybe(none)  maybe("s")  maybe(u.name) }
+        Button("step") => { step(at, at + 1)  step(at + 1, at)  step(at, at) }
+    }
+}
+"#;
+    let steps = [0, 1, 2, 3, 0, 4, 1].map(NavStep::Tap);
+    parity_nav("callback_arguments", source, &steps, false, "");
+}
+
+#[test]
+fn a_callback_works_on_lists_and_in_rows_that_own_state() {
+    let source = r#"
+type It = { id: Int, name: Str }
+View Main() {
+    var xs = [3, 1, 2]
+    var k = 2
+    var it: It = { id: 1, name: "a" }
+    Column {
+        Board(xs: xs, fmt: {|x| "<{x * k}>" }, keep: {|x| x >= k }, more: {|n| xs.map(x => x + n) }, pick: {|a| a.id > k ? none : { ..a, id: a.id + k } }, set: {|a| it = a ?? it  k += 1 }, it: it)
+        Text("{it.id}{it.name} {k}")
+    }
+}
+View Board(xs: List<Int>, fmt: Fn(Int) -> Str, keep: Fn(Int) -> Bool, more: Fn(Int) -> List<Int>, pick: Fn(It) -> It?, set: Fn(It?), it: It) {
+    var seen: List<Str> = []
+    Column {
+        Text(xs.filter(x => keep(x)).map(x => fmt(x)).join(","))
+        for x in more(10) key x { Text(fmt(x)) }
+        for x in xs key x { Owner(x: x, fmt: fmt) }
+        Button("set") => { set(pick(it))  seen = seen.push(fmt(xs[0] ?? 0)) }
+        Text("{pick(it)?.id ?? -1} {seen.join("")} {more(1).len} {keep(1) && keep(2)}")
+    }
+}
+View Owner(x: Int, fmt: Fn(Int) -> Str) {
+    var own = x
+    let label = fmt(own)
+    Column {
+        when own < 5 { Press(label: label, go: {|by| own += by * x }) } else { Press(label: "big", go: {|by| own = by }) }
+    }
+}
+View Press(label: Str, go: Fn(Int)) {
+    var times = 0
+    Button("{label}{times}") => { times += 1  go(times)  go(1) }
+}
+"#;
+    let steps = [0, 1, 2, 3, 0, 3].map(NavStep::Tap);
+    parity_nav("callback_lists", source, &steps, false, "");
+}
+
+#[test]
+fn a_component_may_ask_whether_a_callback_was_given_among_other_things() {
+    let source = r#"
+View Main() {
+    var n = 1
+    Column {
+        Bar(ready: true)
+        Bar(ready: n > 1, fmt: {|x| "<{x}>" }, pick: {|x| n += x  n })
+        Text("{n}")
+    }
+}
+View Bar(ready: Bool, fmt: Fn(Int) -> Str = none, pick: Fn(Int) -> Int = none) {
+    var k = 0
+    let shown = fmt == none ? "{k}!" : fmt(k)
+    Column {
+        Text(fmt != none ? fmt(k) : "{k}")
+        Text(shown)
+        Button("go") => { if pick != none && ready { k = pick(1) } else { k -= 1 } }
+        Button("or") => { if pick == none || !ready { k += 2 } else { let v = pick(5)  k = v } }
+        when fmt != none && ready { Text(fmt(9)) } else { Text("plain") }
+        when ready && !(fmt == none) { Text(fmt(8)) }
+    }
+}
+"#;
+    let steps = [0, 1, 2, 3, 3, 2, 3].map(NavStep::Tap);
+    parity_nav("callback_given", source, &steps, false, "");
+}
+
+#[test]
+fn a_write_through_a_callback_is_reported_as_the_same_write_of_the_caller() {
+    let source = r#"
+View Main() {
+    var n = 9223372036854775800
+    var m = 9223372036854775800
+    var same = 1
+    Column {
+        Button("own") => { n += 5 }
+        Button("own again") => { same = 1 }
+        Add(add: {|by| m += by }, keep: { same = 1 }, never: { m = 0 })
+        Text("{n} {m} {same}")
+    }
+}
+View Add(add: Fn(Int), keep: Fn(), never: Fn(), absent: Fn() = none) {
+    Column {
+        Button("add") => add(5)
+        Button("keep") => keep()
+        Button("absent") => absent()
+        Button("if") => { if absent != none { never() } }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::View;
+fn main() {
+    let source = include_str!("main.byd");
+    let mut view = View::default();
+    for turn in 0..3 {
+        let own = view.tap(0).unwrap();
+        let through = view.tap(2).unwrap();
+        assert_eq!(own.changed, through.changed, "turn {turn}");
+        assert_eq!(own.overflow.is_some(), through.overflow.is_some(), "turn {turn}");
+        let text = |span: std::ops::Range<u32>| &source[span.start as usize..span.end as usize];
+        assert_eq!(own.overflow.map(text), (turn == 1 || turn == 2 && native::EDITION == "2027").then_some("n += 5"));
+        assert_eq!(through.overflow.map(text), (turn == 1 || turn == 2 && native::EDITION == "2027").then_some("m += by"));
+    }
+    for quiet in [1, 3, 4, 5] {
+        let update = view.tap(quiet).unwrap();
+        assert!(!update.changed && update.overflow.is_none(), "action {quiet}");
+    }
+}
+"#;
+    let project = Project::new("callback-reports");
+    for edition in ["2026", "2027"] {
+        let module = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&module.stderr);
+        assert!(module.status.success(), "{stderr}");
+        project.run(&module.stdout, host);
+    }
+}
+
+#[test]
+fn a_callback_leaves_only_the_code_of_its_calls() {
+    let source = r#"
+type U = { name: Str, tags: List<Str> }
+View Main() {
+    var u: U = { name: "ann", tags: ["x"] }
+    var log = "log"
+    Column {
+        Bar(u: u, used: {|v| log = "{v.name}{v.tags.len} once" }, unused: { log = "never written" }, dead: { log = "never reached" })
+        Text(log)
+    }
+}
+View Bar(u: U, used: Fn(U), unused: Fn(), dead: Fn(), absent: Fn(Str) = none) {
+    Column {
+        Button("go") => { used(u)  absent("never worked out") }
+        when absent != none { Button("dead") => dead() }
+    }
+}
+"#;
+    let project = Project::new("callback-code");
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let module = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(module.matches(" once").count(), 1, "{module}");
+        assert!(!module.contains("never"), "{module}");
+        for word in ["dyn ", "Box<", "Rc<", "RefCell"] {
+            assert!(!module.contains(word), "{word}: {module}");
+        }
+        // What it is given is lent, not copied.
+        let tap = module.split("fn tap(").nth(1).unwrap();
+        let tap = tap.split("Some(update)").next().unwrap();
+        assert!(!tap.contains("clone"), "{tap}");
+    }
+}
+
+/// The declarations beside `View Main` of a refused program, the members of
+/// `Main`, and what refuses it.
+const CALLBACK_REJECTIONS: &[(&str, &str, &str)] = &[
+    (
+        "View Bar(done: Fn()) { var keep: Fn()? = none  Button(\"a\") => { keep = done } }",
+        "Bar(done: up)",
+        "a callback is only supported as a parameter of a component",
+    ),
+    (
+        "View Bar(done: Fn()) { var kept = done  Button(\"a\") => done() }",
+        "Bar(done: up)",
+        "a callback is not a value: it can be called, handed to a component by its name, or compared with `none`",
+    ),
+    (
+        "View Bar(done: Fn()) { let all = [done]  Button(\"a\") => done() }",
+        "Bar(done: up)",
+        "a callback is not a value",
+    ),
+    (
+        "type Job = { run: Fn() }\nView Bar(job: Job) { Button(\"a\") => job.run() }",
+        "Bar(job: { run: up })",
+        "a callback is only supported as a parameter of a component",
+    ),
+    (
+        "View Bar(done: Fn()) { Button(\"a\") => done() }",
+        "Bar(done: n > 0 ? up : down)",
+        "which callback a component gets cannot depend on a running program",
+    ),
+    (
+        "View Bar(done: Fn()) { Button(\"a\") => done() }",
+        "Bar(done: n)",
+        "a parameter of type `Fn(…)` takes a block, a lambda, an action or a callback by its name, or `none`",
+    ),
+    (
+        "View Tree(depth: Int, done: Fn()) { Column { Button(\"a\") => done()  when depth > 0 { Tree(depth: depth - 1, done: done) } } }",
+        "Tree(depth: 2, done: up)",
+        "recursive or excessively nested view",
+    ),
+    (
+        "View Bar(run: Fn(Fn())) { Button(\"a\") => run({}) }",
+        "Bar(run: {|f| f() })",
+        "a callback is only supported as a parameter of a component",
+    ),
+    (
+        "View Bar(done: Fn()) { Button(\"a\") => done }",
+        "Bar(done: up)",
+        "an action or a callback runs when it is called: write `()` after its name",
+    ),
+    (
+        "View Bar(pick: Fn(Int) -> Int) { Text(\"{pick(1)}\") }",
+        "Bar(pick: {|x| n += x  n })",
+        "a callback that runs an action can only be called in an action",
+    ),
+    (
+        "View Bar(pick: Fn(Int) -> Int) { var k = 0  Button(\"{k}\") => { k = pick(1) + pick(2) } }",
+        "Bar(pick: {|x| n += x  n })",
+        "a callback that runs an action gives its value to a `let` or a `var` by itself",
+    ),
+];
+
+#[test]
+fn a_callback_that_is_not_known_when_the_module_is_made_is_refused() {
+    let project = Project::new("callback-rejections");
+    for &(beside, member, reason) in CALLBACK_REJECTIONS {
+        let source = format!(
+            "View Main() {{\n    var n = 0\n    let up = () => {{ n += 1 }}\n    let down = () => {{ n -= 1 }}\n    Column {{\n        {member}\n        Text(\"{{n}}\")\n    }}\n}}\n{beside}\n"
+        );
+        for edition in ["2026", "2027"] {
+            let output = project.emit(edition, &source);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{source}");
+            assert!(output.stdout.is_empty(), "{source}");
+            assert!(
+                stderr.contains(&format!("error[aot]: {reason}")),
+                "{source}\n{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_view_named_like_a_built_in_one_is_refused() {
+    let project = Project::new("shadowed-view");
+    let source = "View Main() { Column { Grid(n: 1) } }\nView Grid(n: Int) { Text(\"{n}\") }\n";
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{edition}");
+        assert!(output.stdout.is_empty(), "{edition}");
+        assert!(
+            stderr.contains("main.byd:2:1: error[IntrinsicShadowed]"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn root_view_is_main_even_when_helper_precedes_it() {
+    let source = r#"
+View Label(text: Str) {
+    Text("label: {text}")
+}
+View Main() {
+    var count = 0
+    Column {
+        Label("start {count}")
+        Button("+") => count += 1
+        Text("count {count}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Open { .. }
+            | Node::Close
+            | Node::Spacer { .. }
+            | Node::TextField { .. }
+            | Node::Toggle { .. }
+            | Node::Checkbox { .. }
+            | Node::Slider { .. } => {}
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    let project = Project::new("helper-before-main");
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let mut session = project.interpreted();
+        let mut expected = session.labels();
+        for _ in 1..3 {
+            session.press(session.places(Handled::Tap)[0]);
+            expected.push_str(&session.labels());
+        }
+        session.assert_no_errors();
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
+    }
+}
+
+#[test]
+fn passive_keyed_loop_skips_repeated_keys_in_both_branches() {
+    let source = r#"
+View Main() {
+    var step = 0
+    var words = ["a", "b", "c"]
+    Column {
+        Text("step {step}")
+        Button("Next") => {
+            if step == 0 {
+                words = words.push("a")
+            } else {
+                words = [
+                    "a", "b", "c", "d", "e", "f", "g", "h",
+                    "i", "j", "k", "l", "m", "n", "o", "p",
+                    "a", "m"
+                ]
+            }
+            step += 1
+        }
+        for i, word in words key word {
+            Text("{i} {word}")
+        }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Open { .. }
+            | Node::Close
+            | Node::Spacer { .. }
+            | Node::TextField { .. }
+            | Node::Toggle { .. }
+            | Node::Checkbox { .. }
+            | Node::Slider { .. } => {}
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    let project = Project::new("passive-keyed-repeats");
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let mut session = project.interpreted();
+        let mut expected = session.labels();
+        for _ in 1..3 {
+            session.press(session.places(Handled::Tap)[0]);
+            expected.push_str(&session.labels());
+        }
+        let errors = session.interp.errors();
+        assert!(
+            !errors.is_empty()
+                && errors.iter().all(|e| matches!(
+                    e,
+                    byard_compiler::diagnostics::CompileError::DuplicateForKey { .. }
+                )),
+            "{errors:?}"
+        );
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
     }
 }

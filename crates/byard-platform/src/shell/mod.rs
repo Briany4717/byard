@@ -641,6 +641,7 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
             let next = [
                 shell.visibility.next_stall_deadline(),
                 shell.host.next_visibility_deadline(),
+                shell.host.next_wake_deadline(),
             ]
             .into_iter()
             .flatten()

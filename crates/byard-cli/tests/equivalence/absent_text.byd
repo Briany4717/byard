@@ -1,0 +1,13 @@
+// An absent value writes nothing, where the edition lets it be written.
+//# edition: 2026
+//# tap: Next
+//# tap: Next
+type User = { name: Str, nick: Str? }
+
+View Main() {
+    var user: User? = none
+    Column {
+        Text("[{user?.name}] [{user?.nick}]")
+        Button("Next") => user = user == none ? { name: "Ana", nick: none } : none
+    }
+}

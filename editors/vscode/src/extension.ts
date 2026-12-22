@@ -3,11 +3,28 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
+    ExecuteCommandRequest,
     LanguageClient,
     LanguageClientOptions,
+    ResponseError,
     ServerOptions,
     Executable
 } from 'vscode-languageclient/node';
+import {
+    CURSOR,
+    CURSOR_INTERVAL_MS,
+    CursorParams,
+    GLOWJAR_MISSING,
+    REVEAL,
+    RevealParams,
+    SHOW_COMMAND,
+    ShowArgument,
+    Throttle,
+    cursorParams,
+    findGlowjar,
+    initializationOptions,
+    installCommand,
+} from './glowjar';
 
 // The guide is not served from byard.dev yet; its editor section on GitHub is.
 const GUIDE_URL = 'https://github.com/Briany4717/byard/blob/main/docs/guide/src/dev-loop.md#in-your-editor';
@@ -100,6 +117,97 @@ async function showMissing(context: vscode.ExtensionContext): Promise<void> {
     }
 }
 
+// Where Glowjar is, as the `byld.glowjar.path` setting or a search finds it.
+function glowjarPath(): string | undefined {
+    const configured = vscode.workspace
+        .getConfiguration('byld')
+        .get<string | null>('glowjar.path');
+    return findGlowjar(configured, process.env, os.homedir(), process.platform, isFile);
+}
+
+// Says Glowjar is missing, with the one command that installs the version
+// that matches the language server, and runs it on a click.
+async function showGlowjarMissing(): Promise<void> {
+    const command = installCommand(client?.initializeResult?.serverInfo?.version);
+    const install = 'Install';
+    const setPath = 'Set path';
+    const choice = await vscode.window.showWarningMessage(
+        `Byld: Glowjar was not found. Install it with \`${command}\`.`,
+        install,
+        setPath
+    );
+    if (choice === install) {
+        const task = new vscode.Task(
+            { type: 'shell', task: 'install glowjar' },
+            vscode.TaskScope.Global,
+            'install glowjar',
+            'byld',
+            new vscode.ShellExecution(command)
+        );
+        await vscode.tasks.executeTask(task);
+    } else if (choice === setPath) {
+        await vscode.commands.executeCommand('workbench.action.openSettings', 'byld.glowjar.path');
+    }
+}
+
+// Runs `byld.glowjar.show`, which the server serves: the connected Glowjar
+// shows it, or one is started on it.
+async function showInGlowjar(argument: ShowArgument): Promise<void> {
+    const current = client;
+    if (!current) {
+        void vscode.window.showWarningMessage('Byld: the language server is not running, so Glowjar cannot be opened from here.');
+        return;
+    }
+    try {
+        await current.sendRequest(ExecuteCommandRequest.type, {
+            command: SHOW_COMMAND,
+            arguments: [argument],
+        });
+    } catch (err) {
+        if (err instanceof ResponseError && err.code === GLOWJAR_MISSING) {
+            await showGlowjarMissing();
+        } else {
+            void vscode.window.showErrorMessage(`Byld: Glowjar could not be opened (${String(err)})`);
+        }
+    }
+}
+
+// "Open in Glowjar" from the palette: the file in front, at its cursor, or
+// the workspace's folder.
+async function openInGlowjar(): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    if (editor && editor.document.languageId === 'byld') {
+        await showInGlowjar({
+            uri: editor.document.uri.toString(),
+            line: editor.selection.active.line,
+        });
+        return;
+    }
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) {
+        void vscode.window.showWarningMessage('Byld: open a Byard project first.');
+        return;
+    }
+    await showInGlowjar({ uri: folder.uri.toString(), line: 0 });
+}
+
+// Glowjar's selection, shown here without taking the focus from Glowjar
+// unless it asked for it ("Open in editor").
+async function reveal(params: RevealParams): Promise<void> {
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(params.uri));
+    const range = new vscode.Range(
+        params.range.start.line,
+        params.range.start.character,
+        params.range.end.line,
+        params.range.end.character
+    );
+    const editor = await vscode.window.showTextDocument(document, {
+        selection: range,
+        preserveFocus: !params.takeFocus,
+    });
+    editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+
 async function startServer(context: vscode.ExtensionContext, explicit: boolean): Promise<void> {
     const command = findServer(context);
     if (!command) {
@@ -123,15 +231,38 @@ async function startServer(context: vscode.ExtensionContext, explicit: boolean):
     const serverOptions: ServerOptions = { run, debug: run };
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ scheme: 'file', language: 'byld' }],
+        // Glowjar's path, and that this plugin sends the cursor and shows
+        // what Glowjar selects (RFC-0077 §8).
+        initializationOptions: initializationOptions(glowjarPath()),
         synchronize: {
-            fileEvents: vscode.workspace.createFileSystemWatcher('**/*.byd')
-        }
+            fileEvents: vscode.workspace.createFileSystemWatcher('**/*.byd'),
+            // A change of `byld.glowjar.path` reaches the server as it is.
+            configurationSection: 'byld',
+        },
+        middleware: {
+            // The code lens "Open in Glowjar" runs the server's command; a
+            // missing Glowjar is said with the command that installs it.
+            executeCommand: async (command, args, next) => {
+                try {
+                    return await next(command, args);
+                } catch (err) {
+                    if (err instanceof ResponseError && err.code === GLOWJAR_MISSING) {
+                        await showGlowjarMissing();
+                        return undefined;
+                    }
+                    throw err;
+                }
+            },
+        },
     };
 
     const created = new LanguageClient('byldLsp', 'Byld Language Server', serverOptions, clientOptions);
     client = created;
     try {
         await created.start();
+        created.onNotification(REVEAL, (params: RevealParams) => {
+            void reveal(params);
+        });
     } catch (err) {
         client = undefined;
         void vscode.window.showErrorMessage(`Byld: the language server failed to start (${String(err)})`);
@@ -200,6 +331,18 @@ function colorProvider(): vscode.DocumentColorProvider {
     };
 }
 
+// The cursor of a byld document, sent to the server for Glowjar at most
+// every 50 ms while it moves.
+const cursor = new Throttle<CursorParams>(
+    CURSOR_INTERVAL_MS,
+    (params) => {
+        void client?.sendNotification(CURSOR, params);
+    },
+    () => Date.now(),
+    (run, ms) => setTimeout(run, ms),
+    (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>)
+);
+
 export function activate(context: vscode.ExtensionContext): void {
     // Highlighting comes from the grammar and the colour picker from here, so
     // both work whether or not the server is found.
@@ -208,6 +351,19 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(
         vscode.commands.registerCommand('byld.restartServer', () => restartServer(context))
     );
+    context.subscriptions.push(
+        vscode.commands.registerCommand('byld.openInGlowjar', () => openInGlowjar())
+    );
+    context.subscriptions.push(
+        vscode.window.onDidChangeTextEditorSelection((e) => {
+            const document = e.textEditor.document;
+            if (client && document.languageId === 'byld') {
+                const at = e.selections[0].active;
+                cursor.push(cursorParams(document.uri.toString(), at.line, at.character));
+            }
+        })
+    );
+    context.subscriptions.push({ dispose: () => cursor.dispose() });
 
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration((e) => {

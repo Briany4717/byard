@@ -18,7 +18,7 @@ pub(super) enum Role {
 }
 
 /// A literal keyword such as `center`, as the interpreter reads one.
-fn token(value: &Expr) -> Option<&str> {
+pub(super) fn token(value: &Expr) -> Option<&str> {
     match value {
         Expr::Ident(name, _) | Expr::ClassRef(name, _) => Some(name.as_str()),
         Expr::StrLit(parts, _) => match parts.as_slice() {
@@ -29,7 +29,7 @@ fn token(value: &Expr) -> Option<&str> {
     }
 }
 
-fn prop(attr: &Attr) -> Result<&Expr, Failure> {
+pub(super) fn prop(attr: &Attr) -> Result<&Expr, Failure> {
     match &attr.kind {
         AttrKind::Prop { value } if attr.axis.is_none() => match value {
             Expr::Animated { .. } => Err((attr.span, "animated properties are not supported")),
@@ -43,28 +43,24 @@ fn prop(attr: &Attr) -> Result<&Expr, Failure> {
 /// whether it is margin.
 fn sides(name: &str) -> Option<(bool, [bool; 4])> {
     Some(match name {
-        "p" | "padding" => (false, [true; 4]),
-        "pt" | "padding_top" | "padding-top" => (false, [true, false, false, false]),
-        "pr" | "padding_right" | "padding-right" => (false, [false, true, false, false]),
-        "pb" | "padding_bottom" | "padding-bottom" => (false, [false, false, true, false]),
-        "pl" | "padding_left" | "padding-left" => (false, [false, false, false, true]),
-        "m" | "margin" => (true, [true; 4]),
-        "mt" | "margin_top" | "margin-top" => (true, [true, false, false, false]),
-        "mr" | "margin_right" | "margin-right" => (true, [false, true, false, false]),
-        "mb" | "margin_bottom" | "margin-bottom" => (true, [false, false, true, false]),
-        "ml" | "margin_left" | "margin-left" => (true, [false, false, false, true]),
-        "mx" | "margin_x" | "margin_horizontal" | "margin-horizontal" => {
-            (true, [false, true, false, true])
-        }
-        "my" | "margin_y" | "margin_vertical" | "margin-vertical" => {
-            (true, [true, false, true, false])
-        }
+        "p" => (false, [true; 4]),
+        "pt" => (false, [true, false, false, false]),
+        "pr" => (false, [false, true, false, false]),
+        "pb" => (false, [false, false, true, false]),
+        "pl" => (false, [false, false, false, true]),
+        "m" => (true, [true; 4]),
+        "mt" => (true, [true, false, false, false]),
+        "mr" => (true, [false, true, false, false]),
+        "mb" => (true, [false, false, true, false]),
+        "ml" => (true, [false, false, false, true]),
+        "mx" => (true, [false, true, false, true]),
+        "my" => (true, [true, false, true, false]),
         _ => return None,
     })
 }
 
 /// Record a field, replacing an earlier write of the same property.
-fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: String) {
+pub(super) fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: String) {
     if let Some(slot) = fields.iter_mut().find(|(have, _)| *have == name) {
         slot.1 = body;
     } else {
@@ -75,7 +71,7 @@ fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: Strin
 impl<'a> Lower<'a> {
     /// A numeric property as an `f32` expression, converted like the
     /// interpreter converts an integer or float length.
-    fn length(
+    pub(super) fn length(
         &mut self,
         attr: &'a Attr,
         env: &Bindings<'a>,
@@ -101,7 +97,7 @@ impl<'a> Lower<'a> {
         Ok(format!("({}) as f32", self.expressions.code(value)))
     }
 
-    fn color(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn color(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
         let expr = prop(attr)?;
         let value = self.expressions.compile_in(expr, &env.values, None)?;
         if value.optional || value.kind != Kind::Int {
@@ -120,11 +116,21 @@ impl<'a> Lower<'a> {
         role: Role,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
+        let refs: Vec<&'a Attr> = el.attrs.iter().collect();
+        self.props_from(&refs, role, env)
+    }
+
+    pub(super) fn props_from(
+        &mut self,
+        attrs: &[&'a Attr],
+        role: Role,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
         let mut fields: Vec<(&'static str, String)> = Vec::new();
         let mut spacing: [Vec<String>; 2] = [Vec::new(), Vec::new()];
         let mut row = matches!(role, Role::Container("Row"));
         let mut has = [false; 2];
-        for attr in &el.attrs {
+        for &attr in attrs {
             let name = attr.name.as_str();
             let unsupported = (attr.span, "unsupported native property");
             if let Some((margin, mask)) = sides(name) {
@@ -260,5 +266,29 @@ impl<'a> Lower<'a> {
         }
         literal.push_str("..Props::DEFAULT }");
         Ok(literal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sides;
+
+    #[test]
+    fn sides_matches_supported_names() {
+        for name in [
+            "p", "pt", "pr", "pb", "pl", "m", "mt", "mr", "mb", "ml", "mx", "my",
+        ] {
+            assert!(sides(name).is_some(), "{name}");
+        }
+        for name in [
+            "padding",
+            "margin",
+            "padding_top",
+            "padding-top",
+            "margin_x",
+            "margin-vertical",
+        ] {
+            assert!(sides(name).is_none(), "{name}");
+        }
     }
 }

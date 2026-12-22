@@ -1,0 +1,239 @@
+// What a view has besides calls and literals, on the canvas (RFC-0078 §3):
+// the `when`s a preview draws and the branch each shows, the views entered
+// with the way back, the members with no visual form, and what a preview
+// does not fit.
+
+// The `when`s of the preview last pressed: each condition, and which branch
+// is drawn. A branch can be picked for the preview alone; the file does not
+// change. It floats over the canvas, so pressing a preview moves nothing.
+View BranchCard(state: Inspected) {
+    inject Theme as t
+    inject Designer as designer
+    inject Do as act
+
+    let pick = (id: Str, take: Str) => {
+        designer.forceBranch(state.branchCell, id, take)
+            err e => { act.notify(e.message, "error") }
+    }
+
+    when state.whens.len > 0 {
+        Column #[
+            max_width: 360,
+            p: 8,
+            gap: 4,
+            bg: t.raised,
+            radius: 8,
+            border: t.line,
+            border_width: 1,
+            a11y_role: group,
+            a11y_label: "Branches",
+        ] {
+            Text("Branches") #[typo: t.uiSmall, color: t.text3]
+            for w in state.whens key w.id {
+                Row #[gap: 6, align: center, a11y_role: group, a11y_label: "when {w.label}"] {
+                    Text("when") #[typo: t.codeSmall, color: t.synKeyword, wrap: false]
+                    Text(w.label) #[
+                        typo: t.codeSmall,
+                        color: t.text1,
+                        grow: 1,
+                        shrink: 1,
+                        max_lines: 1,
+                        overflow: ellipsis,
+                    ]
+                    BranchChoice(
+                        label: "Condition",
+                        on: w.forced == "",
+                        on_tap: { pick(w.id, "") },
+                    )
+                    BranchChoice(
+                        label: "Then",
+                        on: w.forced == "then" || (w.forced == "" && w.thenDrawn),
+                        forced: w.forced == "then",
+                        on_tap: { pick(w.id, "then") },
+                    )
+                    BranchChoice(
+                        label: w.hasElse ? "Else" : "Neither",
+                        on: w.forced == "else" || (w.forced == "" && !w.thenDrawn),
+                        forced: w.forced == "else",
+                        on_tap: { pick(w.id, "else") },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// One choice of a `when`'s branch: lit when drawn, filled when forced.
+View BranchChoice(label: Str, on: Bool, forced: Bool = false, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        a11y_role: button,
+        a11y_label: label,
+        a11y_selected: on,
+        height: 22,
+        p: (horizontal: 8),
+        radius: 4,
+        align: center,
+        justify: center,
+        bg: forced ? t.accent : (on ? t.stripeOn : t.frame.alpha(0)),
+        border: on ? t.accent : t.line,
+        border_width: 1,
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        Text(label) #[
+            typo: t.uiSmall,
+            color: forced ? t.onAccent : (on ? t.text1 : t.text3),
+            wrap: false,
+        ]
+    }
+}
+
+// Each `when` of a preview that draws something, outlined where it draws,
+// with its condition above.
+View WhenLayer(state: Inspected, zoom: Float) {
+    inject Theme as t
+
+    ZStack #[alignment: top_start, a11y_hidden: true, interactive: false] {
+        for w in state.whens.filter(w => w.area.len > 0) key w.id {
+            for area in w.area key "{w.id}" {
+                Box #[
+                    ml: area.x * zoom - 2,
+                    mt: area.y * zoom - 2,
+                    width: area.w * zoom + 4,
+                    height: area.h * zoom + 4,
+                    radius: 3,
+                    border: t.synKeyword.alpha(0.8),
+                    border_width: 1,
+                ] {}
+                Row #[
+                    ml: area.x * zoom - 2,
+                    mt: (area.y * zoom - 18).max(0),
+                    height: 15,
+                    p: (horizontal: 4),
+                    radius: 3,
+                    bg: t.synKeyword.alpha(0.9),
+                    align: center,
+                ] {
+                    Text("when {w.label}") #[
+                        typo: t.codeSmall,
+                        color: t.island,
+                        max_lines: 1,
+                        overflow: ellipsis,
+                    ]
+                }
+            }
+        }
+    }
+}
+
+// What a preview does not fit, marked where it is.
+View OverflowLayer(cell: PreviewCell, zoom: Float) {
+    inject Theme as t
+
+    ZStack #[alignment: top_start, a11y_hidden: true, interactive: false] {
+        for o in cell.overflows key "{o.x},{o.y},{o.w},{o.h}" {
+            Box #[
+                ml: o.x * zoom,
+                mt: o.y * zoom,
+                width: (o.w * zoom).max(2),
+                height: (o.h * zoom).max(2),
+                bg: t.bad.alpha(0.16),
+                border: t.bad,
+                border_width: 1,
+            ] {}
+        }
+    }
+}
+
+// The views entered, with the way back to where each was entered from.
+View TrailStrip() {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    let back = () => {
+        if board.trail.len > 0 {
+            let crumb = board.trail.get(board.trail.len - 1)
+            let file = crumb?.file ?? ""
+            let cell = crumb?.cell ?? ""
+            let key = crumb?.key ?? ""
+            board.trail = board.trail.slice(0, board.trail.len - 1)
+            act.openAt(file, 1, 1)
+            designer.selectElement(cell, key)
+                err e => { act.notify(e.message, "error") }
+        }
+    }
+
+    when board.trail.len > 0 {
+        Row #[height: 30, p: (horizontal: 10), gap: 6, align: center, bg: t.island] {
+            IconButton(name: "back", label: "Back", size: 22, on_tap: { back() })
+            for crumb in board.trail key crumb.cell {
+                Text(crumb.view) #[typo: t.uiSmall, color: t.text2, wrap: false]
+                VectorIcon(icon("chevron-right")) #[size: 10, color: t.text3, a11y_hidden: true]
+            }
+            Text(baseName(desk.active)) #[typo: t.uiSmall, color: t.text1, wrap: false]
+        }
+        Box #[height: 1, bg: t.line] {}
+    }
+}
+
+// The file's members with no visual form: its declarations, each view's
+// `var`s, `let`s, functions and effects. Each opens its line in the editor.
+View CodeStrip() {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Do as act
+
+    when board.code.len > 0 {
+        Column #[p: (horizontal: 10, vertical: 6), gap: 4, bg: t.island] {
+            Row #[gap: 6, align: center] {
+                Box #[
+                    a11y_role: button,
+                    a11y_label: board.codeOpen ? "Hide the code" : "Show the code",
+                    cursor: pointer,
+                    tap => board.codeOpen = !board.codeOpen,
+                ] {
+                    Row #[gap: 4, align: center] {
+                        VectorIcon(icon(board.codeOpen ? "chevron-down" : "chevron-right")) #[
+                            size: 12,
+                            color: t.text3,
+                            a11y_hidden: true,
+                        ]
+                        Text("Code") #[typo: t.uiStrong, color: t.text2, wrap: false]
+                        Text("{board.code.len}") #[typo: t.uiSmall, color: t.text3, wrap: false]
+                    }
+                }
+            }
+            when board.codeOpen {
+                Row #[wrap: true, gap: 6, row_gap: 4] {
+                    for line in board.code key "{line.line}:{line.column}" {
+                        Box #[
+                            a11y_role: button,
+                            a11y_label: "Open {line.text}",
+                            p: (horizontal: 6, vertical: 2),
+                            radius: 4,
+                            bg: t.frame,
+                            cursor: pointer,
+                            tap => act.openAt(desk.active, line.line, line.column),
+                        ] {
+                            on hover { bg: t.hover }
+                            Text(line.text) #[
+                                typo: t.codeSmall,
+                                color: t.text2,
+                                max_lines: 1,
+                                overflow: ellipsis,
+                                max_width: 280,
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+        Box #[height: 1, bg: t.line] {}
+    }
+}

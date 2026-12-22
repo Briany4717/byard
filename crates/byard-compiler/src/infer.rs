@@ -14,7 +14,11 @@
 //! - **`Text` is a view, not a type**: using it in any annotation is
 //!   [`CompileError::TextUsedAsType`]; the scalar string type is `Str`.
 
+mod contracts;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+
+use byard_core::cap::CapabilityMethod;
 
 use crate::diagnostics::{BindTarget, BindingProblem, CompileError, Span};
 use crate::edition::{Edition, EditionMap};
@@ -122,11 +126,11 @@ const LIST_METHODS: [&str; 32] = [
 ];
 
 /// The methods of a value of type `ty`, where it is one the checker knows them
-/// all of. A controller handle, a record, an `anim.*` curve and an unresolved
-/// type are not modelled, so nothing is claimed of them.
+/// all of. The handle of an app's own controller, a record, an `anim.*` curve
+/// and an unresolved type are not modelled, so nothing is claimed of them. The
+/// handle of a built-in capability is, by [`Checker::capability_methods`].
 fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
     match ty {
-        Ty::Named(name) if name.as_str() == "System" => Some(&SYSTEM_METHODS),
         Ty::List(_) => Some(&LIST_METHODS),
         Ty::Map(..) => Some(&MAP_METHODS),
         Ty::Color => Some(&COLOR_METHODS),
@@ -140,17 +144,6 @@ fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
 
 /// The methods of a `Map`, and of a `Set`.
 const MAP_METHODS: [&str; 4] = ["set", "remove", "keys", "values"];
-/// The methods of the `System` capability (RFC-0073 §5).
-const SYSTEM_METHODS: [&str; 8] = [
-    "openUrl",
-    "reveal",
-    "openFile",
-    "saveFile",
-    "pickFolder",
-    "notify",
-    "badge",
-    "progress",
-];
 /// The methods of a `Color`.
 const COLOR_METHODS: [&str; 4] = ["alpha", "mix", "lighten", "darken"];
 const SET_METHODS: [&str; 6] = [
@@ -211,10 +204,11 @@ const BUILT_IN_CALLS: [&str; 8] = [
 /// a flag are not among them: `origin: center` and `wrap: none` are words.
 /// `false` for anything not known to: a view of the program (its arguments
 /// are checked as values already), a style block, a property nothing names.
-fn takes_only_a_value(element: &str, prop: &str) -> bool {
+fn takes_only_a_value(element: &crate::parser::ast::ElementNode, prop: &str) -> bool {
     // The catalogue holds the registered native views too, with their
     // properties' types mapped onto the same ones.
-    crate::interp::intrinsics::lookup_shared(element)
+    element
+        .intrinsic()
         .and_then(|intrinsic| intrinsic.property_type(prop))
         .is_some_and(only_values)
 }
@@ -279,6 +273,8 @@ pub enum Ty {
 /// transpiler).
 #[derive(Debug, Default)]
 pub struct Inference {
+    /// Starts of calls whose reply fields were checked against a descriptor.
+    pub(crate) typed_replies: HashSet<u32>,
     /// Diagnostics produced by the checks.
     pub errors: Vec<CompileError>,
     /// Inferred type of each top-level `var`/`let`, in declaration order.
@@ -381,17 +377,29 @@ fn fields_judged(at: Span) -> bool {
 /// Runs the D9 checks and local inference over `views`.
 #[must_use]
 pub fn check_views(views: &[ViewDecl]) -> Inference {
+    check_resolved(views, &crate::resolve::SourceMap::default(), &[])
+}
+
+pub(crate) fn check_resolved(
+    views: &[ViewDecl],
+    map: &crate::resolve::SourceMap,
+    previews: &[crate::parser::ast::PreviewDecl],
+) -> Inference {
     let editions = views
         .first()
         .map(|v| std::sync::Arc::clone(&v.editions))
         .unwrap_or_default();
     let was = EDITIONS.with(|e| e.replace(editions));
-    let out = check_all(views);
+    let out = check_all(views, map, previews);
     EDITIONS.with(|e| e.replace(was));
     out
 }
 
-fn check_all(views: &[ViewDecl]) -> Inference {
+fn check_all(
+    views: &[ViewDecl],
+    map: &crate::resolve::SourceMap,
+    previews: &[crate::parser::ast::PreviewDecl],
+) -> Inference {
     let mut out = Inference::default();
     // Every view carries the same table of top-level functions, constants and
     // enums.
@@ -510,6 +518,9 @@ fn check_all(views: &[ViewDecl]) -> Inference {
     view_params.retain(|name, _| !shared.contains(name));
     if !record_decls.is_empty() {
         let mut checker = Checker {
+            contracts: contracts::Scope::Package(None),
+            replies: Vec::new(),
+            typed_replies: HashSet::new(),
             errors: &mut out.errors,
             bindings: &mut out.bindings,
             type_names,
@@ -578,8 +589,11 @@ fn check_all(views: &[ViewDecl]) -> Inference {
         .filter(|r| r.store)
         .map(|r| r.name.clone())
         .collect();
-    for view in views {
+    for (index, view) in views.iter().enumerate() {
         let mut checker = Checker {
+            contracts: contracts::Scope::Package(None),
+            replies: Vec::new(),
+            typed_replies: HashSet::new(),
             errors: &mut out.errors,
             bindings: &mut out.bindings,
             type_names,
@@ -618,7 +632,12 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             shown: Vec::new(),
             stores: stores.clone(),
         };
+        checker.contracts = contracts::Scope::Package(map.controllers_at(view.span));
         checker.check_view(view);
+        out.typed_replies.extend(checker.typed_replies.drain());
+        if let Some(at) = index.checked_sub(views.len() - previews.len()) {
+            checker.check_answers(view, &previews[at]);
+        }
         let found = (
             std::mem::take(&mut checker.map_loops),
             std::mem::take(&mut checker.shown),
@@ -848,6 +867,9 @@ fn check_top_fns(
     let no_view_params = HashMap::new();
     let no_consts = HashMap::new();
     let mut checker = Checker {
+        contracts: contracts::Scope::Package(None),
+        replies: Vec::new(),
+        typed_replies: HashSet::new(),
         errors: &mut out.errors,
         bindings: &mut out.bindings,
         type_names,
@@ -1077,6 +1099,9 @@ fn check_consts(
         let decl = &consts[i];
         let (ty, impure, found) = {
             let mut checker = Checker {
+                contracts: contracts::Scope::Package(None),
+                replies: Vec::new(),
+                typed_replies: HashSet::new(),
                 errors: &mut out.errors,
                 bindings: &mut out.bindings,
                 type_names,
@@ -1248,6 +1273,9 @@ fn sig_of(params: &[Param]) -> Vec<(Symbol, Ty, bool)> {
 }
 
 struct Checker<'a> {
+    contracts: contracts::Scope<'a>,
+    replies: Vec<contracts::Reply<'a>>,
+    typed_replies: HashSet<u32>,
     errors: &'a mut Vec<CompileError>,
     /// The names of the program's own types: its `type`s, `context`s and
     /// `enum`s.
@@ -2273,6 +2301,13 @@ impl Checker<'_> {
                     self.passed_on(value, item, out);
                 }
             }
+            (Expr::Record { fields, .. }, Ty::Shape(expected)) => {
+                for (name, value) in fields {
+                    if let Some((_, ty)) = expected.iter().find(|(key, _)| key == name) {
+                        self.passed_on(value, ty, out);
+                    }
+                }
+            }
             (Expr::Record { fields, .. }, Ty::Named(record)) => {
                 let Some(declared) = self.records.get(record) else {
                     return;
@@ -2377,6 +2412,14 @@ impl Checker<'_> {
                 let Expr::Ident(b, _) = base.as_ref() else {
                     return None;
                 };
+                if let Some(Ty::Shape(fields)) = self.env.get(b)
+                    && fields
+                        .iter()
+                        .any(|(key, ty)| key == field && matches!(ty, Ty::Optional(_)))
+                    && self.reads_reply(base)
+                {
+                    return Some(format!("{b}.{field}"));
+                }
                 let Some(Ty::Named(ctx)) = self.env.get(b) else {
                     return None;
                 };
@@ -2581,7 +2624,7 @@ impl Checker<'_> {
     /// misspelt name, not a colour called "prmary".
     fn check_attrs_of(
         &mut self,
-        element: Option<&str>,
+        element: Option<&crate::parser::ast::ElementNode>,
         attrs: &[crate::parser::ast::Attr],
     ) -> Vec<Ty> {
         let it = Symbol::intern("it");
@@ -2595,7 +2638,7 @@ impl Checker<'_> {
                 AttrKind::Prop {
                     value: Expr::ClassRef(..),
                 } if attr.name.as_str() == "style"
-                    || element.is_none_or(|e| !self.views.contains(&Symbol::intern(e))) =>
+                    || element.is_none_or(|e| !self.views.contains(&e.name)) =>
                 {
                     Ty::Unknown
                 }
@@ -2613,7 +2656,7 @@ impl Checker<'_> {
                     Ty::Unknown
                 }
                 AttrKind::Prop { value } => {
-                    if element.is_some_and(|e| self.views.contains(&Symbol::intern(e))) {
+                    if element.is_some_and(|e| self.views.contains(&e.name)) {
                         // Words stay words (`align_self: center`).
                         let was = std::mem::replace(&mut self.strict, false);
                         let ty = self.check_value_for(value, true);
@@ -3002,6 +3045,24 @@ impl Checker<'_> {
                 Some((target, BindTarget::Expression))
             }
             _ if strict => Some(("an expression".to_string(), BindTarget::Expression)),
+            // A control writes the field of a record a `var` holds, or a
+            // store's, and has nowhere to write one of any other value.
+            Expr::Member { .. } => {
+                let mut path = Vec::new();
+                let mut root = value;
+                while let Expr::Member { base, field, .. } = root {
+                    path.push(field.as_str());
+                    root = base;
+                }
+                let Expr::Ident(name, _) = root else {
+                    return None;
+                };
+                let written = matches!(self.origins.get(name), Some(Origin::Var) | None)
+                    || matches!(self.env.get(name), Some(Ty::Named(n)) if self.contexts.contains_key(n));
+                path.push(name.as_str());
+                path.reverse();
+                (!written).then(|| (format!("`{}`", path.join(".")), BindTarget::Expression))
+            }
             _ => None,
         }
     }
@@ -3119,7 +3180,10 @@ impl Checker<'_> {
                 // the view runs, so a name only somewhat like a context may well
                 // be a controller.)
                 if let Type::Named { name: ctx, .. } = ty {
-                    if !self.contexts.contains_key(ctx) && ctx.as_str() != "Theme" {
+                    if !self.contexts.contains_key(ctx)
+                        && ctx.as_str() != "Theme"
+                        && self.interface(ctx).is_none()
+                    {
                         let hint = crate::util::typo_of(
                             ctx.as_str(),
                             self.contexts.keys().map(Symbol::as_str),
@@ -3191,7 +3255,7 @@ impl Checker<'_> {
                         self.read_as_it_is(&arg.value, ty)
                     });
                 }
-                tys.extend(self.check_attrs_of(Some(el.name.as_str()), &el.attrs));
+                tys.extend(self.check_attrs_of(Some(el), &el.attrs));
                 if !is_view && el.name.as_str() == crate::menus::MENU_ITEM {
                     for attr in &el.attrs {
                         if attr.name.as_str() == "shortcut"
@@ -3880,6 +3944,10 @@ impl Checker<'_> {
             Expr::Binary {
                 op, lhs, rhs, span, ..
             } => {
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    self.error_kind(lhs, rhs);
+                    self.error_kind(rhs, lhs);
+                }
                 let zero = matches!(**rhs, Expr::IntLit(0, _))
                     || matches!(**rhs, Expr::FloatLit(f, _) if f == 0.0);
                 if zero && matches!(op, BinOp::Div | BinOp::Rem) {
@@ -4079,7 +4147,13 @@ impl Checker<'_> {
                 if let Some(ty) = self.member_of_a_value(&b, field, *span) {
                     ty
                 } else if let Ty::Shape(known) = &b {
-                    self.shape_field(known, field, *span)
+                    let field_ty = self.shape_field(known, field, *span);
+                    match (field_ty, self.optional_path(expr)) {
+                        (Ty::Optional(inner), Some(path)) => {
+                            self.read_optional(&path, *inner, *span)
+                        }
+                        (t, _) => t,
+                    }
                 } else if let Ty::Named(record) = &b {
                     let ty = self.record_field(record, field, *span);
                     match (ty, self.optional_path(expr)) {
@@ -4314,6 +4388,10 @@ impl Checker<'_> {
                 ..
             } => {
                 self.value(call);
+                if let Some((interface, method)) = self.armed_method(call) {
+                    self.check_arms(interface, method, [each, done, ok, err], call.span());
+                    return Ty::Unknown;
+                }
                 for arm in [each, done, ok, err].into_iter().flatten() {
                     self.check_shadowed(&arm.action, &[&arm.binding]);
                 }
@@ -4425,9 +4503,18 @@ impl Checker<'_> {
             // `value as Type`: what arrived is checked against the type where
             // it arrives, so from there on it is of that type, and a field it
             // does not have is told.
-            Expr::Cast { value, ty, .. } => {
-                self.value(value);
-                self.resolve_written(ty)
+            Expr::Cast { value, ty, span } => {
+                let found = self.value(value);
+                let expected = self.resolve_written(ty);
+                if self.reads_reply(value) && !self.assignable_ty(&expected, &found, *span) {
+                    self.errors.push(CompileError::TypeMismatch {
+                        span: *span,
+                        op: "as".into(),
+                        lhs_ty: ty_name(&found),
+                        rhs_ty: ty_name(&expected),
+                    });
+                }
+                expected
             }
             Expr::DurationLit(..) => Ty::Duration,
             Expr::AngleLit(_, span) if typed_units(*span) => Ty::Angle,
@@ -5189,10 +5276,20 @@ impl Checker<'_> {
             // What a method of a value is called with is a value. An
             // animation curve takes words of its own (`anim.spring(bouncy)`).
             let curve = matches!(base.as_ref(), Expr::Ident(n, _) if n.as_str() == "anim");
+            if let Ty::Named(controller) = &recv
+                && let Some(interface) = self.interface(controller)
+            {
+                self.contract_call(interface, field, *span, args);
+                return Ty::Unknown;
+            }
             let was = std::mem::replace(&mut self.strict, !curve);
             let ty = self.check_method(&recv, field, *span, args);
             self.strict = was;
             return ty;
+        }
+        // `x?.trim()`: the method of what `x` holds, or nothing when `x` is.
+        if let Expr::OptionalMember { base, field, span } = callee {
+            return self.check_optional_method(base, field, *span, args);
         }
         // `Set([1, 2])`: the items of a list, each once. `Set()` is empty.
         if let Expr::Ident(name, _) = callee {
@@ -5283,12 +5380,74 @@ impl Checker<'_> {
         }
     }
 
+    /// `base?.name(args)`: checked as `base.name(args)` is on what `base`
+    /// holds, and a `T?` of the method's result, since nothing comes of it
+    /// when `base` is nothing. Reading `base` here is what answers for its
+    /// `none`, as `base?.field` does.
+    ///
+    /// An element's `as` name is never nothing; the interpreter, which knows
+    /// what it names, says to drop the `?`.
+    fn check_optional_method(
+        &mut self,
+        base: &Expr,
+        field: &Symbol,
+        span: Span,
+        args: &[crate::parser::ast::Arg],
+    ) -> Ty {
+        if matches!(base, Expr::Ident(name, _) if self.anchors.contains(name)) {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            return Ty::Unknown;
+        }
+        let path = self.optional_path(base);
+        if let Some(path) = &path {
+            self.narrowed.push(path.clone());
+        }
+        let held = self.value(base);
+        if path.is_some() {
+            self.narrowed.pop();
+        }
+        let held = match held {
+            Ty::Optional(inner) => *inner,
+            other => other,
+        };
+        let was = std::mem::replace(&mut self.strict, true);
+        let found = self.check_method(&held, field, span, args);
+        self.strict = was;
+        match found {
+            Ty::Unknown => Ty::Unknown,
+            Ty::Optional(inner) => Ty::Optional(inner),
+            ty => Ty::Optional(Box::new(ty)),
+        }
+    }
+
+    /// The methods of the built-in capability `ty` is a handle to (`Http` in
+    /// `inject Http as http`). `None` for any other type, also for one of the
+    /// program's own that has the name of a capability.
+    fn capability_methods(&self, ty: &Ty) -> Option<&'static [CapabilityMethod]> {
+        let Ty::Named(name) = ty else { return None };
+        if self.type_names.contains(name) {
+            return None;
+        }
+        Some(byard_core::cap::methods_of(name.as_str())).filter(|methods| !methods.is_empty())
+    }
+
+    /// The names of the methods a value of type `ty` has, where the checker
+    /// knows them all.
+    fn method_names(&self, ty: &Ty) -> Option<Cow<'static, [&'static str]>> {
+        match self.capability_methods(ty) {
+            Some(methods) => Some(methods.iter().map(|m| m.name).collect()),
+            None => methods_of(ty).map(Cow::Borrowed),
+        }
+    }
+
     /// `value.name`, read and not called, where `value` is no record: a list,
     /// a text, a map and a set have a `len`, and no value of these types has
     /// any other field. `None` where `recv` is not one of them.
     fn member_of_a_value(&mut self, recv: &Ty, name: &Symbol, span: Span) -> Option<Ty> {
-        let methods = methods_of(recv).or(match recv {
-            Ty::Bool | Ty::Duration | Ty::Angle => Some(&[]),
+        let methods = self.method_names(recv).or(match recv {
+            Ty::Bool | Ty::Duration | Ty::Angle => Some(Cow::Borrowed(&[][..])),
             _ => None,
         })?;
         let has_len = matches!(recv, Ty::List(_) | Ty::Str | Ty::Map(..) | Ty::Set(_));
@@ -5321,7 +5480,9 @@ impl Checker<'_> {
     /// Checks a method call against a `List` or `Str` receiver (RFC-0027 §4):
     /// unknown methods are `UnknownMethod`; `map`/`filter` lambdas must be pure
     /// (`EffectInPureLambda`) and a `filter` predicate must be `Bool`
-    /// (`PredicateNotBool`). Any other receiver (or `Unknown`) stays lenient.
+    /// (`PredicateNotBool`). A call on the handle of a built-in capability is
+    /// checked for the method and for how many arguments it takes. Any other
+    /// receiver (or `Unknown`) stays lenient.
     fn check_method(
         &mut self,
         recv: &Ty,
@@ -5332,8 +5493,7 @@ impl Checker<'_> {
         if matches!(name.as_str(), PUT_ITEM | CHANGE_ITEM) {
             return self.check_item_write(recv, name, span, args);
         }
-        let known = methods_of(recv);
-        if let Some(known) = known {
+        if let Some(known) = self.method_names(recv) {
             if !known.contains(&name.as_str()) {
                 let hint = crate::util::closest_match(name.as_str(), known.iter().copied())
                     .map(str::to_string);
@@ -5346,6 +5506,20 @@ impl Checker<'_> {
                     recv_ty: ty_name(recv),
                     name: name.as_str().to_string(),
                     hint,
+                });
+            }
+        }
+        let of_capability = self
+            .capability_methods(recv)
+            .and_then(|methods| methods.iter().find(|m| m.name == name.as_str()));
+        if let Some(method) = of_capability {
+            let expected = args.len().clamp(method.least, method.most);
+            if expected != args.len() {
+                self.errors.push(CompileError::ArityMismatch {
+                    span,
+                    name: method.name.to_string(),
+                    expected,
+                    found: args.len(),
                 });
             }
         }
@@ -6252,6 +6426,9 @@ impl Checker<'_> {
         };
         for (name, found) in fields {
             let Some((_, ty)) = declared.iter().find(|(field, _)| field == name) else {
+                if !self.replies.is_empty() {
+                    continue;
+                }
                 return false;
             };
             let mut expected = seen_at(plain_ty(ty), at);
@@ -6348,6 +6525,7 @@ fn described(value: &Expr) -> String {
         Expr::Call { callee, .. } => match callee.as_ref() {
             Expr::Ident(name, _) => format!("{}()", name.as_str()),
             Expr::Member { field, .. } => format!(".{}()", field.as_str()),
+            Expr::OptionalMember { field, .. } => format!("?.{}()", field.as_str()),
             _ => "this call".to_string(),
         },
         Expr::OptionalMember { field, .. } => format!("?.{}", field.as_str()),

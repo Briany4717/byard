@@ -1,0 +1,827 @@
+//! Strict lowering for RFC-0026 navigation containers (`NavStack` and `NavHost`),
+//! route patterns, `route`/`params` bindings, and navigation actions.
+
+use super::action::write_target;
+use super::expr::{Kind, RecordFieldInfo, ValType};
+use super::layout::{Role, prop, token};
+use super::{Bindings, Failure, Lower, ScopeKind, ScopeNode};
+use crate::interp::nav::{RoutePattern, RouteSegment, split_path};
+use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, RouteKind};
+use crate::symbol::Symbol;
+use std::fmt::Write as _;
+use std::sync::LazyLock;
+
+const DEFAULT_MAX_DEPTH: i64 = 10;
+
+fn route_sym() -> &'static Symbol {
+    static SYM: LazyLock<Symbol> = LazyLock::new(|| Symbol::intern("route"));
+    &SYM
+}
+
+pub(super) struct NavCaseMeta {
+    pub(super) scope_id: usize,
+    pub(super) segments: Vec<String>,
+    pub(super) param_count: usize,
+    pub(super) route_rec_id: usize,
+    pub(super) params_rec_id: usize,
+}
+
+pub(super) struct NavContainer {
+    pub(super) is_stack: bool,
+    pub(super) max_depth: usize,
+    /// `(owner_scope, ns_id)` when driven by a writable `var`.
+    pub(super) shared: Option<(usize, usize)>,
+    pub(super) cases: Vec<NavCaseMeta>,
+}
+
+fn literal_int(expr: &Expr) -> Option<i64> {
+    match expr {
+        Expr::IntLit(n, _) => Some(*n),
+        Expr::Unary {
+            op: crate::parser::ast::UnOp::Neg,
+            rhs,
+            ..
+        } => match rhs.as_ref() {
+            Expr::IntLit(n, _) => Some(n.wrapping_neg()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_literal_false(expr: &Expr) -> bool {
+    matches!(expr, Expr::Ident(name, _) if name.as_str() == "false")
+}
+
+impl<'a> Lower<'a> {
+    /// Returns the `(owner_scope, ns_id)` shared navigation slot for a writable
+    /// `Str` var identified by `var_code`, allocating one on first use.
+    pub(super) fn nav_shared_for(
+        &mut self,
+        var_code: usize,
+        slot_idx: usize,
+        owner_scope: usize,
+    ) -> (usize, usize) {
+        if let Some(&entry) = self.nav_shared_map.get(&var_code) {
+            return entry;
+        }
+        let ns_id = self.next_nav_shared;
+        self.next_nav_shared += 1;
+        let entry = (owner_scope, ns_id);
+        self.nav_shared_map.insert(var_code, entry);
+        self.nav_shared_owners.push((owner_scope, ns_id, slot_idx));
+        entry
+    }
+
+    pub(super) fn nav_shared_for_val(&mut self, val: super::Value) -> Option<(usize, usize)> {
+        let &(owner_scope, slot_idx) = self.var_owners.get(&val.code)?;
+        Some(self.nav_shared_for(val.code, slot_idx, owner_scope))
+    }
+
+    /// Lower a `NavStack` or `NavHost` container and all its `route`/`tab` cases.
+    pub(super) fn lower_nav(
+        &mut self,
+        el: &'a ElementNode,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let is_stack = el.name.as_str() == "NavStack";
+        let want_kind = if is_stack {
+            RouteKind::Route
+        } else {
+            RouteKind::Tab
+        };
+        let want_arg = if is_stack { "path" } else { "active" };
+
+        if el.action.is_some() || el.anchor_name.is_some() {
+            return Err((
+                el.span,
+                "navigation containers do not support actions or anchors in native views; remove them",
+            ));
+        }
+        let [arg] = el.content.as_slice() else {
+            return Err((
+                el.span,
+                if is_stack {
+                    "NavStack requires a single `path:` argument"
+                } else {
+                    "NavHost requires a single `active:` argument"
+                },
+            ));
+        };
+        if arg.bind || arg.name.as_ref().is_some_and(|n| n.as_str() != want_arg) {
+            return Err((
+                el.span,
+                if is_stack {
+                    "NavStack requires a single `path:` argument"
+                } else {
+                    "NavHost requires a single `active:` argument"
+                },
+            ));
+        }
+
+        let target_val = self.expressions.compile_in(&arg.value, &env.values, None)?;
+        if target_val.optional || target_val.kind != Kind::Str {
+            return Err((
+                arg.value.span(),
+                if is_stack {
+                    "NavStack `path` must be a Str expression"
+                } else {
+                    "NavHost `active` must be a Str expression"
+                },
+            ));
+        }
+
+        // Partition attributes: nav-specific options vs layout/paint props.
+        let mut max_depth = DEFAULT_MAX_DEPTH;
+        // Left out, the interpreter slides a stack and fades tabs.
+        let mut at_once = false;
+        let mut layout_attrs: Vec<&'a Attr> = Vec::new();
+        for attr in &el.attrs {
+            let name = attr.name.as_str();
+            match &attr.kind {
+                AttrKind::Event { .. } => {
+                    return Err((
+                        attr.span,
+                        if name == "route_change" {
+                            "`route_change` is not supported in native views; remove `route_change`"
+                        } else {
+                            "navigation container events are not supported in native views; remove this event handler"
+                        },
+                    ));
+                }
+                AttrKind::Spread { .. } => {
+                    return Err((
+                        attr.span,
+                        "spread attributes on navigation containers are not supported in native views; remove this spread",
+                    ));
+                }
+                AttrKind::Prop { .. } => match name {
+                    "transition" => {
+                        let expr = prop(attr)?;
+                        if token(expr) != Some("none") {
+                            return Err((
+                                attr.span,
+                                "native views switch screens at once; write `transition: none`",
+                            ));
+                        }
+                        at_once = true;
+                    }
+                    "swipe_back" => {
+                        let expr = prop(attr)?;
+                        if !is_literal_false(expr) {
+                            return Err((
+                                attr.span,
+                                "edge swipe is not supported in native views; remove `swipe_back`",
+                            ));
+                        }
+                    }
+                    "gestures" => {
+                        let expr = prop(attr)?;
+                        if !is_literal_false(expr) {
+                            return Err((
+                                attr.span,
+                                "trackpad back gestures are not supported in native views; remove `gestures`",
+                            ));
+                        }
+                    }
+                    "deep_link" => {
+                        let expr = prop(attr)?;
+                        if !is_literal_false(expr) {
+                            return Err((
+                                attr.span,
+                                "deep links are not supported in native views; remove `deep_link`",
+                            ));
+                        }
+                    }
+                    "max_depth" => {
+                        if !is_stack {
+                            return Err((
+                                attr.span,
+                                "`max_depth` is only supported on `NavStack`; remove `max_depth`",
+                            ));
+                        }
+                        let expr = prop(attr)?;
+                        let Some(limit) = literal_int(expr) else {
+                            return Err((
+                                attr.span,
+                                "`max_depth` must be an integer literal in native views; remove it or write an integer literal",
+                            ));
+                        };
+                        max_depth = limit.max(0);
+                    }
+                    "anchor" | "col" | "row" | "col_span" | "row_span" => {
+                        return Err((
+                            attr.span,
+                            "positioning property is not supported on native navigation containers; remove it",
+                        ));
+                    }
+                    _ => layout_attrs.push(attr),
+                },
+            }
+        }
+        if !at_once {
+            return Err((
+                el.span,
+                if is_stack {
+                    "a NavStack slides unless it says otherwise, and native views switch screens at once; write `transition: none`"
+                } else {
+                    "a NavHost fades unless it says otherwise, and native views switch screens at once; write `transition: none`"
+                },
+            ));
+        }
+        let props = self.props_from(&layout_attrs, Role::Container("Box"), env)?;
+
+        // Shared cell when driven by a writable `var`.
+        let shared = if let Expr::Ident(var_name, _) = &arg.value
+            && env.writable.contains(var_name)
+            && let Some(&slot) = env.values.get(var_name)
+        {
+            self.nav_shared_for_val(slot)
+        } else {
+            None
+        };
+        if is_stack
+            && max_depth > 0
+            && let Some((_, ns_id)) = shared
+        {
+            self.nav_reflect_ids.insert(ns_id);
+        }
+
+        let nav_id = self.navs.len();
+        let max_depth_usize = usize::try_from(max_depth).unwrap_or(usize::MAX);
+        self.navs.push(NavContainer {
+            is_stack,
+            max_depth: max_depth_usize,
+            shared,
+            cases: Vec::new(),
+        });
+        let parent = self.cur_scope;
+        self.scopes[parent].navs.push(nav_id);
+
+        for (case_idx, child) in el.children.iter().enumerate() {
+            let Member::Route {
+                kind,
+                pattern,
+                params,
+                body,
+                pattern_span,
+                span,
+            } = child
+            else {
+                return Err((
+                    el.span,
+                    if is_stack {
+                        "NavStack accepts only `route` blocks"
+                    } else {
+                        "NavHost accepts only `tab` blocks"
+                    },
+                ));
+            };
+            if *kind != want_kind {
+                return Err((
+                    *span,
+                    if is_stack {
+                        "NavStack accepts only `route` blocks; remove `tab`"
+                    } else {
+                        "NavHost accepts only `tab` blocks; remove `route`"
+                    },
+                ));
+            }
+            let compiled = RoutePattern::compile(pattern, *pattern_span).map_err(|_| {
+                (
+                    *pattern_span,
+                    "invalid route pattern; fix the route pattern",
+                )
+            })?;
+            let segments: Vec<String> = compiled
+                .segments
+                .into_iter()
+                .map(|seg| match seg {
+                    RouteSegment::Literal(lit) => lit,
+                    RouteSegment::Param(name) => format!(":{name}"),
+                    RouteSegment::Wildcard => "*".to_owned(),
+                })
+                .collect();
+            let param_names: Vec<&'a str> = split_path(pattern.as_str())
+                .filter_map(|part| part.strip_prefix(':'))
+                .collect();
+            let params_fields: Vec<RecordFieldInfo<'a>> = param_names
+                .iter()
+                .map(|&name| RecordFieldInfo {
+                    name,
+                    kind: Kind::Str,
+                    optional: false,
+                })
+                .collect();
+            let param_count = params_fields.len();
+            let params_rec_id = self.expressions.add_synthetic_record(params_fields);
+            let route_rec_id = self.expressions.add_synthetic_record(vec![
+                RecordFieldInfo {
+                    name: "path",
+                    kind: Kind::Str,
+                    optional: false,
+                },
+                RecordFieldInfo {
+                    name: "params",
+                    kind: Kind::Record(params_rec_id),
+                    optional: false,
+                },
+            ]);
+            let case_scope = self.scopes.len();
+            self.scopes.push(ScopeNode::new(
+                Some(parent),
+                ScopeKind::NavCase { nav_id, case_idx },
+            ));
+            self.scopes[parent].children.push(case_scope);
+
+            let mut nested = env.child_live();
+            let route_place = self.expressions.place(
+                Kind::Record(route_rec_id),
+                format!("(*_route_{case_scope})"),
+            );
+            nested.writable.remove(route_sym());
+            nested.values.insert(route_sym(), route_place);
+            nested.init_values.insert(route_sym(), route_place);
+            if let Some(params_sym) = params {
+                let params_place = self.expressions.place(
+                    Kind::Record(params_rec_id),
+                    format!("(*_route_{case_scope}).f1"),
+                );
+                nested.writable.remove(params_sym);
+                nested.values.insert(params_sym, params_place);
+                nested.init_values.insert(params_sym, params_place);
+            }
+
+            self.navs[nav_id].cases.push(NavCaseMeta {
+                scope_id: case_scope,
+                segments,
+                param_count,
+                route_rec_id,
+                params_rec_id,
+            });
+            self.cur_scope = case_scope;
+            self.branch_members(body, &mut nested, None, true)?;
+            self.cur_scope = parent;
+            self.propagate_effect_flags(case_scope);
+        }
+
+        let parent_prefix = self.scope_child_prefix(parent);
+        let call_args = self.sync_call_args(parent);
+        let target_code = self.expressions.code_by_id(target_val.code);
+        let _ = writeln!(
+            self.scopes[parent].sync_body,
+            "byld_sync_nav_{nav_id}(&mut {parent_prefix}n_{nav_id}, &({target_code}), {call_args});"
+        );
+
+        let _ = writeln!(
+            self.scopes[parent].visit_body,
+            "send(Node::Open {{ props: &{props} }});\nif let Some(_ne_{nav_id}) = {parent_prefix}n_{nav_id}.entries.get({parent_prefix}n_{nav_id}.current) {{\nmatch &_ne_{nav_id}.body {{"
+        );
+        for (case_idx, case) in self.navs[nav_id].cases.iter().enumerate() {
+            let sid = case.scope_id;
+            let _ = writeln!(
+                self.scopes[parent].visit_body,
+                "ByldNavBody{nav_id}::C{case_idx}(_s{sid}, _route_{sid}) => {{"
+            );
+            if !self.scopes[sid].vars.is_empty() {
+                let _ = writeln!(
+                    self.scopes[parent].visit_body,
+                    "let _v{sid} = &_s{sid}.vars;"
+                );
+            }
+            let body_visit = std::mem::take(&mut self.scopes[sid].visit_body);
+            self.scopes[parent].visit_body.push_str(&body_visit);
+            self.scopes[parent].visit_body.push_str("}\n");
+        }
+        if self.navs[nav_id].cases.is_empty() {
+            self.scopes[parent].visit_body.push_str("_ => {}\n");
+        }
+        self.scopes[parent]
+            .visit_body
+            .push_str("}\n}\nsend(Node::Close);\n");
+
+        self.emit_sync_nav(nav_id, parent, &env.lets);
+        Ok(())
+    }
+
+    /// Emit `ByldNavBody`, `ByldNavEntry`, `ByldNav` structs.
+    pub(super) fn emit_nav_structs(&mut self) {
+        for nav_id in 0..self.navs.len() {
+            let has_cases = !self.navs[nav_id].cases.is_empty();
+            let _ = writeln!(
+                self.model.structs,
+                "#[allow(dead_code)]\nenum ByldNavBody{nav_id} {{"
+            );
+            for (case_idx, case) in self.navs[nav_id].cases.iter().enumerate() {
+                let _ = writeln!(
+                    self.model.structs,
+                    "    C{case_idx}(ByldBranch{}, ByldRec{}),",
+                    case.scope_id, case.route_rec_id
+                );
+            }
+            if !has_cases {
+                self.model.structs.push_str("    Empty,\n");
+            }
+            self.model.structs.push_str("}\n");
+            let _ = writeln!(
+                self.model.structs,
+                "#[allow(dead_code)]\nstruct ByldNavEntry{nav_id} {{\n    path: String,\n    body: ByldNavBody{nav_id},\n}}"
+            );
+            let _ = writeln!(
+                self.model.structs,
+                "#[allow(dead_code)]\nstruct ByldNav{nav_id} {{\n    entries: Vec<ByldNavEntry{nav_id}>,"
+            );
+            if self.has_effects {
+                self.model.structs.push_str("    retired: Vec<ByldNavEntry");
+                let _ = writeln!(self.model.structs, "{nav_id}>,");
+            }
+            self.model
+                .structs
+                .push_str("    current: usize,\n    last_path: Option<String>,\n}\n");
+            let _ = writeln!(
+                self.model.structs,
+                "#[allow(dead_code)]\nimpl ByldNav{nav_id} {{\n    fn new() -> Self {{\n        Self {{ entries: Vec::new(),{} current: 0, last_path: None }}\n    }}\n}}",
+                if self.has_effects {
+                    " retired: Vec::new(),"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+
+    fn emit_sync_nav(&mut self, nav_id: usize, parent_scope: usize, parent_lets: &[usize]) {
+        let params = self.sync_fn_params(parent_scope);
+        let is_stack = self.navs[nav_id].is_stack;
+        let max_depth = self.navs[nav_id].max_depth;
+        let shared = self.navs[nav_id].shared;
+        let _ = writeln!(
+            self.model.sync_fns,
+            "#[allow(dead_code, unused_variables, unused_mut, unused_parens, unreachable_code, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_nav_{nav_id}(_nav: &mut ByldNav{nav_id}, _target: &str, {params}) {{"
+        );
+        for &lid in parent_lets {
+            self.lets[lid].write_stmt(
+                &mut self.model.sync_fns,
+                &self.expressions,
+                "unreachable!()",
+            );
+        }
+        let shared_key = shared.map(|(owner, ns_id)| {
+            let tok = if owner == 0 {
+                "0usize".to_owned()
+            } else {
+                format!("_tok_{owner}")
+            };
+            format!("({ns_id}usize, {tok})")
+        });
+        let drain_target = |out: &mut String, from_expr: &str, has_effects: bool| {
+            if has_effects {
+                let _ = writeln!(
+                    out,
+                    "_nav.retired.extend(_nav.entries.drain({from_expr}..));"
+                );
+            } else {
+                let _ = writeln!(out, "_nav.entries.truncate({from_expr});");
+            }
+        };
+        let sync_shared = |out: &mut String| {
+            if let Some(key) = &shared_key {
+                let _ = writeln!(
+                    out,
+                    "let _ns = _rns.entry({key}).or_default();\n_ns.paths.clear();\nfor _e in &_nav.entries {{ _ns.paths.push(String::from(_e.path.as_str())); }}\n_ns.current = _nav.current;"
+                );
+            }
+        };
+
+        self.model.sync_fns.push_str("'nav: {\n");
+        self.model
+            .sync_fns
+            .push_str("if _nav.last_path.as_deref() == Some(_target) { break 'nav; }\n");
+        self.model
+            .sync_fns
+            .push_str("_nav.last_path = Some(String::from(_target));\n");
+        if is_stack && let Some(key) = &shared_key {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "let _replacing = std::mem::take(&mut _rns.entry({key}).or_default().replace_next);"
+            );
+        } else {
+            self.model.sync_fns.push_str("let _replacing = false;\n");
+        }
+        self.model.sync_fns.push_str(
+            "if !_replacing && _nav.entries.get(_nav.current).is_some_and(|e| e.path == _target) { break 'nav; }\n",
+        );
+        self.model.sync_fns.push_str(
+            "if !_replacing && let Some(_to) = _nav.entries.iter().position(|e| e.path == _target) {\n",
+        );
+        if is_stack {
+            self.model
+                .sync_fns
+                .push_str("let _pop = _to < _nav.current;\n_nav.current = _to;\nif _pop {\n");
+            drain_target(&mut self.model.sync_fns, "_to + 1", self.has_effects);
+            self.model.sync_fns.push_str("}\n");
+        } else {
+            self.model.sync_fns.push_str("_nav.current = _to;\n");
+        }
+        sync_shared(&mut self.model.sync_fns);
+        self.model.sync_fns.push_str("break 'nav;\n}\n");
+
+        // Pattern match in declaration order (first match wins).
+        if self.navs[nav_id].cases.is_empty() {
+            self.model.sync_fns.push_str("break 'nav;\n");
+        } else {
+            self.model
+                .sync_fns
+                .push_str("let _matched: Option<(usize, Vec<&str>)> = ");
+            for (case_idx, case) in self.navs[nav_id].cases.iter().enumerate() {
+                if case_idx > 0 {
+                    self.model.sync_fns.push_str(" else ");
+                }
+                self.model
+                    .sync_fns
+                    .push_str("if let Some(_m) = byld_match_route(_target, &[");
+                for (si, seg) in case.segments.iter().enumerate() {
+                    if si > 0 {
+                        self.model.sync_fns.push_str(", ");
+                    }
+                    let _ = write!(self.model.sync_fns, "{seg:?}");
+                }
+                let _ = write!(self.model.sync_fns, "]) {{ Some(({case_idx}usize, _m)) }}");
+            }
+            self.model.sync_fns.push_str(" else { None };\n");
+            self.model
+                .sync_fns
+                .push_str("let Some((_case, _m)) = _matched else { break 'nav; };\n");
+        }
+
+        if is_stack && max_depth > 0 {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "if !_replacing && _nav.entries.len() >= {max_depth}usize {{"
+            );
+            if let Some(key) = &shared_key {
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "if let Some(_cur_path) = _nav.entries.get(_nav.current).map(|e| e.path.as_str()) {{\n_nav.last_path = Some(String::from(_cur_path));\n_rns.entry({key}).or_default().reflected = Some(String::from(_cur_path));\n}}"
+                );
+            }
+            self.model.sync_fns.push_str("break 'nav;\n}\n");
+        }
+
+        if is_stack {
+            self.model
+                .sync_fns
+                .push_str("if _replacing {\nlet _from = _nav.current;\n");
+            drain_target(&mut self.model.sync_fns, "_from", self.has_effects);
+            self.model
+                .sync_fns
+                .push_str("_nav.current = _from.saturating_sub(1);\n} else if _nav.entries.len() > _nav.current + 1 {\n");
+            drain_target(
+                &mut self.model.sync_fns,
+                "_nav.current + 1",
+                self.has_effects,
+            );
+            self.model.sync_fns.push_str("}\n");
+        }
+
+        if !self.navs[nav_id].cases.is_empty() {
+            self.model.sync_fns.push_str(
+                "let _tok = *_next_token;\n*_next_token += 1;\nlet _body = match _case {\n",
+            );
+            let case_count = self.navs[nav_id].cases.len();
+            for case_idx in 0..case_count {
+                let sid = self.navs[nav_id].cases[case_idx].scope_id;
+                let route_rec = self.navs[nav_id].cases[case_idx].route_rec_id;
+                let params_rec = self.navs[nav_id].cases[case_idx].params_rec_id;
+                let param_count = self.navs[nav_id].cases[case_idx].param_count;
+                let _ = writeln!(self.model.sync_fns, "{case_idx}usize => {{");
+                let _ = write!(
+                    self.model.sync_fns,
+                    "let _route_val = ByldRec{route_rec} {{ f0: Str::Owned(String::from(_target)), f1: ByldRec{params_rec} {{"
+                );
+                for pi in 0..param_count {
+                    let _ = write!(
+                        self.model.sync_fns,
+                        " f{pi}: Str::Owned(String::from(_m[{pi}])),"
+                    );
+                }
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    " }} }};\nlet _route_{sid} = &_route_val;"
+                );
+                let init_stmts = std::mem::take(&mut self.scopes[sid].init_stmts);
+                self.model.sync_fns.push_str(&init_stmts);
+                self.scopes[sid].init_stmts = init_stmts;
+                let struct_init = self.scope_struct_init(sid, true);
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "ByldNavBody{nav_id}::C{case_idx}({struct_init}, _route_val)\n}}"
+                );
+            }
+            self.model.sync_fns.push_str("_ => unreachable!(),\n};\n");
+            let _ = writeln!(
+                self.model.sync_fns,
+                "_nav.entries.push(ByldNavEntry{nav_id} {{ path: String::from(_target), body: _body }});\n_nav.current = _nav.entries.len() - 1;"
+            );
+            sync_shared(&mut self.model.sync_fns);
+        }
+        self.model.sync_fns.push_str("}\n");
+
+        // Descend into the currently visible entry so nested `when`/`for`/`Nav` reconcile.
+        let any_descend = self.navs[nav_id].cases.iter().any(|c| {
+            let s = &self.scopes[c.scope_id];
+            !s.children.is_empty() || !s.navs.is_empty()
+        });
+        if any_descend {
+            self.model.sync_fns.push_str(
+                "if let Some(_ne) = _nav.entries.get_mut(_nav.current) {\nmatch &mut _ne.body {\n",
+            );
+            for case_idx in 0..self.navs[nav_id].cases.len() {
+                let sid = self.navs[nav_id].cases[case_idx].scope_id;
+                let has_vars = !self.scopes[sid].vars.is_empty();
+                let has_sub =
+                    !self.scopes[sid].children.is_empty() || !self.scopes[sid].navs.is_empty();
+                if !has_sub {
+                    let _ = writeln!(
+                        self.model.sync_fns,
+                        "ByldNavBody{nav_id}::C{case_idx}(_, _) => {{}}"
+                    );
+                    continue;
+                }
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "ByldNavBody{nav_id}::C{case_idx}(_s{sid}, _r{sid}) => {{\nlet _route_{sid} = &*_r{sid};\nlet _tok_{sid} = _s{sid}.token;"
+                );
+                if has_vars {
+                    let _ = writeln!(self.model.sync_fns, "let _v{sid} = &_s{sid}.vars;");
+                }
+                let own_lets = std::mem::take(&mut self.scopes[sid].own_lets);
+                for &lid in &own_lets {
+                    self.lets[lid].write_stmt(
+                        &mut self.model.sync_fns,
+                        &self.expressions,
+                        "unreachable!()",
+                    );
+                }
+                self.scopes[sid].own_lets = own_lets;
+                let sync_body = std::mem::take(&mut self.scopes[sid].sync_body);
+                self.model.sync_fns.push_str(&sync_body);
+                self.scopes[sid].sync_body = sync_body;
+                self.model.sync_fns.push_str("}\n");
+            }
+            self.model.sync_fns.push_str("}\n}\n");
+        }
+        self.model.sync_fns.push_str("}\n");
+    }
+
+    /// Lower `navigate(var, path)`, `replace(var, path)`, or `back(var)` in an action.
+    /// Returns `Ok(None)` when the call is not a navigation action.
+    pub(super) fn try_nav_action(
+        &mut self,
+        callee: &'a Expr,
+        args: &'a [crate::parser::ast::Arg],
+        env: &Bindings<'a>,
+    ) -> Result<Option<String>, Failure> {
+        let Expr::Ident(name, _) = callee else {
+            return Ok(None);
+        };
+        let action = name.as_str();
+        if !matches!(action, "navigate" | "back" | "replace") || env.values.callback(name).is_some()
+        {
+            return Ok(None);
+        }
+        let Some(first) = args.first() else {
+            return Ok(None);
+        };
+        if first.bind || first.name.is_some() {
+            return Ok(None);
+        }
+        let Expr::Ident(var_name, _) = &first.value else {
+            return Ok(None);
+        };
+        let Some(&slot) = env.values.get(var_name) else {
+            return Ok(None);
+        };
+        if !env.writable.contains(var_name) || slot.kind != Kind::Str || slot.optional {
+            return Ok(None);
+        }
+        let Some((owner_scope, ns_id)) = self.nav_shared_for_val(slot) else {
+            return Err((
+                first.value.span(),
+                "navigation target must be a writable Str state variable",
+            ));
+        };
+        let owner_tok = if owner_scope == 0 {
+            "0usize".to_owned()
+        } else {
+            format!("_s{owner_scope}.token")
+        };
+        let place_code = self.expressions.code(slot);
+        let key = format!("({ns_id}usize, {owner_tok})");
+
+        if action == "back" {
+            if args.len() != 1 {
+                return Err((callee.span(), "`back` takes a single navigation var"));
+            }
+            self.flow.write(slot.code);
+            return Ok(Some(format!(
+                "if let Some(_ns) = _rns.get(&{key}) && _ns.current > 0 && let Some(_prev) = _ns.paths.get(_ns.current - 1) {{ let _new = Str::Owned(String::from(_prev.as_str())); if _new != {place_code} {{ {place_code} = _new; update.changed = true; }} }}\n"
+            )));
+        }
+
+        let [_, path_arg] = args else {
+            return Err((
+                callee.span(),
+                "navigation action expects a var and a path string",
+            ));
+        };
+        if path_arg.bind || path_arg.name.is_some() {
+            return Err((
+                path_arg.value.span(),
+                "navigation action expects a plain path expression",
+            ));
+        }
+        let Some((root, None, fields)) = write_target(&first.value) else {
+            return Err((first.value.span(), "expected a writable navigation var"));
+        };
+        let (place, slot_ty) = self.resolve_place(env, root, &fields, first.value.span())?;
+        let rhs = self.expressions.compile_in(
+            &path_arg.value,
+            &env.values,
+            Some(ValType::plain(Kind::Str)),
+        )?;
+        let rhs = self
+            .expressions
+            .coerce(rhs, Some(ValType::plain(Kind::Str)));
+        if rhs.kind != Kind::Str || rhs.optional {
+            return Err((path_arg.value.span(), "navigation path must be a Str"));
+        }
+        let assign_code = self.assign_place(
+            &place,
+            slot_ty,
+            crate::parser::ast::AssignOp::Assign,
+            rhs,
+            &path_arg.value,
+        )?;
+        let code = if action == "replace" {
+            format!("{{ _rns.entry({key}).or_default().replace_next = true; {assign_code} }}\n")
+        } else {
+            assign_code
+        };
+        self.write_statement(code, Some(&slot), env, path_arg.value.span())
+            .map(Some)
+    }
+
+    /// Lower `back(var)` (or `!back(var)`) when used as a boolean condition/value inside an action.
+    pub(super) fn try_nav_back_expr(
+        &mut self,
+        expr: &'a Expr,
+        env: &Bindings<'a>,
+    ) -> Option<String> {
+        let (negated, inner) = match expr {
+            Expr::Unary {
+                op: crate::parser::ast::UnOp::Not,
+                rhs,
+                ..
+            } => (true, rhs.as_ref()),
+            _ => (false, expr),
+        };
+        let Expr::Call { callee, args, .. } = inner else {
+            return None;
+        };
+        let Expr::Ident(name, _) = callee.as_ref() else {
+            return None;
+        };
+        if name.as_str() != "back" || env.values.callback(name).is_some() || args.len() != 1 {
+            return None;
+        }
+        let first = &args[0];
+        if first.bind || first.name.is_some() {
+            return None;
+        }
+        let Expr::Ident(var_name, _) = &first.value else {
+            return None;
+        };
+        let &slot = env.values.get(var_name)?;
+        if !env.writable.contains(var_name) || slot.kind != Kind::Str || slot.optional {
+            return None;
+        }
+        let (owner_scope, ns_id) = self.nav_shared_for_val(slot)?;
+        let owner_tok = if owner_scope == 0 {
+            "0usize".to_owned()
+        } else {
+            format!("_s{owner_scope}.token")
+        };
+        let place_code = self.expressions.code(slot);
+        let key = format!("({ns_id}usize, {owner_tok})");
+        let block = format!(
+            "if let Some(_ns) = _rns.get(&{key}) && _ns.current > 0 && let Some(_prev) = _ns.paths.get(_ns.current - 1) {{ let _new = Str::Owned(String::from(_prev.as_str())); if _new != {place_code} {{ {place_code} = _new; update.changed = true; }} true }} else {{ false }}"
+        );
+        self.flow.write(slot.code);
+        if negated {
+            Some(format!("!({block})"))
+        } else {
+            Some(block)
+        }
+    }
+}

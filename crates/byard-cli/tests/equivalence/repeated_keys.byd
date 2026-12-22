@@ -1,0 +1,36 @@
+// The second of two items with one key is not shown, and does not count.
+//# tap: Again
+//# tap: Again
+//# tap: Other
+//# tap: Many
+//# tap: Again
+type Item = { id: Int, name: Str }
+
+View Main() {
+    var words = ["a", "b"]
+    var items: List<Item> = [{ id: 1, name: "one" }]
+    var many = [0]
+    Column {
+        Button("Again") => {
+            words = words.insertAt(1, "a")
+            items = items.insertAt(0, { id: items.len, name: "n{items.len}" })
+        }
+        Button("Other") => words = words.push("c")
+        Button("Many") => {
+            many = many + many.map(n => n + 1)
+            many = many + many.map(n => n + 2)
+            many = many + many.map(n => n + 4)
+            many = many + many.map(n => n + 8)
+            many = many + many.map(n => n + 9)
+        }
+        for i, word in words key word { Text("{i} {word}") }
+        for item in items key item.id { Text("{item.id} {item.name}") }
+        for i, n in many key n { Text("{i}={n}") }
+        for i, word in words key word { Uses("{i} {word}") }
+    }
+}
+
+View Uses(name: Str) {
+    var n = 0
+    Button("{name} {n}") => n += 1
+}

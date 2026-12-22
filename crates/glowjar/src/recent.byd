@@ -1,0 +1,244 @@
+// Recent Locations, as the IDE has it: the places of the project the caret
+// was at and the canvas changed, newest first, each with its lines, so the
+// one wanted is known by its code and not only by its file. Typing filters
+// them by file and view; Ctrl+Tab in the field, or the shortcut that opened
+// it pressed again elsewhere, shows the changed ones only.
+
+type Location = {
+    file: Str,
+    name: Str,
+    line: Int,
+    column: Int,
+    edited: Bool,
+    view: Str,
+    ago: Str,
+    lines: List<CodeLine>,
+}
+
+let noLocation: Location = {
+    file: "",
+    name: "",
+    line: 0,
+    column: 0,
+    edited: false,
+    view: "",
+    ago: "",
+    lines: [],
+}
+
+View RecentLocations(edited_only: Bool = false, on_toggle: Fn() = {}, on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Finder as finder
+
+    var places: List<Location> = []
+    var query = ""
+    var at = 0
+
+    let load = () => {
+        finder.recentLocations(desk.root, edited_only)
+            ok list => {
+                places = list
+                at = 0
+            }
+            err e => { places = [] }
+    }
+    // The field takes the focus each time the panel opens.
+    var typing = false
+    on mount => {
+        query = ""
+        typing = true
+        load()
+    }
+    on change(edited_only) => load()
+    on change(query) => { at = 0 }
+
+    let q = query.trim().toLower()
+    let shown = places.filter(
+        p => q == "" || p.name.toLower().contains(q) || p.view.toLower().contains(q),
+    )
+
+    let open = (p: Location) => {
+        on_close()
+        act.openAt(p.file, p.line, p.column)
+    }
+
+    Overlay #[scrim: 0x33000000, dismiss => on_close()] {
+        Column #[
+            anchor: top,
+            mt: 80,
+            width: 760,
+            bg: t.raised,
+            radius: 10,
+            border: t.line,
+            border_width: 1,
+            shadow: (y: 10, blur: 32, color: 0x80000000),
+            a11y_role: dialog,
+            a11y_label: "Recent locations",
+        ] {
+            Row #[height: 40, p: (horizontal: 14), gap: 10, align: center] {
+                Text(edited_only ? "Recently Changed Locations" : "Recent Locations") #[
+                    typo: t.heading,
+                    color: t.text1,
+                    wrap: false,
+                ]
+                Spacer #[grow: 1]
+                Row #[
+                    a11y_role: checkbox,
+                    a11y_label: "Show changed only",
+                    a11y_selected: edited_only,
+                    gap: 6,
+                    align: center,
+                    cursor: pointer,
+                    tap => on_toggle(),
+                ] {
+                    Box #[
+                        width: 14,
+                        height: 14,
+                        radius: 3,
+                        border: edited_only ? t.accent : t.text3,
+                        border_width: 1,
+                        bg: edited_only ? t.accent : 0x00000000,
+                        align: center,
+                        justify: center,
+                    ] {
+                        when edited_only {
+                            VectorIcon(icon("check")) #[
+                                size: 12,
+                                color: t.onAccent,
+                                a11y_hidden: true,
+                            ]
+                        }
+                    }
+                    Text("Show changed only") #[typo: t.uiSmall, color: t.text2, wrap: false]
+                }
+            }
+            Row #[
+                height: 34,
+                m: (horizontal: 10),
+                p: (horizontal: 8),
+                gap: 8,
+                radius: 5,
+                bg: t.frame,
+                align: center,
+            ] {
+                VectorIcon(icon("search")) #[size: 14, color: t.text3, a11y_hidden: true]
+                TextField #[
+                    bind: query,
+                    autofocus: true,
+                    focused: typing,
+                    placeholder: "Filter by file or view",
+                    grow: 1,
+                    typo: t.ui,
+                    color: t.text1,
+                    a11y_label: "Filter the locations",
+                    key_down(k) => {
+                        if k == "ArrowDown" { at = (at + 1).min((shown.len - 1).max(0)) }
+                        if k == "ArrowUp" { at = (at - 1).max(0) }
+                        // The field keeps the keys it is sent: Ctrl+Tab
+                        // (a plain Tab moves the focus) shows the changed
+                        // places only, and Escape closes.
+                        if k == "Tab" { on_toggle() }
+                        if k == "Escape" { on_close() }
+                    },
+                    submit => {
+                        if at < shown.len {
+                            open(shown[at] ?? noLocation)
+                        }
+                    },
+                ]
+            }
+            when shown.len == 0 {
+                Text(
+                    places.len == 0
+                        ? (edited_only
+                                ? "Nothing was changed from the canvas yet."
+                                : "No places yet. Where the caret goes is kept here.")
+                        : "No place matches that.",
+                ) #[typo: t.ui, color: t.text3, p: (horizontal: 16, vertical: 14)]
+            } else {
+                ScrollView #[max_height: 480, mt: 6] {
+                    Column #[p: (horizontal: 10, bottom: 10), gap: 6] {
+                        for i, p in shown key "{p.file}:{p.line}" {
+                            LocationCard(place: p, on: i == at, on_tap: { open(p) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One place: its file and line, the view it is in and when it was, over
+// the lines around it, the place's own line lit.
+View LocationCard(place: Location, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    fn syn(kind: Str) -> Int => match kind {
+        "keyword" => t.synKeyword,
+        "type" => t.synType,
+        "function" => t.synFunction,
+        "variable" => t.synVariable,
+        "property" => t.synProperty,
+        "string" => t.synString,
+        "number" => t.synNumber,
+        "operator" => t.synOperator,
+        "comment" => t.synComment,
+        "class" => t.synClass,
+        "event" => t.synEvent,
+        else => t.synPlain,
+    }
+
+    Column #[
+        a11y_role: button,
+        a11y_label: "{place.name} line {place.line}",
+        a11y_selected: on,
+        radius: 6,
+        border: on ? t.accent : t.line,
+        border_width: 1,
+        bg: t.island,
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        Row #[height: 28, p: (horizontal: 10), gap: 8, align: center] {
+            VectorIcon(icon(fileIcon(place.name))) #[size: 14, color: t.text2, a11y_hidden: true]
+            Text("{place.name}:{place.line}") #[typo: t.uiStrong, color: t.text1, wrap: false]
+            when place.view != "" {
+                Text(place.view) #[typo: t.uiSmall, color: t.synClass, wrap: false]
+            }
+            when place.edited {
+                Box #[p: (horizontal: 5, vertical: 1), radius: 3, border: t.warn, border_width: 1] {
+                    Text("changed") #[typo: t.uiSmall, color: t.warn, wrap: false]
+                }
+            }
+            Spacer #[grow: 1]
+            Text(place.ago) #[typo: t.uiSmall, color: t.text3, wrap: false]
+        }
+        Column #[p: (bottom: 6)] {
+            for line in place.lines key line.number {
+                Row #[
+                    height: 20,
+                    bg: line.number == place.line ? t.caretLine : 0x00000000,
+                    align: center,
+                ] {
+                    Text("{line.number}") #[
+                        typo: t.codeSmall,
+                        color: line.number == place.line ? t.gutterOn : t.gutter,
+                        width: 44,
+                        shrink: 0,
+                        align: end,
+                        mr: 14,
+                    ]
+                    Clip #[grow: 1, basis: 0, height: 20] {
+                        Row #[height: 20, align: center] {
+                            for r in line.runs {
+                                Text(r.text) #[typo: t.codeSmall, color: syn(r.kind), wrap: false]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

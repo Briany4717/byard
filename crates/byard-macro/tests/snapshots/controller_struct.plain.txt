@@ -1,0 +1,1 @@
+# [derive (Clone)] pub struct Stockroom { products : std :: sync :: Arc < std :: sync :: Mutex < Vec < Product > > > , threshold : i64 , socket : Option < Socket > , }

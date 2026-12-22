@@ -474,6 +474,7 @@ impl Interpreter {
             warned_paths: Vec::new(),
             span: el.span,
         });
+        self.inspect_nav_pool(pool);
         RenderNode::Nav { pool, path }
     }
 
@@ -583,7 +584,9 @@ impl Interpreter {
                 path: target.to_string(),
             });
             self.reflect_nav_path(pool);
-            return false;
+            // Tell the structural fixpoint to re-pull so readers of the
+            // reflected `path` var see the clamped path on this same frame.
+            return self.nav_pools[pool].path_sig.is_some();
         }
 
         // A stack only ever pushes onto its top: anything above `current` was
@@ -683,7 +686,9 @@ impl Interpreter {
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.nav_pools[pool].ctx.clone());
         let outer_views = std::mem::replace(&mut self.views, self.nav_pools[pool].views.clone());
         self.ctx.push_scope_tracker();
+        let inspect_path = self.inspect_enter_route(pool, route, path);
         let nodes = self.lower_scope(&body, &known_refs);
+        self.inspect_restore(inspect_path);
         let scopes = self.ctx.pop_scope_tracker();
         if pushed {
             self.slot_stack.pop();

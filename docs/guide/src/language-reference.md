@@ -973,7 +973,7 @@ the calling view (`BindNotAVar`), of exactly the declared type. A binding with a
 
 A parameter of type `Fn(…)` takes an action, written in braces at the call and run in the
 *caller's* scope: the names in it mean what they mean where it was written.
-`{|a, b| … }` names what the view passes back.
+`{|a, b| … }` names what the view passes back, and `(a, b) => { … }` is the same.
 
 ```byld
 View Go(on_done: Fn(Str) = {|_| }) {
@@ -1059,6 +1059,11 @@ Four forms make it pleasant:
 
 - `a?.b` is `b` of `a`, or nothing when `a` is, so `user.home?.city ?? "unknown"` follows a
   chain that may stop anywhere. Where `a` is optional it is the safe way to read a field of it.
+  A method may follow it: `a?.m(args)` is nothing when `a` is, and `a.m(args)` otherwise, so
+  neither the method nor its arguments run when there is nothing to call it on. It is checked
+  as `a.m(args)` is (`a?.nosuch()` on a `Str?` is `UnknownMethod`), and what it gives is a
+  `T?` of the method's result, answered like any other. A controller handle and an element's
+  `as` name are never nothing, and `?.` on one is `NeverNone`.
 - `when let v = a { … } else { … }` in a view shows the first block with `v` holding what `a`
   holds when there is something, and the `else` block (or `else when let …`) when there is not.
   `v` is only in scope in the first block, and `a` may be any optional expression, including a
@@ -1067,6 +1072,21 @@ Four forms make it pleasant:
   holds when there is something, and the second when there is not. `v` is not there after the
   block.
 - `xs.get(i)` is the item at `i` or nothing, a `T?`; `xs[i]` is a `T`.
+
+```byld
+type Item = { name: Str }
+
+View Main() {
+    var query: Str? = "  lamps  "
+    var picked: Item? = none
+    var tags: List<Str>? = ["new", "sale"]
+    Column {
+        Text(query?.trim() ?? "anything")
+        Text(picked?.name?.toUpper() ?? "nothing picked")
+        Text("{tags?.join(", ") ?? "untagged"}")
+    }
+}
+```
 
 A `fn` result and a parameter of a lambda or of a callback are written `T?` the same way:
 `fn find(id: Int) -> User? => …`, `(picked: Int?) => picked ?? 0`, `pick: Fn(Int?) -> Str`. The
@@ -1387,7 +1407,8 @@ is none, and follows it when the provided values change. A field may be an `Fn`,
 item to report to its container.
 
 `inject` also names a *capability*, a service in Rust: `Http`, `Json`, `Store` and `System`
-come with Byard, and an app adds its own. One the checker has not linked is a warning,
+come with Byard, and an app adds its own. The checker reads [controller descriptors](rust-controllers.md#generating-and-checking-descriptors)
+from the package containing the call. An app controller without a file gives
 `UncheckableInject`.
 
 ### Styles
@@ -1436,6 +1457,7 @@ statement := target ("=" | "+=" | "-=") expr
            | "if" expr "{" statement* "}" ("else" ("if" … | "{" statement* "}"))?
            | "for" NAME ("," NAME)? "in" expr "{" statement* "}"
            | "return"
+           | "{" statement* "}"
            | match
            | "latest"? call (("each" NAME "=>" action)? ("done" "=>" action)? ("ok" NAME "=>" action)? ("err" NAME "=>" action)?)
 ```
@@ -1499,6 +1521,85 @@ names belong to the block. `return` ends the action where it is written, in what
 `if` it is, and what follows it does not run. There is no `while`: a list has an end, so an
 action always does. `return` is a statement by itself, at the end of a block or of a line; a
 name that is `return` is still a name elsewhere.
+
+## Previews
+
+A `preview` is a named use of a view with sample values, written at the top of a file next to
+the view. Tools draw it; an app never runs it.
+
+```byld
+View Main() {
+    Greeting(name: "Ada")
+}
+
+View Greeting(name: Str, count: Int = 0) {
+    inject Http as http
+    var status = "loading"
+    on mount => {
+        http.get("https://example.com/status")
+            ok r => { status = r.body }
+            err e => { status = e.message }
+    }
+    Column {
+        Text("Hello, {name} ({count})")
+        Text(status)
+    }
+}
+
+preview "plain" { Greeting(name: "Ada") }
+
+preview "busy, dark" #[size: (320, 200), scheme: dark] {
+    answer Http.get(_) after 800 => ok({ status: 200, ok: true, body: "3 new", json: {} })
+    Greeting(name: "Grace", count: 3)
+}
+
+preview "offline" {
+    answer Http.get(_) => err({ kind: "connect", message: "no network" })
+    Greeting(name: "Ada")
+}
+```
+
+```text
+preview "name" #[size: (w, h), scheme: light | dark] {
+    answer Controller.method(pattern, ...) after ms => ok(value) | err(value) | items(list) every ms
+    View(arguments)
+}
+```
+
+- **The name** is plain text, not empty and with no `{ }` in it (`InvalidPreviewName`). With
+  the name of the view the preview calls it makes an *address*, `Greeting/busy, dark`, which
+  `byard shot --preview`, `byard shot --previews` and a test's `preview` key find it by. Two
+  previews of one view with one name are an error (`DuplicatePreview`).
+- **The body** holds exactly one call of a view, of the program or built in
+  (`PreviewCallCount`), after any `answer` clauses. The call is checked as a call written in a
+  view is: an argument of the wrong type, a missing one, or a view that is not there is the
+  same error it would be there, told where the preview writes it.
+- **The options.** `size` is two whole numbers from 1 to 16384, logical pixels, and is
+  `(440, 880)` when not written. `scheme` is `light` or `dark`, and is the project's when not
+  written. Any other option is `UnknownPreviewAttribute`, and a value of the wrong kind is
+  `InvalidPreviewAttribute`.
+- **`answer`** stands in for a controller while the preview runs. The controller is a type a
+  view of the program `inject`s, or one of the capabilities `Http`, `Json`, `Store` and
+  `System` (`UnknownAnswerController`); a capability's method must be one it has
+  (`UnknownAnswerMethod`). When the package has `controllers/<Name>.json`, the checker also
+  verifies the method, argument patterns and reply against that file. Each argument is matched by `_`, which matches anything, or by a literal it equals
+  (`InvalidAnswerPattern` for anything else). The first clause whose controller, method and
+  arguments match a call answers it. `ok(value)` and `err(value)` reply once, with the `ok` or
+  `err` arm of the call; `items(list)` gives a stream its items in order, one each `every`
+  milliseconds or all at once without it, and the stream then stays open as a live one would.
+  `after` delays the first reply, on the app clock. The values are checked as
+  expressions and may read the program's constants and functions; what a Rust controller
+  returns is not known to the checker, so a value is not checked against it.
+- **A call no clause answers.** `Store` is an empty store kept in memory for that one preview,
+  and `Json` runs as it does in the app. Any other call, an `Http` or `System` call among them,
+  does not run: it stays pending, so its arms never run, and the tool that draws the preview
+  lists it as not run.
+
+A preview checks with the rest of the program, and an error in one holds back that preview
+alone. `byard bundle` copies each source file with its previews blanked out line for line, so
+a shipped app is the same size it would be without them and the line numbers in its fault
+reports still match the source. `preview` is a word only where a declaration starts: a
+`let preview` is still a name. Cases: `18_previews.byd`.
 
 ## How the screen follows
 

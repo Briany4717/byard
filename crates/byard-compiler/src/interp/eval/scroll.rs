@@ -168,6 +168,28 @@ pub(super) fn shifted_rect(
     crate::interp::intrinsics::Rect::new(r.x + shift.0, r.y + shift.1, r.w, r.h)
 }
 
+impl Interpreter {
+    /// Tells the router where element `elem` is drawn when its hit area was
+    /// grown past it (RFC-0003 E8), moved and clipped as its hit area is, so
+    /// that a neighbour's grown area does not take a press on it. An element
+    /// at least 44 by 44 has nothing to note.
+    pub(super) fn note_hit_bounds(
+        &mut self,
+        elem: Option<u32>,
+        rect: crate::interp::intrinsics::Rect,
+        shift: (f32, f32),
+        viewport: Option<byard_core::frame::Rect>,
+    ) {
+        use crate::interp::intrinsics::HIT_MIN;
+        if let Some(elem) = elem
+            && (rect.w < HIT_MIN || rect.h < HIT_MIN)
+        {
+            self.router
+                .note_bounds(elem, scrolled_hit_rect(rect, shift, viewport));
+        }
+    }
+}
+
 pub(super) fn scrolled_hit_rect(
     r: crate::interp::intrinsics::Rect,
     shift: (f32, f32),

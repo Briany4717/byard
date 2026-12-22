@@ -1,0 +1,38 @@
+// Callback parameters: braces, lambdas, names, defaults and values.
+//# tap: a0
+//# tap: a1
+//# tap: b0
+//# tap: c0
+//# tap: Take
+View Main() {
+    var n = 0
+    var log = ""
+    let bump = (by: Int) => { n += by }
+    Column {
+        Step("a", pressed: { n += 1 log = log + "a" })
+        Step("b", moved: {|by, why| n += by log = "{log}{why}" })
+        Step("c", moved: (by, why) => { bump(by) log = why + log })
+        Price(label: (x) => "<{x + n}>", bind n: n)
+        Text("{n} {log}")
+    }
+}
+
+View Step(name: Str, pressed: Fn() = {}, moved: Fn(Int, Str) = none) {
+    var uses = 0
+    Button("{name}{uses}") => {
+        uses += 1
+        pressed()
+        moved(uses, name)
+        moved(why: "{uses}", by: 10)
+    }
+}
+
+View Price(label: Fn(Int) -> Str, bind n: Int) {
+    var seen = ""
+    Button("Take") => {
+        let one = label(1)
+        n += 5
+        seen = one + label(1)
+    }
+    Text("{label(2)} {seen}")
+}

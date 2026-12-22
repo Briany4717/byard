@@ -30,12 +30,14 @@ pub mod bridge;
 pub mod cap;
 pub mod clipboard;
 pub mod color;
+pub mod edit;
 pub mod encoder;
 pub mod engine;
 pub mod evaluator;
 pub mod frame;
 pub mod gpu;
 pub mod imaging;
+pub mod inspect;
 pub mod menu;
 pub mod platform;
 pub mod relay;
@@ -192,6 +194,32 @@ pub trait LogicRuntime {
     fn was_woken(&self) -> bool {
         false
     }
+
+    /// Earliest monotonic instant at which this runtime needs a tick with no
+    /// input (for example, a compiled view's next timer deadline).
+    ///
+    /// Defaulted to `None` so runtimes without scheduled wakes remain unaffected.
+    fn next_wake(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// Runs scheduled work due by `now` (such as a compiled view's timers)
+    /// before input is handled. Returns whether state changed.
+    fn advance_timers(&mut self, _now: std::time::Instant) -> bool {
+        false
+    }
+
+    /// Whether another tick with nothing queued would give the frame already
+    /// published, and if so how long the logic thread may sleep before it
+    /// asks again.
+    ///
+    /// Input, async results, wakes and lost textures end the sleep by
+    /// themselves; the answer has to cover what the runtime learns some other
+    /// way: a flag another thread sets, a field being made on another thread,
+    /// a press that is being held. `None`, the default, ticks on.
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 use std::fmt;
@@ -299,6 +327,12 @@ pub enum RegistrationError {
     /// Names more than one native view was registered under (RFC-0039),
     /// sorted, each once.
     DuplicateViews(Vec<String>),
+    /// Controllers whose runtime descriptor does not match what the views were
+    /// written for (RFC-0080 §4).
+    Mismatch(Vec<crate::bridge::contract::Mismatch>),
+    /// A controller descriptor failed validation in
+    /// [`Interface::of`](crate::bridge::contract::Interface::of).
+    InvalidDescriptor(String),
 }
 
 impl fmt::Display for RegistrationError {
@@ -320,6 +354,16 @@ impl fmt::Display for RegistrationError {
                  the app draws.",
                 names.join(", ")
             ),
+            Self::Mismatch(mismatches) => {
+                for (i, mismatch) in mismatches.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str("\n\n")?;
+                    }
+                    write!(f, "{mismatch}")?;
+                }
+                Ok(())
+            }
+            Self::InvalidDescriptor(msg) => f.write_str(msg),
         }
     }
 }

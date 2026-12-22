@@ -1,7 +1,8 @@
 //! Completion capability for context-aware suggestions in Byld DSL.
 
 use byard_compiler::Symbol;
-use byard_compiler::interp::intrinsics::{INTRINSIC_NAMES, lookup};
+use byard_compiler::interp::intrinsics::{INTRINSIC_NAMES, lookup_in};
+use byard_compiler::resolve::ViewDeclaration;
 use lsp_types::{CompletionItem, CompletionItemKind, CompletionResponse, Position};
 
 use crate::semantic::symbols::{PackageIndex, qualified_target, resolve_package_view};
@@ -90,8 +91,15 @@ enum AttributeContext {
 
 /// Handles autocompletion request at a position.
 #[must_use]
-pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResponse> {
+pub fn handle_completion(
+    doc: &Document,
+    pos: Position,
+    declarations: &[ViewDeclaration],
+) -> Option<CompletionResponse> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
+    if let Some(items) = super::controllers::complete(doc.view(), offset) {
+        return Some(items);
+    }
     let doc_path = doc.file_path();
     let index = PackageIndex::build(doc_path.as_deref());
 
@@ -107,6 +115,12 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
                 ..Default::default()
             })
             .collect();
+        return Some(CompletionResponse::Array(items));
+    }
+
+    // `answer <TAB>`, `answer Http.<TAB>` and `preview "name" #[<TAB>`
+    // (RFC-0077 §7).
+    if let Some(items) = preview_completion(doc, offset) {
         return Some(CompletionResponse::Array(items));
     }
 
@@ -131,7 +145,7 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
                 }
             }
             AttributeContext::Element(el_name) => {
-                if let Some(info) = lookup(&el_name) {
+                if let Some(info) = lookup_in(declarations, &el_name) {
                     for (prop, ty) in info.properties() {
                         items.push(CompletionItem {
                             label: prop.to_string(),
@@ -197,7 +211,7 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
 
     let keywords = &[
         "use", "var", "let", "fn", "inject", "provide", "context", "for", "in", "when", "else",
-        "style", "route", "tab", "enum", "private",
+        "style", "route", "tab", "enum", "private", "preview",
     ];
     for kw in keywords {
         items.push(CompletionItem {
@@ -206,8 +220,27 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
             ..Default::default()
         });
     }
+    // The clause only a preview's body takes.
+    if doc
+        .parsed
+        .previews
+        .iter()
+        .any(|p| span_contains(p.body_span, offset))
+    {
+        items.push(CompletionItem {
+            label: "answer".to_string(),
+            kind: Some(CompletionItemKind::KEYWORD),
+            detail: Some("What a controller call gives in this preview".to_string()),
+            insert_text: Some("answer ".to_string()),
+            ..Default::default()
+        });
+    }
 
-    for intrinsic in INTRINSIC_NAMES {
+    for intrinsic in INTRINSIC_NAMES
+        .iter()
+        .copied()
+        .chain(declarations.iter().map(|d| d.name.as_str()))
+    {
         items.push(CompletionItem {
             label: intrinsic.to_string(),
             kind: Some(CompletionItemKind::CLASS),
@@ -220,7 +253,7 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
         // A package's view named like a built-in is reached by the package's
         // name; the bare name is the built-in.
         let label = match &index.own_package {
-            Some(own) if lookup(view.name.as_str()).is_some() => {
+            Some(own) if lookup_in(declarations, view.name.as_str()).is_some() => {
                 format!("{own}.{}", view.name)
             }
             _ => view.name.to_string(),
@@ -314,6 +347,97 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
     }
 
     Some(CompletionResponse::Array(items))
+}
+
+/// The completions a preview takes, read from the text before the cursor so
+/// that they are offered while the preview does not parse yet: the
+/// controllers after `answer` (those this file's views inject, and the
+/// capabilities), a capability's methods after `answer Http.`,
+/// and the preview's options in `preview "name" #[`. `None` anywhere else.
+fn preview_completion(doc: &Document, offset: usize) -> Option<Vec<CompletionItem>> {
+    let before = doc.content.get(..offset)?;
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let typed = line.trim_end_matches(is_word);
+    if let Some(head) = typed.strip_suffix('.') {
+        let controller = &head[head.trim_end_matches(is_word).len()..];
+        let rest = head[..head.len() - controller.len()].trim_end();
+        if !controller.is_empty() && ends_with_word(rest, "answer") {
+            // Described controllers were handled above. An unknown receiver
+            // has no methods to suggest.
+            let methods =
+                byard_compiler::preview::capability_methods(controller).unwrap_or_default();
+            return Some(
+                methods
+                    .into_iter()
+                    .map(|method| CompletionItem {
+                        label: method.to_string(),
+                        kind: Some(CompletionItemKind::METHOD),
+                        detail: Some(format!("Method of the capability `{controller}`")),
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+        }
+        return None;
+    }
+    if typed.ends_with(char::is_whitespace) && ends_with_word(typed.trim_end(), "answer") {
+        let controllers =
+            byard_compiler::preview::controllers(&doc.parsed.views, &doc.parsed.records);
+        return Some(
+            controllers
+                .iter()
+                .map(|name| CompletionItem {
+                    label: name.to_string(),
+                    kind: Some(CompletionItemKind::CLASS),
+                    detail: Some(
+                        if byard_compiler::preview::capability_methods(name.as_str()).is_some() {
+                            "Capability"
+                        } else {
+                            "Controller"
+                        }
+                        .to_string(),
+                    ),
+                    insert_text: Some(format!("{name}.")),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+    }
+    let attrs = unclosed_attr_start(&doc.content, offset)?;
+    let head = doc.content.get(..attrs)?.trim_end().strip_suffix('"')?;
+    let name_start = head.rfind('"')?;
+    if !ends_with_word(head[..name_start].trim_end(), "preview") {
+        return None;
+    }
+    Some(
+        [
+            (
+                "size",
+                "(width, height): logical pixels, 440 x 880 when unsaid",
+            ),
+            ("scheme", "light | dark: the manifest's when unsaid"),
+        ]
+        .iter()
+        .map(|&(name, detail)| CompletionItem {
+            label: name.to_string(),
+            kind: Some(CompletionItemKind::PROPERTY),
+            detail: Some(format!("Preview option: {detail}")),
+            insert_text: Some(format!("{name}: ")),
+            ..Default::default()
+        })
+        .collect(),
+    )
+}
+
+/// Whether `text` ends with the whole word `word`.
+fn ends_with_word(text: &str, word: &str) -> bool {
+    text.strip_suffix(word).is_some_and(|rest| {
+        !rest
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 /// The detail line of a constant: its type, as the checker found it.
@@ -450,10 +574,10 @@ fn in_use_decl(content: &str, offset: usize) -> bool {
     trimmed == "use" || (trimmed.starts_with("use ") && !trimmed.contains('.'))
 }
 
-fn find_active_attribute_context(doc: &Document, offset: usize) -> Option<AttributeContext> {
-    let content = &doc.content;
+/// Where the `#[` the cursor at `offset` is inside of starts, if it is inside
+/// one that is not closed before it.
+fn unclosed_attr_start(content: &str, offset: usize) -> Option<usize> {
     let mut bracket_depth = 0;
-    let mut found_attr_start = None;
     let mut i = offset;
     let bytes = content.as_bytes();
     while i > 0 {
@@ -466,14 +590,17 @@ fn find_active_attribute_context(doc: &Document, offset: usize) -> Option<Attrib
             bracket_depth += 1;
         } else if c == b'[' && i > 0 && bytes[i - 1] == b'#' {
             if bracket_depth == 0 {
-                found_attr_start = Some(i - 1);
-                break;
+                return Some(i - 1);
             }
             bracket_depth -= 1;
         }
     }
+    None
+}
 
-    let start_offset = found_attr_start?;
+fn find_active_attribute_context(doc: &Document, offset: usize) -> Option<AttributeContext> {
+    let content = &doc.content;
+    let start_offset = unclosed_attr_start(content, offset)?;
 
     if is_style_rule_before_attr(content, start_offset) {
         return Some(AttributeContext::StyleRule);

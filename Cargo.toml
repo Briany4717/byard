@@ -17,9 +17,21 @@ members = [
     "crates/byard-cli",
     # Test support: one GPU device per test process, used by one test at a time.
     "crates/byard-test-gpu",
+    # Test support: an inspectable app as a process, pressed and typed in
+    # through the display as a person does (RFC-0077's acceptance tests).
+    "crates/byard-test-attach",
     "crates/byard-project",
     "crates/byard-shared",
     "crates/byard-webview",
+    # RFC-0077: the inspect protocol, shared by the server and its clients,
+    # and the server a running app inspects itself through.
+    "crates/byard-inspect-protocol",
+    "crates/byard-inspect",
+    # RFC-0077 §8: the channel between byld-lsp and Glowjar, shared by both.
+    "crates/byld-channel",
+    # Glowjar, the design and inspection tool (RFC-0077, RFC-0078): an app
+    # written in byld with a Rust controller.
+    "crates/glowjar",
     # Runnable two-layer apps: a `.byd` view plus the Rust controller half
     # (RFC-0028 §2). They are workspace members so `cargo test --workspace`
     # compiles them, which is what keeps the façade's public surface honest.
@@ -60,6 +72,9 @@ byard-macro    = { path = "crates/byard-macro", version = "0.2.0-beta.1" }
 byard-platform = { path = "crates/byard-platform", version = "0.2.0-beta.1" }
 byard-project  = { path = "crates/byard-project", version = "0.2.0-beta.1" }
 byard-shared   = { path = "crates/byard-shared", version = "0.2.0-beta.1" }
+byard-inspect  = { path = "crates/byard-inspect", version = "0.2.0-beta.1" }
+byard-inspect-protocol = { path = "crates/byard-inspect-protocol", version = "0.2.0-beta.1" }
+byld-channel   = { path = "crates/byld-channel", version = "0.2.0-beta.1" }
 wgpu              = "29.0"
 pollster          = "0.4"
 crossbeam-channel = "0.5"
@@ -70,10 +85,33 @@ image             = { version = "0.25", default-features = false }
 bytes             = "1"
 reqwest           = { version = "0.12", default-features = false }
 serde_json        = "1.0.150"
+# RFC-0077: the inspect protocol's messages. Already in the tree (serde_json,
+# the language server), so this names it once for the crates that derive.
+serde             = { version = "1.0.228", features = ["derive"] }
+# RFC-0077 §1: the user's uid, for the inspect socket's directory, and whether
+# the process a discovery file names still runs. Already in the tree (through
+# the file watcher).
+rustix            = { version = "1.1.4", default-features = false, features = ["std", "process"] }
+# RFC-0077 §1: the inspect pipe's security descriptor and the client's check
+# of the process that serves it, on Windows. Already in the tree
+# (byard-platform); each crate turns on the parts it calls.
+windows           = { version = "0.62", default-features = false }
 toml              = "1"
 semver            = "1.0.28"
 sha2              = "0.10"
 flate2            = "1"
+notify            = "8"
+# The X11 protocol, already in the tree (winit, byard-platform). The
+# acceptance tests of RFC-0077 turn on `xtest` to press and type in an app's
+# window through the X server, as a person's input arrives.
+x11rb             = { version = "0.13", default-features = false }
+# The language server's types and messages: byld-lsp speaks them to the
+# editor, and byld-channel to Glowjar (RFC-0077 §8), so both name one version.
+lsp-server        = "0.7.9"
+lsp-types         = "0.97.0"
+# `file:` URIs and the paths they name, as an editor writes them on every
+# platform.
+url               = "2.5.8"
 
 [workspace.lints.rust]
 unsafe_code     = "deny"

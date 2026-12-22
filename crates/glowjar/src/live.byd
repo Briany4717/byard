@@ -1,0 +1,352 @@
+// The Live tool window, docked on the right as Android Studio docks Running
+// Devices: a tab for each running app, a row of actions, and the app in a
+// device frame. An app Glowjar is attached to is shown as the inspect
+// connection sends it (RFC-0077 §3): its window, version and element tree.
+// Before that, the frame shows what the app's discovery file says.
+
+View LiveWindow() {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+    inject Do as act
+
+    let app = desk.apps.filter(a => a.key == desk.liveTab).get(0)
+
+    Column #[bg: t.island, radius: m.radius, a11y_role: group, a11y_label: "Live tool window"] {
+        Row #[height: m.header, p: (left: 12, right: 6), gap: 6, align: center] {
+            Text("Live") #[typo: t.heading, color: t.text1, mr: 6]
+            Clip #[grow: 1, shrink: 1, basis: 0] {
+                Row #[gap: 2, align: center, height: m.header] {
+                    for a in desk.apps key a.key {
+                        LiveTab(
+                            app: a,
+                            active: a.key == desk.liveTab,
+                            attached: a.key == desk.attached,
+                            on_pick: { desk.liveTab = a.key },
+                        )
+                    }
+                }
+            }
+            IconButton(name: "minimize", label: "Hide Live", size: 24, on_tap: {
+                desk.liveOpen = false
+                act.saveLayout()
+            })
+        }
+
+        when app != none {
+            Row #[
+                height: 34,
+                p: (horizontal: 8),
+                gap: 4,
+                align: center,
+                a11y_role: toolbar,
+                a11y_label: "Live actions",
+            ] {
+                IconButton(
+                    name: "device",
+                    label: "Device frame",
+                    size: 26,
+                    on: desk.deviceFrame,
+                    on_tap: {
+                        desk.deviceFrame = !desk.deviceFrame
+                        act.saveLayout()
+                    },
+                )
+                Box #[width: 1, height: 16, mx: 4, bg: t.line] {}
+                when desk.attached == (app?.key ?? "") {
+                    Widget(label: "Detach", name: "plug", chevron: false, on_tap: { act.detach() })
+                } else {
+                    Widget(
+                        label: "Attach",
+                        name: "plug",
+                        chevron: false,
+                        on_tap: { act.attach(app?.key ?? "") },
+                    )
+                }
+                Spacer
+                IconButton(
+                    name: "stop",
+                    label: "Stop {app?.app ?? ""}",
+                    size: 26,
+                    tint: t.bad,
+                    on_tap: { act.stop(app?.pid ?? 0) },
+                )
+            }
+            Box #[height: 1, bg: t.line] {}
+            when desk.attached != "" && desk.attached == (app?.key ?? "") {
+                LiveAttached(app: app ?? emptyApp, framed: desk.deviceFrame) #[grow: 1]
+            } else {
+                LiveApp(app: app ?? emptyApp, attached: false, framed: desk.deviceFrame) #[grow: 1]
+            }
+        } else {
+            Column #[grow: 1, align: center, justify: center, gap: 8, p: 24] {
+                VectorIcon(icon("live")) #[size: 32, color: t.text3, a11y_hidden: true]
+                Text("No running apps") #[typo: t.uiStrong, color: t.text2]
+                Text("Start an app with byard dev and it appears here.") #[
+                    typo: t.uiSmall,
+                    color: t.text3,
+                    align: center,
+                ]
+            }
+        }
+    }
+}
+
+// Stands in for the app while none is chosen.
+let emptyApp: RunningApp = {
+    key: "",
+    app: "",
+    pid: 0,
+    byard: "",
+    protocol: "",
+    compatible: false,
+    project: "",
+    folder: "",
+    entry: "",
+    endpoint: "",
+}
+
+// A running app's tab: its name, with a dot while Glowjar is attached.
+View LiveTab(app: RunningApp, active: Bool, attached: Bool, on_pick: Fn() = {}) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: tab,
+        a11y_label: app.app,
+        a11y_selected: active,
+        height: 26,
+        p: (horizontal: 8),
+        gap: 6,
+        radius: 6,
+        align: center,
+        bg: active ? t.raised : t.island,
+        border: active ? t.line : t.island,
+        border_width: 1,
+        cursor: pointer,
+        tap => on_pick(),
+    ] {
+        on hover { bg: active ? t.raised : t.hover }
+        VectorIcon(icon("device")) #[size: 14, color: t.text2, a11y_hidden: true]
+        Text(app.app) #[typo: t.ui, color: active ? t.text1 : t.text2, wrap: false]
+        when attached {
+            Box #[width: 6, height: 6, radius: 3, bg: t.good] {}
+        }
+    }
+}
+
+// The app, in a device frame or bare: what its discovery file says, and
+// whether Glowjar is attached.
+View LiveApp(app: RunningApp, attached: Bool, framed: Bool) {
+    inject Theme as t
+
+    Column #[align: center, justify: center, p: 20, bg: t.canvas] {
+        Column #[
+            width: 300,
+            p: framed ? 10 : 0,
+            radius: framed ? 30 : 10,
+            bg: framed ? t.frame : t.canvas,
+            border: framed ? t.line : t.canvas,
+            border_width: framed ? 2 : 0,
+        ] {
+            Column #[
+                height: 520,
+                radius: framed ? 22 : 10,
+                bg: t.island,
+                border: t.line,
+                border_width: framed ? 0 : 1,
+                p: 20,
+                gap: 14,
+                justify: center,
+            ] {
+                Column #[gap: 4, align: center] {
+                    Text(app.app) #[typo: t.display, color: t.text1]
+                    Text(attached ? "Attached" : "Running") #[
+                        typo: t.uiSmall,
+                        color: attached ? t.good : t.text3,
+                    ]
+                }
+                Column #[gap: 6] {
+                    Fact(label: "Byard", value: app.byard)
+                    Fact(label: "Protocol", value: app.protocol)
+                    Fact(label: "Process", value: "{app.pid}")
+                    Fact(label: "Entry", value: app.entry)
+                    Fact(label: "Project", value: app.folder)
+                }
+                Text("Attach to follow this app from Glowjar.") #[
+                    typo: t.uiSmall,
+                    color: t.text3,
+                    align: center,
+                ]
+            }
+        }
+    }
+}
+
+View Fact(label: Str, value: Str) {
+    inject Theme as t
+
+    Row #[gap: 10, align: start] {
+        Text(label) #[typo: t.uiSmall, color: t.text3, width: 64]
+        Text(value) #[typo: t.uiSmall, color: t.text1, grow: 1, basis: 0, max_lines: 2]
+    }
+}
+
+// How wide the wireframe is drawn while an element's attributes share the
+// window with the tree: no taller than 110.
+fn wireframeFit(width: Float, height: Float) -> Float => (110 * width / height).min(260.0)
+
+// An attached app: what its session says of it, its window as a wireframe in
+// the device frame, and its element tree. Until the first tree arrives, and
+// when the session could not start or has ended, what its discovery file
+// says.
+View LiveAttached(app: RunningApp, framed: Bool) {
+    inject Theme as t
+    inject Inspector as ins
+    inject Glowjar as jar
+    inject Do as act
+
+    let live = ins.status == "live"
+    let state = match ins.status {
+        "live" => "Attached",
+        "connecting" => "Attaching",
+        "ended" => "Session ended",
+        else => "Not attached",
+    }
+
+    Column #[bg: t.canvas] {
+        Row #[p: (horizontal: 12, vertical: 8), gap: 8, align: center] {
+            Box #[
+                width: 8,
+                height: 8,
+                radius: 4,
+                bg: live ? t.good : (ins.status == "connecting" ? t.warn : t.bad),
+            ] {}
+            Text(app.app) #[typo: t.uiStrong, color: t.text1, wrap: false]
+            Text(state) #[typo: t.uiSmall, color: live ? t.good : t.text3, wrap: false]
+            Spacer
+            Text("Byard {ins.byard == "" ? app.byard : ins.byard}") #[
+                typo: t.uiSmall,
+                color: t.text3,
+                wrap: false,
+            ]
+        }
+        when ins.message != "" {
+            Text(ins.message) #[
+                typo: t.uiSmall,
+                color: live ? t.text2 : t.bad,
+                p: (horizontal: 12, bottom: 6),
+            ]
+        }
+        when live {
+            Row #[p: (horizontal: 12, bottom: 6), gap: 6, align: center] {
+                Text("Window") #[typo: t.uiSmall, color: t.text3, wrap: false]
+                Text(windowSize(ins.width, ins.height)) #[
+                    typo: t.uiSmall,
+                    color: t.text1,
+                    wrap: false,
+                    a11y_label: "Window size",
+                ]
+                Text("Protocol {ins.protocol}") #[typo: t.uiSmall, color: t.text3, wrap: false]
+                Spacer
+                IconButton(
+                    name: "pick",
+                    label: ins.picking ? "Stop picking" : "Pick an element in the app",
+                    size: 26,
+                    on: ins.picking,
+                    on_tap: {
+                        let on = !ins.picking
+                        ins.picking = on
+                        jar.pick(ins.key, on)
+                            err e => {
+                                ins.picking = false
+                                act.notify(e.message, "error")
+                            }
+                    },
+                )
+                IconButton(
+                    name: "run",
+                    label: ins.pane == "calls" ? "Hide the calls" : "Show the calls",
+                    size: 26,
+                    on: ins.pane == "calls",
+                    on_tap: {
+                        let calls = ins.pane != "calls"
+                        if ins.pane == "frames" {
+                            jar.watchTelemetry(ins.key, false)
+                                err e => { act.notify(e.message, "error") }
+                        }
+                        ins.pane = calls ? "calls" : "attributes"
+                        jar.watchCalls(ins.key, calls)
+                            err e => { act.notify(e.message, "error") }
+                    },
+                )
+                IconButton(
+                    name: "pulse",
+                    label: ins.pane == "frames" ? "Hide the frames" : "Show the frames",
+                    size: 26,
+                    on: ins.pane == "frames",
+                    on_tap: {
+                        let frames = ins.pane != "frames"
+                        if ins.pane == "calls" {
+                            jar.watchCalls(ins.key, false)
+                                err e => { act.notify(e.message, "error") }
+                        }
+                        ins.pane = frames ? "frames" : "attributes"
+                        jar.watchTelemetry(ins.key, frames)
+                            err e => { act.notify(e.message, "error") }
+                    },
+                )
+                IconButton(
+                    name: "fit",
+                    label: "Show padding and gaps",
+                    size: 26,
+                    on: ins.outline,
+                    on_tap: {
+                        ins.outline = !ins.outline
+                        if ins.inspected != 0 {
+                            jar.inspectElement(ins.key, ins.inspected, ins.outline)
+                                err e => { act.notify(e.message, "error") }
+                        }
+                    },
+                )
+            }
+            Column #[align: center, p: (horizontal: 12, bottom: 10)] {
+                Column #[
+                    p: framed ? 8 : 0,
+                    radius: framed ? 18 : 4,
+                    bg: framed ? t.frame : t.canvas,
+                    border: framed ? t.line : t.canvas,
+                    border_width: framed ? 2 : 0,
+                    a11y_role: group,
+                    a11y_label: "Window of {app.app}",
+                ] {
+                    Wireframe(
+                        fit: (ins.inspected != 0 || ins.pane != "attributes") && ins.height > 0
+                            ? wireframeFit(ins.width, ins.height)
+                            : 260,
+                    )
+                }
+            }
+            Box #[height: 1, bg: t.line] {}
+            ElementTree() #[grow: 1, basis: 0]
+            when ins.pane == "calls" {
+                Box #[height: 1, bg: t.line] {}
+                CallsPane() #[grow: 1, basis: 0]
+            } else when ins.pane == "frames" {
+                Box #[height: 1, bg: t.line] {}
+                FramesPane(project: app.project) #[grow: 2, basis: 0]
+            } else {
+                when ins.inspected != 0 {
+                    Box #[height: 1, bg: t.line] {}
+                    ElementAttributes(project: app.project) #[grow: 1, basis: 0]
+                }
+            }
+        } else {
+            Column #[gap: 6, p: (horizontal: 12, vertical: 8)] {
+                Fact(label: "Process", value: "{app.pid}")
+                Fact(label: "Protocol", value: app.protocol)
+                Fact(label: "Entry", value: app.entry)
+                Fact(label: "Project", value: app.folder)
+            }
+        }
+    }
+}

@@ -52,6 +52,7 @@
 //! `docs/guide/CONTRIBUTING.md` says the same in the words of someone writing
 //! a chapter.
 
+use byard_compiler::resolve::ViewDeclaration;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -63,7 +64,7 @@ use byard_core::frame::RenderFrame;
 /// The repository, as the book links to it.
 const REPO_URL: &str = "https://github.com/Briany4717/byard/";
 
-fn repo_root() -> PathBuf {
+pub(crate) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -78,7 +79,7 @@ fn guide_dir() -> PathBuf {
 
 /// How a `byld` fence asks to be treated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
+pub(crate) enum Mode {
     /// A complete file with no diagnostics.
     Whole,
     /// Statements wrapped in `View Main() { … }`, with no diagnostics.
@@ -93,11 +94,11 @@ enum Mode {
 
 /// One fenced block of a chapter.
 #[derive(Debug)]
-struct Block {
+pub(crate) struct Block {
     /// The chapter, relative to the guide's `src/`.
-    file: String,
+    pub(crate) file: String,
     /// The line of the opening fence, from 1.
-    line: usize,
+    pub(crate) line: usize,
     /// The info string after the fence, split at commas.
     tags: Vec<String>,
     /// The text between the fences, without the fence's own indentation.
@@ -105,7 +106,7 @@ struct Block {
 }
 
 impl Block {
-    fn language(&self) -> &str {
+    pub(crate) fn language(&self) -> &str {
         self.tags.first().map_or("", String::as_str)
     }
 
@@ -145,7 +146,7 @@ fn markdown_files(dir: &Path) -> Vec<PathBuf> {
 /// A fence is three or more backticks; it closes at a line of at least as
 /// many. Blocks may be indented (inside a list); the fence's indentation is
 /// taken off every line of the body.
-fn blocks_of(file: &str, text: &str) -> Vec<Block> {
+pub(crate) fn blocks_of(file: &str, text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     // (backticks, indent, block being read)
     let mut open: Option<(usize, usize, Block)> = None;
@@ -204,7 +205,7 @@ fn blocks_of(file: &str, text: &str) -> Vec<Block> {
 /// when mdBook builds the book, so its blocks are read too, under its own
 /// name and line numbers: the error index lives in `byard-compiler`, where
 /// `byard explain` reads it, and the guide includes it.
-fn all_blocks() -> Vec<Block> {
+pub(crate) fn all_blocks() -> Vec<Block> {
     let root = repo_root();
     let src = guide_dir().join("src");
     let mut blocks = Vec::new();
@@ -244,9 +245,12 @@ fn all_blocks() -> Vec<Block> {
 
 /// A bare file has no `[dependencies]`, so a `use` in a sample is an error
 /// that says so (what `byard check file.byd` does).
-struct NoPackages;
+pub(crate) struct NoPackages<'a>(pub &'a [ViewDeclaration]);
 
-impl PackageProvider for NoPackages {
+impl PackageProvider for NoPackages<'_> {
+    fn declarations(&self) -> &[ViewDeclaration] {
+        self.0
+    }
     fn package_files(&mut self, _: &str, _: &str) -> Result<Vec<SourceFile>, String> {
         Err("a sample has no `[dependencies]`".to_string())
     }
@@ -260,13 +264,17 @@ impl PackageProvider for NoPackages {
 /// lowers and renders every view and adds the lints, the one function the
 /// command and the language server call, so a sample is judged exactly as a
 /// reader's file would be.
-fn diagnostics_of(src: &str, edition: byard_compiler::edition::Edition) -> Vec<String> {
+fn diagnostics_of(
+    views: &[ViewDeclaration],
+    src: &str,
+    edition: byard_compiler::edition::Edition,
+) -> Vec<String> {
     let program = byard_compiler::resolve::resolve_program_in(
         vec![SourceFile {
             name: "main.byd".to_string(),
             source: src.to_string(),
         }],
-        &mut NoPackages,
+        &mut NoPackages(views),
         edition,
     );
     byard_project::check::check_program(&program, Theme::byard_base())
@@ -277,13 +285,17 @@ fn diagnostics_of(src: &str, edition: byard_compiler::edition::Edition) -> Vec<S
 
 /// The faults of the first frame of a program that checks clean, written as
 /// `byard shot` writes them.
-fn faults_of(src: &str, edition: byard_compiler::edition::Edition) -> Vec<String> {
+fn faults_of(
+    views: &[ViewDeclaration],
+    src: &str,
+    edition: byard_compiler::edition::Edition,
+) -> Vec<String> {
     let program = byard_compiler::resolve::resolve_program_in(
         vec![SourceFile {
             name: "main.byd".to_string(),
             source: src.to_string(),
         }],
-        &mut NoPackages,
+        &mut NoPackages(views),
         edition,
     );
     let Some(root) = byard_compiler::parser::ast::root_view(&program.views) else {
@@ -306,6 +318,7 @@ fn faults_of(src: &str, edition: byard_compiler::edition::Edition) -> Vec<String
 /// What a `byld,faults` sample faults with, given what checking it found, or
 /// why it is not one.
 fn faults_of_a_sound_sample(
+    views: &[ViewDeclaration],
     src: &str,
     edition: byard_compiler::edition::Edition,
     found: &[String],
@@ -316,7 +329,7 @@ fn faults_of_a_sound_sample(
             indent_lines(found)
         ));
     }
-    let faults = faults_of(src, edition);
+    let faults = faults_of(views, src, edition);
     if faults.is_empty() {
         return Err("this `byld,faults` sample runs without a fault".to_string());
     }
@@ -324,7 +337,7 @@ fn faults_of_a_sound_sample(
 }
 
 /// The editions a block is checked in: the one its fence names, or every one.
-fn editions_of(block: &Block) -> Vec<byard_compiler::edition::Edition> {
+pub(crate) fn editions_of(block: &Block) -> Vec<byard_compiler::edition::Edition> {
     use byard_compiler::edition::Edition;
     let named: Vec<Edition> = Edition::ALL
         .into_iter()
@@ -343,7 +356,7 @@ fn editions_of(block: &Block) -> Vec<byard_compiler::edition::Edition> {
 }
 
 /// The text to check for a block, and how many lines the test added above it.
-fn source_of(block: &Block, mode: Mode) -> (String, usize) {
+pub(crate) fn source_of(block: &Block, mode: Mode) -> (String, usize) {
     match mode {
         Mode::Fragment => (format!("View Main() {{\n{}}}\n", block.body), 1),
         _ => (block.body.clone(), 0),
@@ -367,7 +380,7 @@ fn in_chapter_lines(block: &Block, added: usize, diagnostic: &str) -> String {
     format!("{}:{line}:{col}:{message}", block.file)
 }
 
-fn mode_of(block: &Block) -> Result<Mode, String> {
+pub(crate) fn mode_of(block: &Block) -> Result<Mode, String> {
     let mut mode = Mode::Whole;
     for tag in block.tags.iter().skip(1) {
         mode = match tag.as_str() {
@@ -406,14 +419,10 @@ fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
     // checked in, for a `diagnostic` block that quotes them.
     let mut shown: Option<(usize, Vec<Vec<String>>)> = None;
 
+    let mut views = crate::conformance::web_view();
     for (index, block) in blocks.iter().enumerate() {
-        if block.language() == "toml" && block.has("native_views") {
-            declare_views_block(block, &mut problems);
-            continue;
-        }
-        if block.language() == "toml" && block.has("platform_views") {
-            declare_platform_views_block(block, &mut problems);
-            continue;
+        if let Err(why) = declare_views(block, &mut views) {
+            let _ = writeln!(problems, "{}: {why}", block.place());
         }
         if block.language() == "diagnostic" {
             shown = check_diagnostic_block(index, block, shown, &mut problems);
@@ -450,7 +459,7 @@ fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
             } else {
                 block.place()
             };
-            let found = diagnostics_of(&src, edition);
+            let found = diagnostics_of(&views, &src, edition);
             match mode {
                 Mode::Whole | Mode::Fragment => {
                     if !found.is_empty() {
@@ -477,7 +486,7 @@ fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
                     }
                     produced.push(found);
                 }
-                Mode::Faults => match faults_of_a_sound_sample(&src, edition, &found) {
+                Mode::Faults => match faults_of_a_sound_sample(&views, &src, edition, &found) {
                     Ok(faults) => produced.push(faults),
                     Err(why) => {
                         let _ = writeln!(problems, "{place}: {why}");
@@ -539,58 +548,24 @@ fn check_diagnostic_block(
     shown
 }
 
-/// Registers the native views a `toml,native_views` block declares, for the
-/// samples after it: a native view is not something a bare byld file can
-/// declare, and the chapter that shows commands shows them on one.
-fn declare_views_block(block: &Block, problems: &mut String) {
-    if let Err(why) = declare_native_views(&block.body) {
-        let _ = writeln!(problems, "{}: {why}", block.place());
+/// Add the declarations a chapter gives the following samples.
+pub(crate) fn declare_views(block: &Block, views: &mut Vec<ViewDeclaration>) -> Result<(), String> {
+    if block.language() != "toml" || !(block.has("native_views") || block.has("platform_views")) {
+        return Ok(());
     }
-}
-
-/// Registers the native views a `toml,native_views` block declares, so the
-/// `byld` samples that follow can name them.
-fn declare_native_views(body: &str) -> Result<(), String> {
-    let table: toml::Table = body.parse().map_err(|e| format!("not valid TOML: {e}"))?;
-    let views = byard_project::manifest::parse_native_views(&table)?;
-    if views.is_empty() {
-        return Err("a `native_views` block declares no `[native_views.Name]`".to_string());
+    let table: toml::Table = block
+        .body
+        .parse()
+        .map_err(|e| format!("not valid TOML: {e}"))?;
+    let declared = if block.has("native_views") {
+        byard_project::manifest::parse_native_views(&table)?
+    } else {
+        byard_project::manifest::parse_platform_views(&table)?
+    };
+    if declared.is_empty() {
+        return Err("a view declaration block declares no views".into());
     }
-    for view in views {
-        byard_core::render::registry::declare(
-            &view.name,
-            &view.props,
-            &view.events,
-            &view.commands,
-        );
-    }
-    Ok(())
-}
-
-/// Registers the platform views a `toml,platform_views` block declares, for
-/// the samples after it.
-fn declare_platform_views_block(block: &Block, problems: &mut String) {
-    if let Err(why) = declare_platform_views(&block.body) {
-        let _ = writeln!(problems, "{}: {why}", block.place());
-    }
-}
-
-/// Registers the platform views a `toml,platform_views` block declares, so the
-/// `byld` samples that follow can name them.
-fn declare_platform_views(body: &str) -> Result<(), String> {
-    let table: toml::Table = body.parse().map_err(|e| format!("not valid TOML: {e}"))?;
-    let views = byard_project::manifest::parse_platform_views(&table)?;
-    if views.is_empty() {
-        return Err("a `platform_views` block declares no `[platform_views.Name]`".to_string());
-    }
-    for view in views {
-        byard_core::render::platform::declare(
-            &view.name,
-            &view.props,
-            &view.events,
-            &view.commands,
-        );
-    }
+    views.extend(declared);
     Ok(())
 }
 
@@ -599,18 +574,6 @@ fn declare_platform_views(body: &str) -> Result<(), String> {
 /// The reason the guide exists as a test: every sample in it checks.
 #[test]
 fn every_byld_sample_in_the_guide_checks() {
-    // The platform-view chapter names an element whose Rust is not linked into
-    // this test, exactly as `byard check` reads it from `[platform_views]`.
-    byard_core::render::platform::declare(
-        "WebView",
-        &[byard_core::render::registry::DeclaredProp {
-            name: "url".to_string(),
-            ty: byard_core::render::registry::NativePropType::Str,
-            layout: false,
-        }],
-        &["title".to_string()],
-        &[],
-    );
     let blocks = all_blocks();
     let tally = match check_samples(&blocks) {
         Ok(tally) => tally,
@@ -896,6 +859,21 @@ fn has_heading(file: &Path, fragment: &str) -> bool {
         }
     }
     false
+}
+
+/// The anchor of the heading line `line` of a chapter is under, empty before
+/// the first.
+pub(crate) fn section_at(chapter: &str, line: usize) -> String {
+    let mut in_fence = false;
+    let mut heading = "";
+    for text in chapter.lines().take(line) {
+        if text.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        } else if !in_fence && text.starts_with('#') {
+            heading = text;
+        }
+    }
+    slug(heading.trim_start_matches('#'))
 }
 
 /// Why a link does not lead anywhere, or `None` when it does.

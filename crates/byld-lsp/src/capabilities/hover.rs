@@ -3,17 +3,41 @@
 use byard_compiler::Symbol;
 use byard_compiler::infer::{Inference, Ty};
 use byard_compiler::interp::intrinsics;
+use byard_compiler::resolve::ViewDeclaration;
 use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
 
 use crate::semantic::symbols::{PackageIndex, qualified_target};
 use crate::state::document::Document;
-use crate::syntax::ast_utils::{HoverTarget, find_hover_target};
+use crate::syntax::ast_utils::{HoverTarget, find_hover_target, span_contains};
 
 /// Handles a hover request at a specific document position.
 #[must_use]
-pub fn handle_hover(doc: &Document, pos: Position) -> Option<Hover> {
+pub fn handle_hover(
+    doc: &Document,
+    pos: Position,
+    declarations: &[ViewDeclaration],
+) -> Option<Hover> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
-    let target = find_hover_target(&doc.parsed.views, offset);
+    if let Some(value) = super::controllers::hover(doc.view(), offset) {
+        return Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value,
+            }),
+            range: None,
+        });
+    }
+    if let Some(docs) = preview_hover_docs(doc, offset) {
+        return Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: docs,
+            }),
+            range: None,
+        });
+    }
+    let target =
+        preview_call_target(doc, offset).or_else(|| find_hover_target(&doc.parsed.views, offset));
     // A constant, an enum or one of its cases (RFC-0055), unless the cursor is
     // on an element or an attribute name, which can be spelled the same
     // (`gap: gap`).
@@ -37,17 +61,19 @@ pub fn handle_hover(doc: &Document, pos: Position) -> Option<Hover> {
         HoverTarget::Intrinsic { name } if name.contains('.') => qualified_hover_docs(doc, &name)?,
         // An element of the engine, or a view of this file, with what its
         // `///` comment says.
-        HoverTarget::Intrinsic { name } => intrinsic_hover_docs(&name).or_else(|| {
-            doc.parsed
-                .views
-                .iter()
-                .find(|v| v.name.as_str() == name)
-                .map(|v| byard_compiler::doc::view(&doc.content, v))
-        })?,
+        HoverTarget::Intrinsic { name } => {
+            intrinsic_hover_docs(declarations, &name).or_else(|| {
+                doc.parsed
+                    .views
+                    .iter()
+                    .find(|v| v.name.as_str() == name)
+                    .map(|v| byard_compiler::doc::view(&doc.content, v))
+            })?
+        }
         HoverTarget::Attribute {
             element_name,
             attr_name,
-        } => attribute_hover_docs(&element_name, &attr_name)?,
+        } => attribute_hover_docs(declarations, &element_name, &attr_name)?,
         HoverTarget::VarIdent { name, .. } => binding_hover_docs(doc, offset, &name)
             .unwrap_or_else(|| var_hover_docs(&name, &doc.inference)),
     };
@@ -58,6 +84,60 @@ pub fn handle_hover(doc: &Document, pos: Position) -> Option<Hover> {
             value: docs,
         }),
         range: None,
+    })
+}
+
+/// What a hover on a preview's name or on one of its `answer` clauses says
+/// (RFC-0077 §7): the preview's address and its options, or what the clause
+/// answers and what the call would do unanswered.
+fn preview_hover_docs(doc: &Document, offset: usize) -> Option<String> {
+    let preview = doc
+        .parsed
+        .previews
+        .iter()
+        .find(|p| span_contains(p.span, offset))?;
+    if span_contains(preview.name_span, offset) {
+        let head = doc
+            .content
+            .get(preview.span.start as usize..preview.body_span.start as usize)?
+            .trim_end();
+        let address = format!("{}/{}", preview.call.name, preview.name);
+        return Some(format!(
+            "```byld\n{head}\n```\n\nThe preview `{address}`: the view `{}` with sample \
+             values, drawn by `byard shot --preview \"{address}\"`. A preview is never part \
+             of a shipped app.",
+            preview.call.name
+        ));
+    }
+    let answer = preview
+        .answers
+        .iter()
+        .find(|a| span_contains(a.target_span, offset))?;
+    let target = format!("{}.{}", answer.controller, answer.method);
+    let unanswered = match answer.controller.as_str() {
+        "Store" => "Unanswered, it reads and writes an empty store kept in memory.",
+        "Json" => "Unanswered, it runs as it does in the app.",
+        _ => "Unanswered, it does not run: it stays pending and is listed as not run.",
+    };
+    let methods = byard_compiler::preview::capability_methods(answer.controller.as_str())
+        .map(|methods| format!(" The capability's methods: `{}`.", methods.join("`, `")))
+        .unwrap_or_default();
+    Some(format!(
+        "```byld\nanswer {target}\n```\n\nWhat a call of `{target}` gives while this \
+         preview runs; the first clause that matches the call's arguments answers it. \
+         {unanswered}{methods}"
+    ))
+}
+
+/// The view a preview draws, when the cursor is on the name of its call.
+fn preview_call_target(doc: &Document, offset: usize) -> Option<HoverTarget> {
+    let preview = doc
+        .parsed
+        .previews
+        .iter()
+        .find(|p| span_contains(p.call.spans.name, offset))?;
+    Some(HoverTarget::Intrinsic {
+        name: preview.call.name.to_string(),
     })
 }
 
@@ -218,8 +298,9 @@ fn type_text(ty: &byard_compiler::parser::ast::Type) -> String {
     }
 }
 
-fn intrinsic_hover_docs(name: &str) -> Option<String> {
-    let info = intrinsics::lookup(name)?;
+/// The catalogue entry of the intrinsic `name` (RFC-0005), as Markdown.
+pub(crate) fn intrinsic_hover_docs(declarations: &[ViewDeclaration], name: &str) -> Option<String> {
+    let info = intrinsics::lookup_in(declarations, name)?;
     let mut doc = format!("### Intrinsic `{name}`\n\n");
     if info.children {
         doc.push_str("- **Children**: Yes (expects `{ ... }`)\n");
@@ -247,8 +328,12 @@ fn intrinsic_hover_docs(name: &str) -> Option<String> {
     Some(doc)
 }
 
-fn attribute_hover_docs(element_name: &str, attr_name: &str) -> Option<String> {
-    let info = intrinsics::lookup(element_name)?;
+fn attribute_hover_docs(
+    declarations: &[ViewDeclaration],
+    element_name: &str,
+    attr_name: &str,
+) -> Option<String> {
+    let info = intrinsics::lookup_in(declarations, element_name)?;
     let mut doc = format!("### Attribute `{attr_name}` on `{element_name}`\n\n");
     if let Some(prop_ty) = info.property_type(attr_name) {
         doc.push_str(&format!("Type: Property (`{prop_ty:?}`)\n"));

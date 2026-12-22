@@ -103,7 +103,7 @@ const HUD_SOURCE: &str = include_str!("hud.byd");
 const HUD_VIEW: &str = "__ByardDevHud";
 
 /// How many sparkline bars the HUD draws.
-const SPARK_BARS: usize = 24;
+use byard_core::telemetry::dev::SPARK_BARS;
 /// Bar geometry, in the canvas's local coordinates.
 const BAR_W: f32 = 6.0;
 const BAR_GAP: f32 = 3.0;
@@ -118,46 +118,12 @@ const MARGIN: f32 = 12.0;
 const HUD_WIDTH: f32 = 252.0;
 
 /// One frame's worth of numbers for the HUD, as they cross from the render
-/// thread to the logic thread.
+/// thread to the logic thread: [`DevTelemetry`], the record an attached
+/// inspect tool is sent too (RFC-0077 §6), so the two show the same figures.
 ///
-/// Plain `Copy` data, no `String`, no `Arc`, nothing that allocates on either
-/// side of the boundary. The formatting happens on the logic thread, once per
-/// update rather than once per frame.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct HudTelemetry {
-    /// Redraws in the last measured second.
-    pub fps: u32,
-    /// The frame period.
-    pub frame_ns: u64,
-    /// The budget the bars are drawn against.
-    pub budget_ns: u64,
-    /// The pipeline's critical path, with the HUD's own cost already removed.
-    pub work_ns: u64,
-    /// `interp.render` inclusive, minus the HUD.
-    pub interp_ns: u64,
-    /// `layout.taffy` self-time, minus the HUD's own layout.
-    pub layout_ns: u64,
-    /// `encode.frame` inclusive.
-    pub encode_ns: u64,
-    /// Resolved GPU pass time (async, −2f).
-    pub gpu_ns: u64,
-    /// Box-class draw instances in the last published frame.
-    pub boxes: usize,
-    /// Text lines.
-    pub texts: usize,
-    /// Vector glyphs.
-    pub vectors: usize,
-    /// Frames on the retained layout path, out of `window`.
-    pub retained: u32,
-    /// How many frames that window holds.
-    pub window: u32,
-    /// Per-frame work in microseconds, oldest first.
-    pub spark: [u16; SPARK_BARS],
-    /// `hud.render`, measured last frame and subtracted from everything above.
-    pub hud_cost_ns: u64,
-    /// Places the running program has faulted at since its last reload.
-    pub faults: u32,
-}
+/// The formatting happens on the logic thread, once per update rather than
+/// once per frame.
+pub use byard_core::telemetry::dev::DevTelemetry;
 
 /// The HUD's interpreter, tree and update clock.
 pub struct DevHud {
@@ -165,7 +131,7 @@ pub struct DevHud {
     decl: ViewDecl,
     tree: Vec<RenderNode>,
     /// The most recent telemetry received from the render thread.
-    latest: HudTelemetry,
+    latest: DevTelemetry,
     /// When the fields were last rebuilt.
     last_update: std::time::Instant,
     /// Viewport width the tree was last lowered against, so a resize re-anchors
@@ -200,7 +166,7 @@ impl DevHud {
             interp: Interpreter::new(),
             decl,
             tree: Vec::new(),
-            latest: HudTelemetry::default(),
+            latest: DevTelemetry::default(),
             // Already due, so the first frame the HUD is shown draws real
             // numbers rather than a tenth of a second of zeroes.
             last_update: std::time::Instant::now()
@@ -211,7 +177,7 @@ impl DevHud {
     }
 
     /// Accepts a fresh reading from the render thread.
-    pub fn accept(&mut self, telemetry: HudTelemetry) {
+    pub fn accept(&mut self, telemetry: DevTelemetry) {
         self.latest = telemetry;
     }
 
@@ -362,14 +328,13 @@ fn spark_bars(spark: &[u16; SPARK_BARS], budget_ns: u64) -> Value {
     Value::List(bars)
 }
 
-/// `"  3.4"`, one decimal, right-aligned in five columns.
+/// `"  3.4"`, one decimal, right-aligned in five columns: the format every
+/// surface that shows these figures shares (`byard_core`'s), an attached
+/// tool included.
 ///
 /// Fixed width is the whole point: the string's *length* must not depend on its
 /// value, or every crossing of a power of ten re-measures the text.
-#[allow(clippy::cast_precision_loss)]
-fn fixed_ms(ns: u64) -> String {
-    format!("{:>5.1}", ns as f64 / 1_000_000.0)
-}
+use byard_core::telemetry::dev::fixed_ms;
 
 fn fixed_u32(n: u32) -> String {
     format!("{n:>3}")
@@ -390,9 +355,9 @@ mod tests {
         // exactly why it needs a test rather than a runtime discovery.
         let mut hud = DevHud::new().expect("the embedded HUD must parse");
         let mut frame = RenderFrame::new();
-        hud.accept(HudTelemetry {
+        hud.accept(DevTelemetry {
             budget_ns: 16_667_000,
-            ..HudTelemetry::default()
+            ..DevTelemetry::default()
         });
         hud.render(&mut frame, 1280.0, 720.0);
         assert!(
@@ -715,10 +680,10 @@ mod tests {
         // makes it visible at the moment it matters.
         let hud = |cost_ns| {
             let mut h = DevHud::new().unwrap();
-            h.accept(HudTelemetry {
+            h.accept(DevTelemetry {
                 budget_ns: 16_667_000,
                 hud_cost_ns: cost_ns,
-                ..HudTelemetry::default()
+                ..DevTelemetry::default()
             });
             let Value::Record(fields) = h.build_record(1280.0) else {
                 panic!("record");

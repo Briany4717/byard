@@ -118,6 +118,10 @@ pub fn parse(text: &str) -> Option<HostValue> {
 pub struct Json;
 
 impl Controller for Json {
+    fn descriptor(&self) -> Option<&'static crate::bridge::contract::Descriptor> {
+        super::contracts::descriptor(self.type_name())
+    }
+
     fn type_name(&self) -> &'static str {
         "Json"
     }

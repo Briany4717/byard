@@ -741,3 +741,69 @@ fn the_project_in_a_linux_prefix_checks_clean() {
     assert!(out.status.success(), "{said}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Every file under `dir`, relative to it, with its bytes.
+fn files_of(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else {
+                let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                out.push((rel, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// RFC-0077 §7: a shipped app has no previews. The binary is the one given,
+/// whatever the sources hold, and the copy of each `.byd` keeps every line a
+/// preview took, empty, so a fault's line number is still the repository's.
+#[test]
+fn a_bundle_leaves_the_previews_out_and_keeps_the_line_numbers() {
+    const VIEWS: &str =
+        "use dial as d\nView Main() { d.Dial() }\nView Badge(label: Str) { Text(label) }\n";
+    const PREVIEWS: &str = "preview \"sale\" #[size: (200, 100)] {\n    Badge(label: \"Sale\")\n}\npreview \"main\" { Main() }\n";
+    let with = workspace("previews");
+    write(
+        &with.join("app/src/main.byd"),
+        &format!("{VIEWS}{PREVIEWS}"),
+    );
+    let without = workspace("no-previews");
+    write(&without.join("app/src/main.byd"), VIEWS);
+    for root in [&with, &without] {
+        let (ok, text) = bundle(root, "dir");
+        assert!(ok, "{text}");
+    }
+    let shipped = |root: &Path| files_of(&root.join("out/dials"));
+    let (with_files, without_files) = (shipped(&with), shipped(&without));
+    let names =
+        |files: &[(PathBuf, Vec<u8>)]| files.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&with_files), names(&without_files));
+    for ((name, a), (_, b)) in with_files.iter().zip(&without_files) {
+        if name.ends_with("main.byd") {
+            continue;
+        }
+        assert_eq!(a, b, "{} differs", name.display());
+    }
+    let main = std::fs::read_to_string(with.join("out/dials/project/src/main.byd")).unwrap();
+    assert!(!main.contains("preview"), "{main}");
+    assert!(main.starts_with(VIEWS), "{main}");
+    assert_eq!(
+        main.lines().count(),
+        VIEWS.lines().count() + PREVIEWS.lines().count(),
+        "a line was lost:\n{main}"
+    );
+    assert!(main[VIEWS.len()..].chars().all(|c| c == '\n'), "{main:?}");
+    for root in [with, without] {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

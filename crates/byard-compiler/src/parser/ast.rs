@@ -318,6 +318,92 @@ pub struct FnDecl {
     pub span: Span,
 }
 
+/// A top-level `preview "name" #[…] { answer …  Call(…) }` (RFC-0077 §7): a
+/// named use of a view with sample values, drawn by `byard shot --preview`,
+/// `byard test` and Glowjar. Never part of the program an app runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewDecl {
+    /// The name, as written between the quotes.
+    pub name: String,
+    /// Where the name's string literal is, quotes included.
+    pub name_span: Span,
+    /// The `#[ … ]` options (`size`, `scheme`), checked by the resolver.
+    pub attrs: Vec<Attr>,
+    /// The `answer` clauses, in written order.
+    pub answers: Vec<AnswerDecl>,
+    /// The one view call the preview draws.
+    pub call: ElementNode,
+    /// The `{ … }` body, both braces included.
+    pub body_span: Span,
+    /// Source span, from `preview` to the closing `}`.
+    pub span: Span,
+}
+
+/// `answer Controller.method(patterns) after ms => result`: what a controller
+/// call made while a preview runs gives back (RFC-0077 §7, Q5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnswerDecl {
+    /// The controller's type name, as an `inject` names it.
+    pub controller: Symbol,
+    /// The method answered.
+    pub method: Symbol,
+    /// Where `Controller.method` is written.
+    pub target_span: Span,
+    /// One pattern per argument; a call with another number of arguments is
+    /// not answered by this clause.
+    pub patterns: Vec<AnswerPattern>,
+    /// `after ms`: how long the answer takes, on the preview's clock.
+    pub after_ms: Option<u32>,
+    /// What the call gives.
+    pub result: AnswerResult,
+    /// Source span of the whole clause.
+    pub span: Span,
+}
+
+/// One argument pattern of an [`AnswerDecl`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnswerPattern {
+    /// `_`: any value.
+    Any(Span),
+    /// A literal (a number, a text without `{ }`, `true` or `false`), equal to
+    /// the argument.
+    Value(Expr),
+}
+
+/// What an [`AnswerDecl`] gives the call it answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnswerResult {
+    /// `ok(expr)`: the call succeeds with this value.
+    Ok(Expr),
+    /// `err(expr)`: the call fails with this value.
+    Err(Expr),
+    /// `items(list) every ms`: a stream method's items, in order, one per
+    /// interval or all at once; the stream then stays open.
+    Items {
+        /// The items, a list expression.
+        list: Expr,
+        /// The interval between two items, when written.
+        every_ms: Option<u32>,
+    },
+}
+
+impl AnswerResult {
+    /// The expression whose value is given back.
+    #[must_use]
+    pub const fn value(&self) -> &Expr {
+        match self {
+            Self::Ok(e) | Self::Err(e) | Self::Items { list: e, .. } => e,
+        }
+    }
+
+    /// [`Self::value`], to be changed in place.
+    pub fn value_mut(&mut self) -> &mut Expr {
+        match self {
+            Self::Ok(e) | Self::Err(e) | Self::Items { list: e, .. } => e,
+        }
+    }
+}
+
 /// A member of a `View` body. Replaces the prior draft's flat `Stmt`: a View
 /// body holds declarations, elements, control flow, and a style block.
 #[derive(Clone, Debug, PartialEq)]
@@ -566,6 +652,33 @@ pub enum Member {
     Expr(Expr),
 }
 
+impl Member {
+    /// The source span of this member, from its first token to its last.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Var { span, .. }
+            | Self::Let { span, .. }
+            | Self::Fn { span, .. }
+            | Self::Inject { span, .. }
+            | Self::Provide { span, .. }
+            | Self::Match { span, .. }
+            | Self::For { span, .. }
+            | Self::When { span, .. }
+            | Self::Route { span, .. }
+            | Self::Lifecycle { span, .. }
+            | Self::Timer { span, .. }
+            | Self::Shortcut { span, .. }
+            | Self::Measure { span, .. }
+            | Self::Change { span, .. }
+            | Self::MemoryPressure { span, .. }
+            | Self::Style { span, .. } => *span,
+            Self::Element(element) => element.span,
+            Self::Expr(expr) => expr.span(),
+        }
+    }
+}
+
 /// Which edge or delivery a [`Member::Lifecycle`] runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifecycleKind {
@@ -644,6 +757,8 @@ impl RouteKind {
 /// An element: `IDENT ("(" content ")")? attr_block? ("{" children "}" | "=>" action)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementNode {
+    /// The manifest contract when no Rust implementation is linked.
+    pub declaration: Option<crate::resolve::ViewDeclaration>,
     /// Intrinsic (`Column`, `Text`, …) or user-`View` name.
     pub name: Symbol,
     /// Positional `(...)` content (a `Text`'s string, a `Button`'s label).
@@ -662,8 +777,46 @@ pub struct ElementNode {
     /// anchor cycle impossible to write rather than something to detect at
     /// runtime, and it is the order a reader follows anyway.
     pub anchor_name: Option<Symbol>,
+    /// Where each delimited part of the call was written, for tools that edit
+    /// the text at those places (`edit`).
+    pub spans: ElementSpans,
     /// Source span.
     pub span: Span,
+}
+
+/// Where the parts of an [`ElementNode`] were written: the name, and each
+/// bracketed part from its opening bracket to its closing one, both included.
+/// A part that was not written is `None`.
+///
+/// An editor inserts into these places (an attribute into `#[ ]`, a child
+/// into `{ }`) without reading the tokens again, and adds the part where it is
+/// missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElementSpans {
+    /// The name, a qualified one (`m.Card`) whole.
+    pub name: Span,
+    /// The `( … )` of the positional content.
+    pub content: Option<Span>,
+    /// The `#[ … ]` attribute list. Attributes the body adds (an `on hover`
+    /// block's) are in [`ElementNode::attrs`] but not inside it.
+    pub attrs: Option<Span>,
+    /// The `{ … }` children block, `on <state>` blocks in it included.
+    pub children: Option<Span>,
+}
+
+impl ElementSpans {
+    /// An element with only its name, which is also how an element the
+    /// compiler makes (a menu's overlay) is described: at the span it stands
+    /// for, with no bracketed part.
+    #[must_use]
+    pub const fn bare(name: Span) -> Self {
+        Self {
+            name,
+            content: None,
+            attrs: None,
+            children: None,
+        }
+    }
 }
 
 impl ElementNode {
@@ -1008,6 +1161,9 @@ pub struct Arg {
     /// Whether it was written `bind name: value`, naming a binding of the
     /// view called. `name` is then the binding's name.
     pub bind: bool,
+    /// Source span of the whole argument, from its `bind` or name to the end
+    /// of its value. For an argument the compiler made, its value's span.
+    pub span: Span,
 }
 
 /// Binary operators. Arithmetic (`+ - * /`) is the original minimal surface
@@ -1464,6 +1620,20 @@ enum Step {
 }
 
 impl Expr {
+    /// This expression where it is run and not handed on: as a lambda's body, a
+    /// `match` arm or a statement. Braces read as a callback (`on_tap: {
+    /// count++ }`), which nothing would call there, so what they hold is run.
+    pub(super) fn run_in_place(self) -> Self {
+        match self {
+            Self::Lambda { params, body, .. }
+                if params.is_empty() && matches!(*body, Self::Block(..)) =>
+            {
+                *body
+            }
+            other => other,
+        }
+    }
+
     /// `u.score = 10`, `u.a.b += 1`, `u.n++`, `xs[i] = v` and `m[k] = v` as the
     /// write to the whole value they mean: `u = { ..u, score: 10 }`,
     /// `xs = xs.[]=(i, v)` (see `PUT_ITEM`), one level down for each field or
@@ -1564,11 +1734,13 @@ impl Expr {
                     args: vec![
                         Arg {
                             name: None,
+                            span: i.span(),
                             value: i.clone(),
                             bind: false,
                         },
                         Arg {
                             name: None,
+                            span: new.span(),
                             value: new,
                             bind: false,
                         },
@@ -1654,11 +1826,13 @@ mod tests {
     fn hand_built_tree_round_trips() {
         let count = Symbol::intern("count");
         let element = ElementNode {
+            declaration: None,
             name: Symbol::intern("Button"),
             content: vec![Arg {
                 name: None,
                 value: Expr::StrLit(vec![StrPart::Text("+".to_string())], sp()),
                 bind: false,
+                span: sp(),
             }],
             attrs: vec![Attr {
                 name: Symbol::intern("bg"),
@@ -1676,6 +1850,7 @@ mod tests {
             children: Vec::new(),
             span: sp(),
             anchor_name: None,
+            spans: ElementSpans::bare(sp()),
         };
         let view = ViewDecl {
             editions: std::sync::Arc::default(),

@@ -159,7 +159,7 @@ pub(super) struct BoxFacts<'a> {
 fn role_of(name: &str, tapped: bool) -> Option<AccessRole> {
     match name {
         "Button" => Some(AccessRole::Button),
-        "TextField" => Some(AccessRole::TextInput),
+        "TextField" | "CodeEditor" => Some(AccessRole::TextInput),
         "Toggle" => Some(AccessRole::Switch),
         "Checkbox" => Some(AccessRole::CheckBox),
         "RadioButton" => Some(AccessRole::RadioButton),
@@ -880,7 +880,7 @@ impl Interpreter {
             AccessRole::Slider => {
                 let min = self.eval_float_prop(b.paint_attrs, "min").unwrap_or(0.0);
                 let max = self.eval_float_prop(b.paint_attrs, "max").unwrap_or(1.0);
-                let step = self.eval_float_prop(b.paint_attrs, "step");
+                let step = self.slider_step(b.paint_attrs, b.bound_sig);
                 let value = match peek(self) {
                     Some(Value::Float(f)) => f,
                     #[allow(clippy::cast_precision_loss)]

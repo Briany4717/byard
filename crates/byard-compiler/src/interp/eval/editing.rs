@@ -30,6 +30,14 @@ pub(super) type SharedMeasurer = Rc<RefCell<Option<byard_core::text::TextMeasure
 #[derive(Clone)]
 pub(super) struct SharedClipboard(Rc<RefCell<Box<dyn Clipboard>>>);
 
+#[cfg(feature = "code-editor")]
+impl SharedClipboard {
+    /// The clipboard, for one copy, cut or paste.
+    pub(super) fn borrow_mut(&self) -> std::cell::RefMut<'_, Box<dyn Clipboard>> {
+        self.0.borrow_mut()
+    }
+}
+
 impl Default for SharedClipboard {
     fn default() -> Self {
         Self(Rc::new(RefCell::new(Box::new(MemoryClipboard::new()))))

@@ -50,6 +50,7 @@ pub const INTRINSIC_NAMES: &[&str] = &[
     "MenuItem",
     "Separator",
     "ContextMenu",
+    "CodeEditor",
 ];
 
 /// Whether `name` is one of the RFC-0026 navigation containers, whose children
@@ -115,6 +116,10 @@ pub enum PropType {
     /// `exclusive`: `true`, `false`, `ignore` or a number of pixels
     /// (RFC-0068 §3).
     Exclusive,
+    /// A tuple of named colours whose names come from a fixed set, as a
+    /// `CodeEditor`'s `syntax: (keyword: 0xCF8E6D, string: 0x6AAB73)`
+    /// (RFC-0079). Every name is optional.
+    Palette(&'static [&'static str]),
     /// A list of values, the shape a chart's series takes (RFC-0039).
     ///
     /// Checked as far as syntax can check it: a literal of the wrong kind is
@@ -427,9 +432,16 @@ const POINTER_EVENTS: &[&str] = &[
 ];
 const KEY_EVENTS: &[&str] = &["key_down", "key_up"];
 
+/// The names a `CodeEditor`'s `syntax:` gives colours to: the kinds of
+/// [`crate::highlight::Kind`], in its order (RFC-0079).
+pub const SYNTAX_KINDS: &[&str] = &[
+    "keyword", "type", "function", "variable", "property", "string", "number", "operator",
+    "comment", "class", "event",
+];
+
 /// The accepted vocabulary of one intrinsic.
 #[derive(Clone)]
-pub struct Intrinsic {
+pub struct Intrinsic<'a> {
     /// Number of positional `(...)` content arguments.
     pub arity: usize,
     /// The content type, when `arity > 0`.
@@ -440,11 +452,11 @@ pub struct Intrinsic {
     pub focusable: bool,
     /// Whether attaching a pointer/keyboard listener registers a hit rect.
     pub interactive: bool,
-    props: HashMap<&'static str, PropDef>,
-    events: HashSet<&'static str>,
+    props: HashMap<&'a str, PropDef>,
+    events: HashSet<&'a str>,
 }
 
-impl Intrinsic {
+impl<'a> Intrinsic<'a> {
     /// Returns the type of property `name`, if recognized.
     #[must_use]
     pub fn property_type(&self, name: &str) -> Option<PropType> {
@@ -465,12 +477,12 @@ impl Intrinsic {
     }
 
     /// Returns an iterator over all recognized property names and their types.
-    pub fn properties(&self) -> impl Iterator<Item = (&'static str, PropType)> + '_ {
+    pub fn properties(&self) -> impl Iterator<Item = (&'a str, PropType)> + '_ {
         self.props.iter().map(|(&k, v)| (k, v.ty))
     }
 
     /// Returns an iterator over all recognized event names.
-    pub fn events(&self) -> impl Iterator<Item = &'static str> + '_ {
+    pub fn events(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.events.iter().copied()
     }
 }
@@ -708,32 +720,7 @@ fn parse_grid_track(t: &str) -> Option<byard_core::atlas::GridTrack> {
     t.parse::<f32>().ok().map(GridTrack::Px)
 }
 
-/// The [`Intrinsic`] a registered native view presents (RFC-0039).
-///
-/// A native view is looked up here, in the same call an intrinsic is, because
-/// the RFC's central claim is that the two are indistinguishable at the call
-/// site: same validation rules, same prop typing, same `AttrClass`, same
-/// unknown-prop diagnostic with a span. Building a second, parallel checking
-/// path for package elements is exactly how that claim would stop being true
-/// the first time one of the two paths gained a rule.
-///
-/// Layout, decoration, transform and effect props come with it, so a native
-/// view can be given a `width`, a `bg` or an `opacity` like anything else; the
-/// declared props are added on top, with the classes the view declared.
-fn native_view(info: &byard_core::render::NativeViewInfo) -> Intrinsic {
-    declared_view(info.props, info.events)
-}
-
-/// The [`Intrinsic`] a registered platform view presents (RFC-0069 §2, §Q8).
-///
-/// Identical to a native view's: the tools need not know it is foreign. It
-/// shares [`declared_view`] with one so the two can never drift.
-fn platform_view(info: &byard_core::render::PlatformViewInfo) -> Intrinsic {
-    declared_view(info.props, info.events)
-}
-
-/// The byld type a prop, or a command's argument, declared in Rust as `ty`
-/// is checked against.
+/// The type a native or platform property has in Byld.
 pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropType {
     use byard_core::render::NativePropType as N;
     match ty {
@@ -747,20 +734,120 @@ pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropT
     }
 }
 
-/// The [`Intrinsic`] of a view declared in Rust, native or platform: layout,
-/// decoration, transform and effects, then the props and events it declared.
-fn declared_view(
-    declared: &[byard_core::render::NativeProp],
-    events: &[&'static str],
-) -> Intrinsic {
+/// A contract resolved at lowering. Linked views borrow static metadata,
+/// while stand-ins share the manifest entry with their element.
+#[derive(Debug)]
+pub(crate) enum Contract {
+    Linked {
+        props: &'static [byard_core::render::NativeProp],
+        events: &'static [&'static str],
+        commands: &'static [byard_core::render::NativeCommand],
+        platform: bool,
+    },
+    Declared(crate::resolve::ViewDeclaration),
+}
+
+pub(crate) struct Property<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) ty: byard_core::render::NativePropType,
+}
+
+impl Contract {
+    pub(crate) fn linked(name: &str) -> Option<Self> {
+        if let Some(i) = byard_core::render::platform::info(name) {
+            return Some(Self::Linked {
+                props: i.props,
+                events: i.events,
+                commands: i.commands,
+                platform: true,
+            });
+        }
+        byard_core::render::registry::info(name).map(|i| Self::Linked {
+            props: i.props,
+            events: i.events,
+            commands: i.commands,
+            platform: false,
+        })
+    }
+
+    pub(crate) fn of(el: &ElementNode) -> Option<Self> {
+        Self::resolve(el.name.as_str(), el.declaration.as_ref())
+    }
+
+    /// The contract of `name`, whose project declares `declaration`. A linked
+    /// view wins here too: it may have been registered after the project was
+    /// read.
+    pub(crate) fn resolve(
+        name: &str,
+        declaration: Option<&crate::resolve::ViewDeclaration>,
+    ) -> Option<Self> {
+        Self::linked(name).or_else(|| declaration.map(|d| Self::Declared(std::sync::Arc::clone(d))))
+    }
+
+    pub(crate) fn platform(&self) -> bool {
+        match self {
+            Self::Linked { platform, .. } => *platform,
+            Self::Declared(d) => d.platform,
+        }
+    }
+
+    pub(crate) fn props(&self) -> impl Iterator<Item = Property<'_>> {
+        let (linked, declared) = match self {
+            Self::Linked { props, .. } => (*props, [].as_slice()),
+            Self::Declared(d) => ([].as_slice(), d.props.as_slice()),
+        };
+        linked
+            .iter()
+            .map(|p| Property {
+                name: p.name,
+                ty: p.ty,
+            })
+            .chain(declared.iter().map(|p| Property {
+                name: &p.name,
+                ty: p.ty,
+            }))
+    }
+
+    pub(crate) fn events(&self) -> impl Iterator<Item = &str> {
+        let (linked, declared) = match self {
+            Self::Linked { events, .. } => (*events, [].as_slice()),
+            Self::Declared(d) => ([].as_slice(), d.events.as_slice()),
+        };
+        linked
+            .iter()
+            .copied()
+            .chain(declared.iter().map(String::as_str))
+    }
+
+    pub(crate) fn commands(
+        &self,
+    ) -> impl Iterator<Item = (&str, &[byard_core::render::NativePropType])> {
+        let (linked, declared) = match self {
+            Self::Linked { commands, .. } => (*commands, [].as_slice()),
+            Self::Declared(d) => ([].as_slice(), d.commands.as_slice()),
+        };
+        linked.iter().map(|c| (c.name, c.args)).chain(
+            declared
+                .iter()
+                .map(|c| (c.name.as_str(), c.args.as_slice())),
+        )
+    }
+}
+
+fn declared_view<'a>(
+    declared: impl Iterator<Item = (&'a str, byard_core::render::NativePropType, bool)>,
+    extra: impl Iterator<Item = &'a str>,
+) -> Intrinsic<'a> {
+    let mut events = events_from(false, &[]);
+    events.extend(extra);
     let mut props = props_from(&[LAYOUT, DECORATION, EFFECTS, TRANSFORM]);
-    for prop in declared {
-        let ty = native_value_type(prop.ty);
+    for (name, ty, layout) in declared {
+        let ty = native_value_type(ty);
         props.insert(
-            prop.name,
+            name,
             PropDef {
                 ty,
-                class: if prop.layout {
+                class: if layout {
                     AttrClass::Layout
                 } else {
                     AttrClass::Paint
@@ -775,27 +862,62 @@ fn declared_view(
         focusable: false,
         interactive: true,
         props,
-        events: events_from(false, events),
+        events,
     }
+}
+
+impl crate::resolve::NativeViewDecl {
+    /// The properties and events offered by this declaration.
+    pub fn intrinsic(&self) -> Intrinsic<'_> {
+        declared_view(
+            self.props.iter().map(|p| (p.name.as_str(), p.ty, p.layout)),
+            self.events.iter().map(String::as_str),
+        )
+    }
+}
+
+impl ElementNode {
+    /// The element vocabulary in the project where it was parsed.
+    pub fn intrinsic(&self) -> Option<Cow<'_, Intrinsic<'_>>> {
+        if let Some(declared) = &self.declaration
+            && Contract::linked(self.name.as_str()).is_none()
+        {
+            return Some(Cow::Owned(declared.intrinsic()));
+        }
+        Some(match lookup_shared(self.name.as_str())? {
+            Cow::Borrowed(info) => Cow::Borrowed(info),
+            Cow::Owned(info) => Cow::Owned(info),
+        })
+    }
+}
+
+/// Looks up a name in a project, including names still being typed.
+pub fn lookup_in<'a>(
+    views: &'a [crate::resolve::ViewDeclaration],
+    name: &str,
+) -> Option<Intrinsic<'a>> {
+    crate::resolve::declaration(views, name)
+        .map(|d| d.intrinsic())
+        .or_else(|| lookup(name))
 }
 
 /// Looks up the intrinsic named `name` (RFC-0005 §4 table), or the native or
 /// platform view registered under it (RFC-0039, RFC-0069 §2).
 #[must_use]
-pub fn lookup(name: &str) -> Option<Intrinsic> {
+pub fn lookup(name: &str) -> Option<Intrinsic<'static>> {
     lookup_shared(name).map(Cow::into_owned)
 }
 
 /// Only built-ins have a fixed definition. Keep one table per used name,
 /// while still consulting both live registries first on every lookup.
-pub(crate) fn lookup_shared(name: &str) -> Option<Cow<'static, Intrinsic>> {
-    static BUILTINS: [OnceLock<Option<Intrinsic>>; INTRINSIC_NAMES.len()] =
+pub(crate) fn lookup_shared(name: &str) -> Option<Cow<'static, Intrinsic<'static>>> {
+    static BUILTINS: [OnceLock<Option<Intrinsic<'static>>>; INTRINSIC_NAMES.len()] =
         [const { OnceLock::new() }; INTRINSIC_NAMES.len()];
-    if let Some(info) = byard_core::render::platform::info(name) {
-        return Some(Cow::Owned(platform_view(&info)));
-    }
-    if let Some(info) = byard_core::render::registry::info(name) {
-        return Some(Cow::Owned(native_view(&info)));
+    if let Some(Contract::Linked { props, events, .. }) = Contract::linked(name) {
+        return Some(Cow::Owned(declared_view(
+            props.iter().map(|p| (p.name, p.ty, p.layout)),
+            events.iter().copied(),
+        )));
     }
     let slot = INTRINSIC_NAMES.iter().position(|&n| n == name)?;
     BUILTINS[slot]
@@ -806,7 +928,7 @@ pub(crate) fn lookup_shared(name: &str) -> Option<Cow<'static, Intrinsic>> {
 
 /// The built-in half of [`lookup`].
 #[must_use]
-fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
+fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
     let container = |dir_default: bool| {
         let mut props = props_from(&[LAYOUT, BASIS, DECORATION, EFFECTS, TRANSFORM]);
         if dir_default {
@@ -980,6 +1102,51 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
                 interactive: true,
                 props,
                 events: events_from(true, &["change", "input", "submit", "text_input"]),
+            }
+        }
+        // RFC-0079: a document of the app's `Documents`, edited as code.
+        "CodeEditor" => {
+            let mut props = props_from(&[LAYOUT, BASIS, DECORATION, TEXT_PROPS]);
+            props.insert("document", pnt(PropType::Str));
+            props.insert("syntax", pnt(PropType::Palette(SYNTAX_KINDS)));
+            props.insert("line_height", lay(PropType::Float));
+            props.insert("line_numbers", pnt(PropType::Bool));
+            props.insert("gutter", pnt(PropType::Color));
+            props.insert("gutter_active", pnt(PropType::Color));
+            props.insert("gutter_space", pnt(PropType::Float));
+            props.insert("current_line", pnt(PropType::Color));
+            props.insert("selection", pnt(PropType::Color));
+            props.insert("caret_color", pnt(PropType::Color));
+            props.insert("found", pnt(PropType::Color));
+            props.insert("found_current", pnt(PropType::Color));
+            props.insert("error_color", pnt(PropType::Color));
+            props.insert("warning_color", pnt(PropType::Color));
+            props.insert("info_color", pnt(PropType::Color));
+            props.insert("scrollbar", pnt(PropType::Color));
+            props.insert("sticky_lines", pnt(PropType::Int));
+            props.insert("sticky_bg", pnt(PropType::Color));
+            props.insert("read_only", pnt(PropType::Bool));
+            props.insert("completing", pnt(PropType::Bool));
+            props.insert("focused", pnt(PropType::Bool));
+            props.insert("disabled", pnt(PropType::Bool));
+            Intrinsic {
+                arity: 0,
+                content: None,
+                children: false,
+                focusable: true,
+                interactive: true,
+                props,
+                events: events_from(
+                    true,
+                    &[
+                        "change",
+                        "caret",
+                        "scroll",
+                        "hover_at",
+                        "navigate",
+                        "text_input",
+                    ],
+                ),
             }
         }
         "Toggle" => {
@@ -1666,7 +1833,7 @@ pub fn validate_element_in(
     let name = el.name.as_str();
 
     // Rule 1, name resolution.
-    let Some(info) = lookup_shared(name) else {
+    let Some(info) = el.intrinsic() else {
         if !known_views.contains(&name) {
             // A shape command reached the ordinary element path, it was
             // written outside a `Canvas` body (RFC-0020 §3). More precise
@@ -1983,6 +2150,18 @@ pub fn validate_element_in(
     }
 
     check_combinations(name, attrs, &mut errs);
+    // RFC-0079: an editor with nothing to edit is a mistake, not an empty box.
+    if name == "CodeEditor"
+        && !attrs
+            .iter()
+            .any(|a| a.name.as_str() == "document" && matches!(a.kind, AttrKind::Prop { .. }))
+    {
+        errs.push(CompileError::InvalidAttributeCombination {
+            span: el.span,
+            message: "a `CodeEditor` edits a document of the app's `Documents`: name it with `document: key`"
+                .to_string(),
+        });
+    }
     errs
 }
 
@@ -2422,6 +2601,27 @@ pub(crate) fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileErro
             }),
         }),
         (PropType::Variations, _) => mismatch("axis settings, like `(FILL: 1, wght: 500)`"),
+        (PropType::Palette(names), Expr::Tuple(args, _)) => args.iter().find_map(|a| {
+            let Some(n) = &a.name else {
+                return Some(CompileError::AttributeTypeMismatch {
+                    span: a.value.span(),
+                    expected: format!("a named colour, like `{}: 0xCF8E6D`", names[0]),
+                });
+            };
+            if names.contains(&n.as_str()) {
+                return check_value_type(PropType::Color, &a.value);
+            }
+            let hint = closest_match(n.as_str(), names.iter().copied())
+                .map(|h| format!(" (did you mean `{h}`?)"))
+                .unwrap_or_default();
+            Some(CompileError::AttributeTypeMismatch {
+                span: a.value.span(),
+                expected: format!("one of {names:?}{hint}, but the name is `{}`", n.as_str()),
+            })
+        }),
+        (PropType::Palette(names), Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..)) => {
+            mismatch(&format!("named colours, like `({}: 0xCF8E6D)`", names[0]))
+        }
         (PropType::FontFamily, Expr::IntLit(..) | Expr::FloatLit(..) | Expr::ClassRef(..)) => {
             mismatch("a font family declared in [assets.fonts]")
         }

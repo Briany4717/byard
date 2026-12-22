@@ -811,6 +811,8 @@ fn copy_project(from: &Path, to: &Path) -> Result<(), String> {
             copy_project(&path, &dest)?;
             // A directory of nothing but left-out files is not carried.
             let _ = std::fs::remove_dir(&dest);
+        } else if path.extension().is_some_and(|e| e == "byd") {
+            copy_source(&path, &dest)?;
         } else {
             std::fs::copy(&path, &dest).map_err(|e| format!("{}: {e}", path.display()))?;
         }
@@ -843,6 +845,24 @@ fn carry_icon(icon: &Path, root: &Path, project: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", manifest.display()))?;
     doc["project"]["icon"] = toml_edit::value(format!(".byard/icon/{}", name.to_string_lossy()));
     std::fs::write(&manifest, doc.to_string()).map_err(|e| io(&manifest, &e))
+}
+
+/// Copies the `.byd` file `from` to `to` without its previews (RFC-0077 §7):
+/// they are for the people who write the app, and a shipped app never draws
+/// one. Each line a preview took is left in place, empty, so a line in a
+/// shipped app's fault report is the line in the repository. A file that is
+/// not UTF-8, or that does not parse, is copied as it is: what is wrong with
+/// it is the app's to report, as it would be without previews.
+fn copy_source(from: &Path, to: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(from).map_err(|e| io(from, &e))?;
+    let shipped = std::str::from_utf8(&bytes)
+        .ok()
+        .map(byard_compiler::preview::without_previews);
+    let out = match &shipped {
+        Some(std::borrow::Cow::Owned(text)) => text.as_bytes(),
+        _ => bytes.as_slice(),
+    };
+    std::fs::write(to, out).map_err(|e| io(to, &e))
 }
 
 /// Points every `[dependencies]` entry of the manifest at `path_of(name)`.

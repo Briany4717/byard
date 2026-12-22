@@ -53,6 +53,11 @@ impl NativeView for Panel {
                 args: &[],
                 returns: None,
             },
+            NativeCommand {
+                name: "echo",
+                args: &[NativePropType::Float],
+                returns: Some(NativePropType::Float),
+            },
         ]
     }
 
@@ -67,6 +72,7 @@ impl NativeView for Panel {
                 Some(HostValue::Int(n)) => Ok(HostValue::Int(n + 1)),
                 _ => Ok(HostValue::Int(0)),
             },
+            "echo" => Ok(args.into_iter().next().unwrap_or(HostValue::Unit)),
             "fail" => Err(HostValue::Record(vec![
                 ("kind".into(), HostValue::Str("boom".into())),
                 ("message".into(), HostValue::Str("it broke".into())),
@@ -110,6 +116,15 @@ fn registered() {
 /// applies the command, drawing again. Returns the interpreter and the text
 /// of the final frame.
 fn tap(source: &str, at: (f32, f32)) -> (Interpreter, Vec<String>) {
+    send(source, &[byard_core::platform::EventKind::Tap], at)
+}
+
+/// [`tap`] with the events of `kinds` sent at `at` in place of one tap.
+fn send(
+    source: &str,
+    kinds: &[byard_core::platform::EventKind],
+    at: (f32, f32),
+) -> (Interpreter, Vec<String>) {
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -124,16 +139,21 @@ fn tap(source: &str, at: (f32, f32)) -> (Interpreter, Vec<String>) {
     let mut frame = RenderFrame::new();
     rendered(&mut interp, &tree, &mut frame);
 
-    interp.dispatch_events(&[byard_core::InputEvent {
-        surface: byard_core::SurfaceId::MAIN,
-        kind: byard_core::platform::EventKind::Tap,
-        pos: at,
-        delta: (0.0, 0.0),
-        payload: None,
-        time_ms: 1,
-        mods: byard_core::KeyModifiers::default(),
-        ..byard_core::InputEvent::default()
-    }]);
+    let events: Vec<byard_core::InputEvent> = kinds
+        .iter()
+        .zip(1..)
+        .map(|(kind, time_ms)| byard_core::InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind: *kind,
+            pos: at,
+            delta: (0.0, 0.0),
+            payload: None,
+            time_ms,
+            mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
+        })
+        .collect();
+    interp.dispatch_events(&events);
     interp.tick();
     let mut frame = RenderFrame::new();
     rendered(&mut interp, &tree, &mut frame);
@@ -193,6 +213,26 @@ fn a_command_with_arguments_gets_them_converted() {
         r"panel.add(41) ok n => { answer = n }",
     ));
     assert_eq!(found, ["42"]);
+}
+
+#[test]
+fn a_command_given_a_payload_field_receives_its_value() {
+    // The arguments used to be lowered without the handler's payload, so
+    // `e.x` reached the command as `Unit`.
+    let source = program(
+        r#"var answer = -1.0
+        Text("{answer}")"#,
+        r"        Box #[width: 100, height: 40, bg: 0x333333,
+              pointer_down(e) => panel.echo(e.x) ok n => { answer = n }]
+        CommandPanel #[width: 100, height: 50] as panel",
+    );
+    let (interp, found) = send(
+        &source,
+        &[byard_core::platform::EventKind::PointerDown],
+        ON_BUTTON,
+    );
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    assert_eq!(found, ["50"], "the command was given the press's x");
 }
 
 #[test]

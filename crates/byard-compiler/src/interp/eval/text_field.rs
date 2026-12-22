@@ -34,6 +34,12 @@ impl Composition {
     pub(super) const fn set_owner(&mut self, owner: u32) {
         self.owner = owner;
     }
+
+    /// The text being composed; empty once cleared.
+    #[cfg(feature = "code-editor")]
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// How far a `TextField`'s text sits from its left edge when the field writes

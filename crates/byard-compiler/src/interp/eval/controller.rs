@@ -37,8 +37,9 @@ use std::rc::Rc;
 
 use byard_core::bridge::{
     CallHandle, ControllerId, ControllerReply, Dispatcher, HostValue, StreamEnd, StreamError,
-    StreamItem, TimerHandle, TimerTick,
+    StreamItem, TimedReply, TimerHandle, TimerTick,
 };
+use byard_core::inspect::{CallPhase, Shown};
 use byard_core::relay::IoResult;
 
 use crate::diagnostics::{CompileError, Span};
@@ -316,6 +317,13 @@ pub(super) struct Bridge {
     /// produces exactly one reply, and the reply removes its entry. A timer's
     /// continuation is never recorded, because its task is aborted with it.
     discarded: HashMap<u64, Span>,
+    /// The call sites of the calls with no arms that are still running, so that
+    /// one that fails is reported there.
+    ///
+    /// Not among `continuations`, because there is nothing to resume and
+    /// nothing to cancel: such a call runs to its end whatever unmounts, and its
+    /// reply takes it out of here.
+    armless: HashMap<u64, Span>,
     /// How many of `continuations` belong to the engine's own timers (the
     /// caret's blink, RFC-0041 §6) rather than to a call or a view's effect.
     /// They are always armed while a field has focus, so a harness waiting for
@@ -332,6 +340,11 @@ pub(super) struct Bridge {
     /// Stream methods of declared built-in capabilities (keyed by sentinel
     /// `ControllerId.0`), so `byard check` can validate `each`/`done`/`ok`.
     declared_streams: HashMap<u32, &'static [&'static str]>,
+    /// The name each declared controller was declared under, by sentinel
+    /// `ControllerId.0`, so a preview knows which controller a call is on.
+    pub(super) declared_names: HashMap<u32, Symbol>,
+    /// The stand-ins of a preview's controllers, while one runs (RFC-0077 §7).
+    pub(super) preview: Option<Box<super::preview::PreviewState>>,
     /// The structural effects lowered so far.
     pub effects: Vec<EffectSlot>,
     /// The effect currently running, so a call it raises is owned by it.
@@ -401,6 +414,13 @@ impl Bridge {
         self.next_id
     }
 
+    /// A fresh id for a call with no arms, written at `span`.
+    fn open_armless(&mut self, span: Span) -> u64 {
+        let id = self.open_bare();
+        self.armless.insert(id, span);
+        id
+    }
+
     /// Registers `arms` under a fresh continuation id. `repeating` is `true`
     /// only for an `every` timer, whose ticks resume into the same action
     /// forever; everything else is one-shot.
@@ -433,7 +453,7 @@ impl Bridge {
 
     /// Registers `arms` as a stream subscription: a continuation that many
     /// items resume into before one `done`/`err` ends it (RFC-0070 §1).
-    fn open_stream(
+    pub(super) fn open_stream(
         &mut self,
         arms: Rc<RefCell<CallArms>>,
         origin: CallOrigin,
@@ -523,9 +543,17 @@ impl Interpreter {
     pub fn declare_controllers(&mut self, names: &[&str]) {
         for (index, name) in names.iter().enumerate() {
             let sentinel = u32::MAX - 1 - u32::try_from(index).unwrap_or(0);
+            // Only a capability's methods are known here: an app's own
+            // controller, declared for a preview (RFC-0077 §7), says nothing
+            // of which of its methods are streams.
+            if !byard_core::cap::methods_of(name).is_empty() {
+                self.bridge
+                    .declared_streams
+                    .insert(sentinel, byard_core::cap::stream_methods_of(name));
+            }
             self.bridge
-                .declared_streams
-                .insert(sentinel, byard_core::cap::stream_methods_of(name));
+                .declared_names
+                .insert(sentinel, Symbol::intern(name));
             self.env.provide(
                 Symbol::intern(name),
                 Value::Controller(ControllerId(sentinel)),
@@ -639,10 +667,16 @@ impl Interpreter {
     /// with optional result arms (RFC-0028 §4). Returns `None` when the
     /// receiver is not a controller, so the caller falls through to the
     /// ordinary member-call paths (collection methods, `anim.*`).
+    ///
+    /// `payload_name` is the payload of the action the call is written in
+    /// (`drag_end(e) => rec.say(e.dx)`), so an argument reads it as any other
+    /// expression in that action does. The arms bind their own payload and
+    /// do not see it.
     pub(super) fn lower_controller_call(
         &mut self,
         callee: &Expr,
         args: &[Arg],
+        payload_name: Option<&Symbol>,
         arms: WrittenArms<'_>,
         call_latest: bool,
         span: Span,
@@ -695,7 +729,7 @@ impl Interpreter {
         }
         let mut arg_computes: Vec<Lowered> = args
             .iter()
-            .map(|a| self.lower_expr(&a.value, None))
+            .map(|a| self.lower_expr(&a.value, payload_name))
             .collect();
 
         let (arms, capture) = self.lower_result_arms(arms);
@@ -831,6 +865,10 @@ impl Interpreter {
         // `RefCell` un-borrowed across the spawn either way.
         let pending: Vec<PendingCall> = std::mem::take(&mut *self.bridge.queue.borrow_mut());
         for call in pending {
+            if self.in_preview() {
+                self.place_in_preview(call);
+                continue;
+            }
             let Some(dispatcher) = self.bridge.dispatcher.clone() else {
                 // Nothing to dispatch onto, so this is a check and not a run:
                 // `byard check` renders every view to validate it, which runs
@@ -846,9 +884,12 @@ impl Interpreter {
             let latest = controller
                 .as_ref()
                 .is_some_and(|c| c.latest_methods().contains(&call.method.as_str()));
-            let complete = controller
-                .as_ref()
-                .is_some_and(|c| c.completes_on_unmount(&call.method));
+            // A stream has no end to run to: one that its scope could not cancel
+            // would go on for as long as the app does.
+            let complete = !is_stream
+                && controller
+                    .as_ref()
+                    .is_some_and(|c| c.completes_on_unmount(&call.method));
             let (wrote_each, wrote_ok) = call.arms.as_ref().map_or((false, false), |arms| {
                 let arms = arms.borrow();
                 (
@@ -911,22 +952,30 @@ impl Interpreter {
                     false,
                     call.captured,
                 ),
-                // Fire-and-forget still gets an id, so the reply has somewhere
-                // to be discarded rather than being an untracked message.
-                (None, None) => 0,
+                // Nothing to resume, and an error nobody handles all the same.
+                (None, None) => self.bridge.open_armless(call.span),
             };
-            if call.call_latest && continuation != 0 {
+            if call.call_latest {
                 self.bridge.latest_calls.insert(latest_key, continuation);
+            }
+            // RFC-0077 §5: one branch while no tool watches calls.
+            if self.inspect.state.calls.is_some() {
+                self.inspect_log_dispatch(&super::inspect_state::DispatchedCall {
+                    controller: call.controller,
+                    method: &call.method,
+                    args: &call.args,
+                    continuation,
+                    stream: is_stream,
+                    inst: call.inst,
+                    span: call.span,
+                });
             }
             let handle = if is_stream {
                 dispatcher.spawn_stream(call.controller, call.method, call.args, continuation)
             } else {
                 dispatcher.spawn_call(call.controller, &call.method, call.args, continuation)
             };
-            if continuation == 0
-                || complete
-                || !self.bridge.continuations.contains_key(&continuation)
-            {
+            if complete || !self.bridge.continuations.contains_key(&continuation) {
                 // Nothing tracks it (or the method asked not to be
                 // cancelled), so a dropped handle would abort work that was
                 // meant to run.
@@ -936,6 +985,42 @@ impl Interpreter {
             }
         }
         self.drain_platform_commands();
+    }
+
+    /// Places `call` in a preview (RFC-0077 §7): its continuation is opened
+    /// as the dispatcher would open it, and the preview answers it, or leaves
+    /// it waiting. Cold: an app never runs a preview, and this keeps the
+    /// dispatch loop it is called from small for the app.
+    #[cold]
+    #[inline(never)]
+    fn place_in_preview(&mut self, call: PendingCall) {
+        let origin = CallOrigin {
+            owner: call.owner,
+            inst: call.inst,
+            for_slot: call.for_slot,
+            span: call.span,
+        };
+        // Without a controller to ask, a call is a stream when its arms are a
+        // stream's.
+        let stream = call.arms.as_ref().is_some_and(|arms| {
+            let arms = arms.borrow();
+            arms.each.is_some() || arms.done.is_some()
+        });
+        let continuation = match (call.continuation, call.arms) {
+            (Some(id), _) => id,
+            (None, Some(arms)) if stream => {
+                self.bridge.open_stream(arms, origin, call.captured, false)
+            }
+            (None, Some(arms)) => self.bridge.open(arms, origin, false, call.captured),
+            (None, None) => 0,
+        };
+        self.answer_in_preview(
+            call.controller,
+            call.method,
+            &call.args,
+            continuation,
+            call.span,
+        );
     }
 
     /// Delivers a URL or a file the system opened to the app (RFC-0073 §6).
@@ -1024,6 +1109,30 @@ impl Interpreter {
         for (index, result) in results.into_iter().enumerate() {
             let result = match result.downcast::<ControllerReply>() {
                 Ok(reply) => {
+                    if self.inspect.state.calls.is_some() {
+                        let phase = match &reply.result {
+                            Ok(value) => CallPhase::Done(Shown::from_host(value)),
+                            Err(error) => CallPhase::Failed(Shown::from_host(error)),
+                        };
+                        self.inspect_log_answer(reply.continuation_id, phase, true, None);
+                    }
+                    applied |= self.resume(reply.continuation_id, reply.result);
+                    continue;
+                }
+                Err(other) => other,
+            };
+            // RFC-0077 §5: what the dispatcher sends in place of a reply
+            // while a tool logs calls, with when the pool ran the call.
+            let result = match result.downcast::<TimedReply>() {
+                Ok(timed) => {
+                    let TimedReply { reply, pool } = *timed;
+                    if self.inspect.state.calls.is_some() {
+                        let phase = match &reply.result {
+                            Ok(value) => CallPhase::Done(Shown::from_host(value)),
+                            Err(error) => CallPhase::Failed(Shown::from_host(error)),
+                        };
+                        self.inspect_log_answer(reply.continuation_id, phase, true, Some(pool));
+                    }
                     applied |= self.resume(reply.continuation_id, reply.result);
                     continue;
                 }
@@ -1037,6 +1146,10 @@ impl Interpreter {
                     {
                         continue;
                     }
+                    if self.inspect.state.calls.is_some() {
+                        let phase = CallPhase::Item(Shown::from_host(&item.item));
+                        self.inspect_log_answer(item.continuation_id, phase, false, None);
+                    }
                     applied |= self.stream_item(*item);
                     continue;
                 }
@@ -1044,6 +1157,14 @@ impl Interpreter {
             };
             let result = match result.downcast::<StreamEnd>() {
                 Ok(end) => {
+                    if self.inspect.state.calls.is_some() {
+                        self.inspect_log_answer(
+                            end.continuation_id,
+                            CallPhase::Done(Shown::Unit),
+                            true,
+                            None,
+                        );
+                    }
                     applied |= self.stream_end(*end);
                     continue;
                 }
@@ -1051,6 +1172,10 @@ impl Interpreter {
             };
             let result = match result.downcast::<StreamError>() {
                 Ok(error) => {
+                    if self.inspect.state.calls.is_some() {
+                        let phase = CallPhase::Failed(Shown::from_host(&error.error));
+                        self.inspect_log_answer(error.continuation_id, phase, true, None);
+                    }
                     applied |= self.stream_error(*error);
                     continue;
                 }
@@ -1080,7 +1205,7 @@ impl Interpreter {
         clippy::needless_pass_by_value,
         reason = "the message owns the queue permit, released when it is dropped"
     )]
-    fn stream_item(&mut self, item: StreamItem) -> bool {
+    pub(super) fn stream_item(&mut self, item: StreamItem) -> bool {
         let Some(continuation) = self.bridge.continuations.get(&item.continuation_id) else {
             // The subscription ended between the item being queued and this
             // drain. Silent, like a timer tick that lands late.
@@ -1191,8 +1316,12 @@ impl Interpreter {
         continuation_id: u64,
         result: Result<HostValue, HostValue>,
     ) -> bool {
-        // Fire-and-forget: the reply is expected and there is nothing to run.
-        if continuation_id == 0 {
+        // A call with no arms: there is nothing to run, and an error is one
+        // nobody handled, as when only an `ok` arm was written.
+        if let Some(span) = self.bridge.armless.remove(&continuation_id) {
+            if let Err(error) = result {
+                self.report_unhandled_error(&host_to_value(&error), span);
+            }
             return false;
         }
         // RFC-0039: a native view's request. Both outcomes reach the view; a
@@ -1230,7 +1359,7 @@ impl Interpreter {
         let Some(arm) = arm else {
             // The other arm was written but not this one. A success nobody
             // asked about is fine; an *error* nobody asked about is a silent
-            // failure, so it is surfaced.
+            // failure, so it is surfaced, here as for a call with no arms.
             drop(arms);
             if !is_ok {
                 self.report_unhandled_error(&value, span);
@@ -1577,10 +1706,11 @@ impl Interpreter {
     /// Whether a timer on the app clock is still waiting to fire.
     #[must_use]
     pub fn has_pending_virtual_timers(&self) -> bool {
-        self.bridge.virtual_timers.as_ref().is_some_and(|t| {
-            t.iter()
-                .any(|t| self.bridge.continuations.contains_key(&t.continuation))
-        })
+        self.next_preview_reply_ms().is_some()
+            || self.bridge.virtual_timers.as_ref().is_some_and(|t| {
+                t.iter()
+                    .any(|t| self.bridge.continuations.contains_key(&t.continuation))
+            })
     }
 
     /// When the next timer on the app clock is due, in ms of app time, or
@@ -1588,12 +1718,17 @@ impl Interpreter {
     /// stops there, so the timer fires on the frame it is due.
     #[must_use]
     pub fn next_virtual_timer_ms(&self) -> Option<u64> {
-        self.bridge.virtual_timers.as_ref().and_then(|t| {
+        let timer = self.bridge.virtual_timers.as_ref().and_then(|t| {
             t.iter()
                 .filter(|t| self.bridge.continuations.contains_key(&t.continuation))
                 .map(|t| t.due_ms)
                 .min()
-        })
+        });
+        // A preview's reply follows the app clock too (RFC-0077 §7).
+        match (timer, self.next_preview_reply_ms()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Fires the timers on the app clock that are due at `now_ms`.

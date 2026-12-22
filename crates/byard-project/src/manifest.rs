@@ -180,10 +180,10 @@ pub struct Manifest {
     /// The `[native_views]` table (RFC-0039): the elements the app's Rust
     /// half draws, declared so that tools which cannot link that Rust
     /// (`byard check`, `byard dev`, the editor) still know them.
-    pub native_views: Vec<NativeViewDecl>,
+    pub native_views: Vec<ViewDeclaration>,
     /// The `[platform_views]` table (RFC-0069 §2): the OS views the app hosts,
     /// declared for the same reason `[native_views]` is, with the same keys.
-    pub platform_views: Vec<NativeViewDecl>,
+    pub platform_views: Vec<ViewDeclaration>,
     /// `[project] icon`: the picture the app's window and taskbar show, an
     /// absolute path. `None` when the project names none.
     pub icon: Option<PathBuf>,
@@ -316,20 +316,7 @@ pub struct SystemConfig {
     pub open_schemes: Vec<String>,
 }
 
-/// One element of `[native_views]`: a name, the properties it takes, the
-/// events it raises and the commands it exposes (RFC-0070 §4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeViewDecl {
-    /// The element's name, as `byld` writes it.
-    pub name: String,
-    /// Its properties, in the order written.
-    pub props: Vec<byard_core::render::registry::DeclaredProp>,
-    /// The events it can raise, written as `events = ["title", …]` (RFC-0069
-    /// §Q8): what a handler in `byld` may name on the element.
-    pub events: Vec<String>,
-    /// Its commands, in the order written.
-    pub commands: Vec<byard_core::render::registry::DeclaredCommand>,
-}
+pub use byard_compiler::resolve::{NativeViewDecl, ViewDeclaration};
 
 /// The `[http]` table: the origins an app's requests resolve against, so its
 /// views name paths and the hosts live in one place. A test points the same
@@ -367,6 +354,54 @@ impl BundleConfig {
 }
 
 impl Manifest {
+    /// All view contracts visible to this project, in declaration order.
+    #[must_use]
+    pub fn declared_views(&self) -> Vec<ViewDeclaration> {
+        self.native_views
+            .iter()
+            .chain(&self.platform_views)
+            .map(std::sync::Arc::clone)
+            .collect()
+    }
+
+    /// Where the project's own `.byd` files are named from, relative to
+    /// [`project_root`](Self::project_root) and with `/` between parts:
+    /// `src` for the usual layout, empty when the entry sits at the root.
+    ///
+    /// The resolver names a project file from the entry's directory
+    /// (`main.byd`); this prefix turns that name into one a tool finds from
+    /// the project root (`src/main.byd`, RFC-0077 §2).
+    #[must_use]
+    pub fn source_dir(&self) -> String {
+        let Some(dir) = self.entry.parent() else {
+            return String::new();
+        };
+        let Ok(relative) = dir.strip_prefix(&self.project_root) else {
+            return String::new();
+        };
+        relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// The entry relative to [`project_root`](Self::project_root), with `/`
+    /// between parts: `src/main.byd`, as a tool that opens the project names
+    /// it (RFC-0077 §1). The whole path when the entry is outside the root.
+    #[must_use]
+    pub fn entry_from_root(&self) -> String {
+        let entry = self
+            .entry
+            .strip_prefix(&self.project_root)
+            .unwrap_or(&self.entry);
+        entry
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
     /// Whether `[lints]` switches this diagnostic off: a warning of a kind it
     /// sets to `"allow"`. An error is never one, whatever the table says.
     #[must_use]
@@ -1060,19 +1095,19 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
 /// the events the element raises, which a handler in `byld` may name. A
 /// command's `args` are those types, and its `returns` is one of them or
 /// `unit`.
-pub fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+pub fn parse_native_views(table: &toml::Table) -> Result<Vec<ViewDeclaration>, String> {
     parse_declared_views(table, "native_views")
 }
 
 /// Parses `[platform_views]`: the same shape as `[native_views]`, for the OS
 /// views a platform view hosts (RFC-0069 §2).
-pub fn parse_platform_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+pub fn parse_platform_views(table: &toml::Table) -> Result<Vec<ViewDeclaration>, String> {
     parse_declared_views(table, "platform_views")
 }
 
 /// [`parse_native_views`] for either declared-view table: `key` is the table's
 /// name in the manifest, so its errors name the one the author wrote.
-fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeViewDecl>, String> {
+fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<ViewDeclaration>, String> {
     use byard_core::render::registry::DeclaredProp;
     let table_key = key;
     let Some(value) = table.get(key) else {
@@ -1154,12 +1189,13 @@ fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeView
                 layout,
             });
         }
-        out.push(NativeViewDecl {
+        out.push(std::sync::Arc::new(NativeViewDecl {
+            platform: key == "platform_views",
             name: name.clone(),
             props,
             events,
             commands,
-        });
+        }));
     }
     Ok(out)
 }
@@ -2974,7 +3010,7 @@ mod tests {
         assert_eq!(theme.name, "byard-base");
         assert!(theme.color("primary", false).is_some());
     }
-    fn native_views_of(src: &str) -> Result<Vec<NativeViewDecl>, String> {
+    fn native_views_of(src: &str) -> Result<Vec<ViewDeclaration>, String> {
         parse_native_views(&src.parse::<toml::Table>().unwrap())
     }
 
@@ -3148,6 +3184,29 @@ mod tests {
             std::fs::write(dir.join(file), bytes).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn the_entry_and_its_directory_are_named_from_the_root() {
+        let flat = project_with("flat-entry", "", &[]);
+        let manifest = Manifest::discover(Some(&flat)).unwrap();
+        assert_eq!(manifest.entry_from_root(), "main.byd");
+        assert_eq!(manifest.source_dir(), "");
+
+        let nested = std::env::temp_dir().join(format!("byard-src-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&nested);
+        std::fs::create_dir_all(nested.join("src")).unwrap();
+        std::fs::write(
+            nested.join("byard.toml"),
+            "[project]\nname = \"x\"\nentry = \"src/main.byd\"\n",
+        )
+        .unwrap();
+        std::fs::write(nested.join("src/main.byd"), "View Main() { Text(\"x\") }").unwrap();
+        let manifest = Manifest::discover(Some(&nested)).unwrap();
+        assert_eq!(manifest.entry_from_root(), "src/main.byd");
+        assert_eq!(manifest.source_dir(), "src");
+        std::fs::remove_dir_all(&nested).unwrap();
+        std::fs::remove_dir_all(&flat).unwrap();
     }
 
     #[test]

@@ -16,6 +16,7 @@
 //! | `//# fragment` | The source is the body of a view: it is wrapped in `View Main() { … }`. |
 //! | `//# text: a \| b` | What the program draws: every text of the first frame, in order, joined by ` \| `. |
 //! | `//# wait: 300` | Lets that many milliseconds of the app clock pass before the frame is read, so timers run. |
+//! | `//# preview: Main/empty` | `text:` and `fault:` are read from this preview of the program, run as `byard shot --preview` runs it, in place of `Main`. |
 //! | `//# error: Kind` | `byard check` reports this error. One line per kind. |
 //! | `//# warning: Kind` | `byard check` reports this warning. One line per kind. |
 //! | `//# fault: Kind` | The program reports this fault as it runs those frames. One line per kind. |
@@ -39,6 +40,7 @@
 //! A program that makes the checker or the interpreter panic is a failure of
 //! its case, named as such, whatever the case expected.
 
+use byard_compiler::resolve::ViewDeclaration;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -149,6 +151,8 @@ pub(crate) struct Case {
     fragment: bool,
     text: Option<String>,
     wait: u32,
+    /// The preview `text:` is read from, by its address, in place of `Main`.
+    preview: Option<String>,
     edition: byard_compiler::edition::Edition,
     diagnostics: Option<usize>,
     errors: BTreeSet<String>,
@@ -251,6 +255,7 @@ fn cases_of(file: &str, text: &str) -> Result<Vec<Case>, String> {
         match key {
             "fragment" => case.fragment = true,
             "text" => case.text = Some(value.to_string()),
+            "preview" if !value.is_empty() => case.preview = Some(value.to_string()),
             "diagnostics" => {
                 case.diagnostics = Some(
                     value
@@ -310,9 +315,12 @@ fn file_name(path: &Path) -> String {
 
 /// The packages a case declares, by name; any other is not in its
 /// `[dependencies]`.
-struct CasePackages<'a>(&'a [Package]);
+struct CasePackages<'a>(&'a [Package], Vec<ViewDeclaration>);
 
 impl PackageProvider for CasePackages<'_> {
+    fn declarations(&self) -> &[ViewDeclaration] {
+        &self.1
+    }
     fn package_files(&mut self, _: &str, package: &str) -> Result<Vec<SourceFile>, String> {
         self.0
             .iter()
@@ -361,24 +369,34 @@ fn resolve(
             name: "main.byd".to_string(),
             source: source.to_string(),
         }],
-        &mut CasePackages(packages),
+        &mut CasePackages(packages, web_view()),
         edition,
     )
 }
 
-/// The texts `Main` draws, run the way an app runs it: mounted, ticked so
-/// that `on mount` and what it wrote have settled, then `wait` milliseconds of
-/// the app clock a frame at a time, and rendered. With them, the kinds of the
-/// faults on the way.
-fn drawn(program: &ResolvedProgram, wait: u32) -> Option<(String, BTreeSet<String>)> {
-    let view = root_view(&program.views)?;
+/// The texts `Main` draws, or the preview at `preview`, run the way an app
+/// runs it: mounted, ticked so that `on mount` and what it wrote have
+/// settled, then `wait` milliseconds of the app clock a frame at a time, and
+/// rendered. With them, the kinds of the faults on the way.
+fn drawn(
+    program: &ResolvedProgram,
+    wait: u32,
+    preview: Option<&str>,
+) -> Option<(String, BTreeSet<String>)> {
     let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
     let mut interp = Interpreter::new();
     interp.set_theme(Theme::byard_base());
     interp.declare_controllers(&byard_core::cap::provided_names());
     interp.use_virtual_timers();
     interp.load_views(&program.views);
-    let tree = interp.lower_view(view, &known);
+    let tree = match preview {
+        Some(address) => {
+            let preview = byard_compiler::preview::find(&program.previews, address).ok()?;
+            interp.use_preview(preview);
+            interp.lower_view(&preview.root, &known)
+        }
+        None => interp.lower_view(root_view(&program.views)?, &known),
+    };
     let mut frame = RenderFrame::new();
     let mut settle = |interp: &mut Interpreter| {
         for _ in 0..3 {
@@ -403,36 +421,32 @@ fn drawn(program: &ResolvedProgram, wait: u32) -> Option<(String, BTreeSet<Strin
     Some((texts.join(" | "), faults))
 }
 
+/// The platform view used in the reference programs.
+pub(crate) fn web_view() -> Vec<ViewDeclaration> {
+    byard_project::manifest::parse_platform_views(
+        &toml::from_str(
+            r#"
+        [platform_views.WebView]
+        url = "str"
+        events = ["title"]
+        [platform_views.WebView.commands]
+        goBack = { args = [] }
+        find = { args = ["str"] }
+    "#,
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
 fn run(
     source: &str,
     packages: &[Package],
     wait: u32,
+    preview: Option<&str>,
     edition: byard_compiler::edition::Edition,
 ) -> Outcome {
     register_probe();
-    // A platform view's Rust is never linked here: declare the one the cases
-    // use, as `byard check` reads it from `byard.toml` (RFC-0069 §Q8).
-    byard_core::render::platform::declare(
-        "WebView",
-        &[byard_core::render::registry::DeclaredProp {
-            name: "url".to_string(),
-            ty: byard_core::render::registry::NativePropType::Str,
-            layout: false,
-        }],
-        &["title".to_string()],
-        &[
-            byard_core::render::registry::DeclaredCommand {
-                name: "goBack".to_string(),
-                args: Vec::new(),
-                returns: None,
-            },
-            byard_core::render::registry::DeclaredCommand {
-                name: "find".to_string(),
-                args: vec![byard_core::render::registry::NativePropType::Str],
-                returns: None,
-            },
-        ],
-    );
     let program = resolve(source, packages, edition);
     let found = byard_project::check::check_program(&program, Theme::byard_base());
     let mut outcome = Outcome::default();
@@ -448,7 +462,7 @@ fn run(
         }
     }
     if outcome.errors.is_empty()
-        && let Some((text, faults)) = drawn(&program, wait)
+        && let Some((text, faults)) = drawn(&program, wait, preview)
     {
         outcome.text = Some(text);
         outcome.faults = faults;
@@ -461,7 +475,8 @@ fn verdict(case: &Case) -> Option<String> {
     let source = case.program();
     let wait = case.wait;
     let edition = case.edition;
-    let ran = std::panic::catch_unwind(|| run(&source, &case.packages, wait, edition));
+    let preview = case.preview.as_deref();
+    let ran = std::panic::catch_unwind(|| run(&source, &case.packages, wait, preview, edition));
     let Ok(outcome) = ran else {
         return Some("the checker or the interpreter panicked".to_string());
     };
@@ -792,7 +807,7 @@ impl Rng {
 fn survives(source: &str, edition: byard_compiler::edition::Edition) -> Result<bool, String> {
     let source = source.to_string();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(&source, &[], 0, edition).text.is_some()
+        run(&source, &[], 0, None, edition).text.is_some()
     }))
     .map_err(|payload| {
         payload
@@ -1143,6 +1158,9 @@ fn fingerprint(case: &Case) -> String {
     // As with packages: a case with no fault keeps the fingerprint it had.
     for fault in &case.faults {
         let _ = write!(source, "\n//# fault: {fault}");
+    }
+    if let Some(preview) = &case.preview {
+        let _ = write!(source, "\n//# preview: {preview}");
     }
     format!(
         "{:016x}",

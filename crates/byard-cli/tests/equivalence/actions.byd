@@ -1,0 +1,43 @@
+// Actions, run a statement at a time: what each writes is read by the next.
+//# tap: Run
+//# tap: Run
+//# tap: Named
+//# tap: With
+//# tap: Nothing
+View Main() {
+    var n = 1
+    var x = 0.5
+    var log = ""
+    let doubled = n * 2
+    let note = () => { log = "{log}[{n},{doubled}]" }
+    let add = (by: Int, why: Str) => {
+        n += by
+        log = log + why
+        note()
+    }
+    Column {
+        Text("{n} {x} {doubled} {log}")
+        Button("Run") => {
+            let before = n
+            n += 2
+            n++
+            log = log + "{before}>{n}"
+            if n > 5 && doubled > 10 {
+                n -= 1
+                x += 0.25
+            } else if n > 3 {
+                x -= 1
+                note()
+            } else {
+                n--
+            }
+            log = "{log};"
+        }
+        Button("Named") => note()
+        Button("With") => {
+            add(3, "+")
+            add(why: "-", by: -1)
+        }
+        Button("Nothing") => n = n
+    }
+}

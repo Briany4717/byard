@@ -1,0 +1,127 @@
+// Settings, the panel the toolbar opens over the window, and what the
+// project's panels share.
+
+// The file a tree id names: the id itself, or for a view the part before
+// its `#`.
+fn fileOf(id: Str) -> Str => id.split("#")[0] ?? id
+
+// The folder a file is in, as the tree names it, or the empty text at the
+// top of the project.
+fn folderOf(id: Str) -> Str =>
+    id.split("/").filter(p => p != "").slice(
+        0,
+        (id.split("/").filter(p => p != "").len - 1).max(0),
+    ).join(
+        "/",
+    )
+
+// The scheme, the density and the command that opens a file in the user's
+// editor. Each change is kept at once.
+View SettingsDialog(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    var command = desk.editorCommand
+
+    // The command is kept when the panel closes, not at every key.
+    let close = () => {
+        if command != desk.editorCommand {
+            desk.editorCommand = command
+            act.saveSettings()
+        }
+        on_close()
+    }
+
+    Overlay #[dismiss => close()] {
+        Column #[
+            anchor: center,
+            width: 520,
+            bg: t.raised,
+            radius: 10,
+            border: t.line,
+            border_width: 1,
+            p: 20,
+            gap: 18,
+            shadow: (y: 10, blur: 32, color: 0x80000000),
+            a11y_role: dialog,
+            a11y_label: "Settings",
+        ] {
+            Row #[align: center] {
+                Text("Settings") #[typo: t.heading, color: t.text1, grow: 1]
+                IconButton(
+                    name: "close",
+                    label: "Close the settings",
+                    size: 24,
+                    on_tap: { close() },
+                )
+            }
+            SettingRow(title: "Theme") {
+                Choice(label: "Dark", on: t.dark, on_tap: { t.dark = true act.saveSettings() })
+                Choice(label: "Light", on: !t.dark, on_tap: { t.dark = false act.saveSettings() })
+            }
+            SettingRow(title: "Density") {
+                Choice(
+                    label: "Default",
+                    on: desk.density != "compact",
+                    on_tap: { desk.density = "default" act.saveSettings() },
+                )
+                Choice(
+                    label: "Compact",
+                    on: desk.density == "compact",
+                    on_tap: { desk.density = "compact" act.saveSettings() },
+                )
+            }
+            Column #[gap: 6] {
+                Text("Editor") #[typo: t.uiStrong, color: t.text1]
+                TextField #[
+                    bind: command,
+                    placeholder: "code --goto \{file\}:\{line\}:\{column\}",
+                    height: 32,
+                    p: (horizontal: 10),
+                    bg: t.island,
+                    radius: 6,
+                    border: t.line,
+                    border_width: 1,
+                    typo: t.codeSmall,
+                    color: t.text1,
+                    a11y_label: "Editor command",
+                    submit => close(),
+                ]
+                Text("Open in editor runs this, with \{file\}, \{line\} and \{column\} filled in. Empty opens the file with the system's own program.")
+                    #[typo: t.uiSmall, color: t.text3]
+            }
+        }
+    }
+}
+
+View SettingRow(title: Str, content) {
+    inject Theme as t
+
+    Row #[gap: 12, align: center] {
+        Text(title) #[typo: t.uiStrong, color: t.text1, width: 120]
+        Row #[gap: 4, p: 3, bg: t.island, radius: 7] {
+            content
+        }
+    }
+}
+
+View Choice(label: Str, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        a11y_role: radio,
+        a11y_label: label,
+        a11y_selected: on,
+        height: 26,
+        p: (horizontal: 12),
+        radius: 5,
+        align: center,
+        justify: center,
+        bg: on ? t.selected : t.island,
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        Text(label) #[typo: t.ui, color: on ? t.text1 : t.text2]
+    }
+}

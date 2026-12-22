@@ -1,0 +1,21 @@
+View Main() {
+    inject Stock as stock
+    var label = ""
+    on mount => {
+        stock.list("nut")
+            ok rows => { label = rows[0].sku }
+            err e => { label = e.message }
+        stock.take("nut", 2)
+            ok count => { label = "{count}" }
+            err e => {
+                if e.kind == "short" { label = "{e.left ?? 0}" }
+            }
+        stock.lowStock() each count => { label = "{count}" }
+    }
+    Text(label)
+}
+
+preview "shelf" {
+    answer Stock.take(_, 2) => ok(3)
+    Main()
+}

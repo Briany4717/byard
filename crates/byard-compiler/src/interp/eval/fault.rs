@@ -27,6 +27,9 @@ struct Log {
     pending: Vec<(Option<ScopeId>, CompileError)>,
     /// How many times anything has faulted, told places included.
     count: u64,
+    /// Each fault told since the program was last replaced, while an inspect
+    /// tool may ask for them: one that starts watching is told these first.
+    kept: Option<Vec<CompileError>>,
 }
 
 /// Where a fault is and what it is: what makes two the same one.
@@ -70,11 +73,29 @@ impl Faults {
     /// between frames.
     pub(super) fn take(&self) -> Vec<CompileError> {
         let log = &mut *self.0.borrow_mut();
-        std::mem::take(&mut log.pending)
+        let told: Vec<CompileError> = std::mem::take(&mut log.pending)
             .into_iter()
             .filter(|(_, fault)| log.told.insert(place(fault)))
             .map(|(_, fault)| fault)
-            .collect()
+            .collect();
+        if let Some(kept) = log.kept.as_mut() {
+            kept.extend(told.iter().cloned());
+        }
+        told
+    }
+
+    /// From now on, keeps each fault told, for an inspect tool that starts
+    /// watching later ([`told`](Self::told)).
+    pub(super) fn keep_told(&self) {
+        self.0.borrow_mut().kept.get_or_insert_with(Vec::new);
+    }
+
+    /// Calls `f` with every fault told since the program was last replaced,
+    /// while they are kept.
+    pub(super) fn with_told(&self, f: impl FnOnce(&[CompileError])) {
+        if let Some(kept) = self.0.borrow().kept.as_deref() {
+            f(kept);
+        }
     }
 
     /// Forgets everything: another program's places are not these.
@@ -82,6 +103,9 @@ impl Faults {
         let mut log = self.0.borrow_mut();
         log.told.clear();
         log.pending.clear();
+        if let Some(kept) = log.kept.as_mut() {
+            kept.clear();
+        }
     }
 
     /// Notes what is wrong with `lhs op rhs`, written at `at`.

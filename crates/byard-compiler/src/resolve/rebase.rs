@@ -10,8 +10,8 @@
 
 use crate::diagnostics::Span;
 use crate::parser::ast::{
-    Arg, Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Param, StateBlock,
-    StrPart, StyleRule, Type, UseDecl, ViewDecl,
+    AnswerPattern, Arg, Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member,
+    Param, PreviewDecl, StateBlock, StrPart, StyleRule, Type, UseDecl, ViewDecl,
 };
 
 /// Where a span goes.
@@ -104,6 +104,28 @@ pub(super) fn shift_use(decl: &mut UseDecl, delta: Move) {
             shift(span, delta);
         }
     }
+}
+
+/// Rebases a `preview` (its options, answers and call) by `delta` bytes.
+pub(super) fn shift_preview(decl: &mut PreviewDecl, delta: Move) {
+    shift(&mut decl.span, delta);
+    shift(&mut decl.name_span, delta);
+    shift(&mut decl.body_span, delta);
+    for attr in &mut decl.attrs {
+        shift_attr(attr, delta);
+    }
+    for answer in &mut decl.answers {
+        shift(&mut answer.span, delta);
+        shift(&mut answer.target_span, delta);
+        for pattern in &mut answer.patterns {
+            match pattern {
+                AnswerPattern::Any(span) => shift(span, delta),
+                AnswerPattern::Value(value) => shift_expr(value, delta),
+            }
+        }
+        shift_expr(answer.result.value_mut(), delta);
+    }
+    shift_element(&mut decl.call, delta);
 }
 
 fn shift_param(param: &mut Param, delta: Move) {

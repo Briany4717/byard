@@ -1,0 +1,444 @@
+# What native Byld refuses, of the programs `aot::equivalence` reads.
+#
+# Under each reason are the programs it stops, the first reason of each: one that
+# goes may leave another behind it. An edition after a name means the program is
+# refused for that reason in that edition alone.
+#
+# The test fails when a program is refused and is not here, when one here
+# compiles, and when the reason is another. After a change that is meant to move
+# this list, write it again and read the diff:
+#
+#     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
+
+Checkbox requires a bind or value attribute: `Checkbox`
+    docs/guide/src/controls.md#checkbox
+
+a NavStack slides unless it says otherwise, and native views switch screens at once; write `transition: none`: `NavStack`
+    docs/guide/src/navigation.md#navstack
+
+animated properties are not supported: `radius`
+    docs/guide/src/motion.md#a-view-you-call-more-than-once
+    docs/guide/src/motion.md#corners-and-spacing-slot-by-slot
+
+animated properties are not supported: `width`
+    docs/guide/src/motion.md#where-with-goes
+
+expected a control without content arguments, children, action or anchor: `TextField`
+    docs/guide/src/layout.md#anchored-to-an-element
+
+expected a layout container without content, action or anchor: `Column`
+    docs/guide/src/menus.md#popup-overlays
+
+expected a list of integers, floats, booleans, strings, enums or records: `List`
+    docs/guide/src/state.md#let-a-value-worked-out-from-other-values
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
+    docs/guide/src/rust-platform-views.md#commands
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Callout`
+    docs/guide/src/views-and-parameters.md#passing-children
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Canvas`
+    docs/guide/src/drawing.md#a-curve-from-data
+    docs/guide/src/drawing.md#charts-from-data
+    docs/guide/src/drawing.md#drawing
+    docs/guide/src/drawing.md#fills-and-fades
+    docs/guide/src/drawing.md#fills-and-fades-2
+    docs/guide/src/drawing.md#paths
+    docs/guide/src/drawing.md#shapes-that-change-into-each-other
+    docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
+    docs/guide/src/drawing.md#the-shapes
+    docs/guide/src/drawing.md#the-shapes-2
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Card`
+    docs/guide/src/language-reference.md#slots
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Clip`
+    docs/guide/src/drawing.md#clip-masks
+    docs/guide/src/styling.md#corners-borders-and-clipping
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `ContextMenu`
+    docs/guide/src/menus.md#a-context-menu
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Dot`
+    docs/guide/src/views-and-parameters.md#layout-on-a-call
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Grid`
+    docs/guide/src/accessibility.md#grids-and-spin-buttons-2
+    docs/guide/src/layout.md#grid
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Image`
+    docs/guide/src/accessibility.md#hiding-decoration
+    docs/guide/src/layout.md#images-and-icons
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `MenuBar`
+    docs/guide/src/menus.md#a-menu-bar
+    docs/guide/src/menus.md#a-menu-bar-2
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Overlay`
+    docs/guide/src/layout.md#overlay
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Panel`
+    docs/guide/src/panels.md#panels-and-screens
+    docs/guide/src/panels.md#popups
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
+    docs/guide/src/rust-native-views.md#commands
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `ScrollView`
+    docs/guide/src/layout.md#scrollview
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Tabs`
+    docs/guide/src/views-and-parameters.md#context-values-for-everything-a-view-draws
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
+    docs/guide/src/foreign-content.md#a-platform-view
+    docs/guide/src/rust-platform-views.md#using-it
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Window`
+    crates/byard-cli/examples/custom_titlebar
+    docs/guide/src/windows.md#a-window-for-every-item
+    docs/guide/src/windows.md#several-windows
+    docs/guide/src/windows.md#the-title-bar
+    docs/guide/src/windows.md#window-is-the-windows-own
+    examples/platform_view_probe
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `ZStack`
+    docs/guide/src/events-and-actions.md#the-events
+    docs/guide/src/layout.md#zstack
+    docs/guide/src/layout.md#zstack-2
+    docs/guide/src/motion.md#colours-and-gradients
+    docs/guide/src/styling.md#frosted-glass-and-ripple
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `fn`
+    docs/guide/src/state.md#fn-a-function-inside-a-view
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `for`
+    docs/guide/src/controls.md#radiobutton
+    docs/guide/src/language-reference.md#record-types
+    docs/guide/src/language-reference.md#record-types-2
+    docs/guide/src/motion.md#lists-that-arrive-in-turn
+    docs/guide/src/views-and-parameters.md#leaving-a-value-out-2
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `inject`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/anchored_overlay
+    crates/byard-cli/examples/aot_atlas
+    crates/byard-cli/examples/area_chart
+    crates/byard-cli/examples/bindable_params
+    crates/byard-cli/examples/callbacks
+    crates/byard-cli/examples/canvas_shapes
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/collapse_header
+    crates/byard-cli/examples/colour_motion
+    crates/byard-cli/examples/component_layout
+    crates/byard-cli/examples/composed_controls
+    crates/byard-cli/examples/composed_slider
+    crates/byard-cli/examples/composing_components
+    crates/byard-cli/examples/context_and_optional
+    crates/byard-cli/examples/corner_smoothing
+    crates/byard-cli/examples/data_ops
+    crates/byard-cli/examples/error_overlay
+    crates/byard-cli/examples/font_families
+    crates/byard-cli/examples/frosted_glass
+    crates/byard-cli/examples/gradient_kinds
+    crates/byard-cli/examples/grid
+    crates/byard-cli/examples/group_opacity
+    crates/byard-cli/examples/hot_reload_icon
+    crates/byard-cli/examples/icon_font
+    crates/byard-cli/examples/identity
+    crates/byard-cli/examples/incremental
+    crates/byard-cli/examples/interaction_styles
+    crates/byard-cli/examples/keyboard_focus
+    crates/byard-cli/examples/layout_and_text
+    crates/byard-cli/examples/layout_motion
+    crates/byard-cli/examples/list_animations
+    crates/byard-cli/examples/looping_animations
+    crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/number_input
+    crates/byard-cli/examples/on_change
+    crates/byard-cli/examples/organic_fusion
+    crates/byard-cli/examples/overlays_and_motion
+    crates/byard-cli/examples/package_theme/app
+    crates/byard-cli/examples/path_in_clip
+    crates/byard-cli/examples/persistent_todo
+    crates/byard-cli/examples/profiling
+    crates/byard-cli/examples/radio_button
+    crates/byard-cli/examples/responsive
+    crates/byard-cli/examples/reusable_field
+    crates/byard-cli/examples/ripple
+    crates/byard-cli/examples/scroll_snap
+    crates/byard-cli/examples/scrollview
+    crates/byard-cli/examples/seed_image
+    crates/byard-cli/examples/seed_scheme
+    crates/byard-cli/examples/self_measurement
+    crates/byard-cli/examples/shadows
+    crates/byard-cli/examples/shape_morph
+    crates/byard-cli/examples/shell_check
+    crates/byard-cli/examples/shell_demo
+    crates/byard-cli/examples/simple_bar
+    crates/byard-cli/examples/style_states
+    crates/byard-cli/examples/tab_tearoff
+    crates/byard-cli/examples/table_layout
+    crates/byard-cli/examples/text_editing
+    crates/byard-cli/examples/text_input
+    crates/byard-cli/examples/text_methods
+    crates/byard-cli/examples/text_wrap
+    crates/byard-cli/examples/theme
+    crates/byard-cli/examples/timers
+    crates/byard-cli/examples/todo
+    crates/byard-cli/examples/transform_stack
+    crates/byard-cli/examples/two_windows
+    crates/byard-cli/examples/typography
+    crates/byard-cli/examples/view_animations
+    crates/byard-cli/examples/weather
+    crates/byard-cli/examples/window_and_roles
+    crates/byard-cli/examples/zstack
+    docs/guide/src/data-and-io.md#asking-and-being-answered
+    docs/guide/src/data-and-io.md#data-and-io
+    docs/guide/src/data-and-io.md#http
+    docs/guide/src/data-and-io.md#json
+    docs/guide/src/data-and-io.md#late-answers
+    docs/guide/src/data-and-io.md#store
+    docs/guide/src/data-and-io.md#system
+    docs/guide/src/language-reference.md#previews
+    docs/guide/src/language-reference.md#stores
+    docs/guide/src/language-reference.md#stores-2
+    docs/guide/src/learn/building.md#exercise-4-a-primary-action
+    docs/guide/src/learn/building.md#name-your-looks
+    docs/guide/src/learn/principles.md#a-view-never-waits
+    docs/guide/src/motion.md#named-motion
+    docs/guide/src/state.md#sharing-state-between-views
+    docs/guide/src/theming.md#theming
+    examples/aura_weather
+    examples/controller_demo
+    examples/inventory
+    examples/plan
+    examples/pulse
+    examples/sky
+    examples/sparkline_view
+    examples/web_shell
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `k`
+    crates/byard-cli/examples/clip_mask
+    crates/byard-cli/examples/keyed_list
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
+    docs/guide/src/events-and-actions.md#events-of-a-view
+    docs/guide/src/events-and-actions.md#memory-pressure
+    docs/guide/src/layout.md#knowing-your-own-size
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `shortcut`
+    docs/guide/src/events-and-actions.md#shortcuts
+    docs/guide/src/events-and-actions.md#shortcuts-2
+
+expected a single label without anchors or children: `Button`
+    docs/guide/src/accessibility.md#names-2
+    docs/guide/src/controls.md#button-2
+
+expected a writable state slot of the same type: `n`
+    docs/guide/src/views-and-parameters.md#binding-a-var-2
+
+expected an assignment or a supported native action: `for`
+    docs/guide/src/language-reference.md#actions-2
+
+expected start, center, end or stretch: `align`
+    docs/guide/src/styling.md#keywords-chosen-by-a-condition
+
+missing component argument: `content`
+    docs/guide/src/views-and-parameters.md#passing-children-2
+
+missing component argument: `label`
+    docs/guide/src/packages.md#packages
+    docs/guide/src/styling.md#states-of-another-element
+    docs/guide/src/views-and-parameters.md#leaving-a-value-out
+
+multiline TextField is not supported in native views: `lines`
+    docs/guide/src/controls.md#more-than-one-line
+
+native views switch screens at once; write `transition: none`: `transition`
+    docs/guide/src/navigation.md#navigation
+
+none state requires an optional type: `none`
+    crates/byard-compiler/errors.md#readofnothing
+
+record literal does not match expected type
+    docs/guide/src/expressions.md#record-types
+
+unknown native binding: `screens`
+    docs/guide/src/panels.md#a-bar-on-every-screen
+
+unknown native binding: `tag`
+    docs/guide/src/learn/byld.md#exercise-3-no-empty-tags
+    docs/guide/src/learn/byld.md#exercise-4-remove-a-tag
+    docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
+    docs/guide/src/learn/byld.md#step-2-state
+
+unknown native binding: `window`
+    docs/guide/src/styling.md#the-window-as-a-value
+
+unsupported helper signature: `total`
+    docs/guide/src/language-reference.md#shared-functions-3
+
+unsupported method call through `?.`: `query`
+    docs/guide/src/language-reference.md#optional-values
+
+unsupported native TextField attribute: `bg`
+    docs/guide/src/controls.md#controls
+    docs/guide/src/controls.md#disabled-focused-invalid
+    docs/guide/src/controls.md#editing
+
+unsupported native TextField attribute: `grow`
+    docs/guide/src/controls.md#textfield
+    docs/guide/src/controls.md#textfield-3
+
+unsupported native TextField attribute: `typo`
+    docs/guide/src/controls.md#textfield-2
+
+unsupported native expression
+    docs/guide/src/glowjar.md#designing-and-inspecting-with-glowjar
+    docs/guide/src/language-reference.md#text-3
+    docs/guide/src/packages.md#what-a-package-shares-and-what-it-keeps
+    docs/guide/src/styling.md#shadows-2
+    docs/guide/src/views-and-parameters.md#passing-behaviour
+    docs/guide/src/views-and-parameters.md#views-and-parameters
+
+unsupported native expression: `180deg`
+    docs/guide/src/language-reference.md#literals (2026)
+
+unsupported native expression: `1`
+    docs/guide/src/language-reference.md#literals (2027)
+
+unsupported native expression: `moment`
+    docs/guide/src/expressions.md#numbers-2
+
+unsupported native expression: `name`
+    docs/guide/src/learn/principles.md#the-screen-follows-the-state
+    docs/guide/src/learn/principles.md#try-it-one-more-reader
+
+unsupported native expression: `query`
+    docs/guide/src/expressions.md#text-methods
+
+unsupported native expression: `style`
+    docs/guide/src/controls.md#a-control-you-build-from-a-box
+    docs/guide/src/language-reference.md#styles
+    docs/guide/src/learn/byld.md#step-3-styles
+    docs/guide/src/motion.md#looping-2
+    docs/guide/src/motion.md#transforms
+    docs/guide/src/motion.md#transforms-2
+    docs/guide/src/navigation.md#tabs-with-navhost
+    docs/guide/src/styling.md#frosted-glass-and-ripple-2
+    docs/guide/src/styling.md#responsive-styles
+    docs/guide/src/styling.md#states
+    docs/guide/src/styling.md#states-2
+    docs/guide/src/styling.md#style-a-name-for-a-set-of-attributes
+    docs/guide/src/styling.md#style-a-name-for-a-set-of-attributes-2
+    docs/guide/src/styling.md#styling
+
+unsupported native expression: `sub`
+    docs/guide/src/language-reference.md#shared-functions-2
+
+unsupported native expression: `t`
+    docs/guide/src/views-and-parameters.md#at-the-call
+
+unsupported native expression: `time`
+    docs/guide/src/data-and-io.md#the-clock
+
+unsupported native property: `a11y_role`
+    docs/guide/src/accessibility.md#controls-you-build-from-a-box
+    docs/guide/src/accessibility.md#controls-you-build-from-a-box-2
+    docs/guide/src/accessibility.md#grids-and-spin-buttons
+    docs/guide/src/accessibility.md#grids-and-spin-buttons-3
+    docs/guide/src/accessibility.md#names
+    docs/guide/src/events-and-actions.md#where-the-pointer-is-and-dragging
+    docs/guide/src/styling.md#states-written-in-the-element
+
+unsupported native property: `align_self`
+    docs/guide/src/layout.md#alignment-2
+
+unsupported native property: `align`
+    docs/guide/src/learn/building.md#exercise-2-one-stepper-of-its-own
+    docs/guide/src/learn/building.md#values-down-actions-up
+    docs/guide/src/styling.md#aligning-text
+
+unsupported native property: `bg`
+    crates/byard-cli/examples/builtin_names/app
+    docs/guide/src/accessibility.md#accessibility
+    docs/guide/src/controls.md#button
+    docs/guide/src/events-and-actions.md#events-and-actions
+    docs/guide/src/getting-started.md#make-a-project
+    docs/guide/src/introduction.md#introduction
+    docs/guide/src/motion.md#looping
+    docs/guide/src/views-and-parameters.md#binding-a-var
+
+unsupported native property: `border`
+    docs/guide/src/styling.md#a-gap-in-a-border
+    docs/guide/src/styling.md#text-2
+    docs/guide/src/views-and-parameters.md#enum-parameters
+
+unsupported native property: `cursor`
+    docs/guide/src/events-and-actions.md#pointer-cursor
+
+unsupported native property: `drag_out`
+    docs/guide/src/events-and-actions.md#drag-and-drop-2
+
+unsupported native property: `drop_accept`
+    docs/guide/src/events-and-actions.md#drag-and-drop
+
+unsupported native property: `gradient`
+    docs/guide/src/styling.md#gradients
+
+unsupported native property: `max_lines`
+    docs/guide/src/layout.md#grow-1-takes-the-room-left-in-its-row-after-its-own-size-as-a-box-does-so
+
+unsupported native property: `max_width`
+    docs/guide/src/layout.md#minimum-and-maximum
+
+unsupported native property: `origin`
+    docs/guide/src/motion.md#keyframes
+    docs/guide/src/motion.md#modifiers
+    docs/guide/src/motion.md#motion
+
+unsupported native property: `overlay`
+    docs/guide/src/styling.md#outline-and-overlay
+
+unsupported native property: `shadow`
+    docs/guide/src/styling.md#shadows
+
+unsupported native property: `shrink`
+    docs/guide/src/layout.md#size-2
+
+unsupported native property: `tap`
+    docs/guide/src/events-and-actions.md#writing-a-handler
+    docs/guide/src/motion.md#colours-and-gradients-2
+
+unsupported native property: `weight`
+    crates/byard-cli/examples/workspace/app
+    docs/guide/src/layout.md#layout
+    docs/guide/src/styling.md#text
+
+unsupported native property: `wrap`
+    docs/guide/src/layout.md#a-row-that-wraps
+
+unsupported native type: `Color`
+    docs/guide/src/language-reference.md#colours-durations-and-angles
+    docs/guide/src/learn/byld.md#exercise-1-an-amber-tag
+    docs/guide/src/learn/byld.md#exercise-5-a-style-for-the-tags
+    docs/guide/src/learn/byld.md#step-1-views
+    docs/guide/src/learn/byld.md#step-4-motion
+
+unsupported native type: `Map`
+    docs/guide/src/expressions.md#maps-and-sets
+    docs/guide/src/language-reference.md#maps-and-sets
+    docs/guide/src/language-reference.md#maps-and-sets-2
+
+unsupported native type: `Slot`
+    docs/guide/src/views-and-parameters.md#several-slots
+
+unsupported record literal: no matching type declaration
+    docs/guide/src/expressions.md#-a-value-or-a-default
+    docs/guide/src/expressions.md#expressions-and-data
+    docs/guide/src/expressions.md#lambdas-2
+    docs/guide/src/expressions.md#records
+    docs/guide/src/language-reference.md#records

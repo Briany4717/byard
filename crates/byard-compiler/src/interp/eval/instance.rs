@@ -299,6 +299,15 @@ impl Interpreter {
         self.ctx.open_memo(compute)
     }
 
+    /// The default of a parameter that holds a value, for a view nothing calls.
+    pub(super) fn standalone_default(&mut self, param: &Param) -> Option<ScopeId> {
+        if is_slot_param(param) || is_callback_param(param) {
+            return None;
+        }
+        let default = param_default(param)?;
+        Some(self.param_arg(param, default))
+    }
+
     /// Binds a single named argument (`name: value`, from `(...)` or `#[...]`) to
     /// the callee parameter of the same `Symbol`, filling `slots[i]` and emitting
     /// `UnknownParam`/`DuplicateParam` as needed (RFC-0007 §3/§6).
@@ -705,6 +714,7 @@ impl Interpreter {
                                     name: None,
                                     value: Expr::Ident(p.clone(), *span),
                                     bind: false,
+                                    span: *span,
                                 })
                                 .collect();
                             let body = Expr::Call {
@@ -772,8 +782,7 @@ impl Interpreter {
     /// Whether `el` is a user-`View` call: a name that resolves in the view
     /// table and is not an RFC-0005 intrinsic, which always wins.
     pub(super) fn is_user_view_call(&self, el: &ElementNode) -> bool {
-        super::intrinsics::lookup_shared(el.name.as_str()).is_none()
-            && self.view_table.contains(&el.name)
+        el.intrinsic().is_none() && self.view_table.contains(&el.name)
     }
 
     /// Expands a user-`View` call site into its instantiated subtree, spliced as
@@ -944,7 +953,7 @@ impl Interpreter {
             } else if let Some(default) = param_default(param) {
                 // Lowered in the current (callee) frame, so a default may
                 // reference earlier parameters.
-                let scope = self.project_arg(default);
+                let scope = self.param_arg(param, default);
                 self.env.push(param.name.clone(), Value::Memo(scope));
             }
             // An unbound, defaultless parameter already produced a `MissingParam`
@@ -954,7 +963,9 @@ impl Interpreter {
         // instances of the same view keep independent state. What the view
         // `provide`s is in the chain only while its body is lowered.
         let outer_contexts = self.ctx_chain.clone();
+        let outer_kept = self.kept_open(&callee.name);
         self.eval_view_decls(callee);
+        self.kept_close(outer_kept);
 
         // 3) Lower the callee body and splice the roots as siblings (RFC-0007
         //    §2 step 5; reuses the multi-node `when`/`for` splice shape). The
@@ -992,7 +1003,11 @@ impl Interpreter {
         // A view sees its own slots and no caller's: one with none has an
         // empty frame, so a name in its body is never a slot it was not given.
         self.slot_stack.push(frame.unwrap_or_default());
+        // RFC-0077 §2: the body's elements are named from this call.
+        let path = self.inspect_enter_instance(self.cur_inst, caller_inst, &el.name, el.span);
         let nodes = self.lower_scope(body, known_views);
+        self.inspect_restore(path);
+        self.inspect_note_bindings(self.cur_inst, snapshot, &callee.params);
         self.slot_stack.pop();
         self.ctx_chain = outer_contexts;
         self.cur_inst = caller_inst;

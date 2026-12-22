@@ -1,0 +1,23 @@
+[package]
+name = "byard-test-attach"
+description = "Test support: run an inspectable app as a process, attach to it, and press and type in its window as a person does."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+# Test support only: a dev-dependency of the tests that drive a real window.
+publish = false
+
+[dependencies]
+byard-inspect-protocol.workspace = true
+
+# Input through the X server's XTEST extension, the way a person's pointer
+# and keyboard reach the window, under Xvfb on CI.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { workspace = true, features = ["xtest"] }
+
+[lints]
+workspace = true

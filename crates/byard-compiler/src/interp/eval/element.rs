@@ -148,9 +148,8 @@ impl Interpreter {
         // RFC-0066: an `on enter` needs the element to be told apart from the
         // same one on the frame before, which a canvas or a package's native
         // view cannot be. Said, not dropped.
-        if el.name.as_str() == "Canvas"
-            || byard_core::render::registry::info(el.name.as_str()).is_some()
-        {
+        let contract = super::intrinsics::Contract::of(el);
+        if el.name.as_str() == "Canvas" || contract.as_ref().is_some_and(|c| !c.platform()) {
             if let Some(block) = state_blocks.iter().find(|b| {
                 b.states
                     .contains(&crate::parser::ast::StyleStateKind::Enter)
@@ -198,9 +197,11 @@ impl Interpreter {
             }
         });
         let uid = declared.unwrap_or_else(|| self.fresh_elem_uid());
+        // RFC-0077 §2: where it is written and what it is, for a tool.
+        self.inspect_note(uid, &el.name, el.span);
         let el_children: &[Member] = &el_children;
-        match el.name.as_str() {
-            "Text" | "Button" if !el.content.is_empty() => {
+        match (el.name.as_str(), contract) {
+            ("Text" | "Button", _) if !el.content.is_empty() => {
                 let content = self.bind_value(&el.content[0].value);
                 if el.name.as_str() == "Button" {
                     // A Button is a decorated box wrapping its label, and the
@@ -212,6 +213,7 @@ impl Interpreter {
                     // nothing to say so.
                     let label_attrs = Self::text_shaping_attrs(&attrs);
                     let label_states = self.button_label_states(uid, &state_blocks);
+                    let label_uid = self.inspect_made("Text", el.span);
                     RenderNode::Box {
                         name: Symbol::intern("Button"),
                         attrs,
@@ -223,7 +225,7 @@ impl Interpreter {
                             content,
                             env_snapshot: Vec::new(),
                             inst: self.cur_inst,
-                            uid: None,
+                            uid: label_uid,
                         }],
                         action: el.action.clone(),
                         bound_sig: None,
@@ -241,7 +243,7 @@ impl Interpreter {
                         content,
                         env_snapshot,
                         inst: self.cur_inst,
-                        uid: el.anchor_name.is_some().then_some(uid),
+                        uid: (el.anchor_name.is_some() || self.inspect.enabled).then_some(uid),
                     }
                 }
             }
@@ -249,14 +251,15 @@ impl Interpreter {
             // cases, not elements, so it never takes the generic container path
             //, it compiles its route table into a pool here and lowers each
             // screen lazily, the first time navigation reaches it.
-            "NavStack" | "NavHost" => self.lower_nav(el, &attrs, state_blocks, known_views),
-            "Spacer" => RenderNode::Spacer {
+            ("NavStack" | "NavHost", _) => self.lower_nav(el, &attrs, state_blocks, known_views),
+            ("Spacer", _) => RenderNode::Spacer {
                 attrs,
                 inst: self.cur_inst,
+                uid,
             },
             // Image intrinsic → TextureSampler pipeline.
             // Syntax: Image("path.jpg") #[fit: .cover, width: 200, height: 150]
-            "Image" => {
+            ("Image", _) => {
                 let src_expr = el.content.first().map_or_else(
                     || Expr::StrLit(vec![], crate::diagnostics::Span::new(0, 0)),
                     |c| c.value.clone(),
@@ -269,11 +272,12 @@ impl Interpreter {
                     src,
                     env_snapshot,
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             // VectorIcon intrinsic → VectorMSDF pipeline. Content is an
             // asset handle (a `Str` path), like Image's source.
-            "VectorIcon" => {
+            ("VectorIcon", _) => {
                 let src_expr = el.content.first().map_or_else(
                     || Expr::StrLit(vec![], crate::diagnostics::Span::new(0, 0)),
                     |c| c.value.clone(),
@@ -285,13 +289,14 @@ impl Interpreter {
                     src,
                     env_snapshot,
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             // RFC-0020: the `Canvas` drawing surface. Its children are shape
             // commands, validated here (never silently ignored) and carried as
             // AST elements, the render walk re-evaluates their parameter
             // expressions every tick, which is what makes them reactive.
-            "Canvas" => {
+            ("Canvas", _) => {
                 self.errors.extend(super::intrinsics::validate_canvas_in(
                     el,
                     &to_validate,
@@ -305,18 +310,19 @@ impl Interpreter {
                     action: el.action.clone(),
                     env_snapshot: self.capture_env_snapshot(),
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             // RFC-0068 §2: a `Window`, a surface of its own. Its content is
             // lowered with its own `window` in scope; what it is, and when it
             // is open, is the surface level's to say (`render_surfaces`).
-            super::surfaces::WINDOW | super::surfaces::PANEL => {
+            (super::surfaces::WINDOW | super::surfaces::PANEL, _) => {
                 self.lower_window(el, attrs, uid, el_children, known_views)
             }
             // RFC-0017: the `Overlay` escape-hatch. Its children are lowered
             // normally, but the node itself carries them out of the parent flow
             //, the render walk defers them to the overlay layer.
-            "Overlay" => {
+            ("Overlay", _) => {
                 let children = self.lower_members(el_children, known_views);
                 RenderNode::Overlay {
                     attrs,
@@ -331,13 +337,13 @@ impl Interpreter {
             // itself), so they lower to their own nodes carrying their title
             // or label, their reactive attributes and, for an item, its
             // action's structural effect.
-            "MenuBar" | "Menu" | "MenuItem" | "Separator" | "ContextMenu" => {
+            ("MenuBar" | "Menu" | "MenuItem" | "Separator" | "ContextMenu", _) => {
                 self.lower_menu_element(el, attrs, uid, el_children, known_views)
             }
             // Value widgets: resolve bound signal and keep as leaf nodes.
             // `Checkbox` (RFC-0018) joins them: a `bind: Bool` leaf that owns its
             // square-plus-checkmark visual and flips on tap/Space.
-            "Toggle" | "Slider" | "TextField" | "Checkbox" => {
+            ("Toggle" | "Slider" | "TextField" | "Checkbox", _) => {
                 let bound_sig = self.resolve_bind_sig(&attrs);
                 RenderNode::Box {
                     name: el.name.clone(),
@@ -358,7 +364,7 @@ impl Interpreter {
             // literal identity (a `Str`), not a bound signal, only `bind:` names
             // the shared group `var`. Resolve *just* `bind` to the group signal;
             // `value` is read from the attrs at render time.
-            "RadioButton" => {
+            ("RadioButton", _) => {
                 let bound_sig = self.resolve_group_bind_sig(&attrs);
                 RenderNode::Box {
                     name: el.name.clone(),
@@ -378,7 +384,7 @@ impl Interpreter {
             // RFC-0069 §2: an OS view the app declared. The catalog resolved
             // it exactly as it resolves a native view, so this is an element
             // like any other; only its instance lives on the main thread.
-            name if byard_core::render::platform::info(name).is_some() => {
+            (name, Some(contract)) if contract.platform() => {
                 // Views backed by external textures switch out of the
                 // subsurface when rotated, scaled, or shaped-clipped, so those
                 // attributes are composited accurately rather than approximated.
@@ -404,7 +410,11 @@ impl Interpreter {
                         );
                     }
                 }
-                let slot = self.mount_platform_view(name, el.anchor_name.clone(), el.span);
+                let slot = self.mount_platform_view(
+                    name,
+                    el.anchor_name.as_ref(),
+                    std::rc::Rc::new(contract),
+                );
                 RenderNode::Platform {
                     name: el.name.clone(),
                     attrs,
@@ -412,6 +422,7 @@ impl Interpreter {
                     env_snapshot: self.capture_env_snapshot(),
                     slot,
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             // RFC-0039: a package's native view. Reached here because the
@@ -419,8 +430,8 @@ impl Interpreter {
             // its props and events against the entry the package declared), so
             // by this point it is an element like any other, with a Rust
             // implementation behind it instead of an intrinsic.
-            name if byard_core::render::registry::info(name).is_some() => {
-                let slot = self.mount_native_view(name, el.span);
+            (name, Some(contract)) => {
+                let slot = self.mount_native_view(name, el.span, std::rc::Rc::new(contract));
                 // The name an action calls commands through now reaches this
                 // instance (RFC-0070 §4). A `when` branch that is not shown
                 // keeps the `None` slot the declaration recorded.
@@ -428,6 +439,7 @@ impl Interpreter {
                     self.command_targets.insert(
                         uid,
                         super::commands::CommandTarget {
+                            declaration: el.declaration.as_ref().map(std::sync::Arc::clone),
                             view: el.name.clone(),
                             slot: Some(slot),
                             generation: self.native_generation,
@@ -442,6 +454,7 @@ impl Interpreter {
                     env_snapshot: self.capture_env_snapshot(),
                     slot,
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             _ => {
@@ -481,7 +494,10 @@ impl Interpreter {
                     let mut kids = self.lower_members(&el_children[..1], known_views);
                     self.collapse_depth -= 1;
                     self.env.truncate(snap);
-                    kids.extend(self.lower_members(&el_children[1..], known_views));
+                    // The rest are counted after the first, as one list, so
+                    // each keeps its place in the path (RFC-0077 §2).
+                    let first = u32::from(Self::inspect_counts(&el_children[0]));
+                    kids.extend(self.lower_members_from(&el_children[1..], known_views, first));
                     (kids, Some(frac))
                 } else {
                     (self.lower_members(el_children, known_views), None)
@@ -641,9 +657,29 @@ impl Interpreter {
         members: &[Member],
         known_views: &[&str],
     ) -> Vec<RenderNode> {
+        self.lower_members_from(members, known_views, 0)
+    }
+
+    /// [`lower_members`](Self::lower_members), for members that come after
+    /// `first` others of the same parent: each member's place in its
+    /// parent, which is a step of an element's structural path (RFC-0077
+    /// §2), counts from there.
+    pub(super) fn lower_members_from(
+        &mut self,
+        members: &[Member],
+        known_views: &[&str],
+        first: u32,
+    ) -> Vec<RenderNode> {
         let mut nodes = Vec::new();
+        let mut index = first;
         for m in members {
+            let path = self.inspect_member_path(m, index);
+            if Self::inspect_counts(m) {
+                index += 1;
+            }
+            let saved = path.map(|p| std::mem::replace(&mut self.inspect.path, p));
             self.lower_member_into(m, known_views, &mut nodes);
+            self.inspect_restore(saved);
         }
         nodes
     }
@@ -833,13 +869,19 @@ impl Interpreter {
             // [`WhenPool`]) so an untaken recursive branch never lowers; the
             // driver re-reads the condition each frame and expands the taken one.
             Member::When {
-                cond, then, els, ..
+                cond,
+                then,
+                els,
+                span,
+                ..
             } => {
                 let cond_scope = self.bind_value(cond);
+                self.force_new_when(cond_scope, span.start);
                 let env_snapshot = self.capture_env_snapshot();
                 let known_views = self.deferred_views(known_views);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond: cond_scope,
+                    at: Some(span.start),
                     branch_spans: (
                         members_span(then),
                         els.as_deref().map_or(Span::new(0, 0), members_span),
@@ -859,6 +901,7 @@ impl Interpreter {
                     last_take: None,
                     leaving: None,
                 });
+                self.inspect_when_pool(pool);
                 out.push(RenderNode::When {
                     cond: cond_scope,
                     pool,
@@ -874,6 +917,7 @@ impl Interpreter {
                 iter,
                 key,
                 body,
+                span,
                 ..
             } => {
                 let list_scope = self.bind_value(iter);
@@ -919,6 +963,7 @@ impl Interpreter {
                     leaving_since: 0,
                     keyed,
                 });
+                self.inspect_for_pool(pool, *span);
                 out.push(RenderNode::For {
                     pool,
                     list: list_scope,

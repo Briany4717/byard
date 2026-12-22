@@ -60,6 +60,7 @@ Rust. Head and wings are ink (paper on a dark ground) and the light is
 | `assets/brand/byard-icon.svg`, `logo.png` at the root | App icon: always the dark tile, whatever the page theme |
 | `docs/guide/theme/favicon.svg`, `favicon.png` | Favicon: a drawing of its own, with a bigger light and wider gaps |
 | `assets/brand/byld-icon.svg`, `byld-file-*.svg` | The byld language and its files |
+| `assets/brand/glowjar-icon.svg`, `crates/glowjar/assets/icon.png` | Glowjar's app icon: the light in a jar, on the dark tile |
 
 - Use the files as they are. Do not recolour, outline, rotate, animate or
   redraw the mark, and never separate the light from the wings. The motion

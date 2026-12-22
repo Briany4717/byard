@@ -160,3 +160,37 @@ fn every_supported_event_reacts_and_respects_bounds() {
         "change"
     );
 }
+
+#[test]
+fn a_binding_inside_a_handler_hides_the_payload_of_its_name() {
+    let parsed = parse(
+        "View Main() {\n\
+         var trimmed = \"\"\n\
+         var walked = \"\"\n\
+         var given = \"\"\n\
+         Box #[width: 120, height: 120, change(e) => {\n\
+         for e in [\"a\", \"b\"] { walked = walked + e }\n\
+         given = e\n\
+         let e = e.trim()\n\
+         trimmed = \"[\" + e + \"]\"\n\
+         }] {}\n}",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    interp.tick();
+    let mut frame = RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 400.0);
+    let (_, _, rect) = interp.router.handler_rects()[0];
+    let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let typed = Some(InputPayload::Str(" x ".into()));
+    interp.dispatch_events(&[ev(EventKind::Change, center, 0, typed)]);
+    interp.tick();
+    let read = |name: &str| {
+        let var = interp.var_signal(&Symbol::intern(name)).unwrap();
+        interp.peek(var)
+    };
+    assert_eq!(read("walked"), Value::Str("ab".into()));
+    assert_eq!(read("given"), Value::Str(" x ".into()));
+    assert_eq!(read("trimmed"), Value::Str("[x]".into()));
+}

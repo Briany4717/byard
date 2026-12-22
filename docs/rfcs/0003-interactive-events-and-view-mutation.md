@@ -646,9 +646,14 @@ the parent's scissor/clip bounds** (§3.3) so the hit area never invades hidden 
 clipped regions.
 
 Refinements: (a) 44 logical px follows Apple HIG and is themeable (Material uses
-48 dp). (b) Two inflated sibling targets that would overlap are resolved by §7
-topmost/registration order, and inflation is clamped so it does not cross a
-sibling's center. (c) Inflation applies only to elements that registered a
+48 dp). (b) Where inflated targets overlap, §7 topmost/registration order
+decides, except that a grown area never takes a point that lies on another
+target's own rect, unless that target holds the grown one (a row around a small
+button keeps the button's area). The pointer is on that target. As built, the
+area is not trimmed at a sibling's center: the router keeps each grown
+element's own rect and checks it at hit time, which also covers the case the
+parent clamp creates, where the last of a list of short rows has its area moved
+up over the row before it. (c) Inflation applies only to elements that registered a
 listener; static elements never enter the grid. (d) The visual layout is
 untouched, only the invisible touch target grows, so the developer's layout
 stays exactly as authored.

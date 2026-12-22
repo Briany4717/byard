@@ -1,0 +1,9 @@
+// A root view is given the defaults of its parameters.
+//# tap: more
+View Main(label: Str = "root", from: Int = 3, scale: Float = 2, twice: Int = from * 2) {
+    var n = from
+    Column {
+        Text("{label} {n} {twice} {n / scale}")
+        Button("more") => n += twice
+    }
+}

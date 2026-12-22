@@ -235,7 +235,30 @@ pub(super) fn resolve_state_attrs<'a>(
     if state_blocks.is_empty() {
         return std::borrow::Cow::Borrowed(base);
     }
-    // Collect blocks whose full mask is active, tagged with (specificity, order).
+    let matching = matching_blocks(state_blocks, active, remote, holds);
+    if matching.is_empty() {
+        return std::borrow::Cow::Borrowed(base);
+    }
+    let mut resolved = base.to_vec();
+    for (_, idx) in matching {
+        for a in &state_blocks[idx].attrs {
+            override_state_attr(&mut resolved, a.clone());
+        }
+    }
+    std::borrow::Cow::Owned(resolved)
+}
+
+/// The state blocks of `state_blocks` that apply now, as `(specificity,
+/// index)` in the order they overlay the base: lowest specificity first, then
+/// declaration order, so a more specific (or later) block wins on a property
+/// both set. Shared by the paint walk and the inspector, which must agree on
+/// which block set a value.
+pub(super) fn matching_blocks(
+    state_blocks: &[StateBlock],
+    active: crate::interp::events::StyleState,
+    remote: &std::collections::HashMap<u32, crate::interp::events::StyleState>,
+    holds: &dyn Fn(&crate::parser::ast::ViewportCond) -> bool,
+) -> Vec<(u32, usize)> {
     let mut matching: Vec<(u32, usize)> = state_blocks
         .iter()
         .enumerate()
@@ -254,20 +277,9 @@ pub(super) fn resolve_state_attrs<'a>(
             (active.contains(required) && viewport_ok && remote_ok).then_some((spec, i))
         })
         .collect();
-    if matching.is_empty() {
-        return std::borrow::Cow::Borrowed(base);
-    }
-    // Apply lowest-specificity first, then declaration order, so a more specific
-    // (or later) block wins on conflicting properties, the `(spec, idx)` tuples
-    // sort lexicographically.
+    // The `(spec, idx)` tuples sort lexicographically.
     matching.sort_unstable();
-    let mut resolved = base.to_vec();
-    for (_, idx) in matching {
-        for a in &state_blocks[idx].attrs {
-            override_state_attr(&mut resolved, a.clone());
-        }
-    }
-    std::borrow::Cow::Owned(resolved)
+    matching
 }
 
 /// Inserts a state-block attr over the resolved base set, keeping the base's
@@ -463,13 +475,17 @@ impl Interpreter {
         reuse: bool,
     ) {
         use crate::parser::ast::Member;
-        fn scan(members: &[Member], names: &mut Vec<(Symbol, bool, Symbol)>, in_when: bool) {
+        fn scan<'a>(
+            members: &'a [Member],
+            names: &mut Vec<(&'a Symbol, bool, &'a crate::parser::ast::ElementNode)>,
+            in_when: bool,
+        ) {
             for member in members {
                 match member {
                     Member::Element(el) => {
                         if let Some(name) = &el.anchor_name {
-                            if !names.iter().any(|(n, _, _)| n == name) {
-                                names.push((name.clone(), in_when, el.name.clone()));
+                            if !names.iter().any(|(n, _, _)| *n == name) {
+                                names.push((name, in_when, el));
                             }
                         }
                         scan(&el.children, names, in_when);
@@ -501,7 +517,8 @@ impl Interpreter {
             self.command_targets
                 .entry(uid)
                 .or_insert(super::commands::CommandTarget {
-                    view: element,
+                    view: Symbol::intern(element.name.as_str()),
+                    declaration: element.declaration.as_ref().map(std::sync::Arc::clone),
                     slot: None,
                     generation: self.native_generation,
                 });

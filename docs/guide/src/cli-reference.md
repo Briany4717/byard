@@ -18,6 +18,7 @@ byard <COMMAND>
 | [`add`](#byard-add) | Add a dependency, then fetch and lock it |
 | [`get`](#byard-get) | Fetch dependencies and write `byard.lock` |
 | [`publish`](#byard-publish) | Publish a package to a registry |
+| [`controllers`](#byard-controllers) | Write or check `controllers/<Name>.json` descriptor files |
 | [`clean`](#byard-clean) | Remove generated files and caches |
 | [`explain`](#byard-explain) | Say what an error means |
 | [`doc`](#byard-doc) | Write the page of a package from its `///` comments |
@@ -317,6 +318,7 @@ fn main() {
         view.visit(|node| match node {
             native::Node::Text { label, .. } => println!("{label}"),
             native::Node::Button { action, .. } => button = Some(action),
+            _ => {}
         });
         if pass == 0 && let Some(action) = button {
             let _ = view.tap(action);
@@ -334,7 +336,7 @@ or retired ID. `View::state()` exposes the fixed integer slots in mount order. A
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 6 accepts the following constructs.
+Native schema 8 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -376,25 +378,56 @@ Native schema 6 accepts the following constructs.
 - `match` in a value, view body or action uses the same pattern and
   exhaustiveness checks as interpreted code. Payload case patterns bind
   fields for the selected arm. Literal patterns can test integers, strings
-  and absent values where the checker accepts them. An action arm can be a
-  direct assignment. A brace callback used as an arm is rejected.
+  and absent values where the checker accepts them. An action arm is a
+  statement, or several in braces.
 - Components with scalar or record arguments and bindings, `when` branches,
   `Text` and `Button`. Each statically mounted component has independent
   state. Components and their nested components can also declare state inside
-  a keyed loop. Inserting or reordering rows preserves every retained key's
-  state. Removing or changing a key drops its state, and reintroducing that
-  key creates fresh state. State initializers use constant expressions.
-  Stateful mounts and row buttons need an unconditional mount site. Nested
-  loops are unsupported in native views.
-- A row button can update its component state and write a parent list element
-  by binding the parent list and passing the loop index to the component.
-  For example, call `Editor(i, bind rows: rows)` from
-  `for i, item in rows key item.id` and write `rows[i].count += 1`
-  in the editor's button action.
+  `when`/`else`, inside keyed `for` loops, and in combinations of both, at any
+  nesting depth. `when` branches initialize lazily on first entry and keep
+  their state while hidden (matching the interpreter), while hiding a branch
+  removes it from the rendered tree and makes presses on its buttons return
+  `None`. Inserting or reordering keyed rows preserves every retained key's
+  state and its inner loops and branches. Removing or changing a key drops its
+  state (including nested loops and branches inside that row), and
+  reintroducing that key creates fresh state. State initializers may read
+  parameters, earlier state, `let` bindings and pure file-level functions;
+  they run once at mount and do not follow later changes. Nested keyed `for`
+  loops are supported at any depth over lists of scalars or records, including
+  an inner list that is a field of the outer item; inner keys are scoped to
+  their outer row.
+- A button inside a keyed row, a `when` branch or a container can update its
+  own component state, a parent component's state, and a bound parent list
+  element (for example, calling `Editor(i, bind rows: rows)` from
+  `for i, item in rows key item.id` and writing `rows[i].count += 1`). A press
+  on an unmounted or retired button returns `None`.
 - Button assignments (including whole-record assignments, record field writes,
   whole-list assignments and list element writes), float `+=` and `-=`,
   integer increments, decrements, local bindings, conditional blocks and named
-  actions without parameters. (`++` and `--` on floats are rejected.)
+  actions, with or without parameters. (`++` and `--` on floats are rejected.) A
+  `let` of the view that an action reads after it wrote what the `let` comes from
+  has its new value, as in the interpreter; a value bound by `when let` stops the
+  build if it is read so.
+- Callback parameters of components: `done: Fn()`, `pick: Fn(Int, Str)` and
+  `label: Fn(Int) -> Str`, with a default (`= {}`, `= none`, a lambda) or
+  without. A call gives one by its name, as braces, a lambda, a named action,
+  another callback, handed on through any number of components, or `none`. Any
+  action the backend compiles can run it: buttons, field handlers, `on mount`,
+  `on unmount` and timers, as often as it is called, between writes and inside
+  `if`. It reads and writes the names of the view that wrote it (state, `bind`
+  parameters, constants, `let`s, the row or the route around the call, the state
+  of a covered screen) as they are when it runs, and its writes, `changed` and
+  `overflow` are those of the same code written in the caller. A callback that
+  only works out a value can be called wherever a value is accepted; one that
+  also runs an action gives its value to a `let` or a plain variable by itself
+  (`let x = pick(1)`, `total += pick(1)`). Each call is compiled as the code of
+  the callback in its place, so the module holds no closures, and a callback
+  nothing calls leaves no code. Which callback a component gets has to be known
+  when the module is made: one kept in state, a list or a record, chosen by a
+  condition (`n > 0 ? up : down`) or passed down a recursive component stops the
+  build with an `error[aot]` diagnostic, and so does a callback that takes a
+  callback or runs itself. Give one that decides instead,
+  `{ if n > 0 { up() } else { down() } }`.
 - Lists of integers, floats, booleans, strings or supported records as `var`
   state, `let` constants, component parameters (including `bind`) and pure
   file-level helper parameters and return values. Constant literal lists borrow
@@ -415,12 +448,53 @@ Native schema 6 accepts the following constructs.
   when state changes (comparing float bit patterns so `-0.0` updates `0.0`) and
   preserving no-op and overflow rules. Keep keys unique and use noninteractive
   content inside loops.
+- List methods that take a lambda: `map`, `filter`, `find`, `any`, `all`,
+  `count`, `sortBy`, `flatMap` and `reduce`, over items of any supported kind
+  (integers, floats, booleans, strings, enums, optional values and records),
+  wherever a value is accepted: in text, in conditions, as the list of a keyed
+  `for`, as an argument of a component or a helper, and in an action. They chain,
+  and a lambda can read state, constants, component parameters, pure helpers and
+  the items of the lambdas around it; a parameter hides an outer name. A method
+  reads its list in place, through the `filter`s written before it, and copies
+  only the items its result holds. Arithmetic, indexing and overflow inside a
+  lambda follow the same rules as outside one: `total += xs.map(f).sum()` sets
+  `update.overflow` when the `+=` overflows, and any other value wraps in 2026
+  and saturates in 2027. A `sortBy` key must be a value that is never `none`, and
+  not an enum with fields in some cases only. The result of a `reduce` is of the
+  type it starts from, a `Float` when it starts from an `Int` and adds decimals,
+  or an optional when its lambda may give nothing. Here a lambda that runs an
+  action, a function given by name (`xs.map(double)`) and `groupBy`, which gives
+  a map, stop the build, as does a lambda that is neither for a list method nor a
+  callback.
+- Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
+  emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
+  `Node::Slider` and driven through `View::input(Input::...)`. Each control
+  requires a `bind` (or `value`) pointing to writable view state, component
+  state inside a keyed `for` loop or `when` branch, a record field of writable
+  state, or a component's `bind` parameter; any other target fails strictly with
+  `error[aot]`. Inputs for unmounted, retired or disabled controls return
+  `None`. `TextField` takes a `Str` bind, `placeholder`, `disabled`, `width`,
+  `height`, `size`, `color`, and `input`/`change`/`submit` handlers (with an
+  optional payload name bound to the current `Str` value); multiline attributes
+  (`lines`, `min_lines`, `max_lines`) are rejected. `Toggle` takes a `Bool`
+  bind, `disabled`, `width`, `height` and `bg`. `Checkbox` adds `indeterminate`
+  and `color`. `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
+  `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
+  to `step` (or 3 decimal places without one), matching the interpreter.
+  `CodeEditor`, `RadioButton` and any unsupported control attribute stop the
+  build with an `error[aot]` diagnostic. The native window host reuses
+  `byard_core::edit` for text field focus, typing, caret, selection, clipboard,
+  IME composition and commit, Backspace/Delete/arrows/Home/End, Space/click for
+  toggles and checkboxes, drag/arrow keys for sliders, and exposes matching
+  accessibility roles, values and actions while staying idle when nothing
+  changes.
 - Layout containers `Column`, `Row` and `Box`, nested to any depth and mixed
   with `Text`, `Button`, `Spacer`, `when`, `for` and components. The generated
-  visitor streams `Node::Open`, `Node::Close`, `Node::Spacer`, `Node::Text` and
-  `Node::Button`; every node carries a plain-data `Props` value. Container
-  properties are `width`, `height`, `gap`, `p`/`padding` and `pt`, `pr`, `pb`,
-  `pl`, `m`/`margin` and `mt`, `mr`, `mb`, `ml`, `mx`, `my` (single lengths, not
+  visitor streams `Node::Open`, `Node::Close`, `Node::Spacer`, `Node::Text`,
+  `Node::Button`, `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
+  `Node::Slider`; every node carries a plain-data `Props` value. Container
+  properties are `width`, `height`, `gap`, `p` and `pt`, `pr`, `pb`,
+  `pl`, `m` and `mt`, `mr`, `mb`, `ml`, `mx`, `my` (single lengths, not
   tuples), `align` (`start`, `center`, `end`, `stretch`), `justify` (`start`,
   `center`, `end`, `between`, `around`, `evenly`), `grow` (integer), `basis`,
   `direction` (`row` or `column`), `bg` (an integer color) and `radius` (one
@@ -432,12 +506,62 @@ Native schema 6 accepts the following constructs.
   measured; an unsized label is sized from its character count).
   `wrap`, `row_gap`, `opacity`, animated values, tuple lengths and every other
   property stop the build with an `error[aot]` diagnostic.
+- Lifecycle effects (`on mount => …`, `on unmount => …`), timers (`every D => …`,
+  `after D => …`) and the local clock (`now()`). Lifecycle blocks and timers
+  work in the root view, in components, in `when` branches and in keyed `for`
+  rows. `on mount` runs in source/mount order inside the same turn as its scope
+  appears, so state it writes is visible immediately. `on unmount` runs once
+  with the scope's state, row item and row index as they were when the scope
+  left; a keyed row that only moves fires neither. Timer durations are numeric
+  expressions evaluated when the scope mounts; a dynamic duration of zero or
+  less is not armed, and a literal `0ms` fails strictly. Timers follow the
+  caller's monotonic clock via `View::next_wake() -> Option<u64>` and
+  `View::advance(now_ms: u64) -> Option<Update>`, never reading real time or
+  spawning a thread. `every` drifts to `now_ms + period_ms` after a late tick
+  or a large advance rather than bursting, matching the interpreter's test
+  clock. Closing a `when` branch or removing a keyed row cancels its timers and
+  ignores late ticks; reopening starts fresh. `now()` is allowed only inside
+  actions and returns local ISO text (`YYYY-MM-DDTHH:MM:SS`) from a
+  caller-supplied clock (`View::with_wall_clock`, `View::set_wall_clock`,
+  `View::with_clock`, `View::set_clock`); the generated module stays `std`-only.
+  The native window host feeds `now()` from the system local wall clock and
+  sleeps until `next_wake()` (staying idle with no deadline when no timer is
+  mounted). `nowUtc()`, streams, controller calls, `on key`, `on open`,
+  `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
+  `on leave`, `shortcut` and every other member stop the build with an
+  `error[aot]` diagnostic.
+- Navigation containers `NavStack(path: …)` with `route "pattern" {|params| … }`
+  and `NavHost(active: …)` with `tab "name" { … }`, including nesting inside
+  components, `when` branches and tabs. Direct writes to the driving `var`,
+  `navigate(var, path)`, `replace(var, path)` and `back(var)` (including
+  `if back(var)` and `let ok = back(var)`) match the interpreter. Route patterns
+  support literal segments, `:name` parameters (available as `params` and
+  `route.params`) and trailing `*` wildcards in declaration order, with
+  `route.path` set to the concrete path. An unmatched path keeps showing the
+  last matched route. Each live stack entry or visited tab preserves its own
+  state while covered and unmounts its lifecycle effects and timers while off
+  screen; popping or replacing discards an entry, runs its `on unmount` once
+  with its state, stops its timers and mounts fresh on the next visit.
+  `max_depth` accepts an integer literal on `NavStack` (default `10`, `0`
+  disables) and reflects the current path back when a push is refused.
+  A native view switches screens at once, so the container has to say
+  `transition: none`: left out, a `NavStack` slides and a `NavHost` fades. Layout
+  and paint container properties are supported; any other `transition`,
+  `swipe_back`, `gestures`, `deep_link`, `on open`, `route_change`, `max_depth`
+  on `NavHost`, non-literal `max_depth` and any other unsupported property fail
+  with an `error[aot]` diagnostic naming what to remove. The native window host
+  clears focus and any active IME preedit when a text field leaves the screen.
 
-This backend still lacks nested keyed loops, stateful components inside `when`, non-constant component `var` initializers, grids, scroll views, stacks, recursive and
-uninstantiated generic types, contexts, maps, sets, lambda list methods (`map`, `filter`,
-`reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
-navigation, async effects, streams and multiple surfaces.
-Some list methods require concrete scalar or record elements. In a list
+This backend still lacks grids, scroll views, stacks, recursive and
+uninstantiated generic types, contexts, maps, sets, lists of lists (`chunk`),
+anonymous shapes (`enumerate`, `zip`), controllers,
+transitions, edge swipe, deep links, `nowUtc()`, async I/O, streams and multiple surfaces.
+Some list methods that take no lambda require concrete scalar or record
+elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
+whole number where the checker does not know the type of the value read
+(`xs.max() / 2`), which only the running program can tell, so such an operation
+stops the build unless one side is surely a decimal: write `xs.max() / 2.0`, or
+name the value with its type, `let top: Float = xs.max() ?? 0`. In a list
 literal, write an expression that produces an absent item, such as
 `present ? value : none`. A bare `none` item is a text token in Byld.
 In edition 2027, write payload constructor fields in declaration order if
@@ -515,6 +639,26 @@ flag to skip it.
 
 Without either, it stops and says to pass `--registry` or set `BYARD_REGISTRY`.
 
+## `byard controllers`
+
+```text
+byard controllers [OPTIONS] [PATH]
+```
+
+Writes or checks `controllers/<Name>.json` descriptor files for the Rust controllers registered
+by the project. See [controller descriptors](rust-controllers.md#controller-descriptors).
+
+The project directory must contain a `Cargo.toml`. The command runs `cargo run` in debug mode
+with `BYARD_DESCRIBE` set to a temporary directory. In debug builds only, `App::run` and
+`App::shot` write each described controller's JSON and exit before the engine, window or any
+controller method runs.
+
+| Argument or flag | |
+|------------------|-|
+| `[PATH]` | The project directory or `byard.toml`. Defaults to the current project. |
+| `--check` | Writes nothing. Lists missing or out-of-date files under `controllers/` and exits 1 if there are any. |
+| `--bin <NAME>` | Selects the binary target to run when the Cargo package has more than one. |
+
 ## `byard clean`
 
 ```text
@@ -570,10 +714,17 @@ an error that suggests the closest one.
 | `[assets.vectors]` | Icons to bake that no literal names | `byard build` above |
 | `[http]`, `[http.hosts]` | Where requests go | [Data and I/O](data-and-io.md) |
 | `[native_views.Name]` | Elements the Rust half draws | [Native views](rust-native-views.md) |
+| `[platform_views.Name]` | OS views the app hosts | [Platform views](rust-platform-views.md) |
 | `[bundle]` | `name`, `id`, `version`, and for Linux `categories`, `summary`, `license` | [Shipping](shipping.md) |
 | `[dev]` | `frame_budget`, `hud`, `statusline` | [The dev loop](dev-loop.md) |
 | `[lints]` | `unused-variable`, `unused-parameter`, `unused-view`, `untyped-reply`, each `"warn"` or `"allow"` | `byard check` above |
 
 An unknown key is an error that names it and suggests the closest known one, at the top level and inside
 `[project]`, `[package]`, `[assets]`, `[theme]` (and `[theme.color]`), `[dependencies]`, `[dev]`, `[http]`,
-`[bundle]`, `[lints]` and `[native_views]`.
+`[bundle]`, `[lints]`, `[native_views]` and `[platform_views]`.
+
+Native and platform view declarations belong to the project that declares them.
+Two projects open in the same editor can give `WebView` different properties,
+events and commands. Save `byard.toml` to replace the declarations in a running
+`byard dev` session. The app uses its registered Rust views and reports a
+mismatch with the manifest at startup.

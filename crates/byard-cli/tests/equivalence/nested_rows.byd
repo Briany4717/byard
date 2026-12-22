@@ -1,0 +1,35 @@
+// Loops in loops: an inner key is known by the outer row it is in.
+//# tap: Turn
+//# tap: x0
+//# tap: Turn
+//# tap: Shorter
+type Group = { name: Str, tags: List<Str> }
+
+View Main() {
+    var groups: List<Group> = [
+        { name: "one", tags: ["x", "y"] },
+        { name: "two", tags: ["x"] },
+        { name: "none", tags: [] },
+    ]
+    Column {
+        Button("Turn") => groups = groups.reverse()
+        Button("Shorter") => groups = groups.map(g => { ..g, tags: g.tags.reverse().take(1) })
+        for g, group in groups key group.name {
+            Column {
+                Text("{g} {group.name} {group.tags.len}")
+                for t, tag in group.tags key tag {
+                    Tag(tag, place: g * 10 + t)
+                    for n in [1, 2] key n {
+                        when n > t { Text("{group.name}.{tag}.{n}") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+View Tag(name: Str, place: Int) {
+    var uses = 0
+    Button("{name}{uses}") => uses += 1
+    Text("at {place}")
+}

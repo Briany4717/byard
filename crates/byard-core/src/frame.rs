@@ -1979,6 +1979,11 @@ pub struct RenderFrame {
     /// nobody stamped, which is what a frame that builds no tree looks like.
     access_wanted: bool,
 
+    /// Whether an inspect tool watches the app, so the producer should record
+    /// the frame's elements (RFC-0077 §3). Stamped by the relay like
+    /// [`access_wanted`](Self::access_wanted), from one relaxed load.
+    inspect_wanted: bool,
+
     /// The `drag_region` elements of this frame, in paint order (RFC-0073
     /// §1). Empty unless the program uses one, so a program that does not
     /// pays nothing.
@@ -2350,6 +2355,13 @@ impl RenderFrame {
         self.access_wanted = wanted;
     }
 
+    /// Records whether an inspect tool watches the app (RFC-0077 §3), which is
+    /// the producer's cue to record this frame's elements. The relay calls it
+    /// when it hands a frame out; a headless run sets it to ask for a record.
+    pub fn set_inspect_wanted(&mut self, wanted: bool) {
+        self.inspect_wanted = wanted;
+    }
+
     /// Records one `drag_region` element of this frame (RFC-0073 §1), in paint
     /// order.
     pub fn push_drag_region(&mut self, region: HitRegion) {
@@ -2389,6 +2401,13 @@ impl RenderFrame {
     #[must_use]
     pub const fn access_wanted(&self) -> bool {
         self.access_wanted
+    }
+
+    /// Whether the producer should record this frame's elements for an
+    /// inspect tool (RFC-0077 §3).
+    #[must_use]
+    pub const fn inspect_wanted(&self) -> bool {
+        self.inspect_wanted
     }
 
     /// Starts this frame's accessibility tree and returns it, empty, for the
@@ -2468,6 +2487,7 @@ impl RenderFrame {
         self.surrounding = None;
         self.pointer_cursor = crate::platform::CursorIcon::Default;
         self.access_wanted = false;
+        self.inspect_wanted = false;
         self.drag_regions.clear();
         self.press_regions.clear();
         if let Some(tree) = self.access.take() {

@@ -4,7 +4,6 @@
 //! Skips when the machine has no GPU adapter, which is the only way the
 //! command itself can fail on a valid project.
 
-#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -614,4 +613,146 @@ fn package_font_leaves_unstyled_text_alone() {
         first(&render(base, &omega(&plain)).unwrap())
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A project with two previews of one view, the second of which makes a call
+/// it does not answer.
+fn previews_project(tag: &str) -> PathBuf {
+    let dir = scratch_named(tag);
+    std::fs::write(
+        dir.join("byard.toml"),
+        "[project]\nname = \"badges\"\nentry = \"main.byd\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.byd"),
+        "View Main() { Badge(label: \"x\") }\n\
+         View Badge(label: Str) {\n    inject Http as http\n    var state = \"idle\"\n    \
+         on mount => { http.get(\"https://example.com\") ok r => { state = \"done\" } }\n    \
+         Box #[bg: 0xE8543F, width: 40, height: 20] { Text(\"{label} {state}\") }\n}\n\
+         preview \"sale\" #[size: (200, 100), scheme: dark] { Badge(label: \"Sale\") }\n\
+         preview \"new\" { Badge(label: \"New\") }\n",
+    )
+    .unwrap();
+    dir
+}
+
+fn shot(args: &[&std::ffi::OsStr]) -> Option<(bool, String)> {
+    let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .arg("shot")
+        .args(args)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (!text.contains("no GPU adapter")).then_some((out.status.success(), text))
+}
+
+#[test]
+fn previews_writes_one_picture_per_preview_at_its_own_size() {
+    let dir = previews_project("-previews");
+    let out = dir.join("pictures");
+    let Some((ok, text)) = shot(&[
+        dir.as_os_str(),
+        "--previews".as_ref(),
+        out.as_os_str(),
+        "--scale".as_ref(),
+        "1".as_ref(),
+    ]) else {
+        return;
+    };
+    assert!(ok, "{text}");
+    let sale = image::open(out.join("Badge/sale.png")).unwrap();
+    assert_eq!((sale.width(), sale.height()), (200, 100));
+    let new = image::open(out.join("Badge/new.png")).unwrap();
+    assert_eq!((new.width(), new.height()), (440, 880), "the default size");
+    // The call nothing answered is told, at the call.
+    assert!(
+        text.contains("main.byd:5:19: not run in preview `Badge/sale`: Http.get"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn preview_draws_one_and_size_wins_over_its_own() {
+    let dir = previews_project("-preview");
+    let png = dir.join("one.png");
+    let Some((ok, text)) = shot(&[
+        dir.as_os_str(),
+        "--preview".as_ref(),
+        "Badge/sale".as_ref(),
+        "--size".as_ref(),
+        "120x60".as_ref(),
+        "--scale".as_ref(),
+        "1".as_ref(),
+        "-o".as_ref(),
+        png.as_os_str(),
+    ]) else {
+        return;
+    };
+    assert!(ok, "{text}");
+    let img = image::open(&png).unwrap();
+    assert_eq!((img.width(), img.height()), (120, 60));
+    // A preview that is not there names the ones that are.
+    let (ok, text) = shot(&[
+        dir.as_os_str(),
+        "--preview".as_ref(),
+        "Badge/sal".as_ref(),
+        "-o".as_ref(),
+        png.as_os_str(),
+    ])
+    .expect("the address is looked up before a GPU is opened");
+    assert!(!ok);
+    assert!(text.contains("Badge/sale"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// RFC-0077 §7 on a real project: `byard shot --previews` on Stockroom
+/// writes one picture for each `preview` its sources declare, with none of
+/// its Rust, since a preview runs none of the app's controllers.
+#[test]
+fn the_inventory_example_draws_one_picture_per_preview() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inventory");
+    let declared: usize = std::fs::read_dir(project.join("src"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "byd"))
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("preview \""))
+                .count()
+        })
+        .sum();
+    assert!(declared >= 4, "Stockroom has {declared} previews");
+    let out = scratch_named("-inventory-previews");
+    let Some((ok, text)) = shot(&[
+        project.as_os_str(),
+        "--previews".as_ref(),
+        out.as_os_str(),
+        "--scale".as_ref(),
+        "1".as_ref(),
+    ]) else {
+        return;
+    };
+    assert!(ok, "{text}");
+    let mut pictures = Vec::new();
+    for view in std::fs::read_dir(&out).unwrap() {
+        for picture in std::fs::read_dir(view.unwrap().path()).unwrap() {
+            pictures.push(picture.unwrap().path());
+        }
+    }
+    assert_eq!(pictures.len(), declared, "{pictures:?}");
+    for view in ["Tile", "Pill", "Chip", "ProductList"] {
+        assert!(
+            pictures.iter().any(|p| p.parent().unwrap().ends_with(view)),
+            "no picture of {view}: {pictures:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(out);
 }

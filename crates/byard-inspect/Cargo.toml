@@ -1,0 +1,53 @@
+[package]
+name = "byard-inspect"
+description = "The inspect server of a running Byard app: a local endpoint only the same user can open, speaking the inspect protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+byard-core.workspace = true
+byard-inspect-protocol.workspace = true
+rustc-hash.workspace = true
+# The values of view state and calls (RFC-0077 §5), which the protocol
+# carries as JSON.
+serde_json.workspace = true
+# The server runs a current-thread runtime on a thread of its own: one task
+# per connection's reads and writes, so a client that stops reading waits on
+# its own task and nothing else.
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+
+# The user's uid, for the directory's owner and every peer's.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
+# The pipe's security descriptor: the current user's SID, from the process
+# token, as an SDDL string.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# The tests that drive a real app headless, as `byard dev` would, with a
+# client attached.
+byard-compiler.workspace = true
+byard-project.workspace = true
+# The cost test reads its ceiling from ci/budgets.toml.
+toml.workspace = true
+
+# A test that connects as another user (when it runs as root) takes that
+# user's identity on one thread.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["thread"] }
+
+[lints]
+workspace = true

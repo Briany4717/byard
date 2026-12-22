@@ -60,7 +60,7 @@ warning[AnchorToText]: `anchor_to: "label"` is looked up among every `as` in the
 
 ## ArgumentTypeMismatch
 
-An argument of a user-`View` call does not have the type the callee declares for that parameter.
+An argument of a user-`View` call does not have the type the callee declares for that parameter. For a controller with a descriptor that is each field of the argument too, and the range of an integer literal.
 
 ```byld,fails
 View Bar(w: Int) { Text("{w}") }
@@ -73,7 +73,7 @@ error[ArgumentTypeMismatch]: parameter `w` of view `Bar` is a `Int`, but this is
 
 ## ArityMismatch
 
-A built-in element received the wrong number of positional `(...)` content arguments.
+A built-in element received the wrong number of positional `(...)` content arguments, or a `fn`, a method or a call to a built-in capability (`http.get(url)`) the wrong number of arguments. A controller call may omit its last parameter when that parameter is optional.
 
 ```byld,fails
 View Main() {
@@ -425,7 +425,7 @@ error[ContextFieldNeedsDefault]: field `current` of context `Tabs` needs a defau
 
 ## ControllerCallFailed
 
-A controller call failed and its call site wrote no `err` arm. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure.
+A controller call failed and its call site wrote no `err` arm, with an `ok` arm or with no arms at all. Write `err e => {}` when a failure does not matter. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure.
 
 ## DashOnFusedStroke
 
@@ -620,6 +620,23 @@ View Main() { Card(1, 2) }
 
 ```diagnostic
 error[DuplicateParam]: view `Card` declares the parameter `a` more than once: rename or remove one of them
+```
+
+## DuplicatePreview
+
+Two previews of one view share a name. A preview's address is the view's
+name and its own, `View/name`, and `byard shot --preview` picks one preview by
+it, so two of one address would leave it to chance which one is drawn.
+
+```byld,fails
+View Main() { Badge(label: "new") }
+View Badge(label: Str) { Text(label) }
+preview "short" { Badge(label: "New") }
+preview "short" { Badge(label: "Sale") }
+```
+
+```diagnostic
+error[DuplicatePreview]: two previews are named `Badge/short`: give one of them another name
 ```
 
 ## DuplicateProvide
@@ -912,6 +929,25 @@ View Main() {
 error[InvalidAnimation]: `every 0ms` never fires: a timer needs a duration above zero, such as `every 1s`
 ```
 
+## InvalidAnswerPattern
+
+An `answer` clause matches each argument of the call it answers with `_`,
+which matches anything, or with a literal it is compared to. A name, or any
+other expression, would read as a binding or a computation, and an answer
+does neither.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "loaded" {
+    answer Http.get(url) => ok("[]")
+    Main()
+}
+```
+
+```diagnostic
+error[InvalidAnswerPattern]: an `answer` matches an argument with `_` or a literal (a number, a text without `{ }`, `true` or `false`)
+```
+
 ## InvalidAttributeCombination
 
 Two attributes of one element that disagree, or one that means nothing without another: `row_gap` without `wrap`, `overflow` without `max_lines`, `lines` with `min_lines`.
@@ -936,6 +972,36 @@ View C() {
 
 ```diagnostic
 error[InvalidGridTemplate]: `1fr bogus` is not a valid grid template; use `Nfr`, a number (px), `auto`, or `repeat(N, <track>)` separated by spaces
+```
+
+## InvalidPreviewAttribute
+
+A preview attribute whose value is not of the form it takes. `size` takes
+two whole numbers of logical pixels, `size: (390, 844)`, and `scheme` takes
+`light` or `dark`.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "flat" #[size: (0, 400)] { Main() }
+```
+
+```diagnostic
+error[InvalidPreviewAttribute]: a preview's `size` is written `size: (width, height)`, two whole numbers of logical pixels from 1 to 16384
+```
+
+## InvalidPreviewName
+
+A preview's name is part of its address, `View/name`, which a person types
+after `byard shot --preview`, so it is plain text: not empty, and with no
+`{ }` interpolation in it.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "" { Main() }
+```
+
+```diagnostic
+error[InvalidPreviewName]: a preview's name is plain text that is not empty, with no `{ }` in it, because `byard shot --preview` finds it by it
 ```
 
 ## InvalidRoutePattern
@@ -1355,6 +1421,22 @@ View Main() {
 error[NestingTooDeep]: nested more than 256 levels deep: move the inner part into a `let`, a `fn` or a view of its own
 ```
 
+## NeverNone
+
+`?.` was written before a method of something that is never nothing: a controller handle or an element's `as` name. `a?.m()` calls `m` only when `a` holds a value, and these always do, so the `?` would read as a test that cannot fail. Drop it and call the method directly.
+
+```byld,fails
+View Main() {
+    var q = ""
+    TextField #[bind: q] as field
+    Button("Find") => field?.focus()
+}
+```
+
+```diagnostic
+error[NeverNone]: `field` is an element's name and is never nothing: drop the `?` and write `field.focus(…)`
+```
+
 ## NonDataCommandArg
 
 A command was given a signal, a callback or another handle. Only data crosses to a native view, as only data crosses to a controller: pass the value, not the thing holding it.
@@ -1642,6 +1724,23 @@ View Main() {
 
 ```diagnostic
 error[PredicateNotBool]: this predicate must evaluate to `Bool`
+```
+
+## PreviewCallCount
+
+A preview draws one view call, written after its `answer` clauses. One with
+none draws nothing, and one with two would be two pictures under one address.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "twice" {
+    Main()
+    Main()
+}
+```
+
+```diagnostic
+error[PreviewCallCount]: a preview draws one view call, and this one has 2: write a preview for each, or put them in a view and preview that
 ```
 
 ## PrivateName
@@ -1965,7 +2064,7 @@ error[TypeArgumentCount]: `Page` takes 1 type argument (`T`), and this gives 0: 
 
 ## TypeMismatch
 
-A binary operator was applied to incompatible operand types: e.g. `1 < "a"`, ordering (`<`) on a `List`/`Record`, or a `+` between a `Str` and a `List`.
+A binary operator was applied to incompatible operand types: e.g. `1 < "a"`, ordering (`<`) on a `List`/`Record`, or a `+` between a `Str` and a `List`. The result of a described controller method must fit its use, including a cast or a preview answer.
 
 ```byld,fails
 View Main() {
@@ -1991,7 +2090,7 @@ View Main() {
 ```
 
 ```diagnostic
-warning[UncheckableInject]: `Greeter` is not an ambient value here; it must be a controller the Rust half registers with `App::provide`, which this check cannot see
+warning[UncheckableInject]: `Greeter` is not an ambient value here; it must be a controller the Rust half registers with `App::provide`, which this check cannot see until `byard controllers` describes it
 ```
 
 ## UnexpectedChar
@@ -2076,6 +2175,43 @@ View Main() {
 error[UnknownAnimation]: unknown animation curve `sprang` (did you mean `spring`?)
 ```
 
+## UnknownAnswerController
+
+An `answer` clause names a controller that no view of the program injects
+and that is not one of the framework's capabilities (`Http`, `Json`, `Store`,
+`System`). Nothing would ever call it, so the answer would never be given.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "sunny" {
+    answer Weather.today() => ok(21)
+    Main()
+}
+```
+
+```diagnostic
+error[UnknownAnswerController]: `answer` names `Weather`, which no view of this program injects and which is not a capability
+```
+
+## UnknownAnswerMethod
+
+An `answer` clause names a method the capability does not have. The methods
+of a capability are known, so a misspelled one is told here rather than left
+as an answer nothing asks for. (The methods of an app's own controllers are
+written in Rust, and are not checked.)
+
+```byld,fails
+View Main() { Text("hi") }
+preview "loaded" {
+    answer Http.fetch(_) => ok("[]")
+    Main()
+}
+```
+
+```diagnostic
+error[UnknownAnswerMethod]: `Http` has no method `fetch` to answer
+```
+
 ## UnknownAttribute
 
 A built-in element did not recognize an attribute name (never silently ignored).
@@ -2136,7 +2272,7 @@ error[UnknownContext]: `Nope` is not a context: declare it with `context Nope { 
 
 ## UnknownControllerMethod
 
-A controller call names a method the controller does not have. It is found when the program runs, when the reply says so: the language does not know the app's Rust types ahead of time.
+A controller call names a method the controller does not have. With a descriptor the checker suggests the closest declared name. Check the spelling in the call or preview and run `byard controllers` after changing the interface. This is a warning through edition 2026 and an error from 2027.
 
 ## UnknownEnumCase
 
@@ -2151,9 +2287,28 @@ View Main() { Text("{V.tonl}") }
 error[UnknownEnumCase]: enum `V` has no case `tonl` (did you mean `tonal`?)
 ```
 
+## UnknownErrorKind
+
+The literal compared with an error's `kind` names neither a failure of this method nor a boundary failure. This is a warning in every edition. Here the spelling is `invalid_json`.
+
+```byld,fails
+View Main() {
+    inject Json as json
+    var failed = false
+    on mount => {
+        json.parse("bad") err e => { failed = e.kind == "invalid_jsn" }
+    }
+    Text("{failed}")
+}
+```
+
+```diagnostic
+warning[UnknownErrorKind]: this method has no error kind `invalid_jsn`
+```
+
 ## UnknownField
 
-A record type has no field of that name: `place.nmae` where `place` is a `Place`.
+A record type has no field of that name: `place.nmae` where `place` is a `Place`. Controller answers expose the fields in the descriptor. An error also has `kind` and `message`.
 
 ```byld,fails
 View Main() {
@@ -2186,7 +2341,7 @@ A selective import or qualified reference named a `View` the package does not ex
 
 ## UnknownMethod
 
-A method call named a method the receiver type does not have; the message suggests the closest one.
+A method call named a method the receiver type does not have; the message suggests the closest one. The handle of a built-in capability (`Http`, `Json`, `Store`, `System`) is checked too; the handle of an app's own controller is not, because its methods are Rust.
 
 ```byld,fails
 View Main() {
@@ -2237,6 +2392,20 @@ View Main() {
 
 ```diagnostic
 error[UnknownParam]: `Text` has no argument `nope`: its attributes go in `#[ … ]`, as in `Text(…) #[nope: …]`
+```
+
+## UnknownPreviewAttribute
+
+An attribute a preview does not take. A preview takes `size`, the size it
+is drawn at, and `scheme`, light or dark.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "night" #[theme: dark] { Main() }
+```
+
+```diagnostic
+error[UnknownPreviewAttribute]: a preview has no attribute `theme`; it takes `size` and `scheme`
 ```
 
 ## UnknownShapeCommand

@@ -42,6 +42,9 @@ jobs:
   check:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A test that hangs fails its job here, with its log, rather than holding
+    # a runner for GitHub's six hours. Windows, the slowest, takes 45 minutes.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -70,14 +73,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libgl1-mesa-dri mesa-vulkan-drivers
 
       # `--locked` on every cargo invocation that resolves. The lockfile is
       # committed, so a build that needs to change it is a build whose inputs
       # nobody chose. CI must refuse it rather than quietly resolve something
       # newer than what was reviewed.
       - name: test
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
 
       # The resource budgets in ci/budgets.toml (RFC-0046) that are tests, run
       # again with their output shown, which a passing test does not give:
@@ -85,9 +88,9 @@ jobs:
       # this log before it is gone. They already ran, and passed or failed,
       # in `test` above. The first-frame and Stockroom times are only held on
       # Linux, where their ceilings were measured.
-      # Stockroom's timed test is `#[ignore]`d in the run above (a time flakes
-      # while the suite loads every core), so this is the only place it runs:
-      # `--ignored` selects it alone.
+      # The tests of a time are `#[ignore]`d in the run above (a time flakes
+      # while the suite loads every core), so this is the only place they run:
+      # `--ignored` selects them alone.
       #
       # Both commands are exactly the `cargo test` above, with the tests
       # picked by their full names after `--`. On Linux, a cargo command that
@@ -97,25 +100,66 @@ jobs:
       # same command cannot build anything new, so the step takes seconds:
       # each test binary starts, and runs only the test named. A name that
       # matches nothing would pass while measuring nothing, so each command
-      # must have run both of its tests.
+      # must have run every test it names.
       - name: budgets (measured against their ceilings)
         if: runner.os == 'Linux'
         run: |
           set -o pipefail
           run() {
+            expected="$1"
+            shift
             cargo test --locked --workspace -- --nocapture --exact "$@" 2>&1 | tee budgets.log
             # What the tests print lands between a test's name and its `ok`,
             # so the passes are counted from each binary's summary line.
             ran="$(grep -oE 'test result: ok\. [0-9]+ passed' budgets.log | awk '{s += $4} END {print s + 0}')"
-            if [ "$ran" -ne 2 ]; then
-              echo "::error title=Budgets::ran $ran of the 2 budget tests named; one was renamed or moved, so name it again here"
+            if [ "$ran" -ne "$expected" ]; then
+              echo "::error title=Budgets::ran $ran of the $expected budget tests named; one was renamed or moved, so name it again here"
               exit 1
             fi
           }
-          run budgets::an_idle_app_does_not_wake_the_logic_thread \
+          run 2 budgets::an_idle_app_does_not_wake_the_logic_thread \
             a_headless_start_reaches_its_first_frame_within_budget
-          run --ignored two_thousand_products_open_and_search_within_time_budget \
-            check_scales::a_thousand_calls_cost_little_more_than_ten
+          run 4 --ignored two_thousand_products_open_and_search_within_time_budget \
+            check_scales::a_thousand_calls_cost_little_more_than_ten \
+            budgets::a_save_redraws_its_previews_within_budget \
+            telemetry::a_watched_frame_costs_under_one_percent_of_its_budget
+
+      # RFC-0077 §1: `byard dev`, and an app built with `inspect` that asks
+      # for it, list themselves and send a client the tree. G14's acceptance
+      # drives the same two apps with a person's input, pressed and typed
+      # through the X server's XTEST extension. All open a window, so they
+      # are `#[ignore]`d in the run above and run here on a virtual display
+      # with Mesa's software renderer. The same command as above, so nothing
+      # is built again.
+      - name: inspect (against a window)
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          xvfb-run -a cargo test --locked --workspace -- --ignored --exact \
+            inspect::byard_dev_can_be_inspected \
+            inspect::the_running_demo_can_be_inspected \
+            inspect::a_pressed_row_is_picked_and_typing_shows_in_product_lists_state \
+            calls::every_call_is_logged_with_its_arguments_and_answer_and_a_pending_one_stays_pending 2>&1 | tee inspect.log
+          ran="$(grep -oE 'test result: ok\. [0-9]+ passed' inspect.log | awk '{s += $4} END {print s + 0}')"
+          if [ "$ran" -ne 4 ]; then
+            echo "::error title=Inspect::ran $ran of the 4 inspect tests named; one was renamed or moved, so name it again here"
+            exit 1
+          fi
+
+      # `[glowjar] idle_rss_bytes.linux` (G17): the `glowjar` program in a
+      # window, measured against its ceiling. On a virtual display, like the
+      # step above, and with its output shown.
+      - name: Glowjar's idle memory (against a window)
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          xvfb-run -a cargo test --locked --workspace -- --ignored --nocapture --exact \
+            budgets::glowjar_idle_memory_stays_within_budget 2>&1 | tee glowjar-memory.log
+          ran="$(grep -oE 'test result: ok\. [0-9]+ passed' glowjar-memory.log | awk '{s += $4} END {print s + 0}')"
+          if [ "$ran" -ne 1 ]; then
+            echo "::error title=Glowjar memory::ran $ran of the 1 test named; it was renamed or moved, so name it again here"
+            exit 1
+          fi
 
       - name: memory budgets (measured against their ceilings)
         shell: bash
@@ -137,6 +181,7 @@ jobs:
   lint:
     name: Lint (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -198,6 +243,12 @@ jobs:
       - name: test (external-textures)
         run: cargo test --locked -p byard-core -p byard --features byard-core/external-textures,byard/external-textures
 
+      # `--workspace` turns `byard-macro/inspect` on (controller-demo builds
+      # `byard` with `inspect`), so what the macros write without it, which
+      # must stay what it was (RFC-0077 Q4), is tested with the crate alone.
+      - name: test (byard-macro without inspect)
+        run: cargo test --locked -p byard-macro
+
       # Documentation is code: an intra-doc link that points at nothing, or at
       # a private item, renders as plain text in the docs and nobody notices.
       # One platform is enough, as the links do not change with the target.
@@ -227,7 +278,7 @@ jobs:
       # publishing. The examples are `publish = false` and not listed.
       - name: package
         if: runner.os == 'Linux'
-        run: cargo package --locked --no-verify -p byard-macro -p byard-shared -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-cli -p byard -p byld-lsp
+        run: cargo package --locked --no-verify -p byard-macro -p byard-shared -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-inspect-protocol -p byard-inspect -p byard-cli -p byard -p byld-channel -p byld-lsp
 
   # The resource budgets that are not tests (RFC-0046 sections 3 and 4): the
   # size of the release binary, and the speed of the engine's benchmarks. The
@@ -242,6 +293,7 @@ jobs:
   budgets:
     name: Budgets
     runs-on: ubuntu-latest
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v5
@@ -262,7 +314,8 @@ jobs:
           changed="$(git diff --name-only "$BASE_SHA" HEAD)"
           printf 'Files this pull request changes:\n%s\n' "$changed"
           # What goes into the binary: the manifests, the toolchain, every
-          # crate, the vendored crates, the apps themselves, and the budgets.
+          # crate (Glowjar's among them), the vendored crates, the apps
+          # themselves, and the budgets.
           if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/|third_party/|examples/aura_weather/|examples/web_shell/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
             echo "binary=true" >> "$GITHUB_OUTPUT"
           else
@@ -306,6 +359,8 @@ jobs:
           cp target/release/aura-weather aura-weather.built
           cargo build --release --locked -p web-shell
           cp target/release/web-shell web-shell.built
+          cargo build --release --locked -p glowjar
+          cp target/release/glowjar glowjar.built
 
       - name: Binary size
         if: steps.scope.outputs.binary == 'true'
@@ -330,6 +385,18 @@ jobs:
           failed=0
           check_binary aura-weather aura_weather_stripped_bytes || failed=1
           check_binary web-shell web_shell_stripped_bytes || failed=1
+          check_binary glowjar glowjar_stripped_bytes || failed=1
+          # RFC-0077 §9: an app built without the `inspect` feature links
+          # nothing of the inspect server or its protocol. Counted on the
+          # unstripped binary, whose symbols name their crates.
+          symbols="$(nm -C aura-weather.built | grep -c 'byard_inspect' || true)"
+          ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['inspect']['binary_symbols'])")"
+          echo "aura-weather: $symbols symbols of byard_inspect, ceiling $ceiling"
+          echo "\`byard_inspect\` symbols in the release \`aura-weather\`: **$symbols**, ceiling $ceiling." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$symbols" -gt "$ceiling" ]; then
+            echo "::error title=Inspect symbols::the release aura-weather links $symbols symbols of byard_inspect, over the ceiling of $ceiling in ci/budgets.toml [inspect] binary_symbols."
+            failed=1
+          fi
           exit "$failed"
 
       # The benchmarks are the repository's own (crates/byard-core/benches for
@@ -397,6 +464,7 @@ jobs:
   vscode:
     name: VS Code extension
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: editors/vscode
@@ -415,6 +483,11 @@ jobs:
       - name: Type check
         run: npm run compile
 
+      # The parts with no editor behind them: finding Glowjar, the options
+      # the server is started with, the cursor's throttle.
+      - name: Unit tests
+        run: npm run test:unit
+
       - name: Package
         run: npx --yes @vscode/vsce package --no-dependencies --out byld.vsix
 
@@ -429,6 +502,7 @@ jobs:
   webview:
     name: WebView (Arch Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     container:
       image: archlinux:latest
     env:

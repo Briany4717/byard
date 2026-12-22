@@ -9,6 +9,12 @@ repository.workspace = true
 [lib]
 proc-macro = true
 
+[features]
+# RFC-0077 Q4: a controller's fields, and a record that derives
+# `IntoHostValue`, written for an inspect tool. Turned on by `byard`'s
+# `inspect` feature; without it the macros write what they always wrote.
+inspect = []
+
 [dependencies]
 syn = { version = "2", features = ["full"] }
 quote = "1"
@@ -20,6 +26,8 @@ proc-macro2 = "1"
 # and permitted (dev-deps never enter the normal build graph). Confirms the
 # emitted `impl Controller` compiles against the real façade (RFC-0028 §2).
 byard = { path = "../byard" }
+# What a controller's fields are written as, with the `inspect` feature.
+byard-core.workspace = true
 pollster.workspace = true
 
 [lints]

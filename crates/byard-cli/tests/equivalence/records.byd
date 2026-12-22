@@ -1,0 +1,41 @@
+// Records: literals, spread, nested fields, equality, helpers and parameters.
+//# tap: Grow
+//# tap: Rename
+//# tap: Whole
+//# tap: Whole
+//# tap: Grow
+type Size = { w: Int, h: Float }
+type Card = { id: Int, title: Str, size: Size, on: Bool }
+
+fn wider(card: Card, by: Int) -> Card => { ..card, size: { ..card.size, w: card.size.w + by } }
+fn area(size: Size) -> Float => size.w * size.h
+
+View Main() {
+    var card: Card = { id: 1, title: "one", size: { w: 2, h: 1.5 }, on: false }
+    let first: Card = { id: 1, title: "one", size: { w: 2, h: 1.5 }, on: false }
+    Column {
+        Text("{card.id} {card.title} {card.size.w}x{card.size.h} {card.on} {area(card.size)}")
+        Text("{card == first} {card.size != first.size} {card}")
+        Button("Grow") => card = wider(card, 3)
+        Button("Rename") => {
+            card.title = card.title + "!"
+            card.size.h += 0.25
+            card.on = !card.on
+        }
+        Button("Whole") => card = { ..first, id: card.id + 1 }
+        Show(card)
+        Edit(bind card: card)
+    }
+}
+
+View Show(card: Card) {
+    let size = card.size
+    Text("{card.title}: {size.w} {area(size):.1}")
+}
+
+View Edit(bind card: Card) {
+    Row {
+        Button("Edit") => card.size.w -= 1
+        Text("{card.size.w}")
+    }
+}

@@ -166,8 +166,9 @@ is only the order.
 
 *Done.* `optional-var`, `if-let-on-an-optional`, `optional-chaining` and `list-get-is-optional`
 hold, and so do the cases added with them. `T?` is written on a `var`, a `let` and in a record;
-`a?.b` is a field read that is nothing when `a` is; `if let v = a { … } else { … }` in an action
-and `when let v = a { … } else { … }` in a view bind `v` to the value, in that block only;
+`a?.b` is a field read that is nothing when `a` is, and `a?.m(args)` a method call that is;
+`if let v = a { … } else { … }` in an action and `when let v = a { … } else { … }` in a view
+bind `v` to the value, in that block only;
 `xs.get(i)` is a `T?`. All of it is in every edition: none of it was written before. Passing an
 optional on to a `let` (`let v = n`) is not a read, and writing one is not either. A `fn` result
 and the parameter of a lambda or a callback are written `T?` too, and an optional is handed on to

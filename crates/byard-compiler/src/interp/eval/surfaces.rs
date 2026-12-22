@@ -82,6 +82,7 @@ pub(super) struct SurfaceState {
     scroll_targets: Vec<super::scroll::ScrollTarget>,
     placed: Vec<super::reach::Placed>,
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, super::editing::FieldHandle)>,
+    wheel_code: Vec<(crate::interp::intrinsics::Rect, super::WheelHandler)>,
     native_targets: Vec<super::wiring::NativeTarget>,
     nav_targets: Vec<(crate::interp::intrinsics::Rect, usize)>,
     nav_swipe: Option<(usize, f32)>,
@@ -546,7 +547,7 @@ impl Interpreter {
     fn swap_surface_state(&mut self, st: &mut SurfaceState) {
         swap_state!(
             self, st;
-            atlas, router, viewport, retained, paint, scroll_targets, placed, wheel_fields,
+            atlas, router, viewport, retained, paint, scroll_targets, placed, wheel_fields, wheel_code,
             native_targets, nav_targets, nav_swipe, scroll_item_bounds, end_reached_fired,
             scroll_page_last, scroll_quiet, snap_anims, pull_distance, pull_anims,
             refreshing_seen, scroll_vel, scroll_vel_last, scroll_drag, pending_scroll,
@@ -752,6 +753,17 @@ impl Interpreter {
 
     // ── input ───────────────────────────────────────────────────────────
 
+    /// Whether the pointer is held down over any window.
+    pub(super) fn any_surface_pressed(&self) -> bool {
+        self.surfaces.as_ref().is_some_and(|s| {
+            s.live.iter().any(|l| {
+                l.state
+                    .as_ref()
+                    .is_some_and(|st| st.router.is_pointer_pressed())
+            })
+        })
+    }
+
     /// Sets the clock of every surface's router: a press that is held, and the
     /// time between two taps, are counted by it.
     pub(super) fn set_surface_clocks(&mut self, ms: u64) {
@@ -930,6 +942,9 @@ impl Interpreter {
         let (fw, vw) = self.wake_hub.take();
         self.wake_state.pending_frame |= fw;
         self.wake_state.pending_view |= vw;
+        // RFC-0077 §3: a tool that just attached is sent the whole tree, so
+        // the windows are drawn once though nothing in them changed.
+        self.wake_state.pending_frame |= self.inspect_newly_watched();
         self.wake_state.last_tick_woken = false;
         if self.surfaces_are_idle() {
             self.wake_state.pending_view = false;

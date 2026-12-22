@@ -183,6 +183,18 @@ impl Interpreter {
                 view,
             });
         }
+        // RFC-0077 §2: the element joins the frame's record where it is drawn.
+        let recorded = if self.inspect.recording {
+            let rect = self
+                .atlas
+                .resolved_rect(atlas_node)
+                .ok()
+                .flatten()
+                .map(|r| [r.x, r.y, r.width, r.height]);
+            self.inspect_enter(node, atlas_node, rect, &inherited_transform)
+        } else {
+            None
+        };
         let around = self.scroll_parent;
         self.render_node_with_atlas_inner(
             node,
@@ -199,6 +211,9 @@ impl Interpreter {
             pools,
         );
         self.scroll_parent = around;
+        if let Some(saved) = recorded {
+            self.inspect_leave(saved);
+        }
         if let Some(was) = was_inert {
             self.router.set_inert(was);
             if self.access.on {
@@ -406,6 +421,11 @@ impl Interpreter {
                     );
                     let transform = inherited_transform.compose(&own);
                     self.hit_where_drawn(&own, &inherited_transform, scroll_shift);
+                    if self.inspect.recording {
+                        let r = [rect.x, rect.y, rect.width, rect.height];
+                        self.inspect_transform(&transform, r);
+                        self.inspect_text(&text);
+                    }
                     let own_group = own.rotate.abs() > f32::EPSILON
                         && frame.begin_group_rotated(
                             1.0,
@@ -566,6 +586,7 @@ impl Interpreter {
                             scroll_shift,
                             cull_clip,
                         );
+                        self.note_hit_bounds(elem_idx, self_rect, scroll_shift, cull_clip);
                         self.register_event_attrs(
                             attrs,
                             hit_rect,
@@ -707,6 +728,10 @@ impl Interpreter {
                     let transform = inherited_transform.compose(&own_transform);
                     child_transform = transform;
                     self.hit_where_drawn(&own_transform, &inherited_transform, scroll_shift);
+                    if self.inspect.recording {
+                        let r = current_rect;
+                        self.inspect_transform(&transform, [r.x, r.y, r.w, r.h]);
+                    }
                     let bg = self.eval_color_prop(paint_attrs, "bg");
                     let radii = self.resolve_radii(paint_attrs, "radius");
                     // RFC-0031 §S1: the corner profile `radii` are measured
@@ -920,6 +945,7 @@ impl Interpreter {
                         scroll_shift,
                         cull_clip,
                     );
+                    self.note_hit_bounds(elem_idx, current_rect, scroll_shift, cull_clip);
 
                     // RFC-0066 §5: `interactive: false` takes the element and
                     // everything in it out of hit-testing, so presses, hover and
@@ -1016,6 +1042,18 @@ impl Interpreter {
                                 paint_attrs,
                                 current_rect,
                                 hit_rect,
+                                elem_idx,
+                                transform,
+                                opacity,
+                                frame,
+                            );
+                        }
+                        "CodeEditor" => {
+                            self.render_code_editor(
+                                paint_attrs,
+                                current_rect,
+                                hit_rect,
+                                shifted_rect(current_rect, scroll_shift),
                                 elem_idx,
                                 transform,
                                 opacity,
@@ -1180,7 +1218,12 @@ impl Interpreter {
                         }
                     } else if !matches!(
                         element_name,
-                        "TextField" | "Checkbox" | "RadioButton" | "Toggle" | "Slider"
+                        "TextField"
+                            | "Checkbox"
+                            | "RadioButton"
+                            | "Toggle"
+                            | "Slider"
+                            | "CodeEditor"
                     ) {
                         self.register_focusable_as(attrs, hit_rect, elem_idx, declared);
                     }
@@ -2048,6 +2091,7 @@ impl Interpreter {
                         scroll_shift,
                         cull_clip,
                     );
+                    self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
                     self.native_targets.push(NativeTarget {
                         slot: *slot,
                         elem: elem_idx,
@@ -2365,6 +2409,7 @@ impl Interpreter {
                         scroll_shift,
                         cull_clip,
                     );
+                    self.note_hit_bounds(elem_idx, canvas_rect, scroll_shift, cull_clip);
                     // RFC-0016: an `on hover`/`on pressed` block with no handler
                     // still needs pointer tracking, mirroring the Box path.
                     if let Some(idx) = elem_idx {
@@ -2799,6 +2844,7 @@ impl Interpreter {
             scroll_shift,
             cull_clip,
         );
+        self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
         // RFC-0069 §7: a platform view is one stop in the Tab order, at its
         // place in the tree, and a press on it focuses it like a press on a
         // button. Its element index is kept so the OS focus it reports can be

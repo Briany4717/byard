@@ -1,0 +1,40 @@
+// Actions that write into a list, and the writes that change nothing.
+//# tap: Write
+//# tap: Outside
+//# tap: Same
+//# tap: Insert
+//# tap: Remove
+//# tap: Clear
+//# tap: Clear
+//# tap: Write
+type Item = { id: Int, name: Str, count: Int }
+
+View Main() {
+    var xs = [1, 2, 3]
+    var items: List<Item> = [{ id: 1, name: "a", count: 0 }, { id: 2, name: "b", count: 5 }]
+    Column {
+        Text("{xs.join(" ")}")
+        Button("Write") => {
+            xs[0] = 10
+            xs[1] += 5
+            items[0].name = "z"
+            items[1].count -= 2
+        }
+        Button("Outside") => {
+            xs[9] = 1
+            xs = xs.removeAt(9)
+            items[5].count += 1
+        }
+        Button("Same") => xs[2] = 3
+        Button("Insert") => {
+            xs = xs.insertAt(1, 0)
+            items = items.push({ id: items.len + 1, name: "n", count: xs.len })
+        }
+        Button("Remove") => items = items.removeAt(0)
+        Button("Clear") => {
+            xs = []
+            items = []
+        }
+        for item in items key item.id { Text("{item.id} {item.name} {item.count}") }
+    }
+}

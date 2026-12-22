@@ -1,7 +1,7 @@
 name: Release
 
-# A tag `v<version>` builds the `byard` command and the language server for each
-# platform, the editor extension and the guide, and publishes them as a GitHub
+# A tag `v<version>` builds the `byard` command, the language server and Glowjar
+# for each platform, the editor extension and the guide, and publishes them as a GitHub
 # release (a pre-release when the version has a `-`). A pull request that changes
 # this workflow or what it packages builds everything and publishes nothing, and
 # so does a run started by hand. See RELEASING.md.
@@ -93,7 +93,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             export RUSTFLAGS="-C target-feature=+crt-static"
           fi
-          cargo build --release --locked --target "$TARGET" -p byard -p byld-lsp
+          cargo build --release --locked --target "$TARGET" -p byard -p byld-lsp -p glowjar
 
       # What a person does first, with the file they will be given. Not for the
       # Intel Mac, which the runner cannot be relied on to execute.
@@ -103,6 +103,8 @@ jobs:
         run: |
           bin="$PWD/target/$TARGET/release/byard"
           "$bin" --version
+          # Its version names the inspect protocol `byard jar` checks.
+          "$PWD/target/$TARGET/release/glowjar" --version
           cd "$RUNNER_TEMP"
           "$bin" new hello
           "$bin" check hello
@@ -122,6 +124,42 @@ jobs:
           else
             tar -czf "$NAME.tar.gz" "$NAME"
           fi
+
+      # Glowjar reads its views beside itself, so it ships as `byard bundle`
+      # lays it out: a freedesktop.org prefix with its launcher entry and icons
+      # on Linux (RFC-0045), Glowjar.app on macOS and a folder on Windows.
+      - name: Package Glowjar
+        shell: bash
+        env:
+          GLOWJAR: glowjar-${{ needs.notes.outputs.version }}-${{ matrix.target }}
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          # `bundle` copies files and runs nothing it packs, so it is the
+          # runner's own byard: the Intel Mac's is not run on the Arm runner.
+          byard="target/$TARGET/release/byard$exe"
+          if [ "$TARGET" != "$(rustc -vV | sed -n 's/^host: //p')" ]; then
+            cargo build --release --locked -p byard
+            byard="target/release/byard$exe"
+          fi
+          dist="$PWD/dist"
+          out="$RUNNER_TEMP/glowjar"
+          bin="target/$TARGET/release/glowjar$exe"
+          case "$RUNNER_OS" in
+            Linux)
+              "$byard" bundle crates/glowjar --bin "$bin" --layout linux --archive --out "$out"
+              mv "$out"/glowjar-*-linux-*.tar.gz "$dist/$GLOWJAR.tar.gz"
+              ;;
+            macOS)
+              "$byard" bundle crates/glowjar --bin "$bin" --layout app --out "$out"
+              (cd "$out" && ditto -c -k --keepParent Glowjar.app "$dist/$GLOWJAR.zip")
+              ;;
+            Windows)
+              "$byard" bundle crates/glowjar --bin "$bin" --layout dir --out "$out"
+              mv "$out/glowjar" "$out/$GLOWJAR"
+              (cd "$out" && 7z a "$dist/$GLOWJAR.zip" "$GLOWJAR")
+              ;;
+          esac
 
       - uses: actions/upload-artifact@v7
         with:
@@ -211,7 +249,9 @@ jobs:
           (cd release/assets && sha256sum -- * > SHA256SUMS)
           { cat release/notes.md; echo; cat ci/release-readme.md; } > release/body.md
           ls -l release/assets
-          test "$(ls release/assets | wc -l)" -eq 7
+          # Byard and Glowjar for four targets, the guide, the extension and
+          # the checksums.
+          test "$(find release/assets -maxdepth 1 -type f | wc -l)" -eq 11
 
       - uses: actions/upload-artifact@v7
         with:

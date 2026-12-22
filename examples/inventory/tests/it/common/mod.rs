@@ -70,17 +70,32 @@ pub struct App {
     pub frame: RenderFrame,
     relay: Relay,
     now: u32,
+    /// Where each frame's record goes, when the app was started inspected
+    /// (RFC-0077): every frame then asks for one, as with a tool attached.
+    pub inspect: Option<Arc<byard_core::inspect::InspectChannel>>,
 }
 
 impl App {
     /// Starts the app on the data in `sandbox`, and lets its first answers
     /// arrive.
     pub fn start(sandbox: &Sandbox) -> Self {
+        Self::start_with(sandbox, false)
+    }
+
+    /// Starts the app as [`start`](Self::start) does, with inspection
+    /// enabled before it is lowered and every frame recorded, as `byard dev`
+    /// runs it with a tool attached.
+    pub fn start_inspected(sandbox: &Sandbox) -> Self {
+        Self::start_with(sandbox, true)
+    }
+
+    fn start_with(sandbox: &Sandbox, inspected: bool) -> Self {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
         let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
         assert!(program.errors.is_empty(), "{:?}", program.errors);
 
+        let source_dir = manifest.source_dir();
         let relay = Relay::new().expect("relay");
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(byard_core::cap::Store::at(sandbox.store())));
@@ -91,6 +106,12 @@ impl App {
         interp.set_theme(manifest.theme);
         interp.set_dispatcher(dispatcher);
         interp.set_wall_clock(NOW).expect("a fixed clock");
+        let inspect = inspected.then(|| {
+            let channel = Arc::new(byard_core::inspect::InspectChannel::detached());
+            interp.enable_inspect(Arc::clone(&channel));
+            interp.set_inspect_sources(&program.source_map, &source_dir);
+            channel
+        });
         interp.load_views(&program.views);
         let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
         let root = byard_compiler::parser::ast::root_view(&program.views).unwrap();
@@ -102,6 +123,7 @@ impl App {
             frame: RenderFrame::new(),
             relay,
             now: 0,
+            inspect,
         };
         app.step(&[]);
         app.answer_all();
@@ -113,6 +135,7 @@ impl App {
         self.interp.dispatch_events(events);
         self.interp.tick();
         self.frame.clear();
+        self.frame.set_inspect_wanted(self.inspect.is_some());
         self.interp.render(&self.tree, &mut self.frame, W, H);
         self.now += 16;
     }
@@ -216,6 +239,16 @@ impl App {
             }
         }
         self.settle();
+    }
+
+    /// The record of the last frame drawn. Only for an app started with
+    /// [`start_inspected`](Self::start_inspected).
+    pub fn record(&self) -> byard_core::inspect::FrameRecord {
+        self.inspect
+            .as_ref()
+            .expect("started inspected")
+            .take()
+            .expect("the last frame was recorded")
     }
 
     pub fn texts(&self) -> Vec<String> {

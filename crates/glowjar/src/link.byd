@@ -1,0 +1,109 @@
+// Glowjar and the user's editor in step, through the project's language
+// server (RFC-0077 §8, G16). The status bar's item says which editor is
+// connected; the editor asks for a file to be shown ("Open in Glowjar"), and
+// its cursor moves the caret of the same file in the code view. The canvas
+// and the attached app follow the cursor on the Rust side.
+
+type LinkStatus = {
+    connected: Bool,
+    editor: Str,
+    server: Str,
+    documents: Int,
+    cursor: Bool,
+    edits: Bool,
+    problem: Str,
+    language: Bool,
+    own: Bool,
+}
+
+type LinkView = {
+    status: LinkStatus,
+    show: Str,
+    showLine: Int,
+    shows: Int,
+    cursor: Str,
+    cursorLine: Int,
+    cursorColumn: Int,
+    moves: Int,
+}
+
+View EditorLinkItem() {
+    inject Glowjar as jar
+    inject Desk as desk
+    inject Do as act
+
+    var status: LinkStatus = {
+        connected: false,
+        editor: "",
+        server: "",
+        documents: 0,
+        cursor: false,
+        edits: false,
+        problem: "",
+        language: false,
+        own: false,
+    }
+    // The requests already acted on: each is acted on once.
+    var shows = 0
+    var moves = 0
+
+    on mount => {
+        jar.editorLink()
+        each reply => {
+            let view = reply as LinkView
+            let was = status
+            status = view.status
+            if view.status.problem != "" && view.status.problem != was.problem {
+                act.notify(view.status.problem, "warning")
+            }
+            if view.status.connected && !was.connected && !view.status.own {
+                act.notify("Connected to {view.status.editor}.", "info")
+            }
+            if view.shows != shows {
+                shows = view.shows
+                if view.show != "" {
+                    act.openAt(view.show, view.showLine, 1)
+                    if desk.mode == "code" {
+                        desk.mode = "split"
+                        act.saveLayout()
+                    }
+                }
+            }
+            if view.moves != moves {
+                moves = view.moves
+                if view.cursor == desk.active && desk.lineCount > 0 {
+                    desk.caretLine = view.cursorLine.max(1).min(desk.lineCount)
+                    desk.caretColumn = view.cursorColumn.max(1)
+                }
+            }
+        }
+    }
+
+    let what = status.edits
+        ? "edits go to its buffers"
+        : "it takes no edits, so Glowjar edits files it does not have open"
+    let follows = status.cursor ? ", and its cursor is followed" : ""
+
+    // The server Glowjar started itself serves the code's language
+    // features, with no editor behind it.
+    when status.connected && status.own {
+        StatusItem(
+            label: "byld-lsp",
+            name: "link",
+            hint: "Completion, hover and problems come from byld-lsp {status.server}, which Glowjar started: no editor runs one for this project",
+        )
+    } else when status.connected {
+        StatusItem(
+            label: status.editor,
+            name: "link",
+            hint: "Connected to {status.editor} through byld-lsp {status.server}: {what}{follows}",
+        )
+    } else when status.problem != "" {
+        StatusItem(
+            label: "No editor",
+            name: "link",
+            hint: status.problem,
+            on_tap: { act.notify(status.problem, "warning") },
+        )
+    }
+}

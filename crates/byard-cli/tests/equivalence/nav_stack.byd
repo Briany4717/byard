@@ -1,0 +1,57 @@
+// `NavStack`: routes, parameters, what a covered screen keeps, and `back`.
+//# tap: h0
+//# tap: Book
+//# tap: b0
+//# tap: Next
+//# wait: 100
+//# tap: Back
+//# tap: Back
+//# tap: Back
+//# tap: Lost
+//# tap: Swap
+//# tap: Back
+View Main() {
+    var path = "/"
+    var log = ""
+    Column #[gap: 4] {
+        Row {
+            Button("Back") => {
+                if back(path) { log = log + "<" } else { log = log + "|" }
+            }
+            Button("Lost") => navigate(path, "/a/b/c")
+            Button("Swap") => replace(path, "/book/9")
+        }
+        Text("{path} {log}")
+        NavStack(path: path) #[transition: none, max_depth: 4, p: 6, bg: 0xEEEEEE] {
+            route "/" {
+                Home(bind path: path)
+            }
+            route "/book/:id" {|p|
+                on unmount => log = "{log}u{p.id}"
+                Book(p.id, bind path: path)
+            }
+            route "*" {
+                Text("lost at {route.path}")
+            }
+        }
+    }
+}
+
+View Home(bind path: Str) {
+    var n = 0
+    Column {
+        Button("h{n}") => n += 1
+        Button("Book") => path = "/book/1"
+    }
+}
+
+View Book(id: Str, bind path: Str) {
+    var n = 0
+    var ticks = 0
+    every 100ms => ticks += 1
+    Column {
+        Button("b{n}") => n += 1
+        Button("Next") => navigate(path, "/book/{id}{n}")
+        Text("book {id} {ticks}")
+    }
+}

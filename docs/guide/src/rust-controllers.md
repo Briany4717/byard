@@ -126,7 +126,7 @@ of `App` is in [the next chapters](rust-app.md).
 ## Calling it from a view
 
 ```byld,ignore
-// `Greeter` is Rust, so `byard check` cannot see it. It warns, and the warning is expected.
+// Until you generate the descriptor, expect a warning for Greeter.
 View Main() {
     inject Greeter as greeter
 
@@ -161,7 +161,7 @@ them to the thread pool and returns, so the window keeps drawing and dragging fo
 half second the controller takes. The reply comes back on the logic thread and runs
 `ok` or `err`, which write `var`s, and the screen follows.
 
-The sample is not checked as a whole, because `byard check` cannot see Rust. What it does
+This example has no controller file yet. What it does
 is tell you so:
 
 ```byld,fails
@@ -180,8 +180,22 @@ warning[UncheckableInject]: `Greeter` is not an ambient value here
 
 A warning does not fail the check. It says the calls through `greeter` could not be
 verified, because they depend on Rust the checker has not linked. A call to a capability
-the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method is an
-error. A call to your own controller is checked when the app runs.
+the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method or
+the wrong number of arguments is an error:
+
+```byld,fails
+View Main() {
+    inject Http as http
+    Button("Load") => { http.gett("/items") }
+}
+```
+
+```diagnostic
+error[UnknownMethod]: `Http` has no method `gett` (did you mean `get`?)
+```
+
+Without a descriptor the app checks the call when it runs: a method it does not have, and
+arguments that do not fit, answer the `err` arm.
 
 ## Streams
 
@@ -245,8 +259,27 @@ that block unmounts, the stream is dropped and its producer sees the closed send
 A stream that changes faster than the screen can show it needs only its newest value
 (progress, a title, a cursor): mark the method `#[byard(latest)]` and the items of one
 tick are coalesced to the last. Without it every item is kept, up to the queue bound, so
-a log or a chat loses nothing. A call marked `#[byard(complete)]` is not cancelled when
-its block unmounts, for a write that must finish.
+a log or a chat loses nothing.
+
+## Reads and writes
+
+By default a call with arms is cancelled when its block unmounts, when `latest` at the
+same call site replaces it, or when the view reloads. Cancellation drops the future at
+its next suspension point. A call without arms keeps running when its block goes away,
+unless you used `latest`.
+
+For a method that answers once, you can make one of two promises.
+
+- Mark a lookup `#[byard(read)]` if it changes nothing. It follows the same cancellation
+  rules, and the app drops it on quit without waiting for the answer.
+- Mark a write `#[byard(complete)]` if it needs to finish. All such writes on one
+  controller run one at a time in the order the views called them, even across different
+  methods. If you save a note twice, the second save starts after the first finishes.
+  Unmounting, `latest` and reloading discard the answer but leave the write running or
+  waiting for its turn. Other calls and other controllers can still run.
+
+Both marks work in every edition. Neither applies to a stream. To know whether a write
+succeeded, read its `ok` arm. A write can still fail or run out of time on quit.
 
 ## What crosses
 
@@ -272,11 +305,26 @@ so `reply.text` reads its `text` field. `Bytes` is for pictures and file content
 a native view, and byld reads it as nothing.
 
 A method's parameters are converted for you. The types that convert are `bool`,
-`String`, `f64`, `f32`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `(f32, f32)`, `Vec<T>`
-and `Option<T>` of any of them, `()`, and `HostValue` itself, which takes whatever was sent.
-The same types convert back out as return values. Conversion is lenient: a value of the wrong
-shape gives the type's empty value (`0`, `""`, an empty list, `None`) and never a panic,
-because the arguments are user data.
+`String`, `f64`, `f32`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`,
+`std::time::Duration`, `(f32, f32)`, `Vec<T>`, `BTreeSet<T>`, `HashSet<T>`, `BTreeMap<String, V>`,
+`HashMap<String, V>` and `Option<T>` of any of them, `()`, and `HostValue` itself, which takes
+whatever was sent. Nested optionals (`Option<Option<T>>`, or `T??`) are a compile error, because
+byld has one `none` and cannot tell `Some(None)` from `None`.
+The same types convert back out as return values. Conversion is lenient about shape: a value of
+the wrong shape gives the type's empty value (`0`, `""`, an empty list, `None`) and never a
+panic, because the arguments are user data.
+
+Two things are mistakes in the view, and the method does not run on them:
+
+- **A number its type cannot hold**: 300 for a `u8`, or -1 for a `u32`. A fraction is cut off
+  first, so 255.9 is a `u8`.
+- **The wrong number of arguments.** The last parameters may be left out when they are an
+  `Option`, and are then `None`. Every other one has to be given.
+
+The call answers its `err` arm with a record whose `kind` is `"bad_argument"`. Its `message`
+names the method and the argument (`` `setVolume` cannot take its argument `level`: 300 is not
+a `u8`, which goes from 0 to 255 ``), and its `path` says where the value is: `level`,
+`size.width` inside a record, `levels[2]` inside a list.
 
 ### A struct is a record
 
@@ -302,20 +350,160 @@ struct Customer {
 }
 ```
 
-A struct can hold another one, and `Vec` and `Option` of them. A view sends it as a record
+A struct can hold another one, recursive records through `Option<Box<Self>>` or `Vec<Self>`,
+and `Vec`, sets, maps and `Option` of them. A view sends it as a record
 literal and reads a reply's fields by name, `reply.address.street`. A field the record leaves
 out, or has in the wrong shape, takes its type's empty value, so an `Option` is the place for
-something that may be absent. A field keeps the name it was given, because it is data: a
+something that may be absent. A number a field's type cannot hold refuses the call, as in an
+argument. A field keeps the name it was given, because it is data: a
 `unit_price` is `unit_price` in the record, the same as in the struct's JSON.
 `#[host(rename = "…")]` gives it another name, used exactly as written, and a generic struct converts when its type
 parameters do.
 
-An `enum` cannot derive these, and the compiler says so. Send the variant's name as text, by
-implementing the traits yourself, or put the choice in a struct field.
+### Enums and errors
 
-Reply with a record when a view needs several things, built from `HostValue::Record`. The
-fields `kind` and `message` are what a view expects of an error, which is what the
-engine's own capabilities send.
+An `enum` with unit or named-field variants can also derive `FromHostValue`, `IntoHostValue`
+and `HostValue`. Variant names convert to camelCase (`InProgress` becomes `inProgress`), and
+`#[host(rename = "…")]` overrides a variant or field name:
+
+```rust,ignore
+#[derive(Debug, Clone, byard::HostValue)]
+enum Status {
+    Draft,
+    InProgress { percent: u8 },
+    #[host(rename = "done")]
+    Finished,
+}
+```
+
+A value that does not match any variant is refused by `try_from_host` with a `HostValueError`.
+Hand-written implementations of `FromHostValue` or `IntoHostValue` (and `HostValue` itself)
+record their type as `Any` in a controller's descriptor.
+
+For the `Err` side of a `Result`, derive `HostError` on an enum. Each variant becomes an error
+record with a snake_case `kind` (overridable with `#[host(rename = "…")]`), a formatted
+`message` from `#[host(message = "…")]` (which can interpolate the variant's fields as `format!`
+does), and any extra named fields:
+
+```rust,ignore
+#[derive(Debug, byard::HostError)]
+enum NoteError {
+    #[host(message = "note `{id}` was not found")]
+    NotFound { id: String },
+    #[host(message = "disk is full")]
+    DiskFull,
+}
+```
+
+`#[derive(HostError)]` enforces three rules at compile time:
+
+- Variants may not declare fields named `kind` or `message`, because the derive supplies both.
+- Variant kinds may not collide with the thirteen kinds Byard reserves for itself
+  (`bad_argument`, `bad_reply`, `busy`, `disconnected`, `incompatible`, `not_a_future`,
+  `not_a_stream`, `panicked`, `shape`, `timed_out`, `too_large`, `unknown_method` and
+  `unregistered`).
+- When two variants share a field name, both must give it the same type.
+
+Reply with a record when a view needs several things, built from `HostValue::Record` or a
+derived struct. The fields `kind` and `message` are what a view expects of an error, which is
+what `HostError` and the engine's own capabilities send.
+
+## Controller descriptors
+
+`#[byard::byard_controller]` builds a static description of every controller it expands: its
+methods, parameter, result and error types, `needs`, `version`, doc comments, `format` version
+and a content `digest`. Writing that description to `controllers/<Name>.json` records the
+contract between the Rust half and the views.
+
+### Annotating a controller
+
+On the `impl` block, `#[byard_controller]` accepts two optional arguments:
+
+```rust,ignore
+#[byard::byard_controller(needs("files", "network"), version = 2)]
+impl Syncer {
+    #[byard(read)]
+    async fn status(&self) -> Status { /* … */ }
+
+    #[byard(state)]
+    fn progress(&self) -> impl byard::Stream<Item = u8> { /* … */ }
+}
+```
+
+- `needs("…")` declares what the controller touches outside the app. The allowed names are
+  `devices`, `files`, `network` and `processes`. It is a statement recorded in the descriptor,
+  not a sandbox.
+- `version = N` sets the controller's contract version (default `1`; `0` is refused). Bump it
+  when a semantic change is not visible in the method signatures alone.
+- The mode of a method is recorded too: [`read` or `complete`](#reads-and-writes) for one that
+  answers once, `latest` or `state` for a stream. `state` is a `latest` stream that starts with
+  its current value. Nothing checks yet that the first value arrives.
+  `#[byard(deadline = "…")]` is not accepted yet. Marking a stream `#[byard(complete)]` is a
+  compile error.
+
+### Generating and checking descriptors
+
+Run [`byard controllers`](cli-reference.md#byard-controllers) to write or update
+`controllers/<Name>.json` in the project directory, and `byard controllers --check` in CI to
+fail without writing if any descriptor is missing or out of date.
+
+Under the hood, the command builds and runs the project's Rust binary in debug mode with
+`BYARD_DESCRIBE` set to a directory. In debug builds only, `App::run` and `App::shot` check
+`BYARD_DESCRIBE`, write every described controller's JSON into that directory, and return `Ok(())`
+before starting the engine, opening a window or running any controller method.
+
+Commit the files alongside `byard.toml`. Each package uses its own directory. After
+`inject Stock as stock`, type `stock.` for methods. Hover for the documentation,
+open the definition to see the JSON, or type `(` for parameter help. Changes on disk
+are picked up on the next check.
+
+The checker reads the types of `ok` and `each` bindings. A reply with more fields
+than your view needs can fill a local record if all its fields fit. Declare that
+record in Byld yourself. A descriptor does not introduce names into your file.
+An `Any` result can still be read with `as Type`.
+
+An error record has `kind: Str`, `message: Str` and optional fields for the
+different failures. For example, read the quantity with `e.left ?? 0`. A Rust
+string error is text through 2026 and is checked as a record with kind `failed`
+from 2027.
+
+| Diagnostic | What to check |
+| --- | --- |
+| `UnknownControllerMethod` | Use the suggested method or regenerate the descriptor. |
+| `ArityMismatch` | Only a final optional argument may be omitted. |
+| `ArgumentTypeMismatch` | Check the argument, its record fields and integer range. |
+| `NotAStream`, `StreamNeedsEach` | Use `ok` for one answer and `each` for a stream. |
+| `TypeMismatch`, `UnknownField` | Check the reply's fields, assignment or cast. |
+| `UnknownErrorKind` | Check the spelling in a comparison with `e.kind`. |
+| `UncheckableInject` | Run `byard controllers` if the controller has a descriptor. |
+
+Preview `answer` clauses use the same method, argument and reply types. A pattern
+`_` matches any value in its position. Write `items([…])` for a stream.
+The new checks warn through edition 2026 and become errors in 2027, using the
+edition of the file containing the call. The last two rows always warn.
+
+### Startup contract comparison
+
+When a project (or one of its packages) has a `controllers/` directory, `App::run` and
+`App::shot` compare each provided controller against its `controllers/<Name>.json` before the
+views start. A project with no `controllers/` directory behaves as before.
+
+- If the descriptor's `digest` matches the controller's own digest, the check passes immediately.
+- Otherwise, Byard runs a structural comparison over `version` and every method the views
+  actually call (uncalled methods are ignored): parameter counts, names, ranges and optionality,
+  record fields, enum cases, method modes, and error kinds.
+- If anything would break the views, startup fails with a registration error naming the
+  controller, each incompatibility and the view call sites:
+
+```text
+the controller `Greeter` is not the one the views were written for
+  greet: parameter `name` is no longer optional
+         called at src/main.byd:14:9
+help: run `byard controllers`, then `byard check`
+```
+
+Regenerate the descriptors with `byard controllers` after changing a Rust controller's
+interface.
 
 ## The app's data directory
 
@@ -357,13 +545,31 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   with `tokio::time::sleep`, never `std::thread::sleep`, and keep long synchronous work out
   of it. Blocking a worker
   is a smaller version of the mistake of blocking the window.
-- **Quitting waits.** A call still running when the app quits is given up to two seconds to
-  end, since it may be saving something. A controller written by hand can answer
-  `abandoned_on_exit` for the methods that only read.
+- **An error nobody handles is told.** A call with no `err` arm that fails is reported as
+  [`ControllerCallFailed`](errors.md) at the call, whether it has an
+  `ok` arm or no arms at all. Write `err e => {}` on one that may fail and does not matter.
+- **Calls ready to run on one controller start in order.** What a method does before its first
+  `.await`, all of it for a synchronous one, is done before the next call's method begins,
+  so `notes.add("a")` and `notes.add("b")` in one action add in that order. From its first
+  `.await` on, a call overlaps with the others. So does a method that breaks the first rule
+  and keeps its thread for more than 50 ms: the next call no longer waits for it. A queued
+  `complete` call joins this order when the previous write finishes. A stream starts in order
+  with its controller's calls, and what it does before its first `.await` or item counts. Two
+  controllers do not wait for each other.
+- **Quitting waits up to two seconds in total** for ordinary calls and `complete`
+  writes, including queued ones. Reads and streams get no such wait. A hand-written
+  controller can implement `abandoned_on_exit` for reads and `completes_on_unmount`
+  for writes. Put the work inside the returned future. The dispatcher still calls
+  `invoke` on the logic thread when the view places the call.
 - **A reply belongs to the logic thread.** The `ok` and `err` arms run there, so they may
   write any `var` of the view that made the call.
 - **Calling an unknown method is an error reply**, never a panic. Calling a method by its
   Rust name, `export_csv`, is one too, and it says to write `exportCsv`.
+- **A method that panics is an error reply.** Its `err` arm gets a record whose `kind` is
+  `"panicked"` and whose `message` names the method and says what the panic said, before or
+  after an `.await`, and in a stream as well, after the items it had already sent. The pool
+  and the other calls go on. (An app built with `panic = "abort"` ends at the panic, as any
+  Rust program does.)
 - **Five names are taken.** `Http`, `Json`, `Store`, `System` and `Timer` are reserved for the
   engine's own capabilities. `App::provide` rejects a controller named one of them and
   `run` fails saying so. Name yours something else.
@@ -377,8 +583,8 @@ Rust. Reach for a controller when you need a library, a secret that must not liv
 
 ## Reaching a window
 
-A controller runs on the logic thread, and the window it is drawn in belongs to the
-platform, so a controller that needs the window's handle does not have it. `byard::on_main`
+A controller runs on the async pool, and the window it is drawn in belongs to the
+platform's thread, so a controller that needs the window's handle does not have it. `byard::on_main`
 hands a closure to the thread that owns the window, waits for it, and answers with a
 future, so a call that asks for a handle is a call that gets one:
 

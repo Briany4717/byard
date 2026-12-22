@@ -10,9 +10,7 @@
 //! registered view lands in the *same* catalog an intrinsic is looked up in
 //! rather than in a parallel one the checker has to remember to consult.
 //!
-//! Registration is therefore startup-only and append-only, and the entries are
-//! leaked deliberately: a native view outlives every frame that uses it, so
-//! reference counting its metadata would be paying for a lifetime nobody ends.
+//! Only linked Rust types live here. Manifest declarations belong to the program.
 //!
 //! # What crosses to the compiler, and what does not
 //!
@@ -118,6 +116,7 @@ struct Entry {
     info: NativeViewInfo,
     factory: fn() -> Box<dyn NativeView>,
     access_role: crate::access::AccessRole,
+    origin: std::any::TypeId,
 }
 
 /// The registered views, in registration order.
@@ -125,17 +124,20 @@ static REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 
 /// Registers `V` so `byld` can name it (RFC-0039).
 ///
-/// Registering the same name twice replaces nothing and adds nothing: the
-/// first registration wins and this returns `false`, because an app that
-/// registers two different views under one name has an ambiguity the engine
-/// cannot resolve for it, and silently picking one would make which widget
-/// appears depend on link order.
+/// Registering two different views under one name replaces nothing and adds
+/// nothing: the first registration wins and this returns `false`, because an
+/// app that registers two different views under one name has an ambiguity
+/// the engine cannot resolve for it, and silently picking one would make
+/// which widget appears depend on link order. Registering the same view
+/// again (a second app in the same process, as tests run) is `true` and
+/// changes nothing.
 pub fn register<V: NativeViewMeta>() -> bool {
     let Ok(mut registry) = REGISTRY.write() else {
         return false;
     };
-    if registry.iter().any(|e| e.info.name == V::INFO.name) {
-        return false;
+    let origin = std::any::TypeId::of::<V>();
+    if let Some(entry) = registry.iter().find(|e| e.info.name == V::INFO.name) {
+        return entry.origin == origin;
     }
     let mut info = V::INFO;
     // The commands are the Rust type's, read off the view itself: the catalog
@@ -146,6 +148,7 @@ pub fn register<V: NativeViewMeta>() -> bool {
         info,
         factory: V::create,
         access_role: V::ACCESS_ROLE,
+        origin,
     });
     true
 }
@@ -177,7 +180,7 @@ pub struct DeclaredCommand {
 ///
 /// It takes its place in the layout and draws a faint panel there, so a
 /// screen that uses the real view still lays out and still reads as a screen.
-struct StandIn;
+pub struct StandIn;
 
 impl super::NativeProps for StandIn {}
 
@@ -199,61 +202,6 @@ impl NativeView for StandIn {
             }],
         );
     }
-}
-
-/// Declares a view by name, properties, events and commands, for a program
-/// that names it and cannot link the Rust that draws it (RFC-0039, RFC-0070
-/// §4): `byard check`, `byard dev` and the editor, reading `[native_views]`
-/// from a project's manifest.
-///
-/// A name already registered is left alone and this returns `false`: the
-/// app's own view is the real one. Otherwise the name is registered with a
-/// stand-in that takes the declared properties and draws a faint panel.
-pub fn declare(
-    name: &str,
-    props: &[DeclaredProp],
-    events: &[String],
-    commands: &[DeclaredCommand],
-) -> bool {
-    let Ok(mut registry) = REGISTRY.write() else {
-        return false;
-    };
-    if registry.iter().any(|e| e.info.name == name) {
-        return false;
-    }
-    // A registration lives as long as the process, which is the lifetime the
-    // catalog entry's `&'static` fields have for a view written in Rust.
-    let props: Vec<NativeProp> = props
-        .iter()
-        .map(|p| NativeProp {
-            name: Box::leak(p.name.clone().into_boxed_str()),
-            ty: p.ty,
-            layout: p.layout,
-        })
-        .collect();
-    let events: Vec<&'static str> = events
-        .iter()
-        .map(|event| &*Box::leak(event.clone().into_boxed_str()))
-        .collect();
-    let commands: Vec<NativeCommand> = commands
-        .iter()
-        .map(|c| NativeCommand {
-            name: Box::leak(c.name.clone().into_boxed_str()),
-            args: Box::leak(c.args.clone().into_boxed_slice()),
-            returns: c.returns,
-        })
-        .collect();
-    registry.push(Entry {
-        info: NativeViewInfo {
-            name: Box::leak(name.to_string().into_boxed_str()),
-            props: Box::leak(props.into_boxed_slice()),
-            events: Box::leak(events.into_boxed_slice()),
-            commands: Box::leak(commands.into_boxed_slice()),
-        },
-        factory: || Box::new(StandIn),
-        access_role: crate::access::AccessRole::Group,
-    });
-    true
 }
 
 /// The catalog entry registered under `name`, if any.
@@ -425,5 +373,38 @@ mod tests {
             "two views cannot share a name; the second registration is refused"
         );
         assert!(names().contains(&"RegistryProbe"));
+    }
+
+    struct Late;
+
+    impl NativeProps for Late {}
+
+    impl NativeView for Late {
+        fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
+    }
+
+    impl NativeViewMeta for Late {
+        const INFO: NativeViewInfo = NativeViewInfo {
+            name: "RegistryLate",
+            props: &[],
+            events: &[],
+            commands: &[],
+        };
+        const ACCESS_ROLE: crate::access::AccessRole = crate::access::AccessRole::Button;
+        fn create() -> Box<dyn NativeView> {
+            Box::new(Self)
+        }
+    }
+
+    #[test]
+    fn registering_the_same_type_twice_keeps_one_entry() {
+        assert!(register::<Late>());
+        assert_eq!(
+            access_role("RegistryLate"),
+            Some(crate::access::AccessRole::Button)
+        );
+        // A second app in the process registers the same view.
+        assert!(register::<Late>());
+        assert_eq!(names().iter().filter(|n| **n == "RegistryLate").count(), 1);
     }
 }

@@ -248,6 +248,42 @@ struct SignalCell {
     written: u64,
 }
 
+/// A signal that is one field of the record in another, for a control bound to
+/// `form.name`. Each holds its own value, and a write to either reaches the
+/// other in the same cascade.
+struct FieldSignal {
+    whole: SignalId,
+    /// The names from the record to the field, with dots between.
+    path: String,
+    part: SignalId,
+}
+
+/// The value at `path` of `whole`, taken out of it.
+fn into_part(whole: Value, path: &str) -> Option<Value> {
+    path.split('.').try_fold(whole, |value, name| {
+        let Value::Record(fields) = value else {
+            return None;
+        };
+        let mut fields = fields.into_iter();
+        fields
+            .find(|(field, _)| field.as_str() == name)
+            .map(|(_, value)| value)
+    })
+}
+
+/// Where the value at `path` of `whole` is.
+fn part_mut<'v>(whole: &'v mut Value, path: &str) -> Option<&'v mut Value> {
+    path.split('.').try_fold(whole, |value, name| {
+        let Value::Record(fields) = value else {
+            return None;
+        };
+        let mut fields = fields.iter_mut();
+        fields
+            .find(|(field, _)| field.as_str() == name)
+            .map(|(_, value)| value)
+    })
+}
+
 /// What a surface read while it was drawn: one bit per signal and one per scope
 /// (a memo or a value binding), by slot. Kept per surface, so that a tick can
 /// ask whether anything the surface showed has changed, without walking it
@@ -309,6 +345,10 @@ pub struct ReactiveCtx {
     dirty_structural: Vec<ScopeId>,
     /// The bindings set aside under each guard binding that closed on them.
     waiting: HashMap<ScopeId, Vec<ScopeId>>,
+    /// Guards of a `when` that a tool draws with a branch of its choosing
+    /// (`Interpreter::force_when`), and that branch: `true` for `then`.
+    /// Empty in an app.
+    forced_guards: HashMap<ScopeId, bool>,
     epoch: u32,
     /// Observability for the fixtures: how many frame-field writes the last
     /// pull(s) performed (the value-equality cut means an unchanged projection
@@ -322,6 +362,12 @@ pub struct ReactiveCtx {
     /// The signals written since [`start_write_log`](Self::start_write_log),
     /// `None` (and no cost beyond the check) when nobody is listening.
     write_log: Option<Vec<SignalId>>,
+    /// The signals that are fields of the record another holds.
+    fields: Vec<FieldSignal>,
+    /// The signals whose changes are asked about, and whether one has changed
+    /// since it was asked last, between [`watch_changes`](Self::watch_changes)
+    /// on and off.
+    watched: Option<(Vec<SignalId>, bool)>,
     /// What was read since [`start_read_log`](Self::start_read_log), `None`
     /// when nobody is listening.
     read_log: Option<(Vec<SignalId>, Vec<ScopeId>)>,
@@ -644,6 +690,26 @@ impl ReactiveCtx {
         }
     }
 
+    /// Opens the `when` guard `guard` on the branch `take` (`true` for
+    /// `then`) whatever it projects, or, for `None`, goes back to what it
+    /// projects. The bindings it set aside are asked again, so the branch it
+    /// now shows is brought up to date on the next pull.
+    pub fn force_guard(&mut self, guard: ScopeId, take: Option<bool>) {
+        match take {
+            Some(take) => {
+                self.forced_guards.insert(guard, take);
+            }
+            None => {
+                self.forced_guards.remove(&guard);
+            }
+        }
+        if let Some(waiting) = self.waiting.remove(&guard) {
+            for w in waiting {
+                self.unpark(w);
+            }
+        }
+    }
+
     /// Queues `s` again if it was set aside.
     fn unpark(&mut self, s: ScopeId) {
         if self.is_live(s) && self.scopes[s.index()].parked {
@@ -756,16 +822,86 @@ impl ReactiveCtx {
         self.write_snapshot(sig, Snapshot::new(value));
     }
 
+    /// The signal that is the field at `path` of the record `whole` holds, if
+    /// it has one.
+    pub(super) fn field_signal(&mut self, whole: SignalId, path: String) -> Option<SignalId> {
+        let mut known = self.fields.iter();
+        if let Some(field) = known.find(|f| f.whole == whole && f.path == path) {
+            return Some(field.part);
+        }
+        let value = into_part(self.peek_signal(whole), &path)?;
+        let part = self.create_signal(value);
+        self.fields.push(FieldSignal { whole, path, part });
+        Some(part)
+    }
+
     fn write_snapshot(&mut self, sig: SignalId, value: Snapshot) {
+        self.store(sig, value);
+        if self.fields.is_empty() {
+            return;
+        }
+        let mut whole = sig;
+        if let Some(at) = self.fields.iter().position(|f| f.part == sig) {
+            whole = self.fields[at].whole;
+            let (mut record, value) = (self.peek_signal(whole), self.peek_signal(sig));
+            if let Some(place) = part_mut(&mut record, &self.fields[at].path) {
+                *place = value;
+                self.store(whole, Snapshot::new(record));
+            }
+        }
+        for at in 0..self.fields.len() {
+            let field = &self.fields[at];
+            if field.whole != whole {
+                continue;
+            }
+            let part = field.part;
+            let value = into_part(self.peek_signal(whole), &field.path).unwrap_or(Value::Unit);
+            if *self.peek_signal_ref(part) != value {
+                self.store(part, Snapshot::new(value));
+            }
+        }
+    }
+
+    fn store(&mut self, sig: SignalId, value: Snapshot) {
         self.edits += 1;
         if let Some(log) = &mut self.write_log {
             log.push(sig);
         }
         self.seq += 1;
         let cell = &mut self.signals[sig.0 as usize];
+        if let Some((watched, changed)) = &mut self.watched {
+            // Told apart by what is written of them: `-0.0` is not `0.0`, and
+            // `NaN` is itself.
+            *changed |= watched.contains(&sig)
+                && format!("{:?}", cell.value.value()) != format!("{:?}", value.value());
+        }
         cell.value = value;
         cell.written = self.seq;
         self.mark(sig);
+    }
+
+    /// Starts or stops noticing writes that change a watched signal.
+    pub(super) fn watch_changes(&mut self, on: bool) {
+        self.watched = on.then(Default::default);
+    }
+
+    /// Watches `sig`, while changes are noticed.
+    pub(super) fn watch_signal(&mut self, sig: SignalId) {
+        if let Some((watched, _)) = &mut self.watched {
+            watched.push(sig);
+        }
+    }
+
+    /// The signals watched, in the order they were made.
+    pub(super) fn watched(&self) -> &[SignalId] {
+        self.watched.as_ref().map_or(&[], |(watched, _)| watched)
+    }
+
+    /// Whether a watched signal changed since the last call.
+    pub(super) fn take_changed(&mut self) -> bool {
+        self.watched
+            .as_mut()
+            .is_some_and(|(_, changed)| std::mem::take(changed))
     }
 
     /// Starts recording the signals and memos read, until
@@ -940,9 +1076,19 @@ impl ReactiveCtx {
         if self.scopes[guard.index()].dirty {
             self.pull_binding(guard, epoch);
         }
-        // Read where it is: a copy of a long list for each binding of each of
-        // its rows would cost the square of its length.
-        (!shown.holds(self.projected(guard))).then_some(guard)
+        // An app forces nothing: it does not hash the guard to find out.
+        let forced = if self.forced_guards.is_empty() {
+            None
+        } else {
+            self.forced_guards.get(&guard).copied()
+        };
+        let open = match (shown, forced) {
+            (Shown::Branch(take), Some(forced)) => take == forced,
+            // Read where it is: a copy of a long list for each binding of
+            // each of its rows would cost the square of its length.
+            _ => shown.holds(self.projected(guard)),
+        };
+        (!open).then_some(guard)
     }
 
     /// What the value binding `s` last projected.
@@ -1127,6 +1273,7 @@ impl ReactiveCtx {
         self.computes[s.index()] = None;
         self.mounts[s.index()] = None;
         self.free_scopes.push(s.index);
+        self.forced_guards.remove(&s);
         // Nothing waits on a guard that is gone.
         if let Some(waiting) = self.waiting.remove(&s) {
             for w in waiting {

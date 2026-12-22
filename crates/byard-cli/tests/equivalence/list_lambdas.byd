@@ -1,0 +1,34 @@
+// List methods that take a lambda, over scalars and records, in every place.
+//# tap: Next
+//# tap: Next
+//# tap: Total
+type Todo = { id: Int, title: Str, done: Bool, cost: Float }
+
+fn costs(todos: List<Todo>) -> List<Float> => todos.map(t => t.cost)
+
+View Main() {
+    var limit = 1
+    var total = 0
+    var xs = [4, 1, 3]
+    var todos: List<Todo> = [
+        { id: 1, title: "wash", done: false, cost: 1.5 },
+        { id: 2, title: "cook", done: true, cost: 0.5 },
+        { id: 3, title: "read", done: false, cost: 2.0 },
+    ]
+    Column {
+        Button("Next") => {
+            limit += 1
+            xs = xs.map(x => x + limit)
+            todos = todos.map(t => { ..t, done: !t.done })
+        }
+        Button("Total") => total += xs.filter(x => x % 2 == 0).map(x => x * limit).sum()
+        Text("{total} {xs.map(x => x * 2).join(" ")} {xs.filter(x => x > limit).len}")
+        Text("{xs.any(x => x == 4)} {xs.all(x => x > 0)} {xs.count(x => x > 2)} {xs.find(x => x < 4) ?? -1}")
+        Text("{xs.sortBy(x => -x).join(" ")} {todos.sortBy(t => t.cost).map(t => t.title).join(" ")}")
+        Text("{xs.reduce(0, (acc, x) => acc * 2 + x)} {costs(todos).sum()} {xs.flatMap(x => [x, x]).join(" ")}")
+        when todos.any(t => t.done && t.cost > 1) { Text("dear") }
+        for t in todos.filter(t => !t.done) key t.id {
+            Text("{t.title} {todos.find(u => u.id == t.id)?.title ?? "gone"}")
+        }
+    }
+}

@@ -8,7 +8,8 @@
 [idle]
 # Wakes of the logic thread per second for an app with nothing animating and
 # nothing in flight. A ratchet that does not move: an idle app sleeps.
-# Read by examples/aura_weather/tests/it/budgets.rs.
+# Read by examples/aura_weather/tests/it/budgets.rs, and by
+# crates/glowjar/tests/it/idle.rs for Glowjar with nothing attached.
 logic_wakes_per_second = 0
 
 [startup]
@@ -63,12 +64,31 @@ first_frame_ms = 3000
 # platform views (about 110 KB); no new dependency reaches the binary, and the
 # opt-in panels and notifications are still dropped by the linker. The new
 # ceiling is that measured size plus 1%, rounded up.
+#
+# On 2026-12-22 the contract of a controller (RFC-0080) moved it to 25_398_496
+# bytes, 232_824 more. About 141 KB is the check an app makes as it starts, of
+# its Rust against the `controllers/*.json` its views were written for: reading
+# the files, the calls the views make, and what to say of a difference. A
+# release build makes it too, since views and program may be updated apart. The
+# rest is spread over the conversions of the values that cross. The new ceiling
+# is that measured size plus 1%, rounded up.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 25_270_000
+aura_weather_stripped_bytes = 25_660_000
 
 # Bytes of the stripped release `web-shell`: 25_388_432 bytes on 2026-12-15,
 # plus 10%, rounded up. Read by the `budgets` job in .github/workflows/ci.yml.
 web_shell_stripped_bytes = 28_000_000
+
+# Bytes of the stripped release `glowjar` (G17): 27_853_184 bytes on Linux
+# on 2026-12-19, plus 5%, rounded up. Its views are read beside it, so this
+# is the Rust half: the engine, the compiler, the canvas and the clients of
+# the inspect protocol and the language server's channel.
+#
+# On 2026-12-22, with the contract of a controller, 29_361_408 bytes: the same
+# check as above, and about 93 KB of conversions for its controllers' many
+# records. The new ceiling is that measured size plus 1%, rounded up. Read by
+# the `budgets` job in .github/workflows/ci.yml.
+glowjar_stripped_bytes = 29_660_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of
@@ -228,3 +248,65 @@ persistent_reupload_bytes = 0
 blank_tab_pss = 336_000_000
 reference_page_pss = 441_000_000
 ten_tabs_one_awake_pss = 441_000_000
+
+[inspect]
+# What inspection (RFC-0077 section 9) may cost an app, held at zero: these
+# are invariants, not ratchets.
+#
+# Allocations a frame of the frame_budget reference scene makes beyond what
+# the same frame makes in an app that never enabled inspection, with
+# inspection enabled and no tool watching, and with a tool watching once the
+# record's buffers have reached the scene's size.
+# Read by crates/byard-platform/tests/it/frame_budget.rs.
+off_frame_allocations = 0
+steady_frame_allocations = 0
+# Symbols of `byard_inspect` (the server and its protocol) in the unstripped
+# release `aura-weather`, which is built without the `inspect` feature. Read
+# by the `Binary size` step of the `budgets` job in .github/workflows/ci.yml.
+binary_symbols = 0
+# Percent of the frame budget a frame pays for a tool that watches telemetry
+# (RFC-0077 section 6): the meter's work on the thread that presents frames,
+# as its own `Owner::Inspect` samples time it, over a second of frames with a
+# server sending every reading to a client. A ceiling the issue (G15) sets,
+# not a measurement: it was about 0.03 % in a release build where it was set.
+# Read by crates/byard-inspect/tests/it/telemetry.rs.
+telemetry_frame_percent = 1
+
+[glowjar]
+# Milliseconds from a save of a `.byd` file to every preview of the view it
+# changed drawn again on Glowjar's canvas (RFC-0077 §7, G09): Stockroom's
+# parts.byd, Tile's padding, eight previews. Read by
+# crates/glowjar/tests/it/budgets.rs, the median of nine saves, in the
+# debug build the test suite uses. About 40 ms where it was set.
+preview_redraw_ms = 50
+
+# Private resident bytes of the `glowjar` program on its start screen, in a
+# window, once settled (G17): resident less file-backed, as
+# `byard_core::telemetry::resident_bytes` counts. Measured on Linux under
+# Xvfb with Mesa's software renderer, as CI runs it, on 2026-12-19, in the
+# debug build the test suite uses: 128_643_072 to 130_158_592 bytes over
+# five runs, plus 10%, rounded up. Held on Linux only, where it was measured.
+# Read by crates/glowjar/tests/it/budgets.rs, run on a virtual display by
+# the `check` job's window step in ci.yml.
+idle_rss_bytes.linux = 144_000_000
+
+[code_editor]
+# The CodeEditor intrinsic (RFC-0079 §8), measured by
+# crates/byard-compiler/tests/it/code_editor.rs in the debug build the test
+# suite uses, on a file of 20,000 lines of Stockroom's product list.
+#
+# Milliseconds of the frame that takes one typed character and draws it,
+# the median of thirteen: one frame of a 60 Hz display. About 0.8 ms where
+# it was set (2026-12-19).
+keystroke_frame_ms = 16
+# Milliseconds to open the file and draw its first frame. About 11 ms where
+# it was set (2026-12-19); five times that, for a runner about twice as
+# slow and a margin that still catches the opening reading the whole file
+# again (lexing it all would take several times longer).
+open_20k_lines_ms = 60
+# Allocations a steady frame of an idle editor makes beyond the same frame
+# with nothing in the editor: its handlers, made again each frame as every
+# element's are (17 where it was set). The test also holds it equal for a
+# frame that shows fewer lines of a larger file: nothing a line drawn or the
+# file's size adds.
+steady_frame_allocations = 17

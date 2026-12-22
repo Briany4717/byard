@@ -645,6 +645,38 @@ fn present_frame(
     first_error.map_or(Ok(()), Err)
 }
 
+/// Decodes again the image files that changed on disk (dev hot reload) and
+/// uploads the decodes that finished on the relay's I/O pool, on the render
+/// thread and before encoding, so a decoded texture is `Ready` for the frame
+/// about to be drawn.
+fn upload_pending_images(
+    gpu: &mut Gpu,
+    relay: &Relay,
+    image_reload_rx: &crossbeam_channel::Receiver<std::path::PathBuf>,
+) {
+    // Image files changed on disk (dev hot reload): decode them again.
+    // The previous picture keeps drawing meanwhile, and the new decode
+    // wakes the loop again when it lands.
+    while let Ok(path) = image_reload_rx.try_recv() {
+        gpu.encoder.reload_image(&path);
+    }
+
+    // Drain any completed async image decodes and upload them on this
+    // (render) thread before encoding, so a freshly-decoded texture is
+    // `Ready` for this frame. The decode itself already ran on the relay's
+    // I/O pool, only the cheap GPU upload happens here.
+    while let Some(result) = relay.try_recv_decode_result() {
+        match result.downcast::<crate::encoder::DecodedImage>() {
+            Ok(decoded) => gpu.encoder.apply_decoded(*decoded),
+            // A result of some other type is not ours to handle here; drop
+            // it. Since RFC-0028 §7 split the channel by destination this
+            // is unreachable in practice, the logic thread's replies go to
+            // the other half, and it stays as the honest `downcast` arm.
+            Err(_other) => {}
+        }
+    }
+}
+
 /// Releases the child surfaces of overlays that are no longer shown this
 /// frame, and the GPU memory they held (RFC-0069 §6, RFC-0072 §1).
 fn retain_overlays(
@@ -1571,6 +1603,13 @@ impl Engine {
             .min()
     }
 
+    /// Earliest monotonic deadline requested by the logic runtime (for example,
+    /// a compiled view's next timer wakeup).
+    #[must_use]
+    pub fn next_wake(&self) -> Option<Instant> {
+        self.relay.next_wake()
+    }
+
     /// Releases GPU targets of every hidden surface whose [`HIDDEN_GRACE`]
     /// period has elapsed by `now` (RFC-0072 §3).
     ///
@@ -1633,7 +1672,18 @@ impl Engine {
     /// 2. Delivers [`EventKind::MemoryPressure`] to the logic thread and wakes
     ///    it so logic caches trim and mounted `on memory_pressure` handlers,
     ///    `App::on_memory_pressure`, and native view hooks run.
+    ///
+    /// While an inspect tool watches telemetry, the event is also sent to it
+    /// with the process's resident memory before and after the trim (RFC-0077
+    /// §6); otherwise that costs one relaxed load.
     pub fn on_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        let channel = Arc::clone(self.relay.inspect_channel());
+        let watched = channel.telemetry().is_watched();
+        let resident_before = if watched {
+            crate::telemetry::resident_bytes()
+        } else {
+            None
+        };
         if level == crate::MemoryPressure::Critical {
             self.release_hidden_surfaces_now();
         }
@@ -1645,6 +1695,16 @@ impl Engine {
         }
         if level == crate::MemoryPressure::Critical {
             crate::telemetry::request_heap_trim();
+        }
+        if watched {
+            channel.answer(crate::inspect::Answer::Pressure(
+                crate::inspect::PressureEvent {
+                    at_ms: crate::inspect::telemetry::clock_ms(),
+                    level,
+                    resident_before,
+                    resident_after: crate::telemetry::resident_bytes(),
+                },
+            ));
         }
         self.relay.push_input(InputEvent {
             kind: EventKind::MemoryPressure,
@@ -1701,6 +1761,12 @@ impl Engine {
             self.relay.io_handle(),
             self.relay.io_result_sender(),
         )
+    }
+
+    /// Wakes the logic thread, for a host that changed something it reads
+    /// without queueing it, such as the window's size.
+    pub fn wake_logic(&self) {
+        self.relay.wake_logic();
     }
 
     /// Spawns the logic thread and publishes the first frame synchronously.
@@ -1822,6 +1888,13 @@ impl Engine {
     /// [`PlatformHost::on_access_active`](crate::platform::PlatformHost::on_access_active).
     pub fn set_access_active(&self, active: bool) {
         self.relay.set_access_active(active);
+    }
+
+    /// The channel an inspect server reads this app's frame records from
+    /// (RFC-0077 §3), shared with the logic thread that fills them.
+    #[must_use]
+    pub fn inspect_channel(&self) -> Arc<crate::inspect::InspectChannel> {
+        Arc::clone(self.relay.inspect_channel())
     }
 
     /// The latest frame the logic thread published, whose
@@ -2062,27 +2135,7 @@ impl Engine {
             }
         };
 
-        // Image files changed on disk (dev hot reload): decode them again.
-        // The previous picture keeps drawing meanwhile, and the new decode
-        // wakes the loop again when it lands.
-        while let Ok(path) = image_reload_rx.try_recv() {
-            gpu.encoder.reload_image(&path);
-        }
-
-        // Drain any completed async image decodes and upload them on this
-        // (render) thread before encoding, so a freshly-decoded texture is
-        // `Ready` for this frame. The decode itself already ran on the relay's
-        // I/O pool, only the cheap GPU upload happens here.
-        while let Some(result) = relay.try_recv_decode_result() {
-            match result.downcast::<crate::encoder::DecodedImage>() {
-                Ok(decoded) => gpu.encoder.apply_decoded(*decoded),
-                // A result of some other type is not ours to handle here; drop
-                // it. Since RFC-0028 §7 split the channel by destination this
-                // is unreachable in practice, the logic thread's replies go to
-                // the other half, and it stays as the honest `downcast` arm.
-                Err(_other) => {}
-            }
-        }
+        upload_pending_images(gpu, relay, image_reload_rx);
 
         gpu.render_target(target.key, &frame.texture, &relay_frame)?;
         // *This* frame reached the GPU: its dirty bits have been acted on, so
@@ -2136,6 +2189,11 @@ impl Engine {
         // behind final events even if an overlay failed or no host existed.
         relay.finish_platform_changes(&changes);
         result?;
+        // RFC-0077 §1: an inspect server sends at most one change per frame
+        // that reached the screen. One relaxed load while nobody inspects.
+        if id.is_main() {
+            relay.inspect_channel().note_presented();
+        }
         presented.push(id);
         Ok(())
     }

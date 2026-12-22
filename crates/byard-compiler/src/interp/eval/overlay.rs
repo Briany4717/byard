@@ -471,6 +471,9 @@ impl Interpreter {
         else {
             return;
         };
+        // RFC-0077 §2: what the overlay holds is recorded inside it, though it
+        // is drawn after the page it was written in.
+        let recorded = self.inspect_reparent(*uid);
         // RFC-0066 §3: an overlay that is leaving is drawn and nothing else.
         let leaving = ol.anim.leave != 0;
         let was_inert = leaving.then(|| self.router.set_inert(true));
@@ -719,6 +722,9 @@ impl Interpreter {
         }
         if unseen {
             self.access.unhide();
+        }
+        if let Some(saved) = recorded {
+            self.inspect_leave(saved);
         }
     }
 

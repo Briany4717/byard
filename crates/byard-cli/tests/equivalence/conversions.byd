@@ -1,0 +1,23 @@
+// Methods that turn one scalar into another.
+//# tap: Next
+//# tap: Next
+//# tap: Next
+View Main() {
+    var x = 1.5
+    var n = -7
+    var typed = "12"
+    var step = 0
+    Column {
+        Button("Next") => {
+            step += 1
+            x = step == 1 ? -2.5 : step == 2 ? 1.0e300 * 1.0e10 : 0.49
+            n = n + 6
+            typed = step == 1 ? " 3.5 " : step == 2 ? "1e3" : "-0"
+        }
+        Text("{x.round()} {x.floor()} {x.ceil()} {x.abs()} {x.round() ?? -1}")
+        Text("{n.abs()} {n.min(2)} {n.max(2)} {n.min(0.5)} {x.max(n)} {n.toFloat() / 2}")
+        Text("{x.sin()} {x.cos()} {x.sqrt()} {n.sqrt()} {x.atan2(2.0)}")
+        Text("{typed.toInt()} {typed.toInt() ?? 0} {typed.toFloat()} {typed.toFloat() ?? 0.5}")
+        Text("{typed.contains("3")}")
+    }
+}

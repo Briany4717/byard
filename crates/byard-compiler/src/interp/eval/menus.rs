@@ -407,6 +407,7 @@ impl Interpreter {
                 let popup = self.menu_popup_ast(&anchor, members, Some(open_name), span);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
+                    at: None,
                     branch_spans: (span, crate::diagnostics::Span::new(0, 0)),
                     then_ast: std::rc::Rc::new([Member::Element(popup)]),
                     els_ast: std::rc::Rc::default(),
@@ -482,6 +483,9 @@ impl Interpreter {
                     children.push(RenderNode::Spacer {
                         attrs: vec![Self::menu_int("grow", 1, span)],
                         inst: self.cur_inst,
+                        // Made here, not written: no inspect entry, so a
+                        // tool sees the item that holds it.
+                        uid: self.fresh_elem_uid(),
                     });
                 }
                 if let Some(chord) = chord {
@@ -561,6 +565,7 @@ impl Interpreter {
                 let popup = self.context_popup_ast(members, &x_name, &y_name, open_name, span);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
+                    at: None,
                     branch_spans: (span, crate::diagnostics::Span::new(0, 0)),
                     then_ast: std::rc::Rc::new([Member::Element(popup)]),
                     els_ast: std::rc::Rc::default(),
@@ -700,20 +705,24 @@ impl Interpreter {
             overlay_attrs.push(dismiss);
         }
         crate::parser::ast::ElementNode {
+            declaration: None,
             name: Symbol::intern("Overlay"),
             content: Vec::new(),
             attrs: overlay_attrs,
             action: None,
             children: vec![Member::Element(crate::parser::ast::ElementNode {
+                declaration: None,
                 name: Symbol::intern("Column"),
                 content: Vec::new(),
                 attrs: column_attrs,
                 action: None,
                 children: members.to_vec(),
                 anchor_name: None,
+                spans: crate::parser::ast::ElementSpans::bare(span),
                 span,
             })],
             anchor_name: None,
+            spans: crate::parser::ast::ElementSpans::bare(span),
             span,
         }
     }
@@ -733,11 +742,13 @@ impl Interpreter {
                     name: None,
                     value: Expr::Ident(x.clone(), span),
                     bind: false,
+                    span,
                 },
                 crate::parser::ast::Arg {
                     name: None,
                     value: Expr::Ident(y.clone(), span),
                     bind: false,
+                    span,
                 },
             ],
             span,
@@ -757,6 +768,7 @@ impl Interpreter {
             span,
         };
         let column = crate::parser::ast::ElementNode {
+            declaration: None,
             name: Symbol::intern("Column"),
             content: Vec::new(),
             attrs: vec![
@@ -771,6 +783,7 @@ impl Interpreter {
             action: None,
             children: members.to_vec(),
             anchor_name: None,
+            spans: crate::parser::ast::ElementSpans::bare(span),
             span,
         };
         let mut overlay_attrs = vec![
@@ -782,12 +795,14 @@ impl Interpreter {
         }
         overlay_attrs.push(dismiss);
         crate::parser::ast::ElementNode {
+            declaration: None,
             name: Symbol::intern("Overlay"),
             content: Vec::new(),
             attrs: overlay_attrs,
             action: None,
             children: vec![Member::Element(column)],
             anchor_name: None,
+            spans: crate::parser::ast::ElementSpans::bare(span),
             span,
         }
     }

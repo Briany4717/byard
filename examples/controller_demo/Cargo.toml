@@ -10,8 +10,16 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-byard = { path = "../../crates/byard" }
+# `inspect`: a debug run lets a tool attach (RFC-0077), as `byard dev` does.
+byard = { path = "../../crates/byard", features = ["inspect"] }
 tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+# The test that attaches to the running demo.
+byard-inspect-protocol = { path = "../../crates/byard-inspect-protocol" }
+# Runs the app as a process and presses and types in its window.
+byard-test-attach = { path = "../../crates/byard-test-attach" }
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,126 @@
+// The Structure tool window: the views of the file in the editor and the
+// elements, state and branches inside each, as a tree. The row the caret is
+// in is selected; a row that is pressed moves the caret to it.
+
+fn outlineIcon(kind: Str) -> Str => match kind {
+    "view" => "view",
+    "state" => "state",
+    "when" => "when",
+    "for" => "for",
+    "match" => "match",
+    else => "element",
+}
+
+View StructureWindow() {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+    inject Do as act
+
+    let rows = desk.outline.filter(
+        o => o.ancestors.filter(a => !desk.outlineExpanded.contains(a)).len == 0,
+    )
+    // The last row at or above the caret's line is the one the caret is in.
+    let here = rows.filter(o => o.line <= desk.caretLine).reduce("", (last, o) => o.id)
+
+    Column #[
+        bg: t.island,
+        radius: m.radius,
+        a11y_role: group,
+        a11y_label: "Structure tool window",
+    ] {
+        ToolHeader(title: "Structure", on_hide: {
+            desk.structureOpen = false
+            act.saveLayout()
+        }) {
+            IconButton(
+                name: "expand",
+                label: "Expand all",
+                size: 24,
+                enabled: desk.outline.len > 0,
+                on_tap: {
+                    desk.outlineExpanded = desk.outline.filter(o => o.expandable).map(o => o.id)
+                },
+            )
+            IconButton(
+                name: "collapse",
+                label: "Collapse all",
+                size: 24,
+                enabled: desk.outline.len > 0,
+                on_tap: {
+                    desk.outlineExpanded = []
+                },
+            )
+        }
+        when desk.active == "" {
+            Text("Open a file to see its structure.") #[
+                typo: t.ui,
+                color: t.text3,
+                p: (horizontal: 16, vertical: 8),
+            ]
+        } else when desk.outline.len == 0 && desk.language == "byld" {
+            Text("This file has no view.") #[
+                typo: t.ui,
+                color: t.text3,
+                p: (horizontal: 16, vertical: 8),
+            ]
+        } else when desk.outline.len == 0 {
+            Text("Structure is shown for byld files.") #[
+                typo: t.ui,
+                color: t.text3,
+                p: (horizontal: 16, vertical: 8),
+            ]
+        }
+        ScrollView #[grow: 1, windowed: true, row_height: m.row] {
+            Column {
+                for o in rows key o.id {
+                    Row #[
+                        a11y_role: list_item,
+                        a11y_label: o.name,
+                        a11y_selected: o.id == here,
+                        height: m.row,
+                        p: (left: 10 + o.depth * 18, right: 8),
+                        mx: 6,
+                        radius: 4,
+                        gap: 4,
+                        align: center,
+                        bg: o.id == here ? t.selected : t.island,
+                        cursor: pointer,
+                        tap => act.openAt(desk.active, o.line, 1),
+                    ] {
+                        on hover { bg: o.id == here ? t.selected : t.hover }
+                        Box #[
+                            width: 16,
+                            height: 16,
+                            align: center,
+                            justify: center,
+                            tap => {
+                                desk.outlineExpanded = desk.outlineExpanded.contains(o.id)
+                                    ? desk.outlineExpanded.filter(x => x != o.id)
+                                    : desk.outlineExpanded.push(o.id)
+                            },
+                        ] {
+                            when o.expandable {
+                                VectorIcon(
+                                    icon(
+                                        desk.outlineExpanded.contains(o.id)
+                                            ? "chevron-down"
+                                            : "chevron-right",
+                                    ),
+                                ) #[size: 12, color: t.text2, a11y_hidden: true]
+                            }
+                        }
+                        VectorIcon(icon(outlineIcon(o.kind))) #[
+                            size: 16,
+                            color: o.kind == "view"
+                                ? t.synClass
+                                : (o.kind == "state" ? t.synProperty : t.text2),
+                            a11y_hidden: true,
+                        ]
+                        Text(o.name) #[typo: t.ui, color: t.text1, wrap: false, ml: 2]
+                    }
+                }
+            }
+        }
+    }
+}

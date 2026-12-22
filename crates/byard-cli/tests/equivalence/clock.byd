@@ -1,0 +1,17 @@
+// `now()` in an action, a mount and a timer.
+//# tap: Stamp
+//# wait: 1500
+//# tap: Stamp
+//# wait: 61000
+//# tap: Stamp
+View Main() {
+    var began = ""
+    var stamped = ""
+    var ticked = ""
+    on mount => began = now()
+    every 1s => ticked = now()
+    Column {
+        Button("Stamp") => stamped = now()
+        Text("{began} {stamped} {ticked}")
+    }
+}

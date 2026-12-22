@@ -1,0 +1,191 @@
+// What the design canvas shows, as the `Designer` controller sends it: the
+// previews of the file in focus, each in its variants, drawn by Glowjar's
+// preview thread. The `Board` store keeps it, with the canvas's own settings.
+
+// One preview in one variant.
+type PreviewCell = {
+    id: Str,
+    address: Str,
+    view: Str,
+    name: Str,
+    file: Str,
+    group: Str,
+    label: Str,
+    width: Int,
+    height: Int,
+    dark: Bool,
+    madeUp: Bool,
+    madeUpSource: Str,
+    fault: Str,
+    stopped: Str,
+    notRun: List<Str>,
+    frames: Int,
+    overflows: List<Overflow>,
+}
+
+// What a preview does not fit: cut text, an element past its parent.
+type Overflow = { x: Float, y: Float, w: Float, h: Float, what: Str, note: Str }
+
+type CanvasState = {
+    version: Int,
+    root: Str,
+    file: Str,
+    problem: Str,
+    problemLine: Int,
+    cells: List<PreviewCell>,
+    pinned: List<Str>,
+    matrix: Str,
+}
+
+// A rectangle of a preview, in its own logical pixels.
+type Area = { x: Float, y: Float, w: Float, h: Float }
+
+// A handle on the selected element: the attribute it changes, where it is
+// drawn, and which way a drag changes it.
+type Handle = { name: Str, value: Int, x: Float, y: Float, axis: Str, sign: Float }
+
+type Part = { name: Str, value: Float }
+
+// One attribute in the panel. `kind` says what control it gets, `form` how
+// the file writes it: unset, literal, token, tuple or locked.
+type PropRow = {
+    name: Str,
+    kind: Str,
+    form: Str,
+    text: Str,
+    value: Str,
+    number: Float,
+    on: Bool,
+    options: List<Str>,
+    scrub: Bool,
+    parts: List<Part>,
+    swatch: Int,
+    line: Int,
+    column: Int,
+}
+
+type PropGroup = { title: Str, props: List<PropRow> }
+
+// The selected element, as the `Designer` controller sends it.
+type Inspected = {
+    version: Int,
+    selected: Bool,
+    byEditor: Bool,
+    cell: Str,
+    count: Int,
+    kind: Str,
+    view: Str,
+    file: Str,
+    line: Int,
+    column: Int,
+    locked: Str,
+    x: Float,
+    y: Float,
+    w: Float,
+    h: Float,
+    others: List<Area>,
+    hover: List<Area>,
+    parent: Bool,
+    handles: List<Handle>,
+    groups: List<PropGroup>,
+    dragging: Str,
+    dragValue: Int,
+    snap: Bool,
+    canUndo: Bool,
+    canRedo: Bool,
+    // The palette's entry the next click on a preview places, or "".
+    placing: Str,
+    // The cell a drop or a move is aimed at, where it would land in it,
+    // and why the last one wrote nothing.
+    aimCell: Str,
+    insertion: List<Area>,
+    into: List<Area>,
+    refused: Str,
+    // The element's key, to select it again; whether it copies a `for`'s
+    // first item; the view a double click enters, and how many asked.
+    key: Str,
+    first: Bool,
+    enter: Str,
+    enterFile: Str,
+    entered: Int,
+    // The `when`s of the cell last pressed.
+    branchCell: Str,
+    whens: List<Branches>,
+}
+
+// A `when` of a preview's views, the branch it draws and where.
+type Branches = {
+    id: Str,
+    file: Str,
+    at: Int,
+    line: Int,
+    label: Str,
+    thenDrawn: Bool,
+    hasElse: Bool,
+    forced: Str,
+    area: List<Area>,
+}
+
+// A view entered from another, to go back to: the file, the cell and the
+// element that was selected there.
+type Crumb = { file: Str, view: Str, cell: Str, key: Str }
+
+// A member of the file with no visual form, as the code strip lists it.
+type CodeItem = { view: Str, kind: Str, text: Str, line: Int, column: Int }
+
+// Where something is written, for the editor to open.
+type Place = { file: Str, line: Int, column: Int }
+
+store Board {
+    cells: List<PreviewCell> = []
+    file: Str = ""
+    problem: Str = ""
+    problemLine: Int = 0
+    // The sizes every preview is shown at, by preset: own, compact, wide,
+    // phone, tablet, desktop.
+    sizes: Str = "own,wide"
+    // own, light, dark or both.
+    schemes: Str = "both"
+    // The preview shown in every variant, by address.
+    matrix: Str = ""
+    // The previews kept on the canvas whatever file is in focus.
+    pinned: List<Str> = []
+    // The cell the pointer and the keys go to, or none.
+    live: Str = ""
+    // The canvas's zoom; below zero, fit the widest preview.
+    zoom: Float = -1.0
+    // The selected element, once the controller has said.
+    inspected: Inspected? = none
+    // Counts the drags of handles and attribute names, so each call of a
+    // drag says which one it belongs to.
+    gesture: Int = 0
+    // The width of the Attributes panel, and whether it is open.
+    panelWidth: Float = 300
+    panelOpen: Bool = true
+    // Whether the palette is beside the canvas.
+    paletteOpen: Bool = true
+    // The views entered, the first one first.
+    trail: List<Crumb> = []
+    // The last double click acted on.
+    entered: Int = 0
+    // Whether what does not fit is marked on the previews.
+    overflowMarks: Bool = true
+    // The file's members with no visual form, and whether they are shown.
+    code: List<CodeItem> = []
+    codeOpen: Bool = false
+}
+
+// The addresses of `cells`, each once, in order.
+fn addressesOf(cells: List<PreviewCell>) -> List<Str> =>
+    cells.reduce([], (seen, c) => seen.contains(c.address) ? seen : seen.push(c.address))
+
+// The preset names a sizes setting lists.
+fn hasSize(sizes: Str, preset: Str) -> Bool => sizes.split(",").contains(preset)
+
+// The sizes setting with `preset` taken out, or put in. At least the
+// preview's own size stays.
+fn toggleSize(sizes: Str, preset: Str) -> Str => {
+    let list = sizes.split(",").filter(s => s != "")
+    let next = list.contains(preset) ? list.filter(s => s != preset) : list.push(preset)
+    next.len == 0 ? "own" : next.join(",")
+}

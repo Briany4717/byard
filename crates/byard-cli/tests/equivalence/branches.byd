@@ -1,0 +1,41 @@
+// `when` branches: state made on the first visit, kept while hidden.
+//# tap: Open
+//# tap: in 1
+//# tap: Open
+//# tap: Open
+//# tap: Deep
+//# tap: Open
+//# tap: Open
+View Main() {
+    var open = false
+    var deep = false
+    var n = 0
+    Column {
+        Button("Open") => {
+            open = !open
+            n += 1
+        }
+        Button("Deep") => deep = !deep
+        when open {
+            Inside(from: n)
+            when deep && n > 2 {
+                Inside(from: n * 100)
+            } else when deep {
+                Text("almost")
+            } else {
+                Inside(from: -n)
+            }
+        } else {
+            Inside(from: 0)
+        }
+        Text("after {n}")
+    }
+}
+
+View Inside(from: Int) {
+    var kept = from
+    Row {
+        Button("in {kept}") => kept += 1
+        Text("{from}/{kept}")
+    }
+}

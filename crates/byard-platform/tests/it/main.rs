@@ -18,6 +18,7 @@ mod example;
 mod font_families_example_readback;
 mod font_family_readback;
 mod frame_budget;
+mod frame_texture_readback;
 mod fringe_readback;
 mod gradient_kinds_readback;
 mod group_opacity_example_readback;

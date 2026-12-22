@@ -173,6 +173,17 @@ enum Command {
     },
     /// Fetch dependencies and write byard.lock (the only lock writer).
     Get,
+    /// Start Glowjar, the design and inspection tool, on the project
+    /// (RFC-0077 §10). Says the command that installs it when it is missing.
+    #[command(alias = "glowjar")]
+    Jar {
+        /// The project directory, `byard.toml` or a `.byd` file of it.
+        /// Defaults to the start screen.
+        path: Option<PathBuf>,
+        /// Attach to the running app with this process id.
+        #[arg(long, value_name = "PID")]
+        attach: Option<u32>,
+    },
     /// Render the project to a PNG, headlessly (no window).
     Shot {
         /// The project directory, `byard.toml` or `.byd`. Defaults to the
@@ -182,6 +193,20 @@ enum Command {
         /// parameters.
         #[arg(long, value_name = "NAME")]
         view: Option<String>,
+        /// Draw this preview instead of a view, by its address
+        /// `View/name`, at its own size and scheme unless `--size`,
+        /// `--dark` or `--light` says otherwise. Its `answer` clauses stand
+        /// in for the controllers.
+        #[arg(long, value_name = "VIEW/NAME", conflicts_with = "view")]
+        preview: Option<String>,
+        /// Draw every preview of the project into this directory, one PNG
+        /// each, at `View/name.png`.
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with_all = ["view", "preview", "out", "a11y"]
+        )]
+        previews: Option<PathBuf>,
         /// Where to write the PNG. Defaults to `shot.png`, unless `--a11y` is
         /// given: then no picture is drawn unless this asks for one.
         #[arg(short, long, value_name = "PNG")]
@@ -191,9 +216,10 @@ enum Command {
         /// not name is marked `(unnamed)`).
         #[arg(long, value_name = "FILE")]
         a11y: Option<PathBuf>,
-        /// Logical size, `WIDTHxHEIGHT`.
-        #[arg(long, default_value = "440x880", value_parser = parse_size)]
-        size: (u32, u32),
+        /// Logical size, `WIDTHxHEIGHT`. Defaults to a preview's own size,
+        /// else `440x880`.
+        #[arg(long, value_parser = parse_size)]
+        size: Option<(u32, u32)>,
         /// Device pixels per logical pixel.
         #[arg(long, default_value_t = 2.0)]
         scale: f32,
@@ -307,6 +333,17 @@ enum Command {
         /// The registry directory. Defaults to `BYARD_REGISTRY`.
         #[arg(long, value_name = "DIR")]
         registry: Option<PathBuf>,
+    },
+    /// Write or check `controllers/<Name>.json` descriptor files for the project's controllers
+    Controllers {
+        /// Exit 1 without writing if any descriptor file is missing or out of date
+        #[arg(long)]
+        check: bool,
+        /// Binary target to run when the package has more than one
+        #[arg(long)]
+        bin: Option<String>,
+        /// Project directory or `byard.toml` (defaults to the current directory)
+        path: Option<PathBuf>,
     },
     /// Remove generated artifacts and caches under `.byard/` (RFC-0009 §5).
     Clean {
@@ -636,7 +673,14 @@ pub fn main() {
             layout.unwrap_or_else(commands::bundle::Layout::host),
             archive,
         ),
+        Command::Controllers { check, bin, path } => {
+            commands::controllers::run(path.as_deref(), bin.as_deref(), check)
+        }
         Command::Clean { file } => commands::clean::run(file.as_deref()),
+        Command::Jar { path, attach } => commands::jar::run(&commands::jar::JarArgs {
+            path: path.as_deref(),
+            attach,
+        }),
         Command::Doc { path, out } => commands::doc::run(path.as_deref(), out.as_deref()),
         Command::Explain { name } => commands::explain::run(&name),
         Command::Add {
@@ -660,6 +704,8 @@ pub fn main() {
         Command::Shot {
             path,
             view,
+            preview,
+            previews,
             out,
             a11y,
             size,
@@ -690,6 +736,8 @@ pub fn main() {
             screen: screen.as_deref(),
             path: path.as_deref(),
             view: view.as_deref(),
+            preview: preview.as_deref(),
+            previews: previews.as_deref(),
             out: match (out.as_deref(), a11y.is_some()) {
                 (Some(out), _) => Some(out),
                 (None, true) => None,

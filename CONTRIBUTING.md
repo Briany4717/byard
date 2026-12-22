@@ -89,6 +89,28 @@ Tests in one binary share a process. GPU tests take the one device through
 To run one subject, filter by its module: `cargo test -p byard-platform --test
 it clip_path`.
 
+### Native equivalence suite
+
+The native equivalence suite compiles every `.byd` example and guide program with native Byld and
+checks its output against the interpreter:
+
+```sh
+cargo test -p byard-cli --test it aot::equivalence
+```
+
+Set `BYARD_EQUIVALENCE_ONLY=<substr>` to filter by program name.
+
+`crates/byard-cli/tests/equivalence/refused.txt` records every corpus entry that
+native Byld refuses along with its reason. The test fails if an unlisted entry
+is refused, a listed entry now compiles, or a refusal reason changes. To update
+the list on purpose, run:
+
+```sh
+BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
+```
+
+and review the diff before committing.
+
 ### Benchmarks
 
 The Evaluator subsystem ships with benchmarks under `crates/byard-core/benches/`.

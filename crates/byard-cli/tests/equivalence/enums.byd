@@ -1,0 +1,41 @@
+// Plain and payload cases in state, records, lists and helpers.
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+enum Light { red amber green }
+enum Load {
+    idle
+    done(count: Int, note: Str)
+    failed(why: Str)
+}
+type Job = { id: Int, load: Load }
+
+fn after(light: Light) -> Light => match light {
+    .red => Light.green
+    .amber => Light.red
+    .green => Light.amber
+}
+
+View Main() {
+    var light = Light.red
+    var load: Load = Load.idle
+    var jobs: List<Job> = [{ id: 1, load: Load.idle }]
+    let lights: List<Light> = [Light.red, Light.green]
+    Column {
+        Text("{light} {light == Light.red} {lights.len}")
+        Text("{load} {load == Load.done(count: 1, note: "a")}")
+        Button("Next") => {
+            light = after(light)
+            load = match load {
+                .idle => Load.done(count: jobs.len, note: "a")
+                .done(count, note) => Load.failed(why: note + count)
+                .failed => Load.idle
+            }
+            jobs = jobs.push({ id: jobs.len + 1, load: load })
+        }
+        for job in jobs key job.id {
+            Text("{job.id} {job.load} {job.load == load}")
+        }
+    }
+}

@@ -262,34 +262,47 @@ fn a_misspelt_function_is_reported() {
     assert!(names.is_empty(), "{names:?}");
 }
 
-/// A registered native view's properties are checked the same way: a number
+/// A declared native view's properties are checked the same way: a number
 /// property reads a bare name as a value.
 #[test]
 fn a_native_views_value_property_reads_a_bare_name_as_one() {
-    use byard_core::render::registry::{DeclaredProp, NativePropType, declare};
-    declare(
-        "NameCheckGauge",
-        &[
-            DeclaredProp {
-                name: "level".into(),
-                ty: NativePropType::Float,
-                layout: false,
-            },
-            DeclaredProp {
-                name: "caption".into(),
-                ty: NativePropType::Str,
-                layout: false,
-            },
-        ],
-        &[],
-        &[],
+    use byard_core::render::registry::{DeclaredProp, NativePropType};
+    let views = [std::sync::Arc::new(
+        byard_compiler::resolve::NativeViewDecl {
+            name: "NameCheckGauge".into(),
+            platform: false,
+            props: vec![
+                DeclaredProp {
+                    name: "level".into(),
+                    ty: NativePropType::Float,
+                    layout: false,
+                },
+                DeclaredProp {
+                    name: "caption".into(),
+                    ty: NativePropType::Str,
+                    layout: false,
+                },
+            ],
+            events: vec![],
+            commands: vec![],
+        },
+    )];
+    let errors = |level: &str| {
+        let parsed = byard_compiler::parser::parse_with_views(
+            &format!(
+                "View Main(count: Int, name: Str) {{ NameCheckGauge #[level: {level}, caption: name, width: 10, height: 10] }}"
+            ),
+            byard_compiler::edition::Edition::BASELINE,
+            &views,
+        );
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        byard_compiler::infer::check_views(&parsed.views).errors
+    };
+    assert!(
+        matches!(errors("cuont").as_slice(), [CompileError::UnknownName { name, .. }] if name == "cuont")
     );
-    assert_eq!(
-        unknown("NameCheckGauge #[level: cuont, width: 10, height: 10]"),
-        ["cuont"]
-    );
-    let names = unknown("NameCheckGauge #[level: count, caption: name, width: 10, height: 10]");
-    assert!(names.is_empty(), "{names:?}");
+    let found = errors("count");
+    assert!(found.is_empty(), "{found:?}");
 }
 
 /// A canvas shape's numeric argument reads a bare name as a name; a word

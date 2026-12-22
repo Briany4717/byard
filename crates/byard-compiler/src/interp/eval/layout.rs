@@ -102,6 +102,10 @@ pub(super) struct SharedFrame<'a> {
 pub(super) struct WhenPool {
     /// The binding of the condition, which says which branch is on screen.
     pub(super) cond: ScopeId,
+    /// Where the `when` is written: the start of its span in the program,
+    /// which a forced branch names it by (`Interpreter::force_when`). `None`
+    /// for the `when` a menu makes of its own, which no one wrote.
+    pub(super) at: Option<u32>,
     /// The `then` branch AST.
     pub(super) then_ast: Rc<[Member]>,
     /// The `else` branch AST (empty when there is no `else`).
@@ -517,8 +521,8 @@ impl Interpreter {
         self.measure_targets.clear();
         self.elem_uids.clear();
         self.elem_value_states.clear();
-        if let Some(records) = &mut self.layout_records {
-            records.clear();
+        if let Some(log) = &mut self.layout_records {
+            log.restart();
         }
         // Expand reactive `when`/`for` at the root, then build each concrete node.
         let root_children = self.build_children(tree, pools, flat_ids);
@@ -646,10 +650,7 @@ impl Interpreter {
         for n in nodes {
             match n {
                 RenderNode::When { cond, pool } => {
-                    let take = self
-                        .binding_value(*cond)
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
+                    let take = self.when_take(*cond, pools.whens.get(*pool).and_then(|p| p.at));
                     // The taken branch was lowered by `reconcile_structure`; an
                     // as-yet-unselected branch is `None` and expands to nothing.
                     if let Some(p) = pools.whens.get(*pool) {
@@ -790,7 +791,7 @@ impl Interpreter {
                         .keyed
                         .is_some()
                         .then(|| self.ctx.create_signal(Value::Int(0)));
-                    let (nodes, scopes) = self.lower_for_body(i, slot, index_slot);
+                    let (nodes, scopes) = self.lower_for_body(i, slot, index_slot, None);
                     // Held as the pool's one pooled body, with `len` still 0:
                     // it is never drawn, and the nested pools it registered
                     // stay reachable for the next sweep.
@@ -886,7 +887,9 @@ impl Interpreter {
         // The scopes the branch opens are recorded, so a route popped with this
         // `when` in it can retire them.
         self.ctx.push_scope_tracker();
+        let path = self.inspect_enter_branch(pool, take);
         let nodes = self.lower_body_members(&ast, &known_refs, true);
+        self.inspect_restore(path);
         let scopes = self.ctx.pop_scope_tracker();
         self.ctx
             .shown_while(&scopes, self.when_pools[pool].cond, Shown::Branch(take));
@@ -903,12 +906,15 @@ impl Interpreter {
 
     /// Lowers the next body of a `for` pool (index `bodies.len()`), reading its
     /// element from `slot`. Shared with the offline pass, like
-    /// [`lower_when_branch`](Self::lower_when_branch).
+    /// [`lower_when_branch`](Self::lower_when_branch). `keyed_row` is the
+    /// inspect hash of a keyed row's key (RFC-0077 §2: a keyed row is named
+    /// by its key, a plain row by its position); `None` for a plain row.
     pub(super) fn lower_for_body(
         &mut self,
         pool: usize,
         slot: crate::interp::env::SignalId,
         index_slot: Option<crate::interp::env::SignalId>,
+        keyed_row: Option<u64>,
     ) -> (Vec<RenderNode>, Vec<ScopeId>) {
         // Clone the lowering inputs out first so the borrow on `self.for_pools`
         // is released before `lower_members` (which may append *nested* pools).
@@ -946,7 +952,10 @@ impl Interpreter {
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.for_pools[pool].ctx.clone());
         let outer_views = std::mem::replace(&mut self.views, self.for_pools[pool].views.clone());
         self.ctx.push_scope_tracker();
+        let path = self.inspect_enter_row(pool, keyed_row, at);
         let body_nodes = self.lower_body_members(&body_ast, &known_refs, false);
+        self.inspect_restore(path);
+        self.inspect_mark_row(pool, at, &body_nodes);
         let scopes = self.ctx.pop_scope_tracker();
         self.ctx
             .shown_while(&scopes, self.for_pools[pool].list, Shown::Row(at));
@@ -994,10 +1003,7 @@ impl Interpreter {
         for n in nodes {
             match n {
                 RenderNode::When { cond, pool } => {
-                    let take = self
-                        .binding_value(*cond)
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
+                    let take = self.when_take(*cond, self.when_pools.get(*pool).and_then(|p| p.at));
                     // RFC-0025: an animation lives and dies with its element, so a
                     // branch that has just been unmounted drops its animation
                     // state, a spinner that comes back starts its turn again
@@ -1098,7 +1104,7 @@ impl Interpreter {
                             .copied();
                         let slot = reused.unwrap_or_else(|| self.ctx.create_signal(Value::Unit));
                         let index = self.recycled_index(*pool);
-                        let (body_nodes, scopes) = self.lower_for_body(*pool, slot, index);
+                        let (body_nodes, scopes) = self.lower_for_body(*pool, slot, index, None);
                         // Index `*pool` is still valid (nested lowering only
                         // appended higher indices).
                         if reused.is_none() {
@@ -1398,7 +1404,8 @@ impl Interpreter {
                 self.ctx.swap_row(slot, &mut items[j]);
                 #[allow(clippy::cast_possible_wrap)]
                 self.ctx.reset_signal_silent(index, Value::Int(pos as i64));
-                let (body, body_scopes) = self.lower_for_body(pool, slot, Some(index));
+                let keyed_row = self.inspect_row_key(&reprs[j]);
+                let (body, body_scopes) = self.lower_for_body(pool, slot, Some(index), keyed_row);
                 n_bodies.push(body);
                 n_scopes.push(body_scopes);
                 n_slots.push(slot);
@@ -1655,6 +1662,7 @@ impl Interpreter {
         let attrs: &[Attr] = &attrs;
         let typo_size = self.eval_typo_size(attrs);
         let font_size = self.text_font_size(attrs, typo_size);
+        self.record_text(attrs, content, font_size);
         // RFC-0005 default text wrap: `wrap` defaults to `true`. A
         // wrapping `Text` becomes a measured leaf that the atlas sizes to
         // the width its parent offers during layout (via the shared
@@ -1758,6 +1766,7 @@ impl Interpreter {
                     flat_ids.push(id);
                     return Ok(id);
                 };
+                let opened = self.record_open();
                 let mut screen_ids = Vec::with_capacity(p.live.len());
                 let mut temp_flat = Vec::new();
                 for screen in &p.live {
@@ -1775,6 +1784,7 @@ impl Interpreter {
                     screen_ids.push(screen_id);
                 }
                 let style = self.eval_container_style("NavStack", &p.attrs);
+                self.record_close(opened, "Box", &p.attrs, &style, 0);
                 let id = self.atlas.add_container(style, &screen_ids)?;
                 flat_ids.push(id);
                 flat_ids.extend(temp_flat);
@@ -1787,6 +1797,7 @@ impl Interpreter {
                 // so they are reactive (and animatable) like any other value.
                 let grow = self.eval_float_prop(attrs, "grow").unwrap_or(1.0) as f32;
                 let basis = self.eval_float_prop(attrs, "basis").unwrap_or(0.0) as f32;
+                self.record_spacer(grow, basis);
                 let id = self.atlas.add_flex_leaf(grow, basis)?;
                 flat_ids.push(id);
                 Ok(id)
@@ -2169,6 +2180,7 @@ impl Interpreter {
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
+        self.record_control(name.as_str(), attrs, states.bound_sig);
         // Value widgets are leaf nodes with intrinsic default sizes.
         match name.as_str() {
             "Toggle" => {
@@ -2313,6 +2325,7 @@ impl Interpreter {
             return self.build_zstack(attrs, states, children, pools, flat_ids);
         }
         let parent = flat_ids.len();
+        let opened = self.record_open();
         // RFC-0018: expand reactive `when`/`for` children before layout.
         let child_ids = self.build_children(children, pools, flat_ids);
         // RFC-0061: with the children built, this container's place in the build
@@ -2320,37 +2333,13 @@ impl Interpreter {
         // <state>` blocks can move its layout properties.
         let attrs = self.with_layout_states(name.as_str(), attrs, states);
         let style = self.eval_container_style(name.as_str(), &attrs);
-        if self.layout_records.is_some() && matches!(name.as_str(), "Box" | "Column" | "Row") {
-            let bg = self.eval_color_prop(&attrs, "bg");
-            let radii = self.resolve_radii(&attrs, "radius");
-            let record = format!(
-                "{name} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?} bg={:?} radii={radii:?}",
-                style.direction == byard_core::atlas::layout::FlexDir::Row,
-                style.width,
-                style.height,
-                style.gap,
-                [
-                    style.padding.top,
-                    style.padding.right,
-                    style.padding.bottom,
-                    style.padding.left
-                ],
-                [
-                    style.margin.top,
-                    style.margin.right,
-                    style.margin.bottom,
-                    style.margin.left
-                ],
-                style.align,
-                style.justify,
-                style.grow,
-                style.basis,
-                bg.map(super::intrinsics::color_rgba_auto),
-            );
-            if let Some(records) = &mut self.layout_records {
-                records.push(record);
-            }
-        }
+        self.record_close(
+            opened,
+            name.as_str(),
+            &attrs,
+            &style,
+            self.atlas.next_build_slot(),
+        );
         let id = self.atlas.add_container(style, &child_ids)?;
         // A collapsing header's height is what it was written as: its measure
         // may not squeeze it when the content below is taller than the view

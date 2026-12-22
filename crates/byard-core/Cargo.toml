@@ -16,6 +16,7 @@ bumpalo = "3"
 taffy = "0.10"
 rustc-hash.workspace = true
 smallvec.workspace = true
+unicode-segmentation = "1"
 # RFC-0039: the pixels and file contents a controller hands across the bridge
 # are shared, not copied, at every hop to the GPU. Already linked through the
 # HTTP stack, so no new crate.
@@ -170,4 +171,8 @@ harness = false
 
 [[bench]]
 name = "text"
+harness = false
+
+[[bench]]
+name = "bridge"
 harness = false

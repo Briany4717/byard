@@ -138,6 +138,53 @@ fn a_popped_screens_unmount_still_reads_its_own_lets() {
 }
 
 #[test]
+fn the_unmount_of_a_row_that_left_reads_its_item_and_position() {
+    let (mut interp, tree) = lower_named(
+        r#"View App() {
+            var navPath = "/"
+            var gone = ""
+            var items = ["a", "b", "c"]
+            NavStack(path: navPath) {
+                route "/" { Text("home") }
+                route "/rows" {
+                    Column {
+                        for i, it in items key it {
+                            on unmount => { gone = "{gone} {it}{i}" }
+                            Text(it)
+                        }
+                        for it in items {
+                            on unmount => { gone = "{gone} {it}" }
+                            Text(it)
+                        }
+                    }
+                }
+            }
+        }"#,
+        "App",
+    );
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    interp.tick();
+    render(&mut interp, &tree);
+    nav(&mut interp, &tree, "/rows");
+
+    // The keyed loop loses the row of `b`; the other one, its last row.
+    set(&mut interp, "items", strs(&["a", "c"]));
+    assert_eq!(render(&mut interp, &tree), ["a", "c", "a", "c"]);
+    assert_eq!(get(&interp, "gone"), Value::Str(" b1 c".into()));
+
+    // A popped screen takes its rows with it.
+    set(&mut interp, "gone", Value::Str(String::new()));
+    nav(&mut interp, &tree, "/");
+    assert_eq!(get(&interp, "gone"), Value::Str(" a0 c1 a c".into()));
+    let held = interp
+        .for_pools
+        .iter()
+        .flat_map(|pool| &pool.item_slots)
+        .any(|&slot| interp.peek(slot) != Value::Unit);
+    assert!(!held, "nothing keeps the items of the rows that are gone");
+}
+
+#[test]
 fn a_screen_visited_again_shows_its_own_values_not_a_previous_visits() {
     let (mut interp, tree) = app();
     for id in ["1", "22", "333"] {

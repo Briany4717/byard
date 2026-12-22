@@ -1,12 +1,15 @@
 # RFC-0070: Streams from Rust, cancellation, waking the app, and commands on an element
 
-- **Status:** Draft
+- **Status:** Accepted, amended by RFC-0080 (calls with no arms, `complete`)
 - **Author(s):** Briany4717
 - **Created:** 2026-12-07
 - **Last updated:** 2026-12-07
 - **Depends on:** RFC-0004 (the tick, structural effects), RFC-0028 (controller
   calls, the continuation table, the io-result drain), RFC-0029 (the frame waker,
   wait mode), RFC-0039 (native views), RFC-0046 (idle wakes budget).
+- **Amended by:** [erratum `0028-erratum-calls-that-fail-and-start-order.md`](0028-erratum-calls-that-fail-and-start-order.md)
+  (streams start in order with the calls around them, `complete` is not for a stream, and a
+  call with no arms is not cancelled).
 - **Issues:** #579, #580, #581.
 
 > **Placement:** `docs/rfcs/0070-streams-wake-and-commands.md`

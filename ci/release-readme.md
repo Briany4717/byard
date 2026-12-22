@@ -13,6 +13,15 @@ From the pre-release's page, the archive for your computer:
 | Windows, 64-bit | `byard-…-x86_64-pc-windows-msvc.zip` |
 | Linux, x86-64, glibc 2.35 or newer | `byard-…-x86_64-unknown-linux-gnu.tar.gz` |
 
+And, to design and inspect with, Glowjar for the same computer:
+
+| Computer | Archive |
+|----------|---------|
+| Mac with Apple silicon | `glowjar-…-aarch64-apple-darwin.zip` |
+| Mac with an Intel processor | `glowjar-…-x86_64-apple-darwin.zip` |
+| Windows, 64-bit | `glowjar-…-x86_64-pc-windows-msvc.zip` |
+| Linux, x86-64, glibc 2.35 or newer | `glowjar-…-x86_64-unknown-linux-gnu.tar.gz` |
+
 Also `byard-guide.zip`, the guide for this build, and `byld.vsix`, the extension for VS Code.
 `SHA256SUMS` lists the checksum of each file.
 
@@ -37,14 +46,33 @@ Check that it is this build:
 byard --version
 ```
 
+## Glowjar
+
+- **macOS**: unpack the archive and move `Glowjar.app` to `Applications`. Before the first start,
+  run `xattr -dr com.apple.quarantine /Applications/Glowjar.app`.
+- **Linux**: `tar xzf glowjar-…-x86_64-unknown-linux-gnu.tar.gz -C ~/.local` puts `glowjar` in
+  `~/.local/bin` and Glowjar in your launcher.
+- **Windows**: unpack the archive and put its folder on your `PATH`; `glowjar.exe` needs the
+  `project` folder beside it.
+
+Then, in a project:
+
+```sh
+byard jar
+```
+
+starts Glowjar on it. `byard jar` finds Glowjar next to `byard`, on your `PATH` or in
+`/Applications`, and refuses one that speaks another version of the inspect protocol than this
+build's apps.
+
 ## The editor
 
 ```sh
 code --install-extension byld.vsix
 ```
 
-The extension finds `byld-lsp` on your `PATH`. If it is somewhere else, set
-`byld.lsp.serverPath` to it.
+The extension finds `byld-lsp` and `glowjar` on your `PATH`. If they are somewhere else, set
+`byld.lsp.serverPath` and `byld.glowjar.path` to them.
 
 ## The first program
 

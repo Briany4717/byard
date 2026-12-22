@@ -1,0 +1,34 @@
+// State and computed bindings of each scalar type, and what operators give.
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+let ROUND: Float = 4
+let HALF = 0.5
+
+View Main() {
+    var step = 0
+    var n = 7
+    var x = 2.5
+    var on = true
+    var word = "ab"
+    let sum = n + x
+    let same = n == x
+    let empty = 0.0
+    Column {
+        Text("{n} {x} {on} {word} {sum} {same}")
+        Button("Next") => {
+            step += 1
+            n = n * -3 + step
+            x = x / (step - 2)
+            on = !on
+            word = word + step
+        }
+        Text("int {n + 2} {n - 2} {n * 2} {n / 2} {n % 4} {-n} {n / 0} {n % 0}")
+        Text("float {x + n} {x - n} {x * HALF} {x / 3} {x % 2} {-x} {x / empty} {x % empty}")
+        Text("order {n < 3} {n <= x} {x > 0} {x >= 2.5} {word < "abz"} {word == "ab"} {n != 7}")
+        Text("logic {on && n > 0} {on || n / 0 == 1} {!on} {on ? word : "off"}")
+        Text("root {(x - 100).sqrt()} {(x - 100).sqrt() != 1.0} {ROUND}")
+        Text(word)
+    }
+}

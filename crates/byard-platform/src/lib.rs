@@ -1959,8 +1959,21 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 }
             }
 
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
                 let pressed = event.state == ElementState::Pressed;
+                // X11 replays every key held when the window gains the focus
+                // as a synthetic press. A key held then was not typed into
+                // this window, and the key that moved the focus would arrive
+                // twice, so a synthetic press reaches nothing. A synthetic
+                // release, sent for each key held when the focus leaves, still
+                // reaches `on_key` below, so the key is let go.
+                if is_synthetic && pressed {
+                    return;
+                }
                 let key_str = key_to_str(&event.logical_key);
                 // The host gets first refusal with the modifier state. A dev
                 // chord that reached the router would be indistinguishable from
@@ -2118,7 +2131,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         let now = std::time::Instant::now();
         let wants = self.host.wants_frames();
         self.host.release_hidden_surfaces(now);
-        let deadline = self.host.next_visibility_deadline();
+        let deadline = match (
+            self.host.next_visibility_deadline(),
+            self.host.next_wake_deadline(),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let all_hidden = self.visibility.all_hidden();
         if self.multi {
             // Every window that asked this round is drawn together, so the

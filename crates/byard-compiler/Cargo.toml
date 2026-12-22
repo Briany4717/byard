@@ -50,6 +50,10 @@ default = ["telemetry"]
 # site, this entry exists so the two crates can never disagree about whether
 # telemetry is on.
 telemetry = ["byard-core/telemetry"]
+# RFC-0079: the `CodeEditor` intrinsic and its model (`code`). Off by default:
+# an app that shows no code carries none of it, and the checker knows the
+# element either way.
+code-editor = []
 
 [dev-dependencies]
 proptest = "1"
@@ -58,6 +62,8 @@ byard-core = { path = "../byard-core" }
 # packages and theme: the examples dress themselves from the `kit` package.
 byard-project = { path = "../byard-project" }
 image = { workspace = true, features = ["png"] }
+# The code editor's budget tests read their ceilings from ci/budgets.toml.
+toml.workspace = true
 
 [lints]
 workspace = true

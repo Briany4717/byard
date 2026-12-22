@@ -316,7 +316,7 @@ struct Handler {
 }
 
 /// Which keys a `KeyDown` handler claims.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone)]
 enum KeyClaim {
     /// Every key that reaches it: an ordinary `key_down` handler.
     All,
@@ -327,7 +327,13 @@ enum KeyClaim {
     /// matter): a control's built-in Space, Enter or arrow handling, which
     /// leaves every other chord to a shortcut (RFC-0071 §2).
     Named(&'static [&'static str]),
+    /// The keys the function says are the element's: a `CodeEditor`, whose
+    /// keys depend on what it is doing (RFC-0079).
+    Filter(KeyFilter),
 }
+
+/// Says whether a key, with the modifiers held, is an element's own.
+pub type KeyFilter = std::rc::Rc<dyn Fn(&str, byard_core::KeyModifiers) -> bool>;
 
 struct Focusable {
     elem: u32,
@@ -556,6 +562,11 @@ pub struct EventRouter {
     /// pointer state a purely-declarative interactive style depends on. Rebuilt
     /// every render like the handler set.
     hover_regions: Vec<(u32, Rect, Option<Transform>)>,
+    /// The rect each element with a grown hit area (RFC-0003 E8) is drawn in,
+    /// and the transform it is drawn under. A point on one of these belongs to
+    /// its element: another target's grown area does not take it. Rebuilt
+    /// every render.
+    bounds: Vec<(u32, Rect, Option<Transform>)>,
     /// The `drag_region` elements of this frame (RFC-0073 §1), with the paint
     /// order they were registered in. Rebuilt every render.
     drag_regions: Vec<(Rect, Option<Transform>, u32)>,
@@ -619,6 +630,9 @@ pub struct EventRouter {
     /// The elements that show their focus however it got there: text fields
     /// (RFC-0052 §4). Rebuilt every render.
     text_entries: Vec<u32>,
+    /// The elements that take Tab while they have focus, a `CodeEditor`
+    /// (RFC-0079): Ctrl+Tab and Ctrl+Shift+Tab move focus on from them.
+    keeps_tab: Vec<u32>,
     /// The groups whose arrow keys move focus (RFC-0052 §3), in the order
     /// they were opened. Rebuilt every render.
     groups: Vec<Group>,
@@ -756,6 +770,7 @@ impl EventRouter {
         self.focusables.clear();
         self.disabled.clear();
         self.hover_regions.clear();
+        self.bounds.clear();
         self.drag_regions.clear();
         self.press_regions.clear();
         self.region_seq = 0;
@@ -768,6 +783,7 @@ impl EventRouter {
         self.drag_captures.clear();
         self.activatable.clear();
         self.text_entries.clear();
+        self.keeps_tab.clear();
         self.groups.clear();
         self.open_groups.clear();
         self.pass_through = 0;
@@ -1011,6 +1027,20 @@ impl EventRouter {
             return;
         }
         self.activatable.push((elem, keys));
+    }
+
+    /// Marks `elem` as taking Tab while it has focus (RFC-0079).
+    pub fn keeps_tab(&mut self, elem: u32) {
+        if self.inert {
+            return;
+        }
+        self.keeps_tab.push(elem);
+    }
+
+    /// Registers a `KeyDown` handler that claims the keys `filter` says are
+    /// its own, so every other chord still reaches a shortcut.
+    pub fn on_filtered_key(&mut self, elem: u32, rect: Rect, filter: KeyFilter, action: Action) {
+        self.on_key_claim(elem, rect, KeyClaim::Filter(filter), action);
     }
 
     /// Marks `elem` as one that shows focus however it was reached, a text
@@ -1275,6 +1305,17 @@ impl EventRouter {
         self.handlers.iter().filter(|h| h.frame.is_some()).count()
             + self.focusables.iter().filter(|f| f.frame.is_some()).count()
             + self.hover_regions.iter().filter(|r| r.2.is_some()).count()
+    }
+
+    /// Notes the rect `elem` is drawn in, where its hit area was grown past
+    /// it (RFC-0003 E8): the area its handlers are registered on. A point
+    /// inside this rect goes to `elem` rather than to a neighbour whose grown
+    /// area reaches over it.
+    pub fn note_bounds(&mut self, elem: u32, rect: Rect) {
+        if self.inert {
+            return;
+        }
+        self.bounds.push((elem, rect, self.current_frame));
     }
 
     /// Registers `elem`'s `rect` as a hover/press hit region (RFC-0016) so an
@@ -2088,7 +2129,12 @@ impl EventRouter {
                 // every browser), so it goes on to the focused element and the
                 // shortcut table like any other key.
                 if let Some(Value::Str(key)) = &ev.value {
-                    if key == "Tab" && !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta) {
+                    let keeps = self.focused.is_some_and(|f| self.keeps_tab.contains(&f));
+                    let plain = !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta);
+                    if key == "Tab"
+                        && ((plain && !keeps)
+                            || (keeps && ev.mods.ctrl && !ev.mods.alt && !ev.mods.meta))
+                    {
                         self.tab_focus(ctx, ev.mods.shift);
                         return;
                     }
@@ -2365,32 +2411,16 @@ impl EventRouter {
     /// kind under the pointer, above the modal floor.
     fn press_owner(&self, pos: (f32, f32)) -> Option<u32> {
         let handler = self
-            .handlers
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(i, h)| {
-                *i >= self.modal_floor
-                    && !h.through
-                    && h.kind.is_press()
-                    && hits(h.rect, h.frame, pos)
+            .topmost_handler(pos, |i, h| {
+                i >= self.modal_floor && !h.through && h.kind.is_press()
             })
-            .map(|(i, h)| (i, h.elem));
+            .map(|i| (i, self.handlers[i].elem));
         // A focusable (a `TextField`) takes the press although it registers no
         // press handler: it is what a press on it focuses. It is above the
         // handlers registered before it.
         let focusable = self
-            .focusables
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(i, f)| {
-                *i >= self.focusable_floor
-                    && !f.through
-                    && !self.disabled.contains(&f.elem)
-                    && hits(f.rect, f.frame, pos)
-            })
-            .map(|(_, f)| (f.after, f.elem));
+            .topmost_focusable(pos)
+            .map(|i| (self.focusables[i].after, self.focusables[i].elem));
         match (handler, focusable) {
             (Some((hi, he)), Some((after, fe))) => Some(if after > hi { fe } else { he }),
             (Some((_, e)), None) | (None, Some((_, e))) => Some(e),
@@ -2431,16 +2461,73 @@ impl EventRouter {
         pos: (f32, f32),
         kind: EventKind,
     ) -> Option<usize> {
-        self.handlers
-            .iter()
-            .enumerate()
-            .rev()
-            // RFC-0017: a mounted modal overlay raises `modal_floor`, hiding every
-            // handler beneath its scrim so input can't reach the main tree.
-            .find(|(i, h)| {
-                *i >= self.modal_floor && !h.through && h.kind == kind && hits(h.rect, h.frame, pos)
+        // RFC-0017: a mounted modal overlay raises `modal_floor`, hiding every
+        // handler beneath its scrim so input can't reach the main tree.
+        self.topmost_handler(pos, |i, h| {
+            i >= self.modal_floor && !h.through && h.kind == kind
+        })
+    }
+
+    /// The topmost handler `keep` keeps whose hit area holds `pos`, with one
+    /// exception (RFC-0003 E8, refinement b): a hit area grown past its
+    /// element does not take a point that lies on another target, unless that
+    /// target holds the element (a row around a small button). The pointer is
+    /// on that target, and a grown area is only for the space around its own
+    /// element. Without this the last row of a list of short rows, whose area
+    /// is moved up to stay inside the list, takes the lower part of the row
+    /// above it.
+    fn topmost_handler(
+        &self,
+        pos: (f32, f32),
+        keep: impl Fn(usize, &Handler) -> bool,
+    ) -> Option<usize> {
+        self.topmost_region(
+            pos,
+            self.handlers
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(i, h)| keep(*i, h) && hits(h.rect, h.frame, pos))
+                .map(|(i, h)| (i, h.elem, h.rect, h.frame)),
+        )
+    }
+
+    /// The first of `under`, the regions that hold `pos` topmost first (an
+    /// index, the element, its hit area and its transform), unless its area
+    /// was grown past its element and `pos` lies on another region's own rect
+    /// that does not hold that element: that region, then. See
+    /// [`topmost_handler`](Self::topmost_handler).
+    fn topmost_region(
+        &self,
+        pos: (f32, f32),
+        mut under: impl Iterator<Item = (usize, u32, Rect, Option<Transform>)>,
+    ) -> Option<usize> {
+        let (top, elem, _, _) = under.next()?;
+        let Some(own) = self.bounds_of(elem) else {
+            return Some(top);
+        };
+        if hits(own.0, own.1, pos) {
+            return Some(top);
+        }
+        under
+            .find(|&(_, other, rect, frame)| {
+                // A region whose area was not grown is drawn in its area.
+                let (rect, frame) = self.bounds_of(other).unwrap_or((rect, frame));
+                other != elem
+                    && hits(rect, frame, pos)
+                    && !(frame == own.1 && encloses(rect, own.0))
             })
-            .map(|(i, _)| i)
+            .map_or(Some(top), |(i, ..)| Some(i))
+    }
+
+    /// The rect `elem` is drawn in and its transform, where its hit area was
+    /// grown past it; `None` for an element drawn in its hit area.
+    fn bounds_of(&self, elem: u32) -> Option<(Rect, Option<Transform>)> {
+        self.bounds
+            .iter()
+            .rev()
+            .find(|(e, _, _)| *e == elem)
+            .map(|(_, rect, frame)| (*rect, *frame))
     }
 
     /// The element id of the topmost handler whose hit rect contains `pos`
@@ -2450,12 +2537,8 @@ impl EventRouter {
         _atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         pos: (f32, f32),
     ) -> Option<u32> {
-        self.handlers
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(i, h)| *i >= self.modal_floor && !h.through && hits(h.rect, h.frame, pos))
-            .map(|(_, h)| h.elem)
+        self.topmost_handler(pos, |i, h| i >= self.modal_floor && !h.through)
+            .map(|i| self.handlers[i].elem)
             // Fall back to declarative hover/press regions (RFC-0016) for
             // elements that style interaction states but register no handler.
             // Suppressed under a modal overlay, nothing beneath the scrim may
@@ -2477,20 +2560,29 @@ impl EventRouter {
         _atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         pos: (f32, f32),
     ) -> Option<u32> {
-        self.focusables
-            .iter()
-            .enumerate()
-            .rev()
-            // RFC-0017 focus trap: a modal overlay confines focus to its own
-            // scope; a press below the focus floor, or on a disabled element,
-            // cannot steal focus.
-            .find(|(i, f)| {
-                *i >= self.focusable_floor
-                    && !f.through
-                    && !self.disabled.contains(&f.elem)
-                    && hits(f.rect, f.frame, pos)
-            })
-            .map(|(_, f)| f.elem)
+        self.topmost_focusable(pos).map(|i| self.focusables[i].elem)
+    }
+
+    /// The topmost focusable a press at `pos` reaches, by the rule of
+    /// [`topmost_handler`](Self::topmost_handler).
+    fn topmost_focusable(&self, pos: (f32, f32)) -> Option<usize> {
+        self.topmost_region(
+            pos,
+            self.focusables
+                .iter()
+                .enumerate()
+                .rev()
+                // RFC-0017 focus trap: a modal overlay confines focus to its
+                // own scope; a press below the focus floor, or on a disabled
+                // element, cannot steal focus.
+                .filter(|(i, f)| {
+                    *i >= self.focusable_floor
+                        && !f.through
+                        && !self.disabled.contains(&f.elem)
+                        && hits(f.rect, f.frame, pos)
+                })
+                .map(|(i, f)| (i, f.elem, f.rect, f.frame)),
+        )
     }
 
     /// Moves focus to the focusable under `pos`, as a press does (E3), without
@@ -2541,7 +2633,7 @@ impl EventRouter {
         else {
             return false;
         };
-        let claim = self.handlers[i].key_claim;
+        let claim = self.handlers[i].key_claim.clone();
         let claimed = match (kind, claim, payload) {
             (EventKind::KeyDown, KeyClaim::TextEditing, Some(Value::Str(key))) => {
                 crate::interp::edit::Keymap::HERE
@@ -2550,6 +2642,9 @@ impl EventRouter {
             }
             (EventKind::KeyDown, KeyClaim::Named(keys), Some(Value::Str(key))) => {
                 keys.contains(&key.as_str())
+            }
+            (EventKind::KeyDown, KeyClaim::Filter(filter), Some(Value::Str(key))) => {
+                filter(key, CURRENT_EVENT_MODS.with(std::cell::Cell::get))
             }
             _ => true,
         };
@@ -2950,6 +3045,14 @@ pub fn write_back_action(sig: SignalId) -> Action {
 
 fn contains(r: Rect, p: (f32, f32)) -> bool {
     p.0 >= r.x && p.0 <= r.x + r.w && p.1 >= r.y && p.1 <= r.y + r.h
+}
+
+/// Whether `outer` holds all of `inner`.
+fn encloses(outer: Rect, inner: Rect) -> bool {
+    outer.x <= inner.x
+        && outer.y <= inner.y
+        && outer.x + outer.w >= inner.x + inner.w
+        && outer.y + outer.h >= inner.y + inner.h
 }
 
 /// The kinds a drop record carries (RFC-0073 §2), from its fields: a non-empty

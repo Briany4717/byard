@@ -39,6 +39,7 @@ pub mod platform;
 #[cfg(feature = "platform-textures")]
 mod platform_texture;
 pub mod registry;
+mod shared;
 pub mod view;
 
 pub use crate::Wake;
@@ -50,9 +51,9 @@ pub use batch::{ClipShape, NativeBatch, NativeBatches, PipelineKey};
 /// so an app needs no dependency of its own to write one.
 pub use bytemuck;
 pub use ctx::{
-    NativeCall, NativeViewId, OwnedTextureSource, PersistentTexture, PersistentTextureId,
-    PipelineHandle, RenderCtx, TextureDesc, TextureFormat, TextureHandle, TextureKey, TextureLost,
-    TextureRequest, TextureSource,
+    FrameSize, NativeCall, NativeViewId, OwnedTextureSource, PersistentTexture,
+    PersistentTextureId, PipelineHandle, RenderCtx, TextureDesc, TextureFormat, TextureHandle,
+    TextureKey, TextureLost, TextureRequest, TextureSource,
 };
 #[cfg(all(target_os = "linux", feature = "external-textures"))]
 pub use external::{
@@ -79,6 +80,7 @@ pub use registry::{
     DeclaredCommand, DeclaredProp, NativeCommand, NativeProp, NativePropType, NativeViewInfo,
     NativeViewMeta,
 };
+pub use shared::Shared;
 pub use view::{
     AttachCtx, Event, EventCtx, Handled, Layout, Measure, NativeProps, NativeView, RequestKey,
 };

@@ -1,0 +1,43 @@
+// Keyed rows: a key keeps its state when it moves and loses it when it goes.
+//# tap: a0
+//# tap: a1
+//# tap: c0
+//# tap: Turn
+//# tap: Drop
+//# tap: Add
+//# tap: Turn
+type Row_ = { id: Str, n: Int }
+
+View Main() {
+    var rows: List<Row_> = [{ id: "a", n: 1 }, { id: "b", n: 2 }, { id: "c", n: 3 }]
+    var numbers = [3, 1, 2]
+    Column {
+        Row {
+            Button("Turn") => {
+                rows = rows.reverse()
+                numbers = numbers.sort()
+            }
+            Button("Drop") => rows = rows.removeAt(0)
+            Button("Add") => rows = rows.push({ id: "c", n: rows.len })
+        }
+        for i, row in rows key row.id {
+            Line(i, bind rows: rows)
+        }
+        for n in numbers key n {
+            Text("number {n}")
+        }
+        for word in ["x", "y"] key word { Text(word) }
+        Text("{rows.map(r => r.n).sum()}")
+    }
+}
+
+View Line(at: Int, bind rows: List<Row_>) {
+    var mine = 0
+    Row {
+        Button("{rows[at].id}{mine}") => {
+            mine += 1
+            rows[at].n += 10
+        }
+        Text("{at} {rows[at].n}")
+    }
+}

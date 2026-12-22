@@ -20,15 +20,19 @@ use crate::lexer::{Piece, Token, Trivia, lex_with_trivia};
 use crate::parser::ast::StyleStateKind;
 
 /// Spaces per indentation level.
-const INDENT: usize = 4;
+pub(crate) const INDENT: usize = 4;
+
+/// Whether the lines of `source` end in `\r\n`: its first one says.
+pub(crate) fn is_crlf(source: &str) -> bool {
+    source
+        .find('\n')
+        .is_some_and(|i| source[..i].ends_with('\r'))
+}
 
 /// Formats `source`, which must lex without errors (the caller has parsed it).
 pub(super) fn print(source: &str) -> String {
     let file = lex_with_trivia(source);
-    let crlf = source
-        .find('\n')
-        .is_some_and(|i| i > 0 && source.as_bytes()[i - 1] == b'\r');
-    let eol = if crlf { "\r\n" } else { "\n" };
+    let eol = if is_crlf(source) { "\r\n" } else { "\n" };
     let mut plan = Plan::default();
     loop {
         let mut printer = Printer {

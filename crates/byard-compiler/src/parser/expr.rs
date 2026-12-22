@@ -282,7 +282,7 @@ impl Parser<'_> {
             let arm_start = self.cur_span();
             if let Some(pattern) = self.parse_pattern() {
                 self.expect(&Token::Arrow, "'=>' after the pattern");
-                let body = self.parse_expr(0);
+                let body = self.parse_expr(0).run_in_place();
                 arms.push(super::ast::Arm {
                     pattern,
                     body,
@@ -488,7 +488,7 @@ impl Parser<'_> {
                 stmts.push(Expr::Return(span));
                 continue;
             }
-            stmts.push(self.parse_expr(0));
+            stmts.push(self.parse_expr(0).run_in_place());
             // Guard against a non-advancing parse (a stray token that is neither
             // a statement start nor `}`) so recovery never spins.
             if self.pos == before {
@@ -1445,7 +1445,7 @@ impl Parser<'_> {
             }
         }
         self.expect(&Token::Pipe, "'|'");
-        let body = Box::new(self.parse_expr(0));
+        let body = Box::new(self.parse_expr(0).run_in_place());
         Expr::Lambda {
             types: vec![None; params.len()],
             params,
@@ -1503,6 +1503,7 @@ impl Parser<'_> {
         let mut args = Vec::new();
         let mut named_before = false;
         while self.cur().is_some() && self.cur() != Some(close) {
+            let start = self.cur_span();
             // A keyframe step `50%: value easeOut` (RFC-0025 §4). Any call may
             // *carry* one; only `anim.keyframes(…)` gives it meaning (D6).
             if let Some(step) = self.parse_keyframe_step() {
@@ -1510,6 +1511,7 @@ impl Parser<'_> {
                     name: None,
                     value: step,
                     bind: false,
+                    span: self.span_from(start),
                 });
                 if !self.eat(&Token::Comma) {
                     break;
@@ -1531,6 +1533,7 @@ impl Parser<'_> {
                         name: Some(sym),
                         value,
                         bind: true,
+                        span: self.span_from(start),
                     });
                     if !self.eat(&Token::Comma) {
                         break;
@@ -1561,6 +1564,7 @@ impl Parser<'_> {
                 name,
                 value,
                 bind: false,
+                span: self.span_from(start),
             });
             if !self.eat(&Token::Comma) {
                 break;

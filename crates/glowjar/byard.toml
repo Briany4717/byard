@@ -1,0 +1,148 @@
+[project]
+name = "glowjar"
+entry = "src/main.byd"
+# Drawn from assets/brand/glowjar-icon.svg: the firefly's light in a jar.
+icon = "assets/icon.png"
+
+[bundle]
+name = "Glowjar"
+id = "dev.byard.glowjar"
+version = "0.2.0"
+categories = ["Development"]
+summary = "Byard's design and inspection tool"
+license = "MIT OR Apache-2.0"
+
+# The identity's three faces (docs/design/identity.md): Gantari for titles,
+# Manrope for the rest of the interface, Space Mono for code. Copies of the
+# files in crates/byard-cli/examples/assets/fonts, so the app carries its own.
+[assets.fonts]
+display = "assets/fonts/Gantari-Variable.ttf"
+body = "assets/fonts/Manrope-Variable.ttf"
+mono = "assets/fonts/SpaceMono-Regular.ttf"
+
+# The window is the New UI's "Islands" arrangement: a frame, and the tool
+# windows and the editor on rounded islands over it. Dark first.
+[theme]
+name = "glowjar"
+scheme = "dark"
+transition = 200
+
+[theme.color.dark]
+frame = "#27282C"
+island = "#191A1C"
+raised = "#2B2D30"
+line = "#2E3033"
+hover = "#2A2B2F"
+selected = "#34353A"
+focused_row = "#2E436E"
+stripe_on = "#4A4B50"
+text_1 = "#DFE1E5"
+text_2 = "#A8ABB2"
+text_3 = "#6F737A"
+accent = "#4D73C8"
+on_accent = "#FFFFFF"
+caret_line = "#1F2024"
+canvas = "#1E1F22"
+guide = "#2B2D30"
+tint = "#354167"
+good = "#5FB865"
+bad = "#E06C75"
+warn = "#E0B858"
+syn_keyword = "#CF8E6D"
+syn_type = "#B5B6E3"
+syn_function = "#56A8F5"
+syn_variable = "#BCBEC4"
+syn_property = "#C77DBB"
+syn_string = "#6AAB73"
+syn_number = "#2AACB8"
+syn_operator = "#BCBEC4"
+syn_comment = "#7A7E85"
+syn_class = "#56A8F5"
+syn_event = "#B3AE60"
+syn_plain = "#BCBEC4"
+gutter = "#4B5059"
+gutter_on = "#A1A3AB"
+selection = "#214283"
+found = "#32593D"
+found_current = "#3D7A4F"
+primary = "#4D73C8"
+on_primary = "#FFFFFF"
+background = "#27282C"
+on_background = "#DFE1E5"
+surface = "#191A1C"
+on_surface = "#DFE1E5"
+on_surface_variant = "#A8ABB2"
+surface_container = "#2B2D30"
+surface_container_high = "#34353A"
+outline = "#4E5157"
+outline_variant = "#2E3033"
+error = "#E06C75"
+on_error = "#191A1C"
+
+[theme.color.light]
+frame = "#EBECF0"
+island = "#FFFFFF"
+raised = "#F7F8FA"
+line = "#E4E5E8"
+hover = "#F0F1F3"
+selected = "#DFE1E5"
+focused_row = "#D5E1FF"
+stripe_on = "#DFE1E5"
+text_1 = "#1E1F22"
+text_2 = "#5A5D63"
+text_3 = "#8C8F96"
+accent = "#3574F0"
+on_accent = "#FFFFFF"
+caret_line = "#F5F8FE"
+canvas = "#F2F3F5"
+guide = "#EBECF0"
+tint = "#DCE3F5"
+good = "#208A3C"
+bad = "#DB3B4B"
+warn = "#C27D04"
+syn_keyword = "#0033B3"
+syn_type = "#008080"
+syn_function = "#00627A"
+syn_variable = "#080808"
+syn_property = "#871094"
+syn_string = "#067D17"
+syn_number = "#1750EB"
+syn_operator = "#080808"
+syn_comment = "#8C8C8C"
+syn_class = "#00627A"
+syn_event = "#9E880D"
+syn_plain = "#080808"
+gutter = "#AEB3C2"
+gutter_on = "#767A8A"
+selection = "#A6D2FF"
+found = "#C9EBCB"
+found_current = "#8FD497"
+primary = "#3574F0"
+on_primary = "#FFFFFF"
+background = "#EBECF0"
+on_background = "#1E1F22"
+surface = "#FFFFFF"
+on_surface = "#1E1F22"
+on_surface_variant = "#5A5D63"
+surface_container = "#F7F8FA"
+surface_container_high = "#DFE1E5"
+outline = "#C9CCD6"
+outline_variant = "#E4E5E8"
+error = "#DB3B4B"
+on_error = "#FFFFFF"
+
+[theme.typography]
+ui = { size = 13, family = "body", weight = "regular" }
+ui_strong = { size = 13, family = "body", weight = "medium" }
+ui_small = { size = 12, family = "body", weight = "regular" }
+heading = { size = 13, family = "display", weight = "medium" }
+display = { size = 26, family = "display", weight = "medium" }
+code = { size = 13, family = "mono", weight = "regular" }
+code_small = { size = 12, family = "mono", weight = "regular" }
+
+# The canvas's preview, drawn by the Rust half (crates/glowjar/src/canvas/view.rs).
+[native_views.PreviewCanvas]
+cell = "str"
+zoom = "float"
+live = "bool"
+focusable = "bool"

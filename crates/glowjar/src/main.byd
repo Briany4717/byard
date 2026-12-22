@@ -1,0 +1,726 @@
+// Glowjar: Byard's design and inspection tool. This file is the shell. The
+// state every screen reads is the `Desk` store; the Rust controller
+// (`Glowjar`) reads the disk: projects, files, layouts and running apps.
+
+// A row of the Project tool window: the project, a folder, a file or a view
+// in a `.byd` file. `ancestors` lists the ids of the rows above it, so a row
+// is shown when every one of them is expanded.
+type TreeRow = {
+    id: Str,
+    name: Str,
+    depth: Int,
+    kind: Str,
+    expandable: Bool,
+    ancestors: List<Str>,
+    hint: Str,
+    line: Int,
+}
+
+// One coloured run of a line of code, and the line.
+type Run = { text: Str, kind: Str }
+// `sticky` lists the lines of the blocks it is inside, which the code view
+// keeps at its top while it is the first line shown.
+type CodeLine = {
+    number: Int,
+    runs: List<Run>,
+    preview: Str,
+    view: Str,
+    element: Str,
+    sticky: List<Int>,
+}
+
+// A row of the Structure tool window: a view, an element, a `var`, a `when`,
+// a `for` or a `match` of the file in the editor. `id` is "line:column".
+type OutlineRow = {
+    id: Str,
+    name: Str,
+    kind: Str,
+    depth: Int,
+    line: Int,
+    ancestors: List<Str>,
+    expandable: Bool,
+}
+
+// An app that is running with inspect on, as its discovery file says.
+type RunningApp = {
+    key: Str,
+    app: Str,
+    pid: Int,
+    byard: Str,
+    protocol: Str,
+    compatible: Bool,
+    project: Str,
+    folder: Str,
+    entry: Str,
+    endpoint: Str,
+}
+
+type Recent = { name: Str, path: Str, shown: Str }
+
+// A diagnostic of `byard check`, for the Problems tool window.
+type Problem = {
+    severity: Str,
+    kind: Str,
+    message: Str,
+    file: Str,
+    inProject: Bool,
+    line: Int,
+    column: Int,
+}
+
+// How a project's window was arranged, as the controller keeps it.
+type Layout = {
+    leftWidth: Float,
+    structureHeight: Float,
+    rightWidth: Float,
+    projectOpen: Bool,
+    structureOpen: Bool,
+    liveOpen: Bool,
+    problemsOpen: Bool,
+    bottomHeight: Float,
+    scope: Str,
+    mode: Str,
+    split: Float,
+    tabs: List<Str>,
+    active: Str,
+    expanded: List<Str>,
+    deviceFrame: Bool,
+}
+
+// What the controller answers: an open project, a file read for the
+// editor, the settings, how Glowjar was started, a run it started, and the
+// running apps.
+type Project = {
+    name: Str,
+    root: Str,
+    entry: Str,
+    branch: Str,
+    rows: List<TreeRow>,
+    truncated: Bool,
+    problem: Str,
+    layout: Layout,
+}
+type Source = {
+    lines: List<CodeLine>,
+    outline: List<OutlineRow>,
+    lineEnding: Str,
+    encoding: Str,
+    indent: Str,
+    language: Str,
+}
+type Settings = { scheme: Str, density: Str, editorCommand: Str }
+// A file open in Code mode, as the controller reads it: its document's key
+// (its path), its lines, its structure, its previews and what the status
+// bar says of it. Sent again each time the document is read after a change.
+type PreviewMark = { line: Int, name: Str }
+type DocInfo = {
+    key: Str,
+    id: Str,
+    modified: Bool,
+    version: Int,
+    lines: Int,
+    outline: List<OutlineRow>,
+    previews: List<PreviewMark>,
+    lineEnding: Str,
+    encoding: Str,
+    indent: Str,
+    language: Str,
+}
+// The view and the element a line is in.
+type LinePlace = { view: Str, element: Str }
+// The language server's answers about the code (RFC-0079 §6).
+type Completion = { label: Str, detail: Str, kind: Str, insert: Str }
+type Completions = { items: List<Completion> }
+type Signature = { label: Str, parameter: Str }
+type CodePlace = { id: Str, line: Int, column: Int }
+// How many matches the find bar has, and which is current (from 1).
+type Matches = { count: Int, current: Int }
+type Launch = {
+    project: Str,
+    attach: Int,
+    version: Str,
+    protocol: Str,
+    settings: Settings,
+    recent: List<Recent>,
+}
+type Started = { pid: Int, command: Str, trace: Str }
+type Listing = { apps: List<RunningApp>, problems: List<Str> }
+
+// A line in the notifications: what happened and when.
+type Notice = { id: Int, text: Str, kind: Str }
+
+// Everything the screens share. One for the whole program.
+store Desk {
+    // "welcome" or "workspace".
+    screen: Str = "welcome"
+    version: Str = ""
+    protocol: Str = ""
+    density: Str = "default"
+    editorCommand: Str = ""
+    recent: List<Recent> = []
+    // The line the start screen shows above everything else, such as an app
+    // that stopped.
+    notice: Str = ""
+
+    // The project that is open.
+    name: Str = ""
+    root: Str = ""
+    entry: Str = ""
+    branch: Str = ""
+    problem: Str = ""
+    rows: List<TreeRow> = []
+    truncated: Bool = false
+    expanded: List<Str> = [""]
+    selected: Str = ""
+
+    // The layout, kept per project.
+    leftWidth: Float = 278
+    structureHeight: Float = 272
+    rightWidth: Float = 420
+    projectOpen: Bool = true
+    structureOpen: Bool = true
+    liveOpen: Bool = false
+    problemsOpen: Bool = false
+    bottomHeight: Float = 220
+    scope: Str = "project"
+    mode: Str = "code"
+    split: Float = 0.5
+    tabs: List<Str> = []
+    active: Str = ""
+
+    // The file in the editor: its document, how many lines it has, the
+    // previews it declares and the view and element of the caret's line.
+    docKey: Str = ""
+    lineCount: Int = 0
+    previews: List<PreviewMark> = []
+    caretView: Str = ""
+    caretElement: Str = ""
+    // The tabs whose files have changes not saved.
+    modified: List<Str> = []
+    outline: List<OutlineRow> = []
+    lineEnding: Str = "LF"
+    encoding: Str = "UTF-8"
+    indent: Str = "4 spaces"
+    language: Str = ""
+    sourceProblem: Str = ""
+    caretLine: Int = 1
+    caretColumn: Int = 1
+    outlineExpanded: List<Str> = []
+    outlineSelected: Str = ""
+    // Where the caret has been, for Back and Forward: "file\nline" each,
+    // and the one the caret is at.
+    history: List<Str> = []
+    historyAt: Int = -1
+
+    // Running apps.
+    apps: List<RunningApp> = []
+    appProblems: List<Str> = []
+    attached: Str = ""
+    // A process id from `--attach`, waited for until its app is listed.
+    attachPid: Int = 0
+    liveTab: Str = ""
+    deviceFrame: Bool = true
+
+    // A run Glowjar started, by process id, or 0.
+    launched: Int = 0
+
+    problems: List<Problem> = []
+    checking: Bool = false
+    checkProblem: Str = ""
+
+    notices: List<Notice> = []
+    unread: Int = 0
+}
+
+// What the screens may do. Main provides these; a view that needs one
+// injects it.
+context Do {
+    openProject: Fn(Str) = none
+    // Asks for a folder with the system's panel, and opens it.
+    openFolder: Fn() = none
+    closeProject: Fn() = none
+    openFile: Fn(Str) = none
+    // Opens a file with the caret at a line and column.
+    openAt: Fn(Str, Int, Int) = none
+    closeFile: Fn(Str) = none
+    saveLayout: Fn() = none
+    saveSettings: Fn() = none
+    attach: Fn(Str) = none
+    detach: Fn() = none
+    notify: Fn(Str, Str) = none
+    check: Fn() = none
+    run: Fn(Bool) = none
+    // Asks the app with this process id to stop.
+    stop: Fn(Int) = none
+    openInEditor: Fn() = none
+    // Writes the file in the editor.
+    save: Fn() = none
+    // Formats the file in the editor as `byard fmt` does.
+    reformat: Fn() = none
+    back: Fn() = none
+    forward: Fn() = none
+}
+
+// The sizes of the shell, from the density the user picked: "default" is the
+// New UI's, "compact" its compact mode.
+context Metrics {
+    toolbar: Float = 48
+    stripe: Float = 40
+    header: Float = 40
+    row: Float = 25
+    tabs: Float = 38
+    status: Float = 30
+    line: Float = 22
+    gap: Float = 5
+    radius: Float = 8
+    button: Float = 28
+}
+
+// The name a path ends with.
+fn baseName(path: Str) -> Str => path.split("/").filter(p => p != "").reduce("", (last, p) => p)
+
+View Main() {
+    inject Theme as t
+    inject Glowjar as jar
+    inject Desk as desk
+    inject System as system
+
+    let compact = desk.density == "compact"
+    provide Metrics(
+        toolbar: compact ? 40 : 48,
+        stripe: compact ? 36 : 40,
+        header: compact ? 34 : 40,
+        row: compact ? 22 : 25,
+        tabs: compact ? 32 : 38,
+        status: compact ? 26 : 30,
+        line: compact ? 20 : 22,
+        gap: compact ? 4 : 5,
+        radius: compact ? 6 : 8,
+        button: compact ? 26 : 28,
+    )
+
+    // A line in the notifications. The newest is first, and there are at
+    // most fifty.
+    let notify = (text: Str, kind: Str) => {
+        let id = desk.notices.reduce(0, (top, n) => top.max(n.id)) + 1
+        desk.notices = ([{ id: id, text: text, kind: kind }] + desk.notices).slice(0, 50)
+        desk.unread++
+    }
+
+    let saveLayout = () => {
+        if desk.root != "" {
+            jar.saveLayout(desk.root, {
+                leftWidth: desk.leftWidth,
+                structureHeight: desk.structureHeight,
+                rightWidth: desk.rightWidth,
+                projectOpen: desk.projectOpen,
+                structureOpen: desk.structureOpen,
+                liveOpen: desk.liveOpen,
+                problemsOpen: desk.problemsOpen,
+                bottomHeight: desk.bottomHeight,
+                scope: desk.scope,
+                mode: desk.mode,
+                split: desk.split,
+                tabs: desk.tabs,
+                active: desk.active,
+                expanded: desk.expanded,
+                deviceFrame: desk.deviceFrame,
+            })
+                err e => { notify(e.message, "error") }
+        }
+    }
+
+    let saveSettings = () => {
+        jar.saveSettings({
+            scheme: t.dark ? "dark" : "light",
+            density: desk.density,
+            editorCommand: desk.editorCommand,
+        })
+            err e => { notify(e.message, "error") }
+    }
+
+    let check = () => {
+        if desk.root != "" {
+            desk.checking = true
+            let root = desk.root
+            jar.problems(root)
+                ok found => {
+                    if desk.root == root {
+                        desk.problems = found
+                        desk.checkProblem = ""
+                        desk.checking = false
+                    }
+                }
+                err e => {
+                    if desk.root == root {
+                        desk.problems = []
+                        desk.checkProblem = e.message
+                        desk.checking = false
+                    }
+                }
+        }
+    }
+
+    // Reads file `id` into the editor, with the caret at `line` and
+    // `column`. An answer for a file that is no longer in front is dropped.
+    let load = (id: Str, line: Int, column: Int) => {
+        jar.openDocument(desk.root, id, line, column)
+            ok reply => {
+                let d = reply as DocInfo
+                if desk.active == id {
+                    desk.docKey = d.key
+                    desk.lineCount = d.lines
+                    desk.outline = d.outline
+                    desk.previews = d.previews
+                    desk.lineEnding = d.lineEnding
+                    desk.encoding = d.encoding
+                    desk.indent = d.indent
+                    desk.language = d.language
+                    desk.sourceProblem = ""
+                    desk.caretLine = line.max(1).min(d.lines.max(1))
+                    desk.caretColumn = column.max(1)
+                    desk.outlineExpanded = d.outline.filter(o => o.depth < 2).map(o => o.id)
+                }
+            }
+            err e => {
+                if desk.active == id {
+                    desk.docKey = ""
+                    desk.lineCount = 0
+                    desk.outline = []
+                    desk.previews = []
+                    desk.language = ""
+                    desk.sourceProblem = e.message
+                }
+            }
+    }
+
+    // Shows file `id` with the caret at `line` and `column`.
+    let show = (id: Str, line: Int, column: Int) => {
+        if !desk.tabs.contains(id) {
+            desk.tabs = desk.tabs.push(id)
+        }
+        if desk.active == id && desk.lineCount > 0 {
+            desk.caretLine = line.max(1).min(desk.lineCount)
+            desk.caretColumn = column.max(1)
+        } else {
+            desk.active = id
+            load(id, line, column)
+        }
+        desk.selected = id
+        saveLayout()
+    }
+
+    // Shows a file and remembers it for Back.
+    let openAt = (id: Str, line: Int, column: Int) => {
+        let here = "{id}\n{line}"
+        if (desk.history[desk.historyAt] ?? "") != here {
+            desk.history = desk.history.slice(0, desk.historyAt + 1).push(here).slice(0, 200)
+            desk.historyAt = desk.history.len - 1
+        }
+        show(id, line, column)
+    }
+
+    let goTo = (at: Int) => {
+        let entry = desk.history[at] ?? ""
+        if entry != "" {
+            desk.historyAt = at
+            let parts = entry.split("\n")
+            show(parts[0] ?? "", (parts[1] ?? "1").toInt() ?? 1, 1)
+        }
+    }
+
+    let openFile = (id: Str) => openAt(id, 1, 1)
+
+    let closeFile = (id: Str) => {
+        let at = desk.tabs.indexOf(id)
+        desk.tabs = desk.tabs.filter(x => x != id)
+        desk.modified = desk.modified.filter(x => x != id)
+        // A file closed with changes is saved: closing never loses them.
+        jar.closeDocument(desk.root, id)
+            err e => { notify(e.message, "error") }
+        if desk.active == id {
+            desk.active = desk.tabs[at.min(desk.tabs.len - 1)] ?? ""
+            desk.docKey = ""
+            desk.lineCount = 0
+            desk.outline = []
+            desk.sourceProblem = ""
+            if desk.active != "" {
+                load(desk.active, 1, 1)
+            }
+        }
+        saveLayout()
+    }
+
+    let openProject = (path: Str) => {
+        desk.history = []
+        desk.historyAt = -1
+        jar.openProject(path)
+            ok reply => {
+                let p = reply as Project
+                desk.name = p.name
+                desk.root = p.root
+                desk.entry = p.entry
+                desk.branch = p.branch
+                desk.problem = p.problem
+                desk.rows = p.rows
+                desk.truncated = p.truncated
+                desk.selected = ""
+                desk.leftWidth = p.layout.leftWidth
+                desk.structureHeight = p.layout.structureHeight
+                desk.rightWidth = p.layout.rightWidth
+                desk.projectOpen = p.layout.projectOpen
+                desk.structureOpen = p.layout.structureOpen
+                desk.liveOpen = p.layout.liveOpen || desk.attached != ""
+                desk.problemsOpen = p.layout.problemsOpen
+                desk.bottomHeight = p.layout.bottomHeight
+                desk.scope = p.layout.scope
+                desk.mode = p.layout.mode
+                desk.split = p.layout.split
+                desk.expanded = p.layout.expanded
+                desk.deviceFrame = p.layout.deviceFrame
+                // A tab whose file has gone since is not opened again.
+                desk.tabs = p.layout.tabs.filter(id => p.rows.filter(r => r.id == id).len > 0)
+                desk.active = ""
+                desk.docKey = ""
+                desk.lineCount = 0
+                desk.modified = []
+                desk.outline = []
+                desk.problems = []
+                desk.checkProblem = ""
+                desk.notice = ""
+                desk.screen = "workspace"
+                if p.problem != "" {
+                    notify(p.problem, "warning")
+                }
+                let first = desk.tabs.contains(p.layout.active) ? p.layout.active : p.entry
+                if first != "" {
+                    // The file opened first is shown in the tree with its
+                    // views, as a project opened for the first time shows it.
+                    desk.expanded = desk.expanded
+                        + pathTo(p.rows, first).filter(id => !desk.expanded.contains(id))
+                    desk.selected = first
+                    openFile(first)
+                }
+                check()
+            }
+            err e => {
+                desk.notice = e.message
+                notify(e.message, "error")
+            }
+    }
+
+    let closeProject = () => {
+        saveLayout()
+        jar.closeDocuments(desk.root)
+            err e => { notify(e.message, "error") }
+        jar.launch()
+            ok reply => { desk.recent = (reply as Launch).recent }
+        desk.root = ""
+        desk.rows = []
+        desk.tabs = []
+        desk.active = ""
+        desk.docKey = ""
+        desk.lineCount = 0
+        desk.modified = []
+        desk.outline = []
+        desk.problems = []
+        desk.attached = ""
+        desk.screen = "welcome"
+    }
+
+    let attach = (key: Str) => {
+        let app = desk.apps.filter(a => a.key == key).get(0)
+        if app != none {
+            desk.attached = key
+            desk.liveTab = key
+            desk.liveOpen = true
+            desk.notice = ""
+            if app.project != "" && app.project != desk.root {
+                openProject(app.project)
+            } else if desk.root != "" {
+                desk.screen = "workspace"
+            }
+        }
+    }
+
+    let detach = () => { desk.attached = "" }
+
+    // The running apps changed. An attached app that is gone sends Glowjar
+    // back to the start screen with a line saying so; an app `--attach`
+    // waits for is attached when it appears.
+    let listed = (apps: List<RunningApp>, problems: List<Str>) => {
+        let gone = desk.apps.filter(a => a.key == desk.attached).get(0)
+        desk.apps = apps
+        desk.appProblems = problems
+        if desk.attached != "" && apps.filter(a => a.key == desk.attached).len == 0 {
+            let line = "{gone?.app ?? "The app"} stopped (process {gone?.pid ?? 0})."
+            desk.attached = ""
+            desk.notice = line
+            notify(line, "info")
+            if desk.launched == (gone?.pid ?? -1) {
+                desk.launched = 0
+            }
+            saveLayout()
+            desk.screen = "welcome"
+        }
+        if desk.attachPid != 0 {
+            let wanted = apps.filter(a => a.pid == desk.attachPid).get(0)
+            if wanted != none {
+                desk.attachPid = 0
+                attach(wanted.key)
+            }
+        }
+        if apps.filter(a => a.key == desk.liveTab).len == 0 {
+            desk.liveTab = desk.attached != "" ? desk.attached : (apps.get(0)?.key ?? "")
+        }
+    }
+
+    let run = (trace: Bool) => {
+        if desk.root != "" {
+            // What is typed is what runs, as the IDE saves before a run.
+            jar.saveDocuments(desk.root)
+                err e => { notify(e.message, "error") }
+            desk.modified = []
+            jar.runApp(desk.root, trace)
+                ok reply => {
+                    let started = reply as Started
+                    desk.launched = started.pid
+                    desk.attachPid = started.pid
+                    notify(trace
+                            ? "Started {started.command}. The trace goes to {started.trace}."
+                            : "Started {started.command}.", "info")
+                }
+                err e => { notify(e.message, "error") }
+        }
+    }
+
+    let stop = (pid: Int) => {
+        if pid != 0 {
+            jar.stopApp(pid)
+                err e => { notify(e.message, "error") }
+        }
+    }
+
+    let openInEditor = () => {
+        if desk.active != "" {
+            jar.openInEditor(desk.root, desk.active, desk.caretLine, desk.caretColumn)
+                ok command => { notify("Ran {command}.", "info") }
+                err e => { notify(e.message, "error") }
+        }
+    }
+
+    let save = () => {
+        if desk.docKey != "" {
+            let id = desk.active
+            jar.saveDocument(desk.docKey)
+                ok written => {
+                    if written {
+                        check()
+                    } else {
+                        notify("{baseName(id)} is open in your editor: it is saved there.", "info")
+                    }
+                }
+                err e => { notify(e.message, "error") }
+        }
+    }
+
+    let reformat = () => {
+        if desk.docKey != "" {
+            jar.formatDocument(desk.docKey)
+                ok made => {
+                    if !made {
+                        notify("Nothing to reformat, or no language server answers.", "info")
+                    }
+                }
+                err e => { notify(e.message, "error") }
+        }
+    }
+
+    let openFolder = () => {
+        system.pickFolder({ title: "Open a Byard project" })
+            ok folder => {
+                let path = folder ?? ""
+                if path != "" {
+                    openProject(path)
+                }
+            }
+            err e => { notify(e.message, "error") }
+    }
+
+    provide Do(
+        openProject: {|path| openProject(path) },
+        openFolder: { openFolder() },
+        closeProject: { closeProject() },
+        openFile: {|id| openFile(id) },
+        openAt: {|id, line, column| openAt(id, line, column) },
+        closeFile: {|id| closeFile(id) },
+        saveLayout: { saveLayout() },
+        saveSettings: { saveSettings() },
+        attach: {|key| attach(key) },
+        detach: { detach() },
+        notify: {|text, kind| notify(text, kind) },
+        check: { check() },
+        run: {|trace| run(trace) },
+        stop: {|pid| stop(pid) },
+        openInEditor: { openInEditor() },
+        save: { save() },
+        reformat: { reformat() },
+        back: { goTo(desk.historyAt - 1) },
+        forward: { goTo(desk.historyAt + 1) },
+    )
+
+    shortcut "mod+o" => openFolder()
+    shortcut "mod+s" => save()
+
+    // What Glowjar was started with: a project, an app to attach to, or
+    // nothing, which is the start screen.
+    on mount => {
+        jar.launch()
+            ok reply => {
+                let l = reply as Launch
+                desk.version = l.version
+                desk.protocol = l.protocol
+                desk.density = l.settings.density
+                desk.editorCommand = l.settings.editorCommand
+                desk.recent = l.recent
+                t.dark = l.settings.scheme != "light"
+                desk.attachPid = l.attach
+                if l.project != "" {
+                    openProject(l.project)
+                }
+            }
+        // A file in Code mode read again after a change: its structure, its
+        // previews and its lines.
+        jar.documentInfo()
+        each reply => {
+            let d = reply as DocInfo
+            // The tab of a file edited from the canvas is marked too.
+            let was = desk.modified.contains(d.id)
+            if d.modified && !was {
+                desk.modified = desk.modified.push(d.id)
+            } else if !d.modified && was {
+                desk.modified = desk.modified.filter(id => id != d.id)
+            }
+            if d.key == desk.docKey {
+                desk.lineCount = d.lines
+                desk.outline = d.outline
+                desk.previews = d.previews
+                desk.indent = d.indent
+                desk.lineEnding = d.lineEnding
+            }
+        }
+        jar.runningApps()
+        each reply => {
+            let listing = reply as Listing
+            listed(listing.apps, listing.problems)
+        }
+    }
+
+    Column #[bg: t.frame, grow: 1] {
+        when desk.screen == "workspace" {
+            Workspace()
+        } else {
+            Welcome()
+        }
+    }
+}

@@ -265,16 +265,27 @@ impl Interpreter {
         &mut self,
         name: &str,
         span: crate::diagnostics::Span,
+        contract: std::rc::Rc<super::intrinsics::Contract>,
     ) -> usize {
         let slot = self.native_views.len();
         let id = byard_core::render::NativeViewId::new(self.next_native_view_id);
         self.next_native_view_id = self.next_native_view_id.wrapping_add(1);
-        if let Some(mut view) = byard_core::render::registry::create(name) {
+        let instance = match contract.as_ref() {
+            super::intrinsics::Contract::Declared(_) => {
+                Some(Box::new(byard_core::render::registry::StandIn)
+                    as Box<dyn byard_core::render::NativeView>)
+            }
+            super::intrinsics::Contract::Linked { .. } => {
+                byard_core::render::registry::create(name)
+            }
+        };
+        if let Some(mut view) = instance {
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             let wake = self.wake_hub.wake_for(&wake_slot);
-            let cx = byard_core::render::AttachCtx::new(&wake);
+            let cx = byard_core::render::AttachCtx::with_shared(&wake, &self.native_shared);
             view.attach(&cx);
             self.native_views.push(Some(NativeEntry {
+                contract,
                 view,
                 id,
                 wake_slot,
@@ -291,6 +302,7 @@ impl Interpreter {
             });
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             self.native_views.push(Some(NativeEntry {
+                contract,
                 view: Box::new(MissingNativeView),
                 id,
                 wake_slot,
@@ -308,10 +320,15 @@ impl Interpreter {
     /// to interpret, and an unknown one was already a compile error with a
     /// span before lowering ever reached here.
     pub(super) fn apply_native_props(&mut self, name: &str, slot: usize, attrs: &[Attr]) {
-        let Some(info) = byard_core::render::registry::info(name) else {
+        let Some(info) = self
+            .native_views
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|v| std::rc::Rc::clone(&v.contract))
+        else {
             return;
         };
-        for prop in info.props {
+        for prop in info.props() {
             let Some(attr) = attrs
                 .iter()
                 .find(|a| a.name.as_str() == prop.name && matches!(a.kind, AttrKind::Prop { .. }))
@@ -827,7 +844,7 @@ impl Interpreter {
             && self.eval_bool_prop(attrs, "disabled") == Some(true)
         {
             Some(byard_core::CursorIcon::Default)
-        } else if element_name == "TextField" {
+        } else if element_name == "TextField" || element_name == "CodeEditor" {
             Some(byard_core::CursorIcon::Text)
         } else {
             None
@@ -981,6 +998,11 @@ impl Interpreter {
     /// In a program with windows each event goes to the surface it names, with
     /// that surface's hit test, hover and pointer capture (RFC-0068 §6).
     pub fn dispatch_events(&mut self, events: &[byard_core::InputEvent]) {
+        // RFC-0077 §5: a tool's writes land before this tick's input.
+        self.inspect_apply_writes();
+        // RFC-0077 §4: while a tool picks, the pointer is the tool's.
+        let filtered = self.inspect_filter_input(events);
+        let events: &[byard_core::InputEvent] = &filtered;
         if self.surfaces.is_some() {
             self.dispatch_to_surfaces(events);
             return;
@@ -1375,6 +1397,23 @@ impl Interpreter {
                 _ => continue,
             };
             let (px, py) = ev.pos;
+            // RFC-0079: a code editor under the pointer scrolls its text,
+            // sideways with Shift held, while it can still move that way.
+            let code = self
+                .wheel_code
+                .iter()
+                .rev()
+                .find(|(r, _)| px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h)
+                .map(|(_, h)| std::rc::Rc::clone(h));
+            if let Some(code) = code {
+                let (mut dx, mut dy) = (ev.delta.0 * step, ev.delta.1 * step);
+                if ev.mods.shift && dx == 0.0 {
+                    (dx, dy) = (dy, 0.0);
+                }
+                if code(&mut self.ctx, (dx, dy)) {
+                    continue;
+                }
+            }
             // RFC-0064: a multiline field under the pointer is the innermost
             // thing there is, and takes the wheel while its text can still
             // move that way. At either end it does not, and the event goes on

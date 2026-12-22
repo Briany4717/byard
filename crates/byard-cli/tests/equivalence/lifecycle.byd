@@ -1,0 +1,49 @@
+// `on mount` and `on unmount`, in the order the scopes come and go.
+//# tap: Open
+//# tap: Turn
+//# tap: Drop
+//# tap: Open
+//# tap: Open
+//# tap: Add
+type Item = { id: Str, n: Int }
+
+View Main() {
+    var open = false
+    var items: List<Item> = [{ id: "a", n: 1 }, { id: "b", n: 2 }]
+    var log = ""
+    on mount => log = log + "M "
+    Column {
+        Button("Open") => open = !open
+        Button("Turn") => items = items.reverse()
+        Button("Drop") => items = items.removeAt(0)
+        Button("Add") => {
+            items = items.push({ id: "c", n: 3 })
+            open = true
+        }
+        when open {
+            on mount => log = log + "w+ "
+            on unmount => log = log + "w- "
+            Scope("in", bind log: log)
+        }
+        for i, item in items key item.id {
+            Line(item, at: i, bind log: log)
+        }
+        Text(log)
+    }
+}
+
+View Scope(name: Str, bind log: Str) {
+    var mine = 0
+    on mount => {
+        mine += 1
+        log = "{log}{name}+{mine} "
+    }
+    on unmount => log = "{log}{name}-{mine} "
+    Text("{name} {mine}")
+}
+
+View Line(item: Item, at: Int, bind log: Str) {
+    on mount => log = "{log}{item.id}{at}+ "
+    on unmount => log = "{log}{item.id}{at}- "
+    Text("{item.id}")
+}

@@ -1,0 +1,49 @@
+// `NavHost`: a tab keeps its state while another is shown.
+//# tap: i0
+//# tap: Other
+//# append: 0 hey
+//# tap: Inbox
+//# tap: Other
+//# tap: Deeper
+//# tap: Inbox
+//# tap: Other
+View Main() {
+    var tab_ = "inbox"
+    var log = ""
+    Column {
+        Row {
+            Button("Inbox") => tab_ = "inbox"
+            Button("Other") => tab_ = "other"
+            Button("Nowhere") => tab_ = "nowhere"
+        }
+        NavHost(active: tab_) #[transition: none] {
+            tab "inbox" {
+                on mount => log = log + "i"
+                Count("i")
+            }
+            tab "other" {
+                on mount => log = log + "o"
+                Other()
+            }
+        }
+        Text("{tab_} {log}")
+    }
+}
+
+View Count(name: Str) {
+    var n = 0
+    Button("{name}{n}") => n += 1
+}
+
+View Other() {
+    var text = ""
+    var path = "/"
+    Column {
+        TextField #[bind: text]
+        Text("typed {text}")
+        NavStack(path: path) #[transition: none] {
+            route "/" { Button("Deeper") => path = "/deep" }
+            route "/deep" { Count("d") }
+        }
+    }
+}

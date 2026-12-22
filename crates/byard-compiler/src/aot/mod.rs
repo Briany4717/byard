@@ -2,74 +2,219 @@
 //! All names in generated Rust come from numeric slots, never user identifiers.
 
 mod action;
+mod callback;
+mod controls;
 mod expr;
+mod flow;
 mod layout;
+mod nav;
 mod rust;
 mod types;
 
 use crate::Span;
+use crate::diagnostics::CompileError;
+use crate::edition::Edition;
 use crate::infer::member_span;
-use crate::parser::ast::{ElementNode, Expr, Member, StrPart, Type, ViewDecl};
+use crate::interp::intrinsics::lookup_shared;
+use crate::parser::ast::{
+    ElementNode, Expr, LifecycleKind, Member, StrPart, Type, ViewDecl, root_view,
+};
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
 use expr::{ElemKind, Expressions, Kind, ScalarKind, Scope, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 type Failure = (Span, &'static str);
 
+/// The items a list was written with, and whether it still has them: a `let`
+/// does, and a `var` only starts from them.
+#[derive(Clone, Copy)]
+struct ListLiteral<'a> {
+    items: &'a [Expr],
+    fixed: bool,
+}
+
 #[derive(Default)]
 struct Bindings<'a> {
     values: Scope<'a>,
+    init_values: Scope<'a>,
     writable: HashSet<&'a Symbol>,
-    list_literals: HashMap<usize, &'a [Expr]>,
-    callbacks: HashMap<&'a Symbol, &'a Expr>,
+    list_literals: HashMap<usize, ListLiteral<'a>>,
+    lets: Vec<usize>,
+}
+
+fn copy_ids(ids: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(ids.len());
+    out.extend_from_slice(ids);
+    out
 }
 
 impl<'a> Bindings<'a> {
     fn child(&self) -> Self {
+        self.child_from(&self.init_values)
+    }
+
+    /// Child environment for a dynamic scope that mounts later against its
+    /// parent's live references rather than its parent's mount-time locals.
+    fn child_live(&self) -> Self {
+        self.child_from(&self.values)
+    }
+
+    fn child_from(&self, init_values: &Scope<'a>) -> Self {
         Self {
-            values: self
-                .values
-                .iter()
-                .map(|(&name, &value)| (name, value))
-                .collect(),
+            values: self.values.child(),
+            init_values: init_values.child(),
             writable: self.writable.iter().copied().collect(),
             list_literals: self
                 .list_literals
                 .iter()
-                .map(|(&slot, &items)| (slot, items))
+                .map(|(&slot, &literal)| (slot, literal))
                 .collect(),
-            callbacks: self
-                .callbacks
-                .iter()
-                .map(|(&name, &body)| (name, body))
-                .collect(),
+            lets: copy_ids(&self.lets),
         }
     }
 }
 
+struct LetCode {
+    scope: usize,
+    local: String,
+    rhs_code: usize,
+    rhs_copy: bool,
+    narrowed: bool,
+}
+
+impl LetCode {
+    fn write_stmt(&self, out: &mut String, x: &Expressions<'_>, on_none: &str) {
+        let rhs = x.code_by_id(self.rhs_code);
+        if self.narrowed {
+            out.push_str("let Some(");
+            out.push_str(&self.local);
+            out.push_str(") = ");
+            // In parentheses: a block cannot stand right before `else`.
+            if self.rhs_copy {
+                let _ = write!(out, "ByldCopy::byld_copy(&({rhs}))");
+            } else {
+                let _ = write!(out, "({rhs})");
+            }
+            let _ = writeln!(out, " else {{ {on_none} }};");
+        } else {
+            out.push_str("let ");
+            out.push_str(&self.local);
+            out.push_str(" = ");
+            if self.rhs_copy {
+                let _ = write!(out, "ByldCopy::byld_copy(&({rhs}))");
+            } else {
+                out.push_str(rhs);
+            }
+            out.push_str(";\n");
+        }
+    }
+}
+
+struct VarSlot {
+    field: String,
+    rust_ty: String,
+    local: String,
+}
+
+enum ScopeKind {
+    Root,
+    Branch,
+    NavCase {
+        nav_id: usize,
+        case_idx: usize,
+    },
+    Row {
+        iter_code: usize,
+        elem: Kind,
+        elem_ty: String,
+        sync_key: String,
+    },
+}
+
+enum EffectKind {
+    Mount,
+    Unmount,
+    Timer { every: bool },
+}
+
+struct EffectMeta {
+    kind: EffectKind,
+    action_code: String,
+    dur_setup: String,
+    set_timer_code: String,
+}
+
+struct ScopeNode {
+    parent: Option<usize>,
+    kind: ScopeKind,
+    vars: Vec<VarSlot>,
+    children: Vec<usize>,
+    navs: Vec<usize>,
+    own_lets: Vec<usize>,
+    effects: Vec<usize>,
+    has_effect_subtree: bool,
+    has_unmount_subtree: bool,
+    init_stmts: String,
+    sync_body: String,
+    visit_body: String,
+}
+
+impl ScopeNode {
+    fn new(parent: Option<usize>, kind: ScopeKind) -> Self {
+        Self {
+            parent,
+            kind,
+            vars: Vec::new(),
+            children: Vec::new(),
+            navs: Vec::new(),
+            own_lets: Vec::new(),
+            effects: Vec::new(),
+            has_effect_subtree: false,
+            has_unmount_subtree: false,
+            init_stmts: String::new(),
+            sync_body: String::new(),
+            visit_body: String::new(),
+        }
+    }
+}
+
+struct RowMeta {
+    label_site: usize,
+    key: String,
+}
+
 #[derive(Default)]
 struct Model {
-    integers: Vec<usize>,
-    fields: Vec<(String, String, usize)>,
-    actions: Vec<(Option<usize>, String)>,
-    rows: Vec<(usize, String)>,
-    sync_rows: String,
-    methods: String,
+    integers: Vec<String>,
+    fields: Vec<(String, String, String)>,
+    actions: Vec<(bool, String)>,
+    controls: Vec<controls::ControlCode>,
+    effects: Vec<EffectMeta>,
+    collect_effects_fns: String,
+    collect_effects_root: String,
+    clear_retired_fns: String,
+    clear_retired_root: String,
+    structs: String,
+    sync_fns: String,
+    root_children: Vec<(String, String)>,
+    root_child_inits: Vec<(String, String)>,
+    root_effects_init: String,
+    root_init: String,
+    sync_root: String,
     visit: String,
     colors: bool,
+    /// Whether a loop has to look for items with the key of an earlier one.
+    repeats: bool,
+    uses_clock: bool,
     sites: Vec<(&'static str, Span)>,
 }
 
-struct Row {
-    site: usize,
-    key: String,
-    label_site: usize,
-    source: Value,
-    elem: Kind,
-    slots: Vec<(String, usize)>,
-    interactive: bool,
+impl Model {
+    fn has_dynamic(&self) -> bool {
+        !self.root_children.is_empty()
+    }
 }
 
 struct Lower<'a> {
@@ -77,9 +222,25 @@ struct Lower<'a> {
     expressions: Expressions<'a>,
     model: Model,
     stack: Vec<&'a Symbol>,
-    dynamic: usize,
-    row: Option<Row>,
+    scopes: Vec<ScopeNode>,
+    cur_scope: usize,
+    lets: Vec<LetCode>,
+    rows_stack: Vec<RowMeta>,
     site: usize,
+    passive_tmp: usize,
+    passive_depth: usize,
+    has_effects: bool,
+    has_nav: bool,
+    navs: Vec<nav::NavContainer>,
+    var_owners: HashMap<usize, (usize, usize)>,
+    nav_shared_map: HashMap<usize, (usize, usize)>,
+    nav_shared_owners: Vec<(usize, usize, usize)>,
+    nav_reflect_ids: HashSet<usize>,
+    next_nav_shared: usize,
+    flow: flow::Flow,
+    /// Whether the statement being compiled is one of a callback, which may
+    /// end in a value nobody takes.
+    in_callback: bool,
 }
 
 /// Emit a standalone model and visitor with no platform dependency.
@@ -138,18 +299,45 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
     if let Some(error) = program.errors.iter().find(|e| !e.is_warning()) {
         return Err(program.source_map.render_line(error));
     }
-    let root = program
+    // The built-in wins everywhere else, so the view is not what is shown.
+    if let Some(view) = program
         .views
-        .first()
-        .ok_or("project: error[aot]: missing entry view")?;
+        .iter()
+        .find(|view| lookup_shared(view.name.as_str()).is_some())
+    {
+        let error = CompileError::IntrinsicShadowed {
+            span: view.span,
+            name: view.name.as_str().into(),
+        };
+        return Err(program.source_map.render_line(&error));
+    }
+    let root = root_view(&program.views).ok_or("project: error[aot]: missing entry view")?;
+    let mut fx_seen = HashSet::new();
+    let has_effects = members_have_effects(&root.body, &program.views, &mut fx_seen);
+    let mut nav_seen = HashSet::new();
+    let has_nav = members_have_nav(&root.body, &program.views, &mut nav_seen);
     let mut lower = Lower {
         program,
         expressions: Expressions::new(root, &program.desugared),
         model: Model::default(),
         stack: Vec::new(),
-        dynamic: 0,
-        row: None,
+        scopes: vec![ScopeNode::new(None, ScopeKind::Root)],
+        cur_scope: 0,
+        lets: Vec::new(),
+        rows_stack: Vec::new(),
         site: 0,
+        passive_tmp: 0,
+        passive_depth: 0,
+        has_effects,
+        has_nav,
+        navs: Vec::new(),
+        var_owners: HashMap::new(),
+        nav_shared_map: HashMap::new(),
+        nav_shared_owners: Vec::new(),
+        nav_reflect_ids: HashSet::new(),
+        next_nav_shared: 0,
+        flow: flow::Flow::default(),
+        in_callback: false,
     };
     lower
         .component(root, None, &Bindings::default())
@@ -164,13 +352,844 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
             );
             format!("{location}: error[aot]: {reason}")
         })?;
+    lower.finalize();
     Ok(lower)
 }
 
 impl<'a> Lower<'a> {
     fn edition(&self) -> &'static str {
-        let root = &self.program.views[0];
-        root.editions.at(root.span).as_str()
+        root_view(&self.program.views)
+            .map_or(Edition::BASELINE, |root| root.editions.at(root.span))
+            .as_str()
+    }
+
+    fn ancestors(&self, scope: usize) -> Vec<usize> {
+        let mut chain = Vec::new();
+        let mut cur = Some(scope);
+        while let Some(id) = cur {
+            chain.push(id);
+            cur = self.scopes[id].parent;
+        }
+        chain.reverse();
+        chain
+    }
+
+    fn finalize(&mut self) {
+        self.model.uses_clock = self.expressions.uses_clock();
+        if !self.model.fields.is_empty() {
+            let _ = writeln!(
+                self.model.structs,
+                "#[allow(dead_code)]\nstruct ByldVars0 {{"
+            );
+            for (name, ty, _) in &self.model.fields {
+                let _ = writeln!(self.model.structs, "    {name}: {ty},");
+            }
+            self.model.structs.push_str("}\n");
+        }
+        // Compute bottom-up effect/unmount subtree flags for root and verify non-root scopes.
+        let root_has_fx = !self.scopes[0].effects.is_empty()
+            || self.scopes[0]
+                .children
+                .iter()
+                .any(|&c| self.scopes[c].has_effect_subtree);
+        let root_has_unmount = self.scopes[0]
+            .effects
+            .iter()
+            .any(|&e| matches!(self.model.effects[e].kind, EffectKind::Unmount))
+            || self.scopes[0]
+                .children
+                .iter()
+                .any(|&c| self.scopes[c].has_unmount_subtree);
+        self.scopes[0].has_effect_subtree = root_has_fx;
+        self.scopes[0].has_unmount_subtree = root_has_unmount;
+        if !self.scopes[0].effects.is_empty() {
+            let mut init = String::from("[");
+            for (i, &eid) in self.scopes[0].effects.iter().enumerate() {
+                if i > 0 {
+                    init.push_str(", ");
+                }
+                let _ = write!(
+                    init,
+                    "EffectSlot {{ order: {i}u64, mounted: false, timer: 0, effect: {eid} }}"
+                );
+            }
+            init.push(']');
+            self.model.root_effects_init = init;
+        }
+        let root_children = copy_ids(&self.scopes[0].children);
+        for child in root_children {
+            if matches!(self.scopes[child].kind, ScopeKind::NavCase { .. }) {
+                continue;
+            }
+            let (field, ty, init) = self.scope_field_desc(child);
+            self.model.root_children.push((field, ty));
+            self.model.root_child_inits.push((
+                match &self.scopes[child].kind {
+                    ScopeKind::Branch => format!("b_{child}"),
+                    ScopeKind::Row { .. } => format!("r_{child}"),
+                    ScopeKind::Root | ScopeKind::NavCase { .. } => unreachable!(),
+                },
+                init,
+            ));
+        }
+        let root_navs = copy_ids(&self.scopes[0].navs);
+        for nid in root_navs {
+            self.model
+                .root_children
+                .push((format!("n_{nid}"), format!("ByldNav{nid}")));
+            self.model
+                .root_child_inits
+                .push((format!("n_{nid}"), format!("ByldNav{nid}::new()")));
+        }
+        self.model.root_init = std::mem::take(&mut self.scopes[0].init_stmts);
+        self.model.visit = std::mem::take(&mut self.scopes[0].visit_body);
+        if self.model.has_dynamic() {
+            let mut sync_root = String::new();
+            let reflect = self.reflect_stmts(0);
+            if !reflect.is_empty() {
+                sync_root.push_str("{\n");
+            }
+            if !self.model.integers.is_empty() {
+                sync_root.push_str("let _rstate = &self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                sync_root.push_str("let _rvars = &self.vars;\n");
+            }
+            sync_root.push_str("let _next_token = &mut self.next_token;\n");
+            if self.has_effects {
+                sync_root.push_str("let _next_effect = &mut self.next_effect;\n");
+            }
+            if self.has_nav {
+                sync_root.push_str("let _rns = &mut self.nav_shared;\n");
+            }
+            sync_root.push_str(&self.scopes[0].sync_body);
+            if !reflect.is_empty() {
+                sync_root.push_str("}\n");
+                sync_root.push_str(&reflect);
+            }
+            self.model.sync_root = sync_root;
+        }
+        // Emit structs for all non-root scopes.
+        for id in 1..self.scopes.len() {
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(
+                    self.model.structs,
+                    "#[allow(dead_code)]\nstruct ByldVars{id} {{"
+                );
+                for var in &self.scopes[id].vars {
+                    let _ = writeln!(self.model.structs, "    {}: {},", var.field, var.rust_ty);
+                }
+                self.model.structs.push_str("}\n");
+            }
+            match &self.scopes[id].kind {
+                ScopeKind::Branch | ScopeKind::NavCase { .. } => {
+                    let _ = writeln!(
+                        self.model.structs,
+                        "#[allow(dead_code)]\nstruct ByldBranch{id} {{\n    token: usize,"
+                    );
+                }
+                ScopeKind::Row { elem_ty, .. } => {
+                    let _ = writeln!(
+                        self.model.structs,
+                        "#[allow(dead_code)]\nstruct ByldRow{id} {{"
+                    );
+                    if (self.has_effects && self.scopes[id].has_effect_subtree) || self.has_nav {
+                        let _ = writeln!(self.model.structs, "    token: usize,");
+                    }
+                    if self.has_effects && self.scopes[id].has_unmount_subtree {
+                        let _ = writeln!(
+                            self.model.structs,
+                            "    snap_item: {elem_ty},\n    snap_idx: i64,"
+                        );
+                    }
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(self.model.structs, "    vars: ByldVars{id},");
+            }
+            if !self.scopes[id].effects.is_empty() {
+                let _ = writeln!(
+                    self.model.structs,
+                    "    effects: [EffectSlot; {}],",
+                    self.scopes[id].effects.len()
+                );
+            }
+            for &child in &self.scopes[id].children {
+                if matches!(self.scopes[child].kind, ScopeKind::NavCase { .. }) {
+                    continue;
+                }
+                let (field, ty, _) = self.scope_field_desc(child);
+                let _ = writeln!(self.model.structs, "    {field}: {ty},");
+            }
+            for &nid in &self.scopes[id].navs {
+                let _ = writeln!(self.model.structs, "    n_{nid}: ByldNav{nid},");
+            }
+            self.model.structs.push_str("}\n");
+        }
+        if self.has_nav {
+            self.emit_nav_structs();
+        }
+        if self.has_effects {
+            self.emit_effect_walkers();
+        }
+    }
+
+    fn reflect_stmts(&self, scope_id: usize) -> String {
+        let mut out = String::new();
+        for &(owner, ns_id, slot_idx) in &self.nav_shared_owners {
+            if owner != scope_id || !self.nav_reflect_ids.contains(&ns_id) {
+                continue;
+            }
+            if owner == 0 {
+                let _ = writeln!(
+                    out,
+                    "if let Some(_p) = self.nav_shared.get_mut(&({ns_id}usize, 0usize)).and_then(|s| s.reflected.take()) {{ self.vars.f{slot_idx} = Str::Owned(_p); }}"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "if let Some(_p) = _rns.get_mut(&({ns_id}usize, _tok_{owner})).and_then(|s| s.reflected.take()) {{ _s{owner}.vars.v{slot_idx} = Str::Owned(_p); }}"
+                );
+            }
+        }
+        out
+    }
+
+    fn emit_effect_walkers(&mut self) {
+        for id in 1..self.scopes.len() {
+            if !self.scopes[id].has_effect_subtree {
+                continue;
+            }
+            let self_tok = match self.scopes[id].kind {
+                ScopeKind::Branch | ScopeKind::NavCase { .. } | ScopeKind::Row { .. } => {
+                    format!("_s{id}.token")
+                }
+                ScopeKind::Root => unreachable!(),
+            };
+            let _ = writeln!(
+                self.model.collect_effects_fns,
+                "#[allow(dead_code, unused_variables)]\nfn byld_collect_{id}(_s{id}: &mut Byld{}{id}, _live: bool, _unmounted: &mut Vec<(u64, usize, usize, u64)>, _mounted: &mut Vec<(u64, usize, usize)>) {{",
+                match self.scopes[id].kind {
+                    ScopeKind::Branch | ScopeKind::NavCase { .. } => "Branch",
+                    ScopeKind::Row { .. } => "Row",
+                    ScopeKind::Root => unreachable!(),
+                }
+            );
+            if !self.scopes[id].effects.is_empty() {
+                let _ = writeln!(
+                    self.model.collect_effects_fns,
+                    "for _slot in &mut _s{id}.effects {{ byld_collect_slot(_slot, {self_tok}, _live, _unmounted, _mounted); }}"
+                );
+            }
+            for &child in &self.scopes[id].children {
+                if !self.scopes[child].has_effect_subtree {
+                    continue;
+                }
+                match self.scopes[child].kind {
+                    ScopeKind::Branch => {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "if let Some(_cs) = _s{id}.b_{child}.state.as_mut() {{ byld_collect_{child}(_cs, _live && _s{id}.b_{child}.mounted, _unmounted, _mounted); }}"
+                        );
+                    }
+                    ScopeKind::Row { .. } => {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "for _cs in &mut _s{id}.r_{child}.state {{ byld_collect_{child}(_cs, _live, _unmounted, _mounted); }}\nfor (_, _cs) in &mut _s{id}.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
+                        );
+                    }
+                    ScopeKind::NavCase { .. } => {}
+                    ScopeKind::Root => unreachable!(),
+                }
+            }
+            for &nid in &self.scopes[id].navs {
+                if !self.navs[nid]
+                    .cases
+                    .iter()
+                    .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+                {
+                    continue;
+                }
+                let _ = writeln!(
+                    self.model.collect_effects_fns,
+                    "for (_ei, _ne) in _s{id}.n_{nid}.entries.iter_mut().enumerate() {{\nlet _elive = _live && _ei == _s{id}.n_{nid}.current;\nmatch &mut _ne.body {{"
+                );
+                for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                    let sid = c.scope_id;
+                    if self.scopes[sid].has_effect_subtree {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "ByldNavBody{nid}::C{ci}(_cs, _) => byld_collect_{sid}(_cs, _elive, _unmounted, _mounted),"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                        );
+                    }
+                }
+                self.model.collect_effects_fns.push_str("}\n}\n");
+                let _ = writeln!(
+                    self.model.collect_effects_fns,
+                    "for _ne in &mut _s{id}.n_{nid}.retired {{\nmatch &mut _ne.body {{"
+                );
+                for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                    let sid = c.scope_id;
+                    if self.scopes[sid].has_effect_subtree {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "ByldNavBody{nid}::C{ci}(_cs, _) => byld_collect_{sid}(_cs, false, _unmounted, _mounted),"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                        );
+                    }
+                }
+                self.model.collect_effects_fns.push_str("}\n}\n");
+            }
+            self.model.collect_effects_fns.push_str("}\n");
+            let has_row_in_subtree = self.scope_has_row_with_effects(id);
+            if has_row_in_subtree {
+                let _ = writeln!(
+                    self.model.clear_retired_fns,
+                    "#[allow(dead_code, unused_variables)]\nfn byld_clear_retired_{id}(_s{id}: &mut Byld{}{id}) {{",
+                    match self.scopes[id].kind {
+                        ScopeKind::Branch | ScopeKind::NavCase { .. } => "Branch",
+                        ScopeKind::Row { .. } => "Row",
+                        ScopeKind::Root => unreachable!(),
+                    }
+                );
+                for &child in &self.scopes[id].children {
+                    if !self.scope_has_row_with_effects(child) {
+                        continue;
+                    }
+                    match self.scopes[child].kind {
+                        ScopeKind::Branch => {
+                            let _ = writeln!(
+                                self.model.clear_retired_fns,
+                                "if let Some(_cs) = _s{id}.b_{child}.state.as_mut() {{ byld_clear_retired_{child}(_cs); }}"
+                            );
+                        }
+                        ScopeKind::Row { .. } => {
+                            let _ = writeln!(
+                                self.model.clear_retired_fns,
+                                "for _cs in &mut _s{id}.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\n_s{id}.r_{child}.retired.clear();"
+                            );
+                        }
+                        ScopeKind::NavCase { .. } => {}
+                        ScopeKind::Root => unreachable!(),
+                    }
+                }
+                for &nid in &self.scopes[id].navs {
+                    if !self.navs[nid]
+                        .cases
+                        .iter()
+                        .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+                    {
+                        continue;
+                    }
+                    let any_nested = self.navs[nid]
+                        .cases
+                        .iter()
+                        .any(|c| self.scope_has_row_with_effects(c.scope_id));
+                    if any_nested {
+                        let _ = writeln!(
+                            self.model.clear_retired_fns,
+                            "for _ne in &mut _s{id}.n_{nid}.entries {{\nmatch &mut _ne.body {{"
+                        );
+                        for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                            let sid = c.scope_id;
+                            if self.scope_has_row_with_effects(sid) {
+                                let _ = writeln!(
+                                    self.model.clear_retired_fns,
+                                    "ByldNavBody{nid}::C{ci}(_cs, _) => byld_clear_retired_{sid}(_cs),"
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    self.model.clear_retired_fns,
+                                    "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                                );
+                            }
+                        }
+                        self.model.clear_retired_fns.push_str("}\n}\n");
+                    }
+                    let _ = writeln!(
+                        self.model.clear_retired_fns,
+                        "_s{id}.n_{nid}.retired.clear();"
+                    );
+                }
+                self.model.clear_retired_fns.push_str("}\n");
+            }
+        }
+        if !self.scopes[0].effects.is_empty() {
+            self.model.collect_effects_root.push_str(
+                "for _slot in &mut self.effects { byld_collect_slot(_slot, 0, true, _unmounted, _mounted); }\n",
+            );
+        }
+        for &child in &self.scopes[0].children {
+            if !self.scopes[child].has_effect_subtree {
+                continue;
+            }
+            match self.scopes[child].kind {
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "if let Some(_cs) = self.b_{child}.state.as_mut() {{ byld_collect_{child}(_cs, self.b_{child}.mounted, _unmounted, _mounted); }}"
+                    );
+                }
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "for _cs in &mut self.r_{child}.state {{ byld_collect_{child}(_cs, true, _unmounted, _mounted); }}\nfor (_, _cs) in &mut self.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
+                    );
+                }
+                ScopeKind::NavCase { .. } => {}
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for &nid in &self.scopes[0].navs {
+            if !self.navs[nid]
+                .cases
+                .iter()
+                .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+            {
+                continue;
+            }
+            let _ = writeln!(
+                self.model.collect_effects_root,
+                "for (_ei, _ne) in self.n_{nid}.entries.iter_mut().enumerate() {{\nlet _elive = _ei == self.n_{nid}.current;\nmatch &mut _ne.body {{"
+            );
+            for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                let sid = c.scope_id;
+                if self.scopes[sid].has_effect_subtree {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "ByldNavBody{nid}::C{ci}(_cs, _) => byld_collect_{sid}(_cs, _elive, _unmounted, _mounted),"
+                    );
+                } else {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                    );
+                }
+            }
+            self.model.collect_effects_root.push_str("}\n}\n");
+            let _ = writeln!(
+                self.model.collect_effects_root,
+                "for _ne in &mut self.n_{nid}.retired {{\nmatch &mut _ne.body {{"
+            );
+            for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                let sid = c.scope_id;
+                if self.scopes[sid].has_effect_subtree {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "ByldNavBody{nid}::C{ci}(_cs, _) => byld_collect_{sid}(_cs, false, _unmounted, _mounted),"
+                    );
+                } else {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                    );
+                }
+            }
+            self.model.collect_effects_root.push_str("}\n}\n");
+        }
+        for &child in &self.scopes[0].children {
+            if !self.scope_has_row_with_effects(child) {
+                continue;
+            }
+            match self.scopes[child].kind {
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        self.model.clear_retired_root,
+                        "if let Some(_cs) = self.b_{child}.state.as_mut() {{ byld_clear_retired_{child}(_cs); }}"
+                    );
+                }
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        self.model.clear_retired_root,
+                        "for _cs in &mut self.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\nself.r_{child}.retired.clear();"
+                    );
+                }
+                ScopeKind::NavCase { .. } => {}
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for &nid in &self.scopes[0].navs {
+            if !self.navs[nid]
+                .cases
+                .iter()
+                .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+            {
+                continue;
+            }
+            let any_nested = self.navs[nid]
+                .cases
+                .iter()
+                .any(|c| self.scope_has_row_with_effects(c.scope_id));
+            if any_nested {
+                let _ = writeln!(
+                    self.model.clear_retired_root,
+                    "for _ne in &mut self.n_{nid}.entries {{\nmatch &mut _ne.body {{"
+                );
+                for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                    let sid = c.scope_id;
+                    if self.scope_has_row_with_effects(sid) {
+                        let _ = writeln!(
+                            self.model.clear_retired_root,
+                            "ByldNavBody{nid}::C{ci}(_cs, _) => byld_clear_retired_{sid}(_cs),"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            self.model.clear_retired_root,
+                            "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                        );
+                    }
+                }
+                self.model.clear_retired_root.push_str("}\n}\n");
+            }
+            let _ = writeln!(
+                self.model.clear_retired_root,
+                "self.n_{nid}.retired.clear();"
+            );
+        }
+    }
+
+    fn scope_has_row_with_effects(&self, id: usize) -> bool {
+        if matches!(self.scopes[id].kind, ScopeKind::Row { .. })
+            && self.scopes[id].has_effect_subtree
+        {
+            return true;
+        }
+        if self.scopes[id].navs.iter().any(|&nid| {
+            self.navs[nid]
+                .cases
+                .iter()
+                .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+        }) {
+            return true;
+        }
+        self.scopes[id]
+            .children
+            .iter()
+            .any(|&c| self.scope_has_row_with_effects(c))
+    }
+
+    fn scope_field_desc(&self, id: usize) -> (String, String, String) {
+        match &self.scopes[id].kind {
+            ScopeKind::Branch => (
+                format!("b_{id}"),
+                format!("WhenState<ByldBranch{id}>"),
+                "WhenState::new()".to_owned(),
+            ),
+            ScopeKind::Row { .. } => (
+                format!("r_{id}"),
+                format!("Rows<ByldRow{id}>"),
+                "Rows::new()".to_owned(),
+            ),
+            ScopeKind::Root | ScopeKind::NavCase { .. } => unreachable!(),
+        }
+    }
+
+    fn scope_struct_init(&self, id: usize, with_token: bool) -> String {
+        let mut out = match &self.scopes[id].kind {
+            ScopeKind::Branch | ScopeKind::NavCase { .. } => format!("ByldBranch{id} {{"),
+            ScopeKind::Row { .. } => format!("ByldRow{id} {{"),
+            ScopeKind::Root => unreachable!(),
+        };
+        if with_token
+            || (self.has_effects && self.scopes[id].has_effect_subtree)
+            || (self.has_nav && matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+        {
+            out.push_str(" token: _tok,");
+        }
+        if matches!(self.scopes[id].kind, ScopeKind::Row { .. })
+            && self.has_effects
+            && self.scopes[id].has_unmount_subtree
+        {
+            let _ = write!(out, " snap_item: _snap_init_{id}, snap_idx: _idx_{id},");
+        }
+        if !self.scopes[id].vars.is_empty() {
+            let _ = write!(out, " vars: ByldVars{id} {{");
+            for var in &self.scopes[id].vars {
+                let _ = write!(out, " {}: {},", var.field, var.local);
+            }
+            out.push_str(" },");
+        }
+        if !self.scopes[id].effects.is_empty() {
+            out.push_str(" effects: [");
+            for (i, &eid) in self.scopes[id].effects.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                let _ = write!(
+                    out,
+                    "EffectSlot {{ order: {{ let _o = *_next_effect; *_next_effect += 1; _o }}, mounted: false, timer: 0, effect: {eid} }}"
+                );
+            }
+            out.push_str("],");
+        }
+        for &child in &self.scopes[id].children {
+            if matches!(self.scopes[child].kind, ScopeKind::NavCase { .. }) {
+                continue;
+            }
+            let (field, _, init) = self.scope_field_desc(child);
+            let _ = write!(out, " {field}: {init},");
+        }
+        for &nid in &self.scopes[id].navs {
+            let _ = write!(out, " n_{nid}: ByldNav{nid}::new(),");
+        }
+        out.push_str(" }");
+        out
+    }
+
+    fn sync_call_args(&self, parent_scope: usize) -> String {
+        let mut args = String::from("_next_token");
+        if self.has_effects {
+            args.push_str(", _next_effect");
+        }
+        if self.has_nav {
+            args.push_str(", _rns");
+        }
+        if !self.model.integers.is_empty() {
+            args.push_str(", _rstate");
+        }
+        if !self.model.fields.is_empty() {
+            args.push_str(", _rvars");
+        }
+        for anc in self.ancestors(parent_scope) {
+            if anc == 0 {
+                continue;
+            }
+            if self.has_nav {
+                let _ = write!(args, ", _tok_{anc}");
+            }
+            if matches!(self.scopes[anc].kind, ScopeKind::Row { .. }) {
+                let _ = write!(args, ", _item_{anc}, _idx_{anc}");
+            }
+            if matches!(self.scopes[anc].kind, ScopeKind::NavCase { .. }) {
+                let _ = write!(args, ", _route_{anc}");
+            }
+            if !self.scopes[anc].vars.is_empty() {
+                let _ = write!(args, ", _v{anc}");
+            }
+        }
+        args
+    }
+
+    fn sync_fn_params(&self, parent_scope: usize) -> String {
+        let mut params = String::from("_next_token: &mut usize");
+        if self.has_effects {
+            params.push_str(", _next_effect: &mut u64");
+        }
+        if self.has_nav {
+            params
+                .push_str(", _rns: &mut std::collections::HashMap<(usize, usize), ByldNavShared>");
+        }
+        if !self.model.integers.is_empty() {
+            params.push_str(", _rstate: &ByldState");
+        }
+        if !self.model.fields.is_empty() {
+            params.push_str(", _rvars: &ByldVars0");
+        }
+        for anc in self.ancestors(parent_scope) {
+            if anc == 0 {
+                continue;
+            }
+            if self.has_nav {
+                let _ = write!(params, ", _tok_{anc}: usize");
+            }
+            if let ScopeKind::Row { elem_ty, .. } = &self.scopes[anc].kind {
+                let _ = write!(params, ", _item_{anc}: &{elem_ty}, _idx_{anc}: i64");
+            }
+            if let ScopeKind::NavCase { nav_id, case_idx } = self.scopes[anc].kind {
+                let route_rec = self.navs[nav_id].cases[case_idx].route_rec_id;
+                let _ = write!(params, ", _route_{anc}: &ByldRec{route_rec}");
+            }
+            if !self.scopes[anc].vars.is_empty() {
+                let _ = write!(params, ", _v{anc}: &ByldVars{anc}");
+            }
+        }
+        params
+    }
+
+    fn emit_sync_branch(&mut self, id: usize, parent_scope: usize, parent_lets: &[usize]) {
+        let params = self.sync_fn_params(parent_scope);
+        let has_vars = !self.scopes[id].vars.is_empty();
+        let has_children = !self.scopes[id].children.is_empty() || !self.scopes[id].navs.is_empty();
+        let reflect = self.reflect_stmts(id);
+        let _ = writeln!(
+            self.model.sync_fns,
+            "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_branch: &mut WhenState<ByldBranch{id}>, {params}) {{"
+        );
+        if !self.scopes[id].init_stmts.is_empty() || has_children {
+            for &lid in parent_lets {
+                self.lets[lid].write_stmt(
+                    &mut self.model.sync_fns,
+                    &self.expressions,
+                    "unreachable!()",
+                );
+            }
+        }
+        let init_struct = self.scope_struct_init(id, true);
+        self.model.sync_fns.push_str(
+            "if _branch.state.is_none() {\nlet _tok = *_next_token;\n*_next_token += 1;\n",
+        );
+        self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
+        let _ = writeln!(
+            self.model.sync_fns,
+            "_branch.state = Some({init_struct});\n}}"
+        );
+        self.model.sync_fns.push_str("_branch.mounted = true;\n");
+        if has_children || !reflect.is_empty() {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "if let Some(_s{id}) = _branch.state.as_mut() {{"
+            );
+            if self.has_nav {
+                let _ = writeln!(self.model.sync_fns, "let _tok_{id} = _s{id}.token;");
+            }
+            if has_children {
+                self.model.sync_fns.push_str("{\n");
+                if has_vars {
+                    let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
+                }
+                for &lid in &self.scopes[id].own_lets {
+                    self.lets[lid].write_stmt(
+                        &mut self.model.sync_fns,
+                        &self.expressions,
+                        "unreachable!()",
+                    );
+                }
+                self.model.sync_fns.push_str(&self.scopes[id].sync_body);
+                self.model.sync_fns.push_str("}\n");
+            }
+            self.model.sync_fns.push_str(&reflect);
+            self.model.sync_fns.push_str("}\n");
+        }
+        self.model.sync_fns.push_str("}\n");
+    }
+
+    fn emit_sync_row(&mut self, id: usize, parent_scope: usize, parent_lets: &[usize]) {
+        let sync_key_tmp = match &mut self.scopes[id].kind {
+            ScopeKind::Row { sync_key, .. } => std::mem::take(sync_key),
+            _ => unreachable!(),
+        };
+        let ScopeKind::Row {
+            iter_code, elem, ..
+        } = self.scopes[id].kind
+        else {
+            unreachable!()
+        };
+        let params = self.sync_fn_params(parent_scope);
+        let has_vars = !self.scopes[id].vars.is_empty();
+        let has_unmount = self.has_effects && self.scopes[id].has_unmount_subtree;
+        let need_copy = if has_unmount {
+            let c = self.expressions.needs_copy(elem);
+            if c {
+                self.expressions.mark_traits();
+            }
+            c
+        } else {
+            false
+        };
+        let _ = writeln!(
+            self.model.sync_fns,
+            "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_rows: &mut Rows<ByldRow{id}>, {params}) {{"
+        );
+        for &lid in parent_lets {
+            self.lets[lid].write_stmt(
+                &mut self.model.sync_fns,
+                &self.expressions,
+                "unreachable!()",
+            );
+        }
+        let _ = writeln!(
+            self.model.sync_fns,
+            "let _items_{id} = &({});",
+            self.expressions.code_by_id(iter_code)
+        );
+        let init_struct = self.scope_struct_init(id, false);
+        if self.has_effects || self.has_nav {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "_rows.sync(_next_token, _items_{id}, |item| {sync_key_tmp}, |_ri_{id}, _item_{id}, _tok| {{\nlet _idx_{id} = _ri_{id} as i64;"
+            );
+        } else {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "_rows.sync(_next_token, _items_{id}, |item| {sync_key_tmp}, |_ri_{id}, _item_{id}| {{\nlet _idx_{id} = _ri_{id} as i64;"
+            );
+        }
+        if let ScopeKind::Row { sync_key, .. } = &mut self.scopes[id].kind {
+            *sync_key = sync_key_tmp;
+        }
+        if has_unmount {
+            if need_copy {
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "let _snap_init_{id} = ByldCopy::byld_copy(_item_{id});"
+                );
+            } else {
+                let _ = writeln!(self.model.sync_fns, "let _snap_init_{id} = *_item_{id};");
+            }
+        }
+        self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
+        let _ = writeln!(self.model.sync_fns, "{init_struct}\n}});");
+        if has_unmount {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "for (ri_{id}, &(ii_{id}, _)) in _rows.visible.iter().enumerate() {{"
+            );
+            if need_copy {
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "_rows.state[ri_{id}].snap_item = ByldCopy::byld_copy(&_items_{id}[ii_{id}]);"
+                );
+            } else {
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "_rows.state[ri_{id}].snap_item = _items_{id}[ii_{id}];"
+                );
+            }
+            let _ = writeln!(
+                self.model.sync_fns,
+                "_rows.state[ri_{id}].snap_idx = ri_{id} as i64;\n}}"
+            );
+        }
+        let reflect = self.reflect_stmts(id);
+        let has_children = !self.scopes[id].children.is_empty() || !self.scopes[id].navs.is_empty();
+        if has_children || !reflect.is_empty() {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "for (ri_{id}, &(ii_{id}, _tok_{id})) in _rows.visible.iter().enumerate() {{\nlet _s{id} = &mut _rows.state[ri_{id}];"
+            );
+            if has_children {
+                self.model.sync_fns.push_str("{\n");
+                if has_vars {
+                    let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
+                }
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "let _item_{id} = &_items_{id}[ii_{id}];\nlet _idx_{id} = ri_{id} as i64;"
+                );
+                for &lid in &self.scopes[id].own_lets {
+                    self.lets[lid].write_stmt(
+                        &mut self.model.sync_fns,
+                        &self.expressions,
+                        "unreachable!()",
+                    );
+                }
+                self.model.sync_fns.push_str(&self.scopes[id].sync_body);
+                self.model.sync_fns.push_str("}\n");
+            }
+            self.model.sync_fns.push_str(&reflect);
+            self.model.sync_fns.push_str("}\n");
+        }
+        self.model.sync_fns.push_str("}\n");
     }
 
     fn component(
@@ -184,14 +1203,24 @@ impl<'a> Lower<'a> {
         }
         self.stack.push(&view.name);
         self.model.sites.push(("view", view.span));
-        let mut env = Bindings::default();
+        let mut env = Bindings {
+            lets: copy_ids(&parent.lets),
+            ..Bindings::default()
+        };
         let args = call.map_or(&[][..], |el| el.content.as_slice());
         if args.len() > view.params.len() {
             return Err((view.span, "too many component arguments"));
         }
         let sole_bind = view.params.iter().filter(|param| param.bind).count() == 1;
         let mut positional = args.iter().filter(|arg| arg.name.is_none());
+        let mut frame = None;
         for param in &view.params {
+            if matches!(param.ty, Some(Type::Function { .. })) {
+                // A callback is always given by name.
+                let arg = args.iter().find(|a| a.name.as_ref() == Some(&param.name));
+                self.callback_param(param, arg, parent, &mut env, &mut frame)?;
+                continue;
+            }
             let position = if param.bind { None } else { positional.next() };
             let arg = args
                 .iter()
@@ -212,7 +1241,7 @@ impl<'a> Lower<'a> {
             {
                 ty.optional = true;
             }
-            let value = if let Some(arg) = arg {
+            let (value, init_value) = if let Some(arg) = arg {
                 if param.bind {
                     let Expr::Ident(name, _) = &arg.value else {
                         return Err((param.span, "expected a state binding"));
@@ -232,26 +1261,37 @@ impl<'a> Lower<'a> {
                     return Err((param.span, "writable binding must preserve the state type"));
                 }
                 if param.bind
-                    && let Some(&items) = parent.list_literals.get(&val.code)
+                    && let Some(&literal) = parent.list_literals.get(&val.code)
                 {
-                    env.list_literals.insert(val.code, items);
+                    env.list_literals.insert(val.code, literal);
                 }
-                val
+                let init_val =
+                    self.expressions
+                        .compile_in(&arg.value, &parent.init_values, expected)?;
+                let init_val = self.expressions.coerce(init_val, expected);
+                (val, init_val)
             } else if let Some(default) = &param.default {
                 let val = self
                     .expressions
                     .compile_in(default, &env.values, expected)?;
-                self.expressions.coerce(val, expected)
+                let val = self.expressions.coerce(val, expected);
+                let init_val = self
+                    .expressions
+                    .compile_in(default, &env.init_values, expected)?;
+                let init_val = self.expressions.coerce(init_val, expected);
+                (val, init_val)
             } else if param.optional
                 && let Some(ty) = expected
             {
-                self.expressions.none(ty.kind)
+                let v = self.expressions.none(ty.kind);
+                (v, v)
             } else {
                 return Err((param.span, "missing component argument"));
             };
             self.expressions
                 .check_val_type(value, param.ty.as_ref(), param.optional)?;
             env.values.insert(&param.name, value);
+            env.init_values.insert(&param.name, init_value);
         }
         for member in &view.body {
             match member {
@@ -263,45 +1303,113 @@ impl<'a> Lower<'a> {
                     init:
                         Expr::Lambda {
                             params,
+                            types,
                             body,
                             slot: None,
                             ..
                         },
                     ..
-                } if params.is_empty() => {
-                    env.callbacks.insert(name, body);
+                } => {
+                    let action = self.expressions.named_action(params, types, body)?;
+                    env.writable.remove(name);
+                    env.values.insert_callback(name, action);
+                    env.init_values.insert_callback(name, action);
                 }
                 Member::Let { name, init, ty, .. } => {
-                    let expected = ty
-                        .as_ref()
-                        .map(|t| self.expressions.val_type_from_type(t))
-                        .transpose()?;
-                    let value = self.expressions.compile_in(init, &env.values, expected)?;
-                    let mut value = self.expressions.coerce(value, expected);
-                    self.expressions.check_val_type(value, ty.as_ref(), false)?;
-                    if self.row.is_none() {
-                        let id = self.model.methods.len();
-                        let ret_ty = self.expressions.rust_value_type(value.kind, value.optional);
-                        let is_opt = value.optional;
-                        let _ = writeln!(
-                            self.model.methods,
-                            "#[allow(dead_code)] fn computed_{id}(&self) -> {ret_ty} {{ {} }}",
-                            self.expressions.owned(value)
-                        );
-                        value = if is_opt {
-                            self.expressions
-                                .value_opt(value.kind, format!("self.computed_{id}()"))
-                        } else {
-                            self.expressions
-                                .value(value.kind, format!("self.computed_{id}()"))
-                        };
-                    }
-                    env.values.insert(name, value);
+                    self.bind_let(
+                        name,
+                        init,
+                        ty.as_ref(),
+                        &mut env,
+                        false,
+                        self.passive_depth == 0,
+                    )?;
                 }
                 _ => self.member(member, &env)?,
             }
         }
         self.stack.pop();
+        Ok(())
+    }
+
+    fn bind_let(
+        &mut self,
+        name: &'a Symbol,
+        init: &'a Expr,
+        ty: Option<&Type>,
+        env: &mut Bindings<'a>,
+        narrowed: bool,
+        in_dynamic_scope: bool,
+    ) -> Result<(), Failure> {
+        let expected = ty
+            .map(|t| self.expressions.val_type_from_type(t))
+            .transpose()?;
+        let value = self.expressions.compile_in(init, &env.values, expected)?;
+        let value = self.expressions.coerce(value, expected);
+        self.expressions.check_val_type(value, ty, false)?;
+        if value.kind == Kind::None {
+            return Err((init.span(), "none binding requires an optional type"));
+        }
+        let let_id = self.lets.len();
+        let local = format!("_l{let_id}");
+        let rhs_copy = value.place && self.expressions.needs_copy(value.kind);
+        if rhs_copy {
+            self.expressions.mark_traits();
+        }
+        let entry = LetCode {
+            scope: self.cur_scope,
+            local,
+            rhs_code: value.code,
+            rhs_copy,
+            narrowed,
+        };
+        entry.write_stmt(
+            &mut self.scopes[self.cur_scope].visit_body,
+            &self.expressions,
+            "unreachable!()",
+        );
+        let live_val = if value.optional && !narrowed {
+            self.expressions
+                .place_opt(value.kind, format!("_l{let_id}"))
+        } else {
+            self.expressions.place(value.kind, format!("_l{let_id}"))
+        };
+        env.writable.remove(name);
+        env.values
+            .insert(name, live_val.with_decimal(value.decimal));
+        if in_dynamic_scope {
+            let init_val = self
+                .expressions
+                .compile_in(init, &env.init_values, expected)?;
+            let init_val = self.expressions.coerce(init_val, expected);
+            let init_local = format!("_il{let_id}");
+            let init_owned = self.expressions.owned(init_val);
+            if narrowed {
+                let _ = writeln!(
+                    self.scopes[self.cur_scope].init_stmts,
+                    "let Some({init_local}) = ({init_owned}) else {{ unreachable!() }};"
+                );
+            } else {
+                let _ = writeln!(
+                    self.scopes[self.cur_scope].init_stmts,
+                    "let {init_local} = {init_owned};"
+                );
+            }
+            let init_place = if init_val.optional && !narrowed {
+                self.expressions.place_opt(init_val.kind, init_local)
+            } else {
+                self.expressions.place(init_val.kind, init_local)
+            };
+            env.init_values.insert(name, init_place);
+            env.lets.push(let_id);
+            self.scopes[self.cur_scope].own_lets.push(let_id);
+        }
+        if let Expr::Array(items, _) = init {
+            let fixed = true;
+            env.list_literals
+                .insert(live_val.code, ListLiteral { items, fixed });
+        }
+        self.lets.push(entry);
         Ok(())
     }
 
@@ -312,71 +1420,99 @@ impl<'a> Lower<'a> {
         ty: Option<&Type>,
         env: &mut Bindings<'a>,
     ) -> Result<(), Failure> {
-        if self.dynamic != usize::from(self.row.is_some()) {
-            return Err((init.span(), "stateful components need a stable mount site"));
-        }
         self.model.sites.push(("state", init.span()));
-        let id = self.model.fields.len();
         let expected = ty
             .map(|t| self.expressions.val_type_from_type(t))
             .transpose()?;
-        let value = self.expressions.compile_in(init, &Scope::new(), expected)?;
+        let value = self
+            .expressions
+            .compile_in(init, &env.init_values, expected)?;
         let value = self.expressions.coerce(value, expected);
         if value.kind == Kind::None {
             return Err((init.span(), "none state requires an optional type"));
         }
         self.expressions.check_val_type(value, ty, false)?;
-        let slot_val = if let Some(row) = &mut self.row {
-            let slot = row.slots.len();
-            row.slots.push((
-                self.expressions.rust_value_type(value.kind, value.optional),
-                value.code,
-            ));
-            let place = format!("self.rows_{}.state[row_index].{slot}", row.site);
-            if value.optional {
-                self.expressions.place_opt(value.kind, place)
-            } else {
-                self.expressions.place(value.kind, place)
-            }
-        } else if value.kind == Kind::Int && !value.optional {
-            let slot = self.model.integers.len();
-            self.model.integers.push(value.code);
-            self.expressions
-                .place(value.kind, format!("self.state[{slot}]"))
-        } else if matches!(value.kind, Kind::List(_)) && !value.optional {
-            let field_name = format!("list_{id}");
-            let place = format!("self.{field_name}");
-            self.model.fields.push((
-                field_name,
-                self.expressions.rust_type(value.kind),
-                value.code,
-            ));
-            let slot_val = self.expressions.place(value.kind, place);
-            if let Expr::Array(items, _) = init {
-                env.list_literals.insert(slot_val.code, items.as_slice());
-            }
-            slot_val
+        let cur = self.cur_scope;
+        let rust_ty = self.expressions.rust_value_type(value.kind, value.optional);
+        let list_ty = if cur == 0 && matches!(value.kind, Kind::List(_)) && !value.optional {
+            Some(self.expressions.rust_type(value.kind))
         } else {
-            debug_assert!(!value.place);
-            self.model.fields.push((
-                format!("slot_{id}"),
-                self.expressions.rust_value_type(value.kind, value.optional),
-                value.code,
-            ));
-            let place = format!("self.slot_{id}");
-            if value.optional {
-                self.expressions.place_opt(value.kind, place)
-            } else {
-                self.expressions.place(value.kind, place)
-            }
+            None
         };
+        let owned = self.expressions.owned(value);
+        let (live_place, init_local, owner_slot) = if cur == 0 {
+            if value.kind == Kind::Int && !value.optional {
+                let slot = self.model.integers.len();
+                let local = format!("_iv_{slot}");
+                let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
+                self.model.integers.push(local);
+                (format!("_rstate[{slot}]"), format!("_iv_{slot}"), None)
+            } else if let Some(ty) = list_ty {
+                let id = self.model.fields.len();
+                let field_name = format!("f{id}");
+                let local = format!("_if_{id}");
+                let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
+                self.model.fields.push((field_name, ty, local));
+                (format!("_rvars.f{id}"), format!("_if_{id}"), None)
+            } else {
+                let id = self.model.fields.len();
+                let field_name = format!("f{id}");
+                let local = format!("_if_{id}");
+                let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
+                self.model.fields.push((field_name, rust_ty, local));
+                (
+                    format!("_rvars.f{id}"),
+                    format!("_if_{id}"),
+                    (value.kind == Kind::Str && !value.optional).then_some(id),
+                )
+            }
+        } else {
+            let slot = self.scopes[cur].vars.len();
+            let field = format!("v{slot}");
+            let local = format!("_iv_{cur}_{slot}");
+            let _ = writeln!(self.scopes[cur].init_stmts, "let {local} = {owned};");
+            self.scopes[cur].vars.push(VarSlot {
+                field,
+                rust_ty,
+                local,
+            });
+            (
+                format!("_v{cur}.v{slot}"),
+                format!("_iv_{cur}_{slot}"),
+                (value.kind == Kind::Str && !value.optional).then_some(slot),
+            )
+        };
+        let slot_val = if value.optional {
+            self.expressions.place_opt(value.kind, live_place)
+        } else {
+            self.expressions.place(value.kind, live_place)
+        };
+        if let Some(slot_idx) = owner_slot {
+            self.var_owners.insert(slot_val.code, (cur, slot_idx));
+        }
+        let init_val = if value.optional {
+            self.expressions.place_opt(value.kind, init_local)
+        } else {
+            self.expressions.place(value.kind, init_local)
+        };
+        if matches!(value.kind, Kind::List(_))
+            && !value.optional
+            && let Expr::Array(items, _) = init
+        {
+            let fixed = false;
+            env.list_literals
+                .insert(slot_val.code, ListLiteral { items, fixed });
+        }
         env.writable.insert(name);
         env.values.insert(name, slot_val);
+        env.init_values.insert(name, init_val);
         Ok(())
     }
 
     fn member(&mut self, member: &'a Member, env: &Bindings<'a>) -> Result<(), Failure> {
-        if self.model.sites.len() > 65536 || self.model.visit.len() > 8 * 1024 * 1024 {
+        if self.model.sites.len() > 65536
+            || self.scopes[self.cur_scope].visit_body.len() > 8 * 1024 * 1024
+        {
             return Err((member_span(member), "compiled view exceeds expansion limit"));
         }
         self.model.sites.push(("node", member_span(member)));
@@ -394,12 +1530,23 @@ impl<'a> Lower<'a> {
                 }
                 let props = self.props(el, layout::Role::Spacer, env)?;
                 let _ = writeln!(
-                    self.model.visit,
+                    self.scopes[self.cur_scope].visit_body,
                     "send(Node::Spacer {{ props: &{props} }});"
                 );
             }
             Member::Element(el) if matches!(el.name.as_str(), "Text" | "Button") => {
                 self.label(el, env)?;
+            }
+            Member::Element(el) if matches!(el.name.as_str(), "NavStack" | "NavHost") => {
+                self.lower_nav(el, env)?;
+            }
+            Member::Element(el)
+                if matches!(
+                    el.name.as_str(),
+                    "TextField" | "Toggle" | "Checkbox" | "Slider"
+                ) =>
+            {
+                self.control(el, env)?;
             }
             Member::Element(el)
                 if el.attrs.is_empty()
@@ -422,24 +1569,7 @@ impl<'a> Lower<'a> {
                 els,
                 ..
             } => {
-                let test = self.expressions.compile_in(cond, &env.values, None)?;
-                if test.kind != Kind::Bool {
-                    return Err((cond.span(), "expected a Boolean condition"));
-                }
-                let test_code = self.expressions.code(test);
-                if test.optional {
-                    let _ = writeln!(self.model.visit, "if matches!({test_code}, Some(true)) {{");
-                } else {
-                    let _ = writeln!(self.model.visit, "if {test_code} {{");
-                }
-                self.dynamic += 1;
-                self.branch(then, env, Some(cond))?;
-                if let Some(other) = els {
-                    self.model.visit.push_str("} else {\n");
-                    self.branch(other, env, None)?;
-                }
-                self.dynamic -= 1;
-                self.model.visit.push_str("}\n");
+                self.lower_when(cond, then, els.as_deref(), env)?;
             }
             Member::For {
                 var,
@@ -448,165 +1578,222 @@ impl<'a> Lower<'a> {
                 key: Some(key_expr),
                 body,
                 ..
-            } if self.row.is_none() => {
-                let iter_val = self.expressions.compile_in(iter, &env.values, None)?;
-                if iter_val.optional {
-                    return Err((iter.span(), "cannot iterate over an optional list"));
-                }
-                let Kind::List(elem_kind) = iter_val.kind else {
-                    return Err((iter.span(), "expected a list"));
-                };
-                let literal_items = if iter_val.place {
-                    env.list_literals.get(&iter_val.code).copied()
-                } else if let Expr::Array(items, _) = iter {
-                    Some(items.as_slice())
-                } else {
-                    None
-                };
-                let source = format!("({}).iter()", self.expressions.code(iter_val));
-                let row_key = match (elem_kind, key_expr) {
-                    (ElemKind::STR, Expr::Ident(key, _)) if key == var => {
-                        if let Some(items) = literal_items {
-                            check_scalar_literal_keys(items, elem_kind)?;
-                        }
-                        "Key::Str(item)".to_owned()
-                    }
-                    (ElemKind::INT, Expr::Ident(key, _)) if key == var => {
-                        if let Some(items) = literal_items {
-                            check_scalar_literal_keys(items, elem_kind)?;
-                        }
-                        "Key::Int(*item)".to_owned()
-                    }
-                    (
-                        ElemKind {
-                            base: ScalarKind::Record(rec_id),
-                            optional: false,
-                        },
-                        _,
-                    ) => {
-                        let path = field_path(key_expr, var)
-                            .ok_or((key_expr.span(), "expected a key field on the loop item"))?;
-                        let mut cur = Kind::Record(rec_id);
-                        let mut access = String::from("(*item)");
-                        for segment in &path {
-                            let Kind::Record(cur_id) = cur else {
-                                return Err((
-                                    key_expr.span(),
-                                    "expected a key field on the loop item",
-                                ));
-                            };
-                            let (idx, next) = self
-                                .expressions
-                                .record_field(cur_id, segment)
-                                .ok_or((key_expr.span(), "unknown record field"))?;
-                            let _ = write!(access, ".f{idx}");
-                            if next.optional {
-                                return Err((key_expr.span(), "loop key cannot be optional"));
-                            }
-                            cur = next.kind;
-                        }
-                        let row_key = match cur {
-                            Kind::Str => format!("Key::Str(&({access}))"),
-                            Kind::Int => format!("Key::Int({access})"),
-                            _ => {
-                                return Err((
-                                    key_expr.span(),
-                                    "loop key must be a Str or Int field",
-                                ));
-                            }
-                        };
-                        if let Some(items) = literal_items {
-                            check_record_literal_keys(items, &path, cur)?;
-                        }
-                        row_key
-                    }
-                    _ => {
-                        return Err((
-                            key_expr.span(),
-                            "loop key must be a Str or Int item or field",
-                        ));
-                    }
-                };
-                let mut nested = env.child();
-                let item_place = self.expressions.place(elem_kind.to_kind(), "*item");
-                nested.values.insert(var, item_place);
-                nested.writable.remove(var);
-                if let Some(index) = index {
-                    let idx_val = self.expressions.value(Kind::Int, "(index as i64)");
-                    nested.values.insert(index, idx_val);
-                    nested.writable.remove(index);
-                }
-                let site = self.model.sites.len();
-                let mut outer_visit = std::mem::take(&mut self.model.visit);
-                self.row = Some(Row {
-                    site,
-                    key: row_key,
-                    label_site: self.site,
-                    source: iter_val,
-                    elem: elem_kind.to_kind(),
-                    slots: Vec::new(),
-                    interactive: false,
-                });
-                self.dynamic += 1;
-                for child in body {
-                    self.member(child, &nested)?;
-                }
-                self.dynamic -= 1;
-                let Some(row) = self.row.take() else {
-                    unreachable!()
-                };
-                if row.interactive || !row.slots.is_empty() {
-                    self.mount_rows(&row);
-                    let _ = writeln!(
-                        outer_visit,
-                        "let _items_{site} = &({}); for (row_index, &(item_index, row_token)) in self.rows_{site}.visible.iter().enumerate() {{ let index = row_index; let item = &_items_{site}[item_index];",
-                        self.expressions.code(iter_val)
-                    );
-                } else if index.is_some() {
-                    let _ = writeln!(outer_visit, "for (index,item) in {source}.enumerate() {{");
-                } else {
-                    let _ = writeln!(outer_visit, "for item in {source} {{");
-                }
-                outer_visit.push_str(&self.model.visit);
-                outer_visit.push_str("}\n");
-                self.model.visit = outer_visit;
+            } => {
+                self.lower_for(var, index.as_ref(), iter, key_expr, body, env)?;
+            }
+            Member::Lifecycle {
+                kind,
+                binding: None,
+                action,
+                span,
+            } if matches!(kind, LifecycleKind::Mount | LifecycleKind::Unmount) => {
+                self.lower_lifecycle(*kind, action, *span, env)?;
+            }
+            Member::Lifecycle {
+                kind: LifecycleKind::Open,
+                span,
+                ..
+            } => {
+                return Err((
+                    *span,
+                    "deep links (`on open`) are not supported in native views; remove `on open`",
+                ));
+            }
+            Member::Lifecycle { span, .. } => {
+                return Err((*span, "unsupported lifecycle event in native view"));
+            }
+            Member::Timer {
+                every,
+                dur,
+                action,
+                span,
+            } => {
+                self.lower_timer(*every, dur, action, *span, env)?;
             }
             _ => {
                 return Err((
                     member_span(member),
-                    "expected a native element, when or for item in [strings] key item",
+                    "expected a native element, when, lifecycle, timer or for item in [strings] key item",
                 ));
             }
         }
         Ok(())
     }
 
-    fn mount_rows(&mut self, row: &Row) {
-        let mut ty = String::from("(");
-        let mut init = String::from("(");
-        for (field, code) in &row.slots {
-            let _ = write!(ty, "{field},");
-            let _ = write!(init, "{},", self.expressions.code_by_id(*code));
+    fn lower_when(
+        &mut self,
+        cond: &'a Expr,
+        then: &'a [Member],
+        els: Option<&'a [Member]>,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let test = self.expressions.compile_in(cond, &env.values, None)?;
+        if test.kind != Kind::Bool {
+            return Err((cond.span(), "expected a Boolean condition"));
         }
-        ty.push(')');
-        init.push(')');
-        self.model.rows.push((row.site, ty));
-        let _ = writeln!(
-            self.model.sync_rows,
-            "self.rows_{}.sync(&({}), |item| {}, || {init});",
-            row.site,
-            self.expressions.code(row.source),
-            row.key,
-        );
+        let test_code = self.expressions.code(test);
+        // Whether a callback was given is known here, and settles which branch
+        // there is. One with effects stays a branch, for they run in its turn.
+        let settled = self
+            .expressions
+            .known(test)
+            .map(|holds| if holds { then } else { els.unwrap_or_default() });
+        let cond_expr = if test.optional {
+            format!("matches!({test_code}, Some(true))")
+        } else if settled.is_some() {
+            "true".into()
+        } else {
+            format!("({test_code})")
+        };
+        if let Some(members) = settled
+            && !members_have_effects(members, &self.program.views, &mut HashSet::new())
+        {
+            let mut local = env.child();
+            let dynamic = self.passive_depth == 0;
+            return self.branch_members(members, &mut local, None, dynamic);
+        }
+        let (then, els) = settled.map_or((then, els), |members| (members, None));
+        let mut seen = HashSet::new();
+        let then_dyn = members_have_dynamic(then, &self.program.views, &mut seen);
+        seen.clear();
+        let els_dyn = els.is_some_and(|m| members_have_dynamic(m, &self.program.views, &mut seen));
+        let parent = self.cur_scope;
+        if !then_dyn && !els_dyn {
+            let _ = writeln!(self.scopes[parent].visit_body, "if {cond_expr} {{");
+            self.passive_branch(then, env, Some(cond))?;
+            if let Some(other) = els {
+                self.scopes[parent].visit_body.push_str("} else {\n");
+                self.passive_branch(other, env, None)?;
+            }
+            self.scopes[parent].visit_body.push_str("}\n");
+            return Ok(());
+        }
+        let parent_prefix = self.scope_child_prefix(parent);
+        let t_id = if then_dyn {
+            let id = self.scopes.len();
+            self.scopes
+                .push(ScopeNode::new(Some(parent), ScopeKind::Branch));
+            self.scopes[parent].children.push(id);
+            Some(id)
+        } else {
+            None
+        };
+        let e_id = if els_dyn {
+            let id = self.scopes.len();
+            self.scopes
+                .push(ScopeNode::new(Some(parent), ScopeKind::Branch));
+            self.scopes[parent].children.push(id);
+            Some(id)
+        } else {
+            None
+        };
+        let call_args = self.sync_call_args(parent);
+        let _ = writeln!(self.scopes[parent].sync_body, "if {cond_expr} {{");
+        if let Some(id) = t_id {
+            let _ = writeln!(
+                self.scopes[parent].sync_body,
+                "byld_sync_{id}(&mut {parent_prefix}b_{id}, {call_args});"
+            );
+        }
+        if let Some(id) = e_id {
+            let _ = writeln!(
+                self.scopes[parent].sync_body,
+                "{parent_prefix}b_{id}.mounted = false;"
+            );
+        }
+        self.scopes[parent].sync_body.push_str("} else {\n");
+        if let Some(id) = t_id {
+            let _ = writeln!(
+                self.scopes[parent].sync_body,
+                "{parent_prefix}b_{id}.mounted = false;"
+            );
+        }
+        if let Some(id) = e_id {
+            let _ = writeln!(
+                self.scopes[parent].sync_body,
+                "byld_sync_{id}(&mut {parent_prefix}b_{id}, {call_args});"
+            );
+        }
+        self.scopes[parent].sync_body.push_str("}\n");
+
+        // Lower `then`
+        let _ = writeln!(self.scopes[parent].visit_body, "if {cond_expr} {{");
+        if let Some(id) = t_id {
+            self.cur_scope = id;
+            let mut local = env.child_live();
+            self.branch_members(then, &mut local, Some(cond), true)?;
+            self.cur_scope = parent;
+            self.propagate_effect_flags(id);
+            self.emit_sync_branch(id, parent, &env.lets);
+            let _ = writeln!(
+                self.scopes[parent].visit_body,
+                "if {parent_prefix}b_{id}.mounted && let Some(_s{id}) = &{parent_prefix}b_{id}.state {{"
+            );
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
+            }
+            let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
+            self.scopes[parent].visit_body.push_str(&body_visit);
+            self.scopes[parent].visit_body.push_str("}\n");
+        } else {
+            self.passive_branch(then, env, Some(cond))?;
+        }
+        // Lower `else`
+        if let Some(other) = els {
+            self.scopes[parent].visit_body.push_str("} else {\n");
+            if let Some(id) = e_id {
+                self.cur_scope = id;
+                let mut local = env.child_live();
+                self.branch_members(other, &mut local, None, true)?;
+                self.cur_scope = parent;
+                self.propagate_effect_flags(id);
+                self.emit_sync_branch(id, parent, &env.lets);
+                let _ = writeln!(
+                    self.scopes[parent].visit_body,
+                    "if {parent_prefix}b_{id}.mounted && let Some(_s{id}) = &{parent_prefix}b_{id}.state {{"
+                );
+                if !self.scopes[id].vars.is_empty() {
+                    let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
+                }
+                let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
+                self.scopes[parent].visit_body.push_str(&body_visit);
+                self.scopes[parent].visit_body.push_str("}\n");
+            } else {
+                self.passive_branch(other, env, None)?;
+            }
+        }
+        self.scopes[parent].visit_body.push_str("}\n");
+        Ok(())
     }
 
-    fn branch(
+    fn scope_child_prefix(&self, scope: usize) -> String {
+        if scope == 0 {
+            "self.".to_owned()
+        } else {
+            format!("_s{scope}.")
+        }
+    }
+
+    fn passive_branch(
         &mut self,
         members: &'a [Member],
         env: &Bindings<'a>,
         guard: Option<&Expr>,
     ) -> Result<(), Failure> {
         let mut local = env.child();
+        self.passive_depth += 1;
+        let result = self.branch_members(members, &mut local, guard, false);
+        self.passive_depth -= 1;
+        result
+    }
+
+    fn branch_members(
+        &mut self,
+        members: &'a [Member],
+        local: &mut Bindings<'a>,
+        guard: Option<&Expr>,
+        in_dynamic_scope: bool,
+    ) -> Result<(), Failure> {
         for child in members {
             let Member::Let {
                 name,
@@ -615,43 +1802,240 @@ impl<'a> Lower<'a> {
                 span,
             } = child
             else {
-                self.member(child, &local)?;
+                self.member(child, local)?;
                 continue;
             };
-            let expected = ty
-                .as_ref()
-                .map(|ty| self.expressions.val_type_from_type(ty))
-                .transpose()?;
-            let value = self.expressions.compile_in(init, &local.values, expected)?;
-            let value = self.expressions.coerce(value, expected);
-            self.expressions.check_val_type(value, ty.as_ref(), false)?;
-            if value.kind == Kind::None {
-                return Err((init.span(), "none binding requires an optional type"));
-            }
-            let name_code = format!("_branch_{}", self.model.visit.len());
-            let narrowed = value.optional
-                && matches!(guard,
-                    Some(Expr::Binary { op: crate::parser::ast::BinOp::Ne, lhs, rhs, span: at })
-                        if at == span && lhs.span() == init.span()
-                            && matches!(rhs.as_ref(), Expr::Ident(word, _) if word.as_str() == "none")
-                );
-            let owned = self.expressions.owned(value);
-            if narrowed {
-                let _ = writeln!(
-                    self.model.visit,
-                    "let Some({name_code}) = {owned} else {{ unreachable!() }};"
-                );
-            } else {
-                let _ = writeln!(self.model.visit, "let {name_code} = {owned};");
-            }
-            let value = if value.optional && !narrowed {
-                self.expressions.place_opt(value.kind, name_code)
-            } else {
-                self.expressions.place(value.kind, name_code)
-            };
-            local.writable.remove(name);
-            local.values.insert(name, value);
+            let narrowed = matches!(guard,
+                Some(Expr::Binary { op: crate::parser::ast::BinOp::Ne, lhs, rhs, span: at })
+                    if at == span && lhs.span() == init.span()
+                        && matches!(rhs.as_ref(), Expr::Ident(word, _) if word.as_str() == "none")
+            );
+            self.bind_let(name, init, ty.as_ref(), local, narrowed, in_dynamic_scope)?;
         }
+        Ok(())
+    }
+
+    /// The code of the key of the item `item_expr` is, and whether no two items
+    /// can have the same one.
+    fn loop_key(
+        &mut self,
+        elem_kind: ElemKind,
+        key_expr: &'a Expr,
+        var: &Symbol,
+        literal: Option<ListLiteral<'_>>,
+        item_expr: &str,
+    ) -> Result<(String, bool), Failure> {
+        let distinct = |path: &[&str], kind| {
+            literal.map_or(Ok(false), |list| {
+                literal_keys_differ(list.items, path, kind).map(|differ| differ && list.fixed)
+            })
+        };
+        match (elem_kind, key_expr) {
+            (ElemKind::STR, Expr::Ident(key, _)) if key == var => {
+                Ok((format!("Key::Str({item_expr})"), distinct(&[], Kind::Str)?))
+            }
+            (ElemKind::INT, Expr::Ident(key, _)) if key == var => Ok((
+                format!("Key::Int(*({item_expr}))"),
+                distinct(&[], Kind::Int)?,
+            )),
+            (
+                ElemKind {
+                    base: ScalarKind::Record(rec_id),
+                    optional: false,
+                },
+                _,
+            ) => {
+                let path = field_path(key_expr, var)
+                    .ok_or((key_expr.span(), "expected a key field on the loop item"))?;
+                let mut cur = Kind::Record(rec_id);
+                let mut access = format!("(*({item_expr}))");
+                for segment in &path {
+                    let Kind::Record(cur_id) = cur else {
+                        return Err((key_expr.span(), "expected a key field on the loop item"));
+                    };
+                    let (idx, next) = self
+                        .expressions
+                        .record_field(cur_id, segment)
+                        .ok_or((key_expr.span(), "unknown record field"))?;
+                    let _ = write!(access, ".f{idx}");
+                    if next.optional {
+                        return Err((key_expr.span(), "loop key cannot be optional"));
+                    }
+                    cur = next.kind;
+                }
+                let row_key = match cur {
+                    Kind::Str => format!("Key::Str(&({access}))"),
+                    Kind::Int => format!("Key::Int({access})"),
+                    _ => {
+                        return Err((key_expr.span(), "loop key must be a Str or Int field"));
+                    }
+                };
+                Ok((row_key, distinct(&path, cur)?))
+            }
+            _ => Err((
+                key_expr.span(),
+                "loop key must be a Str or Int item or field",
+            )),
+        }
+    }
+
+    fn lower_for(
+        &mut self,
+        var: &'a Symbol,
+        index: Option<&'a Symbol>,
+        iter: &'a Expr,
+        key_expr: &'a Expr,
+        body: &'a [Member],
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let iter_val = self.expressions.compile_in(iter, &env.values, None)?;
+        if iter_val.optional {
+            return Err((iter.span(), "cannot iterate over an optional list"));
+        }
+        let Kind::List(elem_kind) = iter_val.kind else {
+            return Err((iter.span(), "expected a list"));
+        };
+        let literal = if iter_val.place {
+            env.list_literals.get(&iter_val.code).copied()
+        } else if let Expr::Array(items, _) = iter {
+            Some(ListLiteral { items, fixed: true })
+        } else {
+            None
+        };
+        let mut seen = HashSet::new();
+        let row_dyn = members_have_dynamic(body, &self.program.views, &mut seen);
+        let parent = self.cur_scope;
+        let label_site = self.site;
+        let iter_code_id = iter_val.code;
+        if !row_dyn {
+            let tmp = self.passive_tmp;
+            self.passive_tmp += 1;
+            let item_name = format!("_pitem_{tmp}");
+            let idx_name = format!("_pidx_{tmp}");
+            let (visit_key, distinct) =
+                self.loop_key(elem_kind, key_expr, var, literal, &item_name)?;
+            let mut nested = env.child();
+            let item_place = self
+                .expressions
+                .place(elem_kind.to_kind(), format!("(*{item_name})"));
+            nested.values.insert(var, item_place);
+            nested.writable.remove(var);
+            if let Some(index) = index {
+                let idx_val = self
+                    .expressions
+                    .value(Kind::Int, format!("({idx_name} as i64)"));
+                nested.values.insert(index, idx_val);
+                nested.writable.remove(index);
+            }
+            let list = self.expressions.code_by_id(iter_code_id);
+            let out = &mut self.scopes[parent].visit_body;
+            if distinct {
+                let _ = if index.is_some() {
+                    writeln!(
+                        out,
+                        "for ({idx_name}, {item_name}) in ({list}).iter().enumerate() {{"
+                    )
+                } else {
+                    writeln!(out, "for {item_name} in ({list}).iter() {{")
+                };
+            } else {
+                // The second of two items with one key is not shown, and does
+                // not count.
+                self.model.repeats = true;
+                let _ = writeln!(
+                    out,
+                    "let _plist_{tmp} = &({list});\nlet mut _pseen_{tmp} = std::collections::HashSet::new();"
+                );
+                if index.is_some() {
+                    let _ = writeln!(out, "let mut _pnext_{tmp} = 0usize;");
+                }
+                let _ = writeln!(
+                    out,
+                    "for (_pat_{tmp}, {item_name}) in _plist_{tmp}.iter().enumerate() {{\nif byld_repeats(&mut _pseen_{tmp}, &_plist_{tmp}[..], _pat_{tmp}, |{item_name}| {visit_key}) {{ continue; }}"
+                );
+                if index.is_some() {
+                    let _ = writeln!(out, "let {idx_name} = _pnext_{tmp};\n_pnext_{tmp} += 1;");
+                }
+            }
+            self.rows_stack.push(RowMeta {
+                label_site,
+                key: visit_key,
+            });
+            self.passive_depth += 1;
+            let mut result = Ok(());
+            for child in body {
+                if let Err(err) = self.member(child, &nested) {
+                    result = Err(err);
+                    break;
+                }
+            }
+            self.passive_depth -= 1;
+            self.rows_stack.pop();
+            result?;
+            self.scopes[parent].visit_body.push_str("}\n");
+            return Ok(());
+        }
+        let id = self.scopes.len();
+        let (sync_key, _) = self.loop_key(elem_kind, key_expr, var, literal, "item")?;
+        let item_name = format!("_item_{id}");
+        let (visit_key, _) = self.loop_key(elem_kind, key_expr, var, None, &item_name)?;
+        let elem_ty = self.expressions.rust_type(elem_kind.to_kind());
+        self.scopes.push(ScopeNode::new(
+            Some(parent),
+            ScopeKind::Row {
+                iter_code: iter_code_id,
+                elem: elem_kind.to_kind(),
+                elem_ty,
+                sync_key,
+            },
+        ));
+        self.scopes[parent].children.push(id);
+        let call_args = self.sync_call_args(parent);
+        let parent_prefix = self.scope_child_prefix(parent);
+        let _ = writeln!(
+            self.scopes[parent].sync_body,
+            "byld_sync_{id}(&mut {parent_prefix}r_{id}, {call_args});"
+        );
+        let mut nested = env.child_live();
+        let item_place = self
+            .expressions
+            .place(elem_kind.to_kind(), format!("(*_item_{id})"));
+        nested.values.insert(var, item_place);
+        nested.init_values.insert(var, item_place);
+        nested.writable.remove(var);
+        if let Some(index) = index {
+            let idx_val = self.expressions.value(Kind::Int, format!("_idx_{id}"));
+            nested.values.insert(index, idx_val);
+            nested.init_values.insert(index, idx_val);
+            nested.writable.remove(index);
+        }
+        self.cur_scope = id;
+        self.rows_stack.push(RowMeta {
+            label_site,
+            key: visit_key,
+        });
+        for child in body {
+            self.member(child, &nested)?;
+        }
+        self.rows_stack.pop();
+        self.cur_scope = parent;
+        self.propagate_effect_flags(id);
+        self.emit_sync_row(id, parent, &env.lets);
+        let _ = writeln!(
+            self.scopes[parent].visit_body,
+            "let _items_{id} = &({});\nfor (ri_{id}, &(ii_{id}, _tok_{id})) in {parent_prefix}r_{id}.visible.iter().enumerate() {{\nlet _s{id} = &{parent_prefix}r_{id}.state[ri_{id}];",
+            self.expressions.code_by_id(iter_code_id)
+        );
+        if !self.scopes[id].vars.is_empty() {
+            let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
+        }
+        let _ = writeln!(
+            self.scopes[parent].visit_body,
+            "let _item_{id} = &_items_{id}[ii_{id}];\nlet _idx_{id} = ri_{id} as i64;"
+        );
+        let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
+        self.scopes[parent].visit_body.push_str(&body_visit);
+        self.scopes[parent].visit_body.push_str("}\n");
         Ok(())
     }
 
@@ -668,12 +2052,778 @@ impl<'a> Lower<'a> {
             _ => "Column",
         };
         let props = self.props(el, layout::Role::Container(shape), env)?;
-        let _ = writeln!(self.model.visit, "send(Node::Open {{ props: &{props} }});");
+        let _ = writeln!(
+            self.scopes[self.cur_scope].visit_body,
+            "send(Node::Open {{ props: &{props} }});"
+        );
         for child in &el.children {
             self.member(child, env)?;
         }
-        self.model.visit.push_str("send(Node::Close);\n");
+        self.scopes[self.cur_scope]
+            .visit_body
+            .push_str("send(Node::Close);\n");
         Ok(())
+    }
+
+    fn propagate_effect_flags(&mut self, id: usize) {
+        let has_fx = !self.scopes[id].effects.is_empty()
+            || self.scopes[id]
+                .children
+                .iter()
+                .any(|&c| self.scopes[c].has_effect_subtree);
+        let has_unmount = self.scopes[id]
+            .effects
+            .iter()
+            .any(|&e| matches!(self.model.effects[e].kind, EffectKind::Unmount))
+            || self.scopes[id]
+                .children
+                .iter()
+                .any(|&c| self.scopes[c].has_unmount_subtree);
+        self.scopes[id].has_effect_subtree = has_fx;
+        self.scopes[id].has_unmount_subtree = has_unmount;
+    }
+
+    fn lower_lifecycle(
+        &mut self,
+        kind: LifecycleKind,
+        action: &'a Expr,
+        span: Span,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let body = self.handler(action, env)?;
+        let is_unmount = matches!(kind, LifecycleKind::Unmount);
+        let (_dynamic, action_code) = if is_unmount {
+            self.build_unmount_action_code(&body, env)
+        } else {
+            self.build_action_code(&body, env)
+        };
+        let cur = self.cur_scope;
+        let eid = self.model.effects.len();
+        self.model.sites.push(("effect", span));
+        self.model.effects.push(EffectMeta {
+            kind: if is_unmount {
+                EffectKind::Unmount
+            } else {
+                EffectKind::Mount
+            },
+            action_code,
+            dur_setup: String::new(),
+            set_timer_code: String::new(),
+        });
+        self.scopes[cur].effects.push(eid);
+        Ok(())
+    }
+
+    fn lower_timer(
+        &mut self,
+        every: bool,
+        dur: &'a Expr,
+        action: &'a Expr,
+        span: Span,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        if matches!(dur, Expr::IntLit(0, _) | Expr::DurationLit(0, _)) {
+            let msg = if every {
+                "`every 0ms` never fires: a timer needs a duration above zero"
+            } else {
+                "`after 0ms` never fires: a timer needs a duration above zero"
+            };
+            return Err((span, msg));
+        }
+        let dur_val = self.expressions.compile_in(dur, &env.values, None)?;
+        if !dur_val.kind.is_numeric() || dur_val.optional {
+            return Err((dur.span(), "expected a numeric timer duration"));
+        }
+        let dur_code = dur_val.code;
+        let dur_is_float = dur_val.kind == Kind::Float;
+        let body = self.handler(action, env)?;
+        let (_dynamic, action_code) = self.build_action_code(&body, env);
+        let dur_setup = self.build_dur_setup(dur_code, dur_is_float, env);
+        let cur = self.cur_scope;
+        let local_slot = self.scopes[cur].effects.len();
+        let set_timer_code = self.build_set_timer_code(cur, local_slot);
+        let eid = self.model.effects.len();
+        self.model.sites.push(("timer", span));
+        self.model.effects.push(EffectMeta {
+            kind: EffectKind::Timer { every },
+            action_code,
+            dur_setup,
+            set_timer_code,
+        });
+        self.scopes[cur].effects.push(eid);
+        Ok(())
+    }
+
+    /// The `let`s in scope that `codes` read, in the order they were written.
+    fn lets_read<'c>(
+        &self,
+        codes: impl IntoIterator<Item = &'c str>,
+        env: &Bindings<'a>,
+    ) -> BTreeSet<usize> {
+        flow::reads(codes, &env.lets, &self.lets, &self.expressions)
+    }
+
+    fn build_dur_setup(&self, dur_code: usize, dur_is_float: bool, env: &Bindings<'a>) -> String {
+        let cur = self.cur_scope;
+        let chain = self.ancestors(cur);
+        // The rows on the way are bound again, each from its list.
+        let iterated = chain.iter().filter_map(|&id| match self.scopes[id].kind {
+            ScopeKind::Row { iter_code, .. } => Some(iter_code),
+            _ => None,
+        });
+        let codes = iterated.chain([dur_code]);
+        let read = self.lets_read(codes.map(|code| self.expressions.code_by_id(code)), env);
+        let conv = if dur_is_float {
+            "byld_dur_ms_float"
+        } else {
+            "byld_dur_ms_int"
+        };
+        if cur == 0 {
+            let mut out = String::new();
+            if !self.model.integers.is_empty() {
+                out.push_str("let _rstate = &self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                out.push_str("let _rvars = &self.vars;\n");
+            }
+            for &lid in &read {
+                self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
+            }
+            let _ = writeln!(out, "{conv}({})", self.expressions.code_by_id(dur_code));
+            return out;
+        }
+        let row_ids: Vec<usize> = chain
+            .iter()
+            .copied()
+            .filter(|&id| matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+            .collect();
+        let mut out = String::from("let mut _found = None;\n'search: {\n");
+        let mut closes = 0usize;
+        for (idx, &id) in chain.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            let is_last = idx + 1 == chain.len();
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "for (ri_{id}, &(ii_{id}, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
+                    );
+                    if is_last {
+                        out.push_str("if _tok_");
+                        let _ = write!(out, "{id} == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    } else {
+                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "if let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for _ in 0..closes {
+            out.push_str("}\n");
+        }
+        out.push_str("}\nlet Some((");
+        for &rid in &row_ids {
+            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+        }
+        out.push_str(")) = _found else { return 0; };\n");
+        if !self.model.integers.is_empty() {
+            out.push_str("let _rstate = &self.state;\n");
+        }
+        if !self.model.fields.is_empty() {
+            out.push_str("let _rvars = &self.vars;\n");
+        }
+        for &id in &chain {
+            if id == 0 {
+                for &lid in &read {
+                    if self.lets[lid].scope == 0 {
+                        self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
+                    }
+                }
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            match self.scopes[id].kind {
+                ScopeKind::Row { iter_code, .. } => {
+                    let _ = writeln!(
+                        out,
+                        "let _items_{id} = &({});",
+                        self.expressions.code_by_id(iter_code)
+                    );
+                    let _ = writeln!(out, "let _item_{id} = &_items_{id}[ii_{id}];");
+                    let _ = writeln!(out, "let _idx_{id} = ri_{id} as i64;");
+                    let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_s{id}) = &{prefix}b_{id}.state else {{ return 0; }};"
+                    );
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) else {{ return 0; }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _route_{id}) = &_ne_{id}.body else {{ return 0; }};"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(out, "let _v{id} = &_s{id}.vars;");
+            }
+            for &lid in &read {
+                if self.lets[lid].scope == id {
+                    self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
+                }
+            }
+        }
+        let _ = writeln!(out, "{conv}({})", self.expressions.code_by_id(dur_code));
+        out
+    }
+
+    fn build_set_timer_code(&self, cur: usize, local_slot: usize) -> String {
+        if cur == 0 {
+            return format!("self.effects[{local_slot}].timer = _tid;\n");
+        }
+        let chain = self.ancestors(cur);
+        let row_ids: Vec<usize> = chain
+            .iter()
+            .copied()
+            .filter(|&id| matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+            .collect();
+        let mut out = String::from("let mut _found = None;\n'search: {\n");
+        let mut closes = 0usize;
+        for (idx, &id) in chain.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            let is_last = idx + 1 == chain.len();
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "for (ri_{id}, &(_, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _tok_{id} == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    } else {
+                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "if let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for _ in 0..closes {
+            out.push_str("}\n");
+        }
+        out.push_str("}\nlet Some((");
+        for &rid in &row_ids {
+            let _ = write!(out, "ri_{rid}, ");
+        }
+        out.push_str(")) = _found else { return; };\n");
+        for &id in &chain {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(out, "let _s{id} = &mut {prefix}r_{id}.state[ri_{id}];");
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_s{id}) = {prefix}b_{id}.state.as_mut() else {{ return; }};"
+                    );
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "let _ei_{id} = {prefix}n_{nav_id}.current;\nlet Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get_mut(_ei_{id}) else {{ return; }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &mut _ne_{id}.body else {{ return; }};"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        let _ = writeln!(out, "_s{cur}.effects[{local_slot}].timer = _tid;");
+        out
+    }
+
+    fn build_unmount_action_code(&mut self, body: &str, env: &Bindings<'a>) -> (bool, String) {
+        let cur = self.cur_scope;
+        let read = self.lets_read([body], env);
+        if cur == 0 {
+            let mut out = String::new();
+            if !self.model.integers.is_empty() {
+                out.push_str("let _rstate = &mut self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                out.push_str("let _rvars = &mut self.vars;\n");
+            }
+            for &lid in &read {
+                self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+            }
+            out.push_str(body);
+            return (false, out);
+        }
+        let chain = self.ancestors(cur);
+        let row_ids: Vec<usize> = chain
+            .iter()
+            .copied()
+            .filter(|&id| {
+                matches!(
+                    self.scopes[id].kind,
+                    ScopeKind::Row { .. } | ScopeKind::NavCase { .. }
+                )
+            })
+            .collect();
+        // Phase 1: search both live and retired rows/nav entries.
+        let mut out = String::from("let mut _found = None;\n'search: {\n");
+        let mut closes = 0usize;
+        for (idx, &id) in chain.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            let is_last = idx + 1 == chain.len();
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "for _pass_{id} in 0..2usize {{\nlet _len_{id} = if _pass_{id} == 0 {{ {prefix}r_{id}.state.len() }} else {{ {prefix}r_{id}.retired.len() }};\nfor ri_{id} in 0.._len_{id} {{\nlet (_tok_{id}, _s{id}) = if _pass_{id} == 0 {{ ({prefix}r_{id}.visible[ri_{id}].1, &{prefix}r_{id}.state[ri_{id}]) }} else {{ ({prefix}r_{id}.retired[ri_{id}].0, &{prefix}r_{id}.retired[ri_{id}].1) }};\nlet _ret_{id} = _pass_{id} == 1;"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _tok_{id} == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "_ret_{rid}, ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 2;
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "for _pass_{id} in 0..2usize {{\nlet _len_{id} = if _pass_{id} == 0 {{ {prefix}n_{nav_id}.entries.len() }} else {{ {prefix}n_{nav_id}.retired.len() }};\nfor ri_{id} in 0.._len_{id} {{\nlet _ne_{id} = if _pass_{id} == 0 {{ &{prefix}n_{nav_id}.entries[ri_{id}] }} else {{ &{prefix}n_{nav_id}.retired[ri_{id}] }};\nif let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{\nlet _ret_{id} = _pass_{id} == 1;"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "_ret_{rid}, ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 3;
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(out, "if let Some(_s{id}) = &{prefix}b_{id}.state {{");
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "_ret_{rid}, ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for _ in 0..closes {
+            out.push_str("}\n");
+        }
+        out.push_str("}\nlet Some((");
+        for &rid in &row_ids {
+            let _ = write!(out, "_ret_{rid}, ri_{rid}, ");
+        }
+        out.push_str(")) = _found else { return None; };\n");
+
+        // Phase 2: bind disjoint mutable borrows along the path using snap_item/snap_idx.
+        if !self.model.integers.is_empty() {
+            out.push_str("let _rstate = &mut self.state;\n");
+        }
+        if !self.model.fields.is_empty() {
+            out.push_str("let _rvars = &mut self.vars;\n");
+        }
+        for &id in &chain {
+            if id == 0 {
+                for &lid in &read {
+                    if self.lets[lid].scope == 0 {
+                        self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                    }
+                }
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "let _s{id} = if _ret_{id} {{ &mut {prefix}r_{id}.retired[ri_{id}].1 }} else {{ &mut {prefix}r_{id}.state[ri_{id}] }};\nlet _item_{id} = &_s{id}.snap_item;\nlet _idx_{id} = _s{id}.snap_idx;"
+                    );
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "let _ne_{id} = if _ret_{id} {{ &mut {prefix}n_{nav_id}.retired[ri_{id}] }} else {{ &mut {prefix}n_{nav_id}.entries[ri_{id}] }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _r{id}) = &mut _ne_{id}.body else {{ return None; }};\nlet _route_{id} = &*_r{id};"
+                    );
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_s{id}) = {prefix}b_{id}.state.as_mut() else {{ return None; }};"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(out, "let _v{id} = &mut _s{id}.vars;");
+            }
+            for &lid in &read {
+                if self.lets[lid].scope == id {
+                    self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                }
+            }
+        }
+        out.push_str(body);
+        (true, out)
+    }
+
+    fn build_action_code(&mut self, body: &str, env: &Bindings<'a>) -> (bool, String) {
+        let cur = self.cur_scope;
+        let read = self.lets_read([body], env);
+        if cur == 0 {
+            let mut out = String::new();
+            if !self.model.integers.is_empty() {
+                out.push_str("let _rstate = &mut self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                out.push_str("let _rvars = &mut self.vars;\n");
+            }
+            for &lid in &read {
+                self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+            }
+            out.push_str(body);
+            return (false, out);
+        }
+        let chain = self.ancestors(cur);
+        // Phase 1: find the live mounted path matching `_token`.
+        let row_ids: Vec<usize> = chain
+            .iter()
+            .copied()
+            .filter(|&id| matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+            .collect();
+        let mut out = String::from("let mut _found = None;\n'search: {\n");
+        let mut closes = 0usize;
+        for (idx, &id) in chain.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            let is_last = idx + 1 == chain.len();
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "for (ri_{id}, &(ii_{id}, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
+                    );
+                    if is_last {
+                        out.push_str("if _tok_");
+                        let _ = write!(out, "{id} == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    } else {
+                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "if let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for _ in 0..closes {
+            out.push_str("}\n");
+        }
+        out.push_str("}\n");
+        out.push_str("let Some((");
+        for &rid in &row_ids {
+            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+        }
+        out.push_str(")) = _found else { return None; };\n");
+
+        // Phase 2: snapshot any referenced loop items BEFORE mutating state.
+        let mut needed: HashSet<usize> = HashSet::new();
+        for &rid in row_ids.iter().rev() {
+            let marker = format!("_item_{rid}");
+            let used = body.contains(&marker)
+                || read.iter().any(|&lid| {
+                    self.expressions
+                        .code_by_id(self.lets[lid].rhs_code)
+                        .contains(&marker)
+                })
+                || row_ids.iter().any(|&other| {
+                    needed.contains(&other)
+                        && matches!(
+                            self.scopes[other].kind,
+                            ScopeKind::Row { iter_code, .. }
+                                if self.expressions.code_by_id(iter_code).contains(&marker)
+                        )
+                });
+            if used {
+                needed.insert(rid);
+            }
+        }
+        let snap_ids: Vec<usize> = row_ids
+            .iter()
+            .copied()
+            .filter(|rid| needed.contains(rid))
+            .collect();
+        if !snap_ids.is_empty() {
+            let iterated = row_ids
+                .iter()
+                .filter_map(|&rid| match self.scopes[rid].kind {
+                    ScopeKind::Row { iter_code, .. } => {
+                        Some(self.expressions.code_by_id(iter_code))
+                    }
+                    _ => None,
+                });
+            let read = self.lets_read(iterated, env);
+            let need_copy: Vec<(usize, bool)> = snap_ids
+                .iter()
+                .map(|&rid| {
+                    let ScopeKind::Row { elem, .. } = self.scopes[rid].kind else {
+                        unreachable!()
+                    };
+                    let copy = self.expressions.needs_copy(elem);
+                    if copy {
+                        self.expressions.mark_traits();
+                    }
+                    (rid, copy)
+                })
+                .collect();
+            out.push_str("let (");
+            for &(rid, _) in &need_copy {
+                let _ = write!(out, "_snap_{rid}, ");
+            }
+            out.push_str(") = {\n");
+            if !self.model.integers.is_empty() {
+                out.push_str("let _rstate = &self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                out.push_str("let _rvars = &self.vars;\n");
+            }
+            for &id in &chain {
+                if id == 0 {
+                    for &lid in &read {
+                        if self.lets[lid].scope == 0 {
+                            self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                        }
+                    }
+                    continue;
+                }
+                let parent = self.scopes[id].parent.unwrap_or(0);
+                let prefix = self.scope_child_prefix(parent);
+                match self.scopes[id].kind {
+                    ScopeKind::Row { iter_code, .. } => {
+                        let _ = writeln!(
+                            out,
+                            "let _items_{id} = &({});",
+                            self.expressions.code_by_id(iter_code)
+                        );
+                        let _ = writeln!(out, "let _item_{id} = &_items_{id}[ii_{id}];");
+                        let _ = writeln!(out, "let _idx_{id} = ri_{id} as i64;");
+                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                    }
+                    ScopeKind::Branch => {
+                        let _ = writeln!(
+                            out,
+                            "let Some(_s{id}) = &{prefix}b_{id}.state else {{ return None; }};"
+                        );
+                    }
+                    ScopeKind::NavCase { nav_id, case_idx } => {
+                        let _ = writeln!(
+                            out,
+                            "let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) else {{ return None; }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _route_{id}) = &_ne_{id}.body else {{ return None; }};"
+                        );
+                    }
+                    ScopeKind::Root => unreachable!(),
+                }
+                if !self.scopes[id].vars.is_empty() {
+                    let _ = writeln!(out, "let _v{id} = &_s{id}.vars;");
+                }
+                for &lid in &read {
+                    if self.lets[lid].scope == id {
+                        self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                    }
+                }
+            }
+            out.push('(');
+            for &(rid, copy) in &need_copy {
+                if copy {
+                    let _ = write!(out, "ByldCopy::byld_copy(_item_{rid}), ");
+                } else {
+                    let _ = write!(out, "*_item_{rid}, ");
+                }
+            }
+            out.push_str(")\n};\n");
+        }
+
+        // Phase 3: disjoint mutable borrows along the scope path + action body.
+        if !self.model.integers.is_empty() {
+            out.push_str("let _rstate = &mut self.state;\n");
+        }
+        if !self.model.fields.is_empty() {
+            out.push_str("let _rvars = &mut self.vars;\n");
+        }
+        for &id in &chain {
+            if id == 0 {
+                for &lid in &read {
+                    if self.lets[lid].scope == 0 {
+                        self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                    }
+                }
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(out, "let _s{id} = &mut {prefix}r_{id}.state[ri_{id}];");
+                    if needed.contains(&id) {
+                        let _ = writeln!(out, "let _item_{id} = &_snap_{id};");
+                    }
+                    let _ = writeln!(out, "let _idx_{id} = ri_{id} as i64;");
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_s{id}) = {prefix}b_{id}.state.as_mut() else {{ return None; }};"
+                    );
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "let _ei_{id} = {prefix}n_{nav_id}.current;\nlet Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get_mut(_ei_{id}) else {{ return None; }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _r{id}) = &mut _ne_{id}.body else {{ return None; }};\nlet _route_{id} = &*_r{id};"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(out, "let _v{id} = &mut _s{id}.vars;");
+            }
+            for &lid in &read {
+                if self.lets[lid].scope == id {
+                    self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                }
+            }
+        }
+        out.push_str(body);
+        (true, out)
     }
 
     fn label(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
@@ -727,7 +2877,7 @@ impl<'a> Lower<'a> {
         let label = format!("format_args!({:?}, {args})", "{}".repeat(count));
         let node = match (el.name.as_str(), &el.action) {
             ("Text", None) => {
-                let row = self.row.as_ref().map_or_else(
+                let row = self.rows_stack.last().map_or_else(
                     || "None".into(),
                     |row| format!("Some(({},{}))", row.label_site, row.key),
                 );
@@ -735,36 +2885,20 @@ impl<'a> Lower<'a> {
             }
             ("Button", Some(action)) => {
                 let id = self.model.actions.len();
-                if self.row.is_some() && self.dynamic != 1 {
-                    return Err((el.span, "row actions need an unconditional mount site"));
-                }
-                let mut code = self.action(action, env, 0)?;
-                let row = self.row.as_mut().map(|row| {
-                    row.interactive = true;
-                    row.site
-                });
-                // The interpreter keeps the action's row input stable until
-                // reconciliation, even if the action writes the backing list.
-                if let Some(row) = &self.row
-                    && code.contains("*item")
-                {
-                    let source = self.expressions.code(row.source);
-                    let item = if self.expressions.needs_copy(row.elem) {
-                        self.expressions.mark_traits();
-                        format!(
-                            "ByldCopy::byld_copy(&({})[item_index])",
-                            self.expressions.code(row.source)
-                        )
-                    } else {
-                        format!("({source})[item_index]")
-                    };
-                    code = format!("let item = &({item}); {code}");
-                }
-                self.model.actions.push((row, code));
-                let action_id = if row.is_some() {
-                    format!("{id} + row_token * ACTION_COUNT")
-                } else {
+                let body = self.handler(action, env)?;
+                let (dynamic, code) = self.build_action_code(&body, env);
+                self.model.actions.push((dynamic, code));
+                let cur = self.cur_scope;
+                let action_id = if cur == 0 {
                     format!("{id}")
+                } else {
+                    match self.scopes[cur].kind {
+                        ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * ACTION_COUNT"),
+                        ScopeKind::Branch | ScopeKind::NavCase { .. } => {
+                            format!("{id} + _s{cur}.token * ACTION_COUNT")
+                        }
+                        ScopeKind::Root => unreachable!(),
+                    }
                 };
                 format!("Node::Button {{ label: {label}, action: {action_id}, props: &{props} }}")
             }
@@ -775,10 +2909,159 @@ impl<'a> Lower<'a> {
                 ));
             }
         };
-        let _ = writeln!(self.model.visit, "send({node});");
+        let _ = writeln!(self.scopes[self.cur_scope].visit_body, "send({node});");
         self.site += 1;
         Ok(())
     }
+}
+
+fn members_have_dynamic<'a>(
+    members: &'a [Member],
+    views: &'a [ViewDecl],
+    seen: &mut HashSet<&'a Symbol>,
+) -> bool {
+    members.iter().any(|m| match m {
+        Member::Var { .. } | Member::Lifecycle { .. } | Member::Timer { .. } => true,
+        Member::Element(el) => {
+            if (el.name.as_str() == "Button" && el.action.is_some())
+                || matches!(
+                    el.name.as_str(),
+                    "TextField" | "Toggle" | "Checkbox" | "Slider" | "NavStack" | "NavHost"
+                )
+            {
+                return true;
+            }
+            if members_have_dynamic(&el.children, views, seen) {
+                return true;
+            }
+            if !matches!(
+                el.name.as_str(),
+                "Row"
+                    | "Column"
+                    | "Box"
+                    | "Spacer"
+                    | "Text"
+                    | "Button"
+                    | "TextField"
+                    | "Toggle"
+                    | "Checkbox"
+                    | "Slider"
+                    | "NavStack"
+                    | "NavHost"
+            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
+                && seen.insert(&view.name)
+            {
+                let found = members_have_dynamic(&view.body, views, seen);
+                seen.remove(&view.name);
+                return found;
+            }
+            false
+        }
+        Member::When { then, els, .. } => {
+            members_have_dynamic(then, views, seen)
+                || els
+                    .as_deref()
+                    .is_some_and(|e| members_have_dynamic(e, views, seen))
+        }
+        Member::For { body, .. } | Member::Route { body, .. } => {
+            members_have_dynamic(body, views, seen)
+        }
+        _ => false,
+    })
+}
+
+fn members_have_effects<'a>(
+    members: &'a [Member],
+    views: &'a [ViewDecl],
+    seen: &mut HashSet<&'a Symbol>,
+) -> bool {
+    members.iter().any(|m| match m {
+        Member::Lifecycle { .. } | Member::Timer { .. } => true,
+        Member::Element(el) => {
+            if members_have_effects(&el.children, views, seen) {
+                return true;
+            }
+            if !matches!(
+                el.name.as_str(),
+                "Row"
+                    | "Column"
+                    | "Box"
+                    | "Spacer"
+                    | "Text"
+                    | "Button"
+                    | "TextField"
+                    | "Toggle"
+                    | "Checkbox"
+                    | "Slider"
+                    | "NavStack"
+                    | "NavHost"
+            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
+                && seen.insert(&view.name)
+            {
+                let found = members_have_effects(&view.body, views, seen);
+                seen.remove(&view.name);
+                return found;
+            }
+            false
+        }
+        Member::When { then, els, .. } => {
+            members_have_effects(then, views, seen)
+                || els
+                    .as_deref()
+                    .is_some_and(|e| members_have_effects(e, views, seen))
+        }
+        Member::For { body, .. } | Member::Route { body, .. } => {
+            members_have_effects(body, views, seen)
+        }
+        _ => false,
+    })
+}
+
+fn members_have_nav<'a>(
+    members: &'a [Member],
+    views: &'a [ViewDecl],
+    seen: &mut HashSet<&'a Symbol>,
+) -> bool {
+    members.iter().any(|m| match m {
+        Member::Element(el) => {
+            if matches!(el.name.as_str(), "NavStack" | "NavHost") {
+                return true;
+            }
+            if members_have_nav(&el.children, views, seen) {
+                return true;
+            }
+            if !matches!(
+                el.name.as_str(),
+                "Row"
+                    | "Column"
+                    | "Box"
+                    | "Spacer"
+                    | "Text"
+                    | "Button"
+                    | "TextField"
+                    | "Toggle"
+                    | "Checkbox"
+                    | "Slider"
+            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
+                && seen.insert(&view.name)
+            {
+                let found = members_have_nav(&view.body, views, seen);
+                seen.remove(&view.name);
+                return found;
+            }
+            false
+        }
+        Member::When { then, els, .. } => {
+            members_have_nav(then, views, seen)
+                || els
+                    .as_deref()
+                    .is_some_and(|e| members_have_nav(e, views, seen))
+        }
+        Member::For { body, .. } | Member::Route { body, .. } => {
+            members_have_nav(body, views, seen)
+        }
+        _ => false,
+    })
 }
 
 fn field_path<'a>(mut expr: &'a Expr, var: &Symbol) -> Option<Vec<&'a str>> {
@@ -815,16 +3098,21 @@ fn literal_field<'a>(mut expr: &'a Expr, path: &[&str]) -> Option<&'a Expr> {
     Some(expr)
 }
 
-fn check_record_literal_keys(items: &[Expr], path: &[&str], key_kind: Kind) -> Result<(), Failure> {
+/// Whether each item of a list has a key that can be told from here, the value
+/// at `path` of it, and no two have the same. Two that surely do are an error.
+fn literal_keys_differ(items: &[Expr], path: &[&str], key_kind: Kind) -> Result<bool, Failure> {
     let mut seen_str = HashSet::new();
     let mut seen_int = HashSet::new();
+    let mut all_known = true;
     for item in items {
         let Some(key_expr) = literal_field(item, path) else {
+            all_known = false;
             continue;
         };
         match key_kind {
             Kind::Str => {
                 let Expr::StrLit(parts, _) = key_expr else {
+                    all_known = false;
                     continue;
                 };
                 let key = match parts.as_slice() {
@@ -845,6 +3133,7 @@ fn check_record_literal_keys(items: &[Expr], path: &[&str], key_kind: Kind) -> R
                         ..
                     } => {
                         let Expr::IntLit(n, _) = rhs.as_ref() else {
+                            all_known = false;
                             continue;
                         };
                         n.wrapping_neg()
@@ -855,51 +3144,8 @@ fn check_record_literal_keys(items: &[Expr], path: &[&str], key_kind: Kind) -> R
                     return Err((item.span(), "duplicate row key"));
                 }
             }
-            _ => {}
+            _ => all_known = false,
         }
     }
-    Ok(())
-}
-
-fn check_scalar_literal_keys(items: &[Expr], elem: ElemKind) -> Result<(), Failure> {
-    let mut seen_str = HashSet::new();
-    let mut seen_int = HashSet::new();
-    for item in items {
-        match elem {
-            ElemKind::STR => {
-                let Expr::StrLit(parts, _) = item else {
-                    continue;
-                };
-                let key = match parts.as_slice() {
-                    [] => "",
-                    [StrPart::Text(s)] => s.as_str(),
-                    _ => continue,
-                };
-                if !seen_str.insert(key) {
-                    return Err((item.span(), "duplicate row key"));
-                }
-            }
-            ElemKind::INT => {
-                let key = match item {
-                    Expr::IntLit(n, _) => *n,
-                    Expr::Unary {
-                        op: crate::parser::ast::UnOp::Neg,
-                        rhs,
-                        ..
-                    } => {
-                        let Expr::IntLit(n, _) = rhs.as_ref() else {
-                            continue;
-                        };
-                        n.wrapping_neg()
-                    }
-                    _ => continue,
-                };
-                if !seen_int.insert(key) {
-                    return Err((item.span(), "duplicate row key"));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    Ok(all_known)
 }

@@ -9,11 +9,12 @@
 
 pub mod ast;
 mod expr;
+mod preview;
 pub mod span_eq;
 
 use ast::{
-    Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Param, RecordDecl,
-    RecordField, RouteKind, StateBlock, StyleRule, Type, UseDecl, ViewDecl,
+    Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Param, PreviewDecl,
+    RecordDecl, RecordField, RouteKind, StateBlock, StyleRule, Type, UseDecl, ViewDecl,
 };
 
 use crate::diagnostics::{CompileError, Span};
@@ -38,6 +39,9 @@ pub struct ParsedFile {
     pub consts: Vec<ConstDecl>,
     /// The file's enums, also shared into every view's `enums`.
     pub enums: Vec<EnumDecl>,
+    /// The file's `preview` declarations (RFC-0077 §7), in written order.
+    /// Never views of the program: the resolver checks them on their own.
+    pub previews: Vec<PreviewDecl>,
     /// All diagnostics from lexing and parsing, in source order.
     pub errors: Vec<CompileError>,
 }
@@ -57,11 +61,30 @@ pub fn parse(source: &str) -> ParsedFile {
     parse_in(source, crate::edition::Edition::BASELINE)
 }
 
+/// Reads `source` as one type and nothing else, as the type of a `var` is read:
+/// `List<Item>?`. `None` when it is not one.
+#[must_use]
+pub fn parse_type(source: &str) -> Option<ast::Type> {
+    let mut parser = Parser::new(source);
+    let ty = parser.parse_type_maybe_none();
+    (parser.cur().is_none() && parser.errors.is_empty()).then_some(ty)
+}
+
 /// [`parse`] for a file written in `edition`: from 2027 the `? :` is looser than
 /// `||`, so `a || b ? x : y` is `(a || b) ? x : y`.
 #[must_use]
 pub fn parse_in(source: &str, edition: crate::edition::Edition) -> ParsedFile {
+    parse_with_views(source, edition, &[])
+}
+
+/// Parses a source file with the view vocabulary of its project.
+pub fn parse_with_views(
+    source: &str,
+    edition: crate::edition::Edition,
+    views: &[crate::resolve::ViewDeclaration],
+) -> ParsedFile {
     let mut parser = Parser::new(source);
+    parser.declarations = views;
     parser.loose_ternary = edition >= crate::edition::Edition::E2027;
     parser.typed_units = edition >= crate::edition::Edition::E2027;
     let Items {
@@ -71,6 +94,7 @@ pub fn parse_in(source: &str, edition: crate::edition::Edition) -> ParsedFile {
         records,
         consts,
         enums,
+        previews,
     } = parser.parse_file();
     // A lone file's views see its own functions, types, constants and enums;
     // a project's are replaced by the program-wide tables when it is resolved.
@@ -91,6 +115,7 @@ pub fn parse_in(source: &str, edition: crate::edition::Edition) -> ParsedFile {
         records,
         consts,
         enums,
+        previews,
         errors: parser.errors,
     }
 }
@@ -103,10 +128,12 @@ struct Items {
     records: Vec<RecordDecl>,
     consts: Vec<ConstDecl>,
     enums: Vec<EnumDecl>,
+    previews: Vec<PreviewDecl>,
 }
 
 /// A recursive-descent + Pratt parser over a lexed token stream.
 pub(crate) struct Parser<'a> {
+    declarations: &'a [crate::resolve::ViewDeclaration],
     source: &'a str,
     tokens: Vec<SpannedToken>,
     pos: usize,
@@ -148,6 +175,7 @@ impl<'a> Parser<'a> {
             offsets: None,
             loose_ternary: false,
             typed_units: false,
+            declarations: &[],
             in_actions: false,
             depth: 0,
         }
@@ -170,6 +198,7 @@ impl<'a> Parser<'a> {
             offsets: Some(offsets),
             loose_ternary: false,
             typed_units: false,
+            declarations: &[],
             in_actions: false,
             depth: 0,
         }
@@ -399,7 +428,7 @@ impl<'a> Parser<'a> {
         let outer = std::mem::replace(&mut self.in_actions, true);
         let body = self.parse_expr(0);
         self.in_actions = outer;
-        body
+        body.run_in_place()
     }
 
     /// Whether the cursor is on the name of a built-in element, written as
@@ -412,7 +441,8 @@ impl<'a> Parser<'a> {
         if !matches!(
             self.peek2(),
             Some(Token::LParen | Token::LBrace | Token::HashBracket)
-        ) || crate::interp::intrinsics::lookup_shared(name.as_str()).is_none()
+        ) || (crate::resolve::declaration(self.declarations, name.as_str()).is_none()
+            && crate::interp::intrinsics::lookup_shared(name.as_str()).is_none())
         {
             return false;
         }
@@ -503,6 +533,7 @@ impl<'a> Parser<'a> {
             records: Vec::new(),
             consts: Vec::new(),
             enums: Vec::new(),
+            previews: Vec::new(),
         };
         while self.cur().is_some() {
             let before = self.pos;
@@ -611,6 +642,18 @@ impl<'a> Parser<'a> {
                         });
                     }
                 }
+                // `preview "name" { … }` (RFC-0077 §7), contextual: `preview`
+                // is a name anywhere else, and only a text after it makes it
+                // a preview.
+                Some(Token::Ident(word))
+                    if !private
+                        && word.as_str() == "preview"
+                        && matches!(self.peek2(), Some(Token::StrLit)) =>
+                {
+                    if let Some(preview) = self.parse_preview() {
+                        items.previews.push(preview);
+                    }
+                }
                 Some(Token::Use) => {
                     let import = self.parse_use();
                     // Imports are legal only at file top, before any `View`
@@ -623,7 +666,9 @@ impl<'a> Parser<'a> {
                     items.imports.push(import);
                 }
                 _ => {
-                    self.error("'View', 'use', 'fn', 'type', 'enum', 'context' or 'let'");
+                    self.error(
+                        "'View', 'use', 'fn', 'type', 'enum', 'context', 'let' or 'preview'",
+                    );
                     self.skip_to_next_item();
                 }
             }
@@ -670,6 +715,13 @@ impl<'a> Parser<'a> {
                         && matches!(word.as_str(), "type" | "enum" | "context")
                         && matches!(self.peek2(), Some(Token::Ident(_)))
                         && matches!(self.peek3(), Some(Token::Eq | Token::LBrace)) =>
+                {
+                    return;
+                }
+                Token::Ident(word)
+                    if depth == 0
+                        && word.as_str() == "preview"
+                        && matches!(self.peek2(), Some(Token::StrLit)) =>
                 {
                     return;
                 }
@@ -1716,11 +1768,14 @@ impl<'a> Parser<'a> {
                 name = Symbol::intern(&format!("{}.{}", name.as_str(), member.as_str()));
             }
         }
+        let mut spans = ast::ElementSpans::bare(self.span_from(start));
 
         let content = if matches!(self.cur(), Some(Token::LParen)) {
+            let open = self.cur_span();
             self.advance();
             let args = self.parse_arg_list(&Token::RParen);
             self.expect_close_paren();
+            spans.content = Some(self.span_from(open));
             args
         } else {
             Vec::new()
@@ -1728,7 +1783,10 @@ impl<'a> Parser<'a> {
 
         let mut states = Vec::new();
         let mut attrs = if matches!(self.cur(), Some(Token::HashBracket)) {
-            self.parse_attr_block()
+            let open = self.cur_span();
+            let attrs = self.parse_attr_block();
+            spans.attrs = Some(self.span_from(open));
+            attrs
         } else {
             Vec::new()
         };
@@ -1750,8 +1808,11 @@ impl<'a> Parser<'a> {
 
         // element_tail := ("{" member* "}")? ("=>" expr)?
         let mut children = Vec::new();
-        if self.eat(&Token::LBrace) {
+        if matches!(self.cur(), Some(Token::LBrace)) {
+            let open = self.cur_span();
+            self.advance();
             children = self.parse_element_members(&mut states);
+            spans.children = Some(self.span_from(open));
         }
         let action = self.eat(&Token::Arrow).then(|| self.parse_expr(0));
 
@@ -1776,12 +1837,15 @@ impl<'a> Parser<'a> {
         }
 
         ElementNode {
+            declaration: crate::resolve::declaration(self.declarations, name.as_str())
+                .map(std::sync::Arc::clone),
             name,
             content,
             attrs,
             action,
             children,
             anchor_name,
+            spans,
             span: self.span_from(start),
         }
     }

@@ -92,7 +92,7 @@ pub struct App {
     /// chain went made every method that touched it (`app_id`, which re-keys
     /// `Store`; `without_default_capabilities`) discard whatever an earlier
     /// call had put there, so the chain's order changed what ran.
-    provided: Vec<Arc<dyn Controller>>,
+    pub(crate) provided: Vec<Arc<dyn Controller>>,
     /// Controllers rejected for taking a reserved capability name (RFC-0029
     /// §7), reported by [`App::run`].
     ///
@@ -106,9 +106,15 @@ pub struct App {
     /// [`reserved`](Self::reserved) is: a builder step that returns `Self`
     /// cannot fail, and a name collision is too consequential to drop.
     duplicate_views: Vec<&'static str>,
+    /// What the app shares with its native views ([`App::share`]).
+    pub(crate) shared: byard_core::render::Shared,
     /// Whether the running app follows its project's files: see
     /// [`hot_reload`](App::hot_reload).
     hot_reload: bool,
+    /// Whether a tool may attach to the running app: see
+    /// [`inspect`](App::inspect).
+    #[cfg(feature = "inspect")]
+    inspect: bool,
     /// Where to write a trace of every frame: see [`trace`](App::trace).
     trace: Option<PathBuf>,
     /// What else to do with a fault: see [`on_fault`](App::on_fault).
@@ -162,7 +168,10 @@ impl App {
             size: (1280, 720),
             reserved: Vec::new(),
             duplicate_views: Vec::new(),
+            shared: byard_core::render::Shared::new(),
             hot_reload: false,
+            #[cfg(feature = "inspect")]
+            inspect: false,
             trace: None,
             on_fault: None,
             on_memory_pressure: None,
@@ -252,6 +261,33 @@ impl App {
         self
     }
 
+    /// Lets a tool attach to the running app (RFC-0077): Glowjar, a test or a
+    /// script sees what the app draws, where each element is written and
+    /// which view instance drew it, and what changes from frame to frame.
+    /// The app listens on a local endpoint only the user who started it can
+    /// open, and lists itself where those tools look.
+    ///
+    /// Until a tool watches, the app records nothing and its logic thread is
+    /// never woken for it. For development: a shipped app should leave it
+    /// off. Needs the `inspect` feature, which is what keeps every app that
+    /// does not use it free of the server.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// let dev = cfg!(debug_assertions);
+    /// byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    ///     .hot_reload(dev)
+    ///     .inspect(dev)
+    ///     .run()
+    /// # }
+    /// ```
+    #[cfg(feature = "inspect")]
+    #[must_use]
+    pub const fn inspect(mut self, on: bool) -> Self {
+        self.inspect = on;
+        self
+    }
+
     /// Drops the framework's built-in capabilities, so a view can `inject`
     /// only what the app provides (RFC-0029 §7 opt-out).
     ///
@@ -318,6 +354,20 @@ impl App {
             return self;
         }
         self.provided.push(Arc::new(controller));
+        self
+    }
+
+    /// Shares `value` with the app's native views: a view takes it in
+    /// [`NativeView::attach`](byard_core::render::NativeView::attach) with
+    /// `cx.shared::<T>()` (RFC-0077 §7). One value per type; sharing a type
+    /// again replaces the first.
+    ///
+    /// For a view that draws what another part of the app computes, such as
+    /// frames rendered on a thread of the app's own. A view's data still
+    /// comes from byld through its props, and its I/O through a controller.
+    #[must_use]
+    pub fn share<T: std::any::Any + Send + Sync>(mut self, value: Arc<T>) -> Self {
+        self.shared.insert(value);
         self
     }
 
@@ -532,7 +582,12 @@ impl App {
         // (RFC-0072 §4).
         byard_core::telemetry::limit_heap_arenas();
         self.check_registrations()?;
-        let program = load_program(&self.entry).map_err(announced)?;
+        if crate::controllers::maybe_describe(&self.provided)? {
+            return Ok(());
+        }
+        let program = load_program_and_previews(&self.entry, Some(&self.provided))
+            .map(|(program, _)| program)
+            .map_err(announced)?;
         self.run_program(program, None)
     }
 
@@ -554,6 +609,8 @@ impl App {
             single_instance,
             assets,
             source_map,
+            #[cfg(feature = "inspect")]
+            place,
         } = program;
         let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
         // Only with `system`: an app that did not ask for it forwards nothing,
@@ -613,6 +670,11 @@ impl App {
                 hook: self.on_fault,
             },
             on_memory_pressure: self.on_memory_pressure,
+            shared: self.shared,
+            #[cfg(feature = "inspect")]
+            inspect: self.inspect.then(|| crate::inspect::Inspect::new(place)),
+            #[cfg(feature = "inspect")]
+            tap: crate::inspect::Tap::default(),
             mods: byard_core::KeyModifiers::default(),
             clicks: byard_core::ClickCount::default(),
             multi: shape.is_multi(),
@@ -810,6 +872,9 @@ pub(crate) struct Program {
     /// The files the program's spans point into, for a diagnostic found after
     /// loading (a view that lowers with errors) to be drawn with its source.
     pub(crate) source_map: byard_compiler::resolve::SourceMap,
+    /// Where the project is, for an inspect server (RFC-0077 §1).
+    #[cfg(feature = "inspect")]
+    pub(crate) place: crate::inspect::Place,
 }
 
 /// Prints a [`ByardError::Compile`]'s diagnostics, as `byard check` would, and
@@ -837,8 +902,19 @@ pub(crate) fn announced(error: ByardError) -> ByardError {
 /// that does not compile fails here with its diagnostics rather than opening
 /// a window onto nothing. (`byard dev` is the one that keeps going.)
 pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
+    // A running app draws no preview (RFC-0077 §7): they are dropped here,
+    // right after the program is read.
+    load_program_and_previews(entry, None).map(|(program, _)| program)
+}
+
+/// [`load_program`], with the project's previews (RFC-0077 §7), for a shot of
+/// one of them.
+pub(crate) fn load_program_and_previews(
+    entry: &Path,
+    provided: Option<&[Arc<dyn Controller>]>,
+) -> Result<(Program, Vec<byard_compiler::preview::Preview>), ByardError> {
     let manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
-    let (program, _) = byard_project::deps::resolve_project(&manifest)?;
+    let (program, packages) = byard_project::deps::resolve_project(&manifest)?;
     // A warning is told by `byard check`; it does not stop an app from opening.
     if program.errors.iter().any(|e| !e.is_warning()) {
         return Err(ByardError::compile(CompileReport::new(
@@ -852,6 +928,14 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
     let manifest_path = manifest.project_root.join("byard.toml");
     check_declared_views(&manifest.native_views, &manifest_path, false)?;
     check_declared_views(&manifest.platform_views, &manifest_path, true)?;
+    if let Some(provided) = provided {
+        crate::controllers::check_contracts(
+            provided,
+            &program,
+            &manifest.project_root,
+            packages.resolved_roots(),
+        )?;
+    }
     let icon = match &manifest.icon {
         Some(path) => {
             let image = image::open(path)
@@ -871,7 +955,22 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         }
         None => None,
     };
-    Ok(Program {
+    // Where a tool finds the project (RFC-0077 §1). Its directory is also
+    // where assets are looked for, so the place keeps a copy of its own.
+    #[cfg(feature = "inspect")]
+    let place = {
+        let (entry, source_dir) = (manifest.entry_from_root(), manifest.source_dir());
+        crate::inspect::Place::new(
+            manifest.name,
+            manifest.project_root.clone(),
+            entry,
+            source_dir,
+        )
+    };
+    let program_previews = program.previews;
+    let loaded = Program {
+        #[cfg(feature = "inspect")]
+        place,
         icon,
         views: program.views,
         theme: manifest.theme,
@@ -887,7 +986,8 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         single_instance: manifest.bundle.is_single_instance(),
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
-    })
+    };
+    Ok((loaded, program_previews))
 }
 
 /// The URLs and files in this process's arguments: a link with a scheme, or an
@@ -954,6 +1054,17 @@ struct Host {
     /// Optional Rust memory-pressure callback: taken by the logic thread when
     /// it starts.
     on_memory_pressure: Option<MemoryPressureHook>,
+    /// What the app shares with its native views: taken by the logic thread
+    /// when it starts.
+    shared: byard_core::render::Shared,
+    /// The inspect server, when the app asked for one (RFC-0077): started with
+    /// the engine, dropped when the app exits, which tells every tool `bye`.
+    #[cfg(feature = "inspect")]
+    inspect: Option<crate::inspect::Inspect>,
+    /// What a tool that watches telemetry is fed (RFC-0077 §6): the
+    /// channel, the meter of presented frames, and when the last one was.
+    #[cfg(feature = "inspect")]
+    tap: crate::inspect::Tap,
     /// The modifier keys held now, stamped onto the events this host creates
     /// (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
@@ -985,6 +1096,11 @@ struct Host {
 
 impl PlatformHost for Host {
     fn on_exit(&mut self) {
+        // The tools are told `bye` while the engine still runs.
+        #[cfg(feature = "inspect")]
+        {
+            self.inspect = None;
+        }
         self.engine = None;
     }
 
@@ -1037,6 +1153,7 @@ impl PlatformHost for Host {
             let h = size.height as f32 / size.scale_factor as f32;
             self.width_bits.store(w.to_bits(), Ordering::Relaxed);
             self.height_bits.store(h.to_bits(), Ordering::Relaxed);
+            engine.wake_logic();
         }
     }
 
@@ -1207,9 +1324,21 @@ impl PlatformHost for Host {
             return engine.render_surface(surface);
         }
         engine.render_latest()?;
+        #[cfg(feature = "inspect")]
+        let tapped = self.tap.wants_frames();
+        #[cfg(not(feature = "inspect"))]
+        let tapped = false;
+        if self.trace.is_none() && !tapped {
+            return Ok(());
+        }
+        let render = byard_core::telemetry::drain_samples();
+        let logic = engine.latest_cpu_telemetry();
         if let Some(trace) = self.trace.as_mut() {
-            let render = byard_core::telemetry::drain_samples();
-            trace.write_frame(engine.latest_cpu_telemetry().as_ref(), &render);
+            trace.write_frame(logic.as_ref(), &render);
+        }
+        #[cfg(feature = "inspect")]
+        if tapped {
+            self.tap.on_frame(engine, logic.as_ref(), &render);
         }
         Ok(())
     }
@@ -1624,9 +1753,19 @@ impl Host {
         let app_id = self.app_id.clone();
         let faults = std::mem::take(&mut self.faults);
         let on_memory_pressure = self.on_memory_pressure.take();
+        let shared = std::mem::take(&mut self.shared);
 
         let platform_channels =
             has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
+        #[cfg(feature = "inspect")]
+        let inspected = self
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.start(&engine));
+        #[cfg(feature = "inspect")]
+        if let Some((channel, _)) = &inspected {
+            self.tap.attach(channel);
+        }
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
@@ -1640,6 +1779,7 @@ impl Host {
                 interp.set_memory_pressure_hook(hook);
             }
             interp.set_dispatcher(dispatcher);
+            interp.set_native_shared(shared);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
             // nothing until the first of them is used.
@@ -1649,6 +1789,13 @@ impl Host {
             if let Some(theme) = theme {
                 interp.set_theme(theme);
             }
+            // RFC-0077 §2: before lowering, so every element lowered is noted.
+            #[cfg(feature = "inspect")]
+            let inspect_source_dir = inspected.map(|(channel, source_dir)| {
+                interp.enable_inspect(channel);
+                interp.set_inspect_sources(&faults.source_map, &source_dir);
+                source_dir
+            });
             interp.load_views(&views);
             let root = root_name
                 .as_deref()
@@ -1678,12 +1825,15 @@ impl Host {
                 start: std::time::Instant::now(),
                 width_bits,
                 height_bits,
+                drawn: (0, 0),
                 views,
                 reloads,
                 reloaded: std::cell::Cell::new(false),
                 errors_told,
                 faults,
                 has_panel,
+                #[cfg(feature = "inspect")]
+                inspect_source_dir,
             })
         })?;
 
@@ -1799,6 +1949,8 @@ struct AppRuntime {
     start: std::time::Instant,
     width_bits: Arc<AtomicU32>,
     height_bits: Arc<AtomicU32>,
+    /// The size the last frame was drawn at, as [`Self::size_bits`] has it.
+    drawn: (u32, u32),
     /// The program running now, which a reload is diffed against.
     views: Vec<ViewDecl>,
     /// Where a re-read program arrives, when the app follows its project.
@@ -1812,9 +1964,34 @@ struct AppRuntime {
     faults: FaultLog,
     /// Whether the program has a `Panel`, which decided the backend it runs on.
     has_panel: bool,
+    /// The directory project files are named from, while a tool may inspect
+    /// the app (RFC-0077 §2): a reload tells the interpreter the new files.
+    #[cfg(feature = "inspect")]
+    inspect_source_dir: Option<String>,
 }
 
+/// How often an app at rest that follows its project looks for a saved file.
+const FOLLOW_PACE: std::time::Duration = std::time::Duration::from_millis(6);
+
+/// How often any other app at rest looks for what did not signal it.
+const REST_PACE: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl AppRuntime {
+    /// Brings the interpreter's clock to now. Before anything that may start
+    /// a motion or a press: after a rest it is behind by as long as the rest.
+    fn set_clock(&mut self) {
+        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        self.interp.set_now_ms(elapsed);
+    }
+
+    /// The window's size now, as the bits of its logical width and height.
+    fn size_bits(&self) -> (u32, u32) {
+        (
+            self.width_bits.load(Ordering::Relaxed),
+            self.height_bits.load(Ordering::Relaxed),
+        )
+    }
+
     /// Prints what the program reported since the last frame: a reply that
     /// did not match its record type, a reload's lowering errors, a fault. A
     /// shipped app has no overlay, so standard error is where it can be read.
@@ -1863,6 +2040,11 @@ impl AppRuntime {
             theme.active_dark = self.interp.theme.active_dark;
             self.interp.set_theme(theme);
         }
+        #[cfg(feature = "inspect")]
+        if let Some(dir) = &self.inspect_source_dir {
+            self.interp.set_inspect_sources(&parsed.source_map, dir);
+        }
+        let started = std::time::Instant::now();
         if let Some(tree) = byard_compiler::interp::reload::apply_program(
             &mut self.interp,
             &self.views,
@@ -1870,6 +2052,15 @@ impl AppRuntime {
         ) {
             self.tree = tree;
         }
+        // RFC-0077 §6: a tool that watches telemetry is told what changed.
+        self.interp.inspect_note_reload(
+            &self.views,
+            &parsed.views,
+            byard_compiler::interp::eval::AppliedReload {
+                started,
+                deferred: false,
+            },
+        );
         self.views = parsed.views;
         self.faults.source_map = parsed.source_map;
         self.reloaded.set(true);
@@ -1884,17 +2075,17 @@ impl LogicRuntime for AppRuntime {
         _dirty: &[TargetId],
     ) {
         self.follow();
+        self.set_clock();
         self.interp.dispatch_events(input_events);
         self.interp.tick();
-        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.interp.set_now_ms(elapsed);
-        let w = f32::from_bits(self.width_bits.load(Ordering::Relaxed));
-        let h = f32::from_bits(self.height_bits.load(Ordering::Relaxed));
+        self.drawn = self.size_bits();
+        let (w, h) = (f32::from_bits(self.drawn.0), f32::from_bits(self.drawn.1));
         self.interp.render(&self.tree, frame, w, h);
         self.tell_new_errors();
     }
 
     fn apply_io_results(&mut self, results: Vec<IoResult>) -> bool {
+        self.set_clock();
         self.interp.apply_io_results(results)
     }
 
@@ -1904,6 +2095,21 @@ impl LogicRuntime for AppRuntime {
 
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame() || self.reloaded.take()
+    }
+
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        let news = self.reloads.as_ref().is_some_and(|r| !r.is_empty());
+        let resized = !self.interp.has_surfaces() && self.size_bits() != self.drawn;
+        if news || resized || !self.interp.is_at_rest() {
+            return None;
+        }
+        // A saved file is seen as soon as it is read; a shipped app follows
+        // no files, and a resize signals the thread by itself.
+        Some(if self.reloads.is_some() {
+            FOLLOW_PACE
+        } else {
+            REST_PACE
+        })
     }
 
     fn is_surface_hidden(&self) -> bool {
@@ -1928,10 +2134,9 @@ impl LogicRuntime for AppRuntime {
         input_events: &[InputEvent],
     ) -> byard_core::relay::SurfaceTick {
         self.follow();
+        self.set_clock();
         self.interp.dispatch_events(input_events);
         self.interp.tick();
-        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.interp.set_now_ms(elapsed);
         let tick = self.interp.render_surfaces_to(&self.tree, relay);
         self.tell_new_errors();
         tick
@@ -1959,7 +2164,7 @@ impl LogicRuntime for AppRuntime {
 /// property is off instead of starting. `platform` picks which registry, and
 /// which table the message names.
 fn check_declared_views(
-    declared: &[byard_project::manifest::NativeViewDecl],
+    declared: &[byard_project::manifest::ViewDeclaration],
     manifest: &Path,
     platform: bool,
 ) -> Result<(), ByardError> {
@@ -2228,12 +2433,15 @@ mod tests {
             start: std::time::Instant::now(),
             width_bits: Arc::new(AtomicU32::new(400.0_f32.to_bits())),
             height_bits: Arc::new(AtomicU32::new(300.0_f32.to_bits())),
+            drawn: (0, 0),
             views,
             reloads: Some(Arc::clone(reloads)),
             reloaded: std::cell::Cell::new(false),
             errors_told: 0,
             faults: FaultLog::default(),
             has_panel: false,
+            #[cfg(feature = "inspect")]
+            inspect_source_dir: None,
         }
     }
 
@@ -2404,6 +2612,39 @@ mod tests {
         }
     }
 
+    struct DriftGauge;
+    impl byard_core::render::NativeProps for DriftGauge {}
+    impl byard_core::render::NativeView for DriftGauge {
+        fn render(
+            &mut self,
+            _: byard_core::render::Layout,
+            _: &mut byard_core::render::RenderCtx<'_>,
+        ) {
+        }
+        fn commands() -> &'static [byard_core::render::NativeCommand] {
+            &[byard_core::render::NativeCommand {
+                name: "reset",
+                args: &[],
+                returns: Some(byard_core::render::NativePropType::Int),
+            }]
+        }
+    }
+    impl byard_core::render::NativeViewMeta for DriftGauge {
+        const INFO: byard_core::render::NativeViewInfo = byard_core::render::NativeViewInfo {
+            name: "DriftGauge",
+            props: &[byard_core::render::NativeProp {
+                name: "value",
+                ty: byard_core::render::NativePropType::Float,
+                layout: false,
+            }],
+            events: &[],
+            commands: &[],
+        };
+        fn create() -> Box<dyn byard_core::render::NativeView> {
+            Box::new(Self)
+        }
+    }
+
     /// A declaration that has drifted from the view registered under its name
     /// stops the app, naming both sides.
     #[test]
@@ -2411,24 +2652,19 @@ mod tests {
         use byard_core::render::registry::{self, DeclaredProp, NativePropType};
         use byard_project::manifest::NativeViewDecl;
 
-        // What the app registered, standing in for a `#[native_view]` type.
-        registry::declare(
-            "DriftGauge",
-            &[DeclaredProp {
-                name: "value".into(),
-                ty: NativePropType::Float,
-                layout: false,
-            }],
-            &[],
-            &[],
-        );
+        registry::register::<DriftGauge>();
         let declared = |props: Vec<DeclaredProp>| {
-            vec![NativeViewDecl {
+            vec![std::sync::Arc::new(NativeViewDecl {
+                platform: false,
                 name: "DriftGauge".into(),
                 props,
                 events: Vec::new(),
-                commands: Vec::new(),
-            }]
+                commands: vec![registry::DeclaredCommand {
+                    name: "reset".into(),
+                    args: vec![],
+                    returns: Some(NativePropType::Int),
+                }],
+            })]
         };
         let prop = |name: &str, ty| DeclaredProp {
             name: name.into(),
@@ -2462,19 +2698,22 @@ mod tests {
                 && renamed.contains("value"),
             "{renamed}"
         );
-        let retyped = check_declared_views(
-            &declared(vec![prop("value", NativePropType::Color)]),
-            manifest,
-            false,
+        let drifted = declared(vec![prop("value", NativePropType::Color)]);
+        let entry = byard_compiler::interp::intrinsics::lookup_in(&drifted, "DriftGauge").unwrap();
+        assert_eq!(
+            entry.property_type("value"),
+            Some(byard_compiler::interp::intrinsics::PropType::Float)
         );
+        let retyped = check_declared_views(&drifted, manifest, false);
         assert!(retyped.is_err(), "a different type is a different property");
         // A name nothing registered is not this check's business.
-        let other = vec![NativeViewDecl {
+        let other = vec![std::sync::Arc::new(NativeViewDecl {
+            platform: false,
             name: "NobodyRegisteredThis".into(),
             props: Vec::new(),
             events: Vec::new(),
             commands: Vec::new(),
-        }];
+        })];
         assert!(check_declared_views(&other, manifest, false).is_ok());
     }
 
@@ -2486,23 +2725,19 @@ mod tests {
         use byard_core::render::registry::{self, DeclaredCommand, NativePropType};
         use byard_project::manifest::NativeViewDecl;
 
-        registry::declare(
-            "DriftCommandGauge",
-            &[],
-            &[],
-            &[DeclaredCommand {
-                name: "reset".into(),
-                args: Vec::new(),
-                returns: Some(NativePropType::Int),
-            }],
-        );
+        registry::register::<DriftGauge>();
         let declared = |commands: Vec<DeclaredCommand>| {
-            vec![NativeViewDecl {
-                name: "DriftCommandGauge".into(),
-                props: Vec::new(),
+            vec![std::sync::Arc::new(NativeViewDecl {
+                platform: false,
+                name: "DriftGauge".into(),
+                props: vec![registry::DeclaredProp {
+                    name: "value".into(),
+                    ty: NativePropType::Float,
+                    layout: false,
+                }],
                 events: Vec::new(),
                 commands,
-            }]
+            })]
         };
         let command = |name: &str, returns| DeclaredCommand {
             name: name.into(),
@@ -2527,7 +2762,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            unknown.contains("DriftCommandGauge")
+            unknown.contains("DriftGauge")
                 && unknown.contains("reload")
                 && unknown.contains("reset"),
             "{unknown}"
@@ -2593,12 +2828,13 @@ mod tests {
         byard_core::render::platform::register::<DriftPlatformBrowser>();
 
         let declared = |commands: Vec<DeclaredCommand>| {
-            vec![NativeViewDecl {
+            vec![std::sync::Arc::new(NativeViewDecl {
+                platform: true,
                 name: "DriftPlatformBrowser".into(),
                 props: Vec::new(),
                 events: Vec::new(),
                 commands,
-            }]
+            })]
         };
         let cmd = |name: &str, args: Vec<NativePropType>| DeclaredCommand {
             name: name.into(),

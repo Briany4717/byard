@@ -332,6 +332,15 @@ enum KeyClaim {
     Filter(KeyFilter),
 }
 
+/// What became of a key: focus moved, an overlay closed or a handler ran, or
+/// it was left to whoever is next.
+#[derive(Clone, Copy, Debug, Default)]
+enum LastKey {
+    #[default]
+    Left,
+    Used,
+}
+
 /// Says whether a key, with the modifiers held, is an element's own.
 pub type KeyFilter = std::rc::Rc<dyn Fn(&str, byard_core::KeyModifiers) -> bool>;
 
@@ -677,6 +686,8 @@ pub struct EventRouter {
     /// focus that moves by itself shows its ring only then, as a Tab after a
     /// click does (RFC-0052). Gesture state, kept across the render rebuild.
     key_modality: bool,
+    /// What became of the last key pressed (see [`EventRouter::took_key`]).
+    last_key: LastKey,
     /// Which end the last focus move entered from (RFC-0069 §7): a platform
     /// view entering focus from `End` starts at its last control.
     focus_from: byard_core::render::FocusFrom,
@@ -2124,6 +2135,7 @@ impl EventRouter {
             // Keyboard events are routed to the focused element.
             EventKind::KeyDown => {
                 self.key_modality = true;
+                self.last_key = LastKey::Used;
                 // Tab and Shift+Tab cycle focus. With Ctrl, Alt or the
                 // platform key held it is a chord (Ctrl+Tab switches tabs in
                 // every browser), so it goes on to the focused element and the
@@ -2197,8 +2209,16 @@ impl EventRouter {
                         return;
                     }
                 }
-                if !self.fire_focused(ctx, EventKind::KeyDown, ev.value.as_ref()) {
+                let blanket = self.focused_takes_every_key();
+                let claimed = self.fire_focused(ctx, EventKind::KeyDown, ev.value.as_ref());
+                if !claimed {
                     unhandled.push(ev.clone());
+                }
+                // A `key_down` handler is told of every key and cannot say
+                // which it used. A chord is somebody's shortcut, and one that
+                // is the program's is declared as such.
+                if !claimed || (blanket && (ev.mods.ctrl || ev.mods.meta)) {
+                    self.last_key = LastKey::Left;
                 }
             }
             EventKind::KeyUp => {
@@ -2603,6 +2623,46 @@ impl EventRouter {
             self.focus_from = byard_core::render::FocusFrom::Start;
             self.steal_focus(ctx, Some(f), visible);
         }
+    }
+
+    /// Whether the focused element's `key_down` is an ordinary handler, which
+    /// is told of every key.
+    fn focused_takes_every_key(&self) -> bool {
+        self.focused.is_some_and(|focused| {
+            self.handlers
+                .iter()
+                .rev()
+                .find(|h| h.kind == EventKind::KeyDown && h.elem == focused)
+                .is_some_and(|h| matches!(h.key_claim, KeyClaim::All))
+        })
+    }
+
+    /// Whether the last key pressed was used here: it moved focus, closed an
+    /// overlay or was the focused element's. A shortcut is not counted, since
+    /// the table is not the router's.
+    #[must_use]
+    pub const fn took_key(&self) -> bool {
+        matches!(self.last_key, LastKey::Used)
+    }
+
+    /// Whether Tab from where focus is goes round: past the last stop, or
+    /// before the first with `reverse`. A dialog holds the focus, so from
+    /// inside one it never does. With nowhere to stop it always does.
+    #[must_use]
+    pub fn tab_goes_round(&self, reverse: bool) -> bool {
+        if self.focusable_floor > 0 {
+            return false;
+        }
+        let stops = self.tab_stops(0);
+        let end = if reverse { stops.first() } else { stops.last() };
+        let Some(&end) = end else { return true };
+        self.focused == Some(end) && !self.keeps_tab.contains(&end)
+    }
+
+    /// Whether a handler of `kind` would run for something at `pos`.
+    #[must_use]
+    pub fn listens(&self, pos: (f32, f32), kind: EventKind) -> bool {
+        self.hit(None, pos, kind).is_some()
     }
 
     /// Fires the handler of `kind` registered on the currently focused element,

@@ -103,6 +103,7 @@ mod runtime_faults;
 mod scope_reuse;
 mod scroll_offset;
 mod shared_functions;
+mod shared_input;
 mod shortcuts;
 mod span_edits;
 mod store_persist;

@@ -1029,9 +1029,6 @@ impl Interpreter {
         use crate::interp::events::{EventKind as CompKind, InputEvent as CompEvent};
         use byard_core::platform::{EventKind as CoreKind, InputPayload};
 
-        /// Logical pixels a `ScrollView` scrolls per wheel line (RFC-0005).
-        const WHEEL_LINE_PX: f32 = 40.0;
-
         // RFC-0030 §I1: hit-testing, gesture recognition and handler
         // invocation, all interpreter work, all gone in an AOT build.
         byard_core::profile_scope!(
@@ -1392,7 +1389,7 @@ impl Interpreter {
             };
             let step = match ev.kind {
                 CoreKind::Wheel if precise => 1.0,
-                CoreKind::Wheel => WHEEL_LINE_PX,
+                CoreKind::Wheel => super::claims::WHEEL_LINE_PX,
                 CoreKind::Scroll => 1.0,
                 _ => continue,
             };
@@ -1662,6 +1659,7 @@ impl Interpreter {
             }
         }
         let focused = self.router.focused();
+        self.shortcut_ran = false;
         // Whatever no focused element claimed goes on to the program-wide
         // shortcut table (RFC-0071 §2): one hash lookup, wherever focus is.
         let unhandled = self
@@ -1669,7 +1667,7 @@ impl Interpreter {
             .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
         for ev in unhandled {
             if let Some(Value::Str(key)) = &ev.value {
-                let _ = self.fire_shortcut(ev.mods, key);
+                self.shortcut_ran = self.fire_shortcut(ev.mods, key);
             }
         }
         // RFC-0069 §7: a press on unfocusable Byard content still takes focus

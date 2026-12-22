@@ -39,6 +39,7 @@ mod animation;
 mod fn_cache;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
+mod claims;
 #[cfg(feature = "code-editor")]
 mod code_editor;
 mod commands;
@@ -1226,6 +1227,8 @@ pub struct Interpreter {
     /// The clipboard copy, cut and paste use (RFC-0041 §3); in memory unless
     /// the host supplies the system's through [`set_clipboard`](Self::set_clipboard).
     clipboard: editing::SharedClipboard,
+    /// Whether the last key pressed ran a `shortcut` or a menu's command.
+    shortcut_ran: bool,
     /// Whether the caret is in the off half of its blink (RFC-0041 §6).
     /// Inverted, so that the default, a caret that shows, is the zero value.
     caret_off: std::rc::Rc<std::cell::Cell<bool>>,

@@ -352,8 +352,11 @@ pub trait Controller: Send + Sync {
     ///
     /// `None` when `method` is not a stream method (or is unknown). The
     /// default is `None`; `#[byard_controller]` implements it for the methods
-    /// [`stream_methods`](Self::stream_methods) names. The stream runs on the
-    /// pool and is dropped (cancelled) when its subscription ends.
+    /// [`stream_methods`](Self::stream_methods) names. Like
+    /// [`invoke`](Self::invoke) it is called on the logic thread, in the order
+    /// the program makes its calls, so it makes the stream and leaves the work
+    /// to its polls: those run on the pool, and the stream is dropped
+    /// (cancelled) when its subscription ends.
     fn invoke_stream(&self, method: &str, args: Vec<HostValue>) -> Option<BoxStream> {
         let _ = (method, args);
         None
@@ -723,9 +726,13 @@ impl Dispatcher {
     ///
     /// At most [`STREAM_QUEUE`] items are queued for the logic thread; the
     /// task waits for the logic thread to apply one before polling again, so a
-    /// fast producer cannot fill memory. A stream that panics ends with a
+    /// fast producer cannot fill memory. A stream has its place among the calls
+    /// around it, and starts in order with them, as [`spawn_call`] says; its
+    /// start is its first poll. A stream that panics ends with a
     /// [`StreamError`] too. Returns the handle whose drop cancels the stream,
     /// dropping the stream itself.
+    ///
+    /// [`spawn_call`]: Self::spawn_call
     #[must_use]
     pub fn spawn_stream(
         &self,
@@ -749,29 +756,33 @@ impl Dispatcher {
             }));
             return CallHandle::detached();
         };
+        // On the logic thread, as a call's `invoke` is and for the same reason.
+        // The pool's context is there all the same, for a stream made of a
+        // timer or a socket.
+        let started = {
+            let _pool = self.handle.enter();
+            caught::caught(&method, || controller.invoke_stream(&method, args))
+        };
+        let started = started.and_then(|stream| {
+            stream.ok_or_else(|| {
+                let message = format!("`{method}` does not produce a stream");
+                crate::cap::error("not_a_stream", &message)
+            })
+        });
+        let mut stream = match started {
+            Ok(stream) => stream,
+            Err(error) => {
+                let _ = self.tx.send(Box::new(StreamError {
+                    continuation_id,
+                    error,
+                }));
+                return CallHandle::detached();
+            }
+        };
+        let place = self.order.place();
         let tx = self.tx.clone();
         let task = self.handle.spawn(async move {
-            let started = caught::caught(&method, || controller.invoke_stream(&method, args));
-            let mut stream = match started {
-                Ok(Some(stream)) => stream,
-                Ok(None) => {
-                    let _ = tx.send(Box::new(StreamError {
-                        continuation_id,
-                        error: crate::cap::error(
-                            "not_a_stream",
-                            &format!("`{method}` does not produce a stream"),
-                        ),
-                    }));
-                    return;
-                }
-                Err(error) => {
-                    let _ = tx.send(Box::new(StreamError {
-                        continuation_id,
-                        error,
-                    }));
-                    return;
-                }
-            };
+            let mut starting = Some(place.turn().await);
             let permits = Arc::new(tokio::sync::Semaphore::new(STREAM_QUEUE));
             loop {
                 // One slot before the poll, so that at most STREAM_QUEUE
@@ -779,7 +790,18 @@ impl Dispatcher {
                 let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
                     break;
                 };
-                match caught::next_item(&method, &mut stream).await {
+                let next = caught::next_item(&method, &mut stream);
+                let next = match starting.take() {
+                    Some(starting) => {
+                        let first = starting.begin(next).await;
+                        // The call after this one was woken on this thread, and
+                        // runs when it is given back.
+                        tokio::task::yield_now().await;
+                        first
+                    }
+                    None => next.await,
+                };
+                match next {
                     Some(Ok(item)) => {
                         let message = StreamItem::with_permit(continuation_id, item, permit);
                         if tx.send(Box::new(message)).is_err() {
@@ -851,6 +873,64 @@ mod tests {
         drop(relay);
         assert_eq!(ended.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(asked.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// A stream made of a timer, which only the pool can make.
+    #[cfg(feature = "runtime-io")]
+    struct Ticks(tokio::time::Interval);
+
+    #[cfg(feature = "runtime-io")]
+    impl Stream for Ticks {
+        type Item = Result<HostValue, HostValue>;
+
+        fn poll_next(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            self.0.poll_tick(cx).map(|_| Some(Ok(HostValue::Unit)))
+        }
+    }
+
+    #[cfg(feature = "runtime-io")]
+    struct Clock;
+
+    #[cfg(feature = "runtime-io")]
+    impl Controller for Clock {
+        fn type_name(&self) -> &'static str {
+            "Clock"
+        }
+
+        fn invoke(
+            &self,
+            _method: &str,
+            _args: Vec<HostValue>,
+        ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+            Box::pin(async { Ok(HostValue::Unit) })
+        }
+
+        fn invoke_stream(&self, _method: &str, _args: Vec<HostValue>) -> Option<BoxStream> {
+            let every = std::time::Duration::from_millis(1);
+            Some(Box::pin(Ticks(tokio::time::interval(every))))
+        }
+    }
+
+    #[cfg(feature = "runtime-io")]
+    #[test]
+    fn a_stream_is_made_where_the_pool_can_be_asked_for_a_timer() {
+        let mut registry = ControllerRegistry::new();
+        let clock = registry.insert(Arc::new(Clock));
+        let relay = crate::relay::Relay::new().unwrap_or_else(|e| panic!("no relay: {e}"));
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let _ticks = dispatcher.spawn_stream(clock, "ticks".into(), Vec::new(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let first = loop {
+            if let Some(result) = relay.try_recv_io_result() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline, "no tick");
+            std::thread::yield_now();
+        };
+        assert!(first.downcast_ref::<StreamItem>().is_some());
     }
 
     #[test]

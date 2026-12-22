@@ -106,6 +106,13 @@ impl Worker {
         n
     }
 
+    fn mark_stream(&self, n: i64) -> impl byard::Stream<Item = i64> {
+        self.seen.marks().push(n);
+        byard::feed(move |tx| async move {
+            let _ = tx.send(n).await;
+        })
+    }
+
     /// Answers whether two calls of this were running at once.
     async fn meet(&self) -> bool {
         self.seen.arrived.fetch_add(1, Ordering::SeqCst);
@@ -306,7 +313,12 @@ fn the_pool_keeps_working_after_many_panics() {
 fn twenty(methods: &[&str]) -> String {
     let mut action = String::new();
     for (n, method) in (0..20).zip(methods.iter().cycle()) {
-        let _ = writeln!(action, "worker.{method}({n}) ok n => {{ tries = n }}");
+        let arm = if method.ends_with("Stream") {
+            "each n => { tries = n }"
+        } else {
+            "ok n => { tries = n }"
+        };
+        let _ = writeln!(action, "worker.{method}({n}) {arm}");
     }
     action
 }
@@ -330,6 +342,12 @@ fn calls_made_in_one_action_run_in_that_order() {
 #[test]
 fn asynchronous_calls_begin_in_the_order_they_were_made() {
     starts_in_order(&["markAsync", "mark"]);
+}
+
+#[test]
+fn streams_begin_in_order_with_the_calls_around_them() {
+    starts_in_order(&["markStream"]);
+    starts_in_order(&["mark", "markStream", "markAsync"]);
 }
 
 #[test]

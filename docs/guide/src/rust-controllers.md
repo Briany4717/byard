@@ -362,7 +362,8 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   so `notes.add("a")` and `notes.add("b")` in one action add in that order. From its first
   `.await` on, a call overlaps with the others. So does a method that breaks the first rule
   and keeps its thread for more than 50 ms: the next call no longer waits for it. If two
-  long writes must not overlap, hold a lock for the whole of each.
+  long writes must not overlap, hold a lock for the whole of each. A stream starts in order
+  with the calls around it, and what it does before its first `.await` or item counts.
 - **Quitting waits.** A call still running when the app quits is given up to two seconds to
   end, since it may be saving something. A controller written by hand can answer
   `abandoned_on_exit` for the methods that only read.

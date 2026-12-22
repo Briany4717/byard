@@ -119,6 +119,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A controller method that panics answers.** The call's `err` arm never ran and the program waited for the answer for good, whether the method panicked at once, after an `.await` or while streaming. It answers now with `kind: "panicked"` and a `message` that says what the panic said; a stream delivers the items it had sent first.
 - **Controller methods run in the order the view called them.** Calls left the view in program order, but the body of a method made by `#[byard_controller]` ran in a task the pool could pick up in any order, so two `room.save(…)` in one action could land the other way round. What a method does before its first `.await` is now done before the next call's method begins; after that, calls overlap as before. A method that blocks its thread holds the next one up for 50 ms at most.
+- **Streams start in order with the calls around them.** A stream was made inside its own pool task, so `room.save(x)` and `room.watch()` in one action could reach the controller either way round. It has its place in the same order as a call now. For Rust code that implements `Controller` by hand: `invoke_stream` is called on the logic thread, as `invoke` is, so work it does before it returns the stream belongs in the stream's first poll.
 
 ## [0.2.0-beta.1] - 2026-12-05
 

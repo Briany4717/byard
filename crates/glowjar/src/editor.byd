@@ -99,7 +99,7 @@ View Editor() {
                     DesignCanvas() #[grow: 1, basis: 0]
                 }
             } else {
-                CodeView() #[grow: 1]
+                CodeView() #[grow: 1, width: width]
             }
             when desk.active != "" && desk.mode != "design" && desk.language == "byld" {
                 FileProblems() #[

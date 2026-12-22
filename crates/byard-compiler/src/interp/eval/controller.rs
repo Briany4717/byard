@@ -545,7 +545,7 @@ impl Interpreter {
             // Only a capability's methods are known here: an app's own
             // controller, declared for a preview (RFC-0077 §7), says nothing
             // of which of its methods are streams.
-            if byard_core::cap::methods_of(name).is_some() {
+            if !byard_core::cap::methods_of(name).is_empty() {
                 self.bridge
                     .declared_streams
                     .insert(sentinel, byard_core::cap::stream_methods_of(name));

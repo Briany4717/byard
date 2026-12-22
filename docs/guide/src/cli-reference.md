@@ -381,16 +381,24 @@ Native schema 6 accepts the following constructs.
 - Components with scalar or record arguments and bindings, `when` branches,
   `Text` and `Button`. Each statically mounted component has independent
   state. Components and their nested components can also declare state inside
-  a keyed loop. Inserting or reordering rows preserves every retained key's
-  state. Removing or changing a key drops its state, and reintroducing that
-  key creates fresh state. State initializers use constant expressions.
-  Stateful mounts and row buttons need an unconditional mount site. Nested
-  loops are unsupported in native views.
-- A row button can update its component state and write a parent list element
-  by binding the parent list and passing the loop index to the component.
-  For example, call `Editor(i, bind rows: rows)` from
-  `for i, item in rows key item.id` and write `rows[i].count += 1`
-  in the editor's button action.
+  `when`/`else`, inside keyed `for` loops, and in combinations of both, at any
+  nesting depth. `when` branches initialize lazily on first entry and keep
+  their state while hidden (matching the interpreter), while hiding a branch
+  removes it from the rendered tree and makes presses on its buttons return
+  `None`. Inserting or reordering keyed rows preserves every retained key's
+  state and its inner loops and branches. Removing or changing a key drops its
+  state (including nested loops and branches inside that row), and
+  reintroducing that key creates fresh state. State initializers may read
+  parameters, earlier state, `let` bindings and pure file-level functions;
+  they run once at mount and do not follow later changes. Nested keyed `for`
+  loops are supported at any depth over lists of scalars or records, including
+  an inner list that is a field of the outer item; inner keys are scoped to
+  their outer row.
+- A button inside a keyed row, a `when` branch or a container can update its
+  own component state, a parent component's state, and a bound parent list
+  element (for example, calling `Editor(i, bind rows: rows)` from
+  `for i, item in rows key item.id` and writing `rows[i].count += 1`). A press
+  on an unmounted or retired button returns `None`.
 - Button assignments (including whole-record assignments, record field writes,
   whole-list assignments and list element writes), float `+=` and `-=`,
   integer increments, decrements, local bindings, conditional blocks and named
@@ -433,7 +441,7 @@ Native schema 6 accepts the following constructs.
   `wrap`, `row_gap`, `opacity`, animated values, tuple lengths and every other
   property stop the build with an `error[aot]` diagnostic.
 
-This backend still lacks nested keyed loops, stateful components inside `when`, non-constant component `var` initializers, grids, scroll views, stacks, recursive and
+This backend still lacks grids, scroll views, stacks, recursive and
 uninstantiated generic types, contexts, maps, sets, lambda list methods (`map`, `filter`,
 `reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
 navigation, async effects, streams and multiple surfaces.

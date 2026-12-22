@@ -2055,49 +2055,471 @@ fn main() {
 }
 
 #[test]
-fn rejects_conditional_mounts_of_stateful_row_components() {
-    let source = r#"
-View Main() {
-    Column {
-        for item in [1, 2] key item {
-            when item == 1 { Counter() }
-        }
-    }
-}
-View Counter() {
-    var count = 0
-    Text("{count}")
-}
-"#;
-    let conditional_button = r#"
-View Main() {
-    var count = 0
-    Column {
-        for item in [1, 2] key item {
-            when item == 1 { Button("Tap") => count++ }
-        }
-    }
-}
-"#;
-    let project = Project::new("conditional-row-state");
+fn rejects_unsupported_nested_and_conditional_forms() {
+    let cases = [
+        (
+            "View Main() { Column { for o in [1, 2] key o { for i in [\"a\"] { Text(\"{o}:{i}\") } } } }",
+            "error[aot]",
+            "for item",
+        ),
+        (
+            "View Main() { Column { for o in [1, 2] key o { for i in [1.0, 2.0] key i { Text(\"{o}:{i}\") } } } }",
+            "error[aot]",
+            "loop key must be a Str or Int",
+        ),
+        (
+            "View Main() { Column { for o in [1, 2] key o { for i in [\"x\", \"x\"] key i { Text(\"{o}:{i}\") } } } }",
+            "error[aot]",
+            "duplicate row key",
+        ),
+        (
+            "View Main() { var s = true\nColumn { when s { Bad() } } }\nView Bad() { var x = none\nText(\"b\") }",
+            "error[aot]",
+            "none state requires an optional type",
+        ),
+        (
+            "View Main() { Column { for o in [1, 2] key o { when o == 1 { Grid { Text(\"no\") } } } } }",
+            "error[aot]",
+            "expected a native element",
+        ),
+        (
+            "View Main() { var c = 0\nColumn { for o in [1, 2] key o { Button(\"T\") => c = [[1]].len } } }",
+            "error[aot]",
+            "nested lists",
+        ),
+    ];
+    let optional_inner = "type Group = { id: Str, items: List<Str>? }\nView Main() { var gs: List<Group> = [{ id: \"g\", items: none }]\nColumn { for g in gs key g.id { for it in g.items key it { Text(it) } } } }";
+    let project = Project::new("unsupported-structure");
     for edition in ["2026", "2027"] {
-        for (fixture, diagnostic) in [
-            (source, "stateful components need a stable mount site"),
-            (
-                conditional_button,
-                "row actions need an unconditional mount site",
-            ),
-        ] {
+        let opt = if edition == "2026" {
+            ("error[aot]", "cannot iterate over an optional list")
+        } else {
+            ("error[NoneNotHandled]", "g.items")
+        };
+        for (fixture, prefix, diagnostic) in
+            cases
+                .iter()
+                .copied()
+                .chain(std::iter::once((optional_inner, opt.0, opt.1)))
+        {
             let output = project.emit(edition, fixture);
-            assert!(!output.status.success());
+            assert!(!output.status.success(), "{fixture}");
             assert_eq!(output.stdout, b"");
             let error = String::from_utf8_lossy(&output.stderr);
             assert!(
-                error.contains(&format!("error[aot]: {diagnostic}")),
+                error.contains(prefix) && error.contains(diagnostic),
                 "{error}"
             );
         }
     }
+}
+
+#[test]
+fn nested_loops_keep_inner_state_scoped_to_each_outer_row() {
+    let source = r#"
+type Item = { id: Str, label: Str }
+type Group = { id: Str, items: List<Item> }
+View Main() {
+    var step = 0
+    var groups: List<Group> = [
+        { id: "g1", items: [{ id: "shared", label: "one" }, { id: "a", label: "alpha" }] },
+        { id: "g2", items: [{ id: "shared", label: "two" }] }
+    ]
+    Column {
+        Text("step={step}")
+        Button("Mutate") => {
+            step++
+            if step == 1 { groups = groups.reverse() }
+            if step == 2 {
+                groups = groups.updateAt(1, { id: "g1", items: [
+                    { id: "a", label: "alpha" }, { id: "new", label: "fresh" }, { id: "shared", label: "one-moved" }
+                ] })
+            }
+            if step == 3 {
+                groups = groups.updateAt(1, { id: "g1", items: [
+                    { id: "a", label: "alpha" }, { id: "new", label: "fresh" }
+                ] })
+            }
+            if step == 4 {
+                groups = groups.updateAt(1, { id: "g1", items: [
+                    { id: "shared", label: "reborn" }, { id: "a", label: "alpha" }
+                ] })
+            }
+            if step == 5 { groups = groups.removeAt(0) }
+            if step == 6 { groups = groups.push({ id: "g2", items: [{ id: "shared", label: "g2-reborn" }] }) }
+        }
+        for gi, g in groups key g.id {
+            Text("G {gi}:{g.id}")
+            for ii, item in g.items key item.id {
+                ItemCounter(g.id, gi, item.id, ii, item.label)
+            }
+        }
+    }
+}
+View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
+    var count = 0
+    Button("{gid}/{iid} {gi}.{ii} {label} = {count}") => count++
+}
+"#;
+    let taps = [1, 3, 0, 2, 0, 3, 0, 0, 0, 0];
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
+    let mut view = View::default();
+    let _ = view.state();
+    let taps = [1, 3, 0, 2, 0, 3, 0, 0, 0, 0];
+    let mut actions = Vec::new();
+    let (mut g1_orig, mut g2_orig) = (0, 0);
+    for turn in 0..=taps.len() {
+        if turn > 0 { assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed); }
+        actions.clear();
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Text { label, .. } => println!("{label}"),
+            Node::Button { label, action, .. } => { println!("{label}"); actions.push(action); }
+        });
+        if turn == 0 { g1_orig = actions[1]; g2_orig = actions[3]; assert_ne!(g1_orig, g2_orig); }
+        if turn == 3 { assert_eq!(actions[1], g2_orig); assert_eq!(actions[2], g1_orig); }
+        if turn == 5 { assert_eq!(actions[1], g2_orig); assert_eq!(actions[4], g1_orig); }
+        if turn >= 7 { assert!(view.tap(g1_orig).is_none()); }
+        if turn == 8 { assert_ne!(actions[2], g1_orig); }
+        if turn >= 9 { assert!(view.tap(g2_orig).is_none()); }
+        if turn == 10 { assert_ne!(actions[3], g2_orig); }
+    }
+}
+"#;
+    parity_with_taps("nested-loops", source, host, taps.len() + 1, true, &taps);
+}
+
+#[test]
+fn deeply_nested_scalar_and_record_loops_match_interpreter() {
+    let source = r#"
+type Bucket = { id: Int, tags: List<Str> }
+View Main() {
+    var xs: List<Int> = [1, 2]
+    var buckets: List<Bucket> = [
+        { id: 10, tags: ["p", "q"] }
+    ]
+    var step = 0
+    Column {
+        Text("s={step}")
+        Button("Step") => {
+            step++
+            if step == 1 {
+                buckets = [{ id: 10, tags: ["q", "r"] }, { id: 20, tags: ["p"] }]
+            }
+            if step == 2 {
+                xs = [2]
+            }
+        }
+        for x in xs key x {
+            for b in buckets key b.id {
+                for tag in b.tags key tag {
+                    Cell(x, b.id, tag)
+                }
+            }
+        }
+    }
+}
+View Cell(x: Int, bid: Int, tag: Str) {
+    var hits = x + bid
+    Button("{x}/{bid}/{tag}:{hits}") => hits++
+}
+"#;
+    let taps = [1, 4, 0, 1, 0];
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let _ = view.state();
+    let taps = [1, 4, 0, 1, 0];
+    let mut actions = Vec::new();
+    for turn in 0..=taps.len() {
+        if turn > 0 {
+            assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed);
+        }
+        actions.clear();
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Text { label, .. } => println!("{label}"),
+            Node::Button { label, action, .. } => {
+                println!("{label}");
+                actions.push(action);
+            }
+        });
+    }
+}
+"#;
+    parity_with_taps("nested-3-levels", source, host, taps.len() + 1, true, &taps);
+}
+
+#[test]
+fn stateful_components_in_when_and_else_match_interpreter() {
+    let source = r#"
+type RowItem = { id: Str, show: Bool, seed: Int }
+View Main() {
+    var show = false
+    var seed = 10
+    var step = 0
+    var rows: List<RowItem> = [{ id: "r1", show: true, seed: 5 }]
+    Column {
+        Text("seed={seed}")
+        Button("Toggle") => show = !show
+        Button("Step") => {
+            step++
+            if step == 1 { seed = 20 }
+            if step == 2 { seed = 30 }
+            if step == 3 { rows = [] }
+            if step == 4 { rows = [{ id: "r1", show: true, seed: 99 }] }
+        }
+        when show {
+            Counter("then", seed)
+        } else {
+            Counter("else", seed)
+        }
+        for i, item in rows key item.id {
+            when item.show {
+                Counter("row-{item.id}", item.seed)
+            }
+        }
+    }
+}
+View Counter(name: Str, start: Int) {
+    var count = start
+    Button("{name}:{count}/{start}") => count++
+}
+"#;
+    // Buttons:
+    // t0: [Toggle, Step, else:10/10, row-r1:5/5]
+    //   tap 2 -> else becomes 11/10
+    // t1: tap 3 -> row-r1 becomes 6/5
+    // t2: tap 1 -> Step (seed = 20)
+    // t3: tap 0 -> Toggle (show = true: else hidden, then mounts lazily at seed=20!)
+    //   buttons: [Toggle, Step, then:20/20, row-r1:6/5]
+    // t4: tap 2 -> then becomes 21/20
+    // t5: tap 1 -> Step (seed = 30)
+    // t6: tap 0 -> Toggle (show = false: then hidden, else shown again keeping 11/10!)
+    //   buttons: [Toggle, Step, else:11/30, row-r1:6/5]
+    // t7: tap 0 -> Toggle (show = true: then shown again keeping 21/20!)
+    // t8: tap 1 -> Step (remove row r1 -> drops row's when branch state!)
+    // t9: tap 1 -> Step (re-add row r1 with seed=99 -> fresh 99/99!)
+    let taps = [2, 3, 1, 0, 2, 1, 0, 0, 1, 1];
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let _ = view.state();
+    let taps = [2, 3, 1, 0, 2, 1, 0, 0, 1, 1];
+    let mut actions = Vec::new();
+    let mut else_btn = 0;
+    let mut then_btn = 0;
+    let mut row_btn = 0;
+    for turn in 0..=taps.len() {
+        if turn > 0 {
+            assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed);
+        }
+        actions.clear();
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Text { label, .. } => println!("{label}"),
+            Node::Button { label, action, .. } => {
+                println!("{label}");
+                actions.push(action);
+            }
+        });
+        if turn == 0 {
+            else_btn = actions[2];
+            row_btn = actions[3];
+        }
+        if turn == 4 {
+            then_btn = actions[2];
+            assert!(view.tap(else_btn).is_none());
+        }
+        if turn == 7 {
+            assert!(view.tap(then_btn).is_none());
+        }
+        if turn >= 9 {
+            assert!(view.tap(row_btn).is_none());
+        }
+        if turn == 10 {
+            assert_ne!(actions[3], row_btn);
+        }
+    }
+}
+"#;
+    parity_with_taps("when-stateful", source, host, taps.len() + 1, true, &taps);
+}
+
+#[test]
+fn non_constant_var_initializers_run_once_at_mount() {
+    let source = r#"
+fn triple(n: Int) -> Int => n * 3
+type Item = { id: Str, start: Int }
+View Main() {
+    var seed = 2
+    let base = seed + 3
+    var snap_root = base + 1
+    var snap_fn = triple(snap_root)
+    var tag: Str = "s{seed}"
+    var items: List<Item> = [{ id: "a", start: 1 }, { id: "b", start: 4 }]
+    var step = 0
+    Column {
+        Text("root={seed}/{base}/{snap_root}/{snap_fn}/{tag}")
+        Button("Update") => {
+            step++
+            if step == 1 {
+                seed = 50
+                items = items.reverse()
+            }
+            if step == 2 {
+                items = items.push({ id: "c", start: 7 })
+            }
+        }
+        Badge(seed, base)
+        when seed > 10 {
+            let bonus = seed + 5
+            Captured(bonus)
+        }
+        for i, item in items key item.id {
+            RowInit(item.id, item.start, seed, i)
+        }
+    }
+}
+View Badge(s: Int, b: Int) {
+    let local_base = s + b
+    var captured = triple(local_base)
+    var live_tag = "t{s}"
+    Text("badge={captured}/{local_base}/{live_tag}")
+}
+View Captured(x: Int) {
+    var saved = x * 2
+    Text("late={saved}/{x}")
+}
+View RowInit(id: Str, start: Int, seed: Int, idx: Int) {
+    var init_val = start + seed + idx
+    Text("row {id}:{init_val}/{start + seed}/{idx}")
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let _ = view.state();
+    for turn in 0..3 {
+        if turn > 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity("init-once", source, host);
+}
+
+#[test]
+fn conditional_buttons_in_rows_and_containers_match_interpreter() {
+    let source = r#"
+type Entry = { id: Str, active: Bool, value: Int, note: Str? }
+View Main() {
+    var total = 0
+    var entries: List<Entry> = [
+        { id: "a", active: true, value: 10, note: "hi" },
+        { id: "b", active: false, value: 20, note: none }
+    ]
+    Column {
+        Text("total={total}")
+        Button("Flip") => {
+            entries = entries.updateAt(0, { ..entries[0] ?? { id: "a", active: false, value: 0, note: none }, active: false })
+            entries = entries.updateAt(1, { ..entries[1] ?? { id: "b", active: false, value: 0, note: none }, active: true, note: "now" })
+        }
+        for i, entry in entries key entry.id {
+            RowEditor(i, entry, bind total: total, bind entries: entries)
+        }
+    }
+}
+View RowEditor(i: Int, entry: Entry, bind total: Int, bind entries: List<Entry>) {
+    var clicks = 0
+    Text("E {entry.id}:{entry.value}:{clicks}")
+    Row {
+        when entry.active {
+            Button("Act {entry.id}") => {
+                clicks++
+                total += entry.value
+                entries = entries.updateAt(i, { ..entry, value: entry.value + 1 })
+            }
+        }
+    }
+    Box {
+        when let note = entry.note {
+            Button("Note {entry.id}:{note}") => {
+                total += 100
+                entries = entries.updateAt(i, { ..entry, note: none })
+            }
+        }
+    }
+}
+"#;
+    // t0: [Flip, Act a, Note a:hi]
+    //   tap 1 -> Act a (a.clicks=1, total=10, a.value=11)
+    // t1: tap 2 -> Note a:hi (total=110, a.note=none)
+    // t2: tap 0 -> Flip (a inactive, b active with note="now")
+    //   buttons: [Flip, Act b, Note b:now]
+    // t3: tap 1 -> Act b (b.clicks=1, total=130, b.value=21)
+    // t4: tap 2 -> Note b:now (total=230, b.note=none)
+    let taps = [1, 2, 0, 1, 2];
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let _ = view.state();
+    let taps = [1, 2, 0, 1, 2];
+    let mut actions = Vec::new();
+    let mut act_a = 0;
+    let mut note_a = 0;
+    for turn in 0..=taps.len() {
+        if turn > 0 {
+            assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed);
+        }
+        actions.clear();
+        view.visit(|node| match node {
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Text { label, .. } => println!("{label}"),
+            Node::Button { label, action, .. } => {
+                println!("{label}");
+                actions.push(action);
+            }
+        });
+        if turn == 0 {
+            act_a = actions[1];
+            note_a = actions[2];
+        }
+        if turn >= 2 {
+            assert!(view.tap(note_a).is_none());
+        }
+        if turn >= 3 {
+            assert!(view.tap(act_a).is_none());
+        }
+    }
+}
+"#;
+    parity_with_taps(
+        "conditional-row-buttons",
+        source,
+        host,
+        taps.len() + 1,
+        true,
+        &taps,
+    );
 }
 
 const TREE_HOST: &str = r#"

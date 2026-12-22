@@ -21,15 +21,57 @@ type Failure = (Span, &'static str);
 #[derive(Default)]
 struct Bindings<'a> {
     values: Scope<'a>,
+    init_values: Scope<'a>,
     writable: HashSet<&'a Symbol>,
     list_literals: HashMap<usize, &'a [Expr]>,
     callbacks: HashMap<&'a Symbol, &'a Expr>,
+    lets: Vec<usize>,
+}
+
+fn copy_ids(ids: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(ids.len());
+    out.extend_from_slice(ids);
+    out
 }
 
 impl<'a> Bindings<'a> {
     fn child(&self) -> Self {
         Self {
             values: self
+                .values
+                .iter()
+                .map(|(&name, &value)| (name, value))
+                .collect(),
+            init_values: self
+                .init_values
+                .iter()
+                .map(|(&name, &value)| (name, value))
+                .collect(),
+            writable: self.writable.iter().copied().collect(),
+            list_literals: self
+                .list_literals
+                .iter()
+                .map(|(&slot, &items)| (slot, items))
+                .collect(),
+            callbacks: self
+                .callbacks
+                .iter()
+                .map(|(&name, &body)| (name, body))
+                .collect(),
+            lets: copy_ids(&self.lets),
+        }
+    }
+
+    /// Child environment for a dynamic scope that mounts later against its
+    /// parent's live references rather than its parent's mount-time locals.
+    fn child_live(&self) -> Self {
+        Self {
+            values: self
+                .values
+                .iter()
+                .map(|(&name, &value)| (name, value))
+                .collect(),
+            init_values: self
                 .values
                 .iter()
                 .map(|(&name, &value)| (name, value))
@@ -45,31 +87,114 @@ impl<'a> Bindings<'a> {
                 .iter()
                 .map(|(&name, &body)| (name, body))
                 .collect(),
+            lets: copy_ids(&self.lets),
         }
     }
 }
 
+struct LetCode {
+    scope: usize,
+    local: String,
+    rhs_code: usize,
+    rhs_copy: bool,
+    narrowed: bool,
+}
+
+impl LetCode {
+    fn write_stmt(&self, out: &mut String, x: &Expressions<'_>, on_none: &str) {
+        let rhs = x.code_by_id(self.rhs_code);
+        if self.narrowed {
+            out.push_str("let Some(");
+            out.push_str(&self.local);
+            out.push_str(") = ");
+            if self.rhs_copy {
+                let _ = write!(out, "ByldCopy::byld_copy(&({rhs}))");
+            } else {
+                out.push_str(rhs);
+            }
+            let _ = writeln!(out, " else {{ {on_none} }};");
+        } else {
+            out.push_str("let ");
+            out.push_str(&self.local);
+            out.push_str(" = ");
+            if self.rhs_copy {
+                let _ = write!(out, "ByldCopy::byld_copy(&({rhs}))");
+            } else {
+                out.push_str(rhs);
+            }
+            out.push_str(";\n");
+        }
+    }
+}
+
+struct VarSlot {
+    field: String,
+    rust_ty: String,
+    local: String,
+}
+
+enum ScopeKind {
+    Root,
+    Branch,
+    Row {
+        iter_code: usize,
+        elem: Kind,
+        elem_ty: String,
+        sync_key: String,
+    },
+}
+
+struct ScopeNode {
+    parent: Option<usize>,
+    kind: ScopeKind,
+    vars: Vec<VarSlot>,
+    children: Vec<usize>,
+    own_lets: Vec<usize>,
+    init_stmts: String,
+    sync_body: String,
+    visit_body: String,
+}
+
+impl ScopeNode {
+    fn new(parent: Option<usize>, kind: ScopeKind) -> Self {
+        Self {
+            parent,
+            kind,
+            vars: Vec::new(),
+            children: Vec::new(),
+            own_lets: Vec::new(),
+            init_stmts: String::new(),
+            sync_body: String::new(),
+            visit_body: String::new(),
+        }
+    }
+}
+
+struct RowMeta {
+    label_site: usize,
+    key: String,
+}
+
 #[derive(Default)]
 struct Model {
-    integers: Vec<usize>,
-    fields: Vec<(String, String, usize)>,
-    actions: Vec<(Option<usize>, String)>,
-    rows: Vec<(usize, String)>,
-    sync_rows: String,
-    methods: String,
+    integers: Vec<String>,
+    fields: Vec<(String, String, String)>,
+    actions: Vec<(bool, String)>,
+    structs: String,
+    sync_fns: String,
+    root_children: Vec<(String, String)>,
+    root_child_inits: Vec<(String, String)>,
+    root_init: String,
+    sync_root: String,
     visit: String,
     colors: bool,
     sites: Vec<(&'static str, Span)>,
 }
 
-struct Row {
-    site: usize,
-    key: String,
-    label_site: usize,
-    source: Value,
-    elem: Kind,
-    slots: Vec<(String, usize)>,
-    interactive: bool,
+impl Model {
+    fn has_dynamic(&self) -> bool {
+        !self.root_children.is_empty()
+    }
 }
 
 struct Lower<'a> {
@@ -77,9 +202,13 @@ struct Lower<'a> {
     expressions: Expressions<'a>,
     model: Model,
     stack: Vec<&'a Symbol>,
-    dynamic: usize,
-    row: Option<Row>,
+    scopes: Vec<ScopeNode>,
+    cur_scope: usize,
+    lets: Vec<LetCode>,
+    rows_stack: Vec<RowMeta>,
     site: usize,
+    passive_tmp: usize,
+    passive_depth: usize,
 }
 
 /// Emit a standalone model and visitor with no platform dependency.
@@ -147,9 +276,13 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         expressions: Expressions::new(root, &program.desugared),
         model: Model::default(),
         stack: Vec::new(),
-        dynamic: 0,
-        row: None,
+        scopes: vec![ScopeNode::new(None, ScopeKind::Root)],
+        cur_scope: 0,
+        lets: Vec::new(),
+        rows_stack: Vec::new(),
         site: 0,
+        passive_tmp: 0,
+        passive_depth: 0,
     };
     lower
         .component(root, None, &Bindings::default())
@@ -164,6 +297,7 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
             );
             format!("{location}: error[aot]: {reason}")
         })?;
+    lower.finalize();
     Ok(lower)
 }
 
@@ -171,6 +305,285 @@ impl<'a> Lower<'a> {
     fn edition(&self) -> &'static str {
         let root = &self.program.views[0];
         root.editions.at(root.span).as_str()
+    }
+
+    fn ancestors(&self, scope: usize) -> Vec<usize> {
+        let mut chain = Vec::new();
+        let mut cur = Some(scope);
+        while let Some(id) = cur {
+            chain.push(id);
+            cur = self.scopes[id].parent;
+        }
+        chain.reverse();
+        chain
+    }
+
+    fn finalize(&mut self) {
+        if !self.model.fields.is_empty() {
+            let _ = writeln!(
+                self.model.structs,
+                "#[allow(dead_code)]\nstruct ByldVars0 {{"
+            );
+            for (name, ty, _) in &self.model.fields {
+                let _ = writeln!(self.model.structs, "    {name}: {ty},");
+            }
+            self.model.structs.push_str("}\n");
+        }
+        let root_children = std::mem::take(&mut self.scopes[0].children);
+        for child in root_children {
+            let (field, ty, init) = self.scope_field_desc(child);
+            self.model.root_children.push((field, ty));
+            self.model.root_child_inits.push((
+                match &self.scopes[child].kind {
+                    ScopeKind::Branch => format!("b_{child}"),
+                    ScopeKind::Row { .. } => format!("r_{child}"),
+                    ScopeKind::Root => unreachable!(),
+                },
+                init,
+            ));
+        }
+        self.model.root_init = std::mem::take(&mut self.scopes[0].init_stmts);
+        self.model.visit = std::mem::take(&mut self.scopes[0].visit_body);
+        if self.model.has_dynamic() {
+            let mut sync_root = String::new();
+            if !self.model.integers.is_empty() {
+                sync_root.push_str("let _rstate = &self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                sync_root.push_str("let _rvars = &self.vars;\n");
+            }
+            sync_root.push_str("let _next_token = &mut self.next_token;\n");
+            sync_root.push_str(&self.scopes[0].sync_body);
+            self.model.sync_root = sync_root;
+        }
+        // Emit structs and sync functions for all non-root scopes.
+        for id in 1..self.scopes.len() {
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(
+                    self.model.structs,
+                    "#[allow(dead_code)]\nstruct ByldVars{id} {{"
+                );
+                for var in &self.scopes[id].vars {
+                    let _ = writeln!(self.model.structs, "    {}: {},", var.field, var.rust_ty);
+                }
+                self.model.structs.push_str("}\n");
+            }
+            match &self.scopes[id].kind {
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        self.model.structs,
+                        "#[allow(dead_code)]\nstruct ByldBranch{id} {{\n    token: usize,"
+                    );
+                }
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        self.model.structs,
+                        "#[allow(dead_code)]\nstruct ByldRow{id} {{"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(self.model.structs, "    vars: ByldVars{id},");
+            }
+            for &child in &self.scopes[id].children {
+                let (field, ty, _) = self.scope_field_desc(child);
+                let _ = writeln!(self.model.structs, "    {field}: {ty},");
+            }
+            self.model.structs.push_str("}\n");
+        }
+    }
+
+    fn scope_field_desc(&self, id: usize) -> (String, String, String) {
+        match &self.scopes[id].kind {
+            ScopeKind::Branch => (
+                format!("b_{id}"),
+                format!("WhenState<ByldBranch{id}>"),
+                "WhenState::new()".to_owned(),
+            ),
+            ScopeKind::Row { .. } => (
+                format!("r_{id}"),
+                format!("Rows<ByldRow{id}>"),
+                "Rows::new()".to_owned(),
+            ),
+            ScopeKind::Root => unreachable!(),
+        }
+    }
+
+    fn scope_struct_init(&self, id: usize, with_token: bool) -> String {
+        let mut out = match &self.scopes[id].kind {
+            ScopeKind::Branch => format!("ByldBranch{id} {{"),
+            ScopeKind::Row { .. } => format!("ByldRow{id} {{"),
+            ScopeKind::Root => unreachable!(),
+        };
+        if with_token {
+            out.push_str(" token: _tok,");
+        }
+        if !self.scopes[id].vars.is_empty() {
+            let _ = write!(out, " vars: ByldVars{id} {{");
+            for var in &self.scopes[id].vars {
+                let _ = write!(out, " {}: {},", var.field, var.local);
+            }
+            out.push_str(" },");
+        }
+        for &child in &self.scopes[id].children {
+            let (field, _, init) = self.scope_field_desc(child);
+            let _ = write!(out, " {field}: {init},");
+        }
+        out.push_str(" }");
+        out
+    }
+
+    fn sync_call_args(&self, parent_scope: usize) -> String {
+        let mut args = String::from("_next_token");
+        if !self.model.integers.is_empty() {
+            args.push_str(", _rstate");
+        }
+        if !self.model.fields.is_empty() {
+            args.push_str(", _rvars");
+        }
+        for anc in self.ancestors(parent_scope) {
+            if anc == 0 {
+                continue;
+            }
+            if matches!(self.scopes[anc].kind, ScopeKind::Row { .. }) {
+                let _ = write!(args, ", _item_{anc}, _idx_{anc}");
+            }
+            if !self.scopes[anc].vars.is_empty() {
+                let _ = write!(args, ", _v{anc}");
+            }
+        }
+        args
+    }
+
+    fn sync_fn_params(&self, parent_scope: usize) -> String {
+        let mut params = String::from("_next_token: &mut usize");
+        if !self.model.integers.is_empty() {
+            let _ = write!(params, ", _rstate: &[i64; {}]", self.model.integers.len());
+        }
+        if !self.model.fields.is_empty() {
+            params.push_str(", _rvars: &ByldVars0");
+        }
+        for anc in self.ancestors(parent_scope) {
+            if anc == 0 {
+                continue;
+            }
+            if let ScopeKind::Row { elem_ty, .. } = &self.scopes[anc].kind {
+                let _ = write!(params, ", _item_{anc}: &{elem_ty}, _idx_{anc}: i64");
+            }
+            if !self.scopes[anc].vars.is_empty() {
+                let _ = write!(params, ", _v{anc}: &ByldVars{anc}");
+            }
+        }
+        params
+    }
+
+    fn emit_sync_branch(&mut self, id: usize, parent_scope: usize, parent_lets: &[usize]) {
+        let params = self.sync_fn_params(parent_scope);
+        let has_vars = !self.scopes[id].vars.is_empty();
+        let has_children = !self.scopes[id].children.is_empty();
+        let _ = writeln!(
+            self.model.sync_fns,
+            "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_branch: &mut WhenState<ByldBranch{id}>, {params}) {{"
+        );
+        if !self.scopes[id].init_stmts.is_empty() || has_children {
+            for &lid in parent_lets {
+                self.lets[lid].write_stmt(
+                    &mut self.model.sync_fns,
+                    &self.expressions,
+                    "unreachable!()",
+                );
+            }
+        }
+        let init_struct = self.scope_struct_init(id, true);
+        self.model.sync_fns.push_str(
+            "if _branch.state.is_none() {\nlet _tok = *_next_token;\n*_next_token += 1;\n",
+        );
+        self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
+        let _ = writeln!(
+            self.model.sync_fns,
+            "_branch.state = Some({init_struct});\n}}"
+        );
+        self.model.sync_fns.push_str("_branch.mounted = true;\n");
+        if has_children {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "if let Some(_s{id}) = _branch.state.as_mut() {{"
+            );
+            if has_vars {
+                let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
+            }
+            for &lid in &self.scopes[id].own_lets {
+                self.lets[lid].write_stmt(
+                    &mut self.model.sync_fns,
+                    &self.expressions,
+                    "unreachable!()",
+                );
+            }
+            self.model.sync_fns.push_str(&self.scopes[id].sync_body);
+            self.model.sync_fns.push_str("}\n");
+        }
+        self.model.sync_fns.push_str("}\n");
+    }
+
+    fn emit_sync_row(&mut self, id: usize, parent_scope: usize, parent_lets: &[usize]) {
+        let ScopeKind::Row {
+            iter_code,
+            sync_key,
+            ..
+        } = &self.scopes[id].kind
+        else {
+            unreachable!()
+        };
+        let params = self.sync_fn_params(parent_scope);
+        let has_vars = !self.scopes[id].vars.is_empty();
+        let has_children = !self.scopes[id].children.is_empty();
+        let _ = writeln!(
+            self.model.sync_fns,
+            "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_rows: &mut Rows<ByldRow{id}>, {params}) {{"
+        );
+        for &lid in parent_lets {
+            self.lets[lid].write_stmt(
+                &mut self.model.sync_fns,
+                &self.expressions,
+                "unreachable!()",
+            );
+        }
+        let _ = writeln!(
+            self.model.sync_fns,
+            "let _items_{id} = &({});",
+            self.expressions.code_by_id(*iter_code)
+        );
+        let init_struct = self.scope_struct_init(id, false);
+        let _ = writeln!(
+            self.model.sync_fns,
+            "_rows.sync(_next_token, _items_{id}, |item| {sync_key}, |_ri_{id}, _item_{id}| {{\nlet _idx_{id} = _ri_{id} as i64;"
+        );
+        self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
+        let _ = writeln!(self.model.sync_fns, "{init_struct}\n}});");
+        if has_children {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "for (ri_{id}, &(ii_{id}, _)) in _rows.visible.iter().enumerate() {{\nlet _s{id} = &mut _rows.state[ri_{id}];"
+            );
+            if has_vars {
+                let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
+            }
+            let _ = writeln!(
+                self.model.sync_fns,
+                "let _item_{id} = &_items_{id}[ii_{id}];\nlet _idx_{id} = ri_{id} as i64;"
+            );
+            for &lid in &self.scopes[id].own_lets {
+                self.lets[lid].write_stmt(
+                    &mut self.model.sync_fns,
+                    &self.expressions,
+                    "unreachable!()",
+                );
+            }
+            self.model.sync_fns.push_str(&self.scopes[id].sync_body);
+            self.model.sync_fns.push_str("}\n");
+        }
+        self.model.sync_fns.push_str("}\n");
     }
 
     fn component(
@@ -184,7 +597,10 @@ impl<'a> Lower<'a> {
         }
         self.stack.push(&view.name);
         self.model.sites.push(("view", view.span));
-        let mut env = Bindings::default();
+        let mut env = Bindings {
+            lets: copy_ids(&parent.lets),
+            ..Bindings::default()
+        };
         let args = call.map_or(&[][..], |el| el.content.as_slice());
         if args.len() > view.params.len() {
             return Err((view.span, "too many component arguments"));
@@ -212,7 +628,7 @@ impl<'a> Lower<'a> {
             {
                 ty.optional = true;
             }
-            let value = if let Some(arg) = arg {
+            let (value, init_value) = if let Some(arg) = arg {
                 if param.bind {
                     let Expr::Ident(name, _) = &arg.value else {
                         return Err((param.span, "expected a state binding"));
@@ -236,22 +652,33 @@ impl<'a> Lower<'a> {
                 {
                     env.list_literals.insert(val.code, items);
                 }
-                val
+                let init_val =
+                    self.expressions
+                        .compile_in(&arg.value, &parent.init_values, expected)?;
+                let init_val = self.expressions.coerce(init_val, expected);
+                (val, init_val)
             } else if let Some(default) = &param.default {
                 let val = self
                     .expressions
                     .compile_in(default, &env.values, expected)?;
-                self.expressions.coerce(val, expected)
+                let val = self.expressions.coerce(val, expected);
+                let init_val = self
+                    .expressions
+                    .compile_in(default, &env.init_values, expected)?;
+                let init_val = self.expressions.coerce(init_val, expected);
+                (val, init_val)
             } else if param.optional
                 && let Some(ty) = expected
             {
-                self.expressions.none(ty.kind)
+                let v = self.expressions.none(ty.kind);
+                (v, v)
             } else {
                 return Err((param.span, "missing component argument"));
             };
             self.expressions
                 .check_val_type(value, param.ty.as_ref(), param.optional)?;
             env.values.insert(&param.name, value);
+            env.init_values.insert(&param.name, init_value);
         }
         for member in &view.body {
             match member {
@@ -272,36 +699,97 @@ impl<'a> Lower<'a> {
                     env.callbacks.insert(name, body);
                 }
                 Member::Let { name, init, ty, .. } => {
-                    let expected = ty
-                        .as_ref()
-                        .map(|t| self.expressions.val_type_from_type(t))
-                        .transpose()?;
-                    let value = self.expressions.compile_in(init, &env.values, expected)?;
-                    let mut value = self.expressions.coerce(value, expected);
-                    self.expressions.check_val_type(value, ty.as_ref(), false)?;
-                    if self.row.is_none() {
-                        let id = self.model.methods.len();
-                        let ret_ty = self.expressions.rust_value_type(value.kind, value.optional);
-                        let is_opt = value.optional;
-                        let _ = writeln!(
-                            self.model.methods,
-                            "#[allow(dead_code)] fn computed_{id}(&self) -> {ret_ty} {{ {} }}",
-                            self.expressions.owned(value)
-                        );
-                        value = if is_opt {
-                            self.expressions
-                                .value_opt(value.kind, format!("self.computed_{id}()"))
-                        } else {
-                            self.expressions
-                                .value(value.kind, format!("self.computed_{id}()"))
-                        };
-                    }
-                    env.values.insert(name, value);
+                    self.bind_let(
+                        name,
+                        init,
+                        ty.as_ref(),
+                        &mut env,
+                        false,
+                        self.passive_depth == 0,
+                    )?;
                 }
                 _ => self.member(member, &env)?,
             }
         }
         self.stack.pop();
+        Ok(())
+    }
+
+    fn bind_let(
+        &mut self,
+        name: &'a Symbol,
+        init: &'a Expr,
+        ty: Option<&Type>,
+        env: &mut Bindings<'a>,
+        narrowed: bool,
+        in_dynamic_scope: bool,
+    ) -> Result<(), Failure> {
+        let expected = ty
+            .map(|t| self.expressions.val_type_from_type(t))
+            .transpose()?;
+        let value = self.expressions.compile_in(init, &env.values, expected)?;
+        let value = self.expressions.coerce(value, expected);
+        self.expressions.check_val_type(value, ty, false)?;
+        if value.kind == Kind::None {
+            return Err((init.span(), "none binding requires an optional type"));
+        }
+        let let_id = self.lets.len();
+        let local = format!("_l{let_id}");
+        let rhs_copy = value.place && self.expressions.needs_copy(value.kind);
+        if rhs_copy {
+            self.expressions.mark_traits();
+        }
+        let entry = LetCode {
+            scope: self.cur_scope,
+            local,
+            rhs_code: value.code,
+            rhs_copy,
+            narrowed,
+        };
+        entry.write_stmt(
+            &mut self.scopes[self.cur_scope].visit_body,
+            &self.expressions,
+            "unreachable!()",
+        );
+        let live_val = if value.optional && !narrowed {
+            self.expressions
+                .place_opt(value.kind, format!("_l{let_id}"))
+        } else {
+            self.expressions.place(value.kind, format!("_l{let_id}"))
+        };
+        env.writable.remove(name);
+        env.values.insert(name, live_val);
+        if in_dynamic_scope {
+            let init_val = self
+                .expressions
+                .compile_in(init, &env.init_values, expected)?;
+            let init_val = self.expressions.coerce(init_val, expected);
+            let init_local = format!("_il{let_id}");
+            let init_owned = self.expressions.owned(init_val);
+            if narrowed {
+                let _ = writeln!(
+                    self.scopes[self.cur_scope].init_stmts,
+                    "let Some({init_local}) = {init_owned} else {{ unreachable!() }};"
+                );
+            } else {
+                let _ = writeln!(
+                    self.scopes[self.cur_scope].init_stmts,
+                    "let {init_local} = {init_owned};"
+                );
+            }
+            let init_place = if init_val.optional && !narrowed {
+                self.expressions.place_opt(init_val.kind, init_local)
+            } else {
+                self.expressions.place(init_val.kind, init_local)
+            };
+            env.init_values.insert(name, init_place);
+            env.lets.push(let_id);
+            self.scopes[self.cur_scope].own_lets.push(let_id);
+        }
+        if let Expr::Array(items, _) = init {
+            env.list_literals.insert(live_val.code, items.as_slice());
+        }
+        self.lets.push(entry);
         Ok(())
     }
 
@@ -312,71 +800,86 @@ impl<'a> Lower<'a> {
         ty: Option<&Type>,
         env: &mut Bindings<'a>,
     ) -> Result<(), Failure> {
-        if self.dynamic != usize::from(self.row.is_some()) {
-            return Err((init.span(), "stateful components need a stable mount site"));
-        }
         self.model.sites.push(("state", init.span()));
-        let id = self.model.fields.len();
         let expected = ty
             .map(|t| self.expressions.val_type_from_type(t))
             .transpose()?;
-        let value = self.expressions.compile_in(init, &Scope::new(), expected)?;
+        let value = self
+            .expressions
+            .compile_in(init, &env.init_values, expected)?;
         let value = self.expressions.coerce(value, expected);
         if value.kind == Kind::None {
             return Err((init.span(), "none state requires an optional type"));
         }
         self.expressions.check_val_type(value, ty, false)?;
-        let slot_val = if let Some(row) = &mut self.row {
-            let slot = row.slots.len();
-            row.slots.push((
-                self.expressions.rust_value_type(value.kind, value.optional),
-                value.code,
-            ));
-            let place = format!("self.rows_{}.state[row_index].{slot}", row.site);
-            if value.optional {
-                self.expressions.place_opt(value.kind, place)
-            } else {
-                self.expressions.place(value.kind, place)
-            }
-        } else if value.kind == Kind::Int && !value.optional {
-            let slot = self.model.integers.len();
-            self.model.integers.push(value.code);
-            self.expressions
-                .place(value.kind, format!("self.state[{slot}]"))
-        } else if matches!(value.kind, Kind::List(_)) && !value.optional {
-            let field_name = format!("list_{id}");
-            let place = format!("self.{field_name}");
-            self.model.fields.push((
-                field_name,
-                self.expressions.rust_type(value.kind),
-                value.code,
-            ));
-            let slot_val = self.expressions.place(value.kind, place);
-            if let Expr::Array(items, _) = init {
-                env.list_literals.insert(slot_val.code, items.as_slice());
-            }
-            slot_val
+        let cur = self.cur_scope;
+        let rust_ty = self.expressions.rust_value_type(value.kind, value.optional);
+        let list_ty = if cur == 0 && matches!(value.kind, Kind::List(_)) && !value.optional {
+            Some(self.expressions.rust_type(value.kind))
         } else {
-            debug_assert!(!value.place);
-            self.model.fields.push((
-                format!("slot_{id}"),
-                self.expressions.rust_value_type(value.kind, value.optional),
-                value.code,
-            ));
-            let place = format!("self.slot_{id}");
-            if value.optional {
-                self.expressions.place_opt(value.kind, place)
-            } else {
-                self.expressions.place(value.kind, place)
-            }
+            None
         };
+        let owned = self.expressions.owned(value);
+        let (live_place, init_local) = if cur == 0 {
+            if value.kind == Kind::Int && !value.optional {
+                let slot = self.model.integers.len();
+                let local = format!("_iv_{slot}");
+                let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
+                self.model.integers.push(local);
+                (format!("_rstate[{slot}]"), format!("_iv_{slot}"))
+            } else if let Some(ty) = list_ty {
+                let id = self.model.fields.len();
+                let field_name = format!("f{id}");
+                let local = format!("_if_{id}");
+                let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
+                self.model.fields.push((field_name, ty, local));
+                (format!("_rvars.f{id}"), format!("_if_{id}"))
+            } else {
+                let id = self.model.fields.len();
+                let field_name = format!("f{id}");
+                let local = format!("_if_{id}");
+                let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
+                self.model.fields.push((field_name, rust_ty, local));
+                (format!("_rvars.f{id}"), format!("_if_{id}"))
+            }
+        } else {
+            let slot = self.scopes[cur].vars.len();
+            let field = format!("v{slot}");
+            let local = format!("_iv_{cur}_{slot}");
+            let _ = writeln!(self.scopes[cur].init_stmts, "let {local} = {owned};");
+            self.scopes[cur].vars.push(VarSlot {
+                field,
+                rust_ty,
+                local,
+            });
+            (format!("_v{cur}.v{slot}"), format!("_iv_{cur}_{slot}"))
+        };
+        let slot_val = if value.optional {
+            self.expressions.place_opt(value.kind, live_place)
+        } else {
+            self.expressions.place(value.kind, live_place)
+        };
+        let init_val = if value.optional {
+            self.expressions.place_opt(value.kind, init_local)
+        } else {
+            self.expressions.place(value.kind, init_local)
+        };
+        if matches!(value.kind, Kind::List(_))
+            && !value.optional
+            && let Expr::Array(items, _) = init
+        {
+            env.list_literals.insert(slot_val.code, items.as_slice());
+        }
         env.writable.insert(name);
         env.values.insert(name, slot_val);
+        env.init_values.insert(name, init_val);
         Ok(())
     }
 
     fn member(&mut self, member: &'a Member, env: &Bindings<'a>) -> Result<(), Failure> {
-        if self.model.sites.len() > 65536 || self.model.visit.len() > 8 * 1024 * 1024 {
+        if self.model.sites.len() > 65536
+            || self.scopes[self.cur_scope].visit_body.len() > 8 * 1024 * 1024
+        {
             return Err((member_span(member), "compiled view exceeds expansion limit"));
         }
         self.model.sites.push(("node", member_span(member)));
@@ -394,7 +897,7 @@ impl<'a> Lower<'a> {
                 }
                 let props = self.props(el, layout::Role::Spacer, env)?;
                 let _ = writeln!(
-                    self.model.visit,
+                    self.scopes[self.cur_scope].visit_body,
                     "send(Node::Spacer {{ props: &{props} }});"
                 );
             }
@@ -422,24 +925,7 @@ impl<'a> Lower<'a> {
                 els,
                 ..
             } => {
-                let test = self.expressions.compile_in(cond, &env.values, None)?;
-                if test.kind != Kind::Bool {
-                    return Err((cond.span(), "expected a Boolean condition"));
-                }
-                let test_code = self.expressions.code(test);
-                if test.optional {
-                    let _ = writeln!(self.model.visit, "if matches!({test_code}, Some(true)) {{");
-                } else {
-                    let _ = writeln!(self.model.visit, "if {test_code} {{");
-                }
-                self.dynamic += 1;
-                self.branch(then, env, Some(cond))?;
-                if let Some(other) = els {
-                    self.model.visit.push_str("} else {\n");
-                    self.branch(other, env, None)?;
-                }
-                self.dynamic -= 1;
-                self.model.visit.push_str("}\n");
+                self.lower_when(cond, then, els.as_deref(), env)?;
             }
             Member::For {
                 var,
@@ -448,128 +934,8 @@ impl<'a> Lower<'a> {
                 key: Some(key_expr),
                 body,
                 ..
-            } if self.row.is_none() => {
-                let iter_val = self.expressions.compile_in(iter, &env.values, None)?;
-                if iter_val.optional {
-                    return Err((iter.span(), "cannot iterate over an optional list"));
-                }
-                let Kind::List(elem_kind) = iter_val.kind else {
-                    return Err((iter.span(), "expected a list"));
-                };
-                let literal_items = if iter_val.place {
-                    env.list_literals.get(&iter_val.code).copied()
-                } else if let Expr::Array(items, _) = iter {
-                    Some(items.as_slice())
-                } else {
-                    None
-                };
-                let source = format!("({}).iter()", self.expressions.code(iter_val));
-                let row_key = match (elem_kind, key_expr) {
-                    (ElemKind::STR, Expr::Ident(key, _)) if key == var => {
-                        if let Some(items) = literal_items {
-                            check_scalar_literal_keys(items, elem_kind)?;
-                        }
-                        "Key::Str(item)".to_owned()
-                    }
-                    (ElemKind::INT, Expr::Ident(key, _)) if key == var => {
-                        if let Some(items) = literal_items {
-                            check_scalar_literal_keys(items, elem_kind)?;
-                        }
-                        "Key::Int(*item)".to_owned()
-                    }
-                    (
-                        ElemKind {
-                            base: ScalarKind::Record(rec_id),
-                            optional: false,
-                        },
-                        _,
-                    ) => {
-                        let path = field_path(key_expr, var)
-                            .ok_or((key_expr.span(), "expected a key field on the loop item"))?;
-                        let mut cur = Kind::Record(rec_id);
-                        let mut access = String::from("(*item)");
-                        for segment in &path {
-                            let Kind::Record(cur_id) = cur else {
-                                return Err((
-                                    key_expr.span(),
-                                    "expected a key field on the loop item",
-                                ));
-                            };
-                            let (idx, next) = self
-                                .expressions
-                                .record_field(cur_id, segment)
-                                .ok_or((key_expr.span(), "unknown record field"))?;
-                            let _ = write!(access, ".f{idx}");
-                            if next.optional {
-                                return Err((key_expr.span(), "loop key cannot be optional"));
-                            }
-                            cur = next.kind;
-                        }
-                        let row_key = match cur {
-                            Kind::Str => format!("Key::Str(&({access}))"),
-                            Kind::Int => format!("Key::Int({access})"),
-                            _ => {
-                                return Err((
-                                    key_expr.span(),
-                                    "loop key must be a Str or Int field",
-                                ));
-                            }
-                        };
-                        if let Some(items) = literal_items {
-                            check_record_literal_keys(items, &path, cur)?;
-                        }
-                        row_key
-                    }
-                    _ => {
-                        return Err((
-                            key_expr.span(),
-                            "loop key must be a Str or Int item or field",
-                        ));
-                    }
-                };
-                let mut nested = env.child();
-                let item_place = self.expressions.place(elem_kind.to_kind(), "*item");
-                nested.values.insert(var, item_place);
-                nested.writable.remove(var);
-                if let Some(index) = index {
-                    let idx_val = self.expressions.value(Kind::Int, "(index as i64)");
-                    nested.values.insert(index, idx_val);
-                    nested.writable.remove(index);
-                }
-                let site = self.model.sites.len();
-                let mut outer_visit = std::mem::take(&mut self.model.visit);
-                self.row = Some(Row {
-                    site,
-                    key: row_key,
-                    label_site: self.site,
-                    source: iter_val,
-                    elem: elem_kind.to_kind(),
-                    slots: Vec::new(),
-                    interactive: false,
-                });
-                self.dynamic += 1;
-                for child in body {
-                    self.member(child, &nested)?;
-                }
-                self.dynamic -= 1;
-                let Some(row) = self.row.take() else {
-                    unreachable!()
-                };
-                if row.interactive || !row.slots.is_empty() {
-                    self.mount_rows(&row);
-                    let _ = writeln!(
-                        outer_visit,
-                        "let _items_{site} = &({}); for (row_index, &(item_index, row_token)) in self.rows_{site}.visible.iter().enumerate() {{ let index = row_index; let item = &_items_{site}[item_index];",
-                        self.expressions.code(iter_val)
-                    );
-                } else if index.is_some() {
-                    let _ = writeln!(outer_visit, "for (index,item) in {source}.enumerate() {{");
-                } else {
-                    let _ = writeln!(outer_visit, "for item in {source} {{");
-                }
-                outer_visit.push_str(&self.model.visit);
-                outer_visit.push_str("}\n");
-                self.model.visit = outer_visit;
+            } => {
+                self.lower_for(var, index.as_ref(), iter, key_expr, body, env)?;
             }
             _ => {
                 return Err((
@@ -581,32 +947,162 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn mount_rows(&mut self, row: &Row) {
-        let mut ty = String::from("(");
-        let mut init = String::from("(");
-        for (field, code) in &row.slots {
-            let _ = write!(ty, "{field},");
-            let _ = write!(init, "{},", self.expressions.code_by_id(*code));
+    fn lower_when(
+        &mut self,
+        cond: &'a Expr,
+        then: &'a [Member],
+        els: Option<&'a [Member]>,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let test = self.expressions.compile_in(cond, &env.values, None)?;
+        if test.kind != Kind::Bool {
+            return Err((cond.span(), "expected a Boolean condition"));
         }
-        ty.push(')');
-        init.push(')');
-        self.model.rows.push((row.site, ty));
-        let _ = writeln!(
-            self.model.sync_rows,
-            "self.rows_{}.sync(&({}), |item| {}, || {init});",
-            row.site,
-            self.expressions.code(row.source),
-            row.key,
-        );
+        let test_code = self.expressions.code(test);
+        let cond_expr = if test.optional {
+            format!("matches!({test_code}, Some(true))")
+        } else {
+            format!("({test_code})")
+        };
+        let mut seen = HashSet::new();
+        let then_dyn = members_have_dynamic(then, &self.program.views, &mut seen);
+        seen.clear();
+        let els_dyn = els.is_some_and(|m| members_have_dynamic(m, &self.program.views, &mut seen));
+        let parent = self.cur_scope;
+        if !then_dyn && !els_dyn {
+            let _ = writeln!(self.scopes[parent].visit_body, "if {cond_expr} {{");
+            self.passive_branch(then, env, Some(cond))?;
+            if let Some(other) = els {
+                self.scopes[parent].visit_body.push_str("} else {\n");
+                self.passive_branch(other, env, None)?;
+            }
+            self.scopes[parent].visit_body.push_str("}\n");
+            return Ok(());
+        }
+        let parent_prefix = self.scope_child_prefix(parent);
+        let t_id = if then_dyn {
+            let id = self.scopes.len();
+            self.scopes
+                .push(ScopeNode::new(Some(parent), ScopeKind::Branch));
+            self.scopes[parent].children.push(id);
+            Some(id)
+        } else {
+            None
+        };
+        let e_id = if els_dyn {
+            let id = self.scopes.len();
+            self.scopes
+                .push(ScopeNode::new(Some(parent), ScopeKind::Branch));
+            self.scopes[parent].children.push(id);
+            Some(id)
+        } else {
+            None
+        };
+        let call_args = self.sync_call_args(parent);
+        let _ = writeln!(self.scopes[parent].sync_body, "if {cond_expr} {{");
+        if let Some(id) = t_id {
+            let _ = writeln!(
+                self.scopes[parent].sync_body,
+                "byld_sync_{id}(&mut {parent_prefix}b_{id}, {call_args});"
+            );
+        }
+        if let Some(id) = e_id {
+            let _ = writeln!(
+                self.scopes[parent].sync_body,
+                "{parent_prefix}b_{id}.mounted = false;"
+            );
+        }
+        self.scopes[parent].sync_body.push_str("} else {\n");
+        if let Some(id) = t_id {
+            let _ = writeln!(
+                self.scopes[parent].sync_body,
+                "{parent_prefix}b_{id}.mounted = false;"
+            );
+        }
+        if let Some(id) = e_id {
+            let _ = writeln!(
+                self.scopes[parent].sync_body,
+                "byld_sync_{id}(&mut {parent_prefix}b_{id}, {call_args});"
+            );
+        }
+        self.scopes[parent].sync_body.push_str("}\n");
+
+        // Lower `then`
+        let _ = writeln!(self.scopes[parent].visit_body, "if {cond_expr} {{");
+        if let Some(id) = t_id {
+            self.cur_scope = id;
+            let mut local = env.child_live();
+            self.branch_members(then, &mut local, Some(cond), true)?;
+            self.cur_scope = parent;
+            self.emit_sync_branch(id, parent, &env.lets);
+            let _ = writeln!(
+                self.scopes[parent].visit_body,
+                "if {parent_prefix}b_{id}.mounted && let Some(_s{id}) = &{parent_prefix}b_{id}.state {{"
+            );
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
+            }
+            let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
+            self.scopes[parent].visit_body.push_str(&body_visit);
+            self.scopes[parent].visit_body.push_str("}\n");
+        } else {
+            self.passive_branch(then, env, Some(cond))?;
+        }
+        // Lower `else`
+        if let Some(other) = els {
+            self.scopes[parent].visit_body.push_str("} else {\n");
+            if let Some(id) = e_id {
+                self.cur_scope = id;
+                let mut local = env.child_live();
+                self.branch_members(other, &mut local, None, true)?;
+                self.cur_scope = parent;
+                self.emit_sync_branch(id, parent, &env.lets);
+                let _ = writeln!(
+                    self.scopes[parent].visit_body,
+                    "if {parent_prefix}b_{id}.mounted && let Some(_s{id}) = &{parent_prefix}b_{id}.state {{"
+                );
+                if !self.scopes[id].vars.is_empty() {
+                    let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
+                }
+                let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
+                self.scopes[parent].visit_body.push_str(&body_visit);
+                self.scopes[parent].visit_body.push_str("}\n");
+            } else {
+                self.passive_branch(other, env, None)?;
+            }
+        }
+        self.scopes[parent].visit_body.push_str("}\n");
+        Ok(())
     }
 
-    fn branch(
+    fn scope_child_prefix(&self, scope: usize) -> String {
+        if scope == 0 {
+            "self.".to_owned()
+        } else {
+            format!("_s{scope}.")
+        }
+    }
+
+    fn passive_branch(
         &mut self,
         members: &'a [Member],
         env: &Bindings<'a>,
         guard: Option<&Expr>,
     ) -> Result<(), Failure> {
         let mut local = env.child();
+        self.passive_depth += 1;
+        let result = self.branch_members(members, &mut local, guard, false);
+        self.passive_depth -= 1;
+        result
+    }
+
+    fn branch_members(
+        &mut self,
+        members: &'a [Member],
+        local: &mut Bindings<'a>,
+        guard: Option<&Expr>,
+        in_dynamic_scope: bool,
+    ) -> Result<(), Failure> {
         for child in members {
             let Member::Let {
                 name,
@@ -615,43 +1111,225 @@ impl<'a> Lower<'a> {
                 span,
             } = child
             else {
-                self.member(child, &local)?;
+                self.member(child, local)?;
                 continue;
             };
-            let expected = ty
-                .as_ref()
-                .map(|ty| self.expressions.val_type_from_type(ty))
-                .transpose()?;
-            let value = self.expressions.compile_in(init, &local.values, expected)?;
-            let value = self.expressions.coerce(value, expected);
-            self.expressions.check_val_type(value, ty.as_ref(), false)?;
-            if value.kind == Kind::None {
-                return Err((init.span(), "none binding requires an optional type"));
-            }
-            let name_code = format!("_branch_{}", self.model.visit.len());
-            let narrowed = value.optional
-                && matches!(guard,
-                    Some(Expr::Binary { op: crate::parser::ast::BinOp::Ne, lhs, rhs, span: at })
-                        if at == span && lhs.span() == init.span()
-                            && matches!(rhs.as_ref(), Expr::Ident(word, _) if word.as_str() == "none")
-                );
-            let owned = self.expressions.owned(value);
-            if narrowed {
-                let _ = writeln!(
-                    self.model.visit,
-                    "let Some({name_code}) = {owned} else {{ unreachable!() }};"
-                );
-            } else {
-                let _ = writeln!(self.model.visit, "let {name_code} = {owned};");
-            }
-            let value = if value.optional && !narrowed {
-                self.expressions.place_opt(value.kind, name_code)
-            } else {
-                self.expressions.place(value.kind, name_code)
-            };
-            local.writable.remove(name);
-            local.values.insert(name, value);
+            let narrowed = matches!(guard,
+                Some(Expr::Binary { op: crate::parser::ast::BinOp::Ne, lhs, rhs, span: at })
+                    if at == span && lhs.span() == init.span()
+                        && matches!(rhs.as_ref(), Expr::Ident(word, _) if word.as_str() == "none")
+            );
+            self.bind_let(name, init, ty.as_ref(), local, narrowed, in_dynamic_scope)?;
         }
+        Ok(())
+    }
+
+    fn loop_key(
+        &mut self,
+        elem_kind: ElemKind,
+        key_expr: &'a Expr,
+        var: &Symbol,
+        literal_items: Option<&[Expr]>,
+        item_expr: &str,
+        check_literals: bool,
+    ) -> Result<String, Failure> {
+        match (elem_kind, key_expr) {
+            (ElemKind::STR, Expr::Ident(key, _)) if key == var => {
+                if check_literals && let Some(items) = literal_items {
+                    check_scalar_literal_keys(items, elem_kind)?;
+                }
+                Ok(format!("Key::Str({item_expr})"))
+            }
+            (ElemKind::INT, Expr::Ident(key, _)) if key == var => {
+                if check_literals && let Some(items) = literal_items {
+                    check_scalar_literal_keys(items, elem_kind)?;
+                }
+                Ok(format!("Key::Int(*({item_expr}))"))
+            }
+            (
+                ElemKind {
+                    base: ScalarKind::Record(rec_id),
+                    optional: false,
+                },
+                _,
+            ) => {
+                let path = field_path(key_expr, var)
+                    .ok_or((key_expr.span(), "expected a key field on the loop item"))?;
+                let mut cur = Kind::Record(rec_id);
+                let mut access = format!("(*({item_expr}))");
+                for segment in &path {
+                    let Kind::Record(cur_id) = cur else {
+                        return Err((key_expr.span(), "expected a key field on the loop item"));
+                    };
+                    let (idx, next) = self
+                        .expressions
+                        .record_field(cur_id, segment)
+                        .ok_or((key_expr.span(), "unknown record field"))?;
+                    let _ = write!(access, ".f{idx}");
+                    if next.optional {
+                        return Err((key_expr.span(), "loop key cannot be optional"));
+                    }
+                    cur = next.kind;
+                }
+                let row_key = match cur {
+                    Kind::Str => format!("Key::Str(&({access}))"),
+                    Kind::Int => format!("Key::Int({access})"),
+                    _ => {
+                        return Err((key_expr.span(), "loop key must be a Str or Int field"));
+                    }
+                };
+                if check_literals && let Some(items) = literal_items {
+                    check_record_literal_keys(items, &path, cur)?;
+                }
+                Ok(row_key)
+            }
+            _ => Err((
+                key_expr.span(),
+                "loop key must be a Str or Int item or field",
+            )),
+        }
+    }
+
+    fn lower_for(
+        &mut self,
+        var: &'a Symbol,
+        index: Option<&'a Symbol>,
+        iter: &'a Expr,
+        key_expr: &'a Expr,
+        body: &'a [Member],
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let iter_val = self.expressions.compile_in(iter, &env.values, None)?;
+        if iter_val.optional {
+            return Err((iter.span(), "cannot iterate over an optional list"));
+        }
+        let Kind::List(elem_kind) = iter_val.kind else {
+            return Err((iter.span(), "expected a list"));
+        };
+        let literal_items = if iter_val.place {
+            env.list_literals.get(&iter_val.code).copied()
+        } else if let Expr::Array(items, _) = iter {
+            Some(items.as_slice())
+        } else {
+            None
+        };
+        let mut seen = HashSet::new();
+        let row_dyn = members_have_dynamic(body, &self.program.views, &mut seen);
+        let parent = self.cur_scope;
+        let label_site = self.site;
+        let iter_code_id = iter_val.code;
+        if !row_dyn {
+            let tmp = self.passive_tmp;
+            self.passive_tmp += 1;
+            let item_name = format!("_pitem_{tmp}");
+            let idx_name = format!("_pidx_{tmp}");
+            let visit_key =
+                self.loop_key(elem_kind, key_expr, var, literal_items, &item_name, true)?;
+            let mut nested = env.child();
+            let item_place = self
+                .expressions
+                .place(elem_kind.to_kind(), format!("(*{item_name})"));
+            nested.values.insert(var, item_place);
+            nested.writable.remove(var);
+            if let Some(index) = index {
+                let idx_val = self
+                    .expressions
+                    .value(Kind::Int, format!("({idx_name} as i64)"));
+                nested.values.insert(index, idx_val);
+                nested.writable.remove(index);
+            }
+            if index.is_some() {
+                let _ = writeln!(
+                    self.scopes[parent].visit_body,
+                    "for ({idx_name}, {item_name}) in ({}).iter().enumerate() {{",
+                    self.expressions.code_by_id(iter_code_id)
+                );
+            } else {
+                let _ = writeln!(
+                    self.scopes[parent].visit_body,
+                    "for {item_name} in ({}).iter() {{",
+                    self.expressions.code_by_id(iter_code_id)
+                );
+            }
+            self.rows_stack.push(RowMeta {
+                label_site,
+                key: visit_key,
+            });
+            self.passive_depth += 1;
+            let mut result = Ok(());
+            for child in body {
+                if let Err(err) = self.member(child, &nested) {
+                    result = Err(err);
+                    break;
+                }
+            }
+            self.passive_depth -= 1;
+            self.rows_stack.pop();
+            result?;
+            self.scopes[parent].visit_body.push_str("}\n");
+            return Ok(());
+        }
+        let id = self.scopes.len();
+        let sync_key = self.loop_key(elem_kind, key_expr, var, literal_items, "item", true)?;
+        let item_name = format!("_item_{id}");
+        let visit_key =
+            self.loop_key(elem_kind, key_expr, var, literal_items, &item_name, false)?;
+        let elem_ty = self.expressions.rust_type(elem_kind.to_kind());
+        self.scopes.push(ScopeNode::new(
+            Some(parent),
+            ScopeKind::Row {
+                iter_code: iter_code_id,
+                elem: elem_kind.to_kind(),
+                elem_ty,
+                sync_key,
+            },
+        ));
+        self.scopes[parent].children.push(id);
+        let call_args = self.sync_call_args(parent);
+        let parent_prefix = self.scope_child_prefix(parent);
+        let _ = writeln!(
+            self.scopes[parent].sync_body,
+            "byld_sync_{id}(&mut {parent_prefix}r_{id}, {call_args});"
+        );
+        let mut nested = env.child_live();
+        let item_place = self
+            .expressions
+            .place(elem_kind.to_kind(), format!("(*_item_{id})"));
+        nested.values.insert(var, item_place);
+        nested.init_values.insert(var, item_place);
+        nested.writable.remove(var);
+        if let Some(index) = index {
+            let idx_val = self.expressions.value(Kind::Int, format!("_idx_{id}"));
+            nested.values.insert(index, idx_val);
+            nested.init_values.insert(index, idx_val);
+            nested.writable.remove(index);
+        }
+        self.cur_scope = id;
+        self.rows_stack.push(RowMeta {
+            label_site,
+            key: visit_key,
+        });
+        for child in body {
+            self.member(child, &nested)?;
+        }
+        self.rows_stack.pop();
+        self.cur_scope = parent;
+        self.emit_sync_row(id, parent, &env.lets);
+        let _ = writeln!(
+            self.scopes[parent].visit_body,
+            "let _items_{id} = &({});\nfor (ri_{id}, &(ii_{id}, _tok_{id})) in {parent_prefix}r_{id}.visible.iter().enumerate() {{\nlet _s{id} = &{parent_prefix}r_{id}.state[ri_{id}];",
+            self.expressions.code_by_id(iter_code_id)
+        );
+        if !self.scopes[id].vars.is_empty() {
+            let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
+        }
+        let _ = writeln!(
+            self.scopes[parent].visit_body,
+            "let _item_{id} = &_items_{id}[ii_{id}];\nlet _idx_{id} = ri_{id} as i64;"
+        );
+        let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
+        self.scopes[parent].visit_body.push_str(&body_visit);
+        self.scopes[parent].visit_body.push_str("}\n");
         Ok(())
     }
 
@@ -668,12 +1346,243 @@ impl<'a> Lower<'a> {
             _ => "Column",
         };
         let props = self.props(el, layout::Role::Container(shape), env)?;
-        let _ = writeln!(self.model.visit, "send(Node::Open {{ props: &{props} }});");
+        let _ = writeln!(
+            self.scopes[self.cur_scope].visit_body,
+            "send(Node::Open {{ props: &{props} }});"
+        );
         for child in &el.children {
             self.member(child, env)?;
         }
-        self.model.visit.push_str("send(Node::Close);\n");
+        self.scopes[self.cur_scope]
+            .visit_body
+            .push_str("send(Node::Close);\n");
         Ok(())
+    }
+
+    fn build_action_code(&mut self, body: &str, env: &Bindings<'a>) -> (bool, String) {
+        let cur = self.cur_scope;
+        if cur == 0 {
+            let mut out = String::new();
+            if !self.model.integers.is_empty() {
+                out.push_str("let _rstate = &mut self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                out.push_str("let _rvars = &mut self.vars;\n");
+            }
+            for &lid in &env.lets {
+                self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+            }
+            out.push_str(body);
+            return (false, out);
+        }
+        let chain = self.ancestors(cur);
+        // Phase 1: find the live mounted path matching `_token`.
+        let row_ids: Vec<usize> = chain
+            .iter()
+            .copied()
+            .filter(|&id| matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+            .collect();
+        let mut out = String::from("let mut _found = None;\n'search: {\n");
+        let mut closes = 0usize;
+        for (idx, &id) in chain.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            let is_last = idx + 1 == chain.len();
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "for (ri_{id}, &(ii_{id}, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
+                    );
+                    if is_last {
+                        out.push_str("if _tok_");
+                        let _ = write!(out, "{id} == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    } else {
+                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for _ in 0..closes {
+            out.push_str("}\n");
+        }
+        out.push_str("}\n");
+        out.push_str("let Some((");
+        for &rid in &row_ids {
+            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+        }
+        out.push_str(")) = _found else { return None; };\n");
+
+        // Phase 2: snapshot any referenced loop items BEFORE mutating state.
+        let mut needed: HashSet<usize> = HashSet::new();
+        for &rid in row_ids.iter().rev() {
+            let marker = format!("_item_{rid}");
+            let used = body.contains(&marker)
+                || env.lets.iter().any(|&lid| {
+                    self.expressions
+                        .code_by_id(self.lets[lid].rhs_code)
+                        .contains(&marker)
+                })
+                || row_ids.iter().any(|&other| {
+                    needed.contains(&other)
+                        && matches!(
+                            self.scopes[other].kind,
+                            ScopeKind::Row { iter_code, .. }
+                                if self.expressions.code_by_id(iter_code).contains(&marker)
+                        )
+                });
+            if used {
+                needed.insert(rid);
+            }
+        }
+        let snap_ids: Vec<usize> = row_ids
+            .iter()
+            .copied()
+            .filter(|rid| needed.contains(rid))
+            .collect();
+        if !snap_ids.is_empty() {
+            let need_copy: Vec<(usize, bool)> = snap_ids
+                .iter()
+                .map(|&rid| {
+                    let ScopeKind::Row { elem, .. } = self.scopes[rid].kind else {
+                        unreachable!()
+                    };
+                    let copy = self.expressions.needs_copy(elem);
+                    if copy {
+                        self.expressions.mark_traits();
+                    }
+                    (rid, copy)
+                })
+                .collect();
+            out.push_str("let (");
+            for &(rid, _) in &need_copy {
+                let _ = write!(out, "_snap_{rid}, ");
+            }
+            out.push_str(") = {\n");
+            if !self.model.integers.is_empty() {
+                out.push_str("let _rstate = &self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                out.push_str("let _rvars = &self.vars;\n");
+            }
+            for &id in &chain {
+                if id == 0 {
+                    for &lid in &env.lets {
+                        if self.lets[lid].scope == 0 {
+                            self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                        }
+                    }
+                    continue;
+                }
+                let parent = self.scopes[id].parent.unwrap_or(0);
+                let prefix = self.scope_child_prefix(parent);
+                match self.scopes[id].kind {
+                    ScopeKind::Row { iter_code, .. } => {
+                        let _ = writeln!(
+                            out,
+                            "let _items_{id} = &({});",
+                            self.expressions.code_by_id(iter_code)
+                        );
+                        let _ = writeln!(out, "let _item_{id} = &_items_{id}[ii_{id}];");
+                        let _ = writeln!(out, "let _idx_{id} = ri_{id} as i64;");
+                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                    }
+                    ScopeKind::Branch => {
+                        let _ = writeln!(
+                            out,
+                            "let Some(_s{id}) = &{prefix}b_{id}.state else {{ return None; }};"
+                        );
+                    }
+                    ScopeKind::Root => unreachable!(),
+                }
+                if !self.scopes[id].vars.is_empty() {
+                    let _ = writeln!(out, "let _v{id} = &_s{id}.vars;");
+                }
+                for &lid in &env.lets {
+                    if self.lets[lid].scope == id {
+                        self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                    }
+                }
+            }
+            out.push('(');
+            for &(rid, copy) in &need_copy {
+                if copy {
+                    let _ = write!(out, "ByldCopy::byld_copy(_item_{rid}), ");
+                } else {
+                    let _ = write!(out, "*_item_{rid}, ");
+                }
+            }
+            out.push_str(")\n};\n");
+        }
+
+        // Phase 3: disjoint mutable borrows along the scope path + action body.
+        if !self.model.integers.is_empty() {
+            out.push_str("let _rstate = &mut self.state;\n");
+        }
+        if !self.model.fields.is_empty() {
+            out.push_str("let _rvars = &mut self.vars;\n");
+        }
+        for &id in &chain {
+            if id == 0 {
+                for &lid in &env.lets {
+                    if self.lets[lid].scope == 0 {
+                        self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                    }
+                }
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(out, "let _s{id} = &mut {prefix}r_{id}.state[ri_{id}];");
+                    if needed.contains(&id) {
+                        let _ = writeln!(out, "let _item_{id} = &_snap_{id};");
+                    }
+                    let _ = writeln!(out, "let _idx_{id} = ri_{id} as i64;");
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_s{id}) = {prefix}b_{id}.state.as_mut() else {{ return None; }};"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(out, "let _v{id} = &mut _s{id}.vars;");
+            }
+            for &lid in &env.lets {
+                if self.lets[lid].scope == id {
+                    self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                }
+            }
+        }
+        out.push_str(body);
+        (true, out)
     }
 
     fn label(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
@@ -727,7 +1636,7 @@ impl<'a> Lower<'a> {
         let label = format!("format_args!({:?}, {args})", "{}".repeat(count));
         let node = match (el.name.as_str(), &el.action) {
             ("Text", None) => {
-                let row = self.row.as_ref().map_or_else(
+                let row = self.rows_stack.last().map_or_else(
                     || "None".into(),
                     |row| format!("Some(({},{}))", row.label_site, row.key),
                 );
@@ -735,36 +1644,18 @@ impl<'a> Lower<'a> {
             }
             ("Button", Some(action)) => {
                 let id = self.model.actions.len();
-                if self.row.is_some() && self.dynamic != 1 {
-                    return Err((el.span, "row actions need an unconditional mount site"));
-                }
-                let mut code = self.action(action, env, 0)?;
-                let row = self.row.as_mut().map(|row| {
-                    row.interactive = true;
-                    row.site
-                });
-                // The interpreter keeps the action's row input stable until
-                // reconciliation, even if the action writes the backing list.
-                if let Some(row) = &self.row
-                    && code.contains("*item")
-                {
-                    let source = self.expressions.code(row.source);
-                    let item = if self.expressions.needs_copy(row.elem) {
-                        self.expressions.mark_traits();
-                        format!(
-                            "ByldCopy::byld_copy(&({})[item_index])",
-                            self.expressions.code(row.source)
-                        )
-                    } else {
-                        format!("({source})[item_index]")
-                    };
-                    code = format!("let item = &({item}); {code}");
-                }
-                self.model.actions.push((row, code));
-                let action_id = if row.is_some() {
-                    format!("{id} + row_token * ACTION_COUNT")
-                } else {
+                let body = self.action(action, env, 0)?;
+                let (dynamic, code) = self.build_action_code(&body, env);
+                self.model.actions.push((dynamic, code));
+                let cur = self.cur_scope;
+                let action_id = if cur == 0 {
                     format!("{id}")
+                } else {
+                    match self.scopes[cur].kind {
+                        ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * ACTION_COUNT"),
+                        ScopeKind::Branch => format!("{id} + _s{cur}.token * ACTION_COUNT"),
+                        ScopeKind::Root => unreachable!(),
+                    }
                 };
                 format!("Node::Button {{ label: {label}, action: {action_id}, props: &{props} }}")
             }
@@ -775,10 +1666,47 @@ impl<'a> Lower<'a> {
                 ));
             }
         };
-        let _ = writeln!(self.model.visit, "send({node});");
+        let _ = writeln!(self.scopes[self.cur_scope].visit_body, "send({node});");
         self.site += 1;
         Ok(())
     }
+}
+
+fn members_have_dynamic<'a>(
+    members: &'a [Member],
+    views: &'a [ViewDecl],
+    seen: &mut HashSet<&'a Symbol>,
+) -> bool {
+    members.iter().any(|m| match m {
+        Member::Var { .. } => true,
+        Member::Element(el) => {
+            if el.name.as_str() == "Button" && el.action.is_some() {
+                return true;
+            }
+            if members_have_dynamic(&el.children, views, seen) {
+                return true;
+            }
+            if !matches!(
+                el.name.as_str(),
+                "Row" | "Column" | "Box" | "Spacer" | "Text" | "Button"
+            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
+                && seen.insert(&view.name)
+            {
+                let found = members_have_dynamic(&view.body, views, seen);
+                seen.remove(&view.name);
+                return found;
+            }
+            false
+        }
+        Member::When { then, els, .. } => {
+            members_have_dynamic(then, views, seen)
+                || els
+                    .as_deref()
+                    .is_some_and(|e| members_have_dynamic(e, views, seen))
+        }
+        Member::For { body, .. } => members_have_dynamic(body, views, seen),
+        _ => false,
+    })
 }
 
 fn field_path<'a>(mut expr: &'a Expr, var: &Symbol) -> Option<Vec<&'a str>> {

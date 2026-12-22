@@ -146,18 +146,34 @@ impl OwnedKey {
         }
     }
 }
+#[allow(dead_code)]
+struct WhenState<T> {
+    mounted: bool,
+    state: Option<T>,
+}
+#[allow(dead_code)]
+impl<T> WhenState<T> {
+    fn new() -> Self {
+        Self { mounted: false, state: None }
+    }
+}
 struct Rows<T> {
     keys: Vec<OwnedKey>,
     visible: Vec<(usize, usize)>,
     state: Vec<T>,
-    next_token: usize,
 }
 impl<T> Rows<T> {
     fn new() -> Self {
-        Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new(), next_token: 1 }
+        Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new() }
     }
 
-    fn sync<I>(&mut self, items: &[I], key: impl Fn(&I) -> Key<'_>, init: impl Fn() -> T) {
+    fn sync<I>(
+        &mut self,
+        next_token: &mut usize,
+        items: &[I],
+        key: impl Fn(&I) -> Key<'_>,
+        mut init: impl FnMut(usize, &I) -> T,
+    ) {
         if self.keys.len() == items.len()
             && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
         {
@@ -174,9 +190,10 @@ impl<T> Rows<T> {
             let key = key(item);
             if seen.insert(key) {
                 let (token, state) = previous.remove(&key).unwrap_or_else(|| {
-                    let token = self.next_token;
-                    self.next_token += 1;
-                    (token, init())
+                    let token = *next_token;
+                    *next_token += 1;
+                    let row_index = self.visible.len();
+                    (token, init(row_index, item))
                 });
                 self.visible.push((item_index, token));
                 self.state.push(state);
@@ -351,7 +368,7 @@ pub struct Update {
 pub type Str = std::borrow::Cow<'static, str>;
 ",
     );
-    if !model.rows.is_empty() {
+    if model.has_dynamic() {
         out.push_str(ROWS);
     }
     if !model.actions.is_empty() {
@@ -396,38 +413,50 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str(FORMAT_HELPER);
     }
     out.push_str(&lower.expressions.functions());
+    out.push_str(&model.structs);
+    out.push_str(&model.sync_fns);
     let _ = writeln!(
         out,
         "/// State for one mounted application.\n#[allow(dead_code)]\npub struct View {{ state: [i64; {}],",
         model.integers.len()
     );
-    for (name, ty, _) in &model.fields {
-        let _ = writeln!(out, "{name}: {ty},");
+    if !model.fields.is_empty() {
+        out.push_str("vars: ByldVars0,\n");
     }
-    for (site, ty) in &model.rows {
-        let _ = writeln!(out, "rows_{site}: Rows<{ty}>,");
+    if model.has_dynamic() {
+        out.push_str("next_token: usize,\n");
     }
-    out.push_str("}\n#[allow(unused_parens,clippy::derivable_impls)]\nimpl Default for View { fn default() -> Self {");
-    if !model.rows.is_empty() {
+    for (field, ty) in &model.root_children {
+        let _ = writeln!(out, "{field}: {ty},");
+    }
+    out.push_str("}\n#[allow(unused_parens,unused_variables,clippy::derivable_impls,clippy::double_parens,clippy::unreadable_literal,clippy::cast_precision_loss,clippy::cast_possible_truncation,clippy::needless_borrow,clippy::redundant_closure_call,clippy::used_underscore_binding,clippy::no_effect_underscore_binding)]\nimpl Default for View { fn default() -> Self {");
+    out.push_str(&model.root_init);
+    if model.has_dynamic() {
         out.push_str("let mut view = ");
     }
     out.push_str("Self { state: [");
-    for (i, &id) in model.integers.iter().enumerate() {
+    for (i, local) in model.integers.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        out.push_str(lower.expressions.code_by_id(id));
+        out.push_str(local);
     }
     out.push_str("],");
-    for (name, _, id) in &model.fields {
-        let code = lower.expressions.code_by_id(*id);
-        let _ = writeln!(out, "{name}: {code},");
+    if !model.fields.is_empty() {
+        out.push_str("vars: ByldVars0 {");
+        for (name, _, local) in &model.fields {
+            let _ = write!(out, " {name}: {local},");
+        }
+        out.push_str(" },");
     }
-    for (site, _) in &model.rows {
-        let _ = writeln!(out, "rows_{site}: Rows::new(),");
+    if model.has_dynamic() {
+        out.push_str("next_token: 1,");
+    }
+    for (field, init) in &model.root_child_inits {
+        let _ = writeln!(out, "{field}: {init},");
     }
     out.push('}');
-    if !model.rows.is_empty() {
+    if model.has_dynamic() {
         out.push_str("; view.sync_rows(); view");
     }
     out.push_str(
@@ -440,20 +469,25 @@ impl View {
     pub fn state(&self) -> &[i64] { &self.state }
     /// Visit the view tree in source order.
     // Preserve the exact round-trip representation of computed color channels.
-    #[allow(unused_mut,unused_variables,unused_assignments,clippy::double_parens,clippy::unreadable_literal,clippy::cast_precision_loss,clippy::cast_possible_truncation,clippy::needless_borrow,clippy::redundant_closure_call)]
+    #[allow(unused_mut,unused_variables,unused_assignments,clippy::double_parens,clippy::unreadable_literal,clippy::cast_precision_loss,clippy::cast_possible_truncation,clippy::needless_borrow,clippy::redundant_closure_call,clippy::used_underscore_binding,clippy::no_effect_underscore_binding)]
     pub fn visit(&self, mut send: impl FnMut(Node<'_>)) {
 ",
     );
+    if !model.integers.is_empty() {
+        out.push_str("let _rstate = &self.state;\n");
+    }
+    if !model.fields.is_empty() {
+        out.push_str("let _rvars = &self.vars;\n");
+    }
     out.push_str(&model.visit);
     out.push_str("}\n");
-    out.push_str(&model.methods);
-    if !model.rows.is_empty() {
-        let _ = writeln!(out, "fn sync_rows(&mut self) {{ {} }}", model.sync_rows);
+    if model.has_dynamic() {
+        let _ = writeln!(out, "fn sync_rows(&mut self) {{ {} }}", model.sync_root);
     }
     out.push_str(
         r"
     /// Apply a button action, returning None for an unknown ID.
-    #[allow(unused_mut, unused_variables)]
+    #[allow(unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
     pub fn tap(&mut self, action: usize) -> Option<Update> {
 ",
     );
@@ -461,18 +495,18 @@ impl View {
         out.push_str("let _ = action; None\n");
     } else {
         out.push_str("let mut update=Update { changed:false, overflow:None }; match action % ACTION_COUNT {\n");
-        for (id, (row, code)) in model.actions.iter().enumerate() {
-            if let Some(site) = row {
+        for (id, (dynamic, code)) in model.actions.iter().enumerate() {
+            if *dynamic {
                 let _ = writeln!(
                     out,
-                    "{id} => {{ let token = action / ACTION_COUNT; let (row_index, &(item_index, _)) = self.rows_{site}.visible.iter().enumerate().find(|(_, entry)| entry.1 == token)?; let index = row_index; {code} }}"
+                    "{id} => {{ let _token = action / ACTION_COUNT; {code} }}"
                 );
             } else {
                 let _ = writeln!(out, "{id} if action / ACTION_COUNT == 0 => {{ {code} }}");
             }
         }
         out.push_str("_=>return None, }");
-        if !model.rows.is_empty() {
+        if model.has_dynamic() {
             out.push_str("if update.changed { self.sync_rows(); }");
         }
         out.push_str("Some(update)\n");

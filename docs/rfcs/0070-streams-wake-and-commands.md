@@ -1,6 +1,6 @@
 # RFC-0070: Streams from Rust, cancellation, waking the app, and commands on an element
 
-- **Status:** Draft
+- **Status:** Accepted, amended by RFC-0080 (calls with no arms, `complete`)
 - **Author(s):** Briany4717
 - **Created:** 2026-12-07
 - **Last updated:** 2026-12-07

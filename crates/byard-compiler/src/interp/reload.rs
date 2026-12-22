@@ -227,6 +227,12 @@ impl<T> LatestWins<T> {
         let _ = self.tx.try_send(value);
     }
 
+    /// Whether nothing waits to be taken.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rx.is_empty()
+    }
+
     /// Takes the most recent value, if any (non-blocking).
     pub fn take(&self) -> Option<T> {
         self.rx.try_recv().ok()

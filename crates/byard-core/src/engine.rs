@@ -1756,6 +1756,12 @@ impl Engine {
         )
     }
 
+    /// Wakes the logic thread, for a host that changed something it reads
+    /// without queueing it, such as the window's size.
+    pub fn wake_logic(&self) {
+        self.relay.wake_logic();
+    }
+
     /// Spawns the logic thread and publishes the first frame synchronously.
     ///
     /// Must be called exactly once, after [`Engine::init`] and before the first

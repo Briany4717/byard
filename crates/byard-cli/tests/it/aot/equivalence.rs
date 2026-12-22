@@ -33,8 +33,10 @@ use std::path::{Path, PathBuf};
 use super::compare::{Entry, Source, Tally, directives, run};
 use crate::guide;
 
+/// Under [`guide::repo_root`], which [`from_root`] names a file from: on
+/// Windows a path written another way is not one of its files.
 fn suite_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/equivalence")
+    guide::repo_root().join("crates/byard-cli/tests/equivalence")
 }
 
 // ── The programs ────────────────────────────────────────────────────────────

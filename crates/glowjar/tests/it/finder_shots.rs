@@ -56,6 +56,7 @@ fn open_view(plan: Shot, view: &str) -> Shot {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn search_everywhere_draws_its_ranked_results() {
     let _gpu = crate::common::shot_turn();
     let png = picture("search-everywhere");
@@ -74,6 +75,7 @@ fn search_everywhere_draws_its_ranked_results() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn recent_locations_draws_the_places_with_their_lines() {
     let _gpu = crate::common::shot_turn();
     let png = picture("recent-locations");
@@ -85,6 +87,7 @@ fn recent_locations_draws_the_places_with_their_lines() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn the_code_view_keeps_the_blocks_of_its_first_line_at_the_top() {
     let _gpu = crate::common::shot_turn();
     let png = picture("sticky-lines");

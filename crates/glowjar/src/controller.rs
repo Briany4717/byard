@@ -203,6 +203,7 @@ impl Glowjar {
 
     /// Keeps `layout` for the project at `root`.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn save_layout(&self, root: String, layout: Layout) -> Result<(), Failure> {
         self.parts
             .shelf
@@ -212,6 +213,7 @@ impl Glowjar {
 
     /// Keeps the user's settings.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn save_settings(&self, settings: Settings) -> Result<(), Failure> {
         self.parts
             .shelf
@@ -222,6 +224,7 @@ impl Glowjar {
     /// Takes the project at `path` off the recent projects, and gives the
     /// list that is left.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn forget_recent(&self, path: String) -> Result<Vec<Recent>, Failure> {
         self.parts
             .shelf
@@ -245,6 +248,7 @@ impl Glowjar {
     /// id. With `trace`, the run writes a trace of every frame to a file in
     /// Glowjar's data folder, and the answer says where.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn run_app(&self, root: String, trace: bool) -> Result<Started, Failure> {
         let root = PathBuf::from(&root);
         let trace_file = trace.then(|| self.parts.shelf.trace_file(&root));
@@ -266,6 +270,7 @@ impl Glowjar {
 
     /// Asks the running app `pid` to stop. Only an app that is listed as
     /// running is asked, so a stale id never reaches another process.
+    #[byard(complete)]
     fn stop_app(&self, pid: i64) -> Result<(), Failure> {
         let listed = self.parts.apps.list();
         let pid = u32::try_from(pid)

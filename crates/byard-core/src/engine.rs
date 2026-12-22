@@ -1250,6 +1250,8 @@ impl Engine {
                 self.relay.renderer_wake(),
             ),
         );
+        gpu.encoder
+            .set_device_lost_waker(self.relay.renderer_wake());
         // Evicted persistent textures come back to the logic thread on this
         // channel, to the views that owned them (RFC-0069 §10a).
         gpu.encoder
@@ -1413,6 +1415,16 @@ impl Engine {
     /// Pushes an input event into the engine's logic queue.
     pub fn push_input(&self, event: InputEvent) {
         self.relay.push_input(event);
+    }
+
+    /// Whether the graphics device is gone, after which nothing is drawn. The
+    /// frame waker is called when it goes. A host that wants the program back
+    /// starts another engine.
+    #[must_use]
+    pub fn is_device_lost(&self) -> bool {
+        self.render
+            .as_ref()
+            .is_some_and(|render| render.gpu.encoder.is_device_lost())
     }
 
     /// A handle any thread can use to report that an image file changed on

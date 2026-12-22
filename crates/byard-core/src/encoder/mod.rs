@@ -77,6 +77,7 @@ pub mod canvas_fill;
 pub mod canvas_shape;
 pub mod clip_mask;
 pub mod decorated_box;
+mod device_loss;
 #[cfg(feature = "external-textures")]
 pub mod external_texture;
 mod frame_texture;
@@ -500,9 +501,8 @@ pub struct EncoderSubsystem {
     /// Detected backend capability for importing external textures.
     #[cfg(feature = "external-textures")]
     external_support: crate::render::ExternalSupport,
-    /// Set by `wgpu::Device::set_device_lost_callback` when the device is lost.
-    #[cfg(feature = "external-textures")]
-    device_lost: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the device is lost, and who is told.
+    device_lost: Arc<device_loss::DeviceLoss>,
     /// Producer notifications due when the latest encoded frame finishes.
     /// Delivered by `Queue::on_submitted_work_done` in `submit`.
     #[cfg(feature = "external-textures")]
@@ -1020,15 +1020,9 @@ impl EncoderSubsystem {
             let _ = store.save(key, &data);
         }
 
-        #[cfg(feature = "external-textures")]
-        let device_lost = {
-            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let cb_flag = Arc::clone(&flag);
-            device.set_device_lost_callback(move |_reason, _message| {
-                cb_flag.store(true, std::sync::atomic::Ordering::Release);
-            });
-            flag
-        };
+        let device_lost = Arc::new(device_loss::DeviceLoss::default());
+        let lost = Arc::clone(&device_lost);
+        device.set_device_lost_callback(move |_reason, _message| lost.happened());
         #[cfg(feature = "external-textures")]
         let external_support = crate::render::ExternalSupport::from_device(&device);
 
@@ -1054,7 +1048,6 @@ impl EncoderSubsystem {
             external_textures: external_texture::ExternalTextureStore::new(),
             #[cfg(feature = "external-textures")]
             external_support,
-            #[cfg(feature = "external-textures")]
             device_lost,
             #[cfg(feature = "external-textures")]
             pending_external_completions: Vec::new(),
@@ -1917,7 +1910,7 @@ impl EncoderSubsystem {
             #[cfg(feature = "external-textures")]
             {
                 self.external_textures.poll_pending(&self.queue);
-                if self.device_lost.load(std::sync::atomic::Ordering::Acquire) {
+                if self.is_device_lost() {
                     self.external_textures.handle_device_lost();
                 }
             }
@@ -2588,6 +2581,19 @@ impl EncoderSubsystem {
         self.external_textures.len()
     }
 
+    /// Whether the device is gone. Nothing drawn with it shows any more, and
+    /// everything it held has to be made again on another.
+    #[must_use]
+    pub fn is_device_lost(&self) -> bool {
+        self.device_lost.is_lost()
+    }
+
+    /// Calls `waker` when the device is lost, since no event of the host says
+    /// so. The first one installed stays.
+    pub fn set_device_lost_waker(&self, waker: crate::relay::FrameWaker) {
+        self.device_lost.tell(waker);
+    }
+
     /// Total GPU memory footprint of currently imported external textures.
     #[cfg(feature = "external-textures")]
     #[must_use]
@@ -2599,8 +2605,7 @@ impl EncoderSubsystem {
     /// reporting `on_texture_lost` notices (RFC-0069 §10b).
     #[cfg(feature = "external-textures")]
     pub fn notify_external_device_lost(&mut self) {
-        self.device_lost
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.device_lost.happened();
         self.external_textures.handle_device_lost();
         if let Some(tx) = &self.texture_lost_tx {
             self.external_textures.drain_lost(|id| {

@@ -195,6 +195,16 @@ pub(super) struct Value {
     /// `first`, `last`, `min`, `max`), matching the interpreter's `Value::Unit`
     /// fallback when absent.
     pub optional: bool,
+    /// The interpreter surely holds a decimal here. A `Float` without it may
+    /// be a whole number kept where a decimal is declared, whose arithmetic is
+    /// that of an `Int` unless the checker marked it as decimal.
+    pub decimal: bool,
+}
+
+impl Value {
+    pub fn with_decimal(self, decimal: bool) -> Self {
+        Self { decimal, ..self }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -292,6 +302,7 @@ impl<'a> Expressions<'a> {
             code: id,
             place: false,
             optional: false,
+            decimal: false,
         }
     }
 
@@ -303,6 +314,7 @@ impl<'a> Expressions<'a> {
             code: id,
             place: false,
             optional: true,
+            decimal: false,
         }
     }
 
@@ -314,6 +326,7 @@ impl<'a> Expressions<'a> {
             code: id,
             place: true,
             optional: false,
+            decimal: false,
         }
     }
 
@@ -329,6 +342,7 @@ impl<'a> Expressions<'a> {
             code: id,
             place: true,
             optional: true,
+            decimal: false,
         }
     }
 
@@ -396,7 +410,7 @@ impl<'a> Expressions<'a> {
         if exp.optional && !value.optional && value.kind == exp.kind {
             let owned = self.owned(value);
             let text = format!("Some({owned})");
-            return self.value_opt(value.kind, text);
+            return self.value_opt(value.kind, text).with_decimal(value.decimal);
         }
         value
     }
@@ -889,7 +903,9 @@ impl<'a> Expressions<'a> {
             Expr::IntLit(n, _) | Expr::DurationLit(n, _) => {
                 Ok(self.value(Kind::Int, format!("({n}_i64)")))
             }
-            Expr::FloatLit(f, _) => Ok(self.value(Kind::Float, float_literal(*f))),
+            Expr::FloatLit(f, _) => Ok(self
+                .value(Kind::Float, float_literal(*f))
+                .with_decimal(true)),
             Expr::StrLit(parts, _) => self.text(parts, scope),
             Expr::Array(items, span) => self.compile_array(items, *span, scope, expected),
             Expr::Index { base, index, span } => self.compile_index(base, index, *span, scope),
@@ -913,6 +929,7 @@ impl<'a> Expressions<'a> {
                             code: self.none(Kind::None).code,
                             place: false,
                             optional: true,
+                            decimal: false,
                         });
                     }
                     _ => {}
@@ -1004,7 +1021,7 @@ impl<'a> Expressions<'a> {
                     } else {
                         self.place(compiled.kind, var_name)
                     };
-                    local.insert(name, place_val);
+                    local.insert(name, place_val.with_decimal(compiled.decimal));
                 }
                 let tail_val = self.compile_in(tail, &local, expected)?;
                 let tail_val = self.coerce(tail_val, expected);
@@ -1014,11 +1031,12 @@ impl<'a> Expressions<'a> {
                 let mut code = format!("{{ {bindings}");
                 code.push_str(&self.owned(tail_val));
                 code.push_str(" }");
-                if tail_val.optional {
-                    Ok(self.value_opt(tail_val.kind, code))
+                let block = if tail_val.optional {
+                    self.value_opt(tail_val.kind, code)
                 } else {
-                    Ok(self.value(tail_val.kind, code))
-                }
+                    self.value(tail_val.kind, code)
+                };
+                Ok(block.with_decimal(tail_val.decimal))
             }
             Expr::Unary { op, rhs, .. } => {
                 let value = self.compile_in(rhs, scope, None)?;
@@ -1045,11 +1063,12 @@ impl<'a> Expressions<'a> {
                         }
                     }
                     (UnOp::Neg, Kind::Float) => {
-                        if value.optional {
-                            Ok(self.value_opt(Kind::Float, format!("({code}).map(|_v| -_v)")))
+                        let negated = if value.optional {
+                            self.value_opt(Kind::Float, format!("({code}).map(|_v| -_v)"))
                         } else {
-                            Ok(self.value(Kind::Float, format!("(-({code}))")))
-                        }
+                            self.value(Kind::Float, format!("(-({code}))"))
+                        };
+                        Ok(negated.with_decimal(value.decimal))
                     }
                     _ => Err(error),
                 }
@@ -1090,6 +1109,8 @@ impl<'a> Expressions<'a> {
                 } else {
                     self.compile_in(els, scope, no_exp)?
                 };
+                let surely = |value: Value| value.decimal || value.kind == Kind::None;
+                let decimal = surely(yes) && surely(no);
                 let (yes, no, any_opt, result_kind) = self.unify_branches(yes, no, error)?;
                 let mut text = String::from("(if ");
                 if cond_val.optional {
@@ -1106,11 +1127,12 @@ impl<'a> Expressions<'a> {
                     self.push_branch(&mut text, no, result_kind, any_opt);
                 }
                 text.push_str(" })");
-                if any_opt {
-                    Ok(self.value_opt(result_kind, text))
+                let chosen = if any_opt {
+                    self.value_opt(result_kind, text)
                 } else {
-                    Ok(self.value(result_kind, text))
-                }
+                    self.value(result_kind, text)
+                };
+                Ok(chosen.with_decimal(decimal))
             }
             Expr::Call { callee, args, span } => {
                 // `x?.trim()` runs the method only when `x` holds a value; no
@@ -1132,7 +1154,7 @@ impl<'a> Expressions<'a> {
                     };
                     let val = self.compile_in(&arg.value, scope, None)?;
                     return if val.kind.is_numeric() {
-                        Ok(self.widen(val, Some(Kind::Float)))
+                        Ok(self.widen(val, Some(Kind::Float)).with_decimal(true))
                     } else {
                         Err(error)
                     };
@@ -1305,6 +1327,7 @@ impl<'a> Expressions<'a> {
             if left.kind != right.kind {
                 return Err(error);
             }
+            let decimal = left.decimal && right.decimal;
             let mut text = String::from("(");
             text.push_str(&self.owned(left));
             if right.optional {
@@ -1314,11 +1337,12 @@ impl<'a> Expressions<'a> {
             }
             text.push_str(&self.owned(right));
             text.push(')');
-            return if right.optional {
-                Ok(self.value_opt(left.kind, text))
+            let chosen = if right.optional {
+                self.value_opt(left.kind, text)
             } else {
-                Ok(self.value(left.kind, text))
+                self.value(left.kind, text)
             };
+            return Ok(chosen.with_decimal(decimal));
         }
         let (mut left, mut right) = if matches!(op, BinOp::Eq | BinOp::Ne) {
             (
@@ -1402,8 +1426,17 @@ impl<'a> Expressions<'a> {
             && right.kind.is_numeric()
             && (left.kind == Kind::Float || right.kind == Kind::Float)
         {
+            let decimal = left.decimal || right.decimal;
             left = self.widen(left, Some(Kind::Float));
             right = self.widen(right, Some(Kind::Float));
+            // Two whole numbers kept as decimals divide as whole numbers, and
+            // have no `-0`. A sum comes out the same either way.
+            if !decimal && matches!(op, BinOp::Mul | BinOp::Div | BinOp::Rem) {
+                return Err((
+                    span,
+                    "whether this is whole number or decimal arithmetic is only known at run time: give one side a type with `let x: Float = …`, or write it as a decimal",
+                ));
+            }
             if matches!(
                 op,
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
@@ -1432,21 +1465,19 @@ impl<'a> Expressions<'a> {
                     } else {
                         ("Some(", ")")
                     };
-                    return Ok(self.value_opt(
-                        Kind::Float,
-                        format!(
-                            "match ({a_pre}{}{a_post}, {b_pre}{}{b_post}) {{ (Some(_a), Some(_b)) => Some({body}), _ => None }}",
-                            self.code(left),
-                            self.code(right),
-                        ),
-                    ));
+                    let text = format!(
+                        "match ({a_pre}{}{a_post}, {b_pre}{}{b_post}) {{ (Some(_a), Some(_b)) => Some({body}), _ => None }}",
+                        self.code(left),
+                        self.code(right),
+                    );
+                    return Ok(self.value_opt(Kind::Float, text).with_decimal(decimal));
                 }
                 let text = format!(
                     "{{ let _a: f64 = {}; let _b: f64 = {}; {body} }}",
                     self.code(left),
                     self.code(right)
                 );
-                return Ok(self.value(Kind::Float, text));
+                return Ok(self.value(Kind::Float, text).with_decimal(decimal));
             }
             if matches!(
                 op,
@@ -2354,7 +2385,7 @@ impl<'a> Expressions<'a> {
                 if !args.is_empty() {
                     return Err(err);
                 }
-                self.widen(base, Some(Kind::Float))
+                self.widen(base, Some(Kind::Float)).with_decimal(true)
             }
             (Kind::Str, "contains") => {
                 let [arg] = args else { return Err(err) };
@@ -2399,6 +2430,7 @@ impl<'a> Expressions<'a> {
                     let text = format!("byld_text_to_float(&({code}))");
                     self.value_opt(Kind::Float, text)
                 }
+                .with_decimal(true)
             }
             (Kind::Float, "round" | "floor" | "ceil") => {
                 if !args.is_empty() {
@@ -2441,6 +2473,7 @@ impl<'a> Expressions<'a> {
                     let text = format!("({code}).abs()");
                     self.value(Kind::Float, text)
                 }
+                .with_decimal(base.decimal)
             }
             (Kind::Int | Kind::Float, "sin" | "cos" | "sqrt") => {
                 if !args.is_empty() {
@@ -2455,6 +2488,7 @@ impl<'a> Expressions<'a> {
                     let text = format!("({wcode}).{method}()");
                     self.value(Kind::Float, text)
                 }
+                .with_decimal(true)
             }
             (Kind::Int | Kind::Float, "atan2") => {
                 let [arg] = args else { return Err(err) };
@@ -2465,7 +2499,7 @@ impl<'a> Expressions<'a> {
                 let lhs = self.widen(base, Some(Kind::Float));
                 let rhs = self.widen(other, Some(Kind::Float));
                 let text = format!("({}).atan2({})", self.codes[lhs.code], self.codes[rhs.code]);
-                self.value(Kind::Float, text)
+                self.value(Kind::Float, text).with_decimal(true)
             }
             (Kind::Int | Kind::Float, "min" | "max") => {
                 let [arg] = args else { return Err(err) };

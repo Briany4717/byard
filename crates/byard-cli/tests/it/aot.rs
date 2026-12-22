@@ -3859,3 +3859,64 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         );
     }
 }
+
+/// Prints every label of three turns, and presses the first button between
+/// them.
+const LABELS_HOST: &str = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 { assert!(view.tap(0).unwrap().changed); }
+        view.visit(|node| if let Node::Text { label, .. } | Node::Button { label, .. } = node {
+            println!("{label}");
+        });
+    }
+}
+"#;
+
+const DECIMALS: &str = r#"
+type Item = { id: Int, price: Float }
+let FIXED: List<Float> = [3, 5]
+View Main() {
+    var n = 1
+    var xs: List<Float> = [3]
+    var items: List<Item> = [{ id: 1, price: 3 }]
+    let top: Float = xs.max() ?? 0
+    Column {
+        Text("{n}")
+        Button("Go") => {
+            n += 2
+            xs = [n]
+            items = items.push({ id: n, price: n })
+        }
+        Text("{top / 2} {FIXED[0] / 2} {FIXED.max() / 2.0}")
+        for item in items key item.id { Text("{item.price / 2}") }
+        Text("{(xs.max() ?? 0) / 2.0} {(xs.max() ?? 0) + 1} {xs.max() - 1.5} {(xs.last() ?? 0) / 2}")
+    }
+}
+"#;
+
+#[test]
+fn whole_numbers_kept_as_decimals_divide_as_the_interpreter_divides_them() {
+    parity("decimals", DECIMALS, LABELS_HOST);
+    // `[n]` holds an `Int` the interpreter divides as one here, and a list
+    // that began with `1.5` holds decimals: which is known when it runs.
+    let project = Project::new("unsure-decimals");
+    for edition in ["2026", "2027"] {
+        for value in ["xs.max() / 2", "xs.min() % 2", "xs.max() * n"] {
+            let source = format!(
+                "View Main() {{\n var n = 3\n var xs: List<Float> = [1.5]\n Column {{\n Text(\"{{{value}}}\")\n Button(\"Go\") => xs = [n]\n }}\n}}\n"
+            );
+            let output = project.emit(edition, &source);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{value}");
+            assert!(output.stdout.is_empty(), "{value}");
+            assert!(
+                stderr.contains("only known at run time"),
+                "{value}\n{stderr}"
+            );
+        }
+    }
+}

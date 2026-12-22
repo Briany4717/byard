@@ -493,7 +493,12 @@ This backend still lacks grids, scroll views, stacks, recursive and
 uninstantiated generic types, contexts, maps, sets, lambda list methods (`map`, `filter`,
 `reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
 navigation, `nowUtc()`, async I/O, streams and multiple surfaces.
-Some list methods require concrete scalar or record elements. In a list
+Some list methods require concrete scalar or record elements. An `Int` kept in
+a list of `Float`s is multiplied and divided as a whole number where the checker
+does not know the type of the value read (`xs.max() / 2`), which only the
+running program can tell, so such an operation stops the build unless one side
+is surely a decimal: write `xs.max() / 2.0`, or name the value with its type,
+`let top: Float = xs.max() ?? 0`. In a list
 literal, write an expression that produces an absent item, such as
 `present ? value : none`. A bare `none` item is a text token in Byld.
 In edition 2027, write payload constructor fields in declaration order if

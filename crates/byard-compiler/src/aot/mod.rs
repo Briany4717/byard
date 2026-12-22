@@ -1059,7 +1059,8 @@ impl<'a> Lower<'a> {
             self.expressions.place(value.kind, format!("_l{let_id}"))
         };
         env.writable.remove(name);
-        env.values.insert(name, live_val);
+        env.values
+            .insert(name, live_val.with_decimal(value.decimal));
         if in_dynamic_scope {
             let init_val = self
                 .expressions

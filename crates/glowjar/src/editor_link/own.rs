@@ -18,6 +18,24 @@ use serde_json::json;
 /// the editor's: how the link tells its own server from an editor's.
 pub const CLIENT: &str = "Glowjar";
 
+/// The variable naming the directory a server's folder is made in, as
+/// [`byard_inspect_protocol::discovery_dir`] reads it: macOS has no
+/// `XDG_RUNTIME_DIR` and uses the user's temporary directory.
+const RUNTIME_VARIABLE: &str = if cfg!(windows) {
+    "LOCALAPPDATA"
+} else if cfg!(target_vendor = "apple") {
+    "TMPDIR"
+} else {
+    "XDG_RUNTIME_DIR"
+};
+
+/// The folder servers list themselves in, from that directory.
+pub(super) const UNDER_RUNTIME: &str = if cfg!(windows) {
+    "byard/run/lsp"
+} else {
+    "byard/lsp"
+};
+
 /// The server's program: `byld-lsp` beside Glowjar's own program, else on
 /// the `PATH`.
 #[must_use]
@@ -70,20 +88,14 @@ impl OwnServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         // A link reading another folder than the usual one (a test's) has
-        // the server write its file there: the folder is `byard/lsp` under
-        // the runtime directory.
+        // the server write its file there: the folder is [`UNDER_RUNTIME`]
+        // in the directory a variable names.
         if let Some(dir) =
             channel_dir.filter(|d| Some(d.to_path_buf()) != byld_channel::discovery::dir())
         {
-            if let Some(runtime) = dir.parent().and_then(Path::parent) {
-                // macOS has no `XDG_RUNTIME_DIR`: a server there uses the
-                // user's temporary directory.
-                let variable = if cfg!(target_vendor = "apple") {
-                    "TMPDIR"
-                } else {
-                    "XDG_RUNTIME_DIR"
-                };
-                command.env(variable, runtime);
+            let levels = Path::new(UNDER_RUNTIME).components().count();
+            if let Some(runtime) = dir.ancestors().nth(levels) {
+                command.env(RUNTIME_VARIABLE, runtime);
             }
         }
         let mut child = command.spawn()?;

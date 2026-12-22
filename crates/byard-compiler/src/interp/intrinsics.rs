@@ -771,10 +771,17 @@ impl Contract {
     }
 
     pub(crate) fn of(el: &ElementNode) -> Option<Self> {
-        el.declaration
-            .as_ref()
-            .map(|d| Self::Declared(std::sync::Arc::clone(d)))
-            .or_else(|| Self::linked(el.name.as_str()))
+        Self::resolve(el.name.as_str(), el.declaration.as_ref())
+    }
+
+    /// The contract of `name`, whose project declares `declaration`. A linked
+    /// view wins here too: it may have been registered after the project was
+    /// read.
+    pub(crate) fn resolve(
+        name: &str,
+        declaration: Option<&crate::resolve::ViewDeclaration>,
+    ) -> Option<Self> {
+        Self::linked(name).or_else(|| declaration.map(|d| Self::Declared(std::sync::Arc::clone(d))))
     }
 
     pub(crate) fn platform(&self) -> bool {
@@ -872,7 +879,9 @@ impl crate::resolve::NativeViewDecl {
 impl ElementNode {
     /// The element vocabulary in the project where it was parsed.
     pub fn intrinsic(&self) -> Option<Cow<'_, Intrinsic<'_>>> {
-        if let Some(declared) = &self.declaration {
+        if let Some(declared) = &self.declaration
+            && Contract::linked(self.name.as_str()).is_none()
+        {
             return Some(Cow::Owned(declared.intrinsic()));
         }
         Some(match lookup_shared(self.name.as_str())? {

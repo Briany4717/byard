@@ -131,10 +131,8 @@ impl Interpreter {
 
         let view = target.view.as_str().to_string();
         let method = field.as_str().to_string();
-        let Some(contract) = target
-            .declaration
-            .map(super::intrinsics::Contract::Declared)
-            .or_else(|| super::intrinsics::Contract::linked(&view))
+        let Some(contract) =
+            super::intrinsics::Contract::resolve(&view, target.declaration.as_ref())
         else {
             self.errors.push(CompileError::NotACommandTarget {
                 span: *field_span,

@@ -345,7 +345,7 @@ impl TelemetryMeter {
         if !self.on {
             self.restart(now);
         }
-        let reading = self.take(frame, now);
+        self.count(frame, now);
         let due = now.duration_since(self.last_sent) >= TELEMETRY_INTERVAL;
         if !due {
             return false;
@@ -353,7 +353,7 @@ impl TelemetryMeter {
         self.last_sent = now;
         channel.answer(Answer::Telemetry(Box::new(Reading {
             at_ms: clock_ms(),
-            telemetry: reading,
+            telemetry: self.reading(frame),
             frames: self.frames,
         })));
         self.frames.clear();
@@ -373,10 +373,11 @@ impl TelemetryMeter {
         self.last_sent = now.checked_sub(TELEMETRY_INTERVAL).unwrap_or(now);
     }
 
-    /// Counts the frame in, and gives its record.
-    fn take(&mut self, frame: &FrameInput<'_>, now: Instant) -> DevTelemetry {
-        let mut reading = dev::scopes(frame.logic, frame.render);
-        let work_us = u32::try_from(reading.work_ns / 1_000).unwrap_or(u32::MAX);
+    /// Counts the frame in. Every frame pays for this, so it works out only
+    /// what every frame adds to the next reading.
+    fn count(&mut self, frame: &FrameInput<'_>, now: Instant) {
+        let work_us =
+            u32::try_from(dev::work(frame.logic, frame.render) / 1_000).unwrap_or(u32::MAX);
         self.frames.push(work_us);
         self.spark.rotate_left(1);
         self.spark[SPARK_BARS - 1] = u16::try_from(work_us).unwrap_or(u16::MAX);
@@ -397,6 +398,11 @@ impl TelemetryMeter {
             self.fps_frames = 0;
             self.fps_since = now;
         }
+    }
+
+    /// The record of `frame`, the last one counted.
+    fn reading(&self, frame: &FrameInput<'_>) -> DevTelemetry {
+        let mut reading = dev::scopes(frame.logic, frame.render);
         let mask = if self.retained_seen >= 64 {
             u64::MAX
         } else {

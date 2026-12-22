@@ -78,15 +78,21 @@ fn a_folder_with_no_manifest_cannot_be_checked() {
 
 #[test]
 fn a_file_outside_the_project_has_no_tree_id() {
-    let root = Path::new("/home/ana/app");
+    // Absolute where the test runs: on Windows a path needs its drive.
+    let home = Path::new(if cfg!(windows) {
+        "C:/home/ana"
+    } else {
+        "/home/ana"
+    });
+    let root = &home.join("app");
     assert_eq!(
-        tree_id(Path::new("/home/ana/app/src/a.byd"), root).as_deref(),
+        tree_id(&home.join("app/src/a.byd"), root).as_deref(),
         Some("src/a.byd")
     );
     assert_eq!(
         tree_id(Path::new("src/a.byd"), root).as_deref(),
         Some("src/a.byd")
     );
-    assert_eq!(tree_id(Path::new("/home/ana/lib/a.byd"), root), None);
+    assert_eq!(tree_id(&home.join("lib/a.byd"), root), None);
     assert_eq!(tree_id(Path::new("../lib/a.byd"), root), None);
 }

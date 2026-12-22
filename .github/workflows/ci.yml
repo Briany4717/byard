@@ -42,6 +42,9 @@ jobs:
   check:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A test that hangs fails its job here, with its log, rather than holding
+    # a runner for GitHub's six hours. Windows, the slowest, takes 45 minutes.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -178,6 +181,7 @@ jobs:
   lint:
     name: Lint (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -289,6 +293,7 @@ jobs:
   budgets:
     name: Budgets
     runs-on: ubuntu-latest
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v5
@@ -459,6 +464,7 @@ jobs:
   vscode:
     name: VS Code extension
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: editors/vscode
@@ -496,6 +502,7 @@ jobs:
   webview:
     name: WebView (Arch Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     container:
       image: archlinux:latest
     env:

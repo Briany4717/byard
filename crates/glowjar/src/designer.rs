@@ -273,21 +273,30 @@ impl Designer {
 
     /// Reads the editor's buffers of the project at `root` against it, from
     /// now on, and draws those it has open already.
-    fn follow(&self, root: &Path) {
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    fn follow(&self, host: &PreviewHost, mut show: Show) {
+        if let Ok(root) = show.root.canonicalize() {
+            show.root = root;
+        }
+        let root = show.root.as_path();
         let mut shown = lock(&self.inner.shown);
-        if shown.as_deref() == Some(root.as_path()) {
+        if shown.as_deref() == Some(root) {
+            host.show(show);
             return;
         }
-        if let (Some(link), Ok(host)) = (&self.inner.link, &self.inner.host) {
-            for path in link.open_under(&root) {
-                let id = crate::editor_link::canvas::id_in(&root, &path);
+        if shown.is_some() {
+            self.inner.selection.reset_project();
+        }
+        let mut open = crate::canvas::project::Overlay::new();
+        if let Some(link) = &self.inner.link {
+            for path in link.open_under(root) {
+                let id = crate::editor_link::canvas::id_in(root, &path);
                 if let (Some(id), Some((_, text))) = (id, link.buffer(&path)) {
-                    host.draw_buffer(&id, Some(text));
+                    open.insert(id, text);
                 }
             }
         }
         *shown = Some(Arc::from(root));
+        host.show_with_buffers(show, open);
     }
 
     /// Asks the canvas to look at the files again, after an edit.
@@ -334,14 +343,16 @@ impl Designer {
         // The gestures the canvas's views end write with this project's
         // editor, so it is open before the first one.
         self.editor(&root);
-        self.follow(Path::new(&root));
-        self.running()?.show(Show {
-            root: PathBuf::from(root),
-            file,
-            variants,
-            matrix: (!matrix.is_empty()).then_some(matrix),
-            pinned,
-        });
+        self.follow(
+            self.running()?,
+            Show {
+                root: PathBuf::from(root),
+                file,
+                variants,
+                matrix: (!matrix.is_empty()).then_some(matrix),
+                pinned,
+            },
+        );
         Ok(())
     }
 
@@ -750,6 +761,36 @@ preview \"main\" #[size: (200, 100)] { Main() }
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn selection_and_pending_placement_belong_to_one_project() {
+        let designer = Designer::with_clipboard(Box::new(MemoryClipboard::new()));
+        let show = |root: &std::path::Path| {
+            designer
+                .show(
+                    root.to_string_lossy().into_owned(),
+                    "src/main.byd".into(),
+                    "own".into(),
+                    "light".into(),
+                    String::new(),
+                    Vec::new(),
+                )
+                .unwrap();
+        };
+        let first = project("first");
+        show(&first);
+        let selection = designer.selection();
+        selection.press("cell");
+        designer
+            .pick("Text".into(), "Text(\"placed\")".into())
+            .unwrap();
+        show(&first);
+        assert_eq!(selection.get().pressed, "cell");
+        assert!(selection.get().placing.is_some());
+        show(&project("second"));
+        assert_eq!(selection.get().pressed, "");
+        assert!(selection.get().placing.is_none());
     }
 
     #[test]

@@ -111,12 +111,8 @@ pub fn follow_editor(
     let host: Weak<PreviewHost> = Arc::downgrade(host);
     let selection: Weak<Selection> = Arc::downgrade(selection);
     link.subscribe(Arc::new(move |heard| {
-        let Some(root) = shown
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(Arc::clone)
-        else {
+        let current = shown.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(root) = current.as_deref() else {
             return;
         };
         let Some(host) = host.upgrade() else {
@@ -124,13 +120,13 @@ pub fn follow_editor(
         };
         match heard {
             Heard::Buffer { path, text } => {
-                if let Some(id) = id_in(&root, path) {
+                if let Some(id) = id_in(root, path) {
                     host.draw_buffer(&id, text.as_ref().map(Arc::clone));
                 }
             }
             Heard::Cursor { path, offset, .. } => {
                 if let Some(selection) = selection.upgrade() {
-                    select_at(&host, &selection, &root, path, *offset);
+                    select_at(&host, &selection, root, path, *offset);
                 }
             }
             Heard::Show { .. } | Heard::Status => {}

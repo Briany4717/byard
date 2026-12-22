@@ -53,7 +53,7 @@ pub struct Show {
 }
 
 enum Command {
-    Show(Show),
+    Show(Show, Overlay),
     FilesChanged,
     /// Draws `file` (by its id) with `text` in place of what is on disk, or
     /// with what is on disk again for `None`.
@@ -145,7 +145,11 @@ impl PreviewHost {
     /// Shows `show`: its file's previews, each in its variants, and the
     /// pinned ones.
     pub fn show(&self, show: Show) {
-        let _ = self.commands.send(Command::Show(show));
+        self.show_with_buffers(show, Overlay::new());
+    }
+
+    pub(crate) fn show_with_buffers(&self, show: Show, buffers: Overlay) {
+        let _ = self.commands.send(Command::Show(show, buffers));
     }
 
     /// Hands `events` to the live preview `cell`. Positions are in the
@@ -359,13 +363,20 @@ impl Planner {
             // the watcher reports three times is resolved once.
             let mut rebuild = false;
             let mut refresh = false;
-            for command in std::iter::once(first).chain(inbox.try_iter()) {
+            let mut commands = std::iter::once(first).chain(inbox.try_iter());
+            // Apply the new project's open buffers before any later edits.
+            let mut opening = Vec::new();
+            while let Some(command) = opening.pop().or_else(|| commands.next()) {
                 match command {
                     Command::Quit => return,
-                    Command::Show(show) => {
+                    Command::Show(show, buffers) => {
                         if self.show.as_ref().is_none_or(|s| s.root != show.root) {
                             self.open(&show.root);
                         }
+                        opening.extend(buffers.into_iter().map(|(file, text)| Command::Buffer {
+                            file,
+                            text: Some(text),
+                        }));
                         self.show = Some(show);
                         rebuild = true;
                     }
@@ -454,6 +465,7 @@ impl Planner {
             }
             self.placed.clear();
             self.texts.clear();
+            self.buffers.clear();
             lock(&self.out.forced).clear();
             *lock(&self.out.program) = None;
             self.out.publish_cells(&[], |state| {

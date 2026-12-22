@@ -120,6 +120,7 @@ fn taken(res: Result<(), ByardError>) -> bool {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn the_chapter_shows_glowjar_drawing_its_sample_on_the_canvas() {
     let _gpu = crate::common::shot_turn();
     let root = project("guide-canvas");
@@ -131,6 +132,7 @@ fn the_chapter_shows_glowjar_drawing_its_sample_on_the_canvas() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn the_chapter_shows_glowjar_attached_to_its_sample() {
     let _gpu = crate::common::shot_turn();
     let dir = scratch("guide-live");

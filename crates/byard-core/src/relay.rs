@@ -120,6 +120,7 @@ const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// The controller calls that have to end before the app does.
 #[derive(Default)]
 struct Calls {
+    reads: std::sync::OnceLock<tokio::sync::watch::Sender<bool>>,
     running: Mutex<usize>,
     ended: Condvar,
     /// A wait ran out of time: the next one does not wait again.
@@ -260,6 +261,14 @@ impl IoSender {
     #[must_use]
     pub fn wake_hub(&self) -> &Arc<WakeHub> {
         &self.wake_hub
+    }
+
+    /// Only readers subscribe. Quit can drop them even while writes drain.
+    pub(crate) fn on_exit(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.calls
+            .reads
+            .get_or_init(|| tokio::sync::watch::Sender::new(false))
+            .subscribe()
     }
 
     /// Counts one more call that the app has to see end before it quits.
@@ -1265,6 +1274,9 @@ impl Relay {
     /// A `Relay` does this as it is dropped; a host calls it itself when its
     /// process may end without dropping anything.
     pub fn finish_calls(&self) {
+        if let Some(reads) = self.calls.reads.get() {
+            reads.send_replace(true);
+        }
         if self.calls.gave_up.load(Ordering::Relaxed) {
             return;
         }

@@ -427,8 +427,9 @@ pub trait Controller: Send + Sync {
     /// Whether a call of `method` still running when its scope unmounts must
     /// run to its end (RFC-0070 §2). By default it is cancelled with the
     /// scope; answer `true` for a write that must not be cut short, marked
-    /// `#[byard(complete)]`. Not asked about a stream, which has no end to run
-    /// to: it always stops with its scope.
+    /// `#[byard(complete)]`. Those futures run one at a time in placement
+    /// order across all such methods of this controller. A stream always
+    /// stops with its scope.
     fn completes_on_unmount(&self, _method: &str) -> bool {
         false
     }
@@ -436,7 +437,7 @@ pub trait Controller: Send + Sync {
     /// Whether a call of `method` still running as the app quits may be cut
     /// off. By default it may not: the app waits for it, for a couple of
     /// seconds at most, since the call may be saving something. Answer `true`
-    /// for one that only reads, whose answer nobody would see.
+    /// for one that only reads, marked `#[byard(read)]`.
     fn abandoned_on_exit(&self, _method: &str) -> bool {
         false
     }
@@ -766,7 +767,8 @@ impl Dispatcher {
     /// does before its first `.await` is done before the next call's method
     /// begins, and from there on they overlap. A method that keeps its thread
     /// for long lets the next one begin all the same. Calls of two controllers
-    /// do not wait for each other.
+    /// do not wait for each other. A `complete` call waits for the previous
+    /// `complete` call to finish before joining this start order.
     ///
     /// Returns the handle whose drop **cancels** the call (RFC-0070 §2),
     /// unless the controller marked the method `complete`. The caller keeps it
@@ -807,17 +809,17 @@ impl Dispatcher {
         let tx = self.tx.clone();
         // Counted here, not in the task: a task the pool has not started yet
         // is asked for all the same.
-        let held = (!controller.abandoned_on_exit(method)).then(|| tx.hold_exit());
+        let held = (complete || !controller.abandoned_on_exit(method)).then(|| tx.hold_exit());
+        let quit = held.is_none().then(|| tx.on_exit());
         // Called here, on the logic thread, and not inside the task: tasks
         // start in whatever order the pool picks them up, so two calls made one
         // after the other could reach the controller the other way round. The
         // body of a macro-made method is in the future, so that is polled in
         // the same order.
         let call = caught::caught(method, || controller.invoke(method, args));
-        let place = self.place(id);
         let method = method.to_string();
         let timed = self.timed;
-        let task = self.handle.spawn(async move {
+        let run = move |place: order::Place| async move {
             // Timed from its turn, not from when it was placed: what it waited
             // for is the call before it.
             let clock = || timed.then(crate::telemetry::now_ns);
@@ -848,12 +850,17 @@ impl Dispatcher {
                 })),
                 None => tx.send(Box::new(reply)),
             };
-        });
+        };
         if complete {
-            CallHandle::detached()
-        } else {
-            CallHandle::aborting(task.abort_handle())
+            self.orders[id.0 as usize].write(&self.handle, run);
+            return CallHandle::detached();
         }
+        let work = run(self.place(id));
+        let task = match quit {
+            Some(quit) => self.handle.spawn(order::until_exit(quit, work)),
+            None => self.handle.spawn(work),
+        };
+        CallHandle::aborting(task.abort_handle())
     }
 
     /// Polls `method` on the controller at `id` as a stream, sending each item

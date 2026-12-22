@@ -322,6 +322,7 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
     let mut stream_arms = Vec::new();
     let mut stream_names: Vec<String> = Vec::new();
     let mut latest_names: Vec<String> = Vec::new();
+    let mut read_names = Vec::new();
     let mut complete_names: Vec<String> = Vec::new();
     let mut errors: Option<syn::Error> = None;
     // (name in Byld, name in Rust) of each method taken so far, to refuse two
@@ -375,6 +376,15 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             if attrs.latest {
                 latest_names.push(name_str.clone());
             }
+            if attrs.read {
+                refuse(
+                    &mut errors,
+                    syn::Error::new_spanned(
+                        ident,
+                        "`read` applies to a method that answers once. Streams already stop on exit",
+                    ),
+                );
+            }
             if attrs.complete {
                 let method = ident.unraw();
                 refuse(
@@ -405,9 +415,6 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
                     ),
                 );
             }
-            if attrs.complete {
-                complete_names.push(name_str.clone());
-            }
             let dispatch = dispatch(f, &params);
             let take = take_arguments(
                 &name_str,
@@ -425,6 +432,11 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
                     ::std::boxed::Box::pin(async move { #dispatch })
                 }
             });
+            if attrs.complete {
+                complete_names.push(name_str);
+            } else if attrs.read {
+                read_names.push(name_str);
+            }
         }
     }
 
@@ -452,6 +464,13 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
         quote! {
             fn latest_methods(&self) -> &'static [&'static str] {
                 &[#(#latest_names),*]
+            }
+        }
+    });
+    let abandoned_on_exit = (!read_names.is_empty()).then(|| {
+        quote! {
+            fn abandoned_on_exit(&self, method: &str) -> bool {
+                matches!(method, #(#read_names)|*)
             }
         }
     });
@@ -494,6 +513,7 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
 
             #stream_methods
             #latest_methods
+            #abandoned_on_exit
             #completes_on_unmount
 
             fn invoke(
@@ -783,6 +803,7 @@ struct MethodAttrs {
     latest: bool,
     /// Do not cancel it when its scope unmounts. Only for a one-shot method.
     complete: bool,
+    read: bool,
 }
 
 /// The name a view calls `f` by: its `#[byard(rename = "…")]`, or its Rust name
@@ -802,6 +823,13 @@ fn method_attrs(f: &syn::ImplItemFn) -> syn::Result<MethodAttrs> {
                 attrs.rename = Some(name.value());
                 return Ok(());
             }
+            if attrs.read || attrs.latest || attrs.complete {
+                return Err(meta.error("choose just one of `read`, `complete` and `latest`"));
+            }
+            if meta.path.is_ident("read") {
+                attrs.read = true;
+                return Ok(());
+            }
             if meta.path.is_ident("latest") {
                 attrs.latest = true;
                 return Ok(());
@@ -811,7 +839,7 @@ fn method_attrs(f: &syn::ImplItemFn) -> syn::Result<MethodAttrs> {
                 return Ok(());
             }
             Err(meta.error(
-                "unknown `byard` option; the options are `rename = \"…\"`, `latest` and `complete`",
+                "unknown `byard` option; the options are `rename = \"…\"`, `latest`, `read` and `complete`",
             ))
         })?;
     }
@@ -993,6 +1021,25 @@ mod tests {
     fn a_generic_method_is_refused() {
         let text = refusal(&parse_quote! { impl C { fn id<T>(&self, t: T) -> T { t } } });
         assert!(text.contains("cannot be generic"), "{text}");
+    }
+
+    #[test]
+    fn read_excludes_other_modes_and_streams() {
+        let text = refusal(&parse_quote! {
+            impl C {
+                #[byard(complete)]
+                #[byard(read)]
+                fn save(&self) {}
+            }
+        });
+        assert!(text.contains("choose just one"), "{text}");
+        let text = refusal(&parse_quote! {
+            impl C {
+                #[byard(read)]
+                fn watch(&self) -> impl byard::Stream<Item = i64> { ticks() }
+            }
+        });
+        assert!(text.contains("`read` applies"), "{text}");
     }
 
     #[test]

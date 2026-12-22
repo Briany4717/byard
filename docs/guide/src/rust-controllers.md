@@ -261,11 +261,25 @@ A stream that changes faster than the screen can show it needs only its newest v
 tick are coalesced to the last. Without it every item is kept, up to the queue bound, so
 a log or a chat loses nothing.
 
-A call belongs to its block as well: one with arms is cancelled when the block unmounts,
-at the `.await` it has got to, and one with no arms runs to its end. Mark a method
-`#[byard(complete)]` when it must never be cut short, for a write that has to finish. The
-mark is for methods that answer once. On a stream it is a compile error, because nothing
-could stop the stream then.
+## Reads and writes
+
+By default a call with arms is cancelled when its block unmounts, when `latest` at the
+same call site replaces it, or when the view reloads. Cancellation drops the future at
+its next suspension point. A call without arms keeps running when its block goes away,
+unless you used `latest`.
+
+For a method that answers once, you can make one of two promises.
+
+- Mark a lookup `#[byard(read)]` if it changes nothing. It follows the same cancellation
+  rules, and the app drops it on quit without waiting for the answer.
+- Mark a write `#[byard(complete)]` if it needs to finish. All such writes on one
+  controller run one at a time in the order the views called them, even across different
+  methods. If you save a note twice, the second save starts after the first finishes.
+  Unmounting, `latest` and reloading discard the answer but leave the write running or
+  waiting for its turn. Other calls and other controllers can still run.
+
+Both marks work in every edition. Neither applies to a stream. To know whether a write
+succeeded, read its `ok` arm. A write can still fail or run out of time on quit.
 
 ## What crosses
 
@@ -394,17 +408,19 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
 - **An error nobody handles is told.** A call with no `err` arm that fails is reported as
   [`ControllerCallFailed`](errors.md) at the call, whether it has an
   `ok` arm or no arms at all. Write `err e => {}` on one that may fail and does not matter.
-- **Calls to one controller start in the order they are written.** What a method does before its first
+- **Calls ready to run on one controller start in order.** What a method does before its first
   `.await`, all of it for a synchronous one, is done before the next call's method begins,
   so `notes.add("a")` and `notes.add("b")` in one action add in that order. From its first
   `.await` on, a call overlaps with the others. So does a method that breaks the first rule
-  and keeps its thread for more than 50 ms: the next call no longer waits for it. If two
-  long writes must not overlap, hold a lock for the whole of each. A stream starts in order
+  and keeps its thread for more than 50 ms: the next call no longer waits for it. A queued
+  `complete` call joins this order when the previous write finishes. A stream starts in order
   with its controller's calls, and what it does before its first `.await` or item counts. Two
   controllers do not wait for each other.
-- **Quitting waits.** A call still running when the app quits is given up to two seconds to
-  end, since it may be saving something. A controller written by hand can answer
-  `abandoned_on_exit` for the methods that only read.
+- **Quitting waits up to two seconds in total** for ordinary calls and `complete`
+  writes, including queued ones. Reads and streams get no such wait. A hand-written
+  controller can implement `abandoned_on_exit` for reads and `completes_on_unmount`
+  for writes. Put the work inside the returned future. The dispatcher still calls
+  `invoke` on the logic thread when the view places the call.
 - **A reply belongs to the logic thread.** The `ok` and `err` arms run there, so they may
   write any `var` of the view that made the call.
 - **Calling an unknown method is an error reply**, never a panic. Calling a method by its

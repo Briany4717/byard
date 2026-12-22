@@ -40,6 +40,7 @@
 //! A program that makes the checker or the interpreter panic is a failure of
 //! its case, named as such, whatever the case expected.
 
+use byard_compiler::resolve::ViewDeclaration;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -314,9 +315,12 @@ fn file_name(path: &Path) -> String {
 
 /// The packages a case declares, by name; any other is not in its
 /// `[dependencies]`.
-struct CasePackages<'a>(&'a [Package]);
+struct CasePackages<'a>(&'a [Package], Vec<ViewDeclaration>);
 
 impl PackageProvider for CasePackages<'_> {
+    fn declarations(&self) -> &[ViewDeclaration] {
+        &self.1
+    }
     fn package_files(&mut self, _: &str, package: &str) -> Result<Vec<SourceFile>, String> {
         self.0
             .iter()
@@ -365,7 +369,7 @@ fn resolve(
             name: "main.byd".to_string(),
             source: source.to_string(),
         }],
-        &mut CasePackages(packages),
+        &mut CasePackages(packages, web_view()),
         edition,
     )
 }
@@ -417,32 +421,22 @@ fn drawn(
     Some((texts.join(" | "), faults))
 }
 
-/// Declares the platform view the cases, the guide and the native comparison
-/// use, whose Rust is never linked here, as `byard check` reads it from
-/// `byard.toml` (RFC-0069 §Q8). The first declaration of a name holds for the
-/// whole process, so every test makes this one.
-pub(crate) fn declare_web_view() {
-    byard_core::render::platform::declare(
-        "WebView",
-        &[byard_core::render::registry::DeclaredProp {
-            name: "url".to_string(),
-            ty: byard_core::render::registry::NativePropType::Str,
-            layout: false,
-        }],
-        &["title".to_string()],
-        &[
-            byard_core::render::registry::DeclaredCommand {
-                name: "goBack".to_string(),
-                args: Vec::new(),
-                returns: None,
-            },
-            byard_core::render::registry::DeclaredCommand {
-                name: "find".to_string(),
-                args: vec![byard_core::render::registry::NativePropType::Str],
-                returns: None,
-            },
-        ],
-    );
+/// The platform view used in the reference programs.
+pub(crate) fn web_view() -> Vec<ViewDeclaration> {
+    byard_project::manifest::parse_platform_views(
+        &toml::from_str(
+            r#"
+        [platform_views.WebView]
+        url = "str"
+        events = ["title"]
+        [platform_views.WebView.commands]
+        goBack = { args = [] }
+        find = { args = ["str"] }
+    "#,
+        )
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 fn run(
@@ -453,7 +447,6 @@ fn run(
     edition: byard_compiler::edition::Edition,
 ) -> Outcome {
     register_probe();
-    declare_web_view();
     let program = resolve(source, packages, edition);
     let found = byard_project::check::check_program(&program, Theme::byard_base());
     let mut outcome = Outcome::default();

@@ -1153,71 +1153,6 @@ pub fn register<V: PlatformViewMeta>() -> bool {
     true
 }
 
-/// A platform view that stands in for one whose Rust is not linked into this
-/// program, so `byard check` and the editor can still read the declaration
-/// from `byard.toml` (RFC-0069 §2, §Q8).
-struct StandIn;
-
-impl NativeProps for StandIn {}
-
-impl PlatformView for StandIn {
-    fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
-        Ok(())
-    }
-}
-
-/// Declares a platform view by name, properties, events and commands for a
-/// tool that cannot link the Rust implementing it (RFC-0069 §Q8, RFC-0070
-/// §4): `byard check`, `byard dev` and the editor read `[platform_views]` from
-/// the manifest.
-///
-/// A name already registered is left alone and this returns `false`.
-pub fn declare(
-    name: &str,
-    props: &[crate::render::registry::DeclaredProp],
-    events: &[String],
-    commands: &[crate::render::registry::DeclaredCommand],
-) -> bool {
-    let Ok(mut registry) = REGISTRY.write() else {
-        return false;
-    };
-    if registry.iter().any(|e| e.info.name == name) {
-        return false;
-    }
-    let props: Vec<NativeProp> = props
-        .iter()
-        .map(|p| NativeProp {
-            name: Box::leak(p.name.clone().into_boxed_str()),
-            ty: p.ty,
-            layout: p.layout,
-        })
-        .collect();
-    let events: Vec<&'static str> = events
-        .iter()
-        .map(|event| &*Box::leak(event.clone().into_boxed_str()))
-        .collect();
-    let commands: Vec<super::registry::NativeCommand> = commands
-        .iter()
-        .map(|c| super::registry::NativeCommand {
-            name: Box::leak(c.name.clone().into_boxed_str()),
-            args: Box::leak(c.args.clone().into_boxed_slice()),
-            returns: c.returns,
-        })
-        .collect();
-    registry.push(Entry {
-        info: PlatformViewInfo {
-            name: Box::leak(name.to_string().into_boxed_str()),
-            props: Box::leak(props.into_boxed_slice()),
-            events: Box::leak(events.into_boxed_slice()),
-            commands: Box::leak(commands.into_boxed_slice()),
-        },
-        factory: || Box::new(StandIn),
-        #[cfg(feature = "platform-textures")]
-        texture: false,
-    });
-    true
-}
-
 /// The catalog entry registered under `name`, if any.
 #[must_use]
 pub fn info(name: &str) -> Option<PlatformViewInfo> {
@@ -1357,7 +1292,7 @@ pub fn event_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::registry::{DeclaredProp, NativePropType};
+    use crate::render::registry::NativePropType;
     use std::ptr::NonNull;
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> crate::frame::Rect {
@@ -1650,37 +1585,6 @@ mod tests {
         assert!(names().contains(&"PlatformRegisteredProbe"));
         assert!(create("PlatformRegisteredProbe").is_some());
         assert!(create("NothingRegistered").is_none());
-    }
-
-    #[test]
-    fn a_declared_view_stands_in_for_a_tool_that_cannot_link_its_rust() {
-        use crate::render::registry::DeclaredCommand;
-        let props = [DeclaredProp {
-            name: "url".into(),
-            ty: NativePropType::Str,
-            layout: false,
-        }];
-        let events = ["title".to_string()];
-        let commands = [DeclaredCommand {
-            name: "find".into(),
-            args: vec![NativePropType::Str],
-            returns: None,
-        }];
-        assert!(declare("PlatformDeclaredProbe", &props, &events, &commands));
-        assert!(!declare(
-            "PlatformDeclaredProbe",
-            &props,
-            &events,
-            &commands
-        ));
-        let info = info("PlatformDeclaredProbe").unwrap();
-        assert_eq!(info.props[0].name, "url");
-        assert_eq!(info.events, ["title"]);
-        assert_eq!(info.commands.len(), 1);
-        assert_eq!(info.commands[0].name, "find");
-        assert_eq!(info.commands[0].args, &[NativePropType::Str]);
-        assert_eq!(info.commands[0].returns, None);
-        assert!(create("PlatformDeclaredProbe").is_some());
     }
 
     #[test]

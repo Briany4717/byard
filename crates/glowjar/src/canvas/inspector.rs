@@ -326,7 +326,12 @@ impl Inspector {
                     Some((name.to_string(), path))
                 });
                 Some(Found {
-                    lock: super::flow::lock_reason(record, &element, kind),
+                    lock: super::flow::lock_reason(
+                        record,
+                        &element,
+                        kind,
+                        &program.program.declarations,
+                    ),
                     first: super::flow::first_copy(record, &element).map(|e| e.key),
                     enter,
                     element,
@@ -448,7 +453,12 @@ impl Inspector {
             }
         };
         let span = Span::new(found.element.span.start, found.element.span.end);
-        let element = match props::describe(&doc, span, &found.program.views) {
+        let element = match props::describe(
+            &doc,
+            span,
+            &found.program.views,
+            &found.program.program.declarations,
+        ) {
             Ok(element) => element,
             Err(e) => {
                 state.locked = e.to_string();
@@ -536,8 +546,13 @@ impl Inspector {
                     found.file
                 ))
             })?;
-        let element = props::describe(&doc, now.span, &found.program.views)
-            .map_err(|e| Refused::Nothing(e.to_string()))?;
+        let element = props::describe(
+            &doc,
+            now.span,
+            &found.program.views,
+            &found.program.program.declarations,
+        )
+        .map_err(|e| Refused::Nothing(e.to_string()))?;
         Ok((found.file, element, found.program))
     }
 

@@ -186,7 +186,7 @@ pub fn target(
             continue;
         }
         let kind = pick::kind_of(record, element);
-        let takes = intrinsics::lookup(kind)
+        let takes = intrinsics::lookup_in(&program.program.declarations, kind)
             .is_some_and(|entry| entry.children && !intrinsics::is_nav_container(kind))
             && !matches!(
                 kind,

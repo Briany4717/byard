@@ -29,6 +29,7 @@
 //! what it promises alone: a control that has left the screen no longer
 //! answers, and a screen that moved was announced as a change.
 
+use byard_compiler::resolve::ViewDeclaration;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
@@ -63,6 +64,7 @@ pub(super) enum Source {
     Path(PathBuf),
     /// One file's text.
     Text(String),
+    Sample(String, Vec<ViewDeclaration>),
 }
 
 /// One program of the corpus.
@@ -99,12 +101,16 @@ impl Entry {
                     .unwrap_or_else(|e| panic!("{}: {e}", self.name));
                 (program, manifest.theme)
             }
-            Source::Text(text) => {
+            Source::Text(text) | Source::Sample(text, _) => {
+                let views = match &self.source {
+                    Source::Sample(_, views) => views.as_slice(),
+                    _ => &[],
+                };
                 let file = SourceFile {
                     name: "main.byd".to_owned(),
                     source: text.to_owned(),
                 };
-                let program = resolve_program_in(vec![file], &mut NoPackages, edition);
+                let program = resolve_program_in(vec![file], &mut NoPackages(views), edition);
                 (program, Theme::byard_base())
             }
         }

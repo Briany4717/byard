@@ -265,16 +265,27 @@ impl Interpreter {
         &mut self,
         name: &str,
         span: crate::diagnostics::Span,
+        contract: std::rc::Rc<super::intrinsics::Contract>,
     ) -> usize {
         let slot = self.native_views.len();
         let id = byard_core::render::NativeViewId::new(self.next_native_view_id);
         self.next_native_view_id = self.next_native_view_id.wrapping_add(1);
-        if let Some(mut view) = byard_core::render::registry::create(name) {
+        let instance = match contract.as_ref() {
+            super::intrinsics::Contract::Declared(_) => {
+                Some(Box::new(byard_core::render::registry::StandIn)
+                    as Box<dyn byard_core::render::NativeView>)
+            }
+            super::intrinsics::Contract::Linked { .. } => {
+                byard_core::render::registry::create(name)
+            }
+        };
+        if let Some(mut view) = instance {
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             let wake = self.wake_hub.wake_for(&wake_slot);
             let cx = byard_core::render::AttachCtx::with_shared(&wake, &self.native_shared);
             view.attach(&cx);
             self.native_views.push(Some(NativeEntry {
+                contract,
                 view,
                 id,
                 wake_slot,
@@ -291,6 +302,7 @@ impl Interpreter {
             });
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             self.native_views.push(Some(NativeEntry {
+                contract,
                 view: Box::new(MissingNativeView),
                 id,
                 wake_slot,
@@ -308,10 +320,15 @@ impl Interpreter {
     /// to interpret, and an unknown one was already a compile error with a
     /// span before lowering ever reached here.
     pub(super) fn apply_native_props(&mut self, name: &str, slot: usize, attrs: &[Attr]) {
-        let Some(info) = byard_core::render::registry::info(name) else {
+        let Some(info) = self
+            .native_views
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|v| std::rc::Rc::clone(&v.contract))
+        else {
             return;
         };
-        for prop in info.props {
+        for prop in info.props() {
             let Some(attr) = attrs
                 .iter()
                 .find(|a| a.name.as_str() == prop.name && matches!(a.kind, AttrKind::Prop { .. }))

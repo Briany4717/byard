@@ -86,6 +86,7 @@ fn feed(app: &InspectedApp) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHa
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn glowjar_shows_the_frames_of_an_attached_app() {
     let _gpu = crate::common::shot_turn();
     let dir = scratch("shot-frames");

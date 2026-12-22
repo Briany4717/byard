@@ -40,6 +40,8 @@ pub mod detail;
 pub mod discovery;
 pub mod message;
 pub mod mirror;
+#[cfg(windows)]
+pub mod pipe;
 pub mod state;
 mod sys;
 pub mod telemetry;

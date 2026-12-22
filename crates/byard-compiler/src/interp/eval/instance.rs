@@ -782,8 +782,7 @@ impl Interpreter {
     /// Whether `el` is a user-`View` call: a name that resolves in the view
     /// table and is not an RFC-0005 intrinsic, which always wins.
     pub(super) fn is_user_view_call(&self, el: &ElementNode) -> bool {
-        super::intrinsics::lookup_shared(el.name.as_str()).is_none()
-            && self.view_table.contains(&el.name)
+        el.intrinsic().is_none() && self.view_table.contains(&el.name)
     }
 
     /// Expands a user-`View` call site into its instantiated subtree, spliced as

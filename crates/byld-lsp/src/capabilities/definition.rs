@@ -1,6 +1,7 @@
 //! Goto Definition capability for jumping to declarations of views, variables, parameters, and style rules.
 
-use byard_compiler::interp::intrinsics::lookup;
+use byard_compiler::interp::intrinsics::lookup_in;
+use byard_compiler::resolve::ViewDeclaration;
 use lsp_types::{GotoDefinitionResponse, Location, Position};
 
 use crate::semantic::symbols::{PackageIndex, qualified_target};
@@ -33,7 +34,11 @@ fn imported_view(index: &PackageIndex, pkg: &str, name: &str) -> Option<GotoDefi
 
 /// Handles a goto definition request.
 #[must_use]
-pub fn handle_definition(doc: &Document, pos: Position) -> Option<GotoDefinitionResponse> {
+pub fn handle_definition(
+    doc: &Document,
+    pos: Position,
+    declarations: &[ViewDeclaration],
+) -> Option<GotoDefinitionResponse> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
     if let Some(location) = super::controllers::definition(doc.view(), offset) {
         return Some(GotoDefinitionResponse::Scalar(location));
@@ -53,7 +58,7 @@ pub fn handle_definition(doc: &Document, pos: Position) -> Option<GotoDefinition
                 Some(pkg) => return imported_view(&index, &pkg, rest),
             }
         }
-        if lookup(&view_ref_name).is_some() {
+        if lookup_in(declarations, &view_ref_name).is_some() {
             return None;
         }
         if let Some(target_view) = doc

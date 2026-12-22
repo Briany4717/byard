@@ -475,13 +475,17 @@ impl Interpreter {
         reuse: bool,
     ) {
         use crate::parser::ast::Member;
-        fn scan(members: &[Member], names: &mut Vec<(Symbol, bool, Symbol)>, in_when: bool) {
+        fn scan<'a>(
+            members: &'a [Member],
+            names: &mut Vec<(&'a Symbol, bool, &'a crate::parser::ast::ElementNode)>,
+            in_when: bool,
+        ) {
             for member in members {
                 match member {
                     Member::Element(el) => {
                         if let Some(name) = &el.anchor_name {
-                            if !names.iter().any(|(n, _, _)| n == name) {
-                                names.push((name.clone(), in_when, el.name.clone()));
+                            if !names.iter().any(|(n, _, _)| *n == name) {
+                                names.push((name, in_when, el));
                             }
                         }
                         scan(&el.children, names, in_when);
@@ -513,7 +517,8 @@ impl Interpreter {
             self.command_targets
                 .entry(uid)
                 .or_insert(super::commands::CommandTarget {
-                    view: element,
+                    view: Symbol::intern(element.name.as_str()),
+                    declaration: element.declaration.as_ref().map(std::sync::Arc::clone),
                     slot: None,
                     generation: self.native_generation,
                 });

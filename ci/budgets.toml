@@ -64,8 +64,16 @@ first_frame_ms = 3000
 # platform views (about 110 KB); no new dependency reaches the binary, and the
 # opt-in panels and notifications are still dropped by the linker. The new
 # ceiling is that measured size plus 1%, rounded up.
+#
+# On 2026-12-22 the contract of a controller (RFC-0080) moved it to 25_398_496
+# bytes, 232_824 more. About 141 KB is the check an app makes as it starts, of
+# its Rust against the `controllers/*.json` its views were written for: reading
+# the files, the calls the views make, and what to say of a difference. A
+# release build makes it too, since views and program may be updated apart. The
+# rest is spread over the conversions of the values that cross. The new ceiling
+# is that measured size plus 1%, rounded up.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 25_270_000
+aura_weather_stripped_bytes = 25_660_000
 
 # Bytes of the stripped release `web-shell`: 25_388_432 bytes on 2026-12-15,
 # plus 10%, rounded up. Read by the `budgets` job in .github/workflows/ci.yml.
@@ -74,9 +82,13 @@ web_shell_stripped_bytes = 28_000_000
 # Bytes of the stripped release `glowjar` (G17): 27_853_184 bytes on Linux
 # on 2026-12-19, plus 5%, rounded up. Its views are read beside it, so this
 # is the Rust half: the engine, the compiler, the canvas and the clients of
-# the inspect protocol and the language server's channel. Read by the
-# `budgets` job in .github/workflows/ci.yml.
-glowjar_stripped_bytes = 29_250_000
+# the inspect protocol and the language server's channel.
+#
+# On 2026-12-22, with the contract of a controller, 29_361_408 bytes: the same
+# check as above, and about 93 KB of conversions for its controllers' many
+# records. The new ceiling is that measured size plus 1%, rounded up. Read by
+# the `budgets` job in .github/workflows/ci.yml.
+glowjar_stripped_bytes = 29_660_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

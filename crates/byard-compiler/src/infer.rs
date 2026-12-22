@@ -204,10 +204,11 @@ const BUILT_IN_CALLS: [&str; 8] = [
 /// a flag are not among them: `origin: center` and `wrap: none` are words.
 /// `false` for anything not known to: a view of the program (its arguments
 /// are checked as values already), a style block, a property nothing names.
-fn takes_only_a_value(element: &str, prop: &str) -> bool {
+fn takes_only_a_value(element: &crate::parser::ast::ElementNode, prop: &str) -> bool {
     // The catalogue holds the registered native views too, with their
     // properties' types mapped onto the same ones.
-    crate::interp::intrinsics::lookup_shared(element)
+    element
+        .intrinsic()
         .and_then(|intrinsic| intrinsic.property_type(prop))
         .is_some_and(only_values)
 }
@@ -2623,7 +2624,7 @@ impl Checker<'_> {
     /// misspelt name, not a colour called "prmary".
     fn check_attrs_of(
         &mut self,
-        element: Option<&str>,
+        element: Option<&crate::parser::ast::ElementNode>,
         attrs: &[crate::parser::ast::Attr],
     ) -> Vec<Ty> {
         let it = Symbol::intern("it");
@@ -2637,7 +2638,7 @@ impl Checker<'_> {
                 AttrKind::Prop {
                     value: Expr::ClassRef(..),
                 } if attr.name.as_str() == "style"
-                    || element.is_none_or(|e| !self.views.contains(&Symbol::intern(e))) =>
+                    || element.is_none_or(|e| !self.views.contains(&e.name)) =>
                 {
                     Ty::Unknown
                 }
@@ -2655,7 +2656,7 @@ impl Checker<'_> {
                     Ty::Unknown
                 }
                 AttrKind::Prop { value } => {
-                    if element.is_some_and(|e| self.views.contains(&Symbol::intern(e))) {
+                    if element.is_some_and(|e| self.views.contains(&e.name)) {
                         // Words stay words (`align_self: center`).
                         let was = std::mem::replace(&mut self.strict, false);
                         let ty = self.check_value_for(value, true);
@@ -3254,7 +3255,7 @@ impl Checker<'_> {
                         self.read_as_it_is(&arg.value, ty)
                     });
                 }
-                tys.extend(self.check_attrs_of(Some(el.name.as_str()), &el.attrs));
+                tys.extend(self.check_attrs_of(Some(el), &el.attrs));
                 if !is_view && el.name.as_str() == crate::menus::MENU_ITEM {
                     for attr in &el.attrs {
                         if attr.name.as_str() == "shortcut"

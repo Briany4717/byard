@@ -3,6 +3,7 @@
 use byard_compiler::Symbol;
 use byard_compiler::infer::{Inference, Ty};
 use byard_compiler::interp::intrinsics;
+use byard_compiler::resolve::ViewDeclaration;
 use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
 
 use crate::semantic::symbols::{PackageIndex, qualified_target};
@@ -11,7 +12,11 @@ use crate::syntax::ast_utils::{HoverTarget, find_hover_target, span_contains};
 
 /// Handles a hover request at a specific document position.
 #[must_use]
-pub fn handle_hover(doc: &Document, pos: Position) -> Option<Hover> {
+pub fn handle_hover(
+    doc: &Document,
+    pos: Position,
+    declarations: &[ViewDeclaration],
+) -> Option<Hover> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
     if let Some(value) = super::controllers::hover(doc.view(), offset) {
         return Some(Hover {
@@ -56,17 +61,19 @@ pub fn handle_hover(doc: &Document, pos: Position) -> Option<Hover> {
         HoverTarget::Intrinsic { name } if name.contains('.') => qualified_hover_docs(doc, &name)?,
         // An element of the engine, or a view of this file, with what its
         // `///` comment says.
-        HoverTarget::Intrinsic { name } => intrinsic_hover_docs(&name).or_else(|| {
-            doc.parsed
-                .views
-                .iter()
-                .find(|v| v.name.as_str() == name)
-                .map(|v| byard_compiler::doc::view(&doc.content, v))
-        })?,
+        HoverTarget::Intrinsic { name } => {
+            intrinsic_hover_docs(declarations, &name).or_else(|| {
+                doc.parsed
+                    .views
+                    .iter()
+                    .find(|v| v.name.as_str() == name)
+                    .map(|v| byard_compiler::doc::view(&doc.content, v))
+            })?
+        }
         HoverTarget::Attribute {
             element_name,
             attr_name,
-        } => attribute_hover_docs(&element_name, &attr_name)?,
+        } => attribute_hover_docs(declarations, &element_name, &attr_name)?,
         HoverTarget::VarIdent { name, .. } => binding_hover_docs(doc, offset, &name)
             .unwrap_or_else(|| var_hover_docs(&name, &doc.inference)),
     };
@@ -292,8 +299,8 @@ fn type_text(ty: &byard_compiler::parser::ast::Type) -> String {
 }
 
 /// The catalogue entry of the intrinsic `name` (RFC-0005), as Markdown.
-pub(crate) fn intrinsic_hover_docs(name: &str) -> Option<String> {
-    let info = intrinsics::lookup(name)?;
+pub(crate) fn intrinsic_hover_docs(declarations: &[ViewDeclaration], name: &str) -> Option<String> {
+    let info = intrinsics::lookup_in(declarations, name)?;
     let mut doc = format!("### Intrinsic `{name}`\n\n");
     if info.children {
         doc.push_str("- **Children**: Yes (expects `{ ... }`)\n");
@@ -321,8 +328,12 @@ pub(crate) fn intrinsic_hover_docs(name: &str) -> Option<String> {
     Some(doc)
 }
 
-fn attribute_hover_docs(element_name: &str, attr_name: &str) -> Option<String> {
-    let info = intrinsics::lookup(element_name)?;
+fn attribute_hover_docs(
+    declarations: &[ViewDeclaration],
+    element_name: &str,
+    attr_name: &str,
+) -> Option<String> {
+    let info = intrinsics::lookup_in(declarations, element_name)?;
     let mut doc = format!("### Attribute `{attr_name}` on `{element_name}`\n\n");
     if let Some(prop_ty) = info.property_type(attr_name) {
         doc.push_str(&format!("Type: Property (`{prop_ty:?}`)\n"));

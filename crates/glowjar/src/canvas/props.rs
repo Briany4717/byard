@@ -16,6 +16,7 @@ use byard_compiler::interp::theme::Theme;
 use byard_compiler::parser::ast::{
     Arg, AttrKind, ElementNode, Expr, Member, StrPart, Type, UnOp, ViewDecl,
 };
+use byard_compiler::resolve::ViewDeclaration;
 
 /// The section of the panel an attribute is listed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -169,7 +170,12 @@ pub fn node_at(doc: &Document, span: Span) -> Option<NodeRef> {
 /// # Errors
 ///
 /// [`Unfound::NoElement`] when no element of the file is written there.
-pub fn describe(doc: &Document, span: Span, views: &[ViewDecl]) -> Result<Element, Unfound> {
+pub fn describe(
+    doc: &Document,
+    span: Span,
+    views: &[ViewDecl],
+    declarations: &[ViewDeclaration],
+) -> Result<Element, Unfound> {
     let node = node_at(doc, span).ok_or(Unfound::NoElement)?;
     let Some(Member::Element(el)) = doc.member(&node.path) else {
         return Err(Unfound::NoElement);
@@ -183,7 +189,7 @@ pub fn describe(doc: &Document, span: Span, views: &[ViewDecl]) -> Result<Elemen
         .find(|v| v.name == node.path.view)
         .and_then(theme_alias);
     let name = el.name.as_str().to_string();
-    let (intrinsic, props) = match intrinsics::lookup(&name) {
+    let (intrinsic, props) = match intrinsics::lookup_in(declarations, &name) {
         Some(entry) => (true, intrinsic_props(el, &entry, source, theme.as_deref())),
         None => (
             false,
@@ -313,7 +319,7 @@ fn intrinsic_props(
             whole: is_whole(entry.property_type(name)),
         });
     }
-    let mut unset: Vec<(&'static str, PropType)> = entry
+    let mut unset: Vec<(&str, PropType)> = entry
         .properties()
         .filter(|(name, _)| !el.attrs.iter().any(|a| a.name.as_str() == *name))
         .collect();
@@ -354,7 +360,7 @@ fn event_props(el: &ElementNode, entry: &intrinsics::Intrinsic, source: &str) ->
             whole: false,
         });
     }
-    let mut events: Vec<&'static str> = entry
+    let mut events: Vec<&str> = entry
         .events()
         .filter(|name| !el.attrs.iter().any(|a| a.name.as_str() == *name))
         .collect();
@@ -622,7 +628,7 @@ enum Tone { calm, loud }
         }
         let span = doc.node(&node).unwrap().span;
         let views = parse(CARD).views;
-        describe(doc, span, &views).unwrap()
+        describe(doc, span, &views, &[]).unwrap()
     }
 
     fn prop<'e>(element: &'e Element, name: &str) -> &'e Prop {

@@ -94,8 +94,6 @@ impl ProjectFiles {
             .collect();
         // A tool that cannot link the app's Rust still knows the elements it
         // declares, so a program that uses them means what it says.
-        byard_project::deps::declare_native_views(&manifest);
-        byard_project::deps::declare_platform_views(&manifest);
         Ok(Self { manifest, files })
     }
 

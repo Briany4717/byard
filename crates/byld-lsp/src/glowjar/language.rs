@@ -40,47 +40,56 @@ pub fn answer(
     documents: &DocumentStore,
     projects: &ProjectCache,
 ) -> Option<Result<Value, Refusal>> {
-    let answered =
-        match method {
-            Completion::METHOD => {
-                params::<lsp_types::CompletionParams>(method, value).and_then(|p| {
-                    let at = p.text_document_position;
-                    result(documents.get(&at.text_document.uri).and_then(|doc| {
-                        capabilities::completion::handle_completion(&doc, at.position)
-                    }))
-                })
-            }
-            HoverRequest::METHOD => params::<lsp_types::HoverParams>(method, value).and_then(|p| {
+    let answered = match method {
+        Completion::METHOD => params::<lsp_types::CompletionParams>(method, value).and_then(|p| {
+            let at = p.text_document_position;
+            result(documents.get(&at.text_document.uri).and_then(|doc| {
+                capabilities::completion::handle_completion(
+                    &doc,
+                    at.position,
+                    &projects.views_of(&doc),
+                )
+            }))
+        }),
+        HoverRequest::METHOD => params::<lsp_types::HoverParams>(method, value).and_then(|p| {
+            let at = p.text_document_position_params;
+            result(documents.get(&at.text_document.uri).and_then(|doc| {
+                capabilities::hover::handle_hover(&doc, at.position, &projects.views_of(&doc))
+            }))
+        }),
+        GotoDefinition::METHOD => params::<lsp_types::GotoDefinitionParams>(method, value)
+            .and_then(|p| {
                 let at = p.text_document_position_params;
+                result(documents.get(&at.text_document.uri).and_then(|doc| {
+                    capabilities::definition::handle_definition(
+                        &doc,
+                        at.position,
+                        &projects.views_of(&doc),
+                    )
+                }))
+            }),
+        SignatureHelpRequest::METHOD => params::<lsp_types::SignatureHelpParams>(method, value)
+            .and_then(|p| {
+                let at = p.text_document_position_params;
+                result(documents.get(&at.text_document.uri).and_then(|doc| {
+                    let workspace = projects.workspace(&doc, documents);
+                    capabilities::signature_help::handle_signature_help(
+                        &workspace,
+                        at.position,
+                        &projects.views_of(&doc),
+                    )
+                }))
+            }),
+        Formatting::METHOD => params::<lsp_types::DocumentFormattingParams>(method, value)
+            .and_then(|p| {
                 result(
-                    documents
-                        .get(&at.text_document.uri)
-                        .and_then(|doc| capabilities::hover::handle_hover(&doc, at.position)),
+                    documents.get(&p.text_document.uri).and_then(|doc| {
+                        capabilities::formatting::handle_formatting(&doc, &p.options)
+                    }),
                 )
             }),
-            GotoDefinition::METHOD => params::<lsp_types::GotoDefinitionParams>(method, value)
-                .and_then(|p| {
-                    let at = p.text_document_position_params;
-                    result(documents.get(&at.text_document.uri).and_then(|doc| {
-                        capabilities::definition::handle_definition(&doc, at.position)
-                    }))
-                }),
-            SignatureHelpRequest::METHOD => params::<lsp_types::SignatureHelpParams>(method, value)
-                .and_then(|p| {
-                    let at = p.text_document_position_params;
-                    result(documents.get(&at.text_document.uri).and_then(|doc| {
-                        let workspace = projects.workspace(&doc, documents);
-                        capabilities::signature_help::handle_signature_help(&workspace, at.position)
-                    }))
-                }),
-            Formatting::METHOD => params::<lsp_types::DocumentFormattingParams>(method, value)
-                .and_then(|p| {
-                    result(documents.get(&p.text_document.uri).and_then(|doc| {
-                        capabilities::formatting::handle_formatting(&doc, &p.options)
-                    }))
-                }),
-            _ => return None,
-        };
+        _ => return None,
+    };
     Some(answered)
 }
 

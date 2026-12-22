@@ -757,6 +757,8 @@ impl RouteKind {
 /// An element: `IDENT ("(" content ")")? attr_block? ("{" children "}" | "=>" action)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementNode {
+    /// The manifest contract when no Rust implementation is linked.
+    pub declaration: Option<crate::resolve::ViewDeclaration>,
     /// Intrinsic (`Column`, `Text`, …) or user-`View` name.
     pub name: Symbol,
     /// Positional `(...)` content (a `Text`'s string, a `Button`'s label).
@@ -1824,6 +1826,7 @@ mod tests {
     fn hand_built_tree_round_trips() {
         let count = Symbol::intern("count");
         let element = ElementNode {
+            declaration: None,
             name: Symbol::intern("Button"),
             content: vec![Arg {
                 name: None,

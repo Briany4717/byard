@@ -613,6 +613,7 @@ impl SpanEq for ResultArm {
 impl SpanEq for ElementNode {
     fn span_eq(&self, other: &Self) -> bool {
         let Self {
+            declaration,
             name,
             content,
             attrs,
@@ -622,7 +623,8 @@ impl SpanEq for ElementNode {
             spans: _,
             span: _,
         } = self;
-        *name == other.name
+        *declaration == other.declaration
+            && *name == other.name
             && content.span_eq(&other.content)
             && attrs.span_eq(&other.attrs)
             && action.span_eq(&other.action)

@@ -218,6 +218,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     examples/pulse
     examples/sky
     examples/sparkline_view
+    examples/web_shell
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `k`
     crates/byard-cli/examples/clip_mask

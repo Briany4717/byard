@@ -209,11 +209,16 @@ pub trait LogicRuntime {
         false
     }
 
-    /// Whether every external producer for this runtime signals the relay's
-    /// idle gate, so the logic thread may park until `next_wake()` (or
-    /// indefinitely when `None`) without waking on the 6 ms backstop.
-    fn parks_until_wake(&self) -> bool {
-        false
+    /// Whether another tick with nothing queued would give the frame already
+    /// published, and if so how long the logic thread may sleep before it
+    /// asks again.
+    ///
+    /// Input, async results, wakes and lost textures end the sleep by
+    /// themselves; the answer has to cover what the runtime learns some other
+    /// way: a flag another thread sets, a field being made on another thread,
+    /// a press that is being held. `None`, the default, ticks on.
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        None
     }
 }
 

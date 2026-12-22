@@ -309,6 +309,11 @@ impl PendingReload {
         !was
     }
 
+    /// Whether a reload is held.
+    fn is_waiting(&self) -> bool {
+        self.slot.is_some()
+    }
+
     /// Releases the held reload once the gesture is over, clearing the flag in
     /// the same step.
     fn take_if_released(&mut self, pointer_pressed: bool) -> Option<(Vec<ViewDecl>, ReloadKind)> {
@@ -446,6 +451,8 @@ struct ByldRuntime {
     error_state: Option<Vec<CompileError>>,
     width_bits: Arc<AtomicU32>,
     height_bits: Arc<AtomicU32>,
+    /// The size the last frame was drawn at, as [`Self::size_bits`] has it.
+    drawn: (u32, u32),
     /// Epoch for the animation clock (RFC-0010): `with` animations sample
     /// against ms elapsed since the logic runtime started.
     start: std::time::Instant,
@@ -580,10 +587,38 @@ impl ByldRuntime {
     }
 }
 
+/// How often a program at rest looks for a saved file: often enough that a
+/// reload is as quick as when every tick looked.
+const REST_PACE: std::time::Duration = std::time::Duration::from_millis(6);
+
+impl ByldRuntime {
+    /// Milliseconds since the logic runtime started, the clock the animations
+    /// go by (RFC-0010).
+    fn elapsed_ms(&self) -> u32 {
+        u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    /// Brings the interpreter's clock to now. Before anything that may start
+    /// a motion or a press: after a rest it is behind by as long as the rest.
+    fn set_clock(&mut self) {
+        let elapsed = self.elapsed_ms();
+        self.interp.set_now_ms(elapsed);
+    }
+
+    /// The window's size now, as the bits of its logical width and height.
+    fn size_bits(&self) -> (u32, u32) {
+        (
+            self.width_bits.load(Ordering::Relaxed),
+            self.height_bits.load(Ordering::Relaxed),
+        )
+    }
+}
+
 impl LogicRuntime for ByldRuntime {
     fn apply_io_results(&mut self, results: Vec<byard_core::relay::IoResult>) -> bool {
         // Tick step 0 (RFC-0028 §6): every controller reply and timer tick the
         // pool completed, applied before input and before the pull.
+        self.set_clock();
         self.interp.apply_io_results(results)
     }
 
@@ -596,6 +631,17 @@ impl LogicRuntime for ByldRuntime {
 
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame()
+    }
+
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        let resized = !self.multi && self.size_bits() != self.drawn;
+        let news = resized || !self.reload_channel.is_empty() || !self.asset_changes.is_empty();
+        // The HUD shows readings that change with every frame.
+        let live = self.hud_visible.load(Ordering::Relaxed)
+            || self.flash.is_active(self.elapsed_ms())
+            || self.pending_reload.is_waiting()
+            || self.pending_deep_link.is_some();
+        (!news && !live && self.interp.is_at_rest()).then_some(REST_PACE)
     }
 
     fn is_surface_hidden(&self) -> bool {
@@ -641,6 +687,7 @@ impl LogicRuntime for ByldRuntime {
         _dirty: &[TargetId],
     ) {
         self.reload_steps();
+        self.set_clock();
 
         // ── Step 1: dispatch input events ─────────────────────────────────────
         self.interp.dispatch_events(input_events);
@@ -649,12 +696,9 @@ impl LogicRuntime for ByldRuntime {
         self.interp.tick();
 
         // ── Step 3: render ────────────────────────────────────────────────────
-        // Advance the animation clock (RFC-0010) before rendering so `with`
-        // curves sample against the current elapsed time.
-        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.interp.set_now_ms(elapsed);
-        let w = f32::from_bits(self.width_bits.load(Ordering::Relaxed));
-        let h = f32::from_bits(self.height_bits.load(Ordering::Relaxed));
+        let elapsed = self.elapsed_ms();
+        self.drawn = self.size_bits();
+        let (w, h) = (f32::from_bits(self.drawn.0), f32::from_bits(self.drawn.1));
 
         // Mounting and dismissing the overlay both change the entire
         // composition at once, and the encoder's scissor union is derived from
@@ -745,10 +789,10 @@ impl ByldRuntime {
                 }
             }
         }
+        self.set_clock();
         self.interp.dispatch_events(input_events);
         self.interp.tick();
-        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.interp.set_now_ms(elapsed);
+        let elapsed = self.elapsed_ms();
 
         // Where the dev surfaces go this tick, and which windows have to be
         // drawn whole because they gained or lost them.
@@ -1458,6 +1502,7 @@ impl App {
                 error_state: initial_errors,
                 width_bits: w_clone,
                 height_bits: h_clone,
+                drawn: (0, 0),
                 start: std::time::Instant::now(),
                 reported_perf: std::collections::HashSet::new(),
                 reload_count: 0,
@@ -1954,6 +1999,7 @@ impl PlatformHost for App {
             if let Some(b) = &self.height_bits {
                 b.store(h.to_bits(), Ordering::Relaxed);
             }
+            e.wake_logic();
         }
     }
 

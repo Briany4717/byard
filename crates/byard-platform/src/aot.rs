@@ -88,6 +88,9 @@ pub trait View: Send + 'static {
     }
 }
 
+/// How long a view with no timer running sleeps before it looks again.
+const NO_TIMER: std::time::Duration = std::time::Duration::from_secs(3600);
+
 const CONTROL_ID_BASE: u32 = 1 << 30;
 const BUTTON_ID_BASE: u32 = 1 << 31;
 const CONTROL_FONT_SIZE: f32 = 16.0;
@@ -1883,8 +1886,16 @@ impl<V: View> LogicRuntime for Runtime<V> {
         update.changed
     }
 
-    fn parks_until_wake(&self) -> bool {
-        true
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        if self.dirty {
+            return None;
+        }
+        let Some(at) = self.deadline() else {
+            // Nothing but a signal can change it.
+            return Some(NO_TIMER);
+        };
+        let left = at.saturating_duration_since(std::time::Instant::now());
+        (!left.is_zero()).then_some(left)
     }
 
     fn evaluate_tick(
@@ -2627,7 +2638,7 @@ mod tests {
         runtime.evaluate_tick_at(&mut frame, &[], epoch);
         assert!(!runtime.wants_another_frame());
         assert!(runtime.next_wake().is_none());
-        assert!(runtime.parks_until_wake());
+        assert_eq!(runtime.at_rest(), Some(NO_TIMER));
         assert!(!runtime.advance_timers(epoch + std::time::Duration::from_secs(5)));
     }
 

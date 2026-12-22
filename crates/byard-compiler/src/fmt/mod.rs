@@ -49,7 +49,7 @@ use crate::diagnostics::CompileError;
 use crate::parser::span_eq::parsed_files_span_eq;
 use crate::parser::{ParsedFile, parse};
 
-pub(crate) use printer::INDENT;
+pub(crate) use printer::{INDENT, is_crlf};
 pub(crate) use range::format_spans;
 pub use range::{Edit, format_range};
 

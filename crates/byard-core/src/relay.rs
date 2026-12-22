@@ -168,10 +168,6 @@ const _: () = assert!(RECYCLE_POOL_SIZE > 0);
 /// by some other means keeps its old ≤6 ms responsiveness.
 const IDLE_PARK: std::time::Duration = std::time::Duration::from_millis(6);
 
-/// How many ticks in a row must find nothing to do before the logic thread
-/// rests (see [`Relay::rest`]): what one frame lays out, the next may read.
-const QUIET_TICKS: u32 = 3;
-
 /// The longest an animating logic tick waits for its frame to be drawn
 /// before ticking again anyway: a frame at 60 Hz.
 ///
@@ -1406,8 +1402,6 @@ impl Relay {
                 // Whether the last tick asked for another frame. Seeded
                 // `true`: before the first tick, a host draws as if it did.
                 let mut moving = true;
-                // How many ticks in a row found nothing to do.
-                let mut quiet = 0;
                 // Reused across ticks: the textures the render thread evicted.
                 let mut texture_lost = Vec::new();
                 while !relay.is_shutdown() {
@@ -1508,9 +1502,6 @@ impl Relay {
                     if tree_changed || settled {
                         relay.wake_renderer();
                     }
-                    if had_input || applied || woken || more || tree_changed || settled {
-                        quiet = 0;
-                    }
                     if (painted && (had_input || applied || woken)) || more {
                         // The frame just published reflects this input, an async
                         // result, or an explicit `Wake` from another thread.
@@ -1544,14 +1535,11 @@ impl Relay {
                         // backstop (RFC-0029 §2): a result queued by the pool
                         // opens this gate immediately instead of waiting out
                         // the park.
-                        if relay.idle.park(IDLE_PARK) {
-                            quiet = 0;
-                        } else {
-                            quiet += 1;
-                        }
-                        if quiet >= QUIET_TICKS {
+                        //
+                        // This tick found nothing to do, so the next would not
+                        // either: it runs only once there is something.
+                        if !relay.idle.park(IDLE_PARK) {
                             relay.rest(&*runtime);
-                            quiet = 0;
                         }
                     }
                 }

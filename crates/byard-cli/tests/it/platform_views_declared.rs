@@ -210,3 +210,55 @@ fn a_platform_command_manifest_with_a_return_type_is_refused() {
     let (ok, text) = check(&dir);
     assert!(!ok && text.contains("answers nothing"), "{text}");
 }
+
+#[test]
+fn projects_and_reloads_keep_their_own_view_contracts() {
+    use byard_compiler::interp::{eval::Interpreter, reload::affected_views, theme::Theme};
+    use byard_project::{check::check_program, deps::resolve_project, manifest::Manifest};
+
+    let first = project(
+        "first-browser",
+        WEBVIEW_COMMANDS,
+        "WebView #[url: \"x\"] as web\n    Button(\"Back\") => web.goBack()",
+    );
+    let second = project(
+        "second-browser",
+        "[platform_views.WebView]\npage = \"int\"\n[platform_views.WebView.commands]\nnext = {}",
+        "WebView #[page: 1] as web\n    Button(\"Next\") => web.next()",
+    );
+    let resolve = |dir: &Path| {
+        let manifest = Manifest::discover(Some(dir)).unwrap();
+        resolve_project(&manifest).unwrap().0
+    };
+    let a = resolve(&first);
+    let b = resolve(&second);
+    for program in [&b, &a] {
+        let errors = check_program(program, Theme::byard_base());
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+    assert!(byard_core::render::platform::info("WebView").is_none());
+
+    std::fs::copy(second.join("byard.toml"), first.join("byard.toml")).unwrap();
+    let reload = byard_project::live::reresolve(Some(&first));
+    assert!(reload.errors.is_empty(), "{:?}", reload.errors);
+    assert!(affected_views(&a.views, &reload.views).contains(&a.views[0].name));
+    let mut interp = Interpreter::new();
+    interp.load_views(&reload.views);
+    let tree = interp.lower_view(&reload.views[0], &["Main"]);
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 1024.0, 768.0);
+    interp.lower_every_branch();
+    assert!(
+        interp.errors().iter().any(|e| e.kind() == "UnknownCommand"),
+        "{:?}",
+        interp.errors()
+    );
+    let errors = check_program(&a, Theme::byard_base());
+    assert!(errors.is_empty(), "{errors:?}");
+    let contract = std::sync::Arc::downgrade(&a.declarations[0]);
+    drop(a);
+    assert!(contract.upgrade().is_none());
+    std::fs::remove_dir_all(first).unwrap();
+    std::fs::remove_dir_all(second).unwrap();
+}

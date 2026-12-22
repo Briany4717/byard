@@ -68,11 +68,6 @@ fn from_root(path: &Path) -> String {
 /// fetched from a server its reader starts.
 const NEEDS_A_SERVER: &str = "crates/byard-cli/examples/package_theme/app_http";
 
-/// An example that declares a `WebView` of its own. A process holds one
-/// declaration of a name, and in this one it is the reference's
-/// ([`crate::conformance::declare_web_view`]).
-const DECLARES_ITS_VIEW: &str = "examples/web_shell";
-
 /// The projects under `dir`, each once, and the files in none.
 fn examples_under(dir: &Path, out: &mut Vec<Entry>) {
     let mut files = Vec::new();
@@ -93,9 +88,7 @@ fn examples_under(dir: &Path, out: &mut Vec<Entry>) {
         let manifest = byard_project::manifest::Manifest::discover(Some(&path));
         let name = from_root(&path);
         // A library has no view of its own to run.
-        if ![NEEDS_A_SERVER, DECLARES_ITS_VIEW].contains(&name.as_str())
-            && manifest.is_ok_and(|m| !m.library)
-        {
+        if name != NEEDS_A_SERVER && manifest.is_ok_and(|m| !m.library) {
             out.push(Entry::file(name, path));
         }
     }
@@ -111,10 +104,10 @@ fn documented(out: &mut Vec<Entry>) {
         let text = fs::read_to_string(&path).unwrap();
         blocks.extend(guide::blocks_of(&from_root(&path), &text));
     }
-    crate::conformance::declare_web_view();
+    let mut views = crate::conformance::web_view();
     let mut under: BTreeMap<(&str, String), usize> = BTreeMap::new();
     for block in &blocks {
-        guide::declare_views(block);
+        guide::declare_views(block, &mut views).unwrap();
         if block.language() != "byld" {
             continue;
         }
@@ -135,7 +128,10 @@ fn documented(out: &mut Vec<Entry>) {
         out.push(Entry {
             name,
             line: Some(block.line),
-            source: Source::Text(guide::source_of(block, mode).0),
+            source: Source::Sample(
+                guide::source_of(block, mode).0,
+                views.iter().map(std::sync::Arc::clone).collect(),
+            ),
             editions: guide::editions_of(block),
             steps: Vec::new(),
         });
@@ -153,7 +149,7 @@ fn fixtures(out: &mut Vec<Entry>) {
         out.push(Entry {
             name,
             line: None,
-            source: Source::Text(text),
+            source: Source::Sample(text, crate::conformance::web_view()),
             editions,
             steps,
         });

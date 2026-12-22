@@ -10,9 +10,7 @@
 //! registered view lands in the *same* catalog an intrinsic is looked up in
 //! rather than in a parallel one the checker has to remember to consult.
 //!
-//! Registration is therefore startup-only and append-only, and the entries are
-//! leaked deliberately: a native view outlives every frame that uses it, so
-//! reference counting its metadata would be paying for a lifetime nobody ends.
+//! Only linked Rust types live here. Manifest declarations belong to the program.
 //!
 //! # What crosses to the compiler, and what does not
 //!
@@ -118,17 +116,7 @@ struct Entry {
     info: NativeViewInfo,
     factory: fn() -> Box<dyn NativeView>,
     access_role: crate::access::AccessRole,
-    origin: Origin,
-}
-
-/// Where an entry came from.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    /// A view written in Rust, by its type.
-    Rust(std::any::TypeId),
-    /// A stand-in declared from a manifest, for a view whose Rust is not
-    /// linked.
-    Declared,
+    origin: std::any::TypeId,
 }
 
 /// The registered views, in registration order.
@@ -142,22 +130,14 @@ static REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 /// the engine cannot resolve for it, and silently picking one would make
 /// which widget appears depend on link order. Registering the same view
 /// again (a second app in the same process, as tests run) is `true` and
-/// changes nothing, and a view registered where a manifest only declared it
-/// (a stand-in, [`declare`]) takes the stand-in's place: the Rust that draws
-/// it is now linked.
+/// changes nothing.
 pub fn register<V: NativeViewMeta>() -> bool {
     let Ok(mut registry) = REGISTRY.write() else {
         return false;
     };
-    let origin = Origin::Rust(std::any::TypeId::of::<V>());
-    if let Some(at) = registry.iter().position(|e| e.info.name == V::INFO.name) {
-        match registry[at].origin {
-            same if same == origin => return true,
-            Origin::Declared => {
-                registry.remove(at);
-            }
-            Origin::Rust(_) => return false,
-        }
+    let origin = std::any::TypeId::of::<V>();
+    if let Some(entry) = registry.iter().find(|e| e.info.name == V::INFO.name) {
+        return entry.origin == origin;
     }
     let mut info = V::INFO;
     // The commands are the Rust type's, read off the view itself: the catalog
@@ -200,7 +180,7 @@ pub struct DeclaredCommand {
 ///
 /// It takes its place in the layout and draws a faint panel there, so a
 /// screen that uses the real view still lays out and still reads as a screen.
-struct StandIn;
+pub struct StandIn;
 
 impl super::NativeProps for StandIn {}
 
@@ -222,62 +202,6 @@ impl NativeView for StandIn {
             }],
         );
     }
-}
-
-/// Declares a view by name, properties, events and commands, for a program
-/// that names it and cannot link the Rust that draws it (RFC-0039, RFC-0070
-/// §4): `byard check`, `byard dev` and the editor, reading `[native_views]`
-/// from a project's manifest.
-///
-/// A name already registered is left alone and this returns `false`: the
-/// app's own view is the real one. Otherwise the name is registered with a
-/// stand-in that takes the declared properties and draws a faint panel.
-pub fn declare(
-    name: &str,
-    props: &[DeclaredProp],
-    events: &[String],
-    commands: &[DeclaredCommand],
-) -> bool {
-    let Ok(mut registry) = REGISTRY.write() else {
-        return false;
-    };
-    if registry.iter().any(|e| e.info.name == name) {
-        return false;
-    }
-    // A registration lives as long as the process, which is the lifetime the
-    // catalog entry's `&'static` fields have for a view written in Rust.
-    let props: Vec<NativeProp> = props
-        .iter()
-        .map(|p| NativeProp {
-            name: Box::leak(p.name.clone().into_boxed_str()),
-            ty: p.ty,
-            layout: p.layout,
-        })
-        .collect();
-    let events: Vec<&'static str> = events
-        .iter()
-        .map(|event| &*Box::leak(event.clone().into_boxed_str()))
-        .collect();
-    let commands: Vec<NativeCommand> = commands
-        .iter()
-        .map(|c| NativeCommand {
-            name: Box::leak(c.name.clone().into_boxed_str()),
-            args: Box::leak(c.args.clone().into_boxed_slice()),
-            returns: c.returns,
-        })
-        .collect();
-    registry.push(Entry {
-        info: NativeViewInfo {
-            name: Box::leak(name.to_string().into_boxed_str()),
-            props: Box::leak(props.into_boxed_slice()),
-            events: Box::leak(events.into_boxed_slice()),
-            commands: Box::leak(commands.into_boxed_slice()),
-        },
-        factory: || Box::new(StandIn),
-        access_role: crate::access::AccessRole::Group,
-        origin: Origin::Declared,
-    });
-    true
 }
 
 /// The catalog entry registered under `name`, if any.
@@ -473,27 +397,14 @@ mod tests {
     }
 
     #[test]
-    fn a_view_registered_again_or_after_its_stand_in_is_the_real_one() {
-        // A manifest declared it before the app's Rust registered it.
-        assert!(declare("RegistryLate", &[], &[], &[]));
-        assert_eq!(
-            access_role("RegistryLate"),
-            Some(crate::access::AccessRole::Group)
-        );
-        assert!(
-            register::<Late>(),
-            "the real view takes the stand-in's place"
-        );
+    fn registering_the_same_type_twice_keeps_one_entry() {
+        assert!(register::<Late>());
         assert_eq!(
             access_role("RegistryLate"),
             Some(crate::access::AccessRole::Button)
         );
         // A second app in the process registers the same view.
         assert!(register::<Late>());
-        assert!(
-            !declare("RegistryLate", &[], &[], &[]),
-            "a stand-in never replaces it"
-        );
         assert_eq!(names().iter().filter(|n| **n == "RegistryLate").count(), 1);
     }
 }

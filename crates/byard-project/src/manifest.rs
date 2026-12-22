@@ -180,10 +180,10 @@ pub struct Manifest {
     /// The `[native_views]` table (RFC-0039): the elements the app's Rust
     /// half draws, declared so that tools which cannot link that Rust
     /// (`byard check`, `byard dev`, the editor) still know them.
-    pub native_views: Vec<NativeViewDecl>,
+    pub native_views: Vec<ViewDeclaration>,
     /// The `[platform_views]` table (RFC-0069 §2): the OS views the app hosts,
     /// declared for the same reason `[native_views]` is, with the same keys.
-    pub platform_views: Vec<NativeViewDecl>,
+    pub platform_views: Vec<ViewDeclaration>,
     /// `[project] icon`: the picture the app's window and taskbar show, an
     /// absolute path. `None` when the project names none.
     pub icon: Option<PathBuf>,
@@ -316,20 +316,7 @@ pub struct SystemConfig {
     pub open_schemes: Vec<String>,
 }
 
-/// One element of `[native_views]`: a name, the properties it takes, the
-/// events it raises and the commands it exposes (RFC-0070 §4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeViewDecl {
-    /// The element's name, as `byld` writes it.
-    pub name: String,
-    /// Its properties, in the order written.
-    pub props: Vec<byard_core::render::registry::DeclaredProp>,
-    /// The events it can raise, written as `events = ["title", …]` (RFC-0069
-    /// §Q8): what a handler in `byld` may name on the element.
-    pub events: Vec<String>,
-    /// Its commands, in the order written.
-    pub commands: Vec<byard_core::render::registry::DeclaredCommand>,
-}
+pub use byard_compiler::resolve::{NativeViewDecl, ViewDeclaration};
 
 /// The `[http]` table: the origins an app's requests resolve against, so its
 /// views name paths and the hosts live in one place. A test points the same
@@ -367,6 +354,16 @@ impl BundleConfig {
 }
 
 impl Manifest {
+    /// All view contracts visible to this project, in declaration order.
+    #[must_use]
+    pub fn declared_views(&self) -> Vec<ViewDeclaration> {
+        self.native_views
+            .iter()
+            .chain(&self.platform_views)
+            .map(std::sync::Arc::clone)
+            .collect()
+    }
+
     /// Where the project's own `.byd` files are named from, relative to
     /// [`project_root`](Self::project_root) and with `/` between parts:
     /// `src` for the usual layout, empty when the entry sits at the root.
@@ -1098,19 +1095,19 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
 /// the events the element raises, which a handler in `byld` may name. A
 /// command's `args` are those types, and its `returns` is one of them or
 /// `unit`.
-pub fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+pub fn parse_native_views(table: &toml::Table) -> Result<Vec<ViewDeclaration>, String> {
     parse_declared_views(table, "native_views")
 }
 
 /// Parses `[platform_views]`: the same shape as `[native_views]`, for the OS
 /// views a platform view hosts (RFC-0069 §2).
-pub fn parse_platform_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+pub fn parse_platform_views(table: &toml::Table) -> Result<Vec<ViewDeclaration>, String> {
     parse_declared_views(table, "platform_views")
 }
 
 /// [`parse_native_views`] for either declared-view table: `key` is the table's
 /// name in the manifest, so its errors name the one the author wrote.
-fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeViewDecl>, String> {
+fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<ViewDeclaration>, String> {
     use byard_core::render::registry::DeclaredProp;
     let table_key = key;
     let Some(value) = table.get(key) else {
@@ -1192,12 +1189,13 @@ fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeView
                 layout,
             });
         }
-        out.push(NativeViewDecl {
+        out.push(std::sync::Arc::new(NativeViewDecl {
+            platform: key == "platform_views",
             name: name.clone(),
             props,
             events,
             commands,
-        });
+        }));
     }
     Ok(out)
 }
@@ -3012,7 +3010,7 @@ mod tests {
         assert_eq!(theme.name, "byard-base");
         assert!(theme.color("primary", false).is_some());
     }
-    fn native_views_of(src: &str) -> Result<Vec<NativeViewDecl>, String> {
+    fn native_views_of(src: &str) -> Result<Vec<ViewDeclaration>, String> {
         parse_native_views(&src.parse::<toml::Table>().unwrap())
     }
 

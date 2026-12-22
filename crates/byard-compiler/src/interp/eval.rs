@@ -1433,6 +1433,7 @@ pub struct Interpreter {
 /// One mounted native view, its persistent-texture identity, and the wake slot
 /// its [`Wake`](byard_core::Wake) points to with a `Weak`.
 pub(super) struct NativeEntry {
+    contract: std::rc::Rc<super::intrinsics::Contract>,
     pub(super) view: Box<dyn byard_core::render::NativeView>,
     /// The view's identity, never reused: the engine scopes its persistent
     /// textures by it (RFC-0069 §10a), so a late notice cannot land in a view
@@ -1474,6 +1475,7 @@ pub(super) struct PlatformState {
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).
 pub(super) struct PlatformEntry {
+    contract: std::rc::Rc<super::intrinsics::Contract>,
     /// The id the main thread knows its OS view by.
     pub(super) id: PlatformViewId,
     /// The registered element name, as `byld` writes it.

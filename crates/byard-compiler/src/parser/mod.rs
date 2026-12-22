@@ -74,7 +74,17 @@ pub fn parse_type(source: &str) -> Option<ast::Type> {
 /// `||`, so `a || b ? x : y` is `(a || b) ? x : y`.
 #[must_use]
 pub fn parse_in(source: &str, edition: crate::edition::Edition) -> ParsedFile {
+    parse_with_views(source, edition, &[])
+}
+
+/// Parses a source file with the view vocabulary of its project.
+pub fn parse_with_views(
+    source: &str,
+    edition: crate::edition::Edition,
+    views: &[crate::resolve::ViewDeclaration],
+) -> ParsedFile {
     let mut parser = Parser::new(source);
+    parser.declarations = views;
     parser.loose_ternary = edition >= crate::edition::Edition::E2027;
     parser.typed_units = edition >= crate::edition::Edition::E2027;
     let Items {
@@ -123,6 +133,7 @@ struct Items {
 
 /// A recursive-descent + Pratt parser over a lexed token stream.
 pub(crate) struct Parser<'a> {
+    declarations: &'a [crate::resolve::ViewDeclaration],
     source: &'a str,
     tokens: Vec<SpannedToken>,
     pos: usize,
@@ -164,6 +175,7 @@ impl<'a> Parser<'a> {
             offsets: None,
             loose_ternary: false,
             typed_units: false,
+            declarations: &[],
             in_actions: false,
             depth: 0,
         }
@@ -186,6 +198,7 @@ impl<'a> Parser<'a> {
             offsets: Some(offsets),
             loose_ternary: false,
             typed_units: false,
+            declarations: &[],
             in_actions: false,
             depth: 0,
         }
@@ -428,7 +441,8 @@ impl<'a> Parser<'a> {
         if !matches!(
             self.peek2(),
             Some(Token::LParen | Token::LBrace | Token::HashBracket)
-        ) || crate::interp::intrinsics::lookup_shared(name.as_str()).is_none()
+        ) || (crate::resolve::declaration(self.declarations, name.as_str()).is_none()
+            && crate::interp::intrinsics::lookup_shared(name.as_str()).is_none())
         {
             return false;
         }
@@ -1823,6 +1837,8 @@ impl<'a> Parser<'a> {
         }
 
         ElementNode {
+            declaration: crate::resolve::declaration(self.declarations, name.as_str())
+                .map(std::sync::Arc::clone),
             name,
             content,
             attrs,

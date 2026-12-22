@@ -14,6 +14,7 @@
 //! on a keystroke. What a keystroke changes is the text of the open buffers,
 //! and those win over the disk wherever they differ.
 
+use byard_compiler::resolve::ViewDeclaration;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -27,10 +28,7 @@ use byard_compiler::resolve::{
 };
 use byard_compiler::{CompileError, Symbol};
 use byard_project::check::check_views_where;
-use byard_project::deps::{
-    FsProvider, Lockfile, byd_files_under, declare_native_views, declare_platform_views, dep_root,
-    project_source_paths,
-};
+use byard_project::deps::{FsProvider, Lockfile, byd_files_under, dep_root, project_source_paths};
 use byard_project::manifest::{Dependency, Manifest, parse_dependencies};
 
 use super::document::{Document, DocumentStore};
@@ -100,6 +98,9 @@ struct MemoPackages {
 }
 
 impl PackageProvider for MemoPackages {
+    fn declarations(&self) -> &[ViewDeclaration] {
+        self.inner.declarations()
+    }
     fn package_files(&mut self, dependent: &str, package: &str) -> Result<Vec<SourceFile>, String> {
         let key = (dependent.to_string(), package.to_string());
         if let Some(answer) = self.memo.get(&key) {
@@ -284,8 +285,6 @@ impl Project {
                     Manifest::discover(Some(manifest_path)).map_err(|e| e.to_string())?;
                 // A tool that cannot link the app's Rust still knows the
                 // elements it draws.
-                declare_native_views(&manifest);
-                declare_platform_views(&manifest);
                 Arc::new(manifest)
             }
         };
@@ -478,6 +477,15 @@ pub struct Analysis {
 }
 
 impl ProjectCache {
+    /// Read from the same manifest snapshot as diagnostics, even when only
+    /// the manifest changed since the document was opened.
+    pub fn views_of(&self, doc: &Document) -> Vec<ViewDeclaration> {
+        let DocumentTheme::Project(m) = self.theme_of(doc) else {
+            return Vec::new();
+        };
+        m.declared_views()
+    }
+
     /// An empty cache.
     #[must_use]
     pub fn new() -> Self {
@@ -788,6 +796,52 @@ mod tests {
         let main = dir.write("main.byd", MAIN);
         let card = dir.write("card.byd", CARD);
         (dir, main, card)
+    }
+
+    #[test]
+    fn completions_and_diagnostics_follow_the_documents_manifest() {
+        use crate::capabilities::completion::handle_completion;
+        use lsp_types::{CompletionResponse, Position};
+
+        let cache = ProjectCache::new();
+        let store = DocumentStore::new();
+        let make = |property: &str| {
+            let dir = Dir::new(property);
+            dir.write("byard.toml", &format!("[project]\nname = \"p\"\nentry = \"main.byd\"\n[native_views.PanelProbe]\n{property} = \"int\""));
+            let text = format!("View Main() {{\n  PanelProbe #[{property}: 1]\n}}");
+            let doc = open(&store, &dir.write("main.byd", &text), &text);
+            (dir, doc)
+        };
+        let (first, a) = make("speed");
+        let (_second, b) = make("depth");
+        for (doc, own, other) in [
+            (&a, "speed", "depth"),
+            (&b, "depth", "speed"),
+            (&a, "speed", "depth"),
+        ] {
+            let analysis = cache.analyze(doc, &store);
+            assert!(analysis.errors.is_empty(), "{:?}", analysis.errors);
+            let Some(CompletionResponse::Array(items)) =
+                handle_completion(doc, Position::new(1, 15), &cache.views_of(doc))
+            else {
+                panic!("expected property completions")
+            };
+            assert!(items.iter().any(|item| item.label == own));
+            assert!(!items.iter().any(|item| item.label == other));
+        }
+        first.write(
+            "byard.toml",
+            "[project]\nname = \"p\"\nentry = \"main.byd\"",
+        );
+        cache.invalidate();
+        let errors = cache.analyze(&a, &store).errors;
+        assert!(
+            errors.iter().any(|e| e.kind() == "UnknownView"),
+            "{errors:?}"
+        );
+        assert_eq!(cache.views_of(&a).len(), 0);
+        let errors = cache.analyze(&b, &store).errors;
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]

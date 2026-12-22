@@ -9,6 +9,7 @@
 use byard_compiler::diagnostics::Span;
 use byard_compiler::interp::intrinsics;
 use byard_compiler::parser::ast::Member;
+use byard_compiler::resolve::ViewDeclaration;
 use byard_core::inspect::{FileSpan, FrameRecord, RecordedElement, SourceOrigin};
 use smallvec::SmallVec;
 
@@ -57,7 +58,12 @@ pub fn first_copy<'r>(
 /// Why `element` cannot be edited on the canvas, as RFC-0078 §3's table
 /// words it, or `None` when it can be.
 #[must_use]
-pub fn lock_reason(record: &FrameRecord, element: &RecordedElement, kind: &str) -> Option<String> {
+pub fn lock_reason(
+    record: &FrameRecord,
+    element: &RecordedElement,
+    kind: &str,
+    declarations: &[ViewDeclaration],
+) -> Option<String> {
     let dictionary = record.dictionary.as_deref()?;
     let file = usize::try_from(element.span.file)
         .ok()
@@ -69,7 +75,7 @@ pub fn lock_reason(record: &FrameRecord, element: &RecordedElement, kind: &str) 
         None => return Some("not written in a file of the program".to_string()),
         Some(SourceOrigin::Project) => {}
     }
-    if intrinsics::lookup(kind).is_none() {
+    if intrinsics::lookup_in(declarations, kind).is_none() {
         return Some("drawn by Rust".to_string());
     }
     if matches!(kind, "Canvas" | "Overlay") {

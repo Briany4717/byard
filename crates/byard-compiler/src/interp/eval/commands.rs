@@ -45,6 +45,8 @@ const COMMANDS_PER_DRAIN: usize = 1024;
 /// declared or lowered.
 #[derive(Clone, Debug)]
 pub(super) struct CommandTarget {
+    /// The command vocabulary is known even before a conditional view mounts.
+    pub(super) declaration: Option<crate::resolve::ViewDeclaration>,
     /// The element name written there: a native view's registered name.
     pub(super) view: Symbol,
     /// The live view's slot, once the element has been lowered.
@@ -129,12 +131,11 @@ impl Interpreter {
 
         let view = target.view.as_str().to_string();
         let method = field.as_str().to_string();
-        let (commands, is_platform) = if let Some(info) = byard_core::render::registry::info(&view)
-        {
-            (info.commands, false)
-        } else if let Some(info) = byard_core::render::platform::info(&view) {
-            (info.commands, true)
-        } else {
+        let Some(contract) = target
+            .declaration
+            .map(super::intrinsics::Contract::Declared)
+            .or_else(|| super::intrinsics::Contract::linked(&view))
+        else {
             self.errors.push(CompileError::NotACommandTarget {
                 span: *field_span,
                 name: receiver.as_str().to_string(),
@@ -142,9 +143,11 @@ impl Interpreter {
             });
             return Some(Box::new(|_| Value::Unit));
         };
-        let Some(command) = commands.iter().find(|c| c.name == method) else {
-            let hint = crate::util::closest_match(&method, commands.iter().map(|c| c.name))
-                .map(str::to_string);
+        let is_platform = contract.platform();
+        let Some((_, expected_args)) = contract.commands().find(|(name, _)| *name == method) else {
+            let hint =
+                crate::util::closest_match(&method, contract.commands().map(|(name, _)| name))
+                    .map(str::to_string);
             self.errors.push(CompileError::UnknownCommand {
                 span: *field_span,
                 view,
@@ -162,15 +165,15 @@ impl Interpreter {
             });
         }
 
-        if args.len() != command.args.len() {
+        if args.len() != expected_args.len() {
             self.errors.push(CompileError::ArityMismatch {
                 span,
                 name: format!("{}.{}", receiver.as_str(), field.as_str()),
-                expected: command.args.len(),
+                expected: expected_args.len(),
                 found: args.len(),
             });
         }
-        for (arg, expected) in args.iter().zip(command.args) {
+        for (arg, expected) in args.iter().zip(expected_args) {
             let wanted = super::intrinsics::native_value_type(*expected);
             if let Some(CompileError::AttributeTypeMismatch {
                 span,

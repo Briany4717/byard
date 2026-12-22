@@ -2164,7 +2164,7 @@ impl LogicRuntime for AppRuntime {
 /// property is off instead of starting. `platform` picks which registry, and
 /// which table the message names.
 fn check_declared_views(
-    declared: &[byard_project::manifest::NativeViewDecl],
+    declared: &[byard_project::manifest::ViewDeclaration],
     manifest: &Path,
     platform: bool,
 ) -> Result<(), ByardError> {
@@ -2612,6 +2612,39 @@ mod tests {
         }
     }
 
+    struct DriftGauge;
+    impl byard_core::render::NativeProps for DriftGauge {}
+    impl byard_core::render::NativeView for DriftGauge {
+        fn render(
+            &mut self,
+            _: byard_core::render::Layout,
+            _: &mut byard_core::render::RenderCtx<'_>,
+        ) {
+        }
+        fn commands() -> &'static [byard_core::render::NativeCommand] {
+            &[byard_core::render::NativeCommand {
+                name: "reset",
+                args: &[],
+                returns: Some(byard_core::render::NativePropType::Int),
+            }]
+        }
+    }
+    impl byard_core::render::NativeViewMeta for DriftGauge {
+        const INFO: byard_core::render::NativeViewInfo = byard_core::render::NativeViewInfo {
+            name: "DriftGauge",
+            props: &[byard_core::render::NativeProp {
+                name: "value",
+                ty: byard_core::render::NativePropType::Float,
+                layout: false,
+            }],
+            events: &[],
+            commands: &[],
+        };
+        fn create() -> Box<dyn byard_core::render::NativeView> {
+            Box::new(Self)
+        }
+    }
+
     /// A declaration that has drifted from the view registered under its name
     /// stops the app, naming both sides.
     #[test]
@@ -2619,24 +2652,19 @@ mod tests {
         use byard_core::render::registry::{self, DeclaredProp, NativePropType};
         use byard_project::manifest::NativeViewDecl;
 
-        // What the app registered, standing in for a `#[native_view]` type.
-        registry::declare(
-            "DriftGauge",
-            &[DeclaredProp {
-                name: "value".into(),
-                ty: NativePropType::Float,
-                layout: false,
-            }],
-            &[],
-            &[],
-        );
+        registry::register::<DriftGauge>();
         let declared = |props: Vec<DeclaredProp>| {
-            vec![NativeViewDecl {
+            vec![std::sync::Arc::new(NativeViewDecl {
+                platform: false,
                 name: "DriftGauge".into(),
                 props,
                 events: Vec::new(),
-                commands: Vec::new(),
-            }]
+                commands: vec![registry::DeclaredCommand {
+                    name: "reset".into(),
+                    args: vec![],
+                    returns: Some(NativePropType::Int),
+                }],
+            })]
         };
         let prop = |name: &str, ty| DeclaredProp {
             name: name.into(),
@@ -2670,19 +2698,22 @@ mod tests {
                 && renamed.contains("value"),
             "{renamed}"
         );
-        let retyped = check_declared_views(
-            &declared(vec![prop("value", NativePropType::Color)]),
-            manifest,
-            false,
+        let drifted = declared(vec![prop("value", NativePropType::Color)]);
+        let entry = byard_compiler::interp::intrinsics::lookup_in(&drifted, "DriftGauge").unwrap();
+        assert_eq!(
+            entry.property_type("value"),
+            Some(byard_compiler::interp::intrinsics::PropType::Float)
         );
+        let retyped = check_declared_views(&drifted, manifest, false);
         assert!(retyped.is_err(), "a different type is a different property");
         // A name nothing registered is not this check's business.
-        let other = vec![NativeViewDecl {
+        let other = vec![std::sync::Arc::new(NativeViewDecl {
+            platform: false,
             name: "NobodyRegisteredThis".into(),
             props: Vec::new(),
             events: Vec::new(),
             commands: Vec::new(),
-        }];
+        })];
         assert!(check_declared_views(&other, manifest, false).is_ok());
     }
 
@@ -2694,23 +2725,19 @@ mod tests {
         use byard_core::render::registry::{self, DeclaredCommand, NativePropType};
         use byard_project::manifest::NativeViewDecl;
 
-        registry::declare(
-            "DriftCommandGauge",
-            &[],
-            &[],
-            &[DeclaredCommand {
-                name: "reset".into(),
-                args: Vec::new(),
-                returns: Some(NativePropType::Int),
-            }],
-        );
+        registry::register::<DriftGauge>();
         let declared = |commands: Vec<DeclaredCommand>| {
-            vec![NativeViewDecl {
-                name: "DriftCommandGauge".into(),
-                props: Vec::new(),
+            vec![std::sync::Arc::new(NativeViewDecl {
+                platform: false,
+                name: "DriftGauge".into(),
+                props: vec![registry::DeclaredProp {
+                    name: "value".into(),
+                    ty: NativePropType::Float,
+                    layout: false,
+                }],
                 events: Vec::new(),
                 commands,
-            }]
+            })]
         };
         let command = |name: &str, returns| DeclaredCommand {
             name: name.into(),
@@ -2735,7 +2762,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            unknown.contains("DriftCommandGauge")
+            unknown.contains("DriftGauge")
                 && unknown.contains("reload")
                 && unknown.contains("reset"),
             "{unknown}"
@@ -2801,12 +2828,13 @@ mod tests {
         byard_core::render::platform::register::<DriftPlatformBrowser>();
 
         let declared = |commands: Vec<DeclaredCommand>| {
-            vec![NativeViewDecl {
+            vec![std::sync::Arc::new(NativeViewDecl {
+                platform: true,
                 name: "DriftPlatformBrowser".into(),
                 props: Vec::new(),
                 events: Vec::new(),
                 commands,
-            }]
+            })]
         };
         let cmd = |name: &str, args: Vec<NativePropType>| DeclaredCommand {
             name: name.into(),

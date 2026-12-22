@@ -1,7 +1,8 @@
 //! Completion capability for context-aware suggestions in Byld DSL.
 
 use byard_compiler::Symbol;
-use byard_compiler::interp::intrinsics::{INTRINSIC_NAMES, lookup};
+use byard_compiler::interp::intrinsics::{INTRINSIC_NAMES, lookup_in};
+use byard_compiler::resolve::ViewDeclaration;
 use lsp_types::{CompletionItem, CompletionItemKind, CompletionResponse, Position};
 
 use crate::semantic::symbols::{PackageIndex, qualified_target, resolve_package_view};
@@ -90,7 +91,11 @@ enum AttributeContext {
 
 /// Handles autocompletion request at a position.
 #[must_use]
-pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResponse> {
+pub fn handle_completion(
+    doc: &Document,
+    pos: Position,
+    declarations: &[ViewDeclaration],
+) -> Option<CompletionResponse> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
     let doc_path = doc.file_path();
     let index = PackageIndex::build(doc_path.as_deref());
@@ -137,7 +142,7 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
                 }
             }
             AttributeContext::Element(el_name) => {
-                if let Some(info) = lookup(&el_name) {
+                if let Some(info) = lookup_in(declarations, &el_name) {
                     for (prop, ty) in info.properties() {
                         items.push(CompletionItem {
                             label: prop.to_string(),
@@ -228,7 +233,11 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
         });
     }
 
-    for intrinsic in INTRINSIC_NAMES {
+    for intrinsic in INTRINSIC_NAMES
+        .iter()
+        .copied()
+        .chain(declarations.iter().map(|d| d.name.as_str()))
+    {
         items.push(CompletionItem {
             label: intrinsic.to_string(),
             kind: Some(CompletionItemKind::CLASS),
@@ -241,7 +250,7 @@ pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResp
         // A package's view named like a built-in is reached by the package's
         // name; the bare name is the built-in.
         let label = match &index.own_package {
-            Some(own) if lookup(view.name.as_str()).is_some() => {
+            Some(own) if lookup_in(declarations, view.name.as_str()).is_some() => {
                 format!("{own}.{}", view.name)
             }
             _ => view.name.to_string(),

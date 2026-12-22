@@ -36,7 +36,10 @@ impl Run {
 
     /// Lowers `src`'s first view and renders nothing yet.
     fn lowered(src: &str) -> Self {
-        let parsed = parse(src);
+        Self::from_file(&parse(src))
+    }
+
+    fn from_file(parsed: &byard_compiler::parser::ParsedFile) -> Self {
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let mut interp = Interpreter::new();
         interp.load_views(&parsed.views);
@@ -192,16 +195,24 @@ fn an_element_with_a_tap_handler_is_a_button_whatever_it_is_called() {
 
 #[test]
 fn a_native_view_is_a_group_unless_it_declares_otherwise() {
-    use byard_core::render::registry::{DeclaredProp, declare};
-    assert!(declare("A11yProbeView", &[] as &[DeclaredProp], &[], &[]));
-    let run = Run::start(
+    let view = std::sync::Arc::new(byard_compiler::resolve::NativeViewDecl {
+        name: "A11yProbeView".into(),
+        platform: false,
+        props: vec![],
+        events: vec![],
+        commands: vec![],
+    });
+    let mut run = Run::from_file(&byard_compiler::parser::parse_with_views(
         r#"View Main() { Column { A11yProbeView #[a11y_label: "Chart", width: 50, height: 40] } }"#,
-    );
+        byard_compiler::edition::Edition::BASELINE,
+        &[view],
+    ));
+    run.render(true);
     let group = run.named("Chart");
     assert_eq!(group.role, AccessRole::Group);
     assert_eq!(
         byard_core::render::registry::access_role("A11yProbeView"),
-        Some(AccessRole::Group)
+        None
     );
 }
 
@@ -1141,9 +1152,28 @@ fn a_platform_view_is_a_group_in_the_tree_and_focus_moves_into_and_out_of_it() {
     use byard_core::platform::{EventKind, InputEvent, InputPayload};
     use byard_core::relay::InputSender;
     use byard_core::render::PlatformViewChange;
-    use byard_core::render::platform::declare;
-
-    declare("A11yPlatformProbe", &[], &[], &[]);
+    use byard_core::render::{
+        Host, NativeProps, PlatformView, PlatformViewError, PlatformViewInfo, PlatformViewMeta,
+    };
+    struct Probe;
+    impl NativeProps for Probe {}
+    impl PlatformView for Probe {
+        fn create(&mut self, _: &mut Host<'_>) -> Result<(), PlatformViewError> {
+            Ok(())
+        }
+    }
+    impl PlatformViewMeta for Probe {
+        const INFO: PlatformViewInfo = PlatformViewInfo {
+            name: "A11yPlatformProbe",
+            props: &[],
+            events: &[],
+            commands: &[],
+        };
+        fn create() -> Box<dyn PlatformView> {
+            Box::new(Self)
+        }
+    }
+    byard_core::render::platform::register::<Probe>();
     let mut run = Run::lowered(
         r#"View Main() {
             Column {

@@ -67,6 +67,7 @@ pub(super) fn carrier(decl: &mut PreviewDecl, module: usize, index: usize) -> Vi
         });
     }
     let stand_in = ElementNode {
+        declaration: None,
         name: decl.call.name.clone(),
         content: Vec::new(),
         attrs: Vec::new(),

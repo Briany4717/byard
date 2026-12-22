@@ -14,6 +14,7 @@
 use byard_compiler::diagnostics::Span;
 use byard_compiler::interp::intrinsics::{self, PropType};
 use byard_compiler::parser::ast::{Member, Param, ViewDecl};
+use byard_compiler::resolve::ViewDeclaration;
 use byard_compiler::{Symbol, Token};
 use lsp_types::{
     Documentation, MarkupContent, MarkupKind, ParameterInformation, ParameterLabel, Position,
@@ -26,19 +27,23 @@ use crate::semantic::workspace::{GlobalKind, Workspace};
 
 /// The signature of the call around `pos` in the workspace's first file.
 #[must_use]
-pub fn handle_signature_help(workspace: &Workspace, pos: Position) -> Option<SignatureHelp> {
+pub fn handle_signature_help(
+    workspace: &Workspace,
+    pos: Position,
+    declarations: &[ViewDeclaration],
+) -> Option<SignatureHelp> {
     let file = workspace.view(0)?;
     let offset = file.line_index.position_to_offset(file.text, pos)?;
     let offset = u32::try_from(offset).ok()?;
     let tokens = file.tokens.all();
     let call = find_call(tokens, offset)?;
     let (signature, params) = match call.kind {
-        CallKind::Arguments => callee_signature(workspace, &call, offset)?,
+        CallKind::Arguments => callee_signature(declarations, workspace, &call, offset)?,
         CallKind::Attributes => {
             let label = call.label.as_ref()?;
             match user_signature(workspace, &call, offset) {
                 Some(found) => found,
-                None => attribute_signature(&call.callee.name, label)?,
+                None => attribute_signature(declarations, &call.callee.name, label)?,
             }
         }
     };
@@ -264,11 +269,13 @@ fn label_of(tokens: &[(Token, Span)], start: usize, end: usize) -> Option<Symbol
 /// The signature of what the call's name stands for: a function of the
 /// enclosing view, a view or a function of the program, or an intrinsic.
 fn callee_signature(
+    declarations: &[ViewDeclaration],
     workspace: &Workspace,
     call: &Call,
     offset: u32,
 ) -> Option<(SignatureInformation, Vec<Symbol>)> {
-    user_signature(workspace, call, offset).or_else(|| intrinsic_signature(&call.callee))
+    user_signature(workspace, call, offset)
+        .or_else(|| intrinsic_signature(declarations, &call.callee))
 }
 
 /// The signature of a view or function the program declares, by the name the
@@ -402,9 +409,12 @@ fn signature(
 }
 
 /// An intrinsic's content arguments, `Text(Str)`, with its catalogue entry.
-fn intrinsic_signature(callee: &Callee) -> Option<(SignatureInformation, Vec<Symbol>)> {
-    let info = intrinsics::lookup(callee.name.as_str())?;
-    let docs = intrinsic_hover_docs(callee.name.as_str()).map(markdown);
+fn intrinsic_signature(
+    declarations: &[ViewDeclaration],
+    callee: &Callee,
+) -> Option<(SignatureInformation, Vec<Symbol>)> {
+    let info = intrinsics::lookup_in(declarations, callee.name.as_str())?;
+    let docs = intrinsic_hover_docs(declarations, callee.name.as_str()).map(markdown);
     let mut label = format!("{}(", callee.name);
     let mut parameters = Vec::new();
     let mut names = Vec::new();
@@ -437,10 +447,11 @@ fn intrinsic_signature(callee: &Callee) -> Option<(SignatureInformation, Vec<Sym
 
 /// The one property `label` of the intrinsic `element`, `color: Color`.
 fn attribute_signature(
+    declarations: &[ViewDeclaration],
     element: &Symbol,
     label: &Symbol,
 ) -> Option<(SignatureInformation, Vec<Symbol>)> {
-    let info = intrinsics::lookup(element.as_str())?;
+    let info = intrinsics::lookup_in(declarations, element.as_str())?;
     let ty = info.property_type(label.as_str())?;
     let text = format!("{label}: {}", type_name(ty));
     let end = utf16_len(&text);
@@ -531,7 +542,7 @@ mod tests {
                 })
                 .collect(),
         );
-        handle_signature_help(&ws, Position::new(line as u32, column as u32))
+        handle_signature_help(&ws, Position::new(line as u32, column as u32), &[])
     }
 
     fn active_label(help: &SignatureHelp) -> &str {

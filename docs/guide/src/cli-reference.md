@@ -714,10 +714,17 @@ an error that suggests the closest one.
 | `[assets.vectors]` | Icons to bake that no literal names | `byard build` above |
 | `[http]`, `[http.hosts]` | Where requests go | [Data and I/O](data-and-io.md) |
 | `[native_views.Name]` | Elements the Rust half draws | [Native views](rust-native-views.md) |
+| `[platform_views.Name]` | OS views the app hosts | [Platform views](rust-platform-views.md) |
 | `[bundle]` | `name`, `id`, `version`, and for Linux `categories`, `summary`, `license` | [Shipping](shipping.md) |
 | `[dev]` | `frame_budget`, `hud`, `statusline` | [The dev loop](dev-loop.md) |
 | `[lints]` | `unused-variable`, `unused-parameter`, `unused-view`, `untyped-reply`, each `"warn"` or `"allow"` | `byard check` above |
 
 An unknown key is an error that names it and suggests the closest known one, at the top level and inside
 `[project]`, `[package]`, `[assets]`, `[theme]` (and `[theme.color]`), `[dependencies]`, `[dev]`, `[http]`,
-`[bundle]`, `[lints]` and `[native_views]`.
+`[bundle]`, `[lints]`, `[native_views]` and `[platform_views]`.
+
+Native and platform view declarations belong to the project that declares them.
+Two projects open in the same editor can give `WebView` different properties,
+events and commands. Save `byard.toml` to replace the declarations in a running
+`byard dev` session. The app uses its registered Rust views and reports a
+mismatch with the manifest at startup.

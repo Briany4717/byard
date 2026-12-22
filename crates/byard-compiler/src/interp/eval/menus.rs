@@ -705,11 +705,13 @@ impl Interpreter {
             overlay_attrs.push(dismiss);
         }
         crate::parser::ast::ElementNode {
+            declaration: None,
             name: Symbol::intern("Overlay"),
             content: Vec::new(),
             attrs: overlay_attrs,
             action: None,
             children: vec![Member::Element(crate::parser::ast::ElementNode {
+                declaration: None,
                 name: Symbol::intern("Column"),
                 content: Vec::new(),
                 attrs: column_attrs,
@@ -766,6 +768,7 @@ impl Interpreter {
             span,
         };
         let column = crate::parser::ast::ElementNode {
+            declaration: None,
             name: Symbol::intern("Column"),
             content: Vec::new(),
             attrs: vec![
@@ -792,6 +795,7 @@ impl Interpreter {
         }
         overlay_attrs.push(dismiss);
         crate::parser::ast::ElementNode {
+            declaration: None,
             name: Symbol::intern("Overlay"),
             content: Vec::new(),
             attrs: overlay_attrs,

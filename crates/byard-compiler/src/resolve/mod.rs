@@ -49,9 +49,39 @@ use crate::interp::intrinsics;
 use crate::parser::ast::{
     ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Type, UseDecl, ViewDecl,
 };
-use crate::parser::parse_in;
 use crate::symbol::Symbol;
 use crate::util::closest_match;
+
+/// One element of `[native_views]` or `[platform_views]`: a name, the properties it takes, the
+/// events it raises and the commands it exposes (RFC-0070 §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeViewDecl {
+    /// Whether the view lives on the platform thread.
+    pub platform: bool,
+    /// The element's name, as `byld` writes it.
+    pub name: String,
+    /// Its properties, in the order written.
+    pub props: Vec<byard_core::render::registry::DeclaredProp>,
+    /// The events it can raise, written as `events = ["title", …]` (RFC-0069
+    /// §Q8): what a handler in `byld` may name on the element.
+    pub events: Vec<String>,
+    /// Its commands, in the order written.
+    pub commands: Vec<byard_core::render::registry::DeclaredCommand>,
+}
+
+/// A declaration shared by the manifest and every element that uses it.
+pub type ViewDeclaration = std::sync::Arc<NativeViewDecl>;
+
+/// A linked type supplies its own contract, even when a manifest names it.
+pub(crate) fn declaration<'a>(
+    views: &'a [ViewDeclaration],
+    name: &str,
+) -> Option<&'a ViewDeclaration> {
+    let view = views.iter().rev().find(|v| v.name == name)?;
+    (byard_core::render::registry::info(name).is_none()
+        && byard_core::render::platform::info(name).is_none())
+    .then_some(view)
+}
 
 /// The reserved name of the root package (the project being built). Displayed
 /// as "this project" in diagnostics.
@@ -72,6 +102,11 @@ pub struct SourceFile {
 /// itself never touches the filesystem, acquisition policy lives one layer up
 /// (RFC-0008 Pillar C).
 pub trait PackageProvider {
+    /// Views declared by the root manifest.
+    fn declarations(&self) -> &[ViewDeclaration] {
+        &[]
+    }
+
     /// Returns the `.byd` files of package `package`, requested by
     /// `dependent` ([`ROOT_PACKAGE`] for the project). Order must be
     /// deterministic (the CLI sorts by path). An `Err` explains why the
@@ -273,6 +308,8 @@ pub fn line_col(src: &str, byte: usize) -> (usize, usize) {
 /// on it.
 #[derive(Debug, Default)]
 pub struct ResolvedProgram {
+    /// Root manifest declarations, including names not yet used in source.
+    pub declarations: Vec<ViewDeclaration>,
     /// Every view in the program, canonically named (`material.Card`), spans
     /// rebased into [`Self::source_map`] space. Root-project views come first,
     /// in file order, so `views.first()` is still the dev-runner's root.
@@ -712,6 +749,12 @@ fn resolve_root(
     let carriers = views.split_off(written);
     let previews = previews::finish(preview_decls, carriers, &controllers, &mut r.errors);
     ResolvedProgram {
+        declarations: r
+            .provider
+            .declarations()
+            .iter()
+            .map(std::sync::Arc::clone)
+            .collect(),
         views,
         errors: r.errors,
         lints,
@@ -745,7 +788,11 @@ impl Resolver<'_> {
         let mut dep_requests: Vec<(String, Span)> = Vec::new();
 
         for file in files {
-            let parsed = parse_in(&file.source, edition);
+            let parsed = crate::parser::parse_with_views(
+                &file.source,
+                edition,
+                self.provider.declarations(),
+            );
             let base = self.map.add(file.name, file.source, name);
             self.editions.push(base, edition);
 
@@ -761,6 +808,15 @@ impl Resolver<'_> {
             let mut views = parsed.views;
             for view in &mut views {
                 rebase::shift_view(view, rebase::Move::By(base));
+                if name == ROOT_PACKAGE
+                    && self.root_library.is_none()
+                    && declaration(self.provider.declarations(), view.name.as_str()).is_some()
+                {
+                    self.errors.push(CompileError::IntrinsicShadowed {
+                        span: view.span,
+                        name: format!("{}", view.name),
+                    });
+                }
                 if view.private {
                     data.private_views.insert(view.name.clone());
                 }
@@ -1538,7 +1594,9 @@ impl Resolver<'_> {
             // Still record the binding so downstream references resolve to
             // *something* and don't cascade extra UnknownView noise.
         }
-        if intrinsics::lookup_shared(sym.as_str()).is_some() {
+        if declaration(self.provider.declarations(), sym.as_str()).is_some()
+            || intrinsics::lookup_shared(sym.as_str()).is_some()
+        {
             self.errors.push(CompileError::ImportShadowsBuiltin {
                 span,
                 name: sym.as_str().to_string(),
@@ -1664,7 +1722,7 @@ impl Resolver<'_> {
                     detail: format!("no `use {head}` in this file"),
                 });
             }
-        } else if intrinsics::lookup_shared(name).is_some() {
+        } else if el.declaration.is_some() || intrinsics::lookup_shared(name).is_some() {
             // The closed intrinsic catalog always wins (RFC-0005).
         } else if local.contains_key(&el.name) {
             if let Some(prefix) = self.prefix(pkg_name) {

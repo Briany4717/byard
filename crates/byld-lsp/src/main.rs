@@ -465,9 +465,9 @@ fn dispatch_request(
             let uri = params.text_document_position_params.text_document.uri;
             let pos = params.text_document_position_params.position;
 
-            let hover_info = document_store
-                .get(&uri)
-                .and_then(|doc| capabilities::hover::handle_hover(&doc, pos));
+            let hover_info = document_store.get(&uri).and_then(|doc| {
+                capabilities::hover::handle_hover(&doc, pos, &projects.views_of(&doc))
+            });
             send_response(connection, Response::new_ok(id, hover_info));
         }
         Completion::METHOD => {
@@ -480,9 +480,9 @@ fn dispatch_request(
             let uri = params.text_document_position.text_document.uri;
             let pos = params.text_document_position.position;
 
-            let completion_info = document_store
-                .get(&uri)
-                .and_then(|doc| capabilities::completion::handle_completion(&doc, pos));
+            let completion_info = document_store.get(&uri).and_then(|doc| {
+                capabilities::completion::handle_completion(&doc, pos, &projects.views_of(&doc))
+            });
             send_response(connection, Response::new_ok(id, completion_info));
         }
         GotoDefinition::METHOD => {
@@ -495,9 +495,9 @@ fn dispatch_request(
             let uri = params.text_document_position_params.text_document.uri;
             let pos = params.text_document_position_params.position;
 
-            let def_info = document_store
-                .get(&uri)
-                .and_then(|doc| capabilities::definition::handle_definition(&doc, pos));
+            let def_info = document_store.get(&uri).and_then(|doc| {
+                capabilities::definition::handle_definition(&doc, pos, &projects.views_of(&doc))
+            });
             send_response(connection, Response::new_ok(id, def_info));
         }
         References::METHOD => {
@@ -535,6 +535,7 @@ fn dispatch_request(
                     capabilities::signature_help::handle_signature_help(
                         &workspace,
                         position.position,
+                        &projects.views_of(&doc),
                     )
                 });
             send_response(connection, Response::new_ok(id, help));
@@ -801,7 +802,7 @@ mod tests {
         let doc = Document::new(uri, Some(1), content);
 
         let pos = Position::new(2, 2);
-        let resp = capabilities::completion::handle_completion(&doc, pos).unwrap();
+        let resp = capabilities::completion::handle_completion(&doc, pos, &[]).unwrap();
         if let CompletionResponse::Array(items) = resp {
             assert!(items.iter().any(|item| item.label == "Column"));
             assert!(items.iter().any(|item| item.label == "Button"));
@@ -819,7 +820,7 @@ mod tests {
         let doc = Document::new(uri, Some(1), content);
 
         let pos = Position::new(1, 4); // on `Column`
-        let hover = capabilities::hover::handle_hover(&doc, pos).unwrap();
+        let hover = capabilities::hover::handle_hover(&doc, pos, &[]).unwrap();
         if let lsp_types::HoverContents::Markup(markup) = hover.contents {
             assert!(markup.value.contains("Intrinsic `Column`"));
         } else {
@@ -837,8 +838,9 @@ mod tests {
             .to_string();
         let doc = Document::new(uri, Some(1), content);
         let hover_at = |line: u32, character: u32| {
-            let hover = capabilities::hover::handle_hover(&doc, Position::new(line, character))
-                .expect("a hover");
+            let hover =
+                capabilities::hover::handle_hover(&doc, Position::new(line, character), &[])
+                    .unwrap();
             match hover.contents {
                 lsp_types::HoverContents::Markup(markup) => markup.value,
                 _ => panic!("Expected Markup hover content"),
@@ -868,7 +870,7 @@ mod tests {
         let doc = Document::new(uri.clone(), Some(1), content);
 
         let pos = Position::new(2, 8); // on my_var reference
-        let resp = capabilities::definition::handle_definition(&doc, pos).unwrap();
+        let resp = capabilities::definition::handle_definition(&doc, pos, &[]).unwrap();
         if let GotoDefinitionResponse::Scalar(loc) = resp {
             assert_eq!(loc.uri, uri);
             assert_eq!(loc.range.start.line, 1);

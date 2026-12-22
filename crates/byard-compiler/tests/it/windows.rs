@@ -1136,3 +1136,24 @@ View Main() {
     );
     assert!(w.texts("A").contains(&"inside".to_string()));
 }
+
+/// The field of an icon arrives with no signal written, so nothing says which
+/// windows are out of date: every one that shows the icon has it all the same.
+#[test]
+fn an_icon_that_lands_is_drawn_in_every_window_that_shows_it() {
+    let svg = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/svg/gear.svg");
+    let mut w = Windows::new(&format!(
+        r#"
+View Main() {{
+    Window #[title: "A", width: 300, height: 200] {{ VectorIcon("{svg}") #[size: 24] }}
+    Window #[title: "B", width: 300, height: 200] {{ VectorIcon("{svg}") #[size: 24] }}
+}}
+"#
+    ));
+    w.settle();
+    let shown = |w: &Windows, title: &str| w.frame(title).vector_instances()[0].color[3] > 0.0;
+    w.interp
+        .wait_for_background_work(std::time::Duration::from_secs(30));
+    w.settle();
+    assert!(shown(&w, "A") && shown(&w, "B"));
+}

@@ -174,6 +174,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A vector icon shows as soon as it is ready.** Its distance field is generated on another thread, and nothing asked for the frame it landed in to be drawn: in a program at rest the icon stayed blank until the pointer moved, and in one with several windows until something else in each of them changed.
 - **A photo comes the way up its camera was held.** `Image` drew a JPEG as its pixels are stored and ignored the orientation the camera writes beside them, so a photo taken with the phone upright was on its side. The decoder now turns it, for `Image` and for `byard::image::decode`, and the size it reports is that of the picture as shown.
 - **A stream marked `latest` or `state` queues one item.** Up to 64 values waited for a view that was behind, which then went through all of them; now only the newest waits.
 

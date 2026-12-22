@@ -91,6 +91,8 @@ pub struct VectorJit {
     /// before the tick that drains them; [`VectorJit::drain_ready`] takes
     /// these first, then whatever else has arrived.
     arrived: Vec<JitMessage>,
+    /// Whether the last [`VectorJit::drain_ready`] found a generation done.
+    landed: bool,
     /// Free-cell stack. Each entry is `(pixel_x, pixel_y,
     /// layer)`. Initialized with every cell in the atlas; cells are popped on
     /// alloc and pushed back on eviction or `Failed` cleanup. Since all glyphs
@@ -133,6 +135,7 @@ impl Default for VectorJit {
             sender,
             receiver,
             arrived: Vec::new(),
+            landed: false,
             free_cells,
             next_upload_id: 0,
             tick: 0,
@@ -178,6 +181,19 @@ impl VectorJit {
         self.entries
             .values()
             .any(|e| matches!(e, CacheEntry::Pending | CacheEntry::Regenerating { .. }))
+    }
+
+    /// Whether a generation has ended that no tick has seen yet.
+    #[must_use]
+    pub fn has_arrivals(&self) -> bool {
+        !self.arrived.is_empty() || !self.receiver.is_empty()
+    }
+
+    /// Whether a generation ended by the last tick, so this frame is the first
+    /// one with that icon in it.
+    #[must_use]
+    pub const fn landed(&self) -> bool {
+        self.landed
     }
 
     /// Looks up `handle` (an SVG file path). Returns its resident atlas
@@ -410,6 +426,7 @@ impl VectorJit {
         while let Ok(msg) = self.receiver.try_recv() {
             done.push(msg);
         }
+        self.landed = !done.is_empty();
         for msg in done {
             match msg.result {
                 Ok(glyph) => {
@@ -618,6 +635,7 @@ impl VectorJit {
             sender,
             receiver,
             arrived: Vec::new(),
+            landed: false,
             free_cells,
             next_upload_id: 0,
             tick: 0,

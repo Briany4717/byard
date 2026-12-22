@@ -2803,7 +2803,8 @@ impl CompileError {
             ),
             Self::UncheckableInject { name, .. } => format!(
                 "`{name}` is not an ambient value here; it must be a controller the Rust \
-                 half registers with `App::provide`, which this check cannot see. Run `byard controllers`"
+                 half registers with `App::provide`, which this check cannot see until \
+                 `byard controllers` describes it"
             ),
             Self::DiscardedControllerReply { .. } => {
                 "a controller reply arrived after its view was gone, and was discarded".to_string()

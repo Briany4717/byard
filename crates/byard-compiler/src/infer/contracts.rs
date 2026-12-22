@@ -5,6 +5,7 @@ use super::{
 };
 use crate::parser::ast::{AnswerResult, Arg, Member, PreviewDecl, ResultArm};
 use crate::resolve::previews::{answer_name, pattern_name};
+use crate::util::closest_match;
 use byard_core::bridge::contract::{Answer, Case, Interface, Method, Shape, Type};
 
 pub(super) enum Scope<'a> {
@@ -115,12 +116,8 @@ fn lookup<'a>(
     count: usize,
 ) -> Option<&'a Method> {
     let Some(method) = api.method(name) else {
-        let hint = api
-            .methods
-            .iter()
-            .map(|m| m.name.as_ref())
-            .min_by_key(|s| (crate::util::levenshtein(name, s), *s))
-            .map(str::to_string);
+        let hint =
+            closest_match(name, api.methods.iter().map(|m| m.name.as_ref())).map(str::to_string);
         report(
             errors,
             CompileError::UnknownControllerMethod {

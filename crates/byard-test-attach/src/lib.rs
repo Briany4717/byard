@@ -5,8 +5,8 @@
 //! [`Inspected`] starts the process with a runtime and data directory of
 //! its own, so a test neither sees nor disturbs a session's apps and their
 //! saved data, waits for it to list itself, and attaches clients. On Linux
-//! and the BSDs, [`Inspected::window`] finds its X11 window and returns a
-//! [`Window`] that moves the pointer, presses and types through the XTEST
+//! and the BSDs, `Inspected::window` finds its X11 window and returns a
+//! `Window` that moves the pointer, presses and types through the XTEST
 //! extension: the events come from the X server as a person's would, so the
 //! app's whole input path runs, the platform layer included.
 

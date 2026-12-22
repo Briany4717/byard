@@ -49,7 +49,7 @@ fn editor_info() -> EditorInfo {
 
 /// A server for `root` with `main` open at version 1, in a folder of its own.
 fn server_for(name: &str, root: &Path, main: &str) -> (FakeServer, PathBuf) {
-    let lsp = scratch(name).join("run").join("lsp");
+    let lsp = scratch(name).join("r").join("l");
     let doc = Document {
         uri: uri_of(&root.join("src/main.byd")).unwrap(),
         version: 1,

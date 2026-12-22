@@ -50,6 +50,7 @@ type RunningApp = {
     protocol: Str,
     compatible: Bool,
     project: Str,
+    folder: Str,
     entry: Str,
     endpoint: Str,
 }

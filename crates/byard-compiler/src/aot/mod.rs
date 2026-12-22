@@ -13,9 +13,12 @@ mod types;
 
 use crate::Span;
 use crate::diagnostics::CompileError;
+use crate::edition::Edition;
 use crate::infer::member_span;
 use crate::interp::intrinsics::lookup_shared;
-use crate::parser::ast::{ElementNode, Expr, LifecycleKind, Member, StrPart, Type, ViewDecl};
+use crate::parser::ast::{
+    ElementNode, Expr, LifecycleKind, Member, StrPart, Type, ViewDecl, root_view,
+};
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
 use expr::{ElemKind, Expressions, Kind, ScalarKind, Scope, Value};
@@ -298,10 +301,7 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         };
         return Err(program.source_map.render_line(&error));
     }
-    let root = program
-        .views
-        .first()
-        .ok_or("project: error[aot]: missing entry view")?;
+    let root = root_view(&program.views).ok_or("project: error[aot]: missing entry view")?;
     let mut fx_seen = HashSet::new();
     let has_effects = members_have_effects(&root.body, &program.views, &mut fx_seen);
     let mut nav_seen = HashSet::new();
@@ -348,8 +348,9 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
 
 impl<'a> Lower<'a> {
     fn edition(&self) -> &'static str {
-        let root = &self.program.views[0];
-        root.editions.at(root.span).as_str()
+        root_view(&self.program.views)
+            .map_or(Edition::BASELINE, |root| root.editions.at(root.span))
+            .as_str()
     }
 
     fn ancestors(&self, scope: usize) -> Vec<usize> {

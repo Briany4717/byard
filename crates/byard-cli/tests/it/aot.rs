@@ -5947,3 +5947,112 @@ fn a_view_named_like_a_built_in_one_is_refused() {
         );
     }
 }
+
+#[test]
+fn root_view_is_main_even_when_helper_precedes_it() {
+    let source = r#"
+View Label(text: Str) {
+    Text("label: {text}")
+}
+View Main() {
+    var count = 0
+    Column {
+        Label("start {count}")
+        Button("+") => count += 1
+        Text("count {count}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Open { .. }
+            | Node::Close
+            | Node::Spacer { .. }
+            | Node::TextField { .. }
+            | Node::Toggle { .. }
+            | Node::Checkbox { .. }
+            | Node::Slider { .. } => {}
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    let project = Project::new("helper-before-main");
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let manifest = byard_project::manifest::Manifest::discover(Some(&project.0)).unwrap();
+        let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+        let mut interp = Interpreter::new();
+        interp.load_views(&program.views);
+        let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
+        let Some(root) = byard_compiler::parser::ast::root_view(&program.views) else {
+            panic!("missing root view");
+        };
+        let tree = interp.lower_view(root, &known);
+        let mut expected = String::new();
+        for turn in 0..3 {
+            if turn != 0 {
+                use byard_compiler::interp::events::EventKind as CompKind;
+                use byard_core::platform::{EventKind, InputEvent};
+                let mut targets: Vec<_> = interp
+                    .router
+                    .handler_rects()
+                    .into_iter()
+                    .filter(|(_, kind, _)| matches!(kind, CompKind::Tap))
+                    .collect();
+                targets.sort_by(|a, b| a.2.y.total_cmp(&b.2.y));
+                let rect = targets[0].2;
+                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                let event = |kind, offset| InputEvent {
+                    kind,
+                    pos,
+                    time_ms: 100 * turn as u64 + offset,
+                    ..InputEvent::default()
+                };
+                interp.dispatch_events(&[
+                    event(EventKind::PointerDown, 0),
+                    event(EventKind::PointerUp, 8),
+                ]);
+            }
+            interp.tick();
+            let mut frame = RenderFrame::new();
+            interp.render(&tree, &mut frame, 800.0, 600.0);
+            for text in frame.texts() {
+                expected.push_str(&text.text);
+                expected.push('\n');
+            }
+        }
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        fs::write(project.0.join("native.rs"), &result.stdout).unwrap();
+        fs::write(project.0.join("main.rs"), host).unwrap();
+        let exe = project
+            .0
+            .join(format!("checked{}", std::env::consts::EXE_SUFFIX));
+        let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition=2024", "-Dwarnings"])
+            .arg(project.0.join("main.rs"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{stderr}");
+        let ran = Command::new(exe).output().unwrap();
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), expected);
+    }
+}

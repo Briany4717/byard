@@ -1885,6 +1885,25 @@ impl Engine {
         Ok(())
     }
 
+    /// The logic loop of `runtime`, for a host that turns it itself instead of
+    /// giving it a thread (RFC-0082 §1): a page, which has only one. Call
+    /// [`step`](crate::relay::LogicLoop::step) and then
+    /// [`render_latest`](Self::render_latest), for as long as the pace says
+    /// there is more; `wake` is called when a loop that came to rest has
+    /// something to do again. It may be called many times before the next
+    /// step, and from inside one.
+    ///
+    /// Use this **instead of**
+    /// [`start_logic_from_view`](Self::start_logic_from_view).
+    pub fn logic_loop<R: crate::LogicRuntime + ?Sized>(
+        &self,
+        runtime: Box<R>,
+        wake: crate::relay::FrameWaker,
+    ) -> crate::relay::LogicLoop<R> {
+        self.relay.set_logic_waker(wake);
+        crate::relay::LogicLoop::new(Arc::clone(&self.relay), runtime)
+    }
+
     /// Tells the logic thread whether an assistive technology is listening
     /// (RFC-0042). While one is, every published frame carries an
     /// accessibility tree; while none is, no tree is built and nothing extra

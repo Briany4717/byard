@@ -52,10 +52,9 @@ pub fn scratch(name: &str) -> PathBuf {
 /// only its user may open it.
 pub fn run_dir(name: &str) -> PathBuf {
     let dir = scratch(name).join("run");
-    let mut builder = std::fs::DirBuilder::new();
+    std::fs::create_dir(&dir).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     dir
 }
 

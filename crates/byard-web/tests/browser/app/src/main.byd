@@ -1,0 +1,85 @@
+// What `web.test.mjs` drives: one of each thing a page does its own way.
+type Greeting = { hello: Str }
+
+View Main() {
+    inject Theme as t
+    inject Store as store
+    inject Http as http
+    inject System as system
+
+    var taps: Int = 0
+    var saves: Int = 0
+    var ticks: Int = 0
+    var ticking: Bool = false
+    var turning: Bool = false
+    var name: Str = ""
+    var sent: Str = ""
+    var level: Float = 0.5
+    var rows: List = ["one", "two", "three"]
+    var off: Float = 0.0
+    var answer: Str = "nothing"
+    var kept: Str = "nothing"
+
+    on mount => {
+        store.get("kept", "nothing")
+            ok saved => { kept = saved }
+            err e => { kept = e.message }
+    }
+    shortcut "mod+s" => saves++
+    when ticking {
+        Box #[width: 1, height: 1] { every 200ms => ticks++ }
+    }
+
+    Column #[p: 16, gap: 8, bg: t.background] {
+        Row #[gap: 8] {
+            Button("Tap") #[width: 80, height: 32] => taps++
+            Button("Tick") #[width: 80, height: 32] => ticking = !ticking
+            Button("Turn") #[width: 80, height: 32] => turning = !turning
+            Button("Add") #[width: 80, height: 32] => rows = rows.push("row {rows.len + 1}")
+        }
+        Text("taps {taps}, saves {saves}, ticks {ticks}, rows {rows.len}") #[height: 20]
+        TextField #[
+            value: name,
+            placeholder: "Name",
+            width: 300,
+            height: 32,
+            submit => sent = name,
+        ] => name = it
+        Text("name [{name}], sent [{sent}]") #[height: 20]
+        Slider #[value: level, a11y_label: "Level", width: 300, height: 24] => level = it
+        Text("level {level}") #[height: 20]
+        Row #[gap: 8] {
+            Button("Ask") #[width: 80, height: 32] => {
+                http.get("/answer")
+                    ok res => {
+                        let greeting = res.json as Greeting
+                        answer = greeting.hello
+                    }
+                    err e => { answer = e.kind }
+            }
+            Button("Keep") #[width: 80, height: 32] => {
+                kept = "kept {taps}"
+                store.set("kept", kept)
+            }
+            Button("Open") #[width: 80, height: 32] => system.openUrl("https://byard.dev/")
+        }
+        Text("answer {answer}, store {kept}") #[height: 20]
+        Row #[gap: 16, align: center] {
+            Box #[
+                width: 40,
+                height: 40,
+                bg: 0xDFA63B,
+                rotate: turning ? 90 : 0 with anim.linear(300ms),
+            ] {}
+            Text("dark {t.dark}") #[color: t.onBackground]
+        }
+        ScrollView #[width: 300, height: 90, offset: (0, off)] {
+            Column {
+                for row in rows {
+                    Box #[height: 40, width: 280, p: 8] { Text(row) }
+                }
+            }
+        }
+        Text("off {off.round()}") #[height: 20]
+    }
+}

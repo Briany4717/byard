@@ -99,6 +99,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An unbundled macOS app with `system` starts.** Running the executable on its own (`./target/release/app`, not inside a `.app`) aborted at startup, because the notification center refuses a process with no bundle. The click handler is now installed only in a real app bundle; outside one, `system.notify` still prints what it would have posted.
 - **Function keys and the page keys in shortcuts.** A `shortcut` could not name F1 to F24 (`byard check` refused `F5`), and the winit host never reported PageUp, PageDown, Insert or any function key but F10, so a chord on them could not fire. Chords now take `F1` to `F24`, and both the winit host and Byard's own Wayland shell report those keys.
 - **Ctrl+Tab reaches shortcuts.** Tab with Ctrl, Alt or the platform key held moved focus like a plain Tab, so `shortcut "ctrl+Tab"` (switching tabs, as every browser does) never fired. Only Tab and Shift+Tab move focus now; a chord on Tab goes to the focused element and the shortcut table like any other key.
 - **A function that calls something nothing declares is told the name is unknown.** `fn twice(x: Int) -> Int => missing(x) * 2` was told `ImpureFunction` ("must be pure: it may read only its parameters"), which sent people looking for state the function reached when the function they called does not exist. A name no view holds is now `UnknownName`; a view's state or an injected controller read from a `fn` or a constant is still `ImpureFunction` or `ImpureConstant`.

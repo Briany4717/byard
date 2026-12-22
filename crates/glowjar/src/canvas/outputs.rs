@@ -9,6 +9,7 @@
 //! (always taken before the state's).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use byard_core::Wake;
@@ -32,7 +33,7 @@ pub(super) struct Slot {
     /// record's spans are in.
     pub program: Option<Arc<Resolved>>,
     /// The native view showing it, woken when a frame arrives.
-    pub wake: Option<Wake>,
+    pub wake: Option<Arc<Wake>>,
     /// What the canvas says of the cell.
     pub state: CellState,
 }
@@ -49,6 +50,7 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(super) struct Outputs {
     pub slots: Mutex<HashMap<String, Slot>>,
     state: Mutex<CanvasState>,
+    next_frame: AtomicU64,
     /// Counts up each time `state` changes.
     changed: tokio::sync::watch::Sender<i64>,
     /// Counts up each time a lane hands over frames.
@@ -67,11 +69,18 @@ impl Outputs {
         Self {
             slots: Mutex::new(HashMap::new()),
             state: Mutex::new(CanvasState::default()),
+            next_frame: AtomicU64::new(1),
             changed,
             drawn,
             program: Mutex::new(None),
             forced: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// A view may still hold a texture after its slot was dropped and
+    /// recreated under the same id. Its next frame must be newer.
+    pub fn next_version(&self) -> u64 {
+        self.next_frame.fetch_add(1, Ordering::Relaxed)
     }
 
     /// A receiver that changes each time a lane hands over frames.
@@ -119,9 +128,15 @@ impl Outputs {
 
     /// Writes `cell`'s state into its slot, and into the published state if
     /// the cell is in it.
-    pub fn put_cell(&self, cell: CellState) {
+    pub fn put_cell(&self, mut cell: CellState, keep_frame: bool) {
         let mut slots = lock(&self.slots);
         let slot = slots.entry(cell.id.clone()).or_default();
+        // A new plan supplies labels and variants. An unchanged preview
+        // keeps its last frame and may never draw another one.
+        if keep_frame {
+            cell.overflows = std::mem::take(&mut slot.state.overflows);
+            cell.fault = std::mem::take(&mut slot.state.fault);
+        }
         slot.state = cell;
         self.republish(&slot.state);
     }
@@ -159,9 +174,9 @@ mod tests {
     #[test]
     fn the_published_cells_follow_the_order_and_their_slots() {
         let out = Outputs::new();
-        out.put_cell(cell("b", ""));
-        out.put_cell(cell("a", "broke"));
-        out.put_cell(cell("gone", ""));
+        out.put_cell(cell("b", ""), false);
+        out.put_cell(cell("a", "broke"), false);
+        out.put_cell(cell("gone", ""), false);
         let order = vec!["a".to_string(), "b".to_string(), "new".to_string()];
         out.publish_cells(&order, |state| state.file = "parts.byd".to_string());
         let state = out.state();
@@ -176,17 +191,17 @@ mod tests {
     #[test]
     fn a_change_to_a_published_cell_is_seen_and_counted() {
         let out = Outputs::new();
-        out.put_cell(cell("a", ""));
+        out.put_cell(cell("a", ""), false);
         out.publish_cells(&["a".to_string()], |_| {});
         let changes = out.changes();
         let before = out.state().version;
-        out.put_cell(cell("a", "broke"));
+        out.put_cell(cell("a", "broke"), false);
         let after = out.state();
         assert_eq!(after.cells[0].fault, "broke");
         assert_eq!(after.version, before + 1);
         assert!(changes.has_changed().unwrap_or(false));
         // A cell that is not shown changes its slot alone.
-        out.put_cell(cell("hidden", "broke"));
+        out.put_cell(cell("hidden", "broke"), false);
         assert_eq!(out.state().version, after.version);
     }
 }

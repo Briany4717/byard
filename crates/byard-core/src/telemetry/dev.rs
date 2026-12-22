@@ -127,6 +127,13 @@ pub fn owner_cost_ns(logic: &SampleBlock, render: &SampleBlock, owner: Owner) ->
     logic.owner_total_ns(owner) + render.owner_total_ns(owner)
 }
 
+/// How long the frame's longer thread worked: [`DevTelemetry::work_ns`] on its
+/// own, for what looks at every frame and shows the rest now and then.
+#[must_use]
+pub(crate) fn work(logic: &SampleBlock, render: &SampleBlock) -> u64 {
+    work_ns(logic, render, idle_ns(logic, render))
+}
+
 /// The per-scope figures of one frame, the part of a [`DevTelemetry`] that is
 /// read straight from the two threads' samples.
 ///

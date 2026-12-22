@@ -3349,10 +3349,15 @@ impl Interpreter {
         // its parameters shadow whatever the last lowering left. An unset one
         // is the zero of its declared type, so a number is a number where a
         // number goes (`radius: v`) and a `Str` there is still the mismatch it
-        // should be; a type with no obvious zero stays `Unit`.
+        // should be; a type with no obvious zero stays `Unit`. One with a
+        // default has it, as in a call that leaves the parameter out.
         for param in &view.params {
             if another_view || self.env.lookup(&param.name).is_none() {
-                let unset = unset_param(param);
+                let unset = match self.standalone_default(param) {
+                    Some(scope) if param.bind => self.ctx.read_memo(scope),
+                    Some(scope) => Value::Memo(scope),
+                    None => unset_param(param),
+                };
                 // A binding is the caller's `var`, which the view writes:
                 // standalone it is a cell of its own, so a write to it is one.
                 let value = if param.bind {

@@ -299,6 +299,15 @@ impl Interpreter {
         self.ctx.open_memo(compute)
     }
 
+    /// The default of a parameter that holds a value, for a view nothing calls.
+    pub(super) fn standalone_default(&mut self, param: &Param) -> Option<ScopeId> {
+        if is_slot_param(param) || is_callback_param(param) {
+            return None;
+        }
+        let default = param_default(param)?;
+        Some(self.param_arg(param, default))
+    }
+
     /// Binds a single named argument (`name: value`, from `(...)` or `#[...]`) to
     /// the callee parameter of the same `Symbol`, filling `slots[i]` and emitting
     /// `UnknownParam`/`DuplicateParam` as needed (RFC-0007 §3/§6).
@@ -945,7 +954,7 @@ impl Interpreter {
             } else if let Some(default) = param_default(param) {
                 // Lowered in the current (callee) frame, so a default may
                 // reference earlier parameters.
-                let scope = self.project_arg(default);
+                let scope = self.param_arg(param, default);
                 self.env.push(param.name.clone(), Value::Memo(scope));
             }
             // An unbound, defaultless parameter already produced a `MissingParam`

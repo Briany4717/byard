@@ -795,3 +795,28 @@ fn a_binding_of_the_themes_scheme_flag_is_accepted() {
     );
     assert!(said.is_empty(), "{said:?}");
 }
+
+#[test]
+fn standalone_root_view_uses_parameter_defaults() {
+    let parsed = parse(
+        r#"
+View Main(label: Str = "root", from: Int = 3, scale: Float = 2, twice: Int = from * 2) {
+    Column { Text("{label} {from} {twice} {from / scale}") }
+}
+"#,
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    interp.load_views(&parsed.views);
+    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
+    let Some(root) = byard_compiler::parser::ast::root_view(&parsed.views) else {
+        panic!("expected root view");
+    };
+    let tree = interp.lower_view(root, &known);
+    interp.tick();
+    let mut frame = RenderFrame::new();
+    interp.render(&tree, &mut frame, 800.0, 600.0);
+    let texts: Vec<&str> = frame.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.contains(&"root 3 6 1.5"), "{texts:?}");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+}

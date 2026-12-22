@@ -1,10 +1,12 @@
 //! RFC-0077 §1: who speaks first, who is refused and why, and what a session
 //! does with a message it does not know.
 
+use std::time::Duration;
+
 use byard_inspect::Limits;
 use byard_inspect_protocol::{
-    Client, ClientError, ClientHello, ClientMessage, Feature, PROTOCOL, Reason, ServerMessage,
-    Version, discovery,
+    Client, ClientError, ClientHello, ClientMessage, Feature, Incoming, PROTOCOL, Reason,
+    ServerMessage, Version, discovery,
 };
 
 use crate::common::{App, hello, recv, set_timeout};
@@ -269,4 +271,33 @@ fn a_client_that_says_bye_is_answered_and_closed() {
     client.send(&ClientMessage::Bye).unwrap();
     assert_eq!(recv(&mut client), ServerMessage::Bye);
     assert!(matches!(client.recv(), Err(ClientError::Closed)));
+}
+
+#[test]
+fn a_split_client_sends_while_its_reader_waits() {
+    let app = App::start("split");
+    let (mut reader, mut writer) = app.connect(vec![Feature::Telemetry]).split().unwrap();
+    let (waiting_tx, waiting) = std::sync::mpsc::channel();
+    let (said_tx, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        waiting_tx.send(()).unwrap();
+        let _ = said_tx.send(reader.recv().map_err(|e| e.to_string()));
+    });
+    waiting.recv().unwrap();
+    // Long enough for the reader to be inside its read.
+    std::thread::sleep(Duration::from_millis(100));
+
+    let (sent_tx, sent) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent_tx.send(writer.send(&ClientMessage::Bye).map_err(|e| e.to_string()));
+    });
+    assert_eq!(
+        sent.recv_timeout(Duration::from_secs(5)),
+        Ok(Ok(())),
+        "a request waits for no message from the app"
+    );
+    assert_eq!(
+        said.recv_timeout(Duration::from_secs(5)),
+        Ok(Ok(Incoming::Message(ServerMessage::Bye)))
+    );
 }

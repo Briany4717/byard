@@ -1,10 +1,13 @@
 //! What a view may count on when it calls a controller, for the controllers
 //! apps write: with `#[byard_controller]`, through the real pool, relay and
-//! interpreter.
+//! interpreter. Every call is answered, and calls start in the order the view
+//! made them.
 
 // The methods take what the boundary hands them, by value and with `&self`.
 #![allow(clippy::unused_self, clippy::needless_pass_by_value)]
 
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,10 +35,24 @@ async fn pause() {
     .await;
 }
 
+/// Awaits until `met`, or says it never was.
+async fn until(met: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + PATIENCE;
+    while !met() {
+        if Instant::now() > deadline {
+            return false;
+        }
+        pause().await;
+    }
+    true
+}
+
 /// What the controller's methods did, seen from the test.
 #[derive(Default)]
 struct Seen {
     marks: Mutex<Vec<i64>>,
+    arrived: AtomicUsize,
+    released: AtomicBool,
 }
 
 impl Seen {
@@ -81,6 +98,34 @@ impl Worker {
     fn mark(&self, n: i64) -> i64 {
         self.seen.marks().push(n);
         n
+    }
+
+    async fn mark_async(&self, n: i64) -> i64 {
+        self.seen.marks().push(n);
+        pause().await;
+        n
+    }
+
+    /// Answers whether two calls of this were running at once.
+    async fn meet(&self) -> bool {
+        self.seen.arrived.fetch_add(1, Ordering::SeqCst);
+        until(|| self.seen.arrived.load(Ordering::SeqCst) == 2).await
+    }
+
+    /// Keeps its thread until `release` has run.
+    fn hold(&self) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        while !self.seen.released.load(Ordering::SeqCst) {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    fn release(&self) {
+        self.seen.released.store(true, Ordering::SeqCst);
     }
 }
 
@@ -253,4 +298,58 @@ fn the_pool_keeps_working_after_many_panics() {
     app.settle();
     assert_eq!(app.texts()[..2], ["alive 3", "200"]);
     assert_eq!(*app.seen.marks(), [3]);
+}
+
+// ── the order calls start in ─────────────────────────────────────────────
+
+/// An action that makes twenty calls, by the methods named in turn.
+fn twenty(methods: &[&str]) -> String {
+    let mut action = String::new();
+    for (n, method) in (0..20).zip(methods.iter().cycle()) {
+        let _ = writeln!(action, "worker.{method}({n}) ok n => {{ tries = n }}");
+    }
+    action
+}
+
+fn starts_in_order(methods: &[&str]) {
+    let mut app = App::with_action(&twenty(methods));
+    let expected: Vec<i64> = (0..20).collect();
+    for round in 0..200 {
+        app.go();
+        app.settle();
+        let ran = std::mem::take(&mut *app.seen.marks());
+        assert_eq!(ran, expected, "round {round} of {methods:?}");
+    }
+}
+
+#[test]
+fn calls_made_in_one_action_run_in_that_order() {
+    starts_in_order(&["mark"]);
+}
+
+#[test]
+fn asynchronous_calls_begin_in_the_order_they_were_made() {
+    starts_in_order(&["markAsync", "mark"]);
+}
+
+#[test]
+fn calls_that_have_begun_overlap() {
+    let mut app = App::with_action(
+        "worker.meet() ok met => { tries = met ? tries + 1 : tries } \
+         worker.meet() ok met => { tries = met ? tries + 1 : tries }",
+    );
+    app.go();
+    app.settle();
+    assert_eq!(app.texts()[1], "2", "each call saw the other running");
+}
+
+#[test]
+fn a_method_that_blocks_its_thread_does_not_hold_up_the_next_call() {
+    let mut app = App::with_action(
+        "worker.hold() ok released => { status = released ? \"released\" : \"gave up\" } \
+         worker.release()",
+    );
+    app.go();
+    app.settle();
+    assert_eq!(app.texts()[0], "released");
 }

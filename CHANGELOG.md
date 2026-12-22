@@ -118,6 +118,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Wayland shell seat lookup.** `Devices::seat_mut` in `byard-platform` no longer uses `expect` after pushing a new seat, and the shell module now denies `unwrap` and `expect` outside tests.
 
 - **A controller method that panics answers.** The call's `err` arm never ran and the program waited for the answer for good, whether the method panicked at once, after an `.await` or while streaming. It answers now with `kind: "panicked"` and a `message` that says what the panic said; a stream delivers the items it had sent first.
+- **Controller methods run in the order the view called them.** Calls left the view in program order, but the body of a method made by `#[byard_controller]` ran in a task the pool could pick up in any order, so two `room.save(…)` in one action could land the other way round. What a method does before its first `.await` is now done before the next call's method begins; after that, calls overlap as before. A method that blocks its thread holds the next one up for 50 ms at most.
 
 ## [0.2.0-beta.1] - 2026-12-05
 

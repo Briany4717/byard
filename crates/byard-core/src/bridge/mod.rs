@@ -15,6 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 mod caught;
+mod order;
 mod stream;
 
 pub use stream::{
@@ -544,6 +545,8 @@ pub struct Dispatcher {
     registry: ControllerRegistry,
     handle: tokio::runtime::Handle,
     tx: crate::relay::IoSender,
+    /// The calls placed so far, in the order they start in. Shared by clones.
+    order: order::StartOrder,
 }
 
 impl Dispatcher {
@@ -558,6 +561,7 @@ impl Dispatcher {
             registry,
             handle,
             tx,
+            order: order::StartOrder::default(),
         }
     }
 
@@ -637,6 +641,11 @@ impl Dispatcher {
     /// result to arrive on the logic thread as a [`ControllerReply`] tagged
     /// with `continuation_id` (RFC-0028 §5 steps 2–3).
     ///
+    /// Calls start in the order they are made: what a method does before its
+    /// first `.await` is done before the next call's method begins, and from
+    /// there on they overlap. A method that keeps its thread for long lets the
+    /// next one begin all the same.
+    ///
     /// Returns the handle whose drop **cancels** the call (RFC-0070 §2),
     /// unless the controller marked the method `complete`. The caller keeps it
     /// with the continuation; a fire-and-forget call detaches it instead.
@@ -679,12 +688,18 @@ impl Dispatcher {
         let held = (!controller.abandoned_on_exit(method)).then(|| tx.hold_exit());
         // Called here, on the logic thread, and not inside the task: tasks
         // start in whatever order the pool picks them up, so two calls made one
-        // after the other could reach the controller the other way round.
+        // after the other could reach the controller the other way round. The
+        // body of a macro-made method is in the future, so that is polled in
+        // the same order.
         let call = caught::caught(method, || controller.invoke(method, args));
+        let place = self.order.place();
         let method = method.to_string();
         let task = self.handle.spawn(async move {
             let result = match call {
-                Ok(call) => caught::answer(&method, call).await,
+                Ok(call) => {
+                    let starting = place.turn().await;
+                    starting.begin(caught::answer(&method, call)).await
+                }
                 Err(panicked) => Err(panicked),
             };
             drop(held);

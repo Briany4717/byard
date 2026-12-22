@@ -101,6 +101,7 @@ let emptyApp: RunningApp = {
     protocol: "",
     compatible: false,
     project: "",
+    folder: "",
     entry: "",
     endpoint: "",
 }
@@ -169,7 +170,7 @@ View LiveApp(app: RunningApp, attached: Bool, framed: Bool) {
                     Fact(label: "Protocol", value: app.protocol)
                     Fact(label: "Process", value: "{app.pid}")
                     Fact(label: "Entry", value: app.entry)
-                    Fact(label: "Project", value: app.project)
+                    Fact(label: "Project", value: app.folder)
                 }
                 Text(attached
                         ? "The window, its size and its elements come over the inspect connection, which this version of Glowjar does not open yet."

@@ -202,7 +202,7 @@ fn the_directory_is_made_for_this_user_only_and_a_shared_one_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn this_process_is_alive_and_an_unused_pid_is_not() {
     assert_eq!(liveness(std::process::id()), Liveness::Alive);

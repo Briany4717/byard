@@ -63,6 +63,14 @@ impl Discovery {
     }
 }
 
+/// Whether process `pid` is still running, or `None` where this platform
+/// cannot tell: what [`Discovery::is_alive`] asks, for another kind of file
+/// kept in the same directory (the language server's, RFC-0077 §8).
+#[must_use]
+pub fn is_alive(pid: u32) -> Option<bool> {
+    crate::sys::is_alive(pid)
+}
+
 /// The directory discovery files (and, on Unix, the sockets) live in, which
 /// only the user can open:
 ///

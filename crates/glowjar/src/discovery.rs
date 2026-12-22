@@ -34,6 +34,8 @@ pub struct RunningApp {
     pub compatible: bool,
     /// The folder of its project.
     pub project: String,
+    /// The same folder as the views show it.
+    pub folder: String,
     /// Its entry file, relative to the project folder.
     pub entry: String,
     /// The endpoint an inspect client connects to.
@@ -260,6 +262,7 @@ pub fn parse(file: &str, text: &str) -> Result<RunningApp, DiscoveryError> {
             "its name says `{key}` and it says `{app}-{pid}`"
         )));
     }
+    let project = text_field("project")?;
     Ok(RunningApp {
         key: key.to_string(),
         app,
@@ -267,7 +270,8 @@ pub fn parse(file: &str, text: &str) -> Result<RunningApp, DiscoveryError> {
         byard: text_field("byard")?,
         protocol: format!("{}.{}", protocol.0, protocol.1),
         compatible: protocol.0 == PROTOCOL.0,
-        project: text_field("project")?,
+        folder: crate::tree::shown(Path::new(&project)),
+        project,
         entry: text_field("entry")?,
         endpoint: text_field("endpoint")?,
     })
@@ -282,30 +286,14 @@ pub enum Liveness {
     Gone,
 }
 
-/// Whether the process `pid` is running. A process this user may not signal
-/// still exists, so it counts as alive.
-#[cfg(unix)]
+/// Whether the process `pid` is running. Where the system cannot say, it
+/// counts as running: the inspect client finds out when it connects.
 #[must_use]
 pub fn liveness(pid: u32) -> Liveness {
-    let Some(pid) = i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return Liveness::Gone;
-    };
-    match rustix::process::test_kill_process(pid) {
-        Ok(()) | Err(rustix::io::Errno::PERM) => Liveness::Alive,
-        Err(_) => Liveness::Gone,
+    match byard_inspect_protocol::discovery::is_alive(pid) {
+        Some(false) => Liveness::Gone,
+        Some(true) | None => Liveness::Alive,
     }
-}
-
-/// Without a cheap way to ask, every process counts as running here; the
-/// inspect client finds out when it connects, and the app's own exit removes
-/// its file.
-#[cfg(not(unix))]
-#[must_use]
-pub fn liveness(_pid: u32) -> Liveness {
-    Liveness::Alive
 }
 
 /// The apps whose discovery files are in `dir`, asking `alive` whether each

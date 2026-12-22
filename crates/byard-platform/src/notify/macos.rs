@@ -10,13 +10,16 @@
 //! A build with no bundle identity (a bare executable under `byard dev`) has
 //! no app for the notification center to show a notification as, so it says
 //! what would have been posted on standard error instead, as RFC-0073 §5
-//! says it should.
+//! says it should. Asking for the center at all raises an Objective-C
+//! exception in such a process, so nothing here does before [`bundled`] says
+//! it can.
 
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::poll_fn;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
@@ -183,12 +186,24 @@ pub(crate) fn install_click(on_click: ClickSink) {
 }
 
 /// Whether this process has the bundle identity a notification needs.
+/// `UNUserNotificationCenter::currentNotificationCenter` aborts without one.
 fn bundled() -> bool {
-    unsafe {
-        NSBundle::mainBundle()
-            .bundleIdentifier()
-            .is_some_and(|id| !id.to_string().is_empty())
-    }
+    let (path, id) = unsafe {
+        let bundle = NSBundle::mainBundle();
+        (bundle.bundlePath(), bundle.bundleIdentifier())
+    };
+    let id = id.map(|id| id.to_string());
+    is_app_bundle(Path::new(&path.to_string()), id.as_deref())
+}
+
+/// Whether a main bundle at `path` with identifier `id` is an app's. The
+/// identifier alone does not say so: a bare executable can carry one in an
+/// `Info.plist` linked into it, and its bundle is then the folder it is in.
+fn is_app_bundle(path: &Path, id: Option<&str>) -> bool {
+    id.is_some_and(|id| !id.is_empty())
+        && path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
 }
 
 /// Posts `notification`, asking permission the first time.
@@ -422,8 +437,12 @@ unsafe extern "C" fn draw_progress(view: &NSView, _cmd: Sel, _dirty: CGRect) {
     }
 }
 
-/// Installs the notification center's delegate, once per process.
+/// Installs the notification center's delegate, once per process. An app that
+/// is not bundled posts no notifications, so it has no clicks to hear of.
 fn install_delegate() {
+    if !bundled() {
+        return;
+    }
     let Some(_mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -561,6 +580,22 @@ mod tests {
             id: Some("save".into()),
         }));
         assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn only_an_app_bundle_with_an_identifier_reaches_the_center() {
+        let app = Path::new("/Applications/Demo.app");
+        let bare = Path::new("/work/target/release");
+        assert!(is_app_bundle(app, Some("dev.byard.demo")));
+        assert!(!is_app_bundle(app, None));
+        assert!(!is_app_bundle(app, Some("")));
+        assert!(!is_app_bundle(bare, None));
+        assert!(!is_app_bundle(bare, Some("dev.byard.demo")));
+    }
+
+    #[test]
+    fn the_test_binary_is_not_bundled() {
+        assert!(!bundled());
     }
 
     #[test]

@@ -82,6 +82,9 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/panels.md#panels-and-screens
     docs/guide/src/panels.md#popups
 
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
+    docs/guide/src/rust-native-views.md#commands
+
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ScrollView`
     docs/guide/src/layout.md#scrollview
 
@@ -90,7 +93,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
     docs/guide/src/foreign-content.md#a-platform-view
-    docs/guide/src/rust-native-views.md#commands
     docs/guide/src/rust-platform-views.md#using-it
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Window`
@@ -216,7 +218,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     examples/pulse
     examples/sky
     examples/sparkline_view
-    examples/web_shell
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `k`
     crates/byard-cli/examples/clip_mask

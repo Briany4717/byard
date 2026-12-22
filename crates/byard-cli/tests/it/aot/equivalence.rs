@@ -68,6 +68,11 @@ fn from_root(path: &Path) -> String {
 /// fetched from a server its reader starts.
 const NEEDS_A_SERVER: &str = "crates/byard-cli/examples/package_theme/app_http";
 
+/// An example that declares a `WebView` of its own. A process holds one
+/// declaration of a name, and in this one it is the reference's
+/// ([`crate::conformance::declare_web_view`]).
+const DECLARES_ITS_VIEW: &str = "examples/web_shell";
+
 /// The projects under `dir`, each once, and the files in none.
 fn examples_under(dir: &Path, out: &mut Vec<Entry>) {
     let mut files = Vec::new();
@@ -88,7 +93,9 @@ fn examples_under(dir: &Path, out: &mut Vec<Entry>) {
         let manifest = byard_project::manifest::Manifest::discover(Some(&path));
         let name = from_root(&path);
         // A library has no view of its own to run.
-        if name != NEEDS_A_SERVER && manifest.is_ok_and(|m| !m.library) {
+        if ![NEEDS_A_SERVER, DECLARES_ITS_VIEW].contains(&name.as_str())
+            && manifest.is_ok_and(|m| !m.library)
+        {
             out.push(Entry::file(name, path));
         }
     }

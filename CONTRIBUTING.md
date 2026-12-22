@@ -91,7 +91,7 @@ it clip_path`.
 
 ### Native equivalence suite
 
-The native equivalence suite compiles the `.byld` corpus with native Byld and
+The native equivalence suite compiles every `.byd` example and guide program with native Byld and
 checks its output against the interpreter:
 
 ```sh

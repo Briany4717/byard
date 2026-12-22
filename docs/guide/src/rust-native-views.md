@@ -405,10 +405,10 @@ The Rust name is camelCase in byld, as a controller method is (`peak_value` is `
 Tell the tools as well, beside the props:
 
 ```toml,native_views
-[native_views.WebView]
-url = "str"
+[native_views.PdfView]
+path = "str"
 
-[native_views.WebView.commands]
+[native_views.PdfView.commands]
 goBack = { returns = "bool" }
 find = { args = ["str"], returns = "int" }
 ```
@@ -420,9 +420,9 @@ Then it is called through the element's `as` name, the same tag `anchor_to` uses
 ```byld
 View Main() {
     var matches = 0
-    WebView #[url: "https://example.com"] as page
-    Button("Back") => page.goBack()
-    Button("Find") => page.find("rust") ok n => { matches = n } err e => { matches = 0 }
+    PdfView #[path: "manual.pdf"] as reader
+    Button("Back") => reader.goBack()
+    Button("Find") => reader.find("rust") ok n => { matches = n } err e => { matches = 0 }
     Text("matches: {matches}")
 }
 ```
@@ -431,13 +431,13 @@ View Main() {
 
 ```byld,fails
 View Main() {
-    WebView as page
-    Button("Find") => page.fnd("rust")
+    PdfView as reader
+    Button("Find") => reader.fnd("rust")
 }
 ```
 
 ```diagnostic
-error[UnknownCommand]: `WebView` has no command `fnd`
+error[UnknownCommand]: `PdfView` has no command `fnd`
 ```
 
 The app refuses to start when a declaration stops matching the Rust view, as it does for props.

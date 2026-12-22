@@ -3649,7 +3649,8 @@ impl Interpreter {
                 }))
             }
             // `xs.any(f)`, `xs.all(f)` and `xs.count(f)`: whether some, whether
-            // every, or how many of the items `f` holds for.
+            // every, or how many of the items `f` holds for. The first two stop
+            // at the item that settles them.
             "any" | "all" | "count" => {
                 let (param, body) = match &args.first()?.value {
                     Expr::Lambda { params, body, .. } => (params.first().cloned(), body.clone()),
@@ -3662,23 +3663,17 @@ impl Interpreter {
                         Value::List(xs) => xs,
                         _ => Vec::new(),
                     };
-                    let mut held = 0_i64;
-                    let mut all = true;
-                    for x in items {
-                        if with_item(named.as_ref(), x, || body_c(ctx))
+                    let mut items = items.into_iter();
+                    let mut holds = |x| {
+                        with_item(named.as_ref(), x, || body_c(ctx))
                             .0
                             .as_bool()
                             .unwrap_or(false)
-                        {
-                            held += 1;
-                        } else {
-                            all = false;
-                        }
-                    }
+                    };
                     match which.as_str() {
-                        "any" => Value::Bool(held > 0),
-                        "all" => Value::Bool(all),
-                        _ => Value::Int(held),
+                        "any" => Value::Bool(items.any(holds)),
+                        "all" => Value::Bool(items.all(holds)),
+                        _ => Value::Int(items.fold(0, |held, x| held + i64::from(holds(x)))),
                     }
                 }))
             }

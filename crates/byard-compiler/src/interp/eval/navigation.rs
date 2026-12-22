@@ -584,7 +584,9 @@ impl Interpreter {
                 path: target.to_string(),
             });
             self.reflect_nav_path(pool);
-            return false;
+            // Tell the structural fixpoint to re-pull so readers of the
+            // reflected `path` var see the clamped path on this same frame.
+            return self.nav_pools[pool].path_sig.is_some();
         }
 
         // A stack only ever pushes onto its top: anything above `current` was

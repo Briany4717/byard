@@ -505,11 +505,32 @@ Native schema 8 accepts the following constructs.
   `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
   `on leave`, `shortcut` and every other member stop the build with an
   `error[aot]` diagnostic.
+- Navigation containers `NavStack(path: …)` with `route "pattern" {|params| … }`
+  and `NavHost(active: …)` with `tab "name" { … }`, including nesting inside
+  components, `when` branches and tabs. Direct writes to the driving `var`,
+  `navigate(var, path)`, `replace(var, path)` and `back(var)` (including
+  `if back(var)` and `let ok = back(var)`) match the interpreter. Route patterns
+  support literal segments, `:name` parameters (available as `params` and
+  `route.params`) and trailing `*` wildcards in declaration order, with
+  `route.path` set to the concrete path. An unmatched path keeps showing the
+  last matched route. Each live stack entry or visited tab preserves its own
+  state while covered and unmounts its lifecycle effects and timers while off
+  screen; popping or replacing discards an entry, runs its `on unmount` once
+  with its state, stops its timers and mounts fresh on the next visit.
+  `max_depth` accepts an integer literal on `NavStack` (default `10`, `0`
+  disables) and reflects the current path back when a push is refused.
+  A native view switches screens at once, so the container has to say
+  `transition: none`: left out, a `NavStack` slides and a `NavHost` fades. Layout
+  and paint container properties are supported; any other `transition`,
+  `swipe_back`, `gestures`, `deep_link`, `on open`, `route_change`, `max_depth`
+  on `NavHost`, non-literal `max_depth` and any other unsupported property fail
+  with an `error[aot]` diagnostic naming what to remove. The native window host
+  clears focus and any active IME preedit when a text field leaves the screen.
 
 This backend still lacks grids, scroll views, stacks, recursive and
 uninstantiated generic types, contexts, maps, sets, lists of lists (`chunk`),
 anonymous shapes (`enumerate`, `zip`), controllers,
-navigation, `nowUtc()`, async I/O, streams and multiple surfaces.
+transitions, edge swipe, deep links, `nowUtc()`, async I/O, streams and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record
 elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
 whole number where the checker does not know the type of the value read

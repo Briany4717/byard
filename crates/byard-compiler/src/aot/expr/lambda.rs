@@ -289,8 +289,8 @@ impl Expressions<'_> {
         }
     }
 
-    /// `find`, which stops at the first item, and `any`, `all` and `count`,
-    /// which ask of every one.
+    /// `find`, `any` and `all`, which stop at the item that settles the
+    /// answer, and `count`, which asks of every one.
     fn compile_search(
         &mut self,
         call: LambdaCall<'_>,
@@ -300,18 +300,19 @@ impl Expressions<'_> {
         let source = self.compile_source(None, call.base, scope)?;
         let holds = self.compile_predicate(body, &within(scope, param, source.place))?;
         let elem = source.elem;
-        let (stop, not, end) = match call.method {
+        // `all` holds when no item kept by the filters fails.
+        let (start, not, end) = match call.method {
             "find" => match (elem.optional, self.needs_copy(elem.to_kind())) {
-                (true, _) => ("find", "", ".and_then(ByldCopy::byld_copy)"),
-                (false, true) => ("find", "", ".map(ByldCopy::byld_copy)"),
-                (false, false) => ("find", "", ".copied()"),
+                (true, _) => ("_xs.iter().find(|&", "", ".and_then(ByldCopy::byld_copy)"),
+                (false, true) => ("_xs.iter().find(|&", "", ".map(ByldCopy::byld_copy)"),
+                (false, false) => ("_xs.iter().find(|&", "", ".copied()"),
             },
-            "any" => ("filter", "", ".count() > 0"),
-            "all" => ("filter", "!", ".count() == 0"),
-            _ => ("filter", "", ".count() as i64"),
+            "any" => ("_xs.iter().any(|", "", ""),
+            "all" => ("!_xs.iter().any(|", "!", ""),
+            _ => ("_xs.iter().filter(|&", "", ".count() as i64"),
         };
         let mut text = format!(
-            "{{ {} _xs.iter().{stop}(|&{}| ",
+            "{{ {} {start}{}| ",
             self.bind_borrowed_list(source.list),
             source.item
         );

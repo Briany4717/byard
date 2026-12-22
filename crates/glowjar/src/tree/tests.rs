@@ -126,6 +126,14 @@ fn file_kinds_follow_the_extension() {
     assert_eq!(file_kind("LICENSE"), "file");
 }
 
+#[test]
+fn a_verbatim_windows_path_is_shown_as_a_person_writes_it() {
+    assert_eq!(plain(r"\\?\D:\work\shop"), r"D:\work\shop");
+    assert_eq!(plain(r"\\?\UNC\server\share\shop"), r"\\server\share\shop");
+    assert_eq!(plain(r"D:\work\shop"), r"D:\work\shop");
+    assert_eq!(plain("/work/shop"), "/work/shop");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_to_a_folder_is_shown_and_not_followed() {

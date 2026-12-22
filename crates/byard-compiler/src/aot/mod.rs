@@ -5,6 +5,7 @@ mod action;
 mod controls;
 mod expr;
 mod layout;
+mod nav;
 mod rust;
 mod types;
 
@@ -138,6 +139,10 @@ struct VarSlot {
 enum ScopeKind {
     Root,
     Branch,
+    NavCase {
+        nav_id: usize,
+        case_idx: usize,
+    },
     Row {
         iter_code: usize,
         elem: Kind,
@@ -164,6 +169,7 @@ struct ScopeNode {
     kind: ScopeKind,
     vars: Vec<VarSlot>,
     children: Vec<usize>,
+    navs: Vec<usize>,
     own_lets: Vec<usize>,
     effects: Vec<usize>,
     has_effect_subtree: bool,
@@ -180,6 +186,7 @@ impl ScopeNode {
             kind,
             vars: Vec::new(),
             children: Vec::new(),
+            navs: Vec::new(),
             own_lets: Vec::new(),
             effects: Vec::new(),
             has_effect_subtree: false,
@@ -239,6 +246,13 @@ struct Lower<'a> {
     passive_tmp: usize,
     passive_depth: usize,
     has_effects: bool,
+    has_nav: bool,
+    navs: Vec<nav::NavContainer>,
+    var_owners: HashMap<usize, (usize, usize)>,
+    nav_shared_map: HashMap<usize, (usize, usize)>,
+    nav_shared_owners: Vec<(usize, usize, usize)>,
+    nav_reflect_ids: HashSet<usize>,
+    next_nav_shared: usize,
 }
 
 /// Emit a standalone model and visitor with no platform dependency.
@@ -303,6 +317,8 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         .ok_or("project: error[aot]: missing entry view")?;
     let mut fx_seen = HashSet::new();
     let has_effects = members_have_effects(&root.body, &program.views, &mut fx_seen);
+    let mut nav_seen = HashSet::new();
+    let has_nav = members_have_nav(&root.body, &program.views, &mut nav_seen);
     let mut lower = Lower {
         program,
         expressions: Expressions::new(root, &program.desugared),
@@ -316,6 +332,13 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         passive_tmp: 0,
         passive_depth: 0,
         has_effects,
+        has_nav,
+        navs: Vec::new(),
+        var_owners: HashMap::new(),
+        nav_shared_map: HashMap::new(),
+        nav_shared_owners: Vec::new(),
+        nav_reflect_ids: HashSet::new(),
+        next_nav_shared: 0,
     };
     lower
         .component(root, None, &Bindings::default())
@@ -395,21 +418,37 @@ impl<'a> Lower<'a> {
         }
         let root_children = copy_ids(&self.scopes[0].children);
         for child in root_children {
+            if matches!(self.scopes[child].kind, ScopeKind::NavCase { .. }) {
+                continue;
+            }
             let (field, ty, init) = self.scope_field_desc(child);
             self.model.root_children.push((field, ty));
             self.model.root_child_inits.push((
                 match &self.scopes[child].kind {
                     ScopeKind::Branch => format!("b_{child}"),
                     ScopeKind::Row { .. } => format!("r_{child}"),
-                    ScopeKind::Root => unreachable!(),
+                    ScopeKind::Root | ScopeKind::NavCase { .. } => unreachable!(),
                 },
                 init,
             ));
+        }
+        let root_navs = copy_ids(&self.scopes[0].navs);
+        for nid in root_navs {
+            self.model
+                .root_children
+                .push((format!("n_{nid}"), format!("ByldNav{nid}")));
+            self.model
+                .root_child_inits
+                .push((format!("n_{nid}"), format!("ByldNav{nid}::new()")));
         }
         self.model.root_init = std::mem::take(&mut self.scopes[0].init_stmts);
         self.model.visit = std::mem::take(&mut self.scopes[0].visit_body);
         if self.model.has_dynamic() {
             let mut sync_root = String::new();
+            let reflect = self.reflect_stmts(0);
+            if !reflect.is_empty() {
+                sync_root.push_str("{\n");
+            }
             if !self.model.integers.is_empty() {
                 sync_root.push_str("let _rstate = &self.state;\n");
             }
@@ -420,7 +459,14 @@ impl<'a> Lower<'a> {
             if self.has_effects {
                 sync_root.push_str("let _next_effect = &mut self.next_effect;\n");
             }
+            if self.has_nav {
+                sync_root.push_str("let _rns = &mut self.nav_shared;\n");
+            }
             sync_root.push_str(&self.scopes[0].sync_body);
+            if !reflect.is_empty() {
+                sync_root.push_str("}\n");
+                sync_root.push_str(&reflect);
+            }
             self.model.sync_root = sync_root;
         }
         // Emit structs for all non-root scopes.
@@ -436,7 +482,7 @@ impl<'a> Lower<'a> {
                 self.model.structs.push_str("}\n");
             }
             match &self.scopes[id].kind {
-                ScopeKind::Branch => {
+                ScopeKind::Branch | ScopeKind::NavCase { .. } => {
                     let _ = writeln!(
                         self.model.structs,
                         "#[allow(dead_code)]\nstruct ByldBranch{id} {{\n    token: usize,"
@@ -447,7 +493,7 @@ impl<'a> Lower<'a> {
                         self.model.structs,
                         "#[allow(dead_code)]\nstruct ByldRow{id} {{"
                     );
-                    if self.has_effects && self.scopes[id].has_effect_subtree {
+                    if (self.has_effects && self.scopes[id].has_effect_subtree) || self.has_nav {
                         let _ = writeln!(self.model.structs, "    token: usize,");
                     }
                     if self.has_effects && self.scopes[id].has_unmount_subtree {
@@ -470,14 +516,44 @@ impl<'a> Lower<'a> {
                 );
             }
             for &child in &self.scopes[id].children {
+                if matches!(self.scopes[child].kind, ScopeKind::NavCase { .. }) {
+                    continue;
+                }
                 let (field, ty, _) = self.scope_field_desc(child);
                 let _ = writeln!(self.model.structs, "    {field}: {ty},");
             }
+            for &nid in &self.scopes[id].navs {
+                let _ = writeln!(self.model.structs, "    n_{nid}: ByldNav{nid},");
+            }
             self.model.structs.push_str("}\n");
+        }
+        if self.has_nav {
+            self.emit_nav_structs();
         }
         if self.has_effects {
             self.emit_effect_walkers();
         }
+    }
+
+    fn reflect_stmts(&self, scope_id: usize) -> String {
+        let mut out = String::new();
+        for &(owner, ns_id, slot_idx) in &self.nav_shared_owners {
+            if owner != scope_id || !self.nav_reflect_ids.contains(&ns_id) {
+                continue;
+            }
+            if owner == 0 {
+                let _ = writeln!(
+                    out,
+                    "if let Some(_p) = self.nav_shared.get_mut(&({ns_id}usize, 0usize)).and_then(|s| s.reflected.take()) {{ self.vars.f{slot_idx} = Str::Owned(_p); }}"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "if let Some(_p) = _rns.get_mut(&({ns_id}usize, _tok_{owner})).and_then(|s| s.reflected.take()) {{ _s{owner}.vars.v{slot_idx} = Str::Owned(_p); }}"
+                );
+            }
+        }
+        out
     }
 
     fn emit_effect_walkers(&mut self) {
@@ -486,14 +562,16 @@ impl<'a> Lower<'a> {
                 continue;
             }
             let self_tok = match self.scopes[id].kind {
-                ScopeKind::Branch | ScopeKind::Row { .. } => format!("_s{id}.token"),
+                ScopeKind::Branch | ScopeKind::NavCase { .. } | ScopeKind::Row { .. } => {
+                    format!("_s{id}.token")
+                }
                 ScopeKind::Root => unreachable!(),
             };
             let _ = writeln!(
                 self.model.collect_effects_fns,
                 "#[allow(dead_code, unused_variables)]\nfn byld_collect_{id}(_s{id}: &mut Byld{}{id}, _live: bool, _unmounted: &mut Vec<(u64, usize, usize, u64)>, _mounted: &mut Vec<(u64, usize, usize)>) {{",
                 match self.scopes[id].kind {
-                    ScopeKind::Branch => "Branch",
+                    ScopeKind::Branch | ScopeKind::NavCase { .. } => "Branch",
                     ScopeKind::Row { .. } => "Row",
                     ScopeKind::Root => unreachable!(),
                 }
@@ -521,8 +599,56 @@ impl<'a> Lower<'a> {
                             "for _cs in &mut _s{id}.r_{child}.state {{ byld_collect_{child}(_cs, _live, _unmounted, _mounted); }}\nfor (_, _cs) in &mut _s{id}.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
                         );
                     }
+                    ScopeKind::NavCase { .. } => {}
                     ScopeKind::Root => unreachable!(),
                 }
+            }
+            for &nid in &self.scopes[id].navs {
+                if !self.navs[nid]
+                    .cases
+                    .iter()
+                    .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+                {
+                    continue;
+                }
+                let _ = writeln!(
+                    self.model.collect_effects_fns,
+                    "for (_ei, _ne) in _s{id}.n_{nid}.entries.iter_mut().enumerate() {{\nlet _elive = _live && _ei == _s{id}.n_{nid}.current;\nmatch &mut _ne.body {{"
+                );
+                for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                    let sid = c.scope_id;
+                    if self.scopes[sid].has_effect_subtree {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "ByldNavBody{nid}::C{ci}(_cs, _) => byld_collect_{sid}(_cs, _elive, _unmounted, _mounted),"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                        );
+                    }
+                }
+                self.model.collect_effects_fns.push_str("}\n}\n");
+                let _ = writeln!(
+                    self.model.collect_effects_fns,
+                    "for _ne in &mut _s{id}.n_{nid}.retired {{\nmatch &mut _ne.body {{"
+                );
+                for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                    let sid = c.scope_id;
+                    if self.scopes[sid].has_effect_subtree {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "ByldNavBody{nid}::C{ci}(_cs, _) => byld_collect_{sid}(_cs, false, _unmounted, _mounted),"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                        );
+                    }
+                }
+                self.model.collect_effects_fns.push_str("}\n}\n");
             }
             self.model.collect_effects_fns.push_str("}\n");
             let has_row_in_subtree = self.scope_has_row_with_effects(id);
@@ -531,7 +657,7 @@ impl<'a> Lower<'a> {
                     self.model.clear_retired_fns,
                     "#[allow(dead_code, unused_variables)]\nfn byld_clear_retired_{id}(_s{id}: &mut Byld{}{id}) {{",
                     match self.scopes[id].kind {
-                        ScopeKind::Branch => "Branch",
+                        ScopeKind::Branch | ScopeKind::NavCase { .. } => "Branch",
                         ScopeKind::Row { .. } => "Row",
                         ScopeKind::Root => unreachable!(),
                     }
@@ -553,8 +679,47 @@ impl<'a> Lower<'a> {
                                 "for _cs in &mut _s{id}.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\n_s{id}.r_{child}.retired.clear();"
                             );
                         }
+                        ScopeKind::NavCase { .. } => {}
                         ScopeKind::Root => unreachable!(),
                     }
+                }
+                for &nid in &self.scopes[id].navs {
+                    if !self.navs[nid]
+                        .cases
+                        .iter()
+                        .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+                    {
+                        continue;
+                    }
+                    let any_nested = self.navs[nid]
+                        .cases
+                        .iter()
+                        .any(|c| self.scope_has_row_with_effects(c.scope_id));
+                    if any_nested {
+                        let _ = writeln!(
+                            self.model.clear_retired_fns,
+                            "for _ne in &mut _s{id}.n_{nid}.entries {{\nmatch &mut _ne.body {{"
+                        );
+                        for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                            let sid = c.scope_id;
+                            if self.scope_has_row_with_effects(sid) {
+                                let _ = writeln!(
+                                    self.model.clear_retired_fns,
+                                    "ByldNavBody{nid}::C{ci}(_cs, _) => byld_clear_retired_{sid}(_cs),"
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    self.model.clear_retired_fns,
+                                    "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                                );
+                            }
+                        }
+                        self.model.clear_retired_fns.push_str("}\n}\n");
+                    }
+                    let _ = writeln!(
+                        self.model.clear_retired_fns,
+                        "_s{id}.n_{nid}.retired.clear();"
+                    );
                 }
                 self.model.clear_retired_fns.push_str("}\n");
             }
@@ -581,8 +746,56 @@ impl<'a> Lower<'a> {
                         "for _cs in &mut self.r_{child}.state {{ byld_collect_{child}(_cs, true, _unmounted, _mounted); }}\nfor (_, _cs) in &mut self.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
                     );
                 }
+                ScopeKind::NavCase { .. } => {}
                 ScopeKind::Root => unreachable!(),
             }
+        }
+        for &nid in &self.scopes[0].navs {
+            if !self.navs[nid]
+                .cases
+                .iter()
+                .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+            {
+                continue;
+            }
+            let _ = writeln!(
+                self.model.collect_effects_root,
+                "for (_ei, _ne) in self.n_{nid}.entries.iter_mut().enumerate() {{\nlet _elive = _ei == self.n_{nid}.current;\nmatch &mut _ne.body {{"
+            );
+            for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                let sid = c.scope_id;
+                if self.scopes[sid].has_effect_subtree {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "ByldNavBody{nid}::C{ci}(_cs, _) => byld_collect_{sid}(_cs, _elive, _unmounted, _mounted),"
+                    );
+                } else {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                    );
+                }
+            }
+            self.model.collect_effects_root.push_str("}\n}\n");
+            let _ = writeln!(
+                self.model.collect_effects_root,
+                "for _ne in &mut self.n_{nid}.retired {{\nmatch &mut _ne.body {{"
+            );
+            for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                let sid = c.scope_id;
+                if self.scopes[sid].has_effect_subtree {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "ByldNavBody{nid}::C{ci}(_cs, _) => byld_collect_{sid}(_cs, false, _unmounted, _mounted),"
+                    );
+                } else {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                    );
+                }
+            }
+            self.model.collect_effects_root.push_str("}\n}\n");
         }
         for &child in &self.scopes[0].children {
             if !self.scope_has_row_with_effects(child) {
@@ -601,8 +814,47 @@ impl<'a> Lower<'a> {
                         "for _cs in &mut self.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\nself.r_{child}.retired.clear();"
                     );
                 }
+                ScopeKind::NavCase { .. } => {}
                 ScopeKind::Root => unreachable!(),
             }
+        }
+        for &nid in &self.scopes[0].navs {
+            if !self.navs[nid]
+                .cases
+                .iter()
+                .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+            {
+                continue;
+            }
+            let any_nested = self.navs[nid]
+                .cases
+                .iter()
+                .any(|c| self.scope_has_row_with_effects(c.scope_id));
+            if any_nested {
+                let _ = writeln!(
+                    self.model.clear_retired_root,
+                    "for _ne in &mut self.n_{nid}.entries {{\nmatch &mut _ne.body {{"
+                );
+                for (ci, c) in self.navs[nid].cases.iter().enumerate() {
+                    let sid = c.scope_id;
+                    if self.scope_has_row_with_effects(sid) {
+                        let _ = writeln!(
+                            self.model.clear_retired_root,
+                            "ByldNavBody{nid}::C{ci}(_cs, _) => byld_clear_retired_{sid}(_cs),"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            self.model.clear_retired_root,
+                            "ByldNavBody{nid}::C{ci}(_, _) => {{}},"
+                        );
+                    }
+                }
+                self.model.clear_retired_root.push_str("}\n}\n");
+            }
+            let _ = writeln!(
+                self.model.clear_retired_root,
+                "self.n_{nid}.retired.clear();"
+            );
         }
     }
 
@@ -610,6 +862,14 @@ impl<'a> Lower<'a> {
         if matches!(self.scopes[id].kind, ScopeKind::Row { .. })
             && self.scopes[id].has_effect_subtree
         {
+            return true;
+        }
+        if self.scopes[id].navs.iter().any(|&nid| {
+            self.navs[nid]
+                .cases
+                .iter()
+                .any(|c| self.scopes[c.scope_id].has_effect_subtree)
+        }) {
             return true;
         }
         self.scopes[id]
@@ -630,17 +890,20 @@ impl<'a> Lower<'a> {
                 format!("Rows<ByldRow{id}>"),
                 "Rows::new()".to_owned(),
             ),
-            ScopeKind::Root => unreachable!(),
+            ScopeKind::Root | ScopeKind::NavCase { .. } => unreachable!(),
         }
     }
 
     fn scope_struct_init(&self, id: usize, with_token: bool) -> String {
         let mut out = match &self.scopes[id].kind {
-            ScopeKind::Branch => format!("ByldBranch{id} {{"),
+            ScopeKind::Branch | ScopeKind::NavCase { .. } => format!("ByldBranch{id} {{"),
             ScopeKind::Row { .. } => format!("ByldRow{id} {{"),
             ScopeKind::Root => unreachable!(),
         };
-        if with_token || (self.has_effects && self.scopes[id].has_effect_subtree) {
+        if with_token
+            || (self.has_effects && self.scopes[id].has_effect_subtree)
+            || (self.has_nav && matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+        {
             out.push_str(" token: _tok,");
         }
         if matches!(self.scopes[id].kind, ScopeKind::Row { .. })
@@ -670,8 +933,14 @@ impl<'a> Lower<'a> {
             out.push_str("],");
         }
         for &child in &self.scopes[id].children {
+            if matches!(self.scopes[child].kind, ScopeKind::NavCase { .. }) {
+                continue;
+            }
             let (field, _, init) = self.scope_field_desc(child);
             let _ = write!(out, " {field}: {init},");
+        }
+        for &nid in &self.scopes[id].navs {
+            let _ = write!(out, " n_{nid}: ByldNav{nid}::new(),");
         }
         out.push_str(" }");
         out
@@ -681,6 +950,9 @@ impl<'a> Lower<'a> {
         let mut args = String::from("_next_token");
         if self.has_effects {
             args.push_str(", _next_effect");
+        }
+        if self.has_nav {
+            args.push_str(", _rns");
         }
         if !self.model.integers.is_empty() {
             args.push_str(", _rstate");
@@ -692,8 +964,14 @@ impl<'a> Lower<'a> {
             if anc == 0 {
                 continue;
             }
+            if self.has_nav {
+                let _ = write!(args, ", _tok_{anc}");
+            }
             if matches!(self.scopes[anc].kind, ScopeKind::Row { .. }) {
                 let _ = write!(args, ", _item_{anc}, _idx_{anc}");
+            }
+            if matches!(self.scopes[anc].kind, ScopeKind::NavCase { .. }) {
+                let _ = write!(args, ", _route_{anc}");
             }
             if !self.scopes[anc].vars.is_empty() {
                 let _ = write!(args, ", _v{anc}");
@@ -707,6 +985,10 @@ impl<'a> Lower<'a> {
         if self.has_effects {
             params.push_str(", _next_effect: &mut u64");
         }
+        if self.has_nav {
+            params
+                .push_str(", _rns: &mut std::collections::HashMap<(usize, usize), ByldNavShared>");
+        }
         if !self.model.integers.is_empty() {
             let _ = write!(params, ", _rstate: &[i64; {}]", self.model.integers.len());
         }
@@ -717,8 +999,15 @@ impl<'a> Lower<'a> {
             if anc == 0 {
                 continue;
             }
+            if self.has_nav {
+                let _ = write!(params, ", _tok_{anc}: usize");
+            }
             if let ScopeKind::Row { elem_ty, .. } = &self.scopes[anc].kind {
                 let _ = write!(params, ", _item_{anc}: &{elem_ty}, _idx_{anc}: i64");
+            }
+            if let ScopeKind::NavCase { nav_id, case_idx } = self.scopes[anc].kind {
+                let route_rec = self.navs[nav_id].cases[case_idx].route_rec_id;
+                let _ = write!(params, ", _route_{anc}: &ByldRec{route_rec}");
             }
             if !self.scopes[anc].vars.is_empty() {
                 let _ = write!(params, ", _v{anc}: &ByldVars{anc}");
@@ -730,7 +1019,8 @@ impl<'a> Lower<'a> {
     fn emit_sync_branch(&mut self, id: usize, parent_scope: usize, parent_lets: &[usize]) {
         let params = self.sync_fn_params(parent_scope);
         let has_vars = !self.scopes[id].vars.is_empty();
-        let has_children = !self.scopes[id].children.is_empty();
+        let has_children = !self.scopes[id].children.is_empty() || !self.scopes[id].navs.is_empty();
+        let reflect = self.reflect_stmts(id);
         let _ = writeln!(
             self.model.sync_fns,
             "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_branch: &mut WhenState<ByldBranch{id}>, {params}) {{"
@@ -754,22 +1044,30 @@ impl<'a> Lower<'a> {
             "_branch.state = Some({init_struct});\n}}"
         );
         self.model.sync_fns.push_str("_branch.mounted = true;\n");
-        if has_children {
+        if has_children || !reflect.is_empty() {
             let _ = writeln!(
                 self.model.sync_fns,
                 "if let Some(_s{id}) = _branch.state.as_mut() {{"
             );
-            if has_vars {
-                let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
+            if self.has_nav {
+                let _ = writeln!(self.model.sync_fns, "let _tok_{id} = _s{id}.token;");
             }
-            for &lid in &self.scopes[id].own_lets {
-                self.lets[lid].write_stmt(
-                    &mut self.model.sync_fns,
-                    &self.expressions,
-                    "unreachable!()",
-                );
+            if has_children {
+                self.model.sync_fns.push_str("{\n");
+                if has_vars {
+                    let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
+                }
+                for &lid in &self.scopes[id].own_lets {
+                    self.lets[lid].write_stmt(
+                        &mut self.model.sync_fns,
+                        &self.expressions,
+                        "unreachable!()",
+                    );
+                }
+                self.model.sync_fns.push_str(&self.scopes[id].sync_body);
+                self.model.sync_fns.push_str("}\n");
             }
-            self.model.sync_fns.push_str(&self.scopes[id].sync_body);
+            self.model.sync_fns.push_str(&reflect);
             self.model.sync_fns.push_str("}\n");
         }
         self.model.sync_fns.push_str("}\n");
@@ -788,7 +1086,6 @@ impl<'a> Lower<'a> {
         };
         let params = self.sync_fn_params(parent_scope);
         let has_vars = !self.scopes[id].vars.is_empty();
-        let has_children = !self.scopes[id].children.is_empty();
         let has_unmount = self.has_effects && self.scopes[id].has_unmount_subtree;
         let need_copy = if has_unmount {
             let c = self.expressions.needs_copy(elem);
@@ -816,7 +1113,7 @@ impl<'a> Lower<'a> {
             self.expressions.code_by_id(iter_code)
         );
         let init_struct = self.scope_struct_init(id, false);
-        if self.has_effects {
+        if self.has_effects || self.has_nav {
             let _ = writeln!(
                 self.model.sync_fns,
                 "_rows.sync(_next_token, _items_{id}, |item| {sync_key_tmp}, |_ri_{id}, _item_{id}, _tok| {{\nlet _idx_{id} = _ri_{id} as i64;"
@@ -863,26 +1160,33 @@ impl<'a> Lower<'a> {
                 "_rows.state[ri_{id}].snap_idx = ri_{id} as i64;\n}}"
             );
         }
-        if has_children {
+        let reflect = self.reflect_stmts(id);
+        let has_children = !self.scopes[id].children.is_empty() || !self.scopes[id].navs.is_empty();
+        if has_children || !reflect.is_empty() {
             let _ = writeln!(
                 self.model.sync_fns,
-                "for (ri_{id}, &(ii_{id}, _)) in _rows.visible.iter().enumerate() {{\nlet _s{id} = &mut _rows.state[ri_{id}];"
+                "for (ri_{id}, &(ii_{id}, _tok_{id})) in _rows.visible.iter().enumerate() {{\nlet _s{id} = &mut _rows.state[ri_{id}];"
             );
-            if has_vars {
-                let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
-            }
-            let _ = writeln!(
-                self.model.sync_fns,
-                "let _item_{id} = &_items_{id}[ii_{id}];\nlet _idx_{id} = ri_{id} as i64;"
-            );
-            for &lid in &self.scopes[id].own_lets {
-                self.lets[lid].write_stmt(
-                    &mut self.model.sync_fns,
-                    &self.expressions,
-                    "unreachable!()",
+            if has_children {
+                self.model.sync_fns.push_str("{\n");
+                if has_vars {
+                    let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
+                }
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "let _item_{id} = &_items_{id}[ii_{id}];\nlet _idx_{id} = ri_{id} as i64;"
                 );
+                for &lid in &self.scopes[id].own_lets {
+                    self.lets[lid].write_stmt(
+                        &mut self.model.sync_fns,
+                        &self.expressions,
+                        "unreachable!()",
+                    );
+                }
+                self.model.sync_fns.push_str(&self.scopes[id].sync_body);
+                self.model.sync_fns.push_str("}\n");
             }
-            self.model.sync_fns.push_str(&self.scopes[id].sync_body);
+            self.model.sync_fns.push_str(&reflect);
             self.model.sync_fns.push_str("}\n");
         }
         self.model.sync_fns.push_str("}\n");
@@ -1123,27 +1427,31 @@ impl<'a> Lower<'a> {
             None
         };
         let owned = self.expressions.owned(value);
-        let (live_place, init_local) = if cur == 0 {
+        let (live_place, init_local, owner_slot) = if cur == 0 {
             if value.kind == Kind::Int && !value.optional {
                 let slot = self.model.integers.len();
                 let local = format!("_iv_{slot}");
                 let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
                 self.model.integers.push(local);
-                (format!("_rstate[{slot}]"), format!("_iv_{slot}"))
+                (format!("_rstate[{slot}]"), format!("_iv_{slot}"), None)
             } else if let Some(ty) = list_ty {
                 let id = self.model.fields.len();
                 let field_name = format!("f{id}");
                 let local = format!("_if_{id}");
                 let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
                 self.model.fields.push((field_name, ty, local));
-                (format!("_rvars.f{id}"), format!("_if_{id}"))
+                (format!("_rvars.f{id}"), format!("_if_{id}"), None)
             } else {
                 let id = self.model.fields.len();
                 let field_name = format!("f{id}");
                 let local = format!("_if_{id}");
                 let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
                 self.model.fields.push((field_name, rust_ty, local));
-                (format!("_rvars.f{id}"), format!("_if_{id}"))
+                (
+                    format!("_rvars.f{id}"),
+                    format!("_if_{id}"),
+                    (value.kind == Kind::Str && !value.optional).then_some(id),
+                )
             }
         } else {
             let slot = self.scopes[cur].vars.len();
@@ -1155,13 +1463,20 @@ impl<'a> Lower<'a> {
                 rust_ty,
                 local,
             });
-            (format!("_v{cur}.v{slot}"), format!("_iv_{cur}_{slot}"))
+            (
+                format!("_v{cur}.v{slot}"),
+                format!("_iv_{cur}_{slot}"),
+                (value.kind == Kind::Str && !value.optional).then_some(slot),
+            )
         };
         let slot_val = if value.optional {
             self.expressions.place_opt(value.kind, live_place)
         } else {
             self.expressions.place(value.kind, live_place)
         };
+        if let Some(slot_idx) = owner_slot {
+            self.var_owners.insert(slot_val.code, (cur, slot_idx));
+        }
         let init_val = if value.optional {
             self.expressions.place_opt(value.kind, init_local)
         } else {
@@ -1206,6 +1521,9 @@ impl<'a> Lower<'a> {
             }
             Member::Element(el) if matches!(el.name.as_str(), "Text" | "Button") => {
                 self.label(el, env)?;
+            }
+            Member::Element(el) if matches!(el.name.as_str(), "NavStack" | "NavHost") => {
+                self.lower_nav(el, env)?;
             }
             Member::Element(el)
                 if matches!(
@@ -1255,6 +1573,16 @@ impl<'a> Lower<'a> {
                 span,
             } if matches!(kind, LifecycleKind::Mount | LifecycleKind::Unmount) => {
                 self.lower_lifecycle(*kind, action, *span, env)?;
+            }
+            Member::Lifecycle {
+                kind: LifecycleKind::Open,
+                span,
+                ..
+            } => {
+                return Err((
+                    *span,
+                    "deep links (`on open`) are not supported in native views; remove `on open`",
+                ));
             }
             Member::Lifecycle { span, .. } => {
                 return Err((*span, "unsupported lifecycle event in native view"));
@@ -1849,6 +2177,20 @@ impl<'a> Lower<'a> {
                     }
                     closes += 1;
                 }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "if let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
                 ScopeKind::Root => unreachable!(),
             }
         }
@@ -1892,6 +2234,12 @@ impl<'a> Lower<'a> {
                     let _ = writeln!(
                         out,
                         "let Some(_s{id}) = &{prefix}b_{id}.state else {{ return 0; }};"
+                    );
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) else {{ return 0; }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _route_{id}) = &_ne_{id}.body else {{ return 0; }};"
                     );
                 }
                 ScopeKind::Root => unreachable!(),
@@ -1959,6 +2307,20 @@ impl<'a> Lower<'a> {
                     }
                     closes += 1;
                 }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "if let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
                 ScopeKind::Root => unreachable!(),
             }
         }
@@ -1984,6 +2346,12 @@ impl<'a> Lower<'a> {
                     let _ = writeln!(
                         out,
                         "let Some(_s{id}) = {prefix}b_{id}.state.as_mut() else {{ return; }};"
+                    );
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "let _ei_{id} = {prefix}n_{nav_id}.current;\nlet Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get_mut(_ei_{id}) else {{ return; }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &mut _ne_{id}.body else {{ return; }};"
                     );
                 }
                 ScopeKind::Root => unreachable!(),
@@ -2013,9 +2381,14 @@ impl<'a> Lower<'a> {
         let row_ids: Vec<usize> = chain
             .iter()
             .copied()
-            .filter(|&id| matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+            .filter(|&id| {
+                matches!(
+                    self.scopes[id].kind,
+                    ScopeKind::Row { .. } | ScopeKind::NavCase { .. }
+                )
+            })
             .collect();
-        // Phase 1: search both live (`state`) and retired (`retired`) rows.
+        // Phase 1: search both live and retired rows/nav entries.
         let mut out = String::from("let mut _found = None;\n'search: {\n");
         let mut closes = 0usize;
         for (idx, &id) in chain.iter().enumerate() {
@@ -2039,6 +2412,20 @@ impl<'a> Lower<'a> {
                         out.push_str(")); break 'search; }\n");
                     }
                     closes += 2;
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "for _pass_{id} in 0..2usize {{\nlet _len_{id} = if _pass_{id} == 0 {{ {prefix}n_{nav_id}.entries.len() }} else {{ {prefix}n_{nav_id}.retired.len() }};\nfor ri_{id} in 0.._len_{id} {{\nlet _ne_{id} = if _pass_{id} == 0 {{ &{prefix}n_{nav_id}.entries[ri_{id}] }} else {{ &{prefix}n_{nav_id}.retired[ri_{id}] }};\nif let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{\nlet _ret_{id} = _pass_{id} == 1;"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "_ret_{rid}, ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 3;
                 }
                 ScopeKind::Branch => {
                     let _ = writeln!(out, "if let Some(_s{id}) = &{prefix}b_{id}.state {{");
@@ -2086,6 +2473,12 @@ impl<'a> Lower<'a> {
                     let _ = writeln!(
                         out,
                         "let _s{id} = if _ret_{id} {{ &mut {prefix}r_{id}.retired[ri_{id}].1 }} else {{ &mut {prefix}r_{id}.state[ri_{id}] }};\nlet _item_{id} = &_s{id}.snap_item;\nlet _idx_{id} = _s{id}.snap_idx;"
+                    );
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "let _ne_{id} = if _ret_{id} {{ &mut {prefix}n_{nav_id}.retired[ri_{id}] }} else {{ &mut {prefix}n_{nav_id}.entries[ri_{id}] }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _r{id}) = &mut _ne_{id}.body else {{ return None; }};\nlet _route_{id} = &*_r{id};"
                     );
                 }
                 ScopeKind::Branch => {
@@ -2163,6 +2556,20 @@ impl<'a> Lower<'a> {
                     let _ = writeln!(
                         out,
                         "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "if let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
                     );
                     if is_last {
                         let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
@@ -2266,6 +2673,12 @@ impl<'a> Lower<'a> {
                             "let Some(_s{id}) = &{prefix}b_{id}.state else {{ return None; }};"
                         );
                     }
+                    ScopeKind::NavCase { nav_id, case_idx } => {
+                        let _ = writeln!(
+                            out,
+                            "let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get({prefix}n_{nav_id}.current) else {{ return None; }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _route_{id}) = &_ne_{id}.body else {{ return None; }};"
+                        );
+                    }
                     ScopeKind::Root => unreachable!(),
                 }
                 if !self.scopes[id].vars.is_empty() {
@@ -2318,6 +2731,12 @@ impl<'a> Lower<'a> {
                     let _ = writeln!(
                         out,
                         "let Some(_s{id}) = {prefix}b_{id}.state.as_mut() else {{ return None; }};"
+                    );
+                }
+                ScopeKind::NavCase { nav_id, case_idx } => {
+                    let _ = writeln!(
+                        out,
+                        "let _ei_{id} = {prefix}n_{nav_id}.current;\nlet Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get_mut(_ei_{id}) else {{ return None; }};\nlet ByldNavBody{nav_id}::C{case_idx}(_s{id}, _r{id}) = &mut _ne_{id}.body else {{ return None; }};\nlet _route_{id} = &*_r{id};"
                     );
                 }
                 ScopeKind::Root => unreachable!(),
@@ -2403,7 +2822,9 @@ impl<'a> Lower<'a> {
                 } else {
                     match self.scopes[cur].kind {
                         ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * ACTION_COUNT"),
-                        ScopeKind::Branch => format!("{id} + _s{cur}.token * ACTION_COUNT"),
+                        ScopeKind::Branch | ScopeKind::NavCase { .. } => {
+                            format!("{id} + _s{cur}.token * ACTION_COUNT")
+                        }
                         ScopeKind::Root => unreachable!(),
                     }
                 };
@@ -2433,7 +2854,7 @@ fn members_have_dynamic<'a>(
             if (el.name.as_str() == "Button" && el.action.is_some())
                 || matches!(
                     el.name.as_str(),
-                    "TextField" | "Toggle" | "Checkbox" | "Slider"
+                    "TextField" | "Toggle" | "Checkbox" | "Slider" | "NavStack" | "NavHost"
                 )
             {
                 return true;
@@ -2453,6 +2874,8 @@ fn members_have_dynamic<'a>(
                     | "Toggle"
                     | "Checkbox"
                     | "Slider"
+                    | "NavStack"
+                    | "NavHost"
             ) && let Some(view) = views.iter().find(|v| v.name == el.name)
                 && seen.insert(&view.name)
             {
@@ -2468,7 +2891,9 @@ fn members_have_dynamic<'a>(
                     .as_deref()
                     .is_some_and(|e| members_have_dynamic(e, views, seen))
         }
-        Member::For { body, .. } => members_have_dynamic(body, views, seen),
+        Member::For { body, .. } | Member::Route { body, .. } => {
+            members_have_dynamic(body, views, seen)
+        }
         _ => false,
     })
 }
@@ -2496,6 +2921,8 @@ fn members_have_effects<'a>(
                     | "Toggle"
                     | "Checkbox"
                     | "Slider"
+                    | "NavStack"
+                    | "NavHost"
             ) && let Some(view) = views.iter().find(|v| v.name == el.name)
                 && seen.insert(&view.name)
             {
@@ -2511,7 +2938,56 @@ fn members_have_effects<'a>(
                     .as_deref()
                     .is_some_and(|e| members_have_effects(e, views, seen))
         }
-        Member::For { body, .. } => members_have_effects(body, views, seen),
+        Member::For { body, .. } | Member::Route { body, .. } => {
+            members_have_effects(body, views, seen)
+        }
+        _ => false,
+    })
+}
+
+fn members_have_nav<'a>(
+    members: &'a [Member],
+    views: &'a [ViewDecl],
+    seen: &mut HashSet<&'a Symbol>,
+) -> bool {
+    members.iter().any(|m| match m {
+        Member::Element(el) => {
+            if matches!(el.name.as_str(), "NavStack" | "NavHost") {
+                return true;
+            }
+            if members_have_nav(&el.children, views, seen) {
+                return true;
+            }
+            if !matches!(
+                el.name.as_str(),
+                "Row"
+                    | "Column"
+                    | "Box"
+                    | "Spacer"
+                    | "Text"
+                    | "Button"
+                    | "TextField"
+                    | "Toggle"
+                    | "Checkbox"
+                    | "Slider"
+            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
+                && seen.insert(&view.name)
+            {
+                let found = members_have_nav(&view.body, views, seen);
+                seen.remove(&view.name);
+                return found;
+            }
+            false
+        }
+        Member::When { then, els, .. } => {
+            members_have_nav(then, views, seen)
+                || els
+                    .as_deref()
+                    .is_some_and(|e| members_have_nav(e, views, seen))
+        }
+        Member::For { body, .. } | Member::Route { body, .. } => {
+            members_have_nav(body, views, seen)
+        }
         _ => false,
     })
 }

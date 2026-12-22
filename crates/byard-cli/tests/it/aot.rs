@@ -4368,3 +4368,811 @@ fn whole_numbers_kept_as_decimals_divide_as_the_interpreter_divides_them() {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum NavStep<'a> {
+    Tap(usize),
+    Type { field: usize, text: &'a str },
+    Toggle { tap: usize, ctrl: usize },
+    Advance(u64),
+}
+
+fn dispatch_nav_step(
+    interp: &mut Interpreter,
+    step: NavStep<'_>,
+    current_ms: &mut u64,
+    shortcut: byard_core::platform::KeyModifiers,
+) {
+    use byard_compiler::interp::events::EventKind as CompKind;
+    use byard_core::platform::{EventKind, InputEvent, InputPayload};
+    let by_kind = |interp: &Interpreter, want: fn(&CompKind) -> bool| {
+        let mut rects: Vec<_> = interp
+            .router
+            .handler_rects()
+            .into_iter()
+            .filter(|(_, kind, _)| want(kind))
+            .map(|(_, _, rect)| rect)
+            .collect();
+        rects.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        rects
+    };
+    match step {
+        NavStep::Tap(idx) | NavStep::Toggle { tap: idx, .. } => {
+            let rects = by_kind(interp, |k| matches!(k, CompKind::Tap));
+            let rect = rects[idx];
+            let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            interp.dispatch_events(&[
+                InputEvent {
+                    kind: EventKind::PointerDown,
+                    pos,
+                    time_ms: *current_ms,
+                    ..InputEvent::default()
+                },
+                InputEvent {
+                    kind: EventKind::PointerUp,
+                    pos,
+                    time_ms: *current_ms + 8,
+                    ..InputEvent::default()
+                },
+            ]);
+        }
+        NavStep::Type { field, text } => {
+            let rects = by_kind(interp, |k| matches!(k, CompKind::TextInput));
+            let rect = rects[field];
+            let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            let mut events = vec![
+                InputEvent {
+                    kind: EventKind::PointerDown,
+                    pos,
+                    time_ms: *current_ms,
+                    ..InputEvent::default()
+                },
+                InputEvent {
+                    kind: EventKind::PointerUp,
+                    pos,
+                    time_ms: *current_ms + 5,
+                    ..InputEvent::default()
+                },
+                InputEvent {
+                    kind: EventKind::KeyDown,
+                    mods: shortcut,
+                    payload: Some(InputPayload::Key("a".to_owned())),
+                    time_ms: *current_ms + 10,
+                    ..InputEvent::default()
+                },
+                InputEvent {
+                    kind: EventKind::KeyDown,
+                    payload: Some(InputPayload::Key("Backspace".to_owned())),
+                    time_ms: *current_ms + 15,
+                    ..InputEvent::default()
+                },
+            ];
+            if !text.is_empty() {
+                events.push(InputEvent {
+                    kind: EventKind::TextInput,
+                    payload: Some(InputPayload::Key(text.to_owned())),
+                    time_ms: *current_ms + 20,
+                    ..InputEvent::default()
+                });
+            }
+            interp.dispatch_events(&events);
+        }
+        NavStep::Advance(ms) => {
+            *current_ms = ms;
+            interp.set_now_ms(u32::try_from(ms).unwrap());
+        }
+    }
+}
+
+fn interpreted_nav(
+    dir: &Path,
+    steps: &[NavStep<'_>],
+    virtual_timers: bool,
+    allow_unmatched: bool,
+) -> String {
+    use byard_core::platform::KeyModifiers;
+    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
+    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    let mut interp = Interpreter::new();
+    if virtual_timers {
+        interp.use_virtual_timers();
+        interp.set_now_ms(0);
+    }
+    interp.load_views(&program.views);
+    let root = &program.views[0];
+    let tree = interp.lower_view(root, &["Main"]);
+    let mut output = String::new();
+    let mut current_ms = 0_u64;
+    let shortcut = if cfg!(target_os = "macos") {
+        KeyModifiers {
+            meta: true,
+            ..KeyModifiers::default()
+        }
+    } else {
+        KeyModifiers {
+            ctrl: true,
+            ..KeyModifiers::default()
+        }
+    };
+    let render = |interp: &mut Interpreter, output: &mut String| {
+        interp.tick();
+        let mut frame = RenderFrame::new();
+        interp.render(&tree, &mut frame, 800.0, 600.0);
+        for text in frame.texts() {
+            output.push_str(&text.text);
+            output.push('\n');
+        }
+    };
+    render(&mut interp, &mut output);
+    for &step in steps {
+        dispatch_nav_step(&mut interp, step, &mut current_ms, shortcut);
+        render(&mut interp, &mut output);
+    }
+    if allow_unmatched {
+        assert!(
+            interp.errors().iter().all(|e| matches!(
+                e,
+                byard_compiler::diagnostics::CompileError::UnmatchedRoute { .. }
+            )),
+            "{:?}",
+            interp.errors()
+        );
+    } else {
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    }
+    output
+}
+
+fn nav_host_source(steps: &[NavStep<'_>], extra_checks: &str) -> String {
+    use std::fmt::Write as _;
+    let mut script = String::new();
+    for step in steps {
+        match *step {
+            NavStep::Tap(idx) => {
+                let _ = writeln!(
+                    script,
+                    "let _btns = buttons(&view); let _ = view.tap(_btns[{idx}]);"
+                );
+            }
+            NavStep::Type { field, text } => {
+                let _ = writeln!(
+                    script,
+                    "let _ctrls = text_fields(&view); let _ = view.input(Input::Text {{ control: _ctrls[{field}], value: {text:?} }});"
+                );
+            }
+            NavStep::Toggle { ctrl, .. } => {
+                let _ = writeln!(
+                    script,
+                    "let _ctrls = toggles(&view); let _ = view.input(Input::Toggle {{ control: _ctrls[{ctrl}] }});"
+                );
+            }
+            NavStep::Advance(ms) => {
+                let _ = writeln!(script, "let _ = view.advance({ms});");
+            }
+        }
+        script.push_str("collect(&view);\n");
+    }
+    format!(
+        r#"
+pub mod native;
+#[allow(unused_imports)]
+use native::{{Input, Node, View}};
+fn collect(view: &View) {{
+    view.visit(|node| match node {{
+        Node::Text {{ label, .. }} => println!("{{label}}"),
+        Node::Button {{ label, .. }} => println!("{{label}}"),
+        Node::TextField {{ value, placeholder, .. }} => {{
+            if !value.is_empty() {{
+                println!("{{value}}");
+            }} else {{
+                let ph = format!("{{placeholder}}");
+                if !ph.is_empty() {{
+                    println!("{{ph}}");
+                }}
+            }}
+        }}
+        _ => {{}}
+    }});
+}}
+#[allow(dead_code)]
+fn buttons(view: &View) -> Vec<usize> {{
+    let mut out = Vec::new();
+    view.visit(|node| {{
+        if let Node::Button {{ action, .. }} = node {{
+            out.push(action);
+        }}
+    }});
+    out
+}}
+#[allow(dead_code)]
+fn text_fields(view: &View) -> Vec<usize> {{
+    let mut out = Vec::new();
+    view.visit(|node| {{
+        if let Node::TextField {{ control, .. }} = node {{
+            out.push(control);
+        }}
+    }});
+    out
+}}
+#[allow(dead_code)]
+fn toggles(view: &View) -> Vec<usize> {{
+    let mut out = Vec::new();
+    view.visit(|node| {{
+        if let Node::Toggle {{ control, .. }} | Node::Checkbox {{ control, .. }} = node {{
+            out.push(control);
+        }}
+    }});
+    out
+}}
+fn main() {{
+    assert_eq!(native::SCHEMA, 8);
+    let mut view = View::default();
+    collect(&view);
+    {script}
+    {extra_checks}
+}}
+"#
+    )
+}
+
+fn parity_nav(
+    name: &str,
+    source: &str,
+    steps: &[NavStep<'_>],
+    virtual_timers: bool,
+    allow_unmatched: bool,
+    extra_checks: &str,
+) {
+    let project = Project::new(name);
+    let host = nav_host_source(steps, extra_checks);
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{name} ({edition}): {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = interpreted_nav(&project.0, steps, virtual_timers, allow_unmatched);
+        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
+        fs::write(project.0.join("main.rs"), &host).unwrap();
+        fs::remove_file(project.0.join("main.byd")).unwrap();
+        fs::remove_file(project.0.join("byard.toml")).unwrap();
+        let exe = project
+            .0
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition=2024", "-Dwarnings"])
+            .arg(project.0.join("main.rs"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{name} ({edition}) rustc failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let native = Command::new(&exe).arg(edition).output().unwrap();
+        assert!(
+            native.status.success(),
+            "{name} ({edition}) run failed:\n{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        let actual = String::from_utf8(native.stdout).unwrap();
+        assert_eq!(actual, expected, "{name} ({edition}) label mismatch");
+    }
+}
+
+#[test]
+fn nav_stack_push_pop_preserves_state_and_inputs() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    NavStack(path: path) #[transition: none] {
+        route "/" {
+            Home(bind path: path)
+        }
+        route "/book/:id" {|params|
+            Book(id: params.id, full: route.path, bind path: path)
+        }
+    }
+}
+View Home(bind path: Str) {
+    var count = 0
+    var draft = ""
+    Column {
+        Text("Home count={count} draft={draft}")
+        Button("+1") => count += 1
+        TextField #[bind: draft, placeholder: "note"]
+        Button("Book 1") => path = "/book/1"
+    }
+}
+View Book(id: Str, full: Str, bind path: Str) {
+    var likes = 0
+    Column {
+        Text("Book {id} ({full}) likes={likes}")
+        Button("Like") => likes += 1
+        Button("Book 2") => navigate(path, "/book/2")
+        Button("Back") => back(path)
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0), // Home count -> 1
+        NavStep::Type {
+            field: 0,
+            text: "hi",
+        }, // Home draft -> "hi"
+        NavStep::Tap(1), // Push /book/1
+        NavStep::Tap(0), // Book 1 likes -> 1
+        NavStep::Tap(1), // Push /book/2 (same route, different params)
+        NavStep::Tap(0), // Book 2 likes -> 1
+        NavStep::Tap(0), // Book 2 likes -> 2
+        NavStep::Tap(2), // Back to /book/1 (preserves likes=1)
+        NavStep::Tap(2), // Back to / (preserves count=1, draft="hi")
+        NavStep::Tap(1), // Push /book/1 again (fresh likes=0!)
+    ];
+    parity_nav("nav_push_pop", source, &steps, false, false, "");
+}
+
+#[test]
+fn nav_stack_replace_root_pop_and_prefix_paths() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    var info = "start"
+    Column {
+        Text("path={path} info={info}")
+        Button("Back") => {
+            if back(path) {
+                info = "popped"
+            } else {
+                info = "root"
+            }
+        }
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                Column {
+                    Text("At root")
+                    Button("Go /book") => path = "/book"
+                }
+            }
+            route "/book" {
+                Column {
+                    Text("List")
+                    Button("Go /books") => path = "/books"
+                    Button("Go /book/1") => path = "/book/1"
+                }
+            }
+            route "/books" {
+                Column {
+                    Text("Books plural")
+                    Button("Replace /book/9") => replace(path, "/book/9")
+                }
+            }
+            route "/book/special" {
+                Text("Special")
+            }
+            route "/book/:id" {|p|
+                Column {
+                    Text("Param {p.id}")
+                    Button("Special") => path = "/book/special"
+                    Button("Replace /done") => replace(path, "/done")
+                }
+            }
+            route "/done" {
+                Text("Done")
+            }
+            route "*" {
+                Text("Wildcard {route.path}")
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0), // back at root -> info="root"
+        NavStep::Tap(1), // -> /book
+        NavStep::Tap(1), // -> /books (shares prefix with /book)
+        NavStep::Tap(1), // replace -> /book/9 (replaces /books)
+        NavStep::Tap(1), // -> /book/special (precedence over /book/:id)
+        NavStep::Tap(0), // back -> /book/9
+        NavStep::Tap(2), // replace -> /done (replaces /book/9)
+        NavStep::Tap(0), // back -> /book (skipped /books and /book/9!)
+    ];
+    parity_nav("nav_replace_prefix", source, &steps, false, false, "");
+}
+
+#[test]
+fn nav_host_tabs_preserve_nested_stack_and_when() {
+    let source = r#"
+View Main() {
+    var tab = "home"
+    var homePath = "/"
+    var showNav = true
+    Column {
+        Button("Home") => tab = "home"
+        Button("Settings") => tab = "settings"
+        Button("ToggleNav") => showNav = !showNav
+        when showNav {
+            NavHost(active: tab) #[transition: none] {
+                tab "home" {
+                    HomeStack(bind homePath: homePath)
+                }
+                tab "settings" {
+                    SettingsTab()
+                }
+            }
+        }
+    }
+}
+View Counter(name: Str) {
+    var n = 0
+    Column {
+        Text("{name}={n}")
+        Button("+") => n += 1
+    }
+}
+View SettingsTab() {
+    var on = false
+    Column {
+        Counter("settings")
+        Text("on={on}")
+        Toggle #[bind: on]
+    }
+}
+View HomeStack(bind homePath: Str) {
+    NavStack(path: homePath) #[transition: none] {
+        route "/" {
+            Column {
+                Counter("root")
+                Button("Detail") => homePath = "/detail"
+            }
+        }
+        route "/detail" {
+            Column {
+                Counter("detail")
+                Button("Back") => back(homePath)
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(3),                     // home root + -> 1
+        NavStep::Tap(4),                     // push /detail
+        NavStep::Tap(3),                     // detail + -> 1
+        NavStep::Tap(1),                     // tab -> settings
+        NavStep::Tap(3),                     // settings + -> 1
+        NavStep::Toggle { tap: 4, ctrl: 0 }, // settings toggle -> true
+        NavStep::Tap(0),                     // tab -> home (still on /detail with 1!)
+        NavStep::Tap(2),                     // hide when
+        NavStep::Tap(2),                     // show when (still on /detail with 1!)
+        NavStep::Tap(4),                     // back to / (root still 1!)
+        NavStep::Tap(1),                     // tab -> settings (still on=true, settings=1!)
+    ];
+    parity_nav("nav_tabs_nested", source, &steps, false, false, "");
+}
+
+#[test]
+fn nav_unmatched_path_keeps_last_route() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    Column {
+        Text("path={path}")
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                Column {
+                    Text("Home")
+                    Button("Bad") => path = "/missing"
+                    Button("Ok") => path = "/ok"
+                }
+            }
+            route "/ok" {
+                Column {
+                    Text("Ok screen")
+                    Button("Bad") => path = "/still-missing"
+                    Button("Back") => back(path)
+                }
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0), // -> /missing (stays on Home)
+        NavStep::Tap(1), // -> /ok
+        NavStep::Tap(0), // -> /still-missing (stays on Ok)
+        NavStep::Tap(1), // back -> /
+    ];
+    parity_nav("nav_unmatched", source, &steps, false, true, "");
+}
+
+#[test]
+fn nav_lifecycle_order_and_timer_in_popped_screen() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    var log = ""
+    Column {
+        Text("log={log}")
+        Button("Push A") => path = "/a"
+        Button("Push B") => path = "/b"
+        Button("Pop") => back(path)
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                Tracked("root", bind log: log)
+            }
+            route "/a" {
+                Tracked("a", bind log: log)
+            }
+            route "/b" {
+                Tracked("b", bind log: log)
+            }
+        }
+    }
+}
+View Tracked(name: Str, bind log: Str) {
+    var ticks = 0
+    on mount => log = "{log}+M({name}:{ticks})"
+    on unmount => log = "{log}-U({name}:{ticks})"
+    every 100ms => ticks += 1
+    Column {
+        Text("{name} ticks={ticks}")
+    }
+}
+"#;
+    let steps = [
+        NavStep::Advance(100), // root ticks -> 1
+        NavStep::Tap(0),       // push /a (root unmounts with ticks=1, a mounts with ticks=0)
+        NavStep::Advance(200), // only a ticks -> 1 (root stays stopped while covered!)
+        NavStep::Tap(1),       // push /b (a unmounts with ticks=1, b mounts with ticks=0)
+        NavStep::Advance(300), // only b ticks -> 1
+        NavStep::Tap(2),       // pop /b -> /a (b unmounts with ticks=1, a re-mounts with ticks=1)
+        NavStep::Advance(400), // only a ticks -> 2 (b's timer stopped!)
+        NavStep::Tap(2),       // pop /a -> / (a unmounts with ticks=2, root re-mounts with ticks=1)
+        NavStep::Advance(500), // only root ticks -> 2
+        NavStep::Tap(0),       // push /a again (fresh ticks=0!)
+    ];
+    parity_nav("nav_lifecycle_timers", source, &steps, true, false, "");
+}
+
+#[test]
+fn nav_max_depth_refuses_push_and_reflects_path() {
+    let source = r#"
+View Main() {
+    var path = "/1"
+    Column {
+        Text("path={path}")
+        Button("Push 2") => path = "/2"
+        Button("Push 3") => path = "/3"
+        NavStack(path: path) #[transition: none, max_depth: 2] {
+            route "/:n" {|p|
+                Text("Screen {p.n}")
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0), // -> /2 (depth 2, allowed)
+        NavStep::Tap(1), // -> /3 (refused, reflected back to /2)
+    ];
+    parity_nav("nav_max_depth", source, &steps, false, false, "");
+}
+
+#[test]
+fn nav_rejects_unsupported_transitions_gestures_and_properties() {
+    let project = Project::new("nav_reject");
+    let cases = [
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) { route "/" { Text("a") } } }"#,
+            "write `transition: none`",
+        ),
+        (
+            r#"View Main() { var t = "a" NavHost(active: t) { tab "a" { Text("a") } } }"#,
+            "write `transition: none`",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide] { route "/" { Text("a") } } }"#,
+            "transition",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide_up] { route "/" { Text("a") } } }"#,
+            "transition",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: fade] { route "/" { Text("a") } } }"#,
+            "transition",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, swipe_back: true] { route "/" { Text("a") } } }"#,
+            "swipe_back",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, gestures: true] { route "/" { Text("a") } } }"#,
+            "gestures",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, deep_link: true] { route "/" { Text("a") } } }"#,
+            "deep_link",
+        ),
+        (
+            r#"View Main() { var p = "/" var last = "" NavStack(path: p) #[transition: none, route_change => last = "changed"] { route "/" { Text("{last}") } } }"#,
+            "route_change",
+        ),
+        (
+            r#"View Main() { var t = "a" NavHost(active: t) #[transition: fade] { tab "a" { Text("a") } } }"#,
+            "transition",
+        ),
+        (
+            r#"View Main() { var t = "a" NavHost(active: t) #[transition: none, max_depth: 5] { tab "a" { Text("a") } } }"#,
+            "max_depth",
+        ),
+        (
+            r#"View Main() { var p = "/" var limit = 3 NavStack(path: p) #[transition: none, max_depth: limit] { route "/" { Text("a") } } }"#,
+            "max_depth",
+        ),
+        (
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, opacity: 0.5] { route "/" { Text("a") } } }"#,
+            "unsupported native property",
+        ),
+        (
+            r#"View Main() { var x = "" on open(item) => x = item.url ?? "" Column { Text("{x}") } }"#,
+            "on open",
+        ),
+    ];
+    for (source, expected) in cases {
+        let output = project.emit("2026", source);
+        assert!(!output.status.success(), "expected failure for:\n{source}");
+        assert_eq!(output.stdout, b"", "unexpected stdout for:\n{source}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("error[aot]") && err.contains(expected),
+            "expected error[aot] mentioning {expected} for:\n{source}\ngot:\n{err}"
+        );
+    }
+}
+
+/// Several moves in one action, a move to where the stack already is, and a
+/// `replace` that has nothing to replace until the next move.
+#[test]
+fn nav_moves_within_one_action_match() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    var log = ""
+    Column {
+        Text("{path} {log}")
+        Button("Two") => {
+            navigate(path, "/item/1")
+            navigate(path, "/item/2")
+        }
+        Button("Same") => replace(path, path)
+        Button("There and back") => {
+            path = "/item/7"
+            if back(path) {
+                log = "{log}+"
+            }
+        }
+        Button("Next") => navigate(path, "/item/{path}/x")
+        Button("Back twice") => {
+            back(path)
+            back(path)
+        }
+        NavStack(path: path) #[transition: none] {
+            route "/" { Text("root") }
+            route "/item/:id" {|p|
+                Item(id: p.id)
+            }
+            route "/item/*" { Text("rest {route.path}") }
+        }
+    }
+}
+
+View Item(id: Str) {
+    var n = 0
+    Column {
+        Text("item {id} {n}")
+        Button("Count") => n += 1
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(0),
+        NavStep::Tap(5),
+        NavStep::Tap(1),
+        NavStep::Tap(0),
+        NavStep::Tap(2),
+        NavStep::Tap(3),
+        NavStep::Tap(1),
+        NavStep::Tap(4),
+        NavStep::Tap(4),
+        NavStep::Tap(0),
+        NavStep::Tap(5),
+        NavStep::Tap(4),
+    ];
+    parity_nav("nav_one_action", source, &steps, false, false, "");
+}
+
+/// A component that moves its caller's stack, two containers on one `var`,
+/// and a stack of its own in every keyed row.
+#[test]
+fn nav_in_components_and_keyed_rows_matches() {
+    let source = r#"
+View Main() {
+    var path = "/a"
+    var left = 0
+    var names = ["x", "y"]
+    Column {
+        Text("{path} {left}")
+        Bar(bind at: path, bind left: left)
+        NavStack(path: path) #[transition: none] {
+            route "/a" { Text("a") }
+            route "/b" { Text("b") }
+        }
+        NavStack(path: path) #[transition: none] {
+            route "/a" { Text("second a") }
+            route "/*" { Text("second {route.path}") }
+        }
+        Button("Drop") => names = names.removeAt(0)
+        Button("Add") => names = names.push("z")
+        for name in names key name {
+            Card(name: name)
+        }
+    }
+}
+
+View Bar(bind at: Str, bind left: Int) {
+    Column {
+        Button("Open") => navigate(at, "/b")
+        Button("Leave") => {
+            if back(at) {
+                left += 1
+            }
+        }
+    }
+}
+
+View Inside(name: Str) {
+    var taps = 0
+    Column {
+        Text("{name} in {taps}")
+        Button("tap") => taps += 1
+    }
+}
+
+View Card(name: Str) {
+    var here = "/"
+    var seen = 0
+    Column {
+        Text("{name} {here} {seen}")
+        Button("in") => {
+            navigate(here, "/in")
+            seen += 1
+        }
+        Button("out") => back(here)
+        NavStack(path: here) #[transition: none] {
+            route "/" { Text("{name} home") }
+            route "/in" { Inside(name: name) }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::Tap(1),
+        NavStep::Tap(0),
+        NavStep::Tap(4),
+        NavStep::Tap(6),
+        NavStep::Tap(7),
+        NavStep::Tap(1),
+        NavStep::Tap(9),
+        NavStep::Tap(2),
+        NavStep::Tap(3),
+        NavStep::Tap(4),
+        NavStep::Tap(5),
+        NavStep::Tap(2),
+    ];
+    parity_nav("nav_rows", source, &steps, false, false, "");
+}

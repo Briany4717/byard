@@ -1133,6 +1133,7 @@ impl PlatformHost for Host {
             let h = size.height as f32 / size.scale_factor as f32;
             self.width_bits.store(w.to_bits(), Ordering::Relaxed);
             self.height_bits.store(h.to_bits(), Ordering::Relaxed);
+            engine.wake_logic();
         }
     }
 
@@ -1788,6 +1789,7 @@ impl Host {
                 start: std::time::Instant::now(),
                 width_bits,
                 height_bits,
+                drawn: (0, 0),
                 views,
                 reloads,
                 reloaded: std::cell::Cell::new(false),
@@ -1911,6 +1913,8 @@ struct AppRuntime {
     start: std::time::Instant,
     width_bits: Arc<AtomicU32>,
     height_bits: Arc<AtomicU32>,
+    /// The size the last frame was drawn at, as [`Self::size_bits`] has it.
+    drawn: (u32, u32),
     /// The program running now, which a reload is diffed against.
     views: Vec<ViewDecl>,
     /// Where a re-read program arrives, when the app follows its project.
@@ -1930,7 +1934,28 @@ struct AppRuntime {
     inspect_source_dir: Option<String>,
 }
 
+/// How often an app at rest that follows its project looks for a saved file.
+const FOLLOW_PACE: std::time::Duration = std::time::Duration::from_millis(6);
+
+/// How often any other app at rest looks for what did not signal it.
+const REST_PACE: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl AppRuntime {
+    /// Brings the interpreter's clock to now. Before anything that may start
+    /// a motion or a press: after a rest it is behind by as long as the rest.
+    fn set_clock(&mut self) {
+        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        self.interp.set_now_ms(elapsed);
+    }
+
+    /// The window's size now, as the bits of its logical width and height.
+    fn size_bits(&self) -> (u32, u32) {
+        (
+            self.width_bits.load(Ordering::Relaxed),
+            self.height_bits.load(Ordering::Relaxed),
+        )
+    }
+
     /// Prints what the program reported since the last frame: a reply that
     /// did not match its record type, a reload's lowering errors, a fault. A
     /// shipped app has no overlay, so standard error is where it can be read.
@@ -2004,17 +2029,17 @@ impl LogicRuntime for AppRuntime {
         _dirty: &[TargetId],
     ) {
         self.follow();
+        self.set_clock();
         self.interp.dispatch_events(input_events);
         self.interp.tick();
-        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.interp.set_now_ms(elapsed);
-        let w = f32::from_bits(self.width_bits.load(Ordering::Relaxed));
-        let h = f32::from_bits(self.height_bits.load(Ordering::Relaxed));
+        self.drawn = self.size_bits();
+        let (w, h) = (f32::from_bits(self.drawn.0), f32::from_bits(self.drawn.1));
         self.interp.render(&self.tree, frame, w, h);
         self.tell_new_errors();
     }
 
     fn apply_io_results(&mut self, results: Vec<IoResult>) -> bool {
+        self.set_clock();
         self.interp.apply_io_results(results)
     }
 
@@ -2024,6 +2049,21 @@ impl LogicRuntime for AppRuntime {
 
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame() || self.reloaded.take()
+    }
+
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        let news = self.reloads.as_ref().is_some_and(|r| !r.is_empty());
+        let resized = !self.interp.has_surfaces() && self.size_bits() != self.drawn;
+        if news || resized || !self.interp.is_at_rest() {
+            return None;
+        }
+        // A saved file is seen as soon as it is read; a shipped app follows
+        // no files, and a resize signals the thread by itself.
+        Some(if self.reloads.is_some() {
+            FOLLOW_PACE
+        } else {
+            REST_PACE
+        })
     }
 
     fn is_surface_hidden(&self) -> bool {
@@ -2048,10 +2088,9 @@ impl LogicRuntime for AppRuntime {
         input_events: &[InputEvent],
     ) -> byard_core::relay::SurfaceTick {
         self.follow();
+        self.set_clock();
         self.interp.dispatch_events(input_events);
         self.interp.tick();
-        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
-        self.interp.set_now_ms(elapsed);
         let tick = self.interp.render_surfaces_to(&self.tree, relay);
         self.tell_new_errors();
         tick
@@ -2348,6 +2387,7 @@ mod tests {
             start: std::time::Instant::now(),
             width_bits: Arc::new(AtomicU32::new(400.0_f32.to_bits())),
             height_bits: Arc::new(AtomicU32::new(300.0_f32.to_bits())),
+            drawn: (0, 0),
             views,
             reloads: Some(Arc::clone(reloads)),
             reloaded: std::cell::Cell::new(false),

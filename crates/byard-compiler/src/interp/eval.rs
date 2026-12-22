@@ -2111,6 +2111,18 @@ impl Interpreter {
         self.vector_jit.is_generating()
     }
 
+    /// Whether evaluating again, with no input and no result to apply, would
+    /// give the frame just drawn: nothing moves, nothing is being made on
+    /// another thread, and no press is held that time alone could turn into a
+    /// long press.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        !self.needs_another_frame()
+            && !self.has_background_work()
+            && !self.router.is_pointer_pressed()
+            && !self.any_surface_pressed()
+    }
+
     /// Waits, up to `timeout`, for the work [`has_background_work`] reports,
     /// so it lands on the next tick. Only a headless host calls this, to draw
     /// the same picture on any machine (see `VectorJit::wait_for_pending`).

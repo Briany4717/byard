@@ -120,9 +120,7 @@ struct Entry {
     /// A frame to draw into, taken back from the canvas when it let go.
     spare: Option<RenderFrame>,
     record: FrameRecord,
-    /// The fault and the calls not run it last showed, to say only what
-    /// changed.
-    fault: String,
+    /// The calls not run it last showed.
     not_run: Vec<String>,
     frames: i64,
     /// The `when`s the canvas draws with a branch of its choosing.
@@ -141,7 +139,6 @@ impl Entry {
             last: Instant::now(),
             spare: None,
             record: FrameRecord::default(),
-            fault: String::new(),
             not_run: Vec::new(),
             frames: 0,
             forced: Arc::from([]),
@@ -237,6 +234,7 @@ impl Worker {
                 .unwrap_or_else(|| Entry::new(state.id.clone(), variant));
             entry.variant = variant;
             let preview = preview.and_then(|at| program.program.previews.get(at));
+            let mut keep_frame = false;
             if let Some(fault) = held {
                 // An error in the preview itself: it is not drawn.
                 entry.cell = None;
@@ -247,7 +245,7 @@ impl Worker {
                     entry.stopped.clear();
                     let outcome = run_cell(&mut entry, program, preview, change, &mut own);
                     match outcome {
-                        Ok(()) => {}
+                        Ok(redraw) => keep_frame = !redraw,
                         Err(Ended::Fault(fault)) => state.fault = fault,
                         Err(Ended::Stopped(why)) => entry.stopped = why,
                     }
@@ -257,12 +255,11 @@ impl Worker {
             }
             state.stopped.clone_from(&entry.stopped);
             state.frames = entry.frames;
-            entry.fault.clone_from(&state.fault);
             if let Some(cell) = &entry.cell {
                 entry.not_run = not_run_of(cell);
                 state.not_run.clone_from(&entry.not_run);
             }
-            self.out.put_cell(state);
+            self.out.put_cell(state, keep_frame);
             entries.push(entry);
         }
         self.entries = entries;
@@ -304,9 +301,8 @@ impl Worker {
                         .first()
                         .map(byard_compiler::CompileError::headline)
                     {
-                        if entry.fault != fault {
-                            entry.fault = fault;
-                            slot.state.fault.clone_from(&entry.fault);
+                        if slot.state.fault != fault {
+                            slot.state.fault = fault;
                             changed = true;
                         }
                     }
@@ -321,7 +317,7 @@ impl Worker {
                         changed = true;
                     }
                     slot.state.frames = entry.frames;
-                    slot.version += 1;
+                    slot.version = self.out.next_version();
                     slot.size = (
                         f32::from(u16::try_from(entry.variant.size.0).unwrap_or(u16::MAX)),
                         f32::from(u16::try_from(entry.variant.size.1).unwrap_or(u16::MAX)),
@@ -339,7 +335,7 @@ impl Worker {
                     // drawn into next time rather than a new one made.
                     entry.spare = old.and_then(|f| Arc::try_unwrap(f).ok());
                     if let Some(wake) = &slot.wake {
-                        wakes.push(wake.clone());
+                        wakes.push(Arc::clone(wake));
                     }
                     drew = true;
                     if changed {
@@ -372,14 +368,14 @@ enum Ended {
     Stopped(String),
 }
 
-/// Starts or reloads `entry`'s preview on `program`.
+/// Starts or reloads `entry`'s preview on `program`. Says whether it needs a new frame.
 fn run_cell(
     entry: &mut Entry,
     program: &Arc<Resolved>,
     preview: &byard_compiler::preview::Preview,
     change: Option<&Change>,
     own: &mut Vec<(Arc<Vec<ViewDecl>>, ProgramChange)>,
-) -> Result<(), Ended> {
+) -> Result<bool, Ended> {
     let reloaded = match entry.cell.as_mut() {
         Some(cell) => {
             let from = cell.views();
@@ -435,7 +431,7 @@ fn run_cell(
     if let Some(cell) = entry.cell.as_mut() {
         entry.busy |= cell.set_forced(&entry.forced);
     }
-    Ok(())
+    Ok(drew)
 }
 
 /// The controller calls `cell` made that no `answer` gave a result for.

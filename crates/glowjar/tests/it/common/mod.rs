@@ -278,6 +278,12 @@ impl Glow {
     /// Applies every answer that has arrived, then settles. Says whether
     /// there was one.
     pub fn apply(&mut self) -> bool {
+        let any = self.drain_answers();
+        self.settle();
+        any
+    }
+
+    fn drain_answers(&mut self) -> bool {
         let mut results = Vec::new();
         while let Some(result) = self.relay.try_recv_io_result() {
             results.push(result);
@@ -286,7 +292,6 @@ impl Glow {
         if any {
             let _ = self.interp.apply_io_results(results);
         }
-        self.settle();
         any
     }
 
@@ -311,12 +316,18 @@ impl Glow {
         // for ever once every call is answered.
         let mut answered = 0;
         loop {
-            let applied = self.apply();
-            let streams = self.streams + 2 * usize::from(self.canvas_shown());
-            if self.interp.outstanding_continuations() <= streams {
+            // Read replies every frame. Settling the whole layout between
+            // batches can spend the deadline drawing while replies wait.
+            let applied = self.drain_answers();
+            self.step(&[]);
+            if self.calls_answered() {
                 answered += 1;
                 if !applied || answered >= 5 {
-                    return;
+                    self.settle();
+                    if self.calls_answered() {
+                        return;
+                    }
+                    answered = 0;
                 }
             } else {
                 answered = 0;
@@ -330,6 +341,11 @@ impl Glow {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
+    }
+
+    fn calls_answered(&self) -> bool {
+        let streams = self.streams + 2 * usize::from(self.canvas_shown());
+        self.interp.outstanding_continuations() <= streams
     }
 
     /// Applies answers as they arrive until `done` holds, or panics after

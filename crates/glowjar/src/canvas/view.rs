@@ -45,7 +45,7 @@ pub struct PreviewCanvas {
     focusable: bool,
     host: Option<Arc<PreviewHost>>,
     selection: Option<Arc<Selection>>,
-    wake: Option<byard::Wake>,
+    wake: Option<Arc<byard::Wake>>,
     /// The cell it asked to be woken for.
     watching: String,
     /// The version of the frame the texture holds, 0 for none.
@@ -181,7 +181,7 @@ impl NativeView for PreviewCanvas {
     fn attach(&mut self, cx: &AttachCtx<'_>) {
         self.host = cx.shared::<PreviewHost>();
         self.selection = cx.shared::<Selection>();
-        self.wake = Some(cx.wake());
+        self.wake = Some(Arc::new(cx.wake()));
     }
 
     fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
@@ -189,9 +189,6 @@ impl NativeView for PreviewCanvas {
             return;
         };
         if self.watching != self.cell {
-            if let Some(wake) = &self.wake {
-                host.watch(&self.cell, wake.clone());
-            }
             self.watching.clone_from(&self.cell);
             self.shown = 0;
         }
@@ -201,7 +198,7 @@ impl NativeView for PreviewCanvas {
             // into it again.
             self.shown = 0;
         }
-        match host.frame_after(&self.cell, self.shown) {
+        match host.frame_for_view(&self.cell, self.shown, self.wake.as_ref()) {
             Some(shown) => {
                 self.shown = shown.version;
                 self.size = shown.size;

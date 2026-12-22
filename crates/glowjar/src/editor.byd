@@ -90,7 +90,7 @@ View Editor() {
             } else when desk.mode == "design" {
                 DesignCanvas() #[grow: 1]
             } else when desk.mode == "split" {
-                Row #[grow: 1] {
+                Row #[grow: 1, width: width] {
                     CodeView() #[width: codeWidth]
                     Splitter(
                         on_start: { from = desk.split },

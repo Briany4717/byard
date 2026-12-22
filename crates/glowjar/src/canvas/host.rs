@@ -53,7 +53,7 @@ pub struct Show {
 }
 
 enum Command {
-    Show(Show),
+    Show(Show, Overlay),
     FilesChanged,
     /// Draws `file` (by its id) with `text` in place of what is on disk, or
     /// with what is on disk again for `None`.
@@ -145,7 +145,11 @@ impl PreviewHost {
     /// Shows `show`: its file's previews, each in its variants, and the
     /// pinned ones.
     pub fn show(&self, show: Show) {
-        let _ = self.commands.send(Command::Show(show));
+        self.show_with_buffers(show, Overlay::new());
+    }
+
+    pub(crate) fn show_with_buffers(&self, show: Show, buffers: Overlay) {
+        let _ = self.commands.send(Command::Show(show, buffers));
     }
 
     /// Hands `events` to the live preview `cell`. Positions are in the
@@ -243,8 +247,24 @@ impl PreviewHost {
     /// The frame of `cell` drawn after `seen`, if there is a newer one.
     #[must_use]
     pub fn frame_after(&self, cell: &str, seen: u64) -> Option<Shown> {
-        let slots = lock(&self.out.slots);
-        let slot = slots.get(cell)?;
+        self.frame_for_view(cell, seen, None)
+    }
+
+    pub(super) fn frame_for_view(
+        &self,
+        cell: &str,
+        seen: u64,
+        wake: Option<&Arc<Wake>>,
+    ) -> Option<Shown> {
+        let mut slots = lock(&self.out.slots);
+        let slot = slots.get_mut(cell)?;
+        // Subscribe under the same lock as the read, including when the
+        // cell returned with a fresh slot while its view stayed mounted.
+        if let Some(wake) = wake {
+            if slot.wake.as_ref().is_none_or(|old| !Arc::ptr_eq(old, wake)) {
+                slot.wake = Some(Arc::clone(wake));
+            }
+        }
         if slot.version <= seen {
             return None;
         }
@@ -270,7 +290,7 @@ impl PreviewHost {
         lock(&self.out.slots)
             .entry(cell.to_string())
             .or_default()
-            .wake = Some(wake);
+            .wake = Some(Arc::new(wake));
     }
 
     /// Reads what `cell`'s last frame drew.
@@ -342,17 +362,25 @@ impl Planner {
             // Everything that arrived together is one change: a save that
             // the watcher reports three times is resolved once.
             let mut rebuild = false;
-            for command in std::iter::once(first).chain(inbox.try_iter()) {
+            let mut refresh = false;
+            let mut commands = std::iter::once(first).chain(inbox.try_iter());
+            // Apply the new project's open buffers before any later edits.
+            let mut opening = Vec::new();
+            while let Some(command) = opening.pop().or_else(|| commands.next()) {
                 match command {
                     Command::Quit => return,
-                    Command::Show(show) => {
+                    Command::Show(show, buffers) => {
                         if self.show.as_ref().is_none_or(|s| s.root != show.root) {
                             self.open(&show.root);
                         }
+                        opening.extend(buffers.into_iter().map(|(file, text)| Command::Buffer {
+                            file,
+                            text: Some(text),
+                        }));
                         self.show = Some(show);
                         rebuild = true;
                     }
-                    Command::FilesChanged => rebuild = true,
+                    Command::FilesChanged => refresh = true,
                     Command::Text { file, text } => {
                         match text {
                             Some(text) => {
@@ -395,7 +423,23 @@ impl Planner {
                     }
                 }
             }
-            if rebuild {
+            if refresh {
+                // A rename, creation or deletion changes the resolver's
+                // inputs. Keep the watch alive while reading the new list.
+                if let Some(show) = &self.show {
+                    match ProjectFiles::open(&show.root) {
+                        Ok(project) => self.project = Some(project),
+                        Err(problem) => {
+                            self.out.publish(|state| {
+                                state.problem = problem;
+                                state.problem_line = 0;
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
+            if rebuild || refresh {
                 self.rebuild();
             }
         }
@@ -410,7 +454,25 @@ impl Planner {
 
     /// Opens the project at `root` and watches its files.
     fn open(&mut self, root: &Path) {
-        // The cells of another project are dropped by the next run.
+        // File and cell ids are relative to a project. Even identical
+        // sources in another folder have their own state and assets.
+        if self.show.is_some() {
+            for lane in &self.lanes {
+                lane.send(Order::Clear);
+            }
+            self.placed.clear();
+            self.texts.clear();
+            self.buffers.clear();
+            lock(&self.out.forced).clear();
+            *lock(&self.out.program) = None;
+            self.out.publish_cells(&[], |state| {
+                *state = CanvasState {
+                    version: state.version,
+                    root: root.to_string_lossy().into_owned(),
+                    ..CanvasState::default()
+                };
+            });
+        }
         self.last = None;
         self.watcher = None;
         match ProjectFiles::open(root) {
@@ -420,10 +482,6 @@ impl Planner {
             }
             Err(problem) => {
                 self.project = None;
-                for lane in &self.lanes {
-                    lane.send(Order::Clear);
-                }
-                self.placed.clear();
                 let root = root.to_string_lossy().into_owned();
                 self.out.publish_cells(&[], |state| {
                     state.root = root;

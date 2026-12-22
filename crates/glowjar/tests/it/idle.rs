@@ -23,10 +23,20 @@ fn hold_to_the_idle_budget(glow: &mut Glow, what: &str) {
     );
 }
 
+/// Settles, with the changes made just before a folder was watched read:
+/// macOS reports those once, a moment after the watch starts.
+fn settle_the_watch(glow: &mut Glow) {
+    if cfg!(target_os = "macos") {
+        std::thread::sleep(Duration::from_secs(1));
+        glow.apply();
+    }
+    glow.settle();
+}
+
 #[test]
 fn the_start_screen_with_no_app_running_does_not_wake() {
     let mut glow = Glow::start("idle-welcome", Start::default());
-    glow.settle();
+    settle_the_watch(&mut glow);
     hold_to_the_idle_budget(&mut glow, "the start screen");
 }
 
@@ -42,6 +52,6 @@ fn an_open_project_with_nothing_attached_does_not_wake() {
     glow.wait_until("the project", Duration::from_secs(5), |g| {
         g.shows("main.byd") && g.shows_containing("errors")
     });
-    glow.settle();
+    settle_the_watch(&mut glow);
     hold_to_the_idle_budget(&mut glow, "an open project");
 }

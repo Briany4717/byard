@@ -38,8 +38,7 @@ smallvec = { workspace = true }
 byard-platform = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-# The user id the discovery directory is checked against, and whether a
-# discovery file's process is still running.
+# The user id the discovery directory is checked against.
 rustix = { workspace = true, features = ["process"] }
 
 # The tests read Glowjar as its runtime does (the project, then the program)

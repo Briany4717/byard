@@ -6,8 +6,13 @@
 /// tell.
 #[cfg(unix)]
 pub(crate) fn is_alive(pid: u32) -> Option<bool> {
-    let raw = i32::try_from(pid).ok()?;
-    let pid = rustix::process::Pid::from_raw(raw)?;
+    // No process has the number 0 or one past `i32::MAX`.
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return Some(false);
+    };
     match rustix::process::test_kill_process(pid) {
         // A process of another user answers EPERM: it is running.
         Ok(()) | Err(rustix::io::Errno::PERM) => Some(true),

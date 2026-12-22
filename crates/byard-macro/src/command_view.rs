@@ -491,24 +491,17 @@ fn dispatch(command: &Command) -> TokenStream {
                 }
             }
         } else {
-            quote! { ::byard::bridge::IntoHostValue::into_host(__e) }
+            quote! { ::byard::bridge::failure(#public, __e) }
         };
         quote! {
             match #call {
-                ::core::result::Result::Ok(__v) =>
-                    ::core::result::Result::Ok(
-                        ::byard::bridge::IntoHostValue::into_host(__v)
-                    ),
+                ::core::result::Result::Ok(__v) => ::byard::bridge::reply(#public, __v),
                 ::core::result::Result::Err(__e) =>
                     ::core::result::Result::Err(#err),
             }
         }
     } else {
-        quote! {
-            ::core::result::Result::Ok(
-                ::byard::bridge::IntoHostValue::into_host(#call)
-            )
-        }
+        quote! { ::byard::bridge::reply(#public, #call) }
     };
     quote! {
         #public => {

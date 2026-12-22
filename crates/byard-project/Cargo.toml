@@ -21,6 +21,9 @@ byard-core.workspace = true
 toml           = { workspace = true, features = ["preserve_order"] }
 image          = { workspace = true, features = ["png", "jpeg"] }
 sha2.workspace = true
+# What a controller offers is kept as JSON (RFC-0080 §2). Already in the tree
+# through the engine's `json` feature.
+serde_json.workspace = true
 flate2.workspace = true
 # RFC-0008 D-K: version requirements and the solver that picks versions for
 # them. PubGrub because its failure explanation is one a user can act on.

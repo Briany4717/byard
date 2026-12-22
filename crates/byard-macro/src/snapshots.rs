@@ -67,7 +67,10 @@ fn a_controller_impl_expands_as_held() {
             fn watch(&self) -> impl byard::Stream<Item = i64> { todo!() }
         }
     };
-    check("controller_impl", &crate::expand_impl(&item));
+    check(
+        "controller_impl",
+        &crate::expand_impl(item, &crate::attributes::ControllerArgs::default()),
+    );
 }
 
 #[test]
@@ -86,4 +89,101 @@ fn the_host_value_derives_expand_as_held() {
     check("into_host_value", &into);
     check("from_host_value", &from);
     check("host_value", &quote! { #both });
+}
+
+#[test]
+fn descriptor_types_expand_as_held() {
+    let args =
+        crate::attributes::controller_args(quote!(version = 2, needs("files", "network"))).unwrap();
+    let item: syn::ItemImpl = parse_quote! {
+        impl Catalog {
+            /// Every primitive, container, alias, and custom type.
+            #[byard(read)]
+            fn primitives(
+                &self,
+                unit: (),
+                flag: bool,
+                a: i8,
+                b: i16,
+                c: i32,
+                d: i64,
+                e: u8,
+                f: u16,
+                g: u32,
+                h: u64,
+                i: usize,
+                j: f32,
+                k: f64,
+                text: String,
+                span: std::time::Duration,
+                maybe: Option<String>,
+                list: Vec<i64>,
+                bset: BTreeSet<String>,
+                hset: HashSet<i64>,
+                bmap: BTreeMap<String, i64>,
+                hmap: HashMap<String, Vec<u8>>,
+                rec: Item,
+                kind: Status,
+                any: HostValue,
+                alias: Amount,
+                other: other::Value,
+                hand: Celsius,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+
+            #[byard(rename = "saveAll", complete)]
+            async fn save(&self) {}
+
+            #[byard(latest)]
+            fn updates(&self) -> impl byard::Stream<Item = i64> {
+                todo!()
+            }
+
+            #[byard(state)]
+            fn current(&self) -> impl byard::Stream<Item = bool> {
+                todo!()
+            }
+        }
+    };
+    check("descriptor_types", &crate::expand_impl(item, &args));
+}
+
+#[test]
+fn recursive_record_expands_as_held() {
+    let input: syn::DeriveInput = parse_quote! {
+        pub struct Node {
+            label: String,
+            parent: Option<Box<Self>>,
+            children: Vec<Self>,
+        }
+    };
+    let both = crate::host_value::host_value(&input).unwrap();
+    check("recursive_record", &both);
+}
+
+#[test]
+fn host_enum_expands_as_held() {
+    let input: syn::DeriveInput = parse_quote! {
+        pub enum Event {
+            Started,
+            Failed { code: i32, reason: String },
+        }
+    };
+    let both = crate::host_value::host_value(&input).unwrap();
+    check("host_enum", &both);
+}
+
+#[test]
+fn host_error_expands_as_held() {
+    let input: syn::DeriveInput = parse_quote! {
+        pub enum StoreError {
+            #[host(message = "missing `{key}`")]
+            Missing { key: String },
+            #[host(message = "too full", rename = "full")]
+            Full { limit: u64 },
+        }
+    };
+    let err = crate::host_value::host_error(&input).unwrap();
+    check("host_error", &err);
 }

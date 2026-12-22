@@ -327,6 +327,12 @@ pub enum RegistrationError {
     /// Names more than one native view was registered under (RFC-0039),
     /// sorted, each once.
     DuplicateViews(Vec<String>),
+    /// Controllers whose runtime descriptor does not match what the views were
+    /// written for (RFC-0080 §4).
+    Mismatch(Vec<crate::bridge::contract::Mismatch>),
+    /// A controller descriptor failed validation in
+    /// [`Interface::of`](crate::bridge::contract::Interface::of).
+    InvalidDescriptor(String),
 }
 
 impl fmt::Display for RegistrationError {
@@ -348,6 +354,16 @@ impl fmt::Display for RegistrationError {
                  the app draws.",
                 names.join(", ")
             ),
+            Self::Mismatch(mismatches) => {
+                for (i, mismatch) in mismatches.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str("\n\n")?;
+                    }
+                    write!(f, "{mismatch}")?;
+                }
+                Ok(())
+            }
+            Self::InvalidDescriptor(msg) => f.write_str(msg),
         }
     }
 }

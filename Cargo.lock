@@ -806,6 +806,7 @@ dependencies = [
  "pubgrub",
  "reqwest",
  "semver",
+ "serde_json",
  "sha2",
  "toml",
 ]

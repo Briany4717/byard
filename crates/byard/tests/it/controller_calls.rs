@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_compiler::parser::parse;
-use byard_core::bridge::{ControllerRegistry, Dispatcher};
+use byard_core::bridge::{ControllerRegistry, Dispatcher, HostValue};
 use byard_core::frame::RenderFrame;
 use byard_core::platform::{EventKind, InputEvent};
 use byard_core::relay::Relay;
@@ -53,6 +53,17 @@ struct Seen {
     marks: Mutex<Vec<i64>>,
     arrived: AtomicUsize,
     released: AtomicBool,
+    started: AtomicUsize,
+    dropped: AtomicUsize,
+    writing: AtomicBool,
+}
+
+struct Pending<'a>(&'a Seen);
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.0.dropped.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Seen {
@@ -76,6 +87,55 @@ struct Worker {
 
 #[byard::byard_controller]
 impl Worker {
+    #[byard(read, rename = "lookup")]
+    async fn look_up(&self) -> i64 {
+        self.waiting().await
+    }
+
+    fn events(&self) -> impl byard::Stream<Item = i64> {
+        let seen = Arc::clone(&self.seen);
+        byard::feed(move |tx| async move {
+            let _sender = tx;
+            let _pending = Pending(&seen);
+            seen.started.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        })
+    }
+
+    #[byard(latest)]
+    fn newest(&self) -> impl byard::Stream<Item = i64> {
+        self.events()
+    }
+
+    async fn waiting(&self) -> i64 {
+        let _pending = Pending(&self.seen);
+        self.seen.started.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    }
+
+    #[byard(complete)]
+    async fn save(&self, n: i64) -> i64 {
+        assert!(!self.seen.writing.swap(true, Ordering::SeqCst));
+        self.mark(-n);
+        assert!(until(|| self.seen.released.load(Ordering::SeqCst)).await);
+        self.seen.writing.store(false, Ordering::SeqCst);
+        self.mark(n)
+    }
+
+    #[byard(complete)]
+    async fn append(&self, n: i64) -> i64 {
+        assert!(!self.seen.writing.swap(true, Ordering::SeqCst));
+        pause().await;
+        self.seen.writing.store(false, Ordering::SeqCst);
+        self.mark(n)
+    }
+
+    #[byard(complete)]
+    fn flush(&self, n: i64) -> i64 {
+        assert!(!self.seen.writing.load(Ordering::SeqCst));
+        self.mark(n)
+    }
+
     fn boom(&self) -> i64 {
         panic!("no tile at 4, 2")
     }
@@ -404,6 +464,156 @@ fn a_method_that_blocks_its_thread_does_not_hold_up_the_next_call() {
     app.go();
     app.settle();
     assert_eq!(app.texts()[0], "released");
+}
+
+#[test]
+fn writes_of_different_methods_finish_in_placement_order() {
+    starts_in_order(&["append", "flush"]);
+}
+
+#[byard::byard_controller]
+#[derive(Clone)]
+struct Other {
+    seen: Arc<Seen>,
+}
+
+#[byard::byard_controller]
+impl Other {
+    #[byard(complete)]
+    fn save(&self) {
+        self.seen.marks().push(3);
+    }
+}
+
+#[test]
+fn a_blocked_write_only_holds_up_writes_to_that_controller() {
+    let relay = Relay::new().unwrap();
+    let seen = Arc::new(Seen::default());
+    let mut registry = ControllerRegistry::new();
+    let worker = registry.insert(Arc::new(Worker {
+        seen: Arc::clone(&seen),
+    }));
+    let other = registry.insert(Arc::new(Other {
+        seen: Arc::clone(&seen),
+    }));
+    let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+    drop(dispatcher.spawn_call(worker, "save", vec![HostValue::Int(1)], 1));
+    wait_for(|| !seen.marks().is_empty());
+    drop(dispatcher.spawn_call(worker, "flush", vec![HostValue::Int(2)], 2));
+    drop(dispatcher.spawn_call(other, "save", vec![], 3));
+    let _ordinary = dispatcher.spawn_call(worker, "mark", vec![HostValue::Int(4)], 4);
+    wait_for(|| seen.marks().len() == 3);
+    // Longer than the start-order limit. Even then the next write must wait.
+    std::thread::sleep(Duration::from_millis(75));
+    seen.released.store(true, Ordering::SeqCst);
+    relay.finish_calls();
+    let mut marks = seen.marks();
+    marks[1..3].sort_unstable();
+    assert_eq!(*marks, [-1, 3, 4, 1, 2]);
+}
+
+const MODES: &str = r#"
+View Main() {
+    inject Worker as worker
+    var open = true
+    var tries = 0
+    Column {
+        Text("{tries}") #[height: 40]
+        when open {
+            Button("go") #[width: 120, height: 40] => {
+                latest worker.lookup() ok n => { tries = tries + n }
+                latest worker.waiting() ok n => { tries = tries + n }
+                latest worker.events() each n => { tries = tries + n }
+                latest worker.newest() each n => { tries = tries + n }
+                latest worker.save(1) ok n => { tries = tries + n }
+            }
+        }
+    }
+}
+"#;
+
+fn wait_for(mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "controller stalled");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn latest_unmount_and_reload_drop_reads_but_keep_running_and_queued_writes() {
+    for reload in [false, true] {
+        let mut app = App::new(MODES);
+        // Replace a running write, then a queued one.
+        for tap in 1..=3 {
+            app.go();
+            wait_for(|| {
+                app.seen.started.load(Ordering::SeqCst) == 4 * tap
+                    && app.seen.dropped.load(Ordering::SeqCst) == 4 * (tap - 1)
+                    && !app.seen.marks().is_empty()
+            });
+            assert_eq!(app.interp.outstanding_continuations(), 5);
+        }
+        if reload {
+            app.interp.reload(
+                &parse(MODES).views[0],
+                byard_compiler::interp::reload::ReloadKind::StructureIncompatible,
+            );
+        } else {
+            let open = app
+                .interp
+                .var_signal(&byard_compiler::Symbol::intern("open"))
+                .unwrap();
+            app.interp
+                .write_var(open, byard_compiler::interp::env::Value::Bool(false));
+            app.interp.tick();
+            app.render();
+        }
+        wait_for(|| app.seen.dropped.load(Ordering::SeqCst) == 12);
+        assert_eq!(app.interp.outstanding_continuations(), 0);
+        assert_eq!(*app.seen.marks(), [-1]);
+        app.seen.released.store(true, Ordering::SeqCst);
+        let mut replies = Vec::new();
+        wait_for(|| {
+            replies.extend(app.relay.try_recv_io_result());
+            replies.len() == 3
+        });
+        assert_eq!(*app.seen.marks(), [-1, 1, -1, 1, -1, 1]);
+        let _ = app.interp.apply_io_results(replies);
+        let tries = app
+            .interp
+            .var_signal(&byard_compiler::Symbol::intern("tries"))
+            .unwrap();
+        assert_eq!(
+            app.interp.peek(tries),
+            byard_compiler::interp::env::Value::Int(0)
+        );
+    }
+}
+
+#[test]
+fn quitting_drops_both_kinds_of_stream() {
+    let mut app = App::with_action("worker.events() worker.newest()");
+    app.go();
+    wait_for(|| app.seen.started.load(Ordering::SeqCst) == 2);
+    drop(app.relay);
+    assert_eq!(app.seen.dropped.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn quit_drops_a_read_while_waiting_for_both_writes() {
+    let mut app = App::with_action("worker.lookup() worker.save(1) worker.flush(2)");
+    app.go();
+    wait_for(|| app.seen.started.load(Ordering::SeqCst) == 1 && !app.seen.marks().is_empty());
+    let seen = &app.seen;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_for(|| seen.dropped.load(Ordering::SeqCst) == 1);
+            seen.released.store(true, Ordering::SeqCst);
+        });
+        app.relay.finish_calls();
+        assert_eq!(*seen.marks(), [-1, 1, 2]);
+    });
 }
 
 // ── arguments that do not fit ────────────────────────────────────────────

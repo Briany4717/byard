@@ -19,7 +19,7 @@
 //!
 //! [`Controller::inspect_fields`]: super::Controller::inspect_fields
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{
     AtomicBool, AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16,
     AtomicU32, AtomicU64, AtomicUsize, Ordering,
@@ -317,6 +317,18 @@ impl<T: InspectValue> InspectValue for Vec<T> {
 impl<K: InspectValue, V: InspectValue, S> InspectValue for HashMap<K, V, S> {
     fn inspect(&self, out: &mut ValueWriter) {
         out.map(self.len(), self);
+    }
+}
+
+impl<T: InspectValue, S> InspectValue for HashSet<T, S> {
+    fn inspect(&self, out: &mut ValueWriter) {
+        out.list(self.len(), self);
+    }
+}
+
+impl<T: InspectValue> InspectValue for BTreeSet<T> {
+    fn inspect(&self, out: &mut ValueWriter) {
+        out.list(self.len(), self);
     }
 }
 

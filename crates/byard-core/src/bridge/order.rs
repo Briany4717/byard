@@ -22,6 +22,23 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
+/// Drop even a detached read when the shared grace period begins.
+pub(super) async fn until_exit(
+    mut quit: tokio::sync::watch::Receiver<bool>,
+    work: impl Future<Output = ()>,
+) {
+    let mut quit = pin!(quit.wait_for(|quitting| *quitting));
+    let mut work = pin!(work);
+    poll_fn(|cx| {
+        if quit.as_mut().poll(cx).is_ready() {
+            std::task::Poll::Ready(())
+        } else {
+            work.as_mut().poll(cx)
+        }
+    })
+    .await;
+}
+
 /// How long a call that is starting holds up the ones made after it. Long
 /// enough that only a method that blocks its thread reaches it, and short
 /// enough that such a method costs the calls after it a pause, not a wait: they
@@ -30,7 +47,15 @@ const HOLD: Duration = Duration::from_millis(50);
 
 /// The calls of one controller, in the order they were made.
 #[derive(Clone, Default)]
-pub(super) struct StartOrder(Arc<Mutex<Line>>);
+pub(super) struct StartOrder(Arc<Orders>);
+
+#[derive(Default)]
+struct Orders {
+    line: Mutex<Line>,
+    // Separate from the start order. Spawning on a closed pool can drop
+    // the task immediately, which gives its place back under the line lock.
+    tail: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
 
 #[derive(Default)]
 struct Line {
@@ -55,7 +80,29 @@ impl StartOrder {
     fn line(&self) -> MutexGuard<'_, Line> {
         // Nothing here panics while it holds the lock, and a line left by a
         // thread that did is still a line.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Link writes at placement time, before the pool can reorder them.
+    /// Only the head takes a place among ordinary calls. A queued write
+    /// would otherwise block every later call until its predecessor ends.
+    pub(super) fn write<F: Future<Output = ()> + Send + 'static>(
+        &self,
+        pool: &tokio::runtime::Handle,
+        run: impl FnOnce(Place) -> F + Send + 'static,
+    ) {
+        let mut tail = self.0.tail.lock().unwrap_or_else(PoisonError::into_inner);
+        *tail = Some(match tail.take().filter(|task| !task.is_finished()) {
+            None => pool.spawn(run(self.place())),
+            Some(previous) => {
+                let order = Self(Arc::clone(&self.0));
+                pool.spawn(async move {
+                    // Even a failed write gives the next one its turn.
+                    let _ = previous.await;
+                    run(order.place()).await;
+                })
+            }
+        });
     }
 
     /// Takes the next place, for the call being made now.

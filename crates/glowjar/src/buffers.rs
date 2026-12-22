@@ -60,6 +60,8 @@ struct File {
     language: &'static str,
     /// The text last sent to the user's editor, when it owns the buffer.
     linked: Option<Arc<String>>,
+    /// The text version and saved state last sent to the views.
+    published: Option<(u64, bool)>,
 }
 
 #[derive(Default)]
@@ -275,6 +277,7 @@ impl Buffers {
                     id: id.to_string(),
                     language,
                     linked,
+                    published: None,
                 },
             );
             docs.open(&key, &text, highlighter)
@@ -615,25 +618,37 @@ fn settle(shared: &Arc<Shared>, key: &Arc<str>) {
         return;
     };
     let snapshot = doc.snapshot();
-    // A move of the caret changes no text: nothing to read again.
-    let made = shared.lock().analyses.get(key).map(|(v, _)| *v);
-    if made == Some(snapshot.version) {
+    let revision = (snapshot.version, snapshot.modified);
+    if file.published == Some(revision) {
         return;
     }
-    let text = Arc::new(snapshot.text);
-    // A file the user's editor owns: the change goes to its buffer.
-    if let (Some(link), Some(before)) = (&shared.link, &file.linked) {
-        if before.as_str() != text.as_str() {
-            send_to_editor(shared, link, key, before, &text);
-        }
-    }
-    language::send(shared, key);
-    let analysis = Arc::new(source::analyse(&text, file.language));
-    give(&doc, snapshot.version, &analysis);
-    shared
+    // A save changes the modified flag without changing the text version.
+    // Reuse the analysis, but still tell the tab and release the overlay.
+    let cached = shared
         .lock()
         .analyses
-        .insert(Arc::clone(key), (snapshot.version, Arc::clone(&analysis)));
+        .get(key)
+        .and_then(|(version, analysis)| {
+            (*version == snapshot.version).then(|| Arc::clone(analysis))
+        });
+    let text = Arc::new(snapshot.text);
+    let analysis = if let Some(analysis) = cached {
+        analysis
+    } else {
+        if let (Some(link), Some(before)) = (&shared.link, &file.linked) {
+            if before.as_str() != text.as_str() {
+                send_to_editor(shared, link, key, before, &text);
+            }
+        }
+        language::send(shared, key);
+        let analysis = Arc::new(source::analyse(&text, file.language));
+        give(&doc, snapshot.version, &analysis);
+        shared
+            .lock()
+            .analyses
+            .insert(Arc::clone(key), (snapshot.version, Arc::clone(&analysis)));
+        analysis
+    };
     let lines = doc.read(|b| b.text().len_lines());
     let info = DocInfo::of(
         (key, &file.id),
@@ -642,10 +657,17 @@ fn settle(shared: &Arc<Shared>, key: &Arc<str>) {
         file.language,
         &analysis,
     );
+    let mut state = shared.lock();
+    let Some(current) = state.files.get_mut(key) else {
+        return;
+    };
+    current.published = Some(revision);
+    drop(state);
     shared.info.send_replace(Arc::new(info));
     // The previews draw a modified document's text, and the disk's once it
-    // is saved or back to what was saved.
-    let drawn = snapshot.modified.then_some(text);
+    // is saved or back to what was saved. One that the user's editor owns is
+    // drawn as it is there, which may not be on disk yet.
+    let drawn = (snapshot.modified || file.linked.is_some()).then_some(text);
     shared.tell(Path::new(&**key), drawn.as_ref());
 }
 

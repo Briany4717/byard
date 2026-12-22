@@ -81,6 +81,45 @@ fn saving_writes_the_file_and_closing_saves_what_is_modified() {
 }
 
 #[test]
+fn saving_an_already_analysed_edit_clears_the_tab_and_the_preview_buffer() {
+    let root = project("saved-info");
+    let buffers = Buffers::new(None);
+    // Drive each pass ourselves, with the save strictly after the edit.
+    buffers.documents().stop();
+    buffers
+        .worker
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    let opened = buffers
+        .open(root.to_str().unwrap(), "src/main.byd", 1, 1)
+        .unwrap();
+    let key = Arc::from(opened.key);
+    let doc = buffers.documents().get(&key).unwrap();
+    let info = buffers.info();
+    let (sent, heard) = std::sync::mpsc::channel();
+    let _listener = buffers.listen(Arc::new(move |_, text| sent.send(text.is_some()).unwrap()));
+    doc.update(|b| {
+        b.edit(
+            &[(Pos::default(), Pos::default(), "// edit\n".into())],
+            None,
+        )
+    });
+    settle(&buffers.shared, &key);
+    assert!(info.borrow().modified);
+    assert!(heard.try_recv().unwrap());
+    let version = info.borrow().version;
+    assert!(buffers.save(&key).unwrap());
+    settle(&buffers.shared, &key);
+    assert_eq!(info.borrow().version, version);
+    assert!(!info.borrow().modified);
+    assert!(!heard.try_recv().unwrap());
+}
+
+#[test]
 fn a_change_is_read_again_once_typing_pauses() {
     let root = project("settle");
     let buffers = Buffers::new(None);

@@ -13,6 +13,7 @@ use crate::common::{inventory, run_dir, scratch};
 
 #[test]
 fn glowjar_with_a_project_draws_without_a_fault() {
+    let _gpu = crate::common::shot_turn();
     let dir = scratch("shot");
     let jar = Glowjar::with_source(
         dir.join("data"),
@@ -42,6 +43,7 @@ fn glowjar_with_a_project_draws_without_a_fault() {
 /// folder, the picture is kept there.
 #[test]
 fn glowjar_attached_to_an_app_draws_its_tree() {
+    let _gpu = crate::common::shot_turn();
     let dir = scratch("shot-live");
     let run = run_dir("shot-live");
     let app = crate::common::InspectedApp::start(&run, "shop", crate::common::SHOP, 1100.0, 720.0);
@@ -79,6 +81,7 @@ fn glowjar_attached_to_an_app_draws_its_tree() {
 /// screen, run headless, puts the element's line.
 #[test]
 fn glowjar_inspecting_an_element_draws_its_attributes() {
+    let _gpu = crate::common::shot_turn();
     let dir = scratch("shot-attributes");
     let run = run_dir("shot-attributes");
     let app = crate::common::InspectedApp::start(&run, "shop", crate::common::SHOP, 1100.0, 720.0);

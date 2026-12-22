@@ -775,3 +775,83 @@ View Main() {
 ";
     assert_eq!(tapped_text(src), ["xs 2 log 1;1;"]);
 }
+
+// ── braces where they are run, not handed on ─────────────────────────────
+
+/// `() => { … }` is the same callback as `{ … }`, and `(x) => { … }` as
+/// `{|x| … }`.
+#[test]
+fn an_arrow_callback_runs_its_braces() {
+    for callback in [
+        "{|by| n += by  n += by }",
+        "by => { n += by  n += by }",
+        "(by) => { n += by  n += by }",
+        "(by: Int) => { n += by  n += by }",
+        "|by| { n += by  n += by }",
+    ] {
+        let src = format!(
+            "
+View Main() {{
+    var n = 0
+    Column {{
+        Text(\"{{n}}\")
+        Child(add: {callback})
+    }}
+}}
+View Child(add: Fn(Int)) {{
+    Box #[width: 100, height: 40, tap => add(4)]
+}}
+"
+        );
+        assert_eq!(tapped_text(&src), ["8"], "{callback}");
+    }
+}
+
+/// A default written with an arrow runs too, in the view that declares it.
+#[test]
+fn an_arrow_default_runs_its_braces() {
+    let src = "
+View Main() { Child() }
+View Child(bind n: Int = 3, done: Fn() = () => { n = 9 }) {
+    Column {
+        Text(\"{n}\")
+        Box #[width: 100, height: 40, tap => done()]
+    }
+}
+";
+    assert_eq!(tapped_text(src), ["9"]);
+}
+
+/// Braces among the statements of an action hold statements of it, with names
+/// of their own.
+#[test]
+fn braces_inside_an_action_run() {
+    let src = "
+View Main() {
+    var log = \"\"
+    Column {
+        Text(log)
+        Box #[width: 100, height: 40, tap => {
+            let s = \"out\"
+            { let s = \"in\"  log = log + s }
+            if log == \"in\" { { log = log + s } }
+        }]
+    }
+}
+";
+    assert_eq!(tapped_text(src), ["inout"]);
+}
+
+/// The lambda of a list method and one given to a `fn` may work in steps.
+#[test]
+fn an_arrow_with_braces_gives_its_last_value() {
+    let src = "
+fn apply(f: Fn(Int) -> Int, v: Int) -> Int => f(v)
+View Main() {
+    let ys = [1, 2].map(x => { let y = x * 2  y + 1 })
+    Text(\"{ys[0]} {ys[1]} {apply((x) => { let y = x * 2  y + 1 }, 3)}\")
+}
+";
+    let (mut interp, tree) = boot_tree(src);
+    assert_eq!(shown(&mut interp, &tree), ["3 5 7"]);
+}

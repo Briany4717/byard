@@ -7,6 +7,7 @@
 
 use super::{
     ElemKind, Expressions, Failure, HELPER_FILTER, HELPER_SORT_BY, Kind, Scope, ValType, Value,
+    runs_action,
 };
 use crate::Span;
 use crate::parser::ast::{Arg, Expr};
@@ -83,7 +84,7 @@ impl<'e> LambdaCall<'e> {
         if self.lambda.name.is_some() || self.lambda.bind {
             return Err((self.span, "unsupported method argument"));
         }
-        if matches!(body.as_ref(), Expr::Lambda { .. }) {
+        if runs_action(body) {
             return Err((
                 body.span(),
                 "the lambda of a list method must give a value, not run an action",

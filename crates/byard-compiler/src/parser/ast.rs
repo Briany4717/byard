@@ -1618,6 +1618,20 @@ enum Step {
 }
 
 impl Expr {
+    /// This expression where it is run and not handed on: as a lambda's body, a
+    /// `match` arm or a statement. Braces read as a callback (`on_tap: {
+    /// count++ }`), which nothing would call there, so what they hold is run.
+    pub(super) fn run_in_place(self) -> Self {
+        match self {
+            Self::Lambda { params, body, .. }
+                if params.is_empty() && matches!(*body, Self::Block(..)) =>
+            {
+                *body
+            }
+            other => other,
+        }
+    }
+
     /// `u.score = 10`, `u.a.b += 1`, `u.n++`, `xs[i] = v` and `m[k] = v` as the
     /// write to the whole value they mean: `u = { ..u, score: 10 }`,
     /// `xs = xs.[]=(i, v)` (see `PUT_ITEM`), one level down for each field or

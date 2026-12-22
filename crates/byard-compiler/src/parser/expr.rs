@@ -282,7 +282,7 @@ impl Parser<'_> {
             let arm_start = self.cur_span();
             if let Some(pattern) = self.parse_pattern() {
                 self.expect(&Token::Arrow, "'=>' after the pattern");
-                let body = self.parse_expr(0);
+                let body = self.parse_expr(0).run_in_place();
                 arms.push(super::ast::Arm {
                     pattern,
                     body,
@@ -488,7 +488,7 @@ impl Parser<'_> {
                 stmts.push(Expr::Return(span));
                 continue;
             }
-            stmts.push(self.parse_expr(0));
+            stmts.push(self.parse_expr(0).run_in_place());
             // Guard against a non-advancing parse (a stray token that is neither
             // a statement start nor `}`) so recovery never spins.
             if self.pos == before {
@@ -1445,7 +1445,7 @@ impl Parser<'_> {
             }
         }
         self.expect(&Token::Pipe, "'|'");
-        let body = Box::new(self.parse_expr(0));
+        let body = Box::new(self.parse_expr(0).run_in_place());
         Expr::Lambda {
             types: vec![None; params.len()],
             params,

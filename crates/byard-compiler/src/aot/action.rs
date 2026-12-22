@@ -37,7 +37,8 @@ impl<'a> Lower<'a> {
         }
         self.model.sites.push(("action", expr.span()));
         match expr {
-            Expr::Lambda { params, body, .. } if params.is_empty() => {
+            // The braces of a handler. Those of a statement are a block already.
+            Expr::Lambda { params, body, .. } if params.is_empty() && depth == 0 => {
                 self.action(body, env, depth + 1)
             }
             Expr::Block(body, _) => {
@@ -107,12 +108,12 @@ impl<'a> Lower<'a> {
                 if test.kind != Kind::Bool || test.optional {
                     return Err(error);
                 }
-                let yes = self.match_action(then, env, depth + 1)?;
+                let yes = self.action(then, env, depth + 1)?;
                 let no = if matches!(els.as_ref(), Expr::Ident(name, at) if name.as_str() == "none" && at == span)
                 {
                     String::new()
                 } else {
-                    self.match_action(els, env, depth + 1)?
+                    self.action(els, env, depth + 1)?
                 };
                 Ok(format!(
                     "if {} {{ {yes} }} else {{ {no} }}\n",
@@ -351,26 +352,6 @@ impl<'a> Lower<'a> {
             }
             _ => Err(error),
         }
-    }
-
-    fn match_action(
-        &mut self,
-        arm: &'a Expr,
-        env: &Bindings<'a>,
-        depth: usize,
-    ) -> Result<String, Failure> {
-        let tail = if let Expr::Block(stmts, _) = arm {
-            stmts.last().unwrap_or(arm)
-        } else {
-            arm
-        };
-        if matches!(tail, Expr::Lambda { .. }) {
-            return Err((
-                arm.span(),
-                "callback-valued match arms are unsupported in native actions",
-            ));
-        }
-        self.action(arm, env, depth)
     }
 
     pub(super) fn resolve_place(

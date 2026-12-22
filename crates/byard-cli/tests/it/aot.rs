@@ -5176,3 +5176,43 @@ View Card(name: Str) {
     ];
     parity_nav("nav_rows", source, &steps, false, false, "");
 }
+
+#[test]
+fn braces_inside_an_action_run_as_in_the_interpreter() {
+    let source = r#"
+enum Mode { idle, busy(by: Int) }
+View Main() {
+    var n = 0
+    var idle = Mode.idle
+    var busy = Mode.busy(by: 5)
+    let ten = () => { n += 10 }
+    let hundred = () => n += 100
+    let name = "out"
+    let odd = [1, 2].map(x => { let twice = x * 2  twice + 1 })
+    var log = ""
+    Column {
+        Button("nested") => { { n += 1 } if n > 0 { { n += 1 } } }
+        Button("named") => { ten() hundred() }
+        Button("scoped") => { { let name = "in"  log = log + name } log = log + name }
+        Button("idle") => match idle { .idle => { { n += 1000 } } .busy(by) => { n = by } }
+        Button("busy") => { match busy { .idle => { n = 0 } .busy(by) => { n = by  n += by } } {} }
+        Text("{n} {log} {odd[1] ?? 0}")
+    }
+}
+"#;
+    let steps = [0, 1, 2, 3, 4].map(EffectStep::Tap);
+    let project = Project::new("action-braces-shown");
+    assert!(project.emit("2027", source).status.success());
+    let shown = interpreted_effects(&project.0, None, &steps);
+    let numbers = [
+        "0  5",
+        "2  5",
+        "112  5",
+        "112 inout 5",
+        "1112 inout 5",
+        "10 inout 5",
+    ];
+    let lines: Vec<&str> = shown.lines().filter(|line| line.ends_with(" 5")).collect();
+    assert_eq!(lines, numbers);
+    parity_effects("action-braces", source, None, &steps, "");
+}

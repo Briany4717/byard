@@ -377,8 +377,8 @@ Native schema 8 accepts the following constructs.
 - `match` in a value, view body or action uses the same pattern and
   exhaustiveness checks as interpreted code. Payload case patterns bind
   fields for the selected arm. Literal patterns can test integers, strings
-  and absent values where the checker accepts them. An action arm can be a
-  direct assignment. A brace callback used as an arm is rejected.
+  and absent values where the checker accepts them. An action arm is a
+  statement, or several in braces.
 - Components with scalar or record arguments and bindings, `when` branches,
   `Text` and `Button`. Each statically mounted component has independent
   state. Components and their nested components can also declare state inside

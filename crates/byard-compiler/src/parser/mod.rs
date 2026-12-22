@@ -406,7 +406,7 @@ impl<'a> Parser<'a> {
         let outer = std::mem::replace(&mut self.in_actions, true);
         let body = self.parse_expr(0);
         self.in_actions = outer;
-        body
+        body.run_in_place()
     }
 
     /// Whether the cursor is on the name of a built-in element, written as

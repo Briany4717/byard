@@ -973,7 +973,7 @@ the calling view (`BindNotAVar`), of exactly the declared type. A binding with a
 
 A parameter of type `Fn(…)` takes an action, written in braces at the call and run in the
 *caller's* scope: the names in it mean what they mean where it was written.
-`{|a, b| … }` names what the view passes back.
+`{|a, b| … }` names what the view passes back, and `(a, b) => { … }` is the same.
 
 ```byld
 View Go(on_done: Fn(Str) = {|_| }) {
@@ -1456,6 +1456,7 @@ statement := target ("=" | "+=" | "-=") expr
            | "if" expr "{" statement* "}" ("else" ("if" … | "{" statement* "}"))?
            | "for" NAME ("," NAME)? "in" expr "{" statement* "}"
            | "return"
+           | "{" statement* "}"
            | match
            | "latest"? call (("each" NAME "=>" action)? ("done" "=>" action)? ("ok" NAME "=>" action)? ("err" NAME "=>" action)?)
 ```

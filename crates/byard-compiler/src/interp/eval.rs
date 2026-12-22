@@ -2469,18 +2469,6 @@ impl Interpreter {
             ..
         } = init
         {
-            // `() => { ... }` parses its block as a block literal, which is a
-            // parameterless lambda of its own (the `on_tap: { count++ }`
-            // form). The body to inline is the block, not a lambda that would
-            // only produce itself when called.
-            let body = match body.as_ref() {
-                Expr::Lambda {
-                    params: inner,
-                    body: block,
-                    ..
-                } if inner.is_empty() && matches!(block.as_ref(), Expr::Block(..)) => block,
-                other => other,
-            };
             self.define_callable(name, params.clone(), types.clone(), body);
         } else {
             self.define_let(name.clone(), init);

@@ -3252,6 +3252,17 @@ fn float_literal(f: f64) -> String {
     }
 }
 
+/// Whether `expr` writes state or takes a decision between statements, and so
+/// is more than a value to work out.
+fn runs_action(expr: &Expr) -> bool {
+    match expr {
+        Expr::Assign { .. } | Expr::Postfix { .. } | Expr::If { .. } => true,
+        Expr::Let { value, .. } => runs_action(value),
+        Expr::Block(stmts, _) => stmts.iter().any(runs_action),
+        _ => false,
+    }
+}
+
 pub(super) fn is_const_item(expr: &Expr) -> bool {
     match expr {
         Expr::IntLit(..) | Expr::FloatLit(..) => true,
@@ -3355,13 +3366,12 @@ mod tests {
 
     #[test]
     fn a_lambda_that_writes_or_runs_an_action_is_refused() {
-        for (body, reason) in [
-            ("x => n = x", "unsupported native expression"),
-            ("x => n++", "unsupported native expression"),
-            (
-                "x => { n = x }",
-                "the lambda of a list method must give a value, not run an action",
-            ),
+        let reason = "the lambda of a list method must give a value, not run an action";
+        for body in [
+            "x => n = x",
+            "x => n++",
+            "x => { n = x }",
+            "x => { let y = x  n = y }",
         ] {
             let view = view(&format!(
                 "View Main() {{ let result = [1, 2].map({body}) }}"

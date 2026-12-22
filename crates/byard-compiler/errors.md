@@ -60,7 +60,7 @@ warning[AnchorToText]: `anchor_to: "label"` is looked up among every `as` in the
 
 ## ArgumentTypeMismatch
 
-An argument of a user-`View` call does not have the type the callee declares for that parameter. For a controller with a descriptor that is each field of the argument too, and the range of an integer literal.
+An argument of a user-`View` call does not have the type the callee declares for that parameter. For a controller with a descriptor that is each field of the argument too, and the range of an integer literal. Angles and tuples cannot cross a described controller boundary, even as `Any`. Use a record with named numeric fields.
 
 ```byld,fails
 View Bar(w: Int) { Text("{w}") }
@@ -424,6 +424,8 @@ error[ContextFieldNeedsDefault]: field `current` of context `Tabs` needs a defau
 ```
 
 ## ControllerCallFailed
+
+A controller deadline can trigger this diagnostic in either edition. Handle `timed_out` in the `err` arm if the view can recover.
 
 A controller call failed and its call site wrote no `err` arm, with an `ok` arm or with no arms at all. Write `err e => {}` when a failure does not matter. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure.
 

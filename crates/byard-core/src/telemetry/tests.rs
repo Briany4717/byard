@@ -513,7 +513,7 @@ fn a_dropped_parent_never_makes_a_child_negative() {
 // ── Allocation-free push (RFC-0013 P1: "no allocation in push") ────────
 
 #[allow(unsafe_code)] // SAFETY: thin passthrough wrapper around `System`, test-only.
-mod counting_alloc {
+pub(crate) mod counting_alloc {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 

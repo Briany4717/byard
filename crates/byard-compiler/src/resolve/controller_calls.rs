@@ -51,7 +51,9 @@ pub fn controller_calls(program: &ResolvedProgram) -> Vec<ControllerCallSite> {
             .map(|r| r.name.as_str())
             .collect();
         let mut collector = Collector {
-            program,
+            program: Some(program),
+            migration: None,
+            text_errors: Vec::new(),
             context_names,
             scope: Vec::new(),
             out: &mut out,
@@ -61,8 +63,35 @@ pub fn controller_calls(program: &ResolvedProgram) -> Vec<ControllerCallSite> {
     out
 }
 
+/// Find interpolations of the error binding while its declaration is
+/// still in scope. A lambda or an inner arm can shadow that name.
+pub(crate) fn error_messages(views: &[ViewDecl], controllers: &super::Controllers) -> Vec<u32> {
+    let mut edits = Vec::new();
+    for view in views {
+        Collector {
+            program: None,
+            migration: Some((controllers, &mut edits)),
+            text_errors: Vec::new(),
+            context_names: view
+                .records
+                .iter()
+                .filter(|r| r.context)
+                .map(|r| r.name.as_str())
+                .collect(),
+            scope: Vec::new(),
+            out: &mut Vec::new(),
+        }
+        .visit_view(view);
+    }
+    edits.sort_unstable();
+    edits.dedup();
+    edits
+}
+
 struct Collector<'a, 'o> {
-    program: &'a ResolvedProgram,
+    program: Option<&'a ResolvedProgram>,
+    migration: Option<(&'a super::Controllers, &'o mut Vec<u32>)>,
+    text_errors: Vec<usize>,
     context_names: HashSet<&'a str>,
     /// Stack of `(identifier, Some(controller_name) | None_if_shadowed)`.
     scope: Vec<(&'a str, Option<&'a str>)>,
@@ -84,7 +113,10 @@ impl<'a> Collector<'a, '_> {
     }
 
     fn record(&mut self, controller: &str, method: &str, span: Span) {
-        let package = match self.program.source_map.locate(span) {
+        let Some(program) = self.program else {
+            return;
+        };
+        let package = match program.source_map.locate(span) {
             Some((entry, _)) => entry.package.as_str().into(),
             None => String::new(),
         };
@@ -354,6 +386,15 @@ impl<'a> Collector<'a, '_> {
             Expr::StrLit(parts, _) => {
                 for part in parts {
                     if let StrPart::Interp(inner, _) = part {
+                        if let Expr::Ident(name, span) = inner.as_ref()
+                            && !self.text_errors.is_empty()
+                            && let Some(index) =
+                                self.scope.iter().rposition(|(n, _)| *n == name.as_str())
+                            && self.text_errors.contains(&index)
+                            && let Some((_, edits)) = &mut self.migration
+                        {
+                            edits.push(span.end);
+                        }
                         self.visit_expr(inner);
                     }
                 }
@@ -389,8 +430,26 @@ impl<'a> Collector<'a, '_> {
                 ..
             } => {
                 self.visit_call(call);
-                for arm in [each, done, ok, err].into_iter().flatten() {
+                for arm in [each, done, ok].into_iter().flatten() {
                     self.visit_arm(arm);
+                }
+                if let Some(arm) = err {
+                    let mark = self.text_errors.len();
+                    if let Some((controllers, _)) = &self.migration
+                        && let Expr::Call { callee, .. } = call.as_ref()
+                        && let Expr::Member { base, field, .. } = callee.as_ref()
+                        && let Expr::Ident(handle, _) = base.as_ref()
+                        && let Some(name) = self.lookup(handle.as_str())
+                        && let Some(m) = controllers
+                            .get(name)
+                            .and_then(|api| api.method(field.as_str()))
+                        && m.err == Some(byard_core::bridge::contract::Type::Str)
+                        && !arm.binding.as_str().is_empty()
+                    {
+                        self.text_errors.push(self.scope.len());
+                    }
+                    self.visit_arm(arm);
+                    self.text_errors.truncate(mark);
                 }
             }
             Expr::Lambda {

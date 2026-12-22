@@ -334,7 +334,7 @@ impl Naming {
             TypeRef::Nothing | TypeRef::Any => Type::Any,
             TypeRef::Bool => Type::Bool,
             TypeRef::Int { min, max } => Type::Int(Range { min, max }),
-            TypeRef::Float => Type::Float,
+            TypeRef::Float | TypeRef::Float32 => Type::Float,
             TypeRef::Str => Type::Str,
             TypeRef::Duration => Type::Duration,
             TypeRef::Optional(inner) => Type::Optional(Box::new(self.ty(inner)?)),

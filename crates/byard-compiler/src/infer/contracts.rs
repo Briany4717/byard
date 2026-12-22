@@ -333,7 +333,8 @@ impl<'a> Checker<'a> {
         let range = in_range(api, t, e);
         if !range
             || !self.assignable_ty(&expected, found, e.span())
-            || matches!((&expected, found), (Ty::Float, Ty::Angle))
+            || matches!(found, Ty::Angle)
+            || matches!(e, Expr::Tuple(..))
             || (is_none(e) && !matches!(t, Type::Optional(_) | Type::Any))
         {
             report(
@@ -346,7 +347,9 @@ impl<'a> Checker<'a> {
                         Type::Int(r) if !range => format!("Int in {}..={}", r.min, r.max),
                         _ => api.text(t),
                     },
-                    found: if range {
+                    found: if matches!(e, Expr::Tuple(..)) {
+                        "a tuple (use a record)".into()
+                    } else if range {
                         ty_name(found)
                     } else {
                         "an integer outside the permitted range".into()

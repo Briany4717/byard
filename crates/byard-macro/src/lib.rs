@@ -260,14 +260,14 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// Unknown options such as `deadline` are rejected:
+/// A deadline such as `#[byard(deadline = "30s")]` starts at the first poll. A unit is required:
 ///
 /// ```compile_fail
 /// #[derive(Clone)]
 /// struct Feed;
 /// #[byard::byard_controller]
 /// impl Feed {
-///     #[byard(deadline = "30s")]
+///     #[byard(deadline = "30")]
 ///     fn ping(&self) {}
 /// }
 /// ```
@@ -410,6 +410,7 @@ fn expand_impl(
     let mut stream_arms = Vec::new();
     let mut stream_indices: Vec<usize> = Vec::new();
     let mut latest_indices: Vec<usize> = Vec::new();
+    let mut deadlines = Vec::new();
     let mut complete_indices: Vec<usize> = Vec::new();
     let mut read_indices: Vec<usize> = Vec::new();
     // What the descriptor says of each.
@@ -458,6 +459,9 @@ fn expand_impl(
         taken.push((name_str, rust_name));
         let name_str = &taken[index].0;
 
+        if let Some(ms) = attrs.deadline {
+            deadlines.push(quote! { #name_str => Some(::std::time::Duration::from_millis(#ms)), });
+        }
         let params = parameters(f);
         let shape = match &f.sig.output {
             ReturnType::Type(_, ty) => stream_shape(ty),
@@ -552,6 +556,13 @@ fn expand_impl(
             }
         }
     });
+    let deadline = (!deadlines.is_empty()).then(|| {
+        quote! {
+            fn deadline(&self, method: &str) -> ::core::option::Option<::std::time::Duration> {
+                match method { #(#deadlines)* _ => None }
+            }
+        }
+    });
     let completes_on_unmount = (!complete_names.is_empty()).then(|| {
         quote! {
             fn completes_on_unmount(&self, method: &str) -> bool {
@@ -606,6 +617,7 @@ fn expand_impl(
             #stream_methods
             #latest_methods
             #abandoned_on_exit
+            #deadline
             #completes_on_unmount
 
             fn invoke(

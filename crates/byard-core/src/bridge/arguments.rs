@@ -245,7 +245,7 @@ pub fn failure<E: IntoHostValue>(method: &str, error: E) -> HostValue {
 
 /// The error a call whose arguments or answer do not fit is answered with.
 /// `path` is the argument, and where in it, as in an error of kind `shape`.
-fn refused(kind: &str, message: &str, path: &str) -> HostValue {
+pub(super) fn refused(kind: &str, message: &str, path: &str) -> HostValue {
     let mut error = crate::cap::error(kind, message);
     if let HostValue::Record(fields) = &mut error {
         fields.push(("path".to_string(), HostValue::Str(path.to_string())));

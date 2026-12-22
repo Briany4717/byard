@@ -933,3 +933,5 @@ pub use resident::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::counting_alloc::count as allocation_count;

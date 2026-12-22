@@ -95,6 +95,8 @@ pub enum TypeRef {
     },
     /// `Float`.
     Float,
+    /// A Rust single-precision float, written as the same Byld `Float`.
+    Float32,
     /// `Str`.
     Str,
     /// `Duration`.
@@ -191,7 +193,7 @@ pub const fn same(a: &TypeRef, b: &TypeRef) -> bool {
         (TypeRef::Nothing, TypeRef::Nothing)
         | (TypeRef::Bool, TypeRef::Bool)
         | (TypeRef::Int { .. }, TypeRef::Int { .. })
-        | (TypeRef::Float, TypeRef::Float)
+        | (TypeRef::Float | TypeRef::Float32, TypeRef::Float | TypeRef::Float32)
         | (TypeRef::Str, TypeRef::Str)
         | (TypeRef::Duration, TypeRef::Duration)
         | (TypeRef::Any, TypeRef::Any) => true,

@@ -97,9 +97,9 @@ fn editor() -> EditorInfo {
 }
 
 /// Draws into `png`, after `ms`, a file with a selection, a problem and the
-/// completion list open. False when there is no GPU. `served` says whether
+/// completion list open. False when there is no GPU. `asked` says whether
 /// Glowjar asked for the completions before the picture was taken.
-fn completing(png: &Path, ms: u32, served: &Cell<bool>) -> bool {
+fn completing(png: &Path, ms: u32, asked: &Cell<bool>) -> bool {
     let name = "code-shot";
     let root = crate::canvas::inventory_copy(name).canonicalize().unwrap();
     let file = root.join("src/products.byd");
@@ -157,7 +157,7 @@ fn completing(png: &Path, ms: u32, served: &Cell<bool>) -> bool {
             });
         },
     );
-    served.set(serving.join().is_ok());
+    asked.set(serving.join().is_ok());
     drew
 }
 
@@ -166,18 +166,18 @@ fn the_code_shows_a_selection_a_problem_and_the_completion_list() {
     let png = picture("code-editor");
     // The selection's blue, IntelliJ's dark theme #214283, is drawn behind
     // the selected lines.
-    let served = Cell::new(false);
+    let asked = Cell::new(false);
     let selection = || {
-        if served.get() {
+        if asked.get() {
             near(&png, [0x21, 0x42, 0x83], 10)
         } else {
             0
         }
     };
-    let Some(selected) = patiently(2000, |ms| completing(&png, ms, &served), selection) else {
+    let Some(selected) = patiently(2000, |ms| completing(&png, ms, &asked), selection) else {
         return;
     };
-    assert!(served.get(), "Glowjar never asked for the completions");
+    assert!(asked.get(), "Glowjar never asked for the completions");
     assert!(selected > 2000, "no selection ({selected} pixels)");
     // The problem's squiggle, in the theme's `bad`.
     let squiggle = near(&png, [0xE0, 0x6C, 0x75], 30);

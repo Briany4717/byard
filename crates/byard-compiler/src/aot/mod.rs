@@ -11,7 +11,9 @@ mod rust;
 mod types;
 
 use crate::Span;
+use crate::diagnostics::CompileError;
 use crate::infer::member_span;
+use crate::interp::intrinsics::lookup_shared;
 use crate::parser::ast::{ElementNode, Expr, LifecycleKind, Member, StrPart, Type, ViewDecl};
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
@@ -312,6 +314,18 @@ impl CompiledView<'_> {
 fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
     if let Some(error) = program.errors.iter().find(|e| !e.is_warning()) {
         return Err(program.source_map.render_line(error));
+    }
+    // The built-in wins everywhere else, so the view is not what is shown.
+    if let Some(view) = program
+        .views
+        .iter()
+        .find(|view| lookup_shared(view.name.as_str()).is_some())
+    {
+        let error = CompileError::IntrinsicShadowed {
+            span: view.span,
+            name: view.name.as_str().into(),
+        };
+        return Err(program.source_map.render_line(&error));
     }
     let root = program
         .views

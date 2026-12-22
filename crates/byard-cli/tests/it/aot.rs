@@ -5319,3 +5319,19 @@ View Counter(start: Int) {
     let steps = [1, 2, 0, 1, 4, 0, 1, 5].map(NavStep::Tap);
     parity_nav("state_after_branch", source, &steps, false, false, "");
 }
+
+#[test]
+fn a_view_named_like_a_built_in_one_is_refused() {
+    let project = Project::new("shadowed-view");
+    let source = "View Main() { Column { Grid(n: 1) } }\nView Grid(n: Int) { Text(\"{n}\") }\n";
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{edition}");
+        assert!(output.stdout.is_empty(), "{edition}");
+        assert!(
+            stderr.contains("main.byd:2:1: error[IntrinsicShadowed]"),
+            "{stderr}"
+        );
+    }
+}

@@ -172,7 +172,10 @@ fn a_file_the_editor_has_open_is_its_to_change_and_to_save() {
     let disk = std::fs::read_to_string(&main).unwrap();
     // The editor's buffer differs from the disk: it is unsaved there.
     let editors = disk.replace("\"hi\"", "\"typed in the editor\"");
-    let lsp = root.join("run").join("lsp");
+    // A short path: a Unix socket's holds about a hundred bytes.
+    let lsp = std::env::temp_dir()
+        .join(format!("gj-text-{}", std::process::id()))
+        .join("l");
     let mut server = FakeServer::start(
         &lsp,
         &[root.as_path()],

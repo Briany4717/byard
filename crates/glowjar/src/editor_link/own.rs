@@ -76,7 +76,14 @@ impl OwnServer {
             channel_dir.filter(|d| Some(d.to_path_buf()) != byld_channel::discovery::dir())
         {
             if let Some(runtime) = dir.parent().and_then(Path::parent) {
-                command.env("XDG_RUNTIME_DIR", runtime);
+                // macOS has no `XDG_RUNTIME_DIR`: a server there uses the
+                // user's temporary directory.
+                let variable = if cfg!(target_vendor = "apple") {
+                    "TMPDIR"
+                } else {
+                    "XDG_RUNTIME_DIR"
+                };
+                command.env(variable, runtime);
             }
         }
         let mut child = command.spawn()?;

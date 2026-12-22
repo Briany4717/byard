@@ -113,7 +113,7 @@ fn the_code_shows_a_selection_a_problem_and_the_completion_list() {
     let name = "code-shot";
     let root = crate::canvas::inventory_copy(name).canonicalize().unwrap();
     let file = root.join("src/products.byd");
-    let lsp = scratch(name).join("run").join("lsp");
+    let lsp = scratch(name).join("r").join("l");
     let mut server = FakeServer::start(&lsp, &[root.as_path()], editor(), Vec::new()).unwrap();
     let png = picture("code-editor");
     let main = file.clone();

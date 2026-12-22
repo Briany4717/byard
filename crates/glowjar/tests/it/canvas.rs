@@ -79,7 +79,7 @@ pub fn inventory_copy(name: &str) -> PathBuf {
         )
         .replace("../../logo.png", &logo.to_string_lossy());
     std::fs::write(dir.join("byard.toml"), manifest).unwrap();
-    dir
+    dir.canonicalize().unwrap()
 }
 
 /// A project of the test's own: `files` under `src/`, `main.byd` first.
@@ -94,7 +94,9 @@ pub fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     for (file, text) in files {
         std::fs::write(dir.join("src").join(file), text).unwrap();
     }
-    dir
+    // Glowjar keys a project by its real path; macOS's temporary folder is
+    // under a link.
+    dir.canonicalize().unwrap()
 }
 
 #[test]

@@ -225,14 +225,12 @@ impl IdleGate {
     /// timed out) is returned.
     fn park(&self, timeout: std::time::Duration) -> bool {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut pending = if *pending {
-            pending
-        } else {
-            self.woken
-                .wait_timeout(pending, timeout)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0
-        };
+        // `_while`: a condvar may wake with nobody having signalled it.
+        let mut pending = self
+            .woken
+            .wait_timeout_while(pending, timeout, |pending| !*pending)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
         let signalled = *pending;
         *pending = false;
         signalled
@@ -3209,8 +3207,15 @@ mod tests {
     /// tick every `UNSEEN_PACE` instead of spinning.
     #[test]
     fn an_animation_nobody_sees_ticks_slowly() {
+        let start = Instant::now();
         let (ticks, ..) = animation_ticks(Duration::from_millis(500), None);
-        assert!((3..=8).contains(&ticks), "{ticks} ticks in 500 ms unseen");
+        // A loaded machine can take longer than it was asked to.
+        let took = start.elapsed();
+        let at_most = took.as_millis() / UNSEEN_PACE.as_millis() + 3;
+        assert!(
+            ticks >= 3 && ticks as u128 <= at_most,
+            "{ticks} ticks in {took:?} unseen"
+        );
     }
 
     /// A display slower than the frame pace (here a frame every 25 ms) keeps

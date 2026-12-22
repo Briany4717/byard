@@ -937,7 +937,13 @@ impl<'a> Expressions<'a> {
                 self.constant(name.as_str(), expr)
             }
             Expr::Member { base, field, span } => {
-                if let Some(name) = qualified(expr) {
+                // `kit.gap` is a constant of the package `kit`, unless a name
+                // bound here hides the package.
+                if let Some(name) = qualified(expr)
+                    && !name
+                        .split_once('.')
+                        .is_some_and(|(root, _)| scope.contains_key(&Symbol::intern(root)))
+                {
                     if let Some(&value) = scope.get(&Symbol::intern(&name)) {
                         return Ok(value);
                     }

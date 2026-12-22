@@ -3860,6 +3860,47 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
     }
 }
 
+#[test]
+fn a_bound_name_hides_the_package_of_its_name() {
+    let project = Project::new("bound-package");
+    fs::create_dir(project.0.join("kit")).unwrap();
+    fs::write(
+        project.0.join("kit/byard.toml"),
+        "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(project.0.join("kit/lib.byd"), "let gap = 77\n").unwrap();
+    fs::write(
+        project.0.join("byard.toml"),
+        "[project]\nname = \"counter\"\nentry = \"main.byd\"\n\n[dependencies]\nkit = { path = \"kit\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("main.byd"),
+        r#"use kit
+type Item = { gap: Int }
+View Main() {
+    var items = [{ gap: 5 }]
+    Column {
+        for kit in items key kit.gap { Text("{kit.gap}") }
+        Button("Go") => items = []
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(interpreted(&project.0, 1, false, &[]), "5\nGo\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .args(["build", "--emit-rust"])
+        .arg(&project.0)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let module = String::from_utf8_lossy(&output.stdout);
+    assert!(!module.contains("77"), "{module}");
+}
+
 /// Prints every label of three turns, and presses the first button between
 /// them.
 const LABELS_HOST: &str = r#"

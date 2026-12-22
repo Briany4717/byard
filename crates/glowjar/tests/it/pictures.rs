@@ -83,6 +83,13 @@ fn show(scene: &Scene) -> (Glow, Option<Sleeper>) {
     if scene.live {
         glow.wait_until("the app", Duration::from_secs(2), |g| g.shows("Running"));
     }
+    if scene.mode == "split" {
+        glow.wait_until(
+            "a preview drew",
+            Duration::from_secs(20),
+            Glow::preview_drawn,
+        );
+    }
     glow.icons_ready();
     write(&glow, scene.name);
     (glow, app)
@@ -169,6 +176,12 @@ fn split_mode_shows_the_code_beside_the_canvas() {
     assert!(
         has_box(&glow, [323.0, 48.0, 917.0, 642.0]),
         "the editor island moved"
+    );
+    // Half the editor goes to code and five pixels to the splitter.
+    // The preview must stay inside the remaining half even after it draws.
+    assert!(
+        has_box(&glow, [787.0, 86.0, 453.0, 604.0]),
+        "the canvas escaped the editor"
     );
 }
 

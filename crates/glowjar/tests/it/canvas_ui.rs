@@ -34,8 +34,8 @@ fn design(name: &str, root: &Path, file: &str) -> Glow {
     };
     let mut glow = Glow::start_in(&data, &run_dir(name), start, 1440.0, 900.0);
     glow.answer_all();
-    glow.wait_until("the previews were listed", Duration::from_secs(30), |g| {
-        g.shows_containing(" previews")
+    glow.wait_until("a preview drew", Duration::from_secs(30), |g| {
+        g.shows_containing(" previews") && g.preview_drawn()
     });
     // At their actual size, so a point in a cell is a point in its preview
     // whatever room the palette and the panel leave.

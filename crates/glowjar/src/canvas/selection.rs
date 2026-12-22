@@ -261,6 +261,18 @@ impl Selection {
         self.change(|now| now.entered += 1);
     }
 
+    /// A new project can reuse every cell id and element key. Only
+    /// counters observed by the mounted views carry over.
+    pub(crate) fn reset_project(&self) {
+        self.change(|now| {
+            *now = Selected {
+                entered: now.entered,
+                version: now.version,
+                ..Selected::default()
+            };
+        });
+    }
+
     /// Selects nothing.
     pub fn clear(&self) {
         self.change(|now| {

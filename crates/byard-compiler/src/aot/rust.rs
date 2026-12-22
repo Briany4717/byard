@@ -328,6 +328,26 @@ fn byld_group_thousands(text: &str) -> String {
 }
 "#;
 
+/// A list of a few items is looked through again for each, which allocates
+/// nothing; a longer one is remembered.
+const REPEATS_HELPER: &str = r"
+fn byld_repeats<'k, T>(
+    seen: &mut std::collections::HashSet<Key<'k>>,
+    items: &'k [T],
+    at: usize,
+    key: impl Fn(&'k T) -> Key<'k>,
+) -> bool {
+    let this = key(&items[at]);
+    if at < 16 {
+        return items[..at].iter().any(|item| key(item) == this);
+    }
+    if seen.is_empty() {
+        seen.extend(items[..at].iter().map(&key));
+    }
+    !seen.insert(this)
+}
+";
+
 const COLOR_HELPER: &str = r"
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
 fn byld_color(hex: i64) -> [f32; 4] {
@@ -867,6 +887,9 @@ pub type Str = std::borrow::Cow<'static, str>;
     }
     if model.colors {
         out.push_str(COLOR_HELPER);
+    }
+    if model.repeats {
+        out.push_str(REPEATS_HELPER);
     }
     if lower.expressions.uses_float_eq() {
         out.push_str("fn byld_float_eq(a: f64, b: f64) -> bool { (a - b).abs() < f64::EPSILON }\n");

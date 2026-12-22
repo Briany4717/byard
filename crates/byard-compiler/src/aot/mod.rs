@@ -27,12 +27,20 @@ use std::fmt::Write as _;
 
 type Failure = (Span, &'static str);
 
+/// The items a list was written with, and whether it still has them: a `let`
+/// does, and a `var` only starts from them.
+#[derive(Clone, Copy)]
+struct ListLiteral<'a> {
+    items: &'a [Expr],
+    fixed: bool,
+}
+
 #[derive(Default)]
 struct Bindings<'a> {
     values: Scope<'a>,
     init_values: Scope<'a>,
     writable: HashSet<&'a Symbol>,
-    list_literals: HashMap<usize, &'a [Expr]>,
+    list_literals: HashMap<usize, ListLiteral<'a>>,
     lets: Vec<usize>,
 }
 
@@ -61,7 +69,7 @@ impl<'a> Bindings<'a> {
             list_literals: self
                 .list_literals
                 .iter()
-                .map(|(&slot, &items)| (slot, items))
+                .map(|(&slot, &literal)| (slot, literal))
                 .collect(),
             lets: copy_ids(&self.lets),
         }
@@ -197,6 +205,8 @@ struct Model {
     sync_root: String,
     visit: String,
     colors: bool,
+    /// Whether a loop has to look for items with the key of an earlier one.
+    repeats: bool,
     uses_clock: bool,
     sites: Vec<(&'static str, Span)>,
 }
@@ -1251,9 +1261,9 @@ impl<'a> Lower<'a> {
                     return Err((param.span, "writable binding must preserve the state type"));
                 }
                 if param.bind
-                    && let Some(&items) = parent.list_literals.get(&val.code)
+                    && let Some(&literal) = parent.list_literals.get(&val.code)
                 {
-                    env.list_literals.insert(val.code, items);
+                    env.list_literals.insert(val.code, literal);
                 }
                 let init_val =
                     self.expressions
@@ -1395,7 +1405,9 @@ impl<'a> Lower<'a> {
             self.scopes[self.cur_scope].own_lets.push(let_id);
         }
         if let Expr::Array(items, _) = init {
-            env.list_literals.insert(live_val.code, items.as_slice());
+            let fixed = true;
+            env.list_literals
+                .insert(live_val.code, ListLiteral { items, fixed });
         }
         self.lets.push(entry);
         Ok(())
@@ -1487,7 +1499,9 @@ impl<'a> Lower<'a> {
             && !value.optional
             && let Expr::Array(items, _) = init
         {
-            env.list_literals.insert(slot_val.code, items.as_slice());
+            let fixed = false;
+            env.list_literals
+                .insert(slot_val.code, ListLiteral { items, fixed });
         }
         env.writable.insert(name);
         env.values.insert(name, slot_val);
@@ -1801,28 +1815,29 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// The code of the key of the item `item_expr` is, and whether no two items
+    /// can have the same one.
     fn loop_key(
         &mut self,
         elem_kind: ElemKind,
         key_expr: &'a Expr,
         var: &Symbol,
-        literal_items: Option<&[Expr]>,
+        literal: Option<ListLiteral<'_>>,
         item_expr: &str,
-        check_literals: bool,
-    ) -> Result<String, Failure> {
+    ) -> Result<(String, bool), Failure> {
+        let distinct = |path: &[&str], kind| {
+            literal.map_or(Ok(false), |list| {
+                literal_keys_differ(list.items, path, kind).map(|differ| differ && list.fixed)
+            })
+        };
         match (elem_kind, key_expr) {
             (ElemKind::STR, Expr::Ident(key, _)) if key == var => {
-                if check_literals && let Some(items) = literal_items {
-                    check_scalar_literal_keys(items, elem_kind)?;
-                }
-                Ok(format!("Key::Str({item_expr})"))
+                Ok((format!("Key::Str({item_expr})"), distinct(&[], Kind::Str)?))
             }
-            (ElemKind::INT, Expr::Ident(key, _)) if key == var => {
-                if check_literals && let Some(items) = literal_items {
-                    check_scalar_literal_keys(items, elem_kind)?;
-                }
-                Ok(format!("Key::Int(*({item_expr}))"))
-            }
+            (ElemKind::INT, Expr::Ident(key, _)) if key == var => Ok((
+                format!("Key::Int(*({item_expr}))"),
+                distinct(&[], Kind::Int)?,
+            )),
             (
                 ElemKind {
                     base: ScalarKind::Record(rec_id),
@@ -1855,10 +1870,7 @@ impl<'a> Lower<'a> {
                         return Err((key_expr.span(), "loop key must be a Str or Int field"));
                     }
                 };
-                if check_literals && let Some(items) = literal_items {
-                    check_record_literal_keys(items, &path, cur)?;
-                }
-                Ok(row_key)
+                Ok((row_key, distinct(&path, cur)?))
             }
             _ => Err((
                 key_expr.span(),
@@ -1883,10 +1895,10 @@ impl<'a> Lower<'a> {
         let Kind::List(elem_kind) = iter_val.kind else {
             return Err((iter.span(), "expected a list"));
         };
-        let literal_items = if iter_val.place {
+        let literal = if iter_val.place {
             env.list_literals.get(&iter_val.code).copied()
         } else if let Expr::Array(items, _) = iter {
-            Some(items.as_slice())
+            Some(ListLiteral { items, fixed: true })
         } else {
             None
         };
@@ -1900,8 +1912,8 @@ impl<'a> Lower<'a> {
             self.passive_tmp += 1;
             let item_name = format!("_pitem_{tmp}");
             let idx_name = format!("_pidx_{tmp}");
-            let visit_key =
-                self.loop_key(elem_kind, key_expr, var, literal_items, &item_name, true)?;
+            let (visit_key, distinct) =
+                self.loop_key(elem_kind, key_expr, var, literal, &item_name)?;
             let mut nested = env.child();
             let item_place = self
                 .expressions
@@ -1915,18 +1927,35 @@ impl<'a> Lower<'a> {
                 nested.values.insert(index, idx_val);
                 nested.writable.remove(index);
             }
-            if index.is_some() {
-                let _ = writeln!(
-                    self.scopes[parent].visit_body,
-                    "for ({idx_name}, {item_name}) in ({}).iter().enumerate() {{",
-                    self.expressions.code_by_id(iter_code_id)
-                );
+            let list = self.expressions.code_by_id(iter_code_id);
+            let out = &mut self.scopes[parent].visit_body;
+            if distinct {
+                let _ = if index.is_some() {
+                    writeln!(
+                        out,
+                        "for ({idx_name}, {item_name}) in ({list}).iter().enumerate() {{"
+                    )
+                } else {
+                    writeln!(out, "for {item_name} in ({list}).iter() {{")
+                };
             } else {
+                // The second of two items with one key is not shown, and does
+                // not count.
+                self.model.repeats = true;
                 let _ = writeln!(
-                    self.scopes[parent].visit_body,
-                    "for {item_name} in ({}).iter() {{",
-                    self.expressions.code_by_id(iter_code_id)
+                    out,
+                    "let _plist_{tmp} = &({list});\nlet mut _pseen_{tmp} = std::collections::HashSet::new();"
                 );
+                if index.is_some() {
+                    let _ = writeln!(out, "let mut _pnext_{tmp} = 0usize;");
+                }
+                let _ = writeln!(
+                    out,
+                    "for (_pat_{tmp}, {item_name}) in _plist_{tmp}.iter().enumerate() {{\nif byld_repeats(&mut _pseen_{tmp}, &_plist_{tmp}[..], _pat_{tmp}, |{item_name}| {visit_key}) {{ continue; }}"
+                );
+                if index.is_some() {
+                    let _ = writeln!(out, "let {idx_name} = _pnext_{tmp};\n_pnext_{tmp} += 1;");
+                }
             }
             self.rows_stack.push(RowMeta {
                 label_site,
@@ -1947,10 +1976,9 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         let id = self.scopes.len();
-        let sync_key = self.loop_key(elem_kind, key_expr, var, literal_items, "item", true)?;
+        let (sync_key, _) = self.loop_key(elem_kind, key_expr, var, literal, "item")?;
         let item_name = format!("_item_{id}");
-        let visit_key =
-            self.loop_key(elem_kind, key_expr, var, literal_items, &item_name, false)?;
+        let (visit_key, _) = self.loop_key(elem_kind, key_expr, var, None, &item_name)?;
         let elem_ty = self.expressions.rust_type(elem_kind.to_kind());
         self.scopes.push(ScopeNode::new(
             Some(parent),
@@ -3070,16 +3098,21 @@ fn literal_field<'a>(mut expr: &'a Expr, path: &[&str]) -> Option<&'a Expr> {
     Some(expr)
 }
 
-fn check_record_literal_keys(items: &[Expr], path: &[&str], key_kind: Kind) -> Result<(), Failure> {
+/// Whether each item of a list has a key that can be told from here, the value
+/// at `path` of it, and no two have the same. Two that surely do are an error.
+fn literal_keys_differ(items: &[Expr], path: &[&str], key_kind: Kind) -> Result<bool, Failure> {
     let mut seen_str = HashSet::new();
     let mut seen_int = HashSet::new();
+    let mut all_known = true;
     for item in items {
         let Some(key_expr) = literal_field(item, path) else {
+            all_known = false;
             continue;
         };
         match key_kind {
             Kind::Str => {
                 let Expr::StrLit(parts, _) = key_expr else {
+                    all_known = false;
                     continue;
                 };
                 let key = match parts.as_slice() {
@@ -3100,6 +3133,7 @@ fn check_record_literal_keys(items: &[Expr], path: &[&str], key_kind: Kind) -> R
                         ..
                     } => {
                         let Expr::IntLit(n, _) = rhs.as_ref() else {
+                            all_known = false;
                             continue;
                         };
                         n.wrapping_neg()
@@ -3110,51 +3144,8 @@ fn check_record_literal_keys(items: &[Expr], path: &[&str], key_kind: Kind) -> R
                     return Err((item.span(), "duplicate row key"));
                 }
             }
-            _ => {}
+            _ => all_known = false,
         }
     }
-    Ok(())
-}
-
-fn check_scalar_literal_keys(items: &[Expr], elem: ElemKind) -> Result<(), Failure> {
-    let mut seen_str = HashSet::new();
-    let mut seen_int = HashSet::new();
-    for item in items {
-        match elem {
-            ElemKind::STR => {
-                let Expr::StrLit(parts, _) = item else {
-                    continue;
-                };
-                let key = match parts.as_slice() {
-                    [] => "",
-                    [StrPart::Text(s)] => s.as_str(),
-                    _ => continue,
-                };
-                if !seen_str.insert(key) {
-                    return Err((item.span(), "duplicate row key"));
-                }
-            }
-            ElemKind::INT => {
-                let key = match item {
-                    Expr::IntLit(n, _) => *n,
-                    Expr::Unary {
-                        op: crate::parser::ast::UnOp::Neg,
-                        rhs,
-                        ..
-                    } => {
-                        let Expr::IntLit(n, _) = rhs.as_ref() else {
-                            continue;
-                        };
-                        n.wrapping_neg()
-                    }
-                    _ => continue,
-                };
-                if !seen_int.insert(key) {
-                    return Err((item.span(), "duplicate row key"));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    Ok(all_known)
 }

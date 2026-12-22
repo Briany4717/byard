@@ -1,6 +1,6 @@
 # RFC-0083: Desktop services
 
-- **Status:** Draft
+- **Status:** Accepted
 - **Author(s):** Briany4717
 - **Created:** 2026-12-22
 - **Last updated:** 2026-12-22
@@ -415,6 +415,11 @@ package of `.byd` files has no way to act except through what it injects, and th
 sees every `inject`. So a weather widget that was given `Clock` cannot read a file. QML
 cannot promise this, as any imported file can start a `Process`. The tables of §3 are the
 project's, and a package's own manifest cannot widen them.
+
+`Notifications` is every message a person gets, so a package has it only when its line
+names it. There is no way to write "all of them" there, as `allow = ["*"]` does in the
+tables. And no other grant leads to it: `Bus` never watches what other programs send each
+other (`BecomeMonitor`, `eavesdrop`), whatever its table allows.
 
 What this is not is a sandbox. A program that is allowed can do anything its user can, and
 `allow = ["sh"]` allows everything.
@@ -1715,15 +1720,21 @@ calls.
 **Resolution: (b).** What a fake that imitates an audio server would prove is proved
 better against PipeWire with null outputs, and the rest is values.
 
-## Open questions
+### Q13, the name
 
-- **The name.** RFC-0068 called this Mantle, `byard-mantle`. I call the crate
-  `byard-desktop`, because an app that is not a shell can use it, and `inject` never shows
-  either name. If Mantle is a name to keep, it can be the crate's, or the package of
-  widgets that will want one.
-- **How many people may read what was notified.** `Notifications.list()` in a package's
-  hands is every message a person gets. §3 makes it a grant, and I think that is enough. A
-  stronger rule would be that a package may never have it.
+**Options.** (a) `byard-mantle`, as RFC-0068 called it. (b) `byard-desktop`.
+
+**Resolution: (b).** It says what it is, an app that is not a shell can use it, and
+`inject` never shows the name. Mantle stays free for a package of widgets.
+
+### Q14, whether a package may read notifications
+
+**Options.** (a) Never. (b) When the project's line for that package names
+`Notifications`.
+
+**Resolution: (b).** A notification centre is a package that people will want to share,
+and (a) would make each of them copy its source into the project. The grant is explicit,
+it is in the manifest, and §3 lets nothing else imply it.
 
 ## Future possibilities
 

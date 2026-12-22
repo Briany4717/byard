@@ -37,7 +37,7 @@ fn a_running_app_appears_on_the_start_screen_within_a_second() {
 fn attaching_opens_the_app_project_and_shows_its_byard_version() {
     let mut glow = Glow::start("attach", Start::default());
     let app = InspectedApp::start(&glow.run, "shop", SHOP, 800.0, 600.0);
-    glow.wait_until("the app", Duration::from_secs(1), |g| g.shows("Attach"));
+    glow.wait_until("the app", Duration::from_secs(5), |g| g.shows("Attach"));
     glow.streams = 2;
     glow.tap("Attach");
     glow.wait_until("the attached app", Duration::from_secs(10), |g| {

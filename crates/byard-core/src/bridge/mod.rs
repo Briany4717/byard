@@ -365,7 +365,8 @@ pub trait Controller: Send + Sync {
     /// Whether a call of `method` still running when its scope unmounts must
     /// run to its end (RFC-0070 §2). By default it is cancelled with the
     /// scope; answer `true` for a write that must not be cut short, marked
-    /// `#[byard(complete)]`.
+    /// `#[byard(complete)]`. Not asked about a stream, which has no end to run
+    /// to: it always stops with its scope.
     fn completes_on_unmount(&self, _method: &str) -> bool {
         false
     }

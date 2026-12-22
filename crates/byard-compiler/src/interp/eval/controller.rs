@@ -860,9 +860,12 @@ impl Interpreter {
             let latest = controller
                 .as_ref()
                 .is_some_and(|c| c.latest_methods().contains(&call.method.as_str()));
-            let complete = controller
-                .as_ref()
-                .is_some_and(|c| c.completes_on_unmount(&call.method));
+            // A stream has no end to run to: one that its scope could not cancel
+            // would go on for as long as the app does.
+            let complete = !is_stream
+                && controller
+                    .as_ref()
+                    .is_some_and(|c| c.completes_on_unmount(&call.method));
             let (wrote_each, wrote_ok) = call.arms.as_ref().map_or((false, false), |arms| {
                 let arms = arms.borrow();
                 (

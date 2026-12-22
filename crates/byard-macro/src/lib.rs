@@ -373,7 +373,20 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
                 latest_names.push(name_str.clone());
             }
             if attrs.complete {
-                complete_names.push(name_str.clone());
+                let method = ident.unraw();
+                refuse(
+                    &mut errors,
+                    syn::Error::new_spanned(
+                        ident,
+                        format!(
+                            "`{method}` is a stream, and `complete` is for a method that answers \
+                             once: a stream stops when its view goes, and with `complete` nothing \
+                             could stop it\n\
+                             help: put the work that has to finish in a method of its own, marked \
+                             `complete`, and leave it off the stream"
+                        ),
+                    ),
+                );
             }
             stream_arms.push(stream_arm(f, &shape, &name_str, &binds, &call_args));
             // A stream method called with `ok`/`err` still has to say
@@ -707,7 +720,7 @@ struct MethodAttrs {
     rename: Option<String>,
     /// Keep only the newest item of a stream per tick.
     latest: bool,
-    /// Do not cancel it when its scope unmounts.
+    /// Do not cancel it when its scope unmounts. Only for a one-shot method.
     complete: bool,
 }
 
@@ -919,6 +932,34 @@ mod tests {
     fn a_generic_method_is_refused() {
         let text = refusal(&parse_quote! { impl C { fn id<T>(&self, t: T) -> T { t } } });
         assert!(text.contains("cannot be generic"), "{text}");
+    }
+
+    #[test]
+    fn a_stream_cannot_be_marked_complete() {
+        let text = refusal(&parse_quote! {
+            impl C {
+                #[byard(complete)]
+                fn watch(&self) -> impl byard::Stream<Item = i64> { ticks() }
+            }
+        });
+        assert!(text.contains("`watch` is a stream"), "{text}");
+        assert!(text.contains("nothing could stop it"), "{text}");
+        // `Result<impl Stream<…>, E>` is one too.
+        let text = refusal(&parse_quote! {
+            impl C {
+                #[byard(complete)]
+                fn watch(&self) -> Result<impl byard::Stream<Item = i64>, String> { ticks() }
+            }
+        });
+        assert!(text.contains("`watch` is a stream"), "{text}");
+        // A one-shot method can.
+        let text = expansion(&parse_quote! {
+            impl C {
+                #[byard(complete)]
+                fn save(&self) {}
+            }
+        });
+        assert!(!text.contains("compile_error"), "{text}");
     }
 
     #[test]

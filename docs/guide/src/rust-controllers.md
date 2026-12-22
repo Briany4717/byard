@@ -245,8 +245,13 @@ that block unmounts, the stream is dropped and its producer sees the closed send
 A stream that changes faster than the screen can show it needs only its newest value
 (progress, a title, a cursor): mark the method `#[byard(latest)]` and the items of one
 tick are coalesced to the last. Without it every item is kept, up to the queue bound, so
-a log or a chat loses nothing. A call marked `#[byard(complete)]` is not cancelled when
-its block unmounts, for a write that must finish.
+a log or a chat loses nothing.
+
+A call belongs to its block as well: one with arms is cancelled when the block unmounts,
+at the `.await` it has got to, and one with no arms runs to its end. Mark a method
+`#[byard(complete)]` when it must never be cut short, for a write that has to finish. The
+mark is for methods that answer once. On a stream it is a compile error, because nothing
+could stop the stream then.
 
 ## What crosses
 

@@ -162,6 +162,7 @@ fn completing(png: &Path, ms: u32, asked: &Cell<bool>) -> bool {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
 fn the_code_shows_a_selection_a_problem_and_the_completion_list() {
     let _gpu = crate::common::shot_turn();
     let png = picture("code-editor");

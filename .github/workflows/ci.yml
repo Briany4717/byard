@@ -70,7 +70,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libgl1-mesa-dri mesa-vulkan-drivers
 
       # `--locked` on every cargo invocation that resolves. The lockfile is
       # committed, so a build that needs to change it is a build whose inputs

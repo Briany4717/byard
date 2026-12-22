@@ -155,6 +155,9 @@ enum Corpus {
     Examples { part: usize },
     /// The `.byd` files of the compiler's own examples.
     CompilerExamples,
+    /// The same files with `\r\n` line ends, as Git checks them out on
+    /// Windows.
+    CompilerExamplesCrlf,
 }
 
 /// The samples of `corpus`, formatted. A sample the formatter refuses is left
@@ -177,14 +180,19 @@ fn corpus(corpus: Corpus) -> Vec<Sample> {
             byd_files(&root.join("examples"), &mut files);
             files = files.into_iter().skip(part).step_by(2).collect();
         }
-        Corpus::CompilerExamples => {
+        Corpus::CompilerExamples | Corpus::CompilerExamplesCrlf => {
             byd_files(&root.join("crates/byard-compiler/examples"), &mut files);
         }
     }
+    let crlf = matches!(corpus, Corpus::CompilerExamplesCrlf);
     for file in files {
+        let mut source = std::fs::read_to_string(&file).unwrap();
+        if crlf && !source.contains('\r') {
+            source = source.replace('\n', "\r\n");
+        }
         samples.push(Sample {
             name: file.strip_prefix(&root).unwrap().display().to_string(),
-            source: std::fs::read_to_string(&file).unwrap(),
+            source,
         });
     }
     samples
@@ -521,6 +529,13 @@ fn every_edit_and_its_inverse_give_back_the_examples_second_half() {
 #[test]
 fn every_edit_and_its_inverse_give_back_the_compiler_examples() {
     let tally = round_trips(Corpus::CompilerExamples);
+    assert!(tally.applied > 100, "{tally:?}");
+}
+
+/// The same with `\r\n` line ends, which every line an edit writes takes too.
+#[test]
+fn every_edit_and_its_inverse_give_back_the_examples_with_crlf_line_ends() {
+    let tally = round_trips(Corpus::CompilerExamplesCrlf);
     assert!(tally.applied > 100, "{tally:?}");
 }
 

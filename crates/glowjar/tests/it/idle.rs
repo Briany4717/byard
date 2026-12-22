@@ -30,7 +30,8 @@ fn settle_the_watch(glow: &mut Glow) {
         std::thread::sleep(Duration::from_secs(1));
         glow.apply();
     }
-    glow.settle();
+    glow.answer_all();
+    glow.icons_ready();
     // What starting asked for, the first listing and the icons, is done: a
     // busy machine takes its time. Something that polls never gets here, or
     // is counted afterwards.

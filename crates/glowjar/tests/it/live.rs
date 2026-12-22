@@ -63,7 +63,9 @@ fn searching_the_tree_keeps_what_matches_and_the_rows_above_it() {
     let (mut glow, _app) = attached("live-search", crate::common::H);
     glow.tap("Views, elements and text");
     glow.type_text("fuse");
-    glow.settle();
+    glow.wait_until("the filtered tree", Duration::from_secs(10), |g| {
+        g.shows("\"Fuse\"") && g.shows("item 3") && !g.shows("item 1") && !g.shows("item 2")
+    });
     assert!(glow.shows("\"Fuse\""), "{:?}", glow.texts());
     assert!(glow.shows("item 3"), "{:?}", glow.texts());
     assert!(!glow.shows("item 1"), "{:?}", glow.texts());

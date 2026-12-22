@@ -71,15 +71,30 @@ pub fn inventory_copy(name: &str) -> PathBuf {
         .canonicalize()
         .unwrap();
     let logo = repo().join("logo.png").canonicalize().unwrap();
-    let manifest = std::fs::read_to_string(from.join("byard.toml"))
-        .unwrap()
-        .replace(
-            "../../crates/byard-cli/examples/assets",
-            &assets.to_string_lossy(),
-        )
-        .replace("../../logo.png", &logo.to_string_lossy());
+    let manifest = inventory_manifest(&assets, &logo);
     std::fs::write(dir.join("byard.toml"), manifest).unwrap();
     dir.canonicalize().unwrap()
+}
+
+fn inventory_manifest(assets: &Path, logo: &Path) -> String {
+    // In a quoted TOML string a Windows separator starts an escape.
+    let mut manifest: toml::Table = std::fs::read_to_string(inventory().join("byard.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    manifest["dependencies"]["kit"]["path"] = toml::Value::try_from(assets).unwrap();
+    manifest["project"]["icon"] = toml::Value::try_from(logo).unwrap();
+    toml::to_string(&manifest).unwrap()
+}
+
+#[test]
+fn a_copied_inventory_keeps_windows_paths_in_its_manifest() {
+    let assets = r"\\?\C:\Users\runner\kit";
+    let logo = r"\\?\C:\Users\runner\logo.png";
+    let text = inventory_manifest(Path::new(assets), Path::new(logo));
+    let table: toml::Table = text.parse().unwrap();
+    assert_eq!(table["project"]["icon"].as_str(), Some(logo));
+    assert_eq!(table["dependencies"]["kit"]["path"].as_str(), Some(assets));
 }
 
 /// A project of the test's own: `files` under `src/`, `main.byd` first.
@@ -288,6 +303,15 @@ fn a_preview_that_faults_shows_it_where_it_was_and_the_others_keep_drawing() {
         assert_eq!(cell.fault, "");
         assert_eq!(texts(&host, &cell.id), ["fine"]);
     }
+
+    let mut next = show(&root, "src/parts.byd");
+    next.matrix = Some("Good/fine".to_owned());
+    host.show(next);
+    let after = wait(&host, "the matrix was published", |s| {
+        s.matrix == "Good/fine"
+    });
+    let same = after.cells.iter().find(|c| c.id == bad.id).unwrap();
+    assert_eq!(same.fault, bad.fault);
 }
 
 const SWITCH: &str = "View Switch() {\n    var on = false\n    \
@@ -451,4 +475,77 @@ fn a_pinned_preview_stays_while_another_file_is_in_focus() {
     assert_eq!(pinned[0].file, "src/products.byd");
     assert_eq!(state.cells[0].group, "pinned", "pinned ones come first");
     assert!(pinned[0].frames > 0);
+}
+
+#[test]
+fn opening_another_project_starts_its_own_switch() {
+    let files = [
+        ("main.byd", "View Main() { Text(\"main\") }\n"),
+        ("switch.byd", SWITCH),
+    ];
+    let first = project("first-switch", &files);
+    let second = project("second-switch", &files);
+    let host = PreviewHost::start().unwrap();
+    host.show(show(&first, "src/switch.byd"));
+    let state = wait(&host, "the first switch drew", drawn);
+    let cell = &state.cells[0].id;
+    tap(&host, cell, (20.0, 20.0));
+    wait(&host, "the first switch turned on", |_| {
+        texts(&host, cell) == ["on"]
+    });
+    let seen = host.version_of(cell);
+    host.show(show(&second, "src/switch.byd"));
+    wait(&host, "the second switch drew", |s| {
+        Path::new(&s.root) == second && drawn(s)
+    });
+    assert_eq!(texts(&host, cell), ["off"]);
+    assert!(host.frame_after(cell, seen).is_some());
+}
+
+#[test]
+fn refreshing_the_project_finds_new_sources_and_forgets_removed_ones() {
+    let root = project(
+        "canvas-sources",
+        &[("main.byd", "View Main() { Text(\"main\") }\n")],
+    );
+    let host = PreviewHost::start().unwrap();
+    host.show(show(&root, "src/main.byd"));
+    wait(&host, "main drew", drawn);
+    let file = root.join("src/switch.byd");
+    std::fs::write(&file, SWITCH).unwrap();
+    host.refresh();
+    host.show(show(&root, "src/switch.byd"));
+    let added = wait(&host, "the new file opened", |s| s.file == "src/switch.byd");
+    assert!(
+        added.cells.iter().any(|c| c.address == "Switch/plain"),
+        "{added:#?}"
+    );
+    std::fs::remove_file(file).unwrap();
+    host.refresh();
+    host.show(show(&root, "src/main.byd"));
+    let back = wait(&host, "main opened again", |s| {
+        s.file == "src/main.byd" || !s.problem.is_empty()
+    });
+    assert_eq!(back.problem, "");
+    assert!(back.cells.iter().all(|c| c.file == "src/main.byd"));
+}
+
+#[test]
+fn fixing_an_initially_invalid_manifest_starts_the_previews() {
+    let root = project(
+        "canvas-repair",
+        &[("main.byd", "View Main() { Text(\"main\") }\n")],
+    );
+    let path = root.join("byard.toml");
+    let manifest = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "[project").unwrap();
+    let host = PreviewHost::start().unwrap();
+    host.show(show(&root, "src/main.byd"));
+    wait(&host, "the manifest error appeared", |s| {
+        !s.problem.is_empty()
+    });
+    std::fs::write(path, manifest).unwrap();
+    let state = wait(&host, "the repaired project drew", drawn);
+    assert_eq!(state.problem, "");
+    assert_eq!(texts(&host, &state.cells[0].id), ["main"]);
 }

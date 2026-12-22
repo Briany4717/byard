@@ -226,8 +226,24 @@ impl PreviewHost {
     /// The frame of `cell` drawn after `seen`, if there is a newer one.
     #[must_use]
     pub fn frame_after(&self, cell: &str, seen: u64) -> Option<Shown> {
-        let slots = lock(&self.out.slots);
-        let slot = slots.get(cell)?;
+        self.frame_for_view(cell, seen, None)
+    }
+
+    pub(super) fn frame_for_view(
+        &self,
+        cell: &str,
+        seen: u64,
+        wake: Option<&Arc<Wake>>,
+    ) -> Option<Shown> {
+        let mut slots = lock(&self.out.slots);
+        let slot = slots.get_mut(cell)?;
+        // Subscribe under the same lock as the read, including when the
+        // cell returned with a fresh slot while its view stayed mounted.
+        if let Some(wake) = wake {
+            if slot.wake.as_ref().is_none_or(|old| !Arc::ptr_eq(old, wake)) {
+                slot.wake = Some(Arc::clone(wake));
+            }
+        }
         if slot.version <= seen {
             return None;
         }
@@ -253,7 +269,7 @@ impl PreviewHost {
         lock(&self.out.slots)
             .entry(cell.to_string())
             .or_default()
-            .wake = Some(wake);
+            .wake = Some(Arc::new(wake));
     }
 
     /// Reads what `cell`'s last frame drew.
@@ -321,6 +337,7 @@ impl Planner {
             // Everything that arrived together is one change: a save that
             // the watcher reports three times is resolved once.
             let mut rebuild = false;
+            let mut refresh = false;
             for command in std::iter::once(first).chain(inbox.try_iter()) {
                 match command {
                     Command::Quit => return,
@@ -331,7 +348,7 @@ impl Planner {
                         self.show = Some(show);
                         rebuild = true;
                     }
-                    Command::FilesChanged => rebuild = true,
+                    Command::FilesChanged => refresh = true,
                     Command::Text { file, text } => {
                         match text {
                             Some(text) => self.texts.insert(file, text),
@@ -351,7 +368,26 @@ impl Planner {
                     }
                 }
             }
-            if rebuild {
+            if rebuild || refresh {
+                if refresh || self.project.is_none() {
+                    let Some(show) = &self.show else { continue };
+                    if self.watcher.is_none() {
+                        self.watcher = watch(&show.root, &self.again);
+                    }
+                    // A failed refresh must not let the next buffer edit
+                    // silently resolve against an obsolete file list.
+                    self.project = match ProjectFiles::open(&show.root) {
+                        Ok(project) => Some(project),
+                        Err(problem) => {
+                            self.out.publish(|state| {
+                                state.root = show.root.to_string_lossy().into_owned();
+                                state.problem = problem;
+                                state.problem_line = 0;
+                            });
+                            None
+                        }
+                    };
+                }
                 self.rebuild();
             }
         }
@@ -366,27 +402,29 @@ impl Planner {
 
     /// Opens the project at `root` and watches its files.
     fn open(&mut self, root: &Path) {
-        // The cells of another project are dropped by the next run.
-        self.last = None;
-        self.watcher = None;
-        match ProjectFiles::open(root) {
-            Ok(project) => {
-                self.watcher = watch(project.root(), &self.again);
-                self.project = Some(project);
+        // File and cell ids are relative to a project. Even identical
+        // sources in another folder have their own state and assets.
+        if self.show.is_some() {
+            for lane in &self.lanes {
+                lane.send(Order::Clear);
             }
-            Err(problem) => {
-                self.project = None;
-                for lane in &self.lanes {
-                    lane.send(Order::Clear);
-                }
-                self.placed.clear();
-                let root = root.to_string_lossy().into_owned();
-                self.out.publish_cells(&[], |state| {
-                    state.root = root;
-                    state.problem = problem;
-                });
-            }
+            self.placed.clear();
+            self.texts.clear();
+            lock(&self.out.forced).clear();
+            *lock(&self.out.program) = None;
+            self.out.publish_cells(&[], |state| {
+                *state = CanvasState {
+                    version: state.version,
+                    root: root.to_string_lossy().into_owned(),
+                    ..CanvasState::default()
+                };
+            });
         }
+        self.last = None;
+        self.project = None;
+        // Start watching before discovery, even if the first manifest
+        // cannot be read. Its repair must trigger another attempt.
+        self.watcher = watch(root, &self.again);
     }
 
     /// Resolves the program again and brings every cell in line with it.

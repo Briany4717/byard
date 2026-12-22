@@ -245,6 +245,12 @@ impl Glow {
     /// Applies every answer that has arrived, then settles. Says whether
     /// there was one.
     pub fn apply(&mut self) -> bool {
+        let any = self.drain_answers();
+        self.settle();
+        any
+    }
+
+    fn drain_answers(&mut self) -> bool {
         let mut results = Vec::new();
         while let Some(result) = self.relay.try_recv_io_result() {
             results.push(result);
@@ -253,7 +259,6 @@ impl Glow {
         if any {
             let _ = self.interp.apply_io_results(results);
         }
-        self.settle();
         any
     }
 
@@ -265,6 +270,18 @@ impl Glow {
             .any(|t| t.text.ends_with(" preview") || t.text.ends_with(" previews"))
     }
 
+    /// A native canvas submitted a preview or reused its texture.
+    /// The toolbar and the empty palette appear before that happens.
+    pub fn preview_drawn(&self) -> bool {
+        use byard_core::render::OwnedTextureSource;
+        self.frame.native_textures().iter().any(|request| {
+            matches!(
+                request.source,
+                OwnedTextureSource::Frame { .. } | OwnedTextureSource::Touch { .. }
+            )
+        })
+    }
+
     /// Waits until every call the views made has been answered. The
     /// running-apps stream stays open for as long as Glowjar runs, an
     /// attached app's session for as long as it is attached
@@ -273,11 +290,26 @@ impl Glow {
     /// left outstanding.
     pub fn answer_all(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(20);
+        // A stream may have something to say every time round, as the blink of
+        // a caret does on a machine slower than it, so silence is not needed
+        // for ever once every call is answered.
+        let mut answered = 0;
         loop {
-            let applied = self.apply();
-            let streams = self.streams + 2 * usize::from(self.canvas_shown());
-            if !applied && self.interp.outstanding_continuations() <= streams {
-                return;
+            // Read replies every frame. Settling the whole layout between
+            // batches can spend the deadline drawing while replies wait.
+            let applied = self.drain_answers();
+            self.step(&[]);
+            if self.calls_answered() {
+                answered += 1;
+                if !applied || answered >= 5 {
+                    self.settle();
+                    if self.calls_answered() {
+                        return;
+                    }
+                    answered = 0;
+                }
+            } else {
+                answered = 0;
             }
             assert!(
                 Instant::now() < deadline,
@@ -288,6 +320,11 @@ impl Glow {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
+    }
+
+    fn calls_answered(&self) -> bool {
+        let streams = self.streams + 2 * usize::from(self.canvas_shown());
+        self.interp.outstanding_continuations() <= streams
     }
 
     /// Applies answers as they arrive until `done` holds, or panics after
@@ -1050,4 +1087,13 @@ impl Drop for InspectedApp {
             thread.join().unwrap();
         }
     }
+}
+
+/// Integration tests use a fresh graphics device per shot. Keep one
+/// device's teardown from racing another's creation or submissions.
+/// Take the turn before starting any threads that drive the picture.
+pub fn shot_turn() -> std::sync::MutexGuard<'static, ()> {
+    static SHOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SHOT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

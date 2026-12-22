@@ -181,7 +181,7 @@ pub(crate) fn controllers(views: &[ViewDecl], records: &[RecordDecl]) -> HashSet
     // The engine's own context: no controller is behind it.
     out.remove(&Symbol::intern("Theme"));
     for name in byard_core::cap::RESERVED_NAMES {
-        if byard_core::cap::methods_of(name).is_some() {
+        if !byard_core::cap::methods_of(name).is_empty() {
             out.insert(Symbol::intern(name));
         }
     }
@@ -335,15 +335,14 @@ fn check_answers(
             });
             continue;
         }
-        if let Some(methods) = byard_core::cap::methods_of(name) {
+        if let Some(methods) = crate::preview::capability_methods(name) {
             let method = answer.method.as_str();
             if !methods.contains(&method) {
                 errors.push(CompileError::UnknownAnswerMethod {
                     span: answer.target_span,
                     controller: name.to_string(),
                     method: method.to_string(),
-                    hint: crate::util::closest_match(method, methods.iter().copied())
-                        .map(str::to_string),
+                    hint: crate::util::closest_match(method, methods).map(str::to_string),
                 });
             }
         }

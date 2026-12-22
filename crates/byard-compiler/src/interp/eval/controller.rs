@@ -317,6 +317,13 @@ pub(super) struct Bridge {
     /// produces exactly one reply, and the reply removes its entry. A timer's
     /// continuation is never recorded, because its task is aborted with it.
     discarded: HashMap<u64, Span>,
+    /// The call sites of the calls with no arms that are still running, so that
+    /// one that fails is reported there.
+    ///
+    /// Not among `continuations`, because there is nothing to resume and
+    /// nothing to cancel: such a call runs to its end whatever unmounts, and its
+    /// reply takes it out of here.
+    armless: HashMap<u64, Span>,
     /// How many of `continuations` belong to the engine's own timers (the
     /// caret's blink, RFC-0041 §6) rather than to a call or a view's effect.
     /// They are always armed while a field has focus, so a harness waiting for
@@ -405,6 +412,13 @@ impl Bridge {
     fn open_bare(&mut self) -> u64 {
         self.next_id = self.next_id.wrapping_add(1);
         self.next_id
+    }
+
+    /// A fresh id for a call with no arms, written at `span`.
+    fn open_armless(&mut self, span: Span) -> u64 {
+        let id = self.open_bare();
+        self.armless.insert(id, span);
+        id
     }
 
     /// Registers `arms` under a fresh continuation id. `repeating` is `true`
@@ -532,7 +546,7 @@ impl Interpreter {
             // Only a capability's methods are known here: an app's own
             // controller, declared for a preview (RFC-0077 §7), says nothing
             // of which of its methods are streams.
-            if byard_core::cap::methods_of(name).is_some() {
+            if !byard_core::cap::methods_of(name).is_empty() {
                 self.bridge
                     .declared_streams
                     .insert(sentinel, byard_core::cap::stream_methods_of(name));
@@ -864,9 +878,12 @@ impl Interpreter {
             let latest = controller
                 .as_ref()
                 .is_some_and(|c| c.latest_methods().contains(&call.method.as_str()));
-            let complete = controller
-                .as_ref()
-                .is_some_and(|c| c.completes_on_unmount(&call.method));
+            // A stream has no end to run to: one that its scope could not cancel
+            // would go on for as long as the app does.
+            let complete = !is_stream
+                && controller
+                    .as_ref()
+                    .is_some_and(|c| c.completes_on_unmount(&call.method));
             let (wrote_each, wrote_ok) = call.arms.as_ref().map_or((false, false), |arms| {
                 let arms = arms.borrow();
                 (
@@ -929,11 +946,10 @@ impl Interpreter {
                     false,
                     call.captured,
                 ),
-                // Fire-and-forget still gets an id, so the reply has somewhere
-                // to be discarded rather than being an untracked message.
-                (None, None) => 0,
+                // Nothing to resume, and an error nobody handles all the same.
+                (None, None) => self.bridge.open_armless(call.span),
             };
-            if call.call_latest && continuation != 0 {
+            if call.call_latest {
                 self.bridge.latest_calls.insert(latest_key, continuation);
             }
             // RFC-0077 §5: one branch while no tool watches calls.
@@ -953,10 +969,7 @@ impl Interpreter {
             } else {
                 dispatcher.spawn_call(call.controller, &call.method, call.args, continuation)
             };
-            if continuation == 0
-                || complete
-                || !self.bridge.continuations.contains_key(&continuation)
-            {
+            if complete || !self.bridge.continuations.contains_key(&continuation) {
                 // Nothing tracks it (or the method asked not to be
                 // cancelled), so a dropped handle would abort work that was
                 // meant to run.
@@ -1297,8 +1310,12 @@ impl Interpreter {
         continuation_id: u64,
         result: Result<HostValue, HostValue>,
     ) -> bool {
-        // Fire-and-forget: the reply is expected and there is nothing to run.
-        if continuation_id == 0 {
+        // A call with no arms: there is nothing to run, and an error is one
+        // nobody handled, as when only an `ok` arm was written.
+        if let Some(span) = self.bridge.armless.remove(&continuation_id) {
+            if let Err(error) = result {
+                self.report_unhandled_error(&host_to_value(&error), span);
+            }
             return false;
         }
         // RFC-0039: a native view's request. Both outcomes reach the view; a
@@ -1336,7 +1353,7 @@ impl Interpreter {
         let Some(arm) = arm else {
             // The other arm was written but not this one. A success nobody
             // asked about is fine; an *error* nobody asked about is a silent
-            // failure, so it is surfaced.
+            // failure, so it is surfaced, here as for a call with no arms.
             drop(arms);
             if !is_ok {
                 self.report_unhandled_error(&value, span);

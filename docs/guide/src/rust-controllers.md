@@ -180,8 +180,22 @@ warning[UncheckableInject]: `Greeter` is not an ambient value here
 
 A warning does not fail the check. It says the calls through `greeter` could not be
 verified, because they depend on Rust the checker has not linked. A call to a capability
-the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method is an
-error. A call to your own controller is checked when the app runs.
+the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method or
+the wrong number of arguments is an error:
+
+```byld,fails
+View Main() {
+    inject Http as http
+    Button("Load") => { http.gett("/items") }
+}
+```
+
+```diagnostic
+error[UnknownMethod]: `Http` has no method `gett` (did you mean `get`?)
+```
+
+A call to your own controller is checked when the app runs: a method it does not have, and
+arguments that do not fit, answer the `err` arm.
 
 ## Streams
 
@@ -245,8 +259,13 @@ that block unmounts, the stream is dropped and its producer sees the closed send
 A stream that changes faster than the screen can show it needs only its newest value
 (progress, a title, a cursor): mark the method `#[byard(latest)]` and the items of one
 tick are coalesced to the last. Without it every item is kept, up to the queue bound, so
-a log or a chat loses nothing. A call marked `#[byard(complete)]` is not cancelled when
-its block unmounts, for a write that must finish.
+a log or a chat loses nothing.
+
+A call belongs to its block as well: one with arms is cancelled when the block unmounts,
+at the `.await` it has got to, and one with no arms runs to its end. Mark a method
+`#[byard(complete)]` when it must never be cut short, for a write that has to finish. The
+mark is for methods that answer once. On a stream it is a compile error, because nothing
+could stop the stream then.
 
 ## What crosses
 
@@ -274,9 +293,21 @@ a native view, and byld reads it as nothing.
 A method's parameters are converted for you. The types that convert are `bool`,
 `String`, `f64`, `f32`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `(f32, f32)`, `Vec<T>`
 and `Option<T>` of any of them, `()`, and `HostValue` itself, which takes whatever was sent.
-The same types convert back out as return values. Conversion is lenient: a value of the wrong
-shape gives the type's empty value (`0`, `""`, an empty list, `None`) and never a panic,
-because the arguments are user data.
+The same types convert back out as return values. Conversion is lenient about shape: a value of
+the wrong shape gives the type's empty value (`0`, `""`, an empty list, `None`) and never a
+panic, because the arguments are user data.
+
+Two things are mistakes in the view, and the method does not run on them:
+
+- **A number its type cannot hold**: 300 for a `u8`, or -1 for a `u32`. A fraction is cut off
+  first, so 255.9 is a `u8`.
+- **The wrong number of arguments.** The last parameters may be left out when they are an
+  `Option`, and are then `None`. Every other one has to be given.
+
+The call answers its `err` arm with a record whose `kind` is `"bad_argument"`. Its `message`
+names the method and the argument (`` `setVolume` cannot take its argument `level`: 300 is not
+a `u8`, which goes from 0 to 255 ``), and its `path` says where the value is: `level`,
+`size.width` inside a record, `levels[2]` inside a list.
 
 ### A struct is a record
 
@@ -305,13 +336,16 @@ struct Customer {
 A struct can hold another one, and `Vec` and `Option` of them. A view sends it as a record
 literal and reads a reply's fields by name, `reply.address.street`. A field the record leaves
 out, or has in the wrong shape, takes its type's empty value, so an `Option` is the place for
-something that may be absent. A field keeps the name it was given, because it is data: a
+something that may be absent. A number a field's type cannot hold refuses the call, as in an
+argument. A field keeps the name it was given, because it is data: a
 `unit_price` is `unit_price` in the record, the same as in the struct's JSON.
 `#[host(rename = "…")]` gives it another name, used exactly as written, and a generic struct converts when its type
 parameters do.
 
 An `enum` cannot derive these, and the compiler says so. Send the variant's name as text, by
-implementing the traits yourself, or put the choice in a struct field.
+implementing the traits yourself, or put the choice in a struct field. An implementation of
+`FromHostValue` that also writes `try_from_host` can refuse a value, a name that is no variant
+for instance, with a `HostValueError` that says why.
 
 Reply with a record when a view needs several things, built from `HostValue::Record`. The
 fields `kind` and `message` are what a view expects of an error, which is what the
@@ -357,6 +391,17 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   with `tokio::time::sleep`, never `std::thread::sleep`, and keep long synchronous work out
   of it. Blocking a worker
   is a smaller version of the mistake of blocking the window.
+- **An error nobody handles is told.** A call with no `err` arm that fails is reported as
+  [`ControllerCallFailed`](errors.md) at the call, whether it has an
+  `ok` arm or no arms at all. Write `err e => {}` on one that may fail and does not matter.
+- **Calls to one controller start in the order they are written.** What a method does before its first
+  `.await`, all of it for a synchronous one, is done before the next call's method begins,
+  so `notes.add("a")` and `notes.add("b")` in one action add in that order. From its first
+  `.await` on, a call overlaps with the others. So does a method that breaks the first rule
+  and keeps its thread for more than 50 ms: the next call no longer waits for it. If two
+  long writes must not overlap, hold a lock for the whole of each. A stream starts in order
+  with its controller's calls, and what it does before its first `.await` or item counts. Two
+  controllers do not wait for each other.
 - **Quitting waits.** A call still running when the app quits is given up to two seconds to
   end, since it may be saving something. A controller written by hand can answer
   `abandoned_on_exit` for the methods that only read.
@@ -364,6 +409,11 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   write any `var` of the view that made the call.
 - **Calling an unknown method is an error reply**, never a panic. Calling a method by its
   Rust name, `export_csv`, is one too, and it says to write `exportCsv`.
+- **A method that panics is an error reply.** Its `err` arm gets a record whose `kind` is
+  `"panicked"` and whose `message` names the method and says what the panic said, before or
+  after an `.await`, and in a stream as well, after the items it had already sent. The pool
+  and the other calls go on. (An app built with `panic = "abort"` ends at the panic, as any
+  Rust program does.)
 - **Five names are taken.** `Http`, `Json`, `Store`, `System` and `Timer` are reserved for the
   engine's own capabilities. `App::provide` rejects a controller named one of them and
   `run` fails saying so. Name yours something else.
@@ -377,8 +427,8 @@ Rust. Reach for a controller when you need a library, a secret that must not liv
 
 ## Reaching a window
 
-A controller runs on the logic thread, and the window it is drawn in belongs to the
-platform, so a controller that needs the window's handle does not have it. `byard::on_main`
+A controller runs on the async pool, and the window it is drawn in belongs to the
+platform's thread, so a controller that needs the window's handle does not have it. `byard::on_main`
 hands a closure to the thread that owns the window, waits for it, and answers with a
 future, so a call that asks for a handle is a call that gets one:
 

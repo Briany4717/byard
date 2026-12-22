@@ -590,13 +590,15 @@ pub type FrameWaker = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Debug)]
 pub struct InputSender {
     tx: crossbeam_channel::Sender<InputEvent>,
+    /// The gate of the logic thread that reads the queue, when it has one.
+    idle: Option<Arc<IdleGate>>,
 }
 
 impl InputSender {
     /// A handle over `tx`, the relay's input queue.
     #[must_use]
     pub fn new(tx: crossbeam_channel::Sender<InputEvent>) -> Self {
-        Self { tx }
+        Self { tx, idle: None }
     }
 
     /// Acknowledges each destroy request after the host has applied a batch
@@ -620,6 +622,9 @@ impl InputSender {
     /// Queues `event` for the next logic tick.
     pub fn send(&self, event: InputEvent) {
         let _ = self.tx.send(event);
+        if let Some(idle) = &self.idle {
+            idle.signal();
+        }
     }
 }
 
@@ -737,6 +742,7 @@ impl Relay {
     /// Pushes an input event into the logic queue.
     pub fn push_input(&self, event: InputEvent) {
         let _ = self.input_tx.send(event);
+        self.idle.signal();
     }
 
     /// A `Send` handle that pushes into the same input queue
@@ -744,7 +750,10 @@ impl Relay {
     /// events from the main thread (RFC-0069 §2).
     #[must_use]
     pub fn input_sender(&self) -> InputSender {
-        InputSender::new(self.input_tx.clone())
+        InputSender {
+            tx: self.input_tx.clone(),
+            idle: Some(Arc::clone(&self.idle)),
+        }
     }
 
     pub(crate) fn finish_platform_changes(&self, changes: &[crate::render::PlatformViewChange]) {
@@ -1276,6 +1285,37 @@ impl Relay {
     pub fn request_shutdown(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
         self.wake_hub.close();
+        self.idle.signal();
+    }
+
+    /// Whether anything waits in a queue the logic thread reads.
+    fn has_queued_work(&self) -> bool {
+        self.has_pending_wake()
+            || !self.input_rx.is_empty()
+            || !self.texture_lost_rx.is_empty()
+            || !self
+                .io_result_rx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+    }
+
+    /// Keeps the logic thread asleep while nothing on screen can change.
+    ///
+    /// A tick evaluates and lays out the whole view. At rest that work gives
+    /// the frame already on screen, and a large view takes longer than
+    /// [`IDLE_PARK`] to evaluate, so ticking on kept a core busy for nothing.
+    /// Returns at once when the runtime is not at rest, and otherwise when
+    /// something is signalled or queued, or the runtime has news.
+    fn rest(&self, runtime: &dyn crate::LogicRuntime) {
+        while !self.is_shutdown() && !self.has_queued_work() {
+            let Some(look_again) = runtime.at_rest() else {
+                return;
+            };
+            if self.idle.park(look_again) {
+                return;
+            }
+        }
     }
 
     /// Spawns the logic thread: a loop that acquires a recycled frame, lets
@@ -1495,7 +1535,12 @@ impl Relay {
                         // backstop (RFC-0029 §2): a result queued by the pool
                         // opens this gate immediately instead of waiting out
                         // the park.
-                        relay.idle.park(IDLE_PARK);
+                        //
+                        // This tick found nothing to do, so the next would not
+                        // either: it runs only once there is something.
+                        if !relay.idle.park(IDLE_PARK) {
+                            relay.rest(&*runtime);
+                        }
                     }
                 }
             })
@@ -2444,6 +2489,86 @@ mod tests {
             frame.set_version(self.signal.read(|v| *v as u64));
             self.hits.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// A runtime with nothing moving, which counts its ticks and their input.
+    struct Still {
+        ticks: Arc<AtomicUsize>,
+        inputs: Arc<AtomicUsize>,
+        rests: bool,
+    }
+
+    impl crate::LogicRuntime for Still {
+        fn evaluate_tick(
+            &mut self,
+            _frame: &mut RenderFrame,
+            input_events: &[InputEvent],
+            _dirty: &[crate::frame::TargetId],
+        ) {
+            self.ticks.fetch_add(1, Ordering::SeqCst);
+            self.inputs.fetch_add(input_events.len(), Ordering::SeqCst);
+        }
+
+        fn at_rest(&self) -> Option<Duration> {
+            self.rests.then_some(Duration::from_secs(60))
+        }
+    }
+
+    /// Runs a [`Still`] until its ticks stop, or for a while when they never
+    /// do, then hands the test its counters.
+    fn with_still(rests: bool, check: impl FnOnce(&Relay, &AtomicUsize, &AtomicUsize)) {
+        let relay = Arc::new(Relay::new().unwrap());
+        let (ticks, inputs) = (Arc::default(), Arc::default());
+        let (t, i) = (Arc::clone(&ticks), Arc::clone(&inputs));
+        let handle = Relay::spawn_logic_from_view(&relay, move |_| {
+            Box::new(Still {
+                ticks: t,
+                inputs: i,
+                rests,
+            })
+        })
+        .unwrap();
+        thread::sleep(Duration::from_millis(400));
+        check(&relay, &ticks, &inputs);
+        relay.request_shutdown();
+        handle.join().unwrap();
+    }
+
+    /// Waits until `count` reaches `at_least`.
+    fn reaches(count: &AtomicUsize, at_least: usize) {
+        let start = Instant::now();
+        while count.load(Ordering::SeqCst) < at_least {
+            assert!(start.elapsed() < Duration::from_secs(5), "{count:?}");
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_runtime_at_rest_is_not_ticked_until_something_happens() {
+        with_still(true, |relay, ticks, inputs| {
+            let settled = ticks.load(Ordering::SeqCst);
+            assert!(settled >= 1, "it is evaluated at start");
+            thread::sleep(Duration::from_millis(200));
+            assert_eq!(ticks.load(Ordering::SeqCst), settled);
+
+            relay.push_input(InputEvent::default());
+            reaches(inputs, 1);
+            relay.input_sender().send(InputEvent::default());
+            reaches(inputs, 2);
+
+            thread::sleep(Duration::from_millis(200));
+            let settled = ticks.load(Ordering::SeqCst);
+            relay.wake_logic();
+            reaches(ticks, settled + 1);
+        });
+    }
+
+    #[test]
+    fn a_runtime_that_does_not_say_it_rests_ticks_on() {
+        with_still(false, |_, ticks, _| {
+            let before = ticks.load(Ordering::SeqCst);
+            reaches(ticks, before + 5);
+        });
     }
 
     #[test]

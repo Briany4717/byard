@@ -753,6 +753,17 @@ impl Interpreter {
 
     // ── input ───────────────────────────────────────────────────────────
 
+    /// Whether the pointer is held down over any window.
+    pub(super) fn any_surface_pressed(&self) -> bool {
+        self.surfaces.as_ref().is_some_and(|s| {
+            s.live.iter().any(|l| {
+                l.state
+                    .as_ref()
+                    .is_some_and(|st| st.router.is_pointer_pressed())
+            })
+        })
+    }
+
     /// Sets the clock of every surface's router: a press that is held, and the
     /// time between two taps, are counted by it.
     pub(super) fn set_surface_clocks(&mut self, ms: u64) {

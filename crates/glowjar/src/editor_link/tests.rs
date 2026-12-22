@@ -18,6 +18,8 @@ const MAIN: &str = "View Main() {\n    Column #[p: 8] {\n        Text(\"rows\")\
 
 struct Scene {
     root: PathBuf,
+    /// Where the server listens. Not under `root`: a Unix socket's path holds
+    /// about a hundred bytes, and macOS's temporary folder takes half of them.
     lsp: PathBuf,
 }
 
@@ -35,7 +37,9 @@ impl Scene {
         let base = base.canonicalize().unwrap();
         Self {
             root: base.join("shop"),
-            lsp: base.join("run").join("lsp"),
+            lsp: std::env::temp_dir()
+                .join(format!("gj-{tag}-{}", std::process::id()))
+                .join("l"),
         }
     }
 
@@ -69,6 +73,9 @@ impl Drop for Scene {
     fn drop(&mut self) {
         if let Some(base) = self.root.parent() {
             let _ = std::fs::remove_dir_all(base);
+        }
+        if let Some(run) = self.lsp.parent() {
+            let _ = std::fs::remove_dir_all(run);
         }
     }
 }

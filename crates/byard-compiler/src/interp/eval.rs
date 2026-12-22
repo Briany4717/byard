@@ -2797,6 +2797,11 @@ impl Interpreter {
         for upload in self.vector_jit.drain_ready() {
             frame.push_atlas_upload(upload);
         }
+        // No event says a field is ready, so nothing would ask for the frame
+        // that has it to be drawn: the icon would wait for the next one.
+        if self.vector_jit.landed() {
+            self.any_active = true;
+        }
         // RFC-0018 structural reactivity, phase A: reconcile the `for` pools
         // (grow to the current list lengths, rewrite element slots) so the tree's
         // reactive structure reflects this frame's state. If anything changed,

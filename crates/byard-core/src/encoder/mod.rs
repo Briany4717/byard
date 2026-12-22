@@ -2059,6 +2059,7 @@ impl EncoderSubsystem {
                     prev_ripples: &self.t.last_ripple_bounds,
                     backdrops,
                     prev_backdrops: &self.t.last_backdrop_bounds,
+                    damage: dirty.damage,
                 },
                 self.t.scale_factor,
                 self.t.phys_w,
@@ -2308,6 +2309,7 @@ impl EncoderSubsystem {
                 self,
                 instances,
                 texts,
+                clips.text_wrap,
                 decorated,
                 textures,
                 canvas_shapes,
@@ -2428,6 +2430,7 @@ impl EncoderSubsystem {
                     // A rotated group's changed regions are known upright, not
                     // where its rotation puts them on screen: draw such a frame whole.
                     full: frame.wants_full_redraw() || frame.has_rotated_group(),
+                    damage: frame.damage(),
                 },
                 frame.layer_marks(),
                 frame.groups(),
@@ -2777,6 +2780,7 @@ fn update_frame_bookkeeping(
     state: &mut EncoderSubsystem,
     instances: &[BoxInstance],
     texts: &[TextLine],
+    text_wrap: &[Option<f32>],
     decorated: &[crate::frame::DecoratedBox],
     textures: &[crate::frame::TextureSampler],
     canvas_shapes: &[crate::frame::CanvasShape],
@@ -2796,27 +2800,30 @@ fn update_frame_bookkeeping(
     // the same length as the one they replaced.
     refill(
         &mut state.t.last_text_bounds,
-        texts.iter().map(text_line_bounds),
+        texts.iter().enumerate().map(|(i, line)| {
+            let wrap = text_wrap.get(i).copied().flatten();
+            text_line_bounds(line, wrap)
+        }),
     );
     refill(
         &mut state.t.last_box_bounds,
-        instances.iter().map(|b| rect_of(b.rect)),
+        instances.iter().map(box_bounds),
     );
     refill(
         &mut state.t.last_decorated_bounds,
-        decorated.iter().map(|d| rect_of(d.base.rect)),
+        decorated.iter().map(decorated_bounds),
     );
     refill(
         &mut state.t.last_canvas_bounds,
-        canvas_shapes.iter().map(crate::frame::CanvasShape::bounds),
+        canvas_shapes.iter().map(canvas_bounds),
     );
     refill(
         &mut state.t.last_ripple_bounds,
-        ripples.iter().map(|r| rect_of(r.rect)),
+        ripples.iter().map(ripple_bounds),
     );
     refill(
         &mut state.t.last_backdrop_bounds,
-        backdrops.iter().map(|b| rect_of(b.rect)),
+        backdrops.iter().map(backdrop_bounds),
     );
     refill(
         &mut state.t.last_texture_bounds,
@@ -3037,6 +3044,8 @@ pub struct FrameDirty<'a> {
     /// The frame asked for a full, unscissored redraw
     /// ([`RenderFrame::request_full_redraw`]).
     pub full: bool,
+    /// Where what has no dirty bit changed ([`RenderFrame::damage`]).
+    pub damage: Option<Rect>,
 }
 
 /// A frame's content-clip table plus the parallel per-pool clip slices
@@ -4124,41 +4133,26 @@ fn create_depth_target(
     (texture, view)
 }
 
-/// Deliberately generous (over-estimating) bounding box for a [`TextLine`],
-/// in logical pixels.
+/// Estimates where a [`TextLine`] is painted, in logical pixels, for the
+/// incremental scissor (RFC-0001 §3.3).
 ///
-/// `TextLine` exposes no measured glyph extents, the shaped
-/// `glyphon::Buffer` is private to `TextGlyphPipeline`, so this estimates
-/// width from `font_size` and character count using a generous per-character
-/// advance and line-height multiplier. Over-estimating only wastes a little
-/// scissor-rect area (a little extra fragment-write bandwidth);
-/// under-estimating would visibly clip glyphs, which is a real correctness
-/// bug. A measured-extent version is a natural follow-up once `TextLine` (or
-/// the Atlas) carries real shaped-glyph bounds.
-// A `TextLine` will never hold remotely enough characters (2^24 = 16M+) to
-// make this cast lossy in practice; the line's logical-pixel width would
-// exceed any real display by many orders of magnitude well before that.
-#[allow(clippy::cast_precision_loss)]
-fn text_line_bounds(line: &TextLine) -> Rect {
-    text_line_bounds_wrapped(line, None)
-}
-
-/// [`text_line_bounds`] for a line that may wrap.
+/// An estimate, and a generous one: what shaping would say is only known after
+/// it, and this decides whether to shape at all. Text wider or taller than it
+/// is costs a slightly larger redraw.
 ///
 /// A wrapping `Text` occupies `wrap` pixels of width and *several* lines of
 /// height, and estimating it as one line leaves the tail of every paragraph
 /// outside the dirty union, stale glyphs below the first line whenever a
-/// paragraph moves or is edited. Invisible while every primitive was dirty and
-/// the union spanned the frame; a defect the moment the union is real.
+/// paragraph moves or is edited. So does one with line breaks written in it.
 ///
 /// The line-count estimate deliberately uses a **wider** per-character
 /// estimate than the width estimate does. Over-counting lines costs a slightly
 /// larger redraw; under-counting leaves pixels on screen that should not be
 /// there, and this is not a place to be precise and occasionally wrong.
-// Same rationale as `text_line_bounds`: a `TextLine` will never hold enough
-// characters (2^24) for this cast to lose precision.
+// A `TextLine` will never hold enough characters (2^24) for these casts to
+// lose precision.
 #[allow(clippy::cast_precision_loss)]
-fn text_line_bounds_wrapped(line: &TextLine, wrap: Option<f32>) -> Rect {
+fn text_line_bounds(line: &TextLine, wrap: Option<f32>) -> Rect {
     /// Generous enough to cover the widest glyphs in typical Latin text.
     const CHAR_WIDTH_FACTOR: f32 = 0.75;
     /// Deliberately above [`CHAR_WIDTH_FACTOR`]: a *narrower* assumed glyph
@@ -4177,6 +4171,7 @@ fn text_line_bounds_wrapped(line: &TextLine, wrap: Option<f32>) -> Rect {
         }
         _ => (natural_width, 1.0),
     };
+    let lines = lines + line.text.matches('\n').count() as f32;
     Rect::new(
         line.x,
         line.y,
@@ -4185,51 +4180,75 @@ fn text_line_bounds_wrapped(line: &TextLine, wrap: Option<f32>) -> Rect {
     )
 }
 
-/// Computes the merged bounding box, RFC §3.3's "bounding box of the
-/// affected region", over every **dirty** entry in `texts`, unioned with
-/// that same line's bounds from the *previous* frame (`previous`,
-/// positionally aligned with `texts`).
-///
-/// The previous-frame union matters because a line's bounds can shrink or
-/// move between frames (e.g. a reactive label whose text gets shorter):
-/// without it, the new (smaller) bounds would leave the line's old
-/// footprint entirely outside the computed scissor rect, and that old
-/// content would never be cleared.
-///
-/// Returns `None` when no entry is dirty, the caller's signal to skip the
-/// incremental render pass entirely for this frame. Multiple simultaneously
-/// dirty lines are merged into a single bounding box via repeated
-/// [`Rect::union`] rather than issued as separate scissored sub-passes,
-/// one scissor + draw call instead of N, at the cost of a marginally larger
-/// over-draw region when the dirty lines are far apart on screen.
-fn dirty_text_bounds(texts: &[TextLine], wraps: &[Option<f32>], previous: &[Rect]) -> Option<Rect> {
-    texts
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.dirty)
-        .map(|(i, line)| {
-            let current = text_line_bounds_wrapped(line, wraps.get(i).copied().flatten());
-            match previous.get(i) {
-                Some(prev) => current.union(prev),
-                None => current,
-            }
-        })
-        .reduce(|acc, r| acc.union(&r))
-}
-
 /// Builds a [`Rect`] from a primitive's `[x, y, width, height]` paint rect.
 const fn rect_of(rect: [f32; 4]) -> Rect {
     Rect::new(rect[0], rect[1], rect[2], rect[3])
 }
 
-/// The generalisation of [`dirty_text_bounds`] to any primitive type
-/// (RFC-0001 §3.3): unions the current bounds of every **dirty** item with
-/// that item's bounds from the previous frame (`previous`, positionally
-/// aligned), so a shrunk or moved primitive still clears its old footprint.
+/// What a solid box paints over.
+fn box_bounds(b: &BoxInstance) -> Rect {
+    b.transform.bounds_of(rect_of(b.rect))
+}
+
+/// What a decoration paints over: its rect grown by the drop shadow's offset,
+/// spread and blur, where its transform puts them.
 ///
-/// `items` yields `(current_bounds, is_dirty)` in slice order. Returns `None`
-/// when nothing is dirty.
-fn union_dirty_rects(items: impl Iterator<Item = (Rect, bool)>, previous: &[Rect]) -> Option<Rect> {
+/// A shadow paints outside the box it belongs to by construction, so
+/// `base.rect` alone leaves the shadow's outer half stale whenever the box
+/// moves.
+fn decorated_bounds(d: &crate::frame::DecoratedBox) -> Rect {
+    let rect = rect_of(d.base.rect);
+    let painted = if d.shadow_color[3] <= 0.0 {
+        rect
+    } else {
+        let reach = d.shadow_blur.max(0.0) + d.shadow_spread.max(0.0);
+        let x0 = (rect.x + d.shadow_dx.min(0.0)) - reach;
+        let y0 = (rect.y + d.shadow_dy.min(0.0)) - reach;
+        let x1 = (rect.x + rect.width + d.shadow_dx.max(0.0)) + reach;
+        let y1 = (rect.y + rect.height + d.shadow_dy.max(0.0)) + reach;
+        Rect::new(x0, y0, x1 - x0, y1 - y0).union(&rect)
+    };
+    d.base.transform.bounds_of(painted)
+}
+
+/// What a canvas shape paints over, stroke and caps included.
+fn canvas_bounds(s: &crate::frame::CanvasShape) -> Rect {
+    s.transform.bounds_of(s.bounds())
+}
+
+/// What a ripple may paint over: the element it spreads in.
+fn ripple_bounds(r: &RippleInstance) -> Rect {
+    let transform = crate::frame::Transform {
+        translate: r.t_translate,
+        scale: r.t_scale,
+        rotate: r.t_rotate,
+        origin: r.t_origin,
+        opacity: 1.0,
+    };
+    transform.bounds_of(rect_of(r.rect))
+}
+
+/// What a backdrop pane paints over.
+fn backdrop_bounds(b: &BackdropInstance) -> Rect {
+    b.transform.bounds_of(rect_of(b.rect))
+}
+
+/// What a frame has to repaint of one pool (RFC-0001 §3.3): where every
+/// **dirty** primitive is, joined with where it was in the last frame
+/// (`previous`, positionally aligned), so a shrunk or moved one still clears
+/// its old footprint, and where those that are gone were.
+///
+/// `items` yields `(bounds, is_dirty)` in slice order, the bounds as the
+/// functions above give them, which is also what `previous` was filled with.
+/// Several at once are merged into one box rather than issued as separate
+/// scissored passes, one scissor and draw call instead of N, at the cost of a
+/// marginally larger over-draw when they are far apart. Returns `None` when
+/// nothing changed.
+fn union_dirty_rects(
+    items: impl ExactSizeIterator<Item = (Rect, bool)>,
+    previous: &[Rect],
+) -> Option<Rect> {
+    let gone = previous.get(items.len()..).unwrap_or_default();
     items
         .enumerate()
         .filter(|(_, (_, dirty))| *dirty)
@@ -4237,90 +4256,17 @@ fn union_dirty_rects(items: impl Iterator<Item = (Rect, bool)>, previous: &[Rect
             Some(prev) => current.union(prev),
             None => current,
         })
+        .chain(gone.iter().copied())
         .reduce(|acc, r| acc.union(&r))
 }
 
-/// `dirty_text_bounds` for the `SolidBox` pipeline.
-///
-/// `dirty` is positionally aligned with `instances`. Each box's bounds are its
-/// paint rect directly (a solid box's geometry *is* its bounds, unlike text
-/// whose extents are heuristically estimated). See [`union_dirty_rects`] for
-/// the previous-frame-union contract this shares with text.
+/// [`union_dirty_rects`] for solid boxes, whose dirty bits are beside them.
 fn dirty_box_bounds(instances: &[BoxInstance], dirty: &[bool], previous: &[Rect]) -> Option<Rect> {
-    union_dirty_rects(
-        instances
-            .iter()
-            .zip(dirty.iter())
-            .map(|(b, d)| (rect_of(b.rect), *d)),
-        previous,
-    )
+    let boxes = instances.iter().zip(dirty);
+    union_dirty_rects(boxes.map(|(b, dirty)| (box_bounds(b), *dirty)), previous)
 }
 
-/// `dirty_text_bounds` for the `DecoratedBox` pipeline; dirtiness comes
-/// from each decoration's own [`DecoratedBox::dirty`](crate::frame::DecoratedBox::dirty)
-/// bit and its bounds from its `base` rect.
-fn dirty_decorated_bounds(
-    decorated: &[crate::frame::DecoratedBox],
-    previous: &[Rect],
-) -> Option<Rect> {
-    union_dirty_rects(
-        decorated
-            .iter()
-            .map(|d| (decorated_paint_bounds(d), d.dirty)),
-        previous,
-    )
-}
-
-/// A decoration's **painted** bounds: its rect grown by the drop shadow's
-/// offset, spread and blur.
-///
-/// A shadow paints outside the box it belongs to by construction, so unioning
-/// `base.rect` alone leaves the shadow's outer half stale whenever the box
-/// moves. Like the wrapped-text estimate above, this only became reachable
-/// once the dirty union stopped covering the whole frame.
-fn decorated_paint_bounds(d: &crate::frame::DecoratedBox) -> Rect {
-    let rect = rect_of(d.base.rect);
-    if d.shadow_color[3] <= 0.0 {
-        return rect;
-    }
-    let reach = d.shadow_blur.max(0.0) + d.shadow_spread.max(0.0);
-    let x0 = (rect.x + d.shadow_dx.min(0.0)) - reach;
-    let y0 = (rect.y + d.shadow_dy.min(0.0)) - reach;
-    let x1 = (rect.x + rect.width + d.shadow_dx.max(0.0)) + reach;
-    let y1 = (rect.y + rect.height + d.shadow_dy.max(0.0)) + reach;
-    Rect::new(x0, y0, x1 - x0, y1 - y0).union(&rect)
-}
-
-/// `dirty_text_bounds` for the `CanvasShape` pipeline (RFC-0020); dirtiness
-/// comes from each shape's own
-/// [`CanvasShape::dirty`](crate::frame::CanvasShape::dirty) bit and its bounds
-/// from [`CanvasShape::bounds`](crate::frame::CanvasShape::bounds) (stroke and
-/// caps included), so an animated arc repaints without a full redraw.
-fn dirty_canvas_bounds(shapes: &[crate::frame::CanvasShape], previous: &[Rect]) -> Option<Rect> {
-    union_dirty_rects(shapes.iter().map(|s| (s.bounds(), s.dirty)), previous)
-}
-
-/// `dirty_text_bounds` for the `Ripple` pipeline (RFC-0023). A live ripple
-/// animates every frame by definition (its radius/alpha are re-sampled each
-/// tick), so every instance is treated dirty, like solids, and the
-/// previous-frame bounds keep the element repainting on the frame *after* the
-/// last ripple fades, erasing its final ink.
-fn dirty_ripple_bounds(ripples: &[RippleInstance], previous: &[Rect]) -> Option<Rect> {
-    union_dirty_rects(ripples.iter().map(|r| (rect_of(r.rect), true)), previous)
-}
-
-/// `dirty_text_bounds` for the `Backdrop` pipeline (RFC-0023 §2). A pane
-/// re-samples whatever is behind it on every drawn frame, so it is treated
-/// always-dirty like solids: whenever *anything* in the frame changed, the
-/// pane's region joins the union and it re-blurs, and the previous-frame
-/// bounds erase a pane that shrank or unmounted.
-fn dirty_backdrop_bounds(backdrops: &[BackdropInstance], previous: &[Rect]) -> Option<Rect> {
-    union_dirty_rects(backdrops.iter().map(|b| (rect_of(b.rect), true)), previous)
-}
-
-/// `dirty_text_bounds` for the `TextureSampler` pipeline; dirtiness comes
-/// from each sampler's own [`TextureSampler::dirty`](crate::frame::TextureSampler::dirty)
-/// bit.
+/// [`union_dirty_rects`] for pictures.
 fn dirty_texture_bounds(
     textures: &[crate::frame::TextureSampler],
     previous: &[Rect],
@@ -4331,14 +4277,14 @@ fn dirty_texture_bounds(
     )
 }
 
-/// Unions two optional rects: `Some ∪ Some` merges, `Some ∪ None` (either
-/// order) passes the `Some` through, `None ∪ None` is `None`.
-fn union_opt(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.union(&y)),
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (None, None) => None,
-    }
+/// [`union_dirty_rects`] for text, each line with the width it wraps at.
+fn dirty_text_bounds(texts: &[TextLine], wraps: &[Option<f32>], previous: &[Rect]) -> Option<Rect> {
+    let lines = texts.iter().enumerate();
+    let lines = lines.map(|(i, line)| {
+        let wrap = wraps.get(i).copied().flatten();
+        (text_line_bounds(line, wrap), line.dirty)
+    });
+    union_dirty_rects(lines, previous)
 }
 
 /// Every per-primitive dirty input [`compute_scissor`] unions into one
@@ -4366,6 +4312,8 @@ struct ScissorInputs<'a> {
     prev_ripples: &'a [Rect],
     backdrops: &'a [BackdropInstance],
     prev_backdrops: &'a [Rect],
+    /// Of the pools whose primitives have no dirty bit.
+    damage: Option<Rect>,
 }
 
 #[cfg(test)]
@@ -4390,6 +4338,7 @@ impl<'a> ScissorInputs<'a> {
             prev_ripples: &[],
             backdrops: &[],
             prev_backdrops: &[],
+            damage: None,
             prev_canvas: &[],
         }
     }
@@ -4708,25 +4657,38 @@ fn compute_scissor(
     max_w: u32,
     max_h: u32,
 ) -> Option<(Rect, u32, u32, u32, u32)> {
-    let bounds = union_opt(
-        union_opt(
-            union_opt(
-                dirty_text_bounds(inputs.texts, inputs.text_wrap, inputs.prev_texts),
-                dirty_box_bounds(inputs.instances, inputs.instances_dirty, inputs.prev_boxes),
-            ),
-            union_opt(
-                dirty_decorated_bounds(inputs.decorated, inputs.prev_decorated),
-                dirty_texture_bounds(inputs.textures, inputs.prev_textures),
-            ),
+    let pools = [
+        dirty_text_bounds(inputs.texts, inputs.text_wrap, inputs.prev_texts),
+        dirty_box_bounds(inputs.instances, inputs.instances_dirty, inputs.prev_boxes),
+        union_dirty_rects(
+            inputs
+                .decorated
+                .iter()
+                .map(|d| (decorated_bounds(d), d.dirty)),
+            inputs.prev_decorated,
         ),
-        union_opt(
-            dirty_canvas_bounds(inputs.canvas_shapes, inputs.prev_canvas),
-            union_opt(
-                dirty_ripple_bounds(inputs.ripples, inputs.prev_ripples),
-                dirty_backdrop_bounds(inputs.backdrops, inputs.prev_backdrops),
-            ),
+        dirty_texture_bounds(inputs.textures, inputs.prev_textures),
+        union_dirty_rects(
+            inputs
+                .canvas_shapes
+                .iter()
+                .map(|s| (canvas_bounds(s), s.dirty)),
+            inputs.prev_canvas,
         ),
-    )?;
+        // A live ripple animates every frame by definition (its radius and
+        // alpha are re-sampled each tick), and a pane re-samples whatever is
+        // behind it on every drawn frame, so both are always dirty.
+        union_dirty_rects(
+            inputs.ripples.iter().map(|r| (ripple_bounds(r), true)),
+            inputs.prev_ripples,
+        ),
+        union_dirty_rects(
+            inputs.backdrops.iter().map(|b| (backdrop_bounds(b), true)),
+            inputs.prev_backdrops,
+        ),
+        inputs.damage,
+    ];
+    let bounds = pools.into_iter().flatten().reduce(|a, b| a.union(&b))?;
     let bounds = inflate(bounds, AA_MARGIN_PX);
     let (x, y, w, h) = logical_rect_to_physical_scissor(bounds, scale, max_w, max_h);
     if w > 0 && h > 0 {

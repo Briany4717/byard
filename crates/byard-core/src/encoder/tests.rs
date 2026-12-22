@@ -845,8 +845,8 @@ fn line(x: f32, y: f32, text: &str, font_size: f32, dirty: bool) -> TextLine {
 
 #[test]
 fn text_line_bounds_grows_with_character_count() {
-    let short = text_line_bounds(&line(0.0, 0.0, "a", 16.0, false));
-    let long = text_line_bounds(&line(0.0, 0.0, "a much longer string", 16.0, false));
+    let short = text_line_bounds(&line(0.0, 0.0, "a", 16.0, false), None);
+    let long = text_line_bounds(&line(0.0, 0.0, "a much longer string", 16.0, false), None);
     assert!(
         long.width > short.width,
         "more characters must widen the bound"
@@ -857,15 +857,15 @@ fn text_line_bounds_grows_with_character_count() {
 
 #[test]
 fn text_line_bounds_grows_with_font_size() {
-    let small = text_line_bounds(&line(0.0, 0.0, "label", 12.0, false));
-    let large = text_line_bounds(&line(0.0, 0.0, "label", 48.0, false));
+    let small = text_line_bounds(&line(0.0, 0.0, "label", 12.0, false), None);
+    let large = text_line_bounds(&line(0.0, 0.0, "label", 48.0, false), None);
     assert!(large.width > small.width);
     assert!(large.height > small.height);
 }
 
 #[test]
 fn text_line_bounds_is_positioned_at_the_line_origin() {
-    let r = text_line_bounds(&line(123.0, 45.0, "x", 16.0, false));
+    let r = text_line_bounds(&line(123.0, 45.0, "x", 16.0, false), None);
     assert_f32_eq(r.x, 123.0);
     assert_f32_eq(r.y, 45.0);
 }
@@ -873,7 +873,7 @@ fn text_line_bounds_is_positioned_at_the_line_origin() {
 #[test]
 fn text_line_bounds_never_yields_negative_dimensions() {
     // Defensive: an empty string is a degenerate but legitimate TextLine.
-    let r = text_line_bounds(&line(0.0, 0.0, "", 16.0, false));
+    let r = text_line_bounds(&line(0.0, 0.0, "", 16.0, false), None);
     assert!(r.width >= 0.0);
     assert!(r.height >= 0.0);
 }
@@ -897,7 +897,7 @@ fn dirty_text_bounds_ignores_non_dirty_lines() {
     let dirty_line = line(10.0, 10.0, "dirty", 16.0, true);
     let clean_line = line(1000.0, 1000.0, "clean", 16.0, false);
     let bounds = dirty_text_bounds(&[dirty_line.clone(), clean_line], &[], &[]).unwrap();
-    let expected = text_line_bounds(&dirty_line);
+    let expected = text_line_bounds(&dirty_line, None);
     assert_eq!(bounds, expected, "clean line must not widen the union");
 }
 
@@ -906,7 +906,7 @@ fn dirty_text_bounds_merges_multiple_dirty_lines() {
     let a = line(0.0, 0.0, "a", 16.0, true);
     let b = line(200.0, 300.0, "b", 16.0, true);
     let merged = dirty_text_bounds(&[a.clone(), b.clone()], &[], &[]).unwrap();
-    let expected = text_line_bounds(&a).union(&text_line_bounds(&b));
+    let expected = text_line_bounds(&a, None).union(&text_line_bounds(&b, None));
     assert_eq!(merged, expected);
 }
 
@@ -916,9 +916,10 @@ fn dirty_text_bounds_unions_with_previous_frame_bounds() {
     // leave the old (wider) footprint outside the scissor rect,
     // exactly the bug behind the shrinking-line visual-verification finding.
     let shrunk = line(0.0, 0.0, "a", 16.0, true);
-    let previous_bounds = text_line_bounds(&line(0.0, 0.0, "a much longer string", 16.0, false));
+    let previous_bounds =
+        text_line_bounds(&line(0.0, 0.0, "a much longer string", 16.0, false), None);
     let bounds = dirty_text_bounds(std::slice::from_ref(&shrunk), &[], &[previous_bounds]).unwrap();
-    let current = text_line_bounds(&shrunk);
+    let current = text_line_bounds(&shrunk, None);
     let expected = current.union(&previous_bounds);
     assert_eq!(
         bounds, expected,
@@ -937,9 +938,9 @@ fn dirty_text_bounds_unions_when_line_grows_between_frames() {
     // (not be artificially clamped back down to the smaller, previous
     // footprint).
     let grown = line(0.0, 0.0, "a much longer string", 16.0, true);
-    let previous_bounds = text_line_bounds(&line(0.0, 0.0, "a", 16.0, false));
+    let previous_bounds = text_line_bounds(&line(0.0, 0.0, "a", 16.0, false), None);
     let bounds = dirty_text_bounds(std::slice::from_ref(&grown), &[], &[previous_bounds]).unwrap();
-    let current = text_line_bounds(&grown);
+    let current = text_line_bounds(&grown, None);
     assert_eq!(
         bounds, current,
         "previous bounds are fully contained, so union must equal current bounds"
@@ -952,9 +953,9 @@ fn dirty_text_bounds_unions_when_line_moves_without_resizing() {
     // current and previous bounds do not overlap at all, so the union
     // must be the bounding box that spans both, not just one of them.
     let moved = line(500.0, 500.0, "a", 16.0, true);
-    let previous_bounds = text_line_bounds(&line(0.0, 0.0, "a", 16.0, false));
+    let previous_bounds = text_line_bounds(&line(0.0, 0.0, "a", 16.0, false), None);
     let bounds = dirty_text_bounds(std::slice::from_ref(&moved), &[], &[previous_bounds]).unwrap();
-    let current = text_line_bounds(&moved);
+    let current = text_line_bounds(&moved, None);
     let expected = current.union(&previous_bounds);
     assert_eq!(bounds, expected);
     // Sanity: the union must still reach back to the old (top-left)
@@ -972,9 +973,9 @@ fn dirty_text_bounds_handles_previous_shorter_than_texts() {
     // index, and the line's current bounds alone must be used.
     let existing = line(0.0, 0.0, "a", 16.0, false);
     let new_line = line(50.0, 50.0, "b", 16.0, true);
-    let previous = [text_line_bounds(&existing)];
+    let previous = [text_line_bounds(&existing, None)];
     let bounds = dirty_text_bounds(&[existing, new_line.clone()], &[], &previous).unwrap();
-    let expected = text_line_bounds(&new_line);
+    let expected = text_line_bounds(&new_line, None);
     assert_eq!(
         bounds, expected,
         "a newly added dirty line with no previous entry must use only its current bounds"
@@ -1058,7 +1059,7 @@ fn compute_scissor_returns_physical_rect_for_a_dirty_line() {
     let texts = [line(10.0, 20.0, "hello", 16.0, true)];
     let (bounds, x, y, w, h) =
         compute_scissor(&ScissorInputs::text_only(&texts, &[]), 2.0, 1000, 1000).unwrap();
-    let expected_bounds = text_line_bounds(&texts[0]);
+    let expected_bounds = text_line_bounds(&texts[0], None);
     assert_eq!(
         bounds,
         inflate(expected_bounds, AA_MARGIN_PX),
@@ -1084,7 +1085,8 @@ fn compute_scissor_unions_with_previous_bounds() {
     // covered by the resulting *physical* scissor rect, not just the
     // logical bounds in isolation.
     let shrunk = line(0.0, 0.0, "a", 16.0, true);
-    let previous_bounds = text_line_bounds(&line(0.0, 0.0, "a much longer string", 16.0, false));
+    let previous_bounds =
+        text_line_bounds(&line(0.0, 0.0, "a much longer string", 16.0, false), None);
     let texts = [shrunk];
     let (bounds, _, _, w, _) = compute_scissor(
         &ScissorInputs::text_only(&texts, &[previous_bounds]),
@@ -1211,7 +1213,7 @@ fn compute_scissor_unions_box_and_text_dirty_regions() {
         ..ScissorInputs::text_only(&texts, &[])
     };
     let (bounds, ..) = compute_scissor(&inputs, 1.0, 1000, 1000).unwrap();
-    let expected = text_line_bounds(&texts[0]).union(&rect_of(boxes[0].rect));
+    let expected = text_line_bounds(&texts[0], None).union(&rect_of(boxes[0].rect));
     assert_eq!(bounds, inflate(expected, AA_MARGIN_PX));
 }
 
@@ -1222,8 +1224,8 @@ fn a_wrapped_line_reports_bounds_several_lines_tall() {
     // outside the scissor. Harmless while the union covered the frame; a
     // stale-glyph defect the moment it stopped.
     let paragraph = line(0.0, 0.0, &"word ".repeat(30), 12.0, true);
-    let single = text_line_bounds_wrapped(&paragraph, None);
-    let wrapped = text_line_bounds_wrapped(&paragraph, Some(120.0));
+    let single = text_line_bounds(&paragraph, None);
+    let wrapped = text_line_bounds(&paragraph, Some(120.0));
     assert!(
         wrapped.height > single.height * 2.0,
         "a paragraph wrapped to 120px must report several lines of height, \
@@ -1248,7 +1250,7 @@ fn a_shadow_grows_a_decorated_boxs_dirty_bounds() {
     d.shadow_dy = 6.0;
     d.shadow_blur = 8.0;
     d.shadow_spread = 2.0;
-    let bounds = decorated_paint_bounds(&d);
+    let bounds = decorated_bounds(&d);
     assert!(
         bounds.x <= 90.0,
         "left edge must clear the blur: {bounds:?}"
@@ -1265,7 +1267,7 @@ fn a_transparent_shadow_does_not_grow_the_bounds() {
     // The other direction: an unset shadow must not inflate every
     // decoration's dirty region by its default blur.
     let d = decorated_at(100.0, 100.0, 50.0, 50.0, true);
-    assert_eq!(decorated_paint_bounds(&d), rect_of(d.base.rect));
+    assert_eq!(decorated_bounds(&d), rect_of(d.base.rect));
 }
 
 #[test]
@@ -1326,7 +1328,7 @@ fn compute_scissor_does_not_force_full_redraw_when_a_clean_decorated_box_is_pres
     let (bounds, ..) = compute_scissor(&inputs, 1.0, 1000, 1000).unwrap();
     assert_eq!(
         bounds,
-        inflate(text_line_bounds(&texts[0]), AA_MARGIN_PX),
+        inflate(text_line_bounds(&texts[0], None), AA_MARGIN_PX),
         "a clean decorated box must not expand the scissor"
     );
 }

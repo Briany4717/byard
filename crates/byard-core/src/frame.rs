@@ -262,6 +262,27 @@ impl Transform {
         ]
     }
 
+    /// The upright box around where this transform paints `rect`.
+    #[must_use]
+    pub fn bounds_of(&self, rect: Rect) -> Rect {
+        let moved = Self {
+            opacity: 1.0,
+            ..*self
+        };
+        if moved.is_identity() {
+            return rect;
+        }
+        let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+        let [mut x0, mut y0] = self.apply_point([rect.x, rect.y]);
+        let (mut x1, mut y1) = (x0, y0);
+        for corner in [[right, rect.y], [rect.x, bottom], [right, bottom]] {
+            let [x, y] = self.apply_point(corner);
+            (x0, y0) = (x0.min(x), y0.min(y));
+            (x1, y1) = (x1.max(x), y1.max(y));
+        }
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
     /// Maps a free vector (a displacement) through this transform: scale and
     /// rotate only, no pivot, no translation.
     #[must_use]
@@ -1942,6 +1963,11 @@ pub struct RenderFrame {
     /// differ" is a coincidence that holds today and is nobody's invariant.
     full_redraw: bool,
 
+    /// What changed in the pools whose primitives have no dirty bit of their
+    /// own, vector glyphs and filled paths: the box around where each one that
+    /// changed is and where it was.
+    damage: Option<Rect>,
+
     /// Pending MSDF-atlas uploads recorded by the logic thread this tick
     /// (RFC-0009 §2-C: no side-channel GPU writes). Applied by the render
     /// thread via a single `Queue::write_texture` each, during frame
@@ -2468,6 +2494,7 @@ impl RenderFrame {
     pub fn clear(&mut self) {
         self.atlas_paths = crate::atlas::layout::path_counters::Counts::default();
         self.full_redraw = false;
+        self.damage = None;
         self.rects.clear();
         self.dirty.clear();
         self.instances_dirty.clear();
@@ -3990,6 +4017,9 @@ impl RenderFrame {
         // logic thread, which is the one thing this whole merge exists because
         // it does not.
         self.full_redraw |= previous.full_redraw;
+        if let Some(owed) = previous.damage {
+            self.add_damage(owed);
+        }
         // A layer a view wrote is written once. If the frame that carried it
         // was never rendered, the write is still owed, ahead of this frame's
         // own so a newer write to the same layer wins. The same holds for a
@@ -4063,6 +4093,17 @@ impl RenderFrame {
     /// rest of the session, which is the expensive way to be wrong here.
     pub fn request_full_redraw(&mut self) {
         self.full_redraw = true;
+    }
+
+    /// Where a vector glyph or a filled path changed since the last frame, as
+    /// [`PaintDigest::apply`] found it.
+    #[must_use]
+    pub const fn damage(&self) -> Option<Rect> {
+        self.damage
+    }
+
+    fn add_damage(&mut self, rect: Rect) {
+        self.damage = Some(self.damage.map_or(rect, |known| known.union(&rect)));
     }
 
     /// Whether this frame asked for a full, unscissored redraw.
@@ -4176,6 +4217,12 @@ pub struct PaintDigest {
     decorated: Vec<u64>,
     textures: Vec<u64>,
     canvas: Vec<u64>,
+    vectors: Vec<(u64, Rect)>,
+    /// Each with its mesh, which is told by its address: kept, so that no
+    /// other mesh is given that address.
+    fills: Vec<(u64, Rect, std::sync::Arc<FillMesh>)>,
+    /// The groups that hold native batches, which have no digest here.
+    native_groups: u64,
     /// Whether any frame has been digested yet. Until one has, every
     /// primitive is reported dirty, a first frame in which nothing is dirty
     /// would simply never be drawn.
@@ -4203,6 +4250,9 @@ impl PaintDigest {
         self.decorated.clear();
         self.textures.clear();
         self.canvas.clear();
+        self.vectors.clear();
+        self.fills.clear();
+        self.native_groups = 0;
         self.primed = false;
     }
 
@@ -4213,11 +4263,7 @@ impl PaintDigest {
     /// Ripples and backdrops are deliberately left alone: a live ripple
     /// re-samples its own radius and alpha every tick and a backdrop pane
     /// re-blurs whatever moved behind it, so both are always dirty by
-    /// construction and the encoder already treats them that way. Vector
-    /// glyphs are likewise untouched, a placeholder→resident atlas
-    /// transition changes their *content* without changing any value here, and
-    /// the encoder forces a draw on a fresh atlas upload for exactly that
-    /// reason.
+    /// construction and the encoder already treats them that way.
     pub fn apply(&mut self, frame: &mut RenderFrame) {
         let primed = self.primed;
         // Digest completeness: a primitive's pixels are decided by the clip it is drawn
@@ -4233,21 +4279,21 @@ impl PaintDigest {
                 .iter()
                 .map(|c| paint_hash::clip(c, &frame.clip_masks)),
         );
-        let under = |clips: &[Option<u16>], i: usize| -> u64 {
-            clips
-                .get(i)
-                .copied()
-                .flatten()
-                .and_then(|c| clip_hashes.get(c as usize).copied())
-                .unwrap_or(0)
+        let groups = frame.groups.as_slice();
+        let under = |clips, len| Under {
+            clips,
+            clip_hashes,
+            groups,
+            len,
         };
 
         // Solids keep their dirty bit out of band, so they get their own loop
         // rather than a `set` closure over the same slice.
         self.solid
             .resize(frame.instances.len().max(self.solid.len()), 0);
+        let mut solid_under = under(&frame.solid_clips, |mark| mark.solid);
         for (i, instance) in frame.instances.iter().enumerate() {
-            let h = paint_hash::box_instance(instance) ^ under(&frame.solid_clips, i);
+            let h = paint_hash::box_instance(instance) ^ solid_under.at(i);
             frame.instances_dirty[i] = !primed || self.solid[i] != h;
             self.solid[i] = h;
         }
@@ -4259,9 +4305,10 @@ impl PaintDigest {
         // belongs to rather than left out of the comparison, which is the same
         // digest-completeness rule applied to a shape group's members.
         self.text.resize(frame.texts.len().max(self.text.len()), 0);
+        let mut text_under = under(&frame.text_clips, |mark| mark.text);
         for (i, line) in frame.texts.iter_mut().enumerate() {
             let h = paint_hash::text_line(line, frame.text_wrap.get(i).copied().flatten())
-                ^ under(&frame.text_clips, i);
+                ^ text_under.at(i);
             line.dirty = !primed || self.text[i] != h;
             self.text[i] = h;
         }
@@ -4269,7 +4316,7 @@ impl PaintDigest {
         Self::diff(
             &mut self.decorated,
             &mut frame.decorated,
-            &|i| under(&frame.decorated_clips, i),
+            under(&frame.decorated_clips, |mark| mark.decorated),
             primed,
             paint_hash::decorated,
             |d, dirty| d.dirty = dirty,
@@ -4277,7 +4324,7 @@ impl PaintDigest {
         Self::diff(
             &mut self.textures,
             &mut frame.textures,
-            &|i| under(&frame.texture_clips, i),
+            under(&frame.texture_clips, |mark| mark.texture),
             primed,
             paint_hash::texture,
             // The encoder sets this bit itself the frame after an async decode
@@ -4288,11 +4335,51 @@ impl PaintDigest {
         Self::diff(
             &mut self.canvas,
             &mut frame.canvas_shapes,
-            &|i| under(&frame.canvas_clips, i),
+            under(&frame.canvas_clips, |mark| mark.canvas),
             primed,
             paint_hash::canvas,
             |s, dirty| s.dirty = dirty,
         );
+
+        // Vector glyphs and filled paths have no dirty bit, one being the
+        // GPU's own instance type, so what comes of them is where they
+        // changed.
+        let mut damage: Option<Rect> = None;
+        let mut changed = |rect: Rect| {
+            damage = Some(damage.map_or(rect, |known| known.union(&rect)));
+        };
+        let mut vector_under = under(&frame.vector_clips, |mark| mark.vector);
+        let vectors = frame.vector_instances.iter().enumerate().map(|(i, v)| {
+            let [x, y, w, h] = v.screen_rect;
+            (
+                paint_hash::vector(v) ^ vector_under.at(i),
+                Rect::new(x, y, w, h),
+            )
+        });
+        retain(&mut self.vectors, vectors, |(h, r)| (*h, *r), &mut changed);
+        let mut fill_under = under(&frame.fill_clips, |mark| mark.fill);
+        let fills = frame.fills.iter().enumerate().map(|(i, fill)| {
+            let [x, y, w, h] = fill.mesh.bounds;
+            (
+                paint_hash::fill(fill) ^ fill_under.at(i),
+                fill.transform.bounds_of(Rect::new(x, y, w, h)),
+                std::sync::Arc::clone(&fill.mesh),
+            )
+        });
+        retain(&mut self.fills, fills, |(h, r, _)| (*h, *r), &mut changed);
+
+        // Nor is there a place for a native view's batch: only its bytes are
+        // known, and they do not say how the group around it is faded.
+        let native_groups = groups
+            .iter()
+            .filter(|g| g.start.native != g.end.native)
+            .fold(0, |all: u64, g| all.rotate_left(5) ^ paint_hash::group(g));
+        if std::mem::replace(&mut self.native_groups, native_groups) != native_groups {
+            frame.full_redraw = true;
+        }
+        if let Some(damage) = damage {
+            frame.add_damage(damage);
+        }
         self.primed = true;
     }
 
@@ -4302,19 +4389,84 @@ impl PaintDigest {
     fn diff<T>(
         previous: &mut Vec<u64>,
         items: &mut [T],
-        clip_of: &dyn Fn(usize) -> u64,
+        mut under: Under<'_>,
         primed: bool,
         hash: impl Fn(&T) -> u64,
         set: impl Fn(&mut T, bool),
     ) {
         previous.resize(items.len().max(previous.len()), 0);
         for (i, item) in items.iter_mut().enumerate() {
-            let h = hash(item) ^ clip_of(i);
+            let h = hash(item) ^ under.at(i);
             let dirty = !primed || previous[i] != h;
             previous[i] = h;
             set(item, dirty);
         }
         previous.truncate(items.len());
+    }
+}
+
+/// What decides a primitive's pixels from outside it: the clip it is drawn
+/// under, and the opacity group it is faded or turned in.
+struct Under<'a> {
+    /// The clip of each primitive of the pool.
+    clips: &'a [Option<u16>],
+    clip_hashes: &'a [u64],
+    /// The groups not yet passed.
+    groups: &'a [OpacityGroup],
+    /// How long this pool was at a mark.
+    len: fn(&LayerMark) -> u32,
+}
+
+impl Under<'_> {
+    /// The hash of what is around primitive `i`. To be asked in order.
+    fn at(&mut self, i: usize) -> u64 {
+        let clip = self
+            .clips
+            .get(i)
+            .copied()
+            .flatten()
+            .and_then(|c| self.clip_hashes.get(c as usize).copied())
+            .unwrap_or(0);
+        while let Some((group, rest)) = self.groups.split_first() {
+            if i < (self.len)(&group.end) as usize {
+                let inside = i >= (self.len)(&group.start) as usize;
+                return if inside {
+                    clip ^ paint_hash::group(group)
+                } else {
+                    clip
+                };
+            }
+            self.groups = rest;
+        }
+        clip
+    }
+}
+
+/// Puts `now` in the place of `previous`, telling `changed` where each entry
+/// that is not what it was is and was, those that are gone among them. `of`
+/// gives an entry's hash and where it is.
+fn retain<T>(
+    previous: &mut Vec<T>,
+    now: impl ExactSizeIterator<Item = T>,
+    of: impl Fn(&T) -> (u64, Rect),
+    changed: &mut impl FnMut(Rect),
+) {
+    let len = now.len();
+    for (i, entry) in now.enumerate() {
+        let (hash, rect) = of(&entry);
+        if let Some(slot) = previous.get_mut(i) {
+            let (old_hash, old_rect) = of(slot);
+            if old_hash != hash {
+                changed(rect.union(&old_rect));
+            }
+            *slot = entry;
+        } else {
+            changed(rect);
+            previous.push(entry);
+        }
+    }
+    for gone in previous.drain(len..) {
+        changed(of(&gone).1);
     }
 }
 
@@ -4342,7 +4494,10 @@ pub fn shape_record_hash(members: &[ShapeRecord]) -> u64 {
 /// stylistic: `f32` has no `Hash`, and each primitive's own `dirty` flag must
 /// be excluded because it is the *output* of the comparison these hashes feed.
 mod paint_hash {
-    use super::{BoxInstance, CanvasShape, DecoratedBox, TextLine, TextureSampler, Transform};
+    use super::{
+        BoxInstance, CanvasFill, CanvasShape, DecoratedBox, Gradient, OpacityGroup, TextLine,
+        TextureSampler, Transform, VectorInstance,
+    };
     use std::hash::{Hash, Hasher};
 
     fn hasher() -> rustc_hash::FxHasher {
@@ -4435,22 +4590,7 @@ mod paint_hash {
         f32s(&mut h, &d.border_color);
         f32s(&mut h, &d.border_gap);
         f32s(&mut h, &d.shadow_color);
-        // The gradient, whole. Not a chosen subset of its fields: `axis()` is
-        // by construction *the four floats the shader reads*, so a gradient
-        // that changed cannot be judged clean, whatever the kind reinterprets
-        // those lanes as. Hashing a hand-picked list is how a moving glow
-        // centre, or a shifted `mid_pos`, becomes a change nobody repaints.
-        match &d.gradient {
-            Some(g) => {
-                1u8.hash(&mut h);
-                (g.kind as u32).hash(&mut h);
-                f32s(&mut h, &g.from);
-                f32s(&mut h, &g.mid);
-                f32s(&mut h, &g.to);
-                f32s(&mut h, &g.axis());
-            }
-            None => 0u8.hash(&mut h),
-        }
+        gradient(&mut h, d.gradient.as_ref());
         h.finish()
     }
 
@@ -4489,6 +4629,56 @@ mod paint_hash {
         h.finish() | 1
     }
 
+    /// How a group is drawn once its picture is made.
+    pub(super) fn group(g: &OpacityGroup) -> u64 {
+        let mut h = hasher();
+        f32s(&mut h, &[g.opacity, g.rotate]);
+        f32s(&mut h, &g.pivot);
+        // As a clip's: in one and in none are never the same.
+        h.finish() | 1
+    }
+
+    pub(super) fn vector(v: &VectorInstance) -> u64 {
+        let mut h = hasher();
+        f32s(&mut h, &v.atlas_uv_rect);
+        f32s(&mut h, &v.screen_rect);
+        f32s(&mut h, &v.color);
+        f32s(&mut h, &[v.px_range]);
+        v.atlas_layer.hash(&mut h);
+        h.finish()
+    }
+
+    /// A filled path. Its mesh is hashed by its address, which the digest
+    /// keeps from being given to another.
+    pub(super) fn fill(f: &CanvasFill) -> u64 {
+        let mut h = hasher();
+        std::sync::Arc::as_ptr(&f.mesh).hash(&mut h);
+        f32s(&mut h, &f.color);
+        gradient(&mut h, f.gradient.as_ref());
+        transform(&mut h, &f.transform);
+        f32s(&mut h, &[f.opacity]);
+        h.finish()
+    }
+
+    /// The gradient, whole. Not a chosen subset of its fields: `axis()` is by
+    /// construction *the four floats the shader reads*, so a gradient that
+    /// changed cannot be judged clean, whatever the kind reinterprets those
+    /// lanes as. Hashing a hand-picked list is how a moving glow centre, or a
+    /// shifted `mid_pos`, becomes a change nobody repaints.
+    fn gradient(h: &mut rustc_hash::FxHasher, gradient: Option<&Gradient>) {
+        match gradient {
+            Some(g) => {
+                1u8.hash(h);
+                (g.kind as u32).hash(h);
+                f32s(h, &g.from);
+                f32s(h, &g.mid);
+                f32s(h, &g.to);
+                f32s(h, &g.axis());
+            }
+            None => 0u8.hash(h),
+        }
+    }
+
     pub(super) fn canvas(s: &CanvasShape) -> u64 {
         let mut h = hasher();
         s.kind.hash(&mut h);
@@ -4498,21 +4688,7 @@ mod paint_hash {
         f32s(&mut h, &s.fill_color);
         f32s(&mut h, &s.dash);
         f32s(&mut h, &[s.stroke_width, s.dash_offset, s.opacity]);
-        // The stroke gradient, whole, for the same reason a box's is: `axis()`
-        // is by construction the four floats the shader reads, so a gradient
-        // that moved cannot be judged clean whatever its kind reinterprets
-        // those lanes as.
-        match &s.stroke_gradient {
-            Some(g) => {
-                1u8.hash(&mut h);
-                (g.kind as u32).hash(&mut h);
-                f32s(&mut h, &g.from);
-                f32s(&mut h, &g.mid);
-                f32s(&mut h, &g.to);
-                f32s(&mut h, &g.axis());
-            }
-            None => 0u8.hash(&mut h),
-        }
+        gradient(&mut h, s.stroke_gradient.as_ref());
         transform(&mut h, &s.transform);
         // Digest completeness (RFC-0031): the group members live outside this primitive and
         // the shader reads them, so they are part of what decides its pixels.

@@ -1,0 +1,143 @@
+//! The program: the interpreter behind the logic loop's interface, as the
+//! `byard` crate has it on the desktop.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use byard_compiler::interp::eval::{Interpreter, RenderNode};
+use byard_compiler::parser::ast::root_view;
+use byard_core::bridge::Dispatcher;
+use byard_core::frame::{RenderFrame, TargetId};
+use byard_core::relay::IoResult;
+use byard_core::render::TextureLost;
+use byard_core::time::Instant;
+use byard_core::{InputEvent, LogicRuntime};
+
+use crate::bundle::{Bundle, Sources};
+
+/// The canvas's size in logical pixels, set by the page and read by the
+/// program when it lays itself out.
+pub(crate) type Size = Rc<Cell<(f32, f32)>>;
+
+/// A running program.
+pub(crate) struct Program {
+    interp: Interpreter,
+    tree: Vec<RenderNode>,
+    start: Instant,
+    size: Size,
+    /// The size the last frame was laid out at.
+    laid_out: (f32, f32),
+    sources: Sources,
+    /// How many of the interpreter's errors have been told.
+    told: usize,
+}
+
+impl Program {
+    /// Lowers the bundle's views, ready for the first tick.
+    pub(crate) fn new(
+        bundle: Bundle,
+        dispatcher: Dispatcher,
+        drawn_fields: crossbeam_channel::Receiver<u64>,
+        assets: &str,
+        size: Size,
+    ) -> Self {
+        let mut interp = Interpreter::new();
+        interp.set_dispatcher(dispatcher);
+        interp.set_asset_root(assets);
+        interp.set_vector_ack_receiver(drawn_fields);
+        for (path, field) in bundle.icons {
+            interp.provide_vector(path, field);
+        }
+        // Before lowering: `inject Theme` is resolved then.
+        interp.set_theme(bundle.theme);
+        let views = bundle.views.0;
+        interp.load_views(&views);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let tree = root_view(&views)
+            .map(|root| interp.lower_view(root, &known))
+            .unwrap_or_default();
+        interp.tick();
+        let mut program = Self {
+            interp,
+            tree,
+            start: Instant::now(),
+            laid_out: (0.0, 0.0),
+            size,
+            sources: bundle.sources,
+            told: 0,
+        };
+        program.tell_news();
+        program
+    }
+
+    /// Brings the interpreter's clock to now. Before anything that may start
+    /// a motion or a press: after a rest it is behind by as long as the rest.
+    fn set_clock(&mut self) {
+        let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        self.interp.set_now_ms(elapsed);
+    }
+
+    /// Says in the browser's console what the program reported since the last
+    /// frame, with the file and line it is about.
+    fn tell_news(&mut self) {
+        let faults = self.interp.take_faults();
+        let errors = self.interp.errors();
+        for error in errors.iter().skip(self.told).chain(&faults) {
+            match self.sources.place(error.span()) {
+                Some(place) => byard_core::tell!("{place}: {}", error.headline()),
+                None => byard_core::tell!("{}", error.headline()),
+            }
+        }
+        self.told = errors.len();
+    }
+}
+
+impl LogicRuntime for Program {
+    fn evaluate_tick(&mut self, frame: &mut RenderFrame, inputs: &[InputEvent], _: &[TargetId]) {
+        self.set_clock();
+        self.interp.dispatch_events(inputs);
+        self.interp.tick();
+        self.laid_out = self.size.get();
+        let (width, height) = self.laid_out;
+        self.interp.render(&self.tree, frame, width, height);
+        self.tell_news();
+    }
+
+    fn apply_io_results(&mut self, results: Vec<IoResult>) -> bool {
+        self.set_clock();
+        self.interp.apply_io_results(results)
+    }
+
+    fn on_texture_lost(&mut self, lost: &[TextureLost]) {
+        self.interp.on_texture_lost(lost);
+    }
+
+    fn wants_another_frame(&self) -> bool {
+        self.interp.needs_another_frame()
+    }
+
+    fn at_rest(&self) -> Option<Duration> {
+        #[allow(clippy::float_cmp, reason = "the same number, not a close one")]
+        let resized = self.size.get() != self.laid_out;
+        // Whatever changes the program asks for a step by itself, so there is
+        // nothing to look at in between.
+        (!resized && self.interp.is_at_rest()).then_some(Duration::MAX)
+    }
+
+    fn is_surface_hidden(&self) -> bool {
+        self.interp.is_main_hidden()
+    }
+
+    fn handles_wake(&self) -> bool {
+        true
+    }
+
+    fn on_wake(&mut self, frame: bool, view: bool) {
+        self.interp.on_wake(frame, view);
+    }
+
+    fn was_woken(&self) -> bool {
+        self.interp.was_woken()
+    }
+}

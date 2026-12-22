@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<!-- Only the scripts beside this page run in it. -->
+<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'">
+<title>{title}</title>
+{head}<style>
+html, body { margin: 0; height: 100%; overflow: hidden; {light} }
+@media (prefers-color-scheme: dark) { html, body { {dark} } }
+canvas { display: block; width: 100%; height: 100% }
+p { margin: 2rem; font: 1rem/1.5 system-ui, sans-serif }
+</style>
+<link rel="preload" href="byard_web_bg.wasm?{build}" as="fetch" crossorigin>
+<link rel="preload" href="app.byweb?{build}" as="fetch" crossorigin>
+<script type="module" src="byard.js?{build}"></script>
+</head>
+<body>
+<canvas data-byard="app.byweb?{build}" aria-label="{title}"></canvas>
+<noscript><p>{title} needs JavaScript.</p></noscript>
+</body>
+</html>

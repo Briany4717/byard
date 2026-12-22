@@ -22,6 +22,8 @@ members = [
     "crates/byard-test-attach",
     "crates/byard-project",
     "crates/byard-shared",
+    # RFC-0082: a byld program on a canvas in a browser tab.
+    "crates/byard-web",
     "crates/byard-webview",
     # RFC-0077: the inspect protocol, shared by the server and its clients,
     # and the server a running app inspects itself through.
@@ -74,6 +76,7 @@ byard-project  = { path = "crates/byard-project", version = "0.2.0-beta.1" }
 byard-shared   = { path = "crates/byard-shared", version = "0.2.0-beta.1" }
 byard-inspect  = { path = "crates/byard-inspect", version = "0.2.0-beta.1" }
 byard-inspect-protocol = { path = "crates/byard-inspect-protocol", version = "0.2.0-beta.1" }
+byard-web      = { path = "crates/byard-web", version = "0.2.0-beta.1" }
 byld-channel   = { path = "crates/byld-channel", version = "0.2.0-beta.1" }
 wgpu              = "29.0"
 pollster          = "0.4"
@@ -138,3 +141,12 @@ opt-level = 2
 # expression and collection paths linked into each application.
 [profile.release.package.byard-compiler]
 codegen-units = 1
+
+# The module a page downloads (RFC-0082 §3), so size counts as much as speed.
+# There is nothing to unwind to on `wasm32`.
+[profile.web]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

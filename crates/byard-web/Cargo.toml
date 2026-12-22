@@ -1,0 +1,58 @@
+[package]
+name = "byard-web"
+version.workspace = true
+description = "The web target of Byard: runs a byld program on a canvas in a browser tab"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+# No runnable doc examples here: skip the rustdoc pass that `cargo test`
+# would otherwise spend on this crate. Turn it back on with the first one.
+doctest = false
+
+[features]
+default = []
+# Draws through WebGL2 where a browser has no WebGPU. Off by default because it
+# brings a shader compiler and a second graphics layer into the module; the
+# page picks between a module with it and one without.
+webgl = ["wgpu/webgl"]
+
+# The bundle is written on the developer's machine and read in the page, so
+# this much builds everywhere. The host itself is for `wasm32` only.
+[dependencies]
+byard-compiler.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+byard-core.workspace = true
+wgpu.workspace = true
+crossbeam-channel.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "AddEventListenerOptions",
+    "CssStyleDeclaration",
+    "DomRect",
+    "Event",
+    "EventTarget",
+    "FocusEvent",
+    "HtmlCanvasElement",
+    "KeyboardEvent",
+    "MouseEvent",
+    "PointerEvent",
+    "ResizeObserver",
+    "ResizeObserverBoxOptions",
+    "ResizeObserverEntry",
+    "ResizeObserverOptions",
+    "ResizeObserverSize",
+    "WheelEvent",
+    "Window",
+    "console",
+] }
+
+[lints]
+workspace = true

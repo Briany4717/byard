@@ -357,9 +357,9 @@ fn preview_completion(doc: &Document, offset: usize) -> Option<Vec<CompletionIte
                 byard_compiler::preview::capability_methods(controller).unwrap_or_default();
             return Some(
                 methods
-                    .iter()
+                    .into_iter()
                     .map(|method| CompletionItem {
-                        label: (*method).to_string(),
+                        label: method.to_string(),
                         kind: Some(CompletionItemKind::METHOD),
                         detail: Some(format!("Method of the capability `{controller}`")),
                         ..Default::default()

@@ -89,7 +89,7 @@ fn glowjar_shows_the_frames_of_an_attached_app() {
     let (width, height) = (1600.0, 1200.0);
     let button = {
         let mut glow = Glow::start_in(&dir.join("probe"), &run, start(), width, height);
-        glow.wait_until("the tree", Duration::from_secs(10), |g| g.shows("item 1"));
+        glow.wait_until("the tree", Duration::from_secs(60), |g| g.shows("item 1"));
         let centre = |glow: &mut Glow, name: &str| {
             let found = glow.controls(|n| n.name.as_deref() == Some(name));
             let (_, at) = found.last().unwrap_or_else(|| panic!("no {name}")).clone();

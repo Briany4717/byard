@@ -306,11 +306,20 @@ impl Glow {
     /// left outstanding.
     pub fn answer_all(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(20);
+        // A stream may have something to say every time round, as the blink of
+        // a caret does on a machine slower than it, so silence is not needed
+        // for ever once every call is answered.
+        let mut answered = 0;
         loop {
             let applied = self.apply();
             let streams = self.streams + 2 * usize::from(self.canvas_shown());
-            if !applied && self.interp.outstanding_continuations() <= streams {
-                return;
+            if self.interp.outstanding_continuations() <= streams {
+                answered += 1;
+                if !applied || answered >= 5 {
+                    return;
+                }
+            } else {
+                answered = 0;
             }
             assert!(
                 Instant::now() < deadline,

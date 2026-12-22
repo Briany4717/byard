@@ -73,7 +73,7 @@ error[ArgumentTypeMismatch]: parameter `w` of view `Bar` is a `Int`, but this is
 
 ## ArityMismatch
 
-A built-in element received the wrong number of positional `(...)` content arguments.
+A built-in element received the wrong number of positional `(...)` content arguments, or a `fn`, a method or a call to a built-in capability (`http.get(url)`) the wrong number of arguments.
 
 ```byld,fails
 View Main() {
@@ -425,7 +425,7 @@ error[ContextFieldNeedsDefault]: field `current` of context `Tabs` needs a defau
 
 ## ControllerCallFailed
 
-A controller call failed and its call site wrote no `err` arm. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure.
+A controller call failed and its call site wrote no `err` arm, with an `ok` arm or with no arms at all. Write `err e => {}` when a failure does not matter. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure.
 
 ## DashOnFusedStroke
 
@@ -2322,7 +2322,7 @@ A selective import or qualified reference named a `View` the package does not ex
 
 ## UnknownMethod
 
-A method call named a method the receiver type does not have; the message suggests the closest one.
+A method call named a method the receiver type does not have; the message suggests the closest one. The handle of a built-in capability (`Http`, `Json`, `Store`, `System`) is checked too; the handle of an app's own controller is not, because its methods are Rust.
 
 ```byld,fails
 View Main() {

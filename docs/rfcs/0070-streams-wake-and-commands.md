@@ -7,6 +7,9 @@
 - **Depends on:** RFC-0004 (the tick, structural effects), RFC-0028 (controller
   calls, the continuation table, the io-result drain), RFC-0029 (the frame waker,
   wait mode), RFC-0039 (native views), RFC-0046 (idle wakes budget).
+- **Amended by:** [erratum `0028-erratum-calls-that-fail-and-start-order.md`](0028-erratum-calls-that-fail-and-start-order.md)
+  (streams start in order with the calls around them, `complete` is not for a stream, and a
+  call with no arms is not cancelled).
 - **Issues:** #579, #580, #581.
 
 > **Placement:** `docs/rfcs/0070-streams-wake-and-commands.md`

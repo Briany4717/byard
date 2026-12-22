@@ -94,8 +94,8 @@ impl KeyModifiers {
     /// managers, and, critically, a bare key *can* collide with text entry in
     /// the app under test while a `Mod+Shift` chord cannot (§Q1).
     #[must_use]
-    pub const fn mod_held(self) -> bool {
-        if cfg!(target_os = "macos") {
+    pub fn mod_held(self) -> bool {
+        if crate::keyboard::is_mac() {
             self.meta
         } else {
             self.ctrl
@@ -107,12 +107,12 @@ impl KeyModifiers {
     /// What a menu command is carried with when it is handed to a focused
     /// field as the editing key it means (RFC-0071 §3).
     #[must_use]
-    pub const fn default_shortcut() -> Self {
+    pub fn default_shortcut() -> Self {
         Self {
             shift: false,
-            ctrl: !cfg!(target_os = "macos"),
+            ctrl: !crate::keyboard::is_mac(),
             alt: false,
-            meta: cfg!(target_os = "macos"),
+            meta: crate::keyboard::is_mac(),
         }
     }
 
@@ -122,8 +122,8 @@ impl KeyModifiers {
     /// Not the same key as [`mod_held`](Self::mod_held) on macOS, where `Cmd`
     /// is the shortcut key and `Option` is the word key.
     #[must_use]
-    pub const fn word_held(self) -> bool {
-        if cfg!(target_os = "macos") {
+    pub fn word_held(self) -> bool {
+        if crate::keyboard::is_mac() {
             self.alt
         } else {
             self.ctrl
@@ -159,7 +159,7 @@ impl KeyModifiers {
                 "alt" | "option" => mods.alt = true,
                 "meta" | "cmd" | "command" | "super" | "win" => mods.meta = true,
                 "mod" => {
-                    if cfg!(target_os = "macos") {
+                    if crate::keyboard::is_mac() {
                         mods.meta = true;
                     } else {
                         mods.ctrl = true;
@@ -202,7 +202,7 @@ impl KeyModifiers {
 
     /// Whether this is the `Mod+Shift` prefix every dev chord uses.
     #[must_use]
-    pub const fn is_dev_chord(self) -> bool {
+    pub fn is_dev_chord(self) -> bool {
         self.mod_held() && self.shift
     }
 }
@@ -252,7 +252,7 @@ impl KeyChord {
         }
         if self.mods.alt {
             parts.push(
-                if cfg!(target_os = "macos") {
+                if crate::keyboard::is_mac() {
                     "Option"
                 } else {
                     "Alt"
@@ -265,7 +265,7 @@ impl KeyChord {
         }
         if self.mods.meta {
             parts.push(
-                if cfg!(target_os = "macos") {
+                if crate::keyboard::is_mac() {
                     "Cmd"
                 } else {
                     "Super"

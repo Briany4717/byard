@@ -215,7 +215,7 @@ impl FieldHandle {
             };
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
             // A shortcut's character is not text (`Ctrl+V` types no `v`).
-            if Keymap::HERE.is_shortcut(mods) {
+            if Keymap::here().is_shortcut(mods) {
                 return;
             }
             let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
@@ -251,7 +251,7 @@ impl FieldHandle {
             let outcome = self.edit(ctx, |state, value| {
                 let mut clipboard = self.clipboard.0.borrow_mut();
                 self.with_multi(|m| {
-                    state.on_key_in(value, key, mods, Keymap::HERE, &mut **clipboard, m)
+                    state.on_key_in(value, key, mods, Keymap::here(), &mut **clipboard, m)
                 })
             });
             self.write(ctx, &outcome);
@@ -269,7 +269,7 @@ impl FieldHandle {
             // Enter in a multiline field is a line break, not a submit; with
             // the shortcut modifier held it is the submit.
             if key.as_str() == "Enter"
-                && (self.geom.multi.is_none() || Keymap::HERE.is_shortcut(mods))
+                && (self.geom.multi.is_none() || Keymap::here().is_shortcut(mods))
             {
                 for action in &mut submit {
                     action(ctx, Some(&now));

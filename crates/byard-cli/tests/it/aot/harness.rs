@@ -270,7 +270,7 @@ impl Session {
     /// Focuses the field at `rect` and deletes all it holds, in one edit.
     pub(super) fn clear(&mut self, rect: Rect) {
         self.press(rect);
-        let mac = byard_core::edit::Keymap::HERE.mac;
+        let mac = byard_core::edit::Keymap::here().mac;
         let all = KeyModifiers {
             meta: mac,
             ctrl: !mac,

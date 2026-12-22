@@ -2636,7 +2636,7 @@ impl EventRouter {
         let claim = self.handlers[i].key_claim.clone();
         let claimed = match (kind, claim, payload) {
             (EventKind::KeyDown, KeyClaim::TextEditing, Some(Value::Str(key))) => {
-                crate::interp::edit::Keymap::HERE
+                crate::interp::edit::Keymap::here()
                     .editing_key(key, CURRENT_EVENT_MODS.with(std::cell::Cell::get))
                     .is_some()
             }

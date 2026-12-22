@@ -430,7 +430,7 @@ impl CodeHandle {
                 return;
             };
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
-            if Keymap::HERE.is_shortcut(mods) || self.read_only {
+            if Keymap::here().is_shortcut(mods) || self.read_only {
                 return;
             }
             // Tab, Enter and Backspace are keys; their characters are not text.
@@ -465,7 +465,7 @@ impl CodeHandle {
                     if read_only && edits(key, mods) {
                         return Outcome::None;
                     }
-                    b.key(key, mods, Keymap::HERE, &mut **clipboard, now, page)
+                    b.key(key, mods, Keymap::here(), &mut **clipboard, now, page)
                 });
                 drop(clipboard);
                 self.blink(outcome);
@@ -537,7 +537,7 @@ impl CodeHandle {
                 .doc
                 .update_in_view(|b| b.press(pos, mods.shift, clicks));
             self.blink(outcome.or_moved());
-            if Keymap::HERE.is_shortcut(mods) && !mods.shift && !in_gutter {
+            if Keymap::here().is_shortcut(mods) && !mods.shift && !in_gutter {
                 let value = self.doc.read(|b| {
                     let line = b.text().line(pos.line);
                     record(&[
@@ -735,7 +735,7 @@ impl Outcome {
 fn edits(key: &str, mods: KeyModifiers) -> bool {
     match key {
         "Backspace" | "Delete" | "Enter" | "Tab" => true,
-        _ if Keymap::HERE.is_shortcut(mods) => {
+        _ if Keymap::here().is_shortcut(mods) => {
             matches!(key.to_ascii_lowercase().as_str(), "x" | "v" | "z" | "y")
         }
         _ => false,
@@ -1389,7 +1389,7 @@ impl Interpreter {
         );
         let filter: KeyFilter = Rc::new(move |key, mods| {
             !(completing && COMPLETION_KEYS.contains(&key))
-                && Buffer::claims(key, mods, Keymap::HERE)
+                && Buffer::claims(key, mods, Keymap::here())
         });
         self.router
             .on_filtered_key(idx, hit_rect, filter, handle.clone().key_down(keys));

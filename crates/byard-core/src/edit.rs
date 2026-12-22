@@ -346,10 +346,13 @@ pub struct Keymap {
 }
 
 impl Keymap {
-    /// This build's platform.
-    pub const HERE: Self = Self {
-        mac: cfg!(target_os = "macos"),
-    };
+    /// The keyboard in front of the user.
+    #[must_use]
+    pub fn here() -> Self {
+        Self {
+            mac: crate::keyboard::is_mac(),
+        }
+    }
 
     /// Whether the shortcut modifier is held (`Cmd` on macOS, `Ctrl` elsewhere).
     #[must_use]

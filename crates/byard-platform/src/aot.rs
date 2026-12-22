@@ -1386,7 +1386,7 @@ impl<V: View> Runtime<V> {
         }) else {
             return;
         };
-        if key == "Enter" && !Keymap::HERE.is_shortcut(mods) {
+        if key == "Enter" && !Keymap::here().is_shortcut(mods) {
             self.send_input(Input::Submit { control });
             return;
         }
@@ -1394,7 +1394,14 @@ impl<V: View> Runtime<V> {
             let state = self.edit.state(elem);
             state.multiline = false;
             state.sync(current);
-            state.on_key_in(current, key, mods, Keymap::HERE, &mut *self.clipboard, None)
+            state.on_key_in(
+                current,
+                key,
+                mods,
+                Keymap::here(),
+                &mut *self.clipboard,
+                None,
+            )
         };
         self.edit.note(&outcome);
         match outcome {
@@ -1612,7 +1619,7 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::TextInput => {
-                if Keymap::HERE.is_shortcut(event.mods) {
+                if Keymap::here().is_shortcut(event.mods) {
                     return;
                 }
                 if let (Some(FocusTarget::Control(control)), Some(InputPayload::Key(text))) =
@@ -2360,7 +2367,7 @@ mod tests {
         assert_eq!(runtime.view.text, "ello worl");
 
         // Select all, copy, end, paste
-        let shortcut = if Keymap::HERE.mac {
+        let shortcut = if Keymap::here().mac {
             KeyModifiers {
                 meta: true,
                 ..KeyModifiers::default()

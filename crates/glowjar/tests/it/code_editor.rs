@@ -232,7 +232,7 @@ fn the_language_server_marks_completes_and_reformats_the_code() {
     .unwrap();
     // A server for the project whose editor has nothing open: the file is
     // Glowjar's to edit, and its text goes to the server.
-    let lsp = scratch("code-language").join("run").join("lsp");
+    let lsp = scratch("code-language").join("r").join("l");
     let mut server = FakeServer::start(&lsp, &[root.as_path()], editor(), Vec::new()).unwrap();
     let link = Arc::new(EditorLink::start_in(Some(lsp)).unwrap());
     let mut glow = open_linked("code-language", &root, "src/main.byd", "code", Some(link));

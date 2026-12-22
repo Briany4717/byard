@@ -439,7 +439,7 @@ fn with_no_editors_server_glowjar_starts_its_own_and_gives_way_to_one() {
     };
     let mut scene = Scene::new("own");
     // The server writes its file in `byard/lsp` under its runtime folder.
-    scene.lsp = scene.root.parent().unwrap().join("byard").join("lsp");
+    scene.lsp = scene.lsp.with_file_name("byard").join("lsp");
     let link = EditorLink::start_in(Some(scene.lsp.clone())).unwrap();
     link.serve_language_with(program);
     link.follow(&scene.root);

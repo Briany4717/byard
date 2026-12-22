@@ -71,6 +71,13 @@ impl<R: LogicRuntime + ?Sized> LogicLoop<R> {
         &self.runtime
     }
 
+    /// The program, for a host that turns its loop: what it changes shows with
+    /// the next [`step`](Self::step).
+    #[must_use]
+    pub fn runtime_mut(&mut self) -> &mut R {
+        &mut self.runtime
+    }
+
     /// Whether another step now would give the frame already published:
     /// nothing is queued and the program is [at rest](LogicRuntime::at_rest).
     /// If so, how long it may sleep before it looks at what does not signal.
@@ -317,6 +324,20 @@ mod tests {
         assert_eq!(taken(&draws), 1, "the frame it stopped in");
         assert!(logic.at_rest().is_some());
         assert_eq!(taken(&steps), 0);
+    }
+
+    /// A host that turns the loop draws what it published, and that is no
+    /// news: a step for each frame drawn would be a second one laid out for
+    /// every change, that shows nothing.
+    #[test]
+    fn drawing_a_frame_asks_for_no_step() {
+        let (relay, mut logic, steps, _) = looped();
+        logic.step();
+        taken(&steps);
+        let version = relay.current().unwrap().version();
+        relay.mark_rendered(version);
+        assert_eq!(taken(&steps), 0);
+        assert!(logic.at_rest().is_some());
     }
 
     /// A reply from the pool wakes the loop as input does, and is applied in

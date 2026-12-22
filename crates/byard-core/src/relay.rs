@@ -226,12 +226,18 @@ impl std::fmt::Debug for IdleGate {
 }
 
 impl IdleGate {
-    /// Records that work is queued and wakes a parked logic thread.
-    fn signal(&self) {
+    /// Wakes a parked logic thread. A host that turns the loop itself hears
+    /// nothing: this is for what it did, drawing a frame, and so knows.
+    fn unpark(&self) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         *pending = true;
         drop(pending);
         self.woken.notify_all();
+    }
+
+    /// Records that work is queued and wakes whoever turns the loop.
+    fn signal(&self) {
+        self.unpark();
         if let Some(waker) = self.waker.get() {
             waker();
         }
@@ -1041,7 +1047,7 @@ impl Relay {
         slot.rendered_version.fetch_max(version, Ordering::Relaxed);
         // An animating logic thread waits for its frame to be drawn before
         // computing the next one: this is the frame it waits for.
-        self.idle.signal();
+        self.idle.unpark();
     }
 
     /// Returns a clone of the current latest frame, or `None` if nothing

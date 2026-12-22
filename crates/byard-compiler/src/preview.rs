@@ -194,8 +194,9 @@ pub fn controllers(views: &[ViewDecl], records: &[RecordDecl]) -> Vec<Symbol> {
 /// are not known to the compiler, so an answer to one is not checked by
 /// method.
 #[must_use]
-pub fn capability_methods(name: &str) -> Option<&'static [&'static str]> {
-    byard_core::cap::methods_of(name)
+pub fn capability_methods(name: &str) -> Option<Vec<&'static str>> {
+    let methods = byard_core::cap::methods_of(name);
+    (!methods.is_empty()).then(|| methods.iter().map(|m| m.name).collect())
 }
 
 /// The file a picture of the preview at `address` is written to, under the
@@ -288,7 +289,7 @@ mod tests {
         assert_eq!(capability_methods("Feed"), None);
         assert_eq!(
             capability_methods("Store"),
-            Some(&["get", "set", "remove", "keys"][..])
+            Some(vec!["get", "set", "remove", "keys"])
         );
     }
 

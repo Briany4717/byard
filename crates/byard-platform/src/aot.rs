@@ -1876,6 +1876,7 @@ impl<V: View> LogicRuntime for Runtime<V> {
         let Some(update) = self.view.advance(ms) else {
             return false;
         };
+        Self::report_overflow(update.overflow);
         if update.changed {
             self.dirty = true;
         }

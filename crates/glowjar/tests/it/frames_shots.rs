@@ -16,11 +16,18 @@ use crate::common::{Glow, InspectedApp, SHOP, run_dir, scratch};
 /// What the app sends once Glowjar watches: a minute of readings at four a
 /// second, each with fifteen frames of 2.4 to 4 ms and a stutter of 31 ms
 /// at the 41st second, then a reload and a fault.
-fn feed(app: &InspectedApp) {
+fn feed(app: &InspectedApp) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (stop, stopped) = std::sync::mpsc::channel();
     let channel = Arc::clone(&app.channel);
-    std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
         while !channel.telemetry().is_watched() {
-            std::thread::sleep(Duration::from_millis(5));
+            // The shot may end before a GPU or an attachment is available.
+            if !matches!(
+                stopped.recv_timeout(Duration::from_millis(5)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
         }
         for n in 0..240u64 {
             let mut frames = FrameTimes::default();
@@ -75,10 +82,12 @@ fn feed(app: &InspectedApp) {
             }),
         })));
     });
+    (stop, worker)
 }
 
 #[test]
 fn glowjar_shows_the_frames_of_an_attached_app() {
+    let _gpu = crate::common::shot_turn();
     let dir = scratch("shot-frames");
     let run = run_dir("shot-frames");
     let app = InspectedApp::start(&run, "shop", SHOP, 1100.0, 720.0);
@@ -97,21 +106,25 @@ fn glowjar_shows_the_frames_of_an_attached_app() {
         };
         centre(&mut glow, "Show the frames")
     };
-    feed(&app);
+    let (stop, worker) = feed(&app);
     let jar = Glowjar::with_source(
         dir.join("data"),
         Arc::new(DiscoverySource::at(&run)),
         start(),
     );
     let png = dir.join("glowjar-frames.png");
+    let tree = dir.join("frames.txt");
     let res = glowjar::with(jar).size(1600, 1200).shot(
         &png,
         &Shot::after(4000)
             .wait(3000)
             .tap(button.0, button.1)
             .wait(3000)
+            .access(&tree)
             .scale(2.0),
     );
+    drop(stop);
+    worker.join().unwrap();
     if let Err(ByardError::Platform(msg)) = &res {
         if msg.starts_with("no GPU") {
             println!("skipped: {msg}");
@@ -119,6 +132,11 @@ fn glowjar_shows_the_frames_of_an_attached_app() {
         }
     }
     res.unwrap();
+    // The probe and the picture attach independently. Check what the
+    // picture itself received, down to the last event of the feed.
+    let pane = std::fs::read_to_string(tree).unwrap();
+    assert!(pane.contains("reload Reloaded"), "{pane}");
+    assert!(pane.contains("answers 0"), "{pane}");
     let img = image::open(&png).unwrap();
     assert_eq!((img.width(), img.height()), (3200, 2400));
     if let Some(keep) = std::env::var_os("GLOWJAR_SHOTS") {

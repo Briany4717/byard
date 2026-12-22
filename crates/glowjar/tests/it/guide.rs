@@ -121,6 +121,7 @@ fn taken(res: Result<(), ByardError>) -> bool {
 
 #[test]
 fn the_chapter_shows_glowjar_drawing_its_sample_on_the_canvas() {
+    let _gpu = crate::common::shot_turn();
     let root = project("guide-canvas");
     let png = scratch("guide-canvas").join("canvas.png");
     if !shoot(&root, "src/main.byd", "design", &png, SIZE, 2500) {
@@ -131,6 +132,7 @@ fn the_chapter_shows_glowjar_drawing_its_sample_on_the_canvas() {
 
 #[test]
 fn the_chapter_shows_glowjar_attached_to_its_sample() {
+    let _gpu = crate::common::shot_turn();
     let dir = scratch("guide-live");
     let run = run_dir("guide-live");
     let app = InspectedApp::start(&run, "badge", &sample(), 640.0, 400.0);

@@ -47,6 +47,30 @@ impl Project {
     }
 }
 
+impl Project {
+    /// Builds `module` with `host` and runs it, for a host that does the
+    /// checking itself.
+    fn run(&self, module: &[u8], host: &str) {
+        fs::write(self.0.join("native.rs"), module).unwrap();
+        fs::write(self.0.join("main.rs"), host).unwrap();
+        let exe = self
+            .0
+            .join(format!("checked{}", std::env::consts::EXE_SUFFIX));
+        let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition=2024", "-Dwarnings"])
+            .arg(self.0.join("main.rs"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{stderr}");
+        let ran = Command::new(exe).output().unwrap();
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{stderr}");
+    }
+}
+
 impl Drop for Project {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -1390,7 +1414,7 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "View Main() { var xs = [1, 2, 3]\nColumn { Text(\"{xs.map(x => x + 1)}\") } }",
+        "View Main() { var xs = [1, 2, 3]\nColumn { Text(\"{xs.chunk(2).len}\") } }",
         "error[aot]",
     ),
     (
@@ -3883,13 +3907,14 @@ View Main() {
     var items = [{ gap: 5 }]
     Column {
         for kit in items key kit.gap { Text("{kit.gap}") }
+        Text("{items.map(kit => kit.gap).sum()}")
         Button("Go") => items = []
     }
 }
 "#,
     )
     .unwrap();
-    assert_eq!(interpreted(&project.0, 1, false, &[]), "5\nGo\n");
+    assert_eq!(interpreted(&project.0, 1, false, &[]), "5\n5\nGo\n");
     let output = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
         .args(["build", "--emit-rust"])
         .arg(&project.0)
@@ -3917,6 +3942,373 @@ fn main() {
 }
 "#;
 
+const LAMBDA_KINDS: &str = r#"
+enum Mood { calm, happy, angry }
+enum Load { idle, failed(message: Str, code: Int) }
+type Item = { id: Int, name: Str, price: Float, mood: Mood }
+let LIMIT = 2
+let NAMES = ["x", "yy", "zzz"]
+fn double(x: Int) -> Int => x * 2
+fn longer(s: Str, part: Str) -> Bool => s.contains(part)
+View Main() {
+    var n = 1
+    var xs = [3, 1, 2, 3]
+    var fs: List<Float> = [2.5, 1.0, 4.25]
+    var bs = [true, false, true]
+    var ss = ["pear", "fig", "apple"]
+    var ms: List<Mood> = [Mood.happy, Mood.calm, Mood.angry]
+    var ls: List<Load> = [Load.idle, Load.failed(message: "off", code: 3)]
+    var os: List<Int?> = [1, false ? 2 : none, 3]
+    var items: List<Item> = [{ id: 1, name: "b", price: 2.5, mood: Mood.happy }, { id: 2, name: "a", price: 1.5, mood: Mood.calm }]
+    Column {
+        Text("{n}")
+        Button("Go") => { n += 1
+            xs = xs.map(x => x + n)
+            items = items.map(i => i.id == 1 ? { ..i, price: i.price + 1.0 } : i)
+            ss = ss.filter(s => s != "fig").push("kiwi")
+            ms = ms.sortBy(m => m)
+            os = os.map(o => (o ?? n) + 1)
+        }
+        Text("int {xs.map(x => x * 2)} {xs.map(x => x + n).sum()} {xs.filter(x => x > LIMIT).len} {xs.map(x => double(x)).join(\"-\")}")
+        Text("float {fs.map(x => x * 2.0).join(\"-\")} {fs.filter(x => x > 2.0).sum()} {fs.sortBy(x => 0.0 - x).join(\"-\")} {xs.map(x => x * 0.5).sum()} {xs.map(x => x.toFloat() / 2).join(\"/\")}")
+        Text("bool {bs.map(b => !b).join(\"-\")} {bs.filter(b => b).len} {bs.any(b => b)} {bs.all(b => b)} {bs.count(b => b)} {bs.sortBy(b => b).join(\"-\")}")
+        Text("str {ss.map(s => s + \"!\").join(\"-\")} {ss.filter(s => longer(s, \"e\")).join(\"-\")} {ss.sortBy(s => s).join(\"-\")} {ss.sortBy(s => s.contains(\"p\") ? 1 : 0).join(\"-\")} {ss.map(s => s.contains(\"a\") ? 1 : 0).sum()}")
+        Text("enum {ms.map(m => m == Mood.happy ? 1 : 0).sum()} {ms.filter(m => m != Mood.calm).len} {ms.map(m => m).len} {ms.sortBy(m => m).map(m => match m { .calm => \"c\", .happy => \"h\", .angry => \"a\" }).join(\"-\")} {xs.map(x => x > 2 ? Mood.happy : Mood.calm).count(m => m == Mood.calm)}")
+        Text("load {ls.map(l => match l { .idle => \"idle\", .failed(m, c) => \"{m} {c + n}\" }).join(\"-\")} {ls.count(l => l == Load.idle)}")
+        Text("opt {os.map(o => o ?? 9).sum()} {os.filter((o: Int?) => o != none).len} {os.map(o => o)} {xs.map(x => x > 2 ? x : none).filter((o: Int?) => o == none).len}")
+        Text("rec {items.map(i => i.name).join(\"-\")} {items.map(i => i.price).sum()} {items.filter(i => i.mood == Mood.calm).map(i => i.name).join(\"-\")} {items.sortBy(i => i.name).map(i => i.id).join(\"-\")} {items.sortBy(i => i.price).map(i => i.id).join(\"-\")}")
+        Text("made {xs.map(x => { id: x, name: \"n{x}\", price: 1.5, mood: Mood.calm }).map(i => i.name).join(\"-\")}")
+        Text("find {xs.find(x => x > 2) ?? 0} {xs.find(x => x > 100) ?? 0} {ss.find(s => s.contains(\"l\")) ?? \"none\"} {ss.find(s => s == \"zz\") ?? \"-\"} {items.find(i => i.id == 2)?.name ?? \"?\"}")
+        Text("find {fs.find(x => x > 2.6) ?? 0.0} {bs.find(b => !b) ?? true} {ms.find(m => m != Mood.calm) == Mood.happy} {os.find((o: Int?) => o != none) ?? 0} {ls.filter(l => l != Load.idle).find(l => true) == Load.idle}")
+        Text("fold {xs.reduce(0, (acc, x) => acc + x)} {ss.reduce(\"\", (acc, s) => acc + s)} {xs.reduce(1.0, (acc, x) => acc * x)} {bs.reduce(true, (acc, b) => acc && b)} {xs.reduce(n, (a, x) => a > x ? a : x)}")
+        Text("flat {xs.flatMap(x => [x, x * 10]).join(\"-\")} {ss.flatMap(s => [s, s + \"!\"]).join(\"-\")} {xs.flatMap(x => x + 1).join(\"-\")} {xs.flatMap(x => NAMES).len}")
+        Text("nest {xs.map(x => xs.filter(y => y < x).len).join(\"-\")} {NAMES.map(a => ss.map(b => a + b).join(\"+\")).join(\"|\")} {xs.map(x => [10, 20].map(x => x + 1).sum()).join(\"-\")}")
+        Text("const {NAMES.map(s => s + s).join(\"-\")} {NAMES.filter(s => s > \"x\").join(\"-\")} {[1, 2, 3].map(x => x + LIMIT).join(\"-\")}")
+    }
+}
+"#;
+
+#[test]
+fn lambda_list_methods_match_over_every_element_kind() {
+    parity("lambda-kinds", LAMBDA_KINDS, LABELS_HOST);
+}
+
+const LAMBDA_PLACES: &str = r#"
+type Todo = { id: Int, title: Str, done: Bool, tags: List<Str> }
+let BIG = 9223372036854775807
+fn doubled(xs: List<Int>) -> List<Int> => xs.map(x => x * 2)
+fn total(xs: List<Int>, from: Int) -> Int => xs.filter(x => x >= from).reduce(0, (acc, x) => acc + x)
+fn titles(todos: List<Todo>) -> Str => todos.map(t => t.title).join("+")
+fn pick(todos: List<Todo>, id: Int) -> Todo? => todos.find(t => t.id == id)
+View Main() {
+    var n = 0
+    var x = 100
+    var xs = [3, 1, 2]
+    var todos: List<Todo> = [
+        { id: 1, title: "a", done: false, tags: ["x", "y"] },
+        { id: 2, title: "b", done: true, tags: [] },
+        { id: 3, title: "c", done: false, tags: ["z"] }
+    ]
+    let open = todos.filter(t => !t.done)
+    Column {
+        Text("{n}")
+        Button("Go") => {
+            let step = n + 1
+            n = step
+            xs = xs.map(v => v + step).filter(v => v % 2 == 0 || v > 3).push(step)
+            todos = todos.map(t => t.id == step ? { ..t, done: !t.done, tags: t.tags.push("{step}") } : t)
+            if xs.any(v => v == 4) { x = xs.count(v => v > 2) }
+        }
+        Text("shadow {xs.map(x => x + 1).join(\"-\")} {x} {xs.map(n => n).sum()} {n}")
+        Text("{doubled(xs).join(\"-\")} {total(xs.map(v => v * 3), 6)} {titles(open)} {pick(todos, 2)?.title ?? \"none\"} {titles(todos.filter(t => t.done))}")
+        Text("chain {xs.filter(v => v > 1).map(v => v * 10).len} {xs.filter(v => v > 1).map(v => v * 10).filter(v => v < 40).first() ?? 0} {xs.map(v => v * 2)[1]} {xs.map(v => v * 2)[50]}")
+        when open.len > 1 && open.all(t => t.id > 0) { Text("many {open.len}") } else { Text("few {open.len}") }
+        when xs.any(v => v > 3) { Text("some big") }
+        for t in todos.filter(t => !t.done).sortBy(t => 0 - t.id) key t.id {
+            TodoRow(t, factor: t.tags.count(g => g != "x"), all: xs.map(v => v + t.id))
+        }
+        for i, v in xs.map(v => v * 100 + v) key v { Text("{i}={v}") }
+        for t in todos key t.id {
+            for g in t.tags.map(g => g + t.title) key g { Text("tag {g} {t.tags.filter(o => o + t.title == g).len}") }
+        }
+        Count("done", n: todos.filter(t => t.done).len)
+        Text("fault {xs.map(v => v + BIG).join(\"/\")} {xs.map(v => v * BIG).sum()} {xs.map(v => v / 0).join(\"/\")} {xs.map(v => v % 0).sum()} {xs.map(v => xs[v] ?? -1).join(\"/\")} {xs.reduce(BIG, (a, v) => a + v)} {xs.map(v => BIG).sum()} {xs.map(v => 0 - BIG - 2).sum()}")
+        Text("nest {xs.map(a => xs.map(b => a * b + n).filter(b => b > a).len).join(\"-\")} {xs.map(x => xs.reduce(x, (x, y) => x * 2 + y)).join(\"-\")} {todos.map(t => t.tags.map(g => \"{t.id}{g}{n}\").join(\"\")).join(\",\")}")
+        Text("empty {xs.filter(v => v > 1000).map(v => v * 2).sum()} {xs.filter(v => v > 1000).all(v => v > 1)} {xs.filter(v => v > 1000).any(v => v > 1)} {xs.filter(v => v > 1000).max() ?? 7} {xs.filter(v => v > 1000).reduce(5, (a, v) => a + v)}")
+        Text("text {todos.map(t => t.done ? \"[x]\" : \"[ ]\").join(\"\")} {xs.map(v => \"{v:05}\").join(\"|\")}")
+        Text(xs.map(v => "{v}").join(", "))
+    }
+}
+View TodoRow(todo: Todo, factor: Int, all: List<Int>) {
+    var seen = 1
+    Text("row {todo.title} {todo.tags.filter(t => t != \"x\").len} {all.map(a => a * factor + seen).sum()}")
+}
+View Count(label: Str, n: Int) { Text("{label}:{n}") }
+"#;
+
+#[test]
+fn lambda_list_methods_match_in_text_conditions_loops_and_arguments() {
+    parity("lambda-places", LAMBDA_PLACES, LABELS_HOST);
+}
+
+const LAMBDA_ACTIONS: &str = r#"
+type Item = { id: Int, count: Int, tags: List<Str> }
+enum Mood { calm, happy }
+let MAX = 9223372036854775807
+View Main() {
+    var n = 0
+    var total = 0
+    var xs = [3, 1, 2]
+    var fs: List<Float> = [3, 1.5]
+    var ys: List<Float> = []
+    var picked: Int? = none
+    var best: Item? = none
+    var moods: List<Mood> = [Mood.calm]
+    var log = ""
+    var items: List<Item> = [{ id: 1, count: 0, tags: ["a"] }, { id: 2, count: 5, tags: [] }]
+    var seeded = [1, 2, 3].map(x => x * x).sum()
+    let avg: Float = fs.reduce(0, (a, f) => a + f)
+    let t: Float = fs.find(f => f > 2.0) ?? 0
+    let kept = fs.reduce(0.0, (a, f) => a + f)
+    Column {
+        Text("{n}")
+        Button("Go") => {
+            n += xs.filter(x => x > 1).len
+            total += xs.map(x => x + MAX).sum()
+            let big = xs.filter(x => x >= 2)
+            xs[xs.count(x => x > 1)] = 5
+            xs[0] = xs.reduce(0, (a, b) => a + b)
+            items[0].count = items.map(i => i.count).sum() + 1
+            items = items.map(i => { ..i, tags: i.tags.map(t => t + "!").push("n") })
+            items = items.push({ id: (items.map(i => i.id).max() ?? 0) + 1, count: big.len, tags: big.map(b => "{b}") })
+            picked = xs.find(x => x == 5)
+            best = items.sortBy(i => 0 - i.count).first()
+            moods = xs.map(x => x > 2 ? Mood.happy : Mood.calm)
+            ys = xs.map(x => x)
+            fs = fs.map(f => f * 2).push(n)
+            if xs.any(x => x == 5) && !items.all(i => i.count > 100) {
+                log = xs.map(x => "{x}").join(",") + "/" + log
+            } else { log = "no" }
+        }
+        Text("{n} {total} {xs.map(x => \"{x}\").join(\" \")} {picked ?? -1} {best?.id ?? -1} {seeded} {log}")
+        Text("{items.map(i => \"{i.id}:{i.count}:{i.tags.join(\"|\")}\").join(\" \")} {moods.count(m => m == Mood.happy)}")
+        Text("{avg / 2} {t / 2} {kept / 2} {ys.map(y => y / 2).join(\" \")} {fs.map(f => f / 2).join(\" \")}")
+        when let b = items.find(i => i.count > 2) { Text("found {b.id} {b.tags.map(t => t + \"{b.id}\").join(\"\")}") }
+        for i, it in items.filter(i => i.count > 0) key it.id {
+            Text("{i} {it.id} {it.tags.any(t => t == \"5\")}")
+            Editor(i, bind rows: items)
+        }
+        Panel2(values: xs.filter(x => x > 1), f: xs.map(x => x * 0.5).sum())
+    }
+}
+View Editor(i: Int, bind rows: List<Item>) {
+    var opened = rows.filter(r => r.count > 1).len
+    on mount => opened += rows.map(r => r.id).sum()
+    Text("ed {i} {opened} {rows.filter(r => r.id != i).len}")
+}
+View Panel2(values: List<Int>, f: Float) {
+    let doubled = values.map(v => v * 2)
+    Text("{doubled.join(\"-\")} {f / 2} {values.map(v => v * f).join(\"_\")}")
+}
+"#;
+
+#[test]
+fn lambda_list_methods_match_inside_actions_and_bindings() {
+    parity("lambda-actions", LAMBDA_ACTIONS, LABELS_HOST);
+}
+
+const LAMBDA_NAMES: &str = r#"
+enum Load { idle, failed(message: Str) }
+type Pair = { left: Int, right: Int }
+let limit = 2
+fn over(x: Int, limit: Int) -> Bool => x > limit
+View Main() {
+    var n = 0
+    var x = 10
+    var loads: List<Load> = [Load.idle, Load.failed(message: "off")]
+    var pairs = [{ left: 1, right: 2 }, { left: 3, right: 4 }]
+    var marks = ["a", "b"]
+    Column {
+        Text("{n}")
+        Button("Go") => {
+            let x = n + 1
+            n = [1, 2].map(x => x * 2).sum() + x
+            marks = marks.map(n => n + "{x}")
+        }
+        Text("{pairs.map(x => x.left).join(\"-\")} {x} {pairs.map(n => n.right).join(\"-\")} {n}")
+        Text("{loads.map(it => match it { .failed(it) => it, .idle => \"idle\" }).join(\",\")}")
+        Text("{loads.map(it => match it { .failed(it) => marks.map(m => it + m).join(\"/\"), .idle => \"-\" }).join(\",\")}")
+        Text("{marks.map(m => loads.map(it => match it { .failed(m) => m, .idle => m }).join(\"/\")).join(\",\")}")
+        Text("{[1, 2].map(x => [10, 20].map(x => x + 1).join(\"-\")).join(\",\")}")
+        Text("{[1, 2, 3].map(limit => over(limit, 1) ? limit : 0).join(\"-\")} {[1, 2, 3].filter(x => over(x, limit)).len}")
+        Text("{[1, 2].map(m => [1, 2, 3].reduce(m, (m, x) => m * 10 + x)).join(\"-\")}")
+        Text("{[1, 2].filter(a => a > 1).filter(b => b < 3).map(c => c + x).join(\"-\")}")
+        for x in marks.map(x => x + "{n}") key x { Text("{x} {marks.filter(m => x.contains(m)).len}") }
+    }
+}
+"#;
+
+#[test]
+fn a_lambda_parameter_hides_outer_names_and_is_hidden_by_inner_ones() {
+    parity("lambda-names", LAMBDA_NAMES, LABELS_HOST);
+}
+
+#[test]
+fn an_overflow_is_reported_for_a_list_method_as_for_any_other_value() {
+    let source = r#"
+let BIG = 9223372036854775807
+View Main() {
+    var plain = 1
+    var mapped = 1
+    var total = 1
+    var xs = [1, 2]
+    Column {
+        Text("{plain} {mapped} {total}")
+        Button("Plain") => plain = (xs[0] ?? 0) + BIG
+        Button("Mapped") => mapped = xs.map(x => x + BIG).first() ?? 0
+        Button("Total") => total += xs.map(x => x * BIG).max() ?? 0
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let plain = view.tap(0).unwrap();
+    let mapped = view.tap(1).unwrap();
+    let total = view.tap(2).unwrap();
+    assert_eq!(plain.overflow.is_some(), mapped.overflow.is_some());
+    assert!(total.overflow.is_some());
+    view.visit(|node| if let Node::Text { label, .. } = node {
+        let label = label.to_string();
+        let shown: Vec<_> = label.split(' ').collect();
+        assert_eq!(shown[0], shown[1], "{label}");
+    });
+}
+"#;
+    let project = Project::new("lambda-overflow");
+    for edition in ["2026", "2027"] {
+        let module = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&module.stderr);
+        assert!(module.status.success(), "{stderr}");
+        project.run(&module.stdout, host);
+    }
+}
+
+#[test]
+fn list_methods_with_lambdas_copy_nothing_they_only_read() {
+    let source = r#"
+type Todo = { id: Int, title: Str, done: Bool }
+View Main() {
+    var todos: List<Todo> = [{ id: 1, title: "a", done: false }]
+    Column {
+        Text("{todos.filter(t => !t.done).len} {todos.any(t => t.done)} {todos.all(t => t.done)}")
+        Text("{todos.count(t => t.title == \"a\")} {todos.filter(t => t.done).map(t => t.id).sum()}")
+        Text("{todos.filter(t => t.id > 0).reduce(0, (sum, t) => sum + t.id)}")
+        Button("Go") => todos = []
+    }
+}
+"#;
+    let project = Project::new("lambda-in-place");
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let module = String::from_utf8_lossy(&output.stdout);
+        let labels: Vec<&str> = module
+            .lines()
+            .filter(|line| line.contains("Node::Text") && line.contains("_xs.iter()"))
+            .collect();
+        assert_eq!(labels.len(), 3, "{module}");
+        for label in labels {
+            assert!(!label.contains("byld_copy"), "{label}");
+            assert!(!label.contains("byld_filter"), "{label}");
+            assert!(!label.contains("clone"), "{label}");
+        }
+    }
+}
+
+/// The part of `View Main` a refused program is about, and what refuses it.
+const LAMBDA_REJECTIONS: &[(&str, &str)] = &[
+    (r#"Text("{apply(xs, x => x + 1)}")"#, "error[aot]"),
+    (
+        "Button(\"b\") => {\n let f = (x: Int) => x + 1\n n = 1\n }",
+        "error[aot]: a lambda is only supported in a list method",
+    ),
+    (
+        r#"Text("{xs.map(x => { n = x }).len}")"#,
+        "error[EffectInPureLambda]",
+    ),
+    (
+        r#"Button("b") => xs = xs.map(x => n++)"#,
+        "error[EffectInPureLambda]",
+    ),
+    (
+        r#"Text("{xs.groupBy(x => x % 2).len}")"#,
+        "error[aot]: groupBy",
+    ),
+    (
+        r#"Text("{xs.enumerate().map(e => e.item).len}")"#,
+        "error[aot]",
+    ),
+    (
+        r#"Text("{xs.zip(xs).map(e => e.first).len}")"#,
+        "error[aot]",
+    ),
+    (r#"Text("{xs.chunk(2).map(e => e.len).len}")"#, "error[aot]"),
+    (r#"Text("{xs.map(twice).len}")"#, "error[aot]"),
+    (
+        r#"Text("{xs.map(x => [x]).len}")"#,
+        "error[aot]: nested lists",
+    ),
+    (r#"Text("{xs.map(x => none).len}")"#, "error[aot]"),
+    (
+        r#"Text("{xs.sortBy(x => x > 1 ? x : none).len}")"#,
+        "error[aot]: sortBy needs a key",
+    ),
+    (
+        r#"Text("{loads.sortBy(l => l).len}")"#,
+        "error[aot]: sortBy cannot order",
+    ),
+    (
+        r#"Text("{xs.reduce(\"\", (acc, x) => x)}")"#,
+        "error[aot]: the lambda of reduce",
+    ),
+    (
+        r#"Text("{xs.reduce(none, (acc, x) => x)}")"#,
+        "error[aot]: the lambda of reduce",
+    ),
+];
+
+#[test]
+fn rejects_lambdas_the_native_backend_cannot_match() {
+    let project = Project::new("lambda-rejections");
+    for edition in ["2026", "2027"] {
+        for (member, expected) in LAMBDA_REJECTIONS {
+            let source = format!(
+                r"enum Load {{ idle, failed(message: Str) }}
+fn apply(xs: List<Int>, f: Fn(Int) -> Int) -> Int => f(xs[0])
+fn twice(x: Int) -> Int => x * 2
+View Main() {{
+    var n = 0
+    var xs = [3, 1, 2]
+    var loads: List<Load> = [Load.idle]
+    Column {{
+        {member}
+    }}
+}}
+"
+            );
+            let output = project.emit(edition, &source);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{member}");
+            assert!(output.stdout.is_empty(), "{member}");
+            assert!(stderr.contains(expected), "{member}\n{stderr}");
+        }
+    }
+}
+
 const DECIMALS: &str = r#"
 type Item = { id: Int, price: Float }
 let FIXED: List<Float> = [3, 5]
@@ -3925,6 +4317,10 @@ View Main() {
     var xs: List<Float> = [3]
     var items: List<Item> = [{ id: 1, price: 3 }]
     let top: Float = xs.max() ?? 0
+    let whole: Float = xs.reduce(0, (a, x) => a + x)
+    let found: Float = xs.find(x => x > 0.0) ?? 0
+    let kept = xs.reduce(0.0, (a, x) => a + x)
+    let shares = xs.map(x => x / 2)
     Column {
         Text("{n}")
         Button("Go") => {
@@ -3935,6 +4331,11 @@ View Main() {
         Text("{top / 2} {FIXED[0] / 2} {FIXED.max() / 2.0}")
         for item in items key item.id { Text("{item.price / 2}") }
         Text("{(xs.max() ?? 0) / 2.0} {(xs.max() ?? 0) + 1} {xs.max() - 1.5} {(xs.last() ?? 0) / 2}")
+        Text("{whole / 2} {found / 2} {kept / 2} {shares.join(\"-\")}")
+        Text("{FIXED.map(x => x / 2).join(\"-\")} {FIXED.reduce(1.0, (a, x) => a / x)} {FIXED.reduce(1, (a, x) => a / x)}")
+        Text("{items.map(i => i.price / 2).join(\"-\")} {items.reduce(0.0, (a, i) => a + i.price) / 2}")
+        Text("{(xs.find(x => x > 0.0) ?? 0) * 0.5} {xs.map(x => x * 2 + 1).sum()} {xs.reduce(0, (a, x) => a + x)}")
+        Text("{xs.map(x => \"{x:.2}\").join(\" \")} {xs.map(x => x % 2).join(\" \")} {xs.map(x => x.round() ?? 0).sum()}")
     }
 }
 "#;
@@ -3946,7 +4347,13 @@ fn whole_numbers_kept_as_decimals_divide_as_the_interpreter_divides_them() {
     // that began with `1.5` holds decimals: which is known when it runs.
     let project = Project::new("unsure-decimals");
     for edition in ["2026", "2027"] {
-        for value in ["xs.max() / 2", "xs.min() % 2", "xs.max() * n"] {
+        for value in [
+            "xs.max() / 2",
+            "xs.min() % 2",
+            "xs.max() * n",
+            "(xs.find(x => x > 0.0) ?? 0) / 2",
+            "xs.reduce(0, (a, x) => a + x) / 2",
+        ] {
             let source = format!(
                 "View Main() {{\n var n = 3\n var xs: List<Float> = [1.5]\n Column {{\n Text(\"{{{value}}}\")\n Button(\"Go\") => xs = [n]\n }}\n}}\n"
             );

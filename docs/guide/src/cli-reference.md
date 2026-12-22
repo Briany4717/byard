@@ -424,6 +424,23 @@ Native schema 8 accepts the following constructs.
   when state changes (comparing float bit patterns so `-0.0` updates `0.0`) and
   preserving no-op and overflow rules. Keep keys unique and use noninteractive
   content inside loops.
+- List methods that take a lambda: `map`, `filter`, `find`, `any`, `all`,
+  `count`, `sortBy`, `flatMap` and `reduce`, over items of any supported kind
+  (integers, floats, booleans, strings, enums, optional values and records),
+  wherever a value is accepted: in text, in conditions, as the list of a keyed
+  `for`, as an argument of a component or a helper, and in an action. They chain,
+  and a lambda can read state, constants, component parameters, pure helpers and
+  the items of the lambdas around it; a parameter hides an outer name. A method
+  reads its list in place, through the `filter`s written before it, and copies
+  only the items its result holds. Arithmetic, indexing and overflow inside a
+  lambda follow the same rules as outside one: `total += xs.map(f).sum()` sets
+  `update.overflow` when the `+=` overflows, and any other value wraps in 2026
+  and saturates in 2027. A `sortBy` key must be a value that is never `none`, and
+  not an enum with fields in some cases only. The result of a `reduce` is of the
+  type it starts from, a `Float` when it starts from an `Int` and adds decimals,
+  or an optional when its lambda may give nothing. A lambda anywhere else, a
+  lambda that runs an action, a function given by name (`xs.map(double)`) and
+  `groupBy`, which gives a map, stop the build.
 - Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
   emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
   `Node::Slider` and driven through `View::input(Input::...)`. Each control
@@ -490,15 +507,15 @@ Native schema 8 accepts the following constructs.
   `error[aot]` diagnostic.
 
 This backend still lacks grids, scroll views, stacks, recursive and
-uninstantiated generic types, contexts, maps, sets, lambda list methods (`map`, `filter`,
-`reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
+uninstantiated generic types, contexts, maps, sets, lists of lists (`chunk`),
+anonymous shapes (`enumerate`, `zip`), controllers,
 navigation, `nowUtc()`, async I/O, streams and multiple surfaces.
-Some list methods require concrete scalar or record elements. An `Int` kept in
-a list of `Float`s is multiplied and divided as a whole number where the checker
-does not know the type of the value read (`xs.max() / 2`), which only the
-running program can tell, so such an operation stops the build unless one side
-is surely a decimal: write `xs.max() / 2.0`, or name the value with its type,
-`let top: Float = xs.max() ?? 0`. In a list
+Some list methods that take no lambda require concrete scalar or record
+elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
+whole number where the checker does not know the type of the value read
+(`xs.max() / 2`), which only the running program can tell, so such an operation
+stops the build unless one side is surely a decimal: write `xs.max() / 2.0`, or
+name the value with its type, `let top: Float = xs.max() ?? 0`. In a list
 literal, write an expression that produces an absent item, such as
 `present ? value : none`. A bare `none` item is a text token in Byld.
 In edition 2027, write payload constructor fields in declaration order if

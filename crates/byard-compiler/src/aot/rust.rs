@@ -762,6 +762,7 @@ pub type Str = std::borrow::Cow<'static, str>;
         out.push_str("fn byld_float_eq(a: f64, b: f64) -> bool { (a - b).abs() < f64::EPSILON }\n");
     }
     super::types::emit(&lower.expressions, &mut out);
+    lower.expressions.emit_lambda_helpers(&mut out);
     out.extend(lower.expressions.statics().iter().map(String::as_str));
     if lower.expressions.uses_float_to_int() {
         out.push_str(

@@ -4,6 +4,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+mod lambda;
+
+use self::lambda::LambdaCall;
 use super::Failure;
 use crate::Span;
 use crate::desugar::Desugared;
@@ -221,6 +224,8 @@ const HELPER_FLOAT_EQ: u16 = 1 << 2;
 const HELPER_FLOAT_TO_INT: u16 = 1 << 3;
 const HELPER_TEXT_TO_INT: u16 = 1 << 4;
 const HELPER_TEXT_TO_FLOAT: u16 = 1 << 5;
+const HELPER_FILTER: u16 = 1 << 6;
+const HELPER_SORT_BY: u16 = 1 << 7;
 
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
@@ -975,6 +980,12 @@ impl<'a> Expressions<'a> {
                     let base = self.compile_in(base, scope, None)?;
                     return self.case_field(base, case.as_str(), field.as_str(), *span);
                 }
+                if field.as_str() == "len"
+                    && let Some(call) = LambdaCall::of(base)
+                    && let Some(len) = self.compile_kept_len(call, scope)?
+                {
+                    return Ok(len);
+                }
                 let base_val = self.compile_in(base, scope, None)?;
                 self.field_access(base_val, field.as_str(), *span)
             }
@@ -1147,6 +1158,9 @@ impl<'a> Expressions<'a> {
                 if let Expr::OptionalMember { span, .. } = callee.as_ref() {
                     return Err((*span, "unsupported method call through `?.`"));
                 }
+                if let Some(call) = LambdaCall::of(expr) {
+                    return self.compile_lambda_method(call, scope, expected);
+                }
                 if let Expr::Member { base, field, .. } = callee.as_ref()
                     && let Some(result) =
                         self.compile_method(base, field.as_str(), args, *span, scope)?
@@ -1253,6 +1267,9 @@ impl<'a> Expressions<'a> {
                 } else {
                     Ok(self.value(ret_kind, text))
                 }
+            }
+            Expr::Lambda { span, .. } => {
+                Err((*span, "a lambda is only supported in a list method"))
             }
             _ => Err(error),
         }
@@ -3328,6 +3345,29 @@ mod tests {
             .expect("scalar");
         assert!(expressions.code(value).contains("state[0]"));
         assert!(!expressions.code(value).contains("count"));
+    }
+
+    #[test]
+    fn a_lambda_that_writes_or_runs_an_action_is_refused() {
+        for (body, reason) in [
+            ("x => n = x", "unsupported native expression"),
+            ("x => n++", "unsupported native expression"),
+            (
+                "x => { n = x }",
+                "the lambda of a list method must give a value, not run an action",
+            ),
+        ] {
+            let view = view(&format!(
+                "View Main() {{ let result = [1, 2].map({body}) }}"
+            ));
+            let desugared = Desugared::default();
+            let mut expressions = Expressions::new(&view, &desugared);
+            let slot = expressions.place(Kind::Int, "state[0]");
+            let name = Symbol::intern("n");
+            let scope = Scope::from([(&name, slot)]);
+            let refused = expressions.compile(initializer(&view), &scope).err();
+            assert_eq!(refused.map(|(_, reason)| reason), Some(reason), "{body}");
+        }
     }
 
     #[test]

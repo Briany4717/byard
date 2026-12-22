@@ -108,10 +108,11 @@ impl LetCode {
             out.push_str("let Some(");
             out.push_str(&self.local);
             out.push_str(") = ");
+            // In parentheses: a block cannot stand right before `else`.
             if self.rhs_copy {
                 let _ = write!(out, "ByldCopy::byld_copy(&({rhs}))");
             } else {
-                out.push_str(rhs);
+                let _ = write!(out, "({rhs})");
             }
             let _ = writeln!(out, " else {{ {on_none} }};");
         } else {
@@ -1071,7 +1072,7 @@ impl<'a> Lower<'a> {
             if narrowed {
                 let _ = writeln!(
                     self.scopes[self.cur_scope].init_stmts,
-                    "let Some({init_local}) = {init_owned} else {{ unreachable!() }};"
+                    "let Some({init_local}) = ({init_owned}) else {{ unreachable!() }};"
                 );
             } else {
                 let _ = writeln!(

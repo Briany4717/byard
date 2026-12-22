@@ -1,8 +1,33 @@
 //! Emit platform-independent state and a shared visitor for both targets.
 use super::Lower;
+use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 6;
+pub(super) const SCHEMA: u32 = 7;
+
+const SLIDER_HELPER: &str = r#"
+fn byld_step_decimals(step: f64) -> i32 {
+    match format!("{}", step.abs()).split_once('.') {
+        Some((_, frac)) => i32::try_from(frac.len().min(10)).unwrap_or(0),
+        None => 0,
+    }
+}
+fn byld_round_to_decimals(val: f64, decimals: i32) -> f64 {
+    let factor = 10f64.powi(decimals);
+    (val * factor).round() / factor
+}
+fn byld_slider_value(raw: f64, min: f64, max: f64, step: Option<f64>) -> f64 {
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    let clamped = if raw.is_finite() { raw.clamp(lo, hi) } else { lo };
+    let val = match step {
+        Some(s) if s.is_finite() && s > 0.0 => {
+            byld_round_to_decimals((clamped / s).round() * s, byld_step_decimals(s))
+        }
+        _ => byld_round_to_decimals(clamped, 3),
+    };
+    val.clamp(lo, hi)
+}
+"#;
 
 const FORMAT_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -134,10 +159,12 @@ fn byld_color(hex: i64) -> [f32; 4] {
 ";
 
 const ROWS: &str = r"
+#[allow(dead_code)]
 enum OwnedKey {
     Str(Box<str>),
     Int(i64),
 }
+#[allow(dead_code)]
 impl OwnedKey {
     fn borrowed(&self) -> Key<'_> {
         match self {
@@ -157,11 +184,13 @@ impl<T> WhenState<T> {
         Self { mounted: false, state: None }
     }
 }
+#[allow(dead_code)]
 struct Rows<T> {
     keys: Vec<OwnedKey>,
     visible: Vec<(usize, usize)>,
     state: Vec<T>,
 }
+#[allow(dead_code)]
 impl<T> Rows<T> {
     fn new() -> Self {
         Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new() }
@@ -355,6 +384,89 @@ pub enum Node<'a> {
         /// Layout and paint data.
         props: &'a Props,
     },
+    /// A single-line editable text field.
+    TextField {
+        /// Current text value.
+        value: &'a str,
+        /// Placeholder shown while empty.
+        placeholder: std::fmt::Arguments<'a>,
+        /// Whether the field accepts input.
+        enabled: bool,
+        /// Identifier passed to the input handler.
+        control: usize,
+        /// Layout and paint data.
+        props: &'a Props,
+    },
+    /// A binary switch control.
+    Toggle {
+        /// Current switch state.
+        checked: bool,
+        /// Whether the switch accepts input.
+        enabled: bool,
+        /// Identifier passed to the input handler.
+        control: usize,
+        /// Layout and paint data.
+        props: &'a Props,
+    },
+    /// A checkbox control.
+    Checkbox {
+        /// Whether the box is checked.
+        checked: bool,
+        /// Whether the box shows a mixed state.
+        indeterminate: bool,
+        /// Whether the box accepts input.
+        enabled: bool,
+        /// Identifier passed to the input handler.
+        control: usize,
+        /// Layout and paint data.
+        props: &'a Props,
+    },
+    /// A numeric range slider.
+    Slider {
+        /// Current numeric value.
+        value: f64,
+        /// Lower bound.
+        min: f64,
+        /// Upper bound.
+        max: f64,
+        /// Optional step increment.
+        step: Option<f64>,
+        /// Whether the slider accepts input.
+        enabled: bool,
+        /// Identifier passed to the input handler.
+        control: usize,
+        /// Layout and paint data.
+        props: &'a Props,
+    },
+}
+/// Typed input delivered to a mounted control.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input<'a> {
+    /// Replace a text field's value (fires `input` and `change` if changed).
+    Text {
+        /// Control identifier from the visit.
+        control: usize,
+        /// Replacement text.
+        value: &'a str,
+    },
+    /// Submit a text field (fires `submit` with its current value).
+    Submit {
+        /// Control identifier from the visit.
+        control: usize,
+    },
+    /// Flip a toggle or checkbox.
+    Toggle {
+        /// Control identifier from the visit.
+        control: usize,
+    },
+    /// Set a slider's value (clamped to its range and rounded to its step).
+    Slide {
+        /// Control identifier from the visit.
+        control: usize,
+        /// Requested value.
+        value: f64,
+    },
 }
 /// Result of an action.
 pub struct Update {
@@ -373,6 +485,20 @@ pub type Str = std::borrow::Cow<'static, str>;
     }
     if !model.actions.is_empty() {
         let _ = writeln!(out, "const ACTION_COUNT: usize = {};", model.actions.len());
+    }
+    if !model.controls.is_empty() {
+        let _ = writeln!(
+            out,
+            "const CONTROL_COUNT: usize = {};",
+            model.controls.len()
+        );
+    }
+    if model
+        .controls
+        .iter()
+        .any(|c| matches!(c.kind, ControlKind::Slider))
+    {
+        out.push_str(SLIDER_HELPER);
     }
     if model.colors {
         out.push_str(COLOR_HELPER);
@@ -511,6 +637,60 @@ impl View {
         }
         out.push_str("Some(update)\n");
     }
+    out.push_str("}\n");
+    out.push_str(
+        r"
+    /// Apply a typed control input, returning None for an unknown, unmounted or disabled control.
+    #[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
+    pub fn input(&mut self, event: Input<'_>) -> Option<Update> {
+",
+    );
+    if model.controls.is_empty() {
+        out.push_str("let _ = event; None\n");
+    } else {
+        out.push_str(
+            "let mut update = Update { changed: false, overflow: None };\nmatch event {\n",
+        );
+        let emit_arms = |out: &mut String, kind: ControlKind, submit: bool| {
+            for (id, ctrl) in model.controls.iter().enumerate() {
+                let matches_kind = matches!(
+                    (kind, &ctrl.kind),
+                    (ControlKind::TextField, ControlKind::TextField)
+                        | (ControlKind::Toggle, ControlKind::Toggle)
+                        | (ControlKind::Slider, ControlKind::Slider)
+                );
+                if !matches_kind {
+                    continue;
+                }
+                let body = if submit { &ctrl.submit } else { &ctrl.code };
+                if ctrl.dynamic {
+                    let _ = writeln!(
+                        out,
+                        "{id} => {{ let _token = control / CONTROL_COUNT; {body} }}"
+                    );
+                } else {
+                    let _ = writeln!(out, "{id} if control / CONTROL_COUNT == 0 => {{ {body} }}");
+                }
+            }
+        };
+        out.push_str("Input::Text { control, value: _text } => match control % CONTROL_COUNT {\n");
+        emit_arms(&mut out, ControlKind::TextField, false);
+        out.push_str("_ => return None,\n},\n");
+        out.push_str("Input::Submit { control } => match control % CONTROL_COUNT {\n");
+        emit_arms(&mut out, ControlKind::TextField, true);
+        out.push_str("_ => return None,\n},\n");
+        out.push_str("Input::Toggle { control } => match control % CONTROL_COUNT {\n");
+        emit_arms(&mut out, ControlKind::Toggle, false);
+        out.push_str("_ => return None,\n},\n");
+        out.push_str("Input::Slide { control, value: _raw } => match control % CONTROL_COUNT {\n");
+        emit_arms(&mut out, ControlKind::Slider, false);
+        out.push_str("_ => return None,\n},\n");
+        out.push_str("}\n");
+        if model.has_dynamic() {
+            out.push_str("if update.changed { self.sync_rows(); }\n");
+        }
+        out.push_str("Some(update)\n");
+    }
     out.push_str("}\n}\n");
     if window {
         out.push_str(WINDOW);
@@ -558,11 +738,33 @@ const WINDOW: &str = r"impl byard_platform::aot::View for View {
             Node::Spacer { props } => column.spacer(&style(props)),
             Node::Text { label, props, .. } => column.text(label, &style(props)),
             Node::Button { label, action, props } => column.button(label, action, &style(props)),
+            Node::TextField { value, placeholder, enabled, control, props } => {
+                column.text_field(value, placeholder, enabled, control, &style(props));
+            }
+            Node::Toggle { checked, enabled, control, props } => {
+                column.toggle(checked, enabled, control, &style(props));
+            }
+            Node::Checkbox { checked, indeterminate, enabled, control, props } => {
+                column.checkbox(checked, indeterminate, enabled, control, &style(props));
+            }
+            Node::Slider { value, min, max, step, enabled, control, props } => {
+                column.slider(value, min, max, step, enabled, control, &style(props));
+            }
         });
     }
 
     fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
         self.tap(action).and_then(|update| update.overflow)
+    }
+
+    fn input(&mut self, event: byard_platform::aot::Input<'_>) -> Option<std::ops::Range<u32>> {
+        let mapped = match event {
+            byard_platform::aot::Input::Text { control, value } => Input::Text { control, value },
+            byard_platform::aot::Input::Submit { control } => Input::Submit { control },
+            byard_platform::aot::Input::Toggle { control } => Input::Toggle { control },
+            byard_platform::aot::Input::Slide { control, value } => Input::Slide { control, value },
+        };
+        View::input(self, mapped).and_then(|update| update.overflow)
     }
 }
 

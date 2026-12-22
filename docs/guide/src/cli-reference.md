@@ -317,6 +317,7 @@ fn main() {
         view.visit(|node| match node {
             native::Node::Text { label, .. } => println!("{label}"),
             native::Node::Button { action, .. } => button = Some(action),
+            _ => {}
         });
         if pass == 0 && let Some(action) = button {
             let _ = view.tap(action);
@@ -334,7 +335,7 @@ or retired ID. `View::state()` exposes the fixed integer slots in mount order. A
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 6 accepts the following constructs.
+Native schema 7 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -423,10 +424,33 @@ Native schema 6 accepts the following constructs.
   when state changes (comparing float bit patterns so `-0.0` updates `0.0`) and
   preserving no-op and overflow rules. Keep keys unique and use noninteractive
   content inside loops.
+- Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
+  emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
+  `Node::Slider` and driven through `View::input(Input::...)`. Each control
+  requires a `bind` (or `value`) pointing to writable view state, component
+  state inside a keyed `for` loop or `when` branch, a record field of writable
+  state, or a component's `bind` parameter; any other target fails strictly with
+  `error[aot]`. Inputs for unmounted, retired or disabled controls return
+  `None`. `TextField` takes a `Str` bind, `placeholder`, `disabled`, `width`,
+  `height`, `size`, `color`, and `input`/`change`/`submit` handlers (with an
+  optional payload name bound to the current `Str` value); multiline attributes
+  (`lines`, `min_lines`, `max_lines`) are rejected. `Toggle` takes a `Bool`
+  bind, `disabled`, `width`, `height` and `bg`. `Checkbox` adds `indeterminate`
+  and `color`. `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
+  `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
+  to `step` (or 3 decimal places without one), matching the interpreter.
+  `CodeEditor`, `RadioButton` and any unsupported control attribute stop the
+  build with an `error[aot]` diagnostic. The native window host reuses
+  `byard_core::edit` for text field focus, typing, caret, selection, clipboard,
+  IME composition and commit, Backspace/Delete/arrows/Home/End, Space/click for
+  toggles and checkboxes, drag/arrow keys for sliders, and exposes matching
+  accessibility roles, values and actions while staying idle when nothing
+  changes.
 - Layout containers `Column`, `Row` and `Box`, nested to any depth and mixed
   with `Text`, `Button`, `Spacer`, `when`, `for` and components. The generated
-  visitor streams `Node::Open`, `Node::Close`, `Node::Spacer`, `Node::Text` and
-  `Node::Button`; every node carries a plain-data `Props` value. Container
+  visitor streams `Node::Open`, `Node::Close`, `Node::Spacer`, `Node::Text`,
+  `Node::Button`, `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
+  `Node::Slider`; every node carries a plain-data `Props` value. Container
   properties are `width`, `height`, `gap`, `p`/`padding` and `pt`, `pr`, `pb`,
   `pl`, `m`/`margin` and `mt`, `mr`, `mb`, `ml`, `mx`, `my` (single lengths, not
   tuples), `align` (`start`, `center`, `end`, `stretch`), `justify` (`start`,

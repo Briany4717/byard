@@ -115,7 +115,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,6);
+    assert_eq!(native::SCHEMA,7);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -128,7 +128,7 @@ fn main() {
         }
         let mut keys=Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label,row,.. } => {
                 if let Some((site,Key::Str(key)))=row {keys.push((site,key.to_owned()));}
                 println!("{label}");
@@ -355,7 +355,7 @@ fn main() {
     for turn in 0..3 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
         });
     }
@@ -404,7 +404,7 @@ fn main() {
     for turn in 0..4 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
         });
     }
@@ -467,7 +467,7 @@ fn main() {
     for turn in 0..4 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
         });
     }
@@ -614,7 +614,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 7);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -624,7 +624,7 @@ fn main() {
         }
         let mut row_keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     row_keys.push(match key {
@@ -687,7 +687,7 @@ fn main() {
         }
         let mut keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     keys.push(match key {
@@ -735,7 +735,7 @@ fn main() {
             assert_eq!(update.changed, turn != 2 || native::EDITION == "2026");
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -774,7 +774,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -818,14 +818,14 @@ fn main() {
     assert!(view.tap(1).unwrap().changed);
     let mut lines = Vec::new();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
     });
     assert_eq!(lines[2], "a:1 hit:11");
     assert!(view.tap(0).unwrap().changed);
     lines.clear();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
     });
     assert_eq!(lines[2], "hit:2 hit:11");
@@ -1030,7 +1030,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 7);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1038,7 +1038,7 @@ fn main() {
         }
         let mut int_keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((site, Key::Int(k))) = row {
                     int_keys.push((site, k));
@@ -1102,7 +1102,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1177,7 +1177,7 @@ fn main() {
             assert!(update.changed, "step always increments on turn {turn}");
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1292,14 +1292,14 @@ fn main() {
     assert!(view.tap(1).unwrap().changed);
     let mut lines = Vec::new();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
     });
     assert_eq!(lines[2], "[1, 2] | [11, 9, 20] | [false] | [false]");
     assert!(view.tap(0).unwrap().changed);
     lines.clear();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
     });
     assert_eq!(lines[2], "[2, 9, 2] | [11, 9, 20] | [true] | [false]");
@@ -1495,14 +1495,14 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 7);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1562,7 +1562,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1617,7 +1617,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1686,14 +1686,14 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 7);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -1901,7 +1901,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 7);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1910,7 +1910,7 @@ fn main() {
         }
         assert_eq!(view.state(), &[turn]);
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, native::Key::Int(key))) = row {
                     assert_eq!(key, 1);
@@ -2007,7 +2007,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 7);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -2021,7 +2021,7 @@ fn main() {
         assert_eq!(view.state().len(), 3);
         actions.clear();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+ Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     assert!(matches!(key, native::Key::Str(_)));
@@ -2166,7 +2166,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 6);
+    assert_eq!(native::SCHEMA, 7);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2177,7 +2177,7 @@ fn main() {
         if turn > 0 { assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed); }
         actions.clear();
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => { println!("{label}"); actions.push(action); }
         });
@@ -2244,7 +2244,7 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
@@ -2325,7 +2325,7 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
@@ -2416,7 +2416,7 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
         });
     }
@@ -2492,7 +2492,7 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } => {}
+            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
@@ -2705,4 +2705,657 @@ fn a_preview_adds_nothing_to_the_native_build() {
         String::from_utf8_lossy(&built.stdout),
         String::from_utf8_lossy(&plain.stdout)
     );
+}
+
+#[derive(Clone, Copy)]
+enum TestInput<'a> {
+    TapButton(usize),
+    Type { field: usize, text: &'a str },
+    Submit { field: usize },
+    Toggle { idx: usize },
+    Slide { slider: usize, ratio: f64 },
+}
+
+#[allow(clippy::too_many_lines)]
+fn interpreted_inputs(dir: &Path, steps: &[TestInput<'_>]) -> String {
+    use byard_compiler::interp::events::EventKind as CompKind;
+    use byard_core::platform::{EventKind, InputEvent, InputPayload, KeyModifiers};
+    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
+    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    let mut interp = Interpreter::new();
+    interp.load_views(&program.views);
+    let root = &program.views[0];
+    let tree = interp.lower_view(root, &["Main"]);
+    let mut output = String::new();
+    let mut time_ms = 100_u64;
+    let shortcut = if byard_core::edit::Keymap::HERE.mac {
+        KeyModifiers {
+            meta: true,
+            ..KeyModifiers::default()
+        }
+    } else {
+        KeyModifiers {
+            ctrl: true,
+            ..KeyModifiers::default()
+        }
+    };
+
+    let render = |interp: &mut Interpreter, output: &mut String| {
+        interp.tick();
+        let mut frame = RenderFrame::new();
+        interp.render(&tree, &mut frame, 800.0, 600.0);
+        for text in frame.texts() {
+            output.push_str(&text.text);
+            output.push('\n');
+        }
+    };
+
+    render(&mut interp, &mut output);
+    for step in steps {
+        time_ms += 100;
+        let by_kind = |kind: CompKind| {
+            let mut rects: Vec<_> = interp
+                .router
+                .handler_rects()
+                .into_iter()
+                .filter(|(_, k, _)| *k == kind)
+                .map(|(_, _, r)| r)
+                .collect();
+            rects.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+            rects
+        };
+        match *step {
+            TestInput::TapButton(index) => {
+                let rects = by_kind(CompKind::Tap);
+                let rect = rects[index];
+                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                interp.dispatch_events(&[
+                    InputEvent {
+                        kind: EventKind::PointerDown,
+                        pos,
+                        time_ms,
+                        ..InputEvent::default()
+                    },
+                    InputEvent {
+                        kind: EventKind::PointerUp,
+                        pos,
+                        time_ms: time_ms + 8,
+                        ..InputEvent::default()
+                    },
+                ]);
+            }
+            TestInput::Toggle { idx } => {
+                let rects = by_kind(CompKind::Tap);
+                let rect = rects[idx];
+                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                interp.dispatch_events(&[
+                    InputEvent {
+                        kind: EventKind::PointerDown,
+                        pos,
+                        time_ms,
+                        ..InputEvent::default()
+                    },
+                    InputEvent {
+                        kind: EventKind::PointerUp,
+                        pos,
+                        time_ms: time_ms + 8,
+                        ..InputEvent::default()
+                    },
+                ]);
+            }
+            TestInput::Type { field, text } => {
+                let rects = by_kind(CompKind::TextInput);
+                let rect = rects[field];
+                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                let mut events = vec![
+                    InputEvent {
+                        kind: EventKind::PointerDown,
+                        pos,
+                        time_ms,
+                        ..InputEvent::default()
+                    },
+                    InputEvent {
+                        kind: EventKind::PointerUp,
+                        pos,
+                        time_ms: time_ms + 5,
+                        ..InputEvent::default()
+                    },
+                    InputEvent {
+                        kind: EventKind::KeyDown,
+                        mods: shortcut,
+                        payload: Some(InputPayload::Key("a".to_owned())),
+                        time_ms: time_ms + 10,
+                        ..InputEvent::default()
+                    },
+                    InputEvent {
+                        kind: EventKind::KeyDown,
+                        payload: Some(InputPayload::Key("Backspace".to_owned())),
+                        time_ms: time_ms + 15,
+                        ..InputEvent::default()
+                    },
+                ];
+                if !text.is_empty() {
+                    events.push(InputEvent {
+                        kind: EventKind::TextInput,
+                        payload: Some(InputPayload::Key(text.to_owned())),
+                        time_ms: time_ms + 20,
+                        ..InputEvent::default()
+                    });
+                }
+                interp.dispatch_events(&events);
+            }
+            TestInput::Submit { field } => {
+                let rects = by_kind(CompKind::TextInput);
+                let rect = rects[field];
+                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                interp.dispatch_events(&[
+                    InputEvent {
+                        kind: EventKind::PointerDown,
+                        pos,
+                        time_ms,
+                        ..InputEvent::default()
+                    },
+                    InputEvent {
+                        kind: EventKind::PointerUp,
+                        pos,
+                        time_ms: time_ms + 5,
+                        ..InputEvent::default()
+                    },
+                    InputEvent {
+                        kind: EventKind::KeyDown,
+                        payload: Some(InputPayload::Key("Enter".to_owned())),
+                        time_ms: time_ms + 10,
+                        ..InputEvent::default()
+                    },
+                ]);
+            }
+            TestInput::Slide { slider, ratio } => {
+                let rects = by_kind(CompKind::PointerDrag);
+                let rect = rects[slider];
+                #[allow(clippy::cast_possible_truncation)]
+                let pos = (rect.x + rect.w * ratio as f32, rect.y + rect.h / 2.0);
+                interp.dispatch_events(&[
+                    InputEvent {
+                        kind: EventKind::PointerDown,
+                        pos,
+                        time_ms,
+                        ..InputEvent::default()
+                    },
+                    InputEvent {
+                        kind: EventKind::PointerUp,
+                        pos,
+                        time_ms: time_ms + 8,
+                        ..InputEvent::default()
+                    },
+                ]);
+            }
+        }
+        render(&mut interp, &mut output);
+    }
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    output
+}
+
+fn parity_inputs(name: &str, source: &str, host: &str, steps: &[TestInput<'_>]) {
+    let project = Project::new(name);
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = interpreted_inputs(&project.0, steps);
+        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
+        fs::write(project.0.join("main.rs"), host).unwrap();
+        fs::remove_file(project.0.join("main.byd")).unwrap();
+        fs::remove_file(project.0.join("byard.toml")).unwrap();
+        let exe = project
+            .0
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition=2024", "-Dwarnings"])
+            .arg(project.0.join("main.rs"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let native = Command::new(&exe).arg(edition).output().unwrap();
+        assert!(
+            native.status.success(),
+            "{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+    }
+}
+
+#[test]
+fn text_field_drives_text_filter_and_payload_handlers() {
+    let source = r#"
+View Main() {
+    var query = ""
+    var last = "none"
+    var sent = "idle"
+    let items = ["apple", "apricot", "banana"]
+    Column {
+        TextField #[bind: query, placeholder: "Filter", change(next) => last = next, submit(val) => sent = val]
+        Text("q={query} last={last} sent={sent}")
+        for item in items key item {
+            when query == "" || item.contains(query) {
+                Text("{item}")
+            }
+        }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn show(view: &View) -> Vec<usize> {
+    let mut fields = Vec::new();
+    view.visit(|node| match node {
+        Node::Text { label, .. } => println!("{label}"),
+        Node::TextField { value, placeholder, control, .. } => {
+            fields.push(control);
+            if value.is_empty() {
+                println!("{placeholder}");
+            } else {
+                println!("{value}");
+            }
+        }
+        _ => {}
+    });
+    fields
+}
+fn main() {
+    assert_eq!(native::SCHEMA, 7);
+    let mut view = View::default();
+    let f = show(&view);
+    assert_eq!(f.len(), 1);
+    let u = view.input(Input::Text { control: f[0], value: "ap" }).unwrap();
+    assert!(u.changed);
+    let _ = show(&view);
+    let u = view.input(Input::Text { control: f[0], value: "ap" }).unwrap();
+    assert!(!u.changed);
+    let _ = show(&view);
+    let u = view.input(Input::Submit { control: f[0] }).unwrap();
+    assert!(u.changed);
+    let _ = show(&view);
+    let u = view.input(Input::Text { control: f[0], value: "nan" }).unwrap();
+    assert!(u.changed);
+    let _ = show(&view);
+}
+"#;
+    parity_inputs(
+        "text-filter-payload",
+        source,
+        host,
+        &[
+            TestInput::Type {
+                field: 0,
+                text: "ap",
+            },
+            TestInput::Type {
+                field: 0,
+                text: "ap",
+            },
+            TestInput::Submit { field: 0 },
+            TestInput::Type {
+                field: 0,
+                text: "nan",
+            },
+        ],
+    );
+}
+
+#[test]
+fn toggles_and_sliders_in_keyed_rows_follow_reordering() {
+    let source = r#"
+type RowItem = { id: Str, name: Str }
+View Main() {
+    var rows: List<RowItem> = [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }]
+    Column {
+        Button("Swap") => rows = rows.reverse()
+        for item in rows key item.id {
+            RowControl(item.name)
+        }
+    }
+}
+View RowControl(label: Str) {
+    var on = false
+    var level = 0.0
+    Row {
+        Toggle #[bind: on]
+        Slider #[bind: level, min: 0.0, max: 1.0, step: 0.25, width: 100]
+        Text("{label}:{on}:{level}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn show(view: &View) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    let mut buttons = Vec::new();
+    let mut toggles = Vec::new();
+    let mut sliders = Vec::new();
+    view.visit(|node| match node {
+        Node::Text { label, .. } => println!("{label}"),
+        Node::Button { label, action, .. } => {
+            println!("{label}");
+            buttons.push(action);
+        }
+        Node::Toggle { control, .. } => toggles.push(control),
+        Node::Slider { control, .. } => sliders.push(control),
+        _ => {}
+    });
+    (buttons, toggles, sliders)
+}
+fn main() {
+    let mut view = View::default();
+    let (btns, togs, slds) = show(&view);
+    assert!(view.input(Input::Toggle { control: togs[0] }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.input(Input::Slide { control: slds[0], value: 0.75 }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.tap(btns[0]).unwrap().changed);
+    let (_, togs2, slds2) = show(&view);
+    // Swapped order preserves each row's control ID and state.
+    assert_eq!(togs2[1], togs[0]);
+    assert_eq!(slds2[1], slds[0]);
+    assert!(view.input(Input::Toggle { control: togs2[0] }).unwrap().changed);
+    let _ = show(&view);
+}
+"#;
+    parity_inputs(
+        "keyed-row-controls",
+        source,
+        host,
+        &[
+            TestInput::Toggle { idx: 1 },
+            TestInput::Slide {
+                slider: 0,
+                ratio: 0.75,
+            },
+            TestInput::TapButton(0),
+            TestInput::Toggle { idx: 1 },
+        ],
+    );
+}
+
+#[test]
+fn slider_clamps_and_steps_matching_the_interpreter() {
+    let source = r#"
+View Main() {
+    var stepped = 0.0
+    var smooth = 0.0
+    Column {
+        Slider #[bind: stepped, min: 0.0, max: 1.0, step: 0.1, width: 100]
+        Slider #[bind: smooth, min: 0.0, max: 1.0, width: 100]
+        Text("{stepped} {smooth}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn show(view: &View) -> Vec<usize> {
+    let mut sliders = Vec::new();
+    view.visit(|node| match node {
+        Node::Text { label, .. } => println!("{label}"),
+        Node::Slider { control, .. } => sliders.push(control),
+        _ => {}
+    });
+    sliders
+}
+fn main() {
+    let mut view = View::default();
+    let s = show(&view);
+    assert!(view.input(Input::Slide { control: s[0], value: 0.6 }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.input(Input::Slide { control: s[1], value: 0.37 }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.input(Input::Slide { control: s[0], value: 5.0 }).unwrap().changed);
+    let _ = show(&view);
+    assert!(view.input(Input::Slide { control: s[1], value: -2.0 }).unwrap().changed);
+    let _ = show(&view);
+}
+"#;
+    parity_inputs(
+        "slider-clamp-step",
+        source,
+        host,
+        &[
+            TestInput::Slide {
+                slider: 0,
+                ratio: 0.6,
+            },
+            TestInput::Slide {
+                slider: 1,
+                ratio: 0.37,
+            },
+            TestInput::Slide {
+                slider: 0,
+                ratio: 1.0,
+            },
+            TestInput::Slide {
+                slider: 1,
+                ratio: 0.0,
+            },
+        ],
+    );
+}
+
+#[test]
+fn hidden_when_ignores_stale_control_inputs_and_preserves_state() {
+    let source = r#"
+View Main() {
+    var open = true
+    Column {
+        Button("Toggle") => open = !open
+        when open {
+            NotePanel()
+        }
+    }
+}
+View NotePanel() {
+    var note = ""
+    var checked = false
+    Column {
+        TextField #[bind: note, placeholder: "Note"]
+        Checkbox #[bind: checked]
+        Text("note={note} checked={checked}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn collect(view: &View) -> (usize, Option<(usize, usize)>) {
+    let mut btn = 0;
+    let mut field = None;
+    let mut check = None;
+    view.visit(|node| match node {
+        Node::Text { label, .. } => println!("{label}"),
+        Node::Button { label, action, .. } => {
+            println!("{label}");
+            btn = action;
+        }
+        Node::TextField { value, placeholder, control, .. } => {
+            if value.is_empty() {
+                println!("{placeholder}");
+            } else {
+                println!("{value}");
+            }
+            field = Some(control);
+        }
+        Node::Checkbox { control, .. } => check = Some(control),
+        _ => {}
+    });
+    (btn, field.zip(check))
+}
+fn main() {
+    let mut view = View::default();
+    let (btn, pair) = collect(&view);
+    let (field, check) = pair.unwrap();
+    assert!(view.input(Input::Text { control: field, value: "saved" }).unwrap().changed);
+    let _ = collect(&view);
+    assert!(view.input(Input::Toggle { control: check }).unwrap().changed);
+    let _ = collect(&view);
+    assert!(view.tap(btn).unwrap().changed);
+    // Inputs to hidden controls must be ignored.
+    assert!(view.input(Input::Text { control: field, value: "stale" }).is_none());
+    assert!(view.input(Input::Toggle { control: check }).is_none());
+    let _ = collect(&view);
+    assert!(view.tap(btn).unwrap().changed);
+    let _ = collect(&view);
+}
+"#;
+    parity_inputs(
+        "hidden-when-controls",
+        source,
+        host,
+        &[
+            TestInput::Type {
+                field: 0,
+                text: "saved",
+            },
+            TestInput::Toggle { idx: 1 },
+            TestInput::TapButton(0),
+            TestInput::TapButton(0),
+        ],
+    );
+}
+
+#[test]
+fn record_field_and_component_bind_params_and_int_sliders_compile() {
+    let project = Project::new("record-bind-controls");
+    let source = r#"
+type Form = { name: Str, on: Bool, count: Int }
+View Main() {
+    var form: Form = { name: "hi", on: false, count: 2 }
+    var shared = ""
+    Column {
+        TextField #[bind: form.name]
+        Toggle #[bind: form.on]
+        Slider #[bind: form.count, min: 0, max: 10, step: 1]
+        Child(bind value: shared)
+        Text("{form.name}|{form.on}|{form.count}|{shared}")
+    }
+}
+View Child(bind value: Str) {
+    TextField #[bind: value]
+}
+"#;
+    let output = project.emit("2026", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn main() {
+    let mut view = View::default();
+    let mut fields = Vec::new();
+    let mut toggle = None;
+    let mut slider = None;
+    let mut summary = String::new();
+    view.visit(|node| match node {
+        Node::TextField { control, .. } => fields.push(control),
+        Node::Toggle { control, .. } => toggle = Some(control),
+        Node::Slider { control, .. } => slider = Some(control),
+        Node::Text { label, .. } => summary = format!("{label}"),
+        _ => {}
+    });
+    assert_eq!(summary, "hi|false|2|");
+    assert!(view.input(Input::Text { control: fields[0], value: "ok" }).unwrap().changed);
+    assert!(view.input(Input::Toggle { control: toggle.unwrap() }).unwrap().changed);
+    assert!(view.input(Input::Slide { control: slider.unwrap(), value: 99.0 }).unwrap().changed);
+    assert!(view.input(Input::Text { control: fields[1], value: "sub" }).unwrap().changed);
+    view.visit(|node| {
+        if let Node::Text { label, .. } = node {
+            summary = format!("{label}");
+        }
+    });
+    assert_eq!(summary, "ok|true|10|sub");
+}
+"#;
+    fs::write(project.0.join("native.rs"), output.stdout).unwrap();
+    fs::write(project.0.join("main.rs"), host).unwrap();
+    let exe = project.0.join("record-bind-controls");
+    let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--edition=2024", "-Dwarnings"])
+        .arg(project.0.join("main.rs"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn unsupported_controls_and_invalid_binds_fail_strictly() {
+    let project = Project::new("controls-reject");
+    for (source, reason) in [
+        ("View Main() { Column { CodeEditor #[] } }", "error[aot]"),
+        (
+            "View Main() { var s = \"a\"\n Column { RadioButton #[bind: s, value: \"a\"] } }",
+            "error[aot]",
+        ),
+        (
+            "View Main() { var s = \"\"\n Column { TextField #[bind: s, lines: 3] } }",
+            "multiline TextField",
+        ),
+        (
+            "View Main() { let s = \"\"\n Column { TextField #[bind: s] } }",
+            "bind",
+        ),
+        (
+            "View Main() { var xs = [\"\"]\n Column { TextField #[bind: xs[0]] } }",
+            "bind target",
+        ),
+        (
+            "View Main() { Column { TextField #[] } }",
+            "requires a bind",
+        ),
+        (
+            "View Main() { var a = \"\"\n var b = \"\"\n Column { TextField #[bind: a, value: b] } }",
+            "duplicate bind",
+        ),
+        (
+            "View Main() { var n = 0\n Column { Toggle #[bind: n] } }",
+            "Bool",
+        ),
+        (
+            "View Main() { var s = \"\"\n Column { Slider #[bind: s] } }",
+            "Int or Float",
+        ),
+        (
+            "View Main() { var on = false\n Column { Toggle #[bind: on, opacity: 0.5] } }",
+            "unsupported native Toggle attribute",
+        ),
+    ] {
+        let output = project.emit("2026", source);
+        assert!(!output.status.success(), "{source}");
+        assert_eq!(output.stdout, b"");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains(reason), "{source}: {err}");
+    }
 }

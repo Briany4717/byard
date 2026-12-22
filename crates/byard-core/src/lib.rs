@@ -30,6 +30,7 @@ pub mod bridge;
 pub mod cap;
 pub mod clipboard;
 pub mod color;
+pub mod edit;
 pub mod encoder;
 pub mod engine;
 pub mod evaluator;

@@ -2,6 +2,7 @@
 //! All names in generated Rust come from numeric slots, never user identifiers.
 
 mod action;
+mod controls;
 mod expr;
 mod layout;
 mod rust;
@@ -180,6 +181,7 @@ struct Model {
     integers: Vec<String>,
     fields: Vec<(String, String, String)>,
     actions: Vec<(bool, String)>,
+    controls: Vec<controls::ControlCode>,
     structs: String,
     sync_fns: String,
     root_children: Vec<(String, String)>,
@@ -903,6 +905,14 @@ impl<'a> Lower<'a> {
             }
             Member::Element(el) if matches!(el.name.as_str(), "Text" | "Button") => {
                 self.label(el, env)?;
+            }
+            Member::Element(el)
+                if matches!(
+                    el.name.as_str(),
+                    "TextField" | "Toggle" | "Checkbox" | "Slider"
+                ) =>
+            {
+                self.control(el, env)?;
             }
             Member::Element(el)
                 if el.attrs.is_empty()
@@ -1680,7 +1690,12 @@ fn members_have_dynamic<'a>(
     members.iter().any(|m| match m {
         Member::Var { .. } => true,
         Member::Element(el) => {
-            if el.name.as_str() == "Button" && el.action.is_some() {
+            if (el.name.as_str() == "Button" && el.action.is_some())
+                || matches!(
+                    el.name.as_str(),
+                    "TextField" | "Toggle" | "Checkbox" | "Slider"
+                )
+            {
                 return true;
             }
             if members_have_dynamic(&el.children, views, seen) {
@@ -1688,7 +1703,16 @@ fn members_have_dynamic<'a>(
             }
             if !matches!(
                 el.name.as_str(),
-                "Row" | "Column" | "Box" | "Spacer" | "Text" | "Button"
+                "Row"
+                    | "Column"
+                    | "Box"
+                    | "Spacer"
+                    | "Text"
+                    | "Button"
+                    | "TextField"
+                    | "Toggle"
+                    | "Checkbox"
+                    | "Slider"
             ) && let Some(view) = views.iter().find(|v| v.name == el.name)
                 && seen.insert(&view.name)
             {

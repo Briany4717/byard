@@ -711,6 +711,7 @@ dependencies = [
  "tokio",
  "toml",
  "ttf-parser",
+ "unicode-segmentation",
  "wgpu",
  "windows",
 ]

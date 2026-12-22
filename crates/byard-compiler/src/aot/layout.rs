@@ -29,7 +29,7 @@ fn token(value: &Expr) -> Option<&str> {
     }
 }
 
-fn prop(attr: &Attr) -> Result<&Expr, Failure> {
+pub(super) fn prop(attr: &Attr) -> Result<&Expr, Failure> {
     match &attr.kind {
         AttrKind::Prop { value } if attr.axis.is_none() => match value {
             Expr::Animated { .. } => Err((attr.span, "animated properties are not supported")),
@@ -64,7 +64,7 @@ fn sides(name: &str) -> Option<(bool, [bool; 4])> {
 }
 
 /// Record a field, replacing an earlier write of the same property.
-fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: String) {
+pub(super) fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: String) {
     if let Some(slot) = fields.iter_mut().find(|(have, _)| *have == name) {
         slot.1 = body;
     } else {
@@ -75,7 +75,7 @@ fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: Strin
 impl<'a> Lower<'a> {
     /// A numeric property as an `f32` expression, converted like the
     /// interpreter converts an integer or float length.
-    fn length(
+    pub(super) fn length(
         &mut self,
         attr: &'a Attr,
         env: &Bindings<'a>,
@@ -101,7 +101,7 @@ impl<'a> Lower<'a> {
         Ok(format!("({}) as f32", self.expressions.code(value)))
     }
 
-    fn color(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn color(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
         let expr = prop(attr)?;
         let value = self.expressions.compile_in(expr, &env.values, None)?;
         if value.optional || value.kind != Kind::Int {

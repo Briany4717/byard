@@ -99,20 +99,55 @@ const PAGE_GAP: f32 = 8.0;
 pub(super) const ROW_HEIGHT: f32 = 44.0;
 /// Horizontal text inset inside a button.
 pub(super) const BUTTON_INSET: f32 = 12.0;
-const GLYPH: f32 = 0.55;
+/// Horizontal text inset inside a text field.
+pub(super) const FIELD_INSET: f32 = 10.0;
+/// Default size of a toggle control.
+const TOGGLE_SIZE: (f32, f32) = (50.0, 30.0);
+/// Default size of a checkbox control.
+const CHECKBOX_SIZE: (f32, f32) = (18.0, 18.0);
+/// Default size of a slider control.
+const SLIDER_SIZE: (f32, f32) = (200.0, 24.0);
+/// Default size of a text field control.
+const FIELD_SIZE: (f32, f32) = (200.0, 36.0);
+/// Approximate glyph advance ratio for unsized labels and text field carets.
+pub(super) const GLYPH: f32 = 0.55;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
     Container,
     Spacer,
     Text,
     Button(usize),
+    TextField {
+        control: usize,
+        enabled: bool,
+    },
+    Toggle {
+        control: usize,
+        checked: bool,
+        enabled: bool,
+    },
+    Checkbox {
+        control: usize,
+        checked: bool,
+        indeterminate: bool,
+        enabled: bool,
+    },
+    Slider {
+        control: usize,
+        value: f64,
+        min: f64,
+        max: f64,
+        step: Option<f64>,
+        enabled: bool,
+    },
 }
 
 pub(super) struct Item {
     pub style: Style,
     pub kind: Kind,
     pub label: String,
+    pub placeholder: String,
     pub children: Vec<usize>,
 }
 
@@ -124,12 +159,13 @@ pub struct Column<'a> {
 }
 
 impl Column<'_> {
-    fn push(&mut self, style: &Style, kind: Kind, label: String) -> usize {
+    fn push(&mut self, style: &Style, kind: Kind, label: String, placeholder: String) -> usize {
         let id = self.items.len();
         self.items.push(Item {
             style: *style,
             kind,
             label,
+            placeholder,
             children: Vec::new(),
         });
         match self.stack.last() {
@@ -141,7 +177,7 @@ impl Column<'_> {
 
     /// Start a container; its children follow until [`close`](Self::close).
     pub fn open(&mut self, style: &Style) {
-        let id = self.push(style, Kind::Container, String::new());
+        let id = self.push(style, Kind::Container, String::new(), String::new());
         self.stack.push(id);
     }
 
@@ -152,21 +188,103 @@ impl Column<'_> {
 
     /// Add a flexible gap.
     pub fn spacer(&mut self, style: &Style) {
-        self.push(style, Kind::Spacer, String::new());
+        self.push(style, Kind::Spacer, String::new(), String::new());
     }
 
     /// Add a noninteractive label.
     pub fn text(&mut self, label: Arguments<'_>, style: &Style) {
         let mut text = String::new();
         let _ = text.write_fmt(label);
-        self.push(style, Kind::Text, text);
+        self.push(style, Kind::Text, text, String::new());
     }
 
     /// Add a focusable button.
     pub fn button(&mut self, label: Arguments<'_>, action: usize, style: &Style) {
         let mut text = String::new();
         let _ = text.write_fmt(label);
-        self.push(style, Kind::Button(action), text);
+        self.push(style, Kind::Button(action), text, String::new());
+    }
+
+    /// Add a single-line editable text field.
+    pub fn text_field(
+        &mut self,
+        value: &str,
+        placeholder: Arguments<'_>,
+        enabled: bool,
+        control: usize,
+        style: &Style,
+    ) {
+        let mut hint = String::new();
+        let _ = hint.write_fmt(placeholder);
+        self.push(
+            style,
+            Kind::TextField { control, enabled },
+            value.to_owned(),
+            hint,
+        );
+    }
+
+    /// Add a binary toggle switch.
+    pub fn toggle(&mut self, checked: bool, enabled: bool, control: usize, style: &Style) {
+        self.push(
+            style,
+            Kind::Toggle {
+                control,
+                checked,
+                enabled,
+            },
+            String::new(),
+            String::new(),
+        );
+    }
+
+    /// Add a checkbox.
+    pub fn checkbox(
+        &mut self,
+        checked: bool,
+        indeterminate: bool,
+        enabled: bool,
+        control: usize,
+        style: &Style,
+    ) {
+        self.push(
+            style,
+            Kind::Checkbox {
+                control,
+                checked,
+                indeterminate,
+                enabled,
+            },
+            String::new(),
+            String::new(),
+        );
+    }
+
+    /// Add a numeric slider.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider(
+        &mut self,
+        value: f64,
+        min: f64,
+        max: f64,
+        step: Option<f64>,
+        enabled: bool,
+        control: usize,
+        style: &Style,
+    ) {
+        self.push(
+            style,
+            Kind::Slider {
+                control,
+                value,
+                min,
+                max,
+                step,
+                enabled,
+            },
+            String::new(),
+            String::new(),
+        );
     }
 }
 
@@ -197,6 +315,7 @@ impl Scene {
                     style: Style::default(),
                     kind: Kind::Container,
                     label: String::new(),
+                    placeholder: String::new(),
                     children: roots,
                 });
                 items.len() - 1
@@ -224,6 +343,22 @@ impl Scene {
         let style = &item.style;
         match item.kind {
             Kind::Spacer => (0.0, 0.0),
+            Kind::TextField { .. } => (
+                style.width.unwrap_or(FIELD_SIZE.0).max(0.0),
+                style.height.unwrap_or(FIELD_SIZE.1).max(0.0),
+            ),
+            Kind::Toggle { .. } => (
+                style.width.unwrap_or(TOGGLE_SIZE.0).max(0.0),
+                style.height.unwrap_or(TOGGLE_SIZE.1).max(0.0),
+            ),
+            Kind::Checkbox { .. } => (
+                style.width.unwrap_or(CHECKBOX_SIZE.0).max(0.0),
+                style.height.unwrap_or(CHECKBOX_SIZE.1).max(0.0),
+            ),
+            Kind::Slider { .. } => (
+                style.width.unwrap_or(SLIDER_SIZE.0).max(0.0),
+                style.height.unwrap_or(SLIDER_SIZE.1).max(0.0),
+            ),
             Kind::Text | Kind::Button(_) => {
                 let inset = if matches!(item.kind, Kind::Button(_)) {
                     BUTTON_INSET

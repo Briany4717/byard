@@ -4,7 +4,7 @@ use super::{Bindings, Failure, Kind, Lower, Value};
 use crate::parser::ast::{AssignOp, Expr, PostfixOp};
 use std::fmt::Write as _;
 
-enum Place {
+pub(super) enum Place {
     Slot(Value),
     Field(String),
 }
@@ -331,7 +331,7 @@ impl<'a> Lower<'a> {
         self.action(arm, env, depth)
     }
 
-    fn resolve_place(
+    pub(super) fn resolve_place(
         &self,
         env: &Bindings<'_>,
         root: &crate::symbol::Symbol,
@@ -579,7 +579,9 @@ impl<'a> Lower<'a> {
     }
 }
 
-fn write_target(mut expr: &Expr) -> Option<(&crate::symbol::Symbol, Option<&Expr>, Vec<&str>)> {
+pub(super) fn write_target(
+    mut expr: &Expr,
+) -> Option<(&crate::symbol::Symbol, Option<&Expr>, Vec<&str>)> {
     let mut fields = Vec::new();
     while let Expr::Member { base, field, .. } = expr {
         fields.push(field.as_str());

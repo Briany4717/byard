@@ -1907,7 +1907,10 @@ impl<'a> Expressions<'a> {
             return Err((span, "unsupported method argument"));
         }
         let base_val = self.compile_in(base, scope, None)?;
-        if is_scalar_method || (matches!(method, "min" | "max") && !args.is_empty()) {
+        if is_scalar_method
+            || (matches!(method, "min" | "max") && !args.is_empty())
+            || (method == "contains" && base_val.kind == Kind::Str)
+        {
             return self.compile_scalar_method(base_val, method, args, span, scope);
         }
         let Kind::List(elem) = base_val.kind else {
@@ -2306,6 +2309,24 @@ impl<'a> Expressions<'a> {
                     return Err(err);
                 }
                 self.widen(base, Some(Kind::Float))
+            }
+            (Kind::Str, "contains") => {
+                let [arg] = args else { return Err(err) };
+                let needle = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Str)))?;
+                if needle.kind != Kind::Str || needle.optional {
+                    return Err(err);
+                }
+                let needle_code = &self.codes[needle.code];
+                let code = &self.codes[base.code];
+                if base.optional {
+                    let text = format!(
+                        "({code}).as_ref().is_some_and(|_s| _s.contains(({needle_code}).as_ref()))"
+                    );
+                    self.value(Kind::Bool, text)
+                } else {
+                    let text = format!("({code}).as_ref().contains(({needle_code}).as_ref())");
+                    self.value(Kind::Bool, text)
+                }
             }
             (Kind::Str, "toInt") => {
                 if !args.is_empty() {

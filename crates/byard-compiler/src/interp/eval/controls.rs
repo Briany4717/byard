@@ -9,8 +9,8 @@
 
 use super::Interpreter;
 use super::paint::dim_alpha;
-use crate::interp::env::Value;
-use crate::parser::ast::{Attr, AttrKind};
+use crate::interp::env::{SignalId, Value};
+use crate::parser::ast::{Attr, AttrKind, Expr};
 
 /// Decimal places a `Slider` without an explicit `step` quantises its value to.
 ///
@@ -92,31 +92,9 @@ fn push_stroke_quad(
 impl Interpreter {
     /// Resolves the `bind:` or `value:` attribute of a value widget to a
     /// `SignalId`. Returns `None` if no such attribute exists or it doesn't
-    /// name a `var`.
-    pub(super) fn resolve_bind_sig(&self, attrs: &[Attr]) -> Option<super::env::SignalId> {
-        use crate::parser::ast::Expr;
-        for attr in attrs {
-            if matches!(attr.name.as_str(), "bind" | "value") {
-                match &attr.kind {
-                    AttrKind::Prop {
-                        value: Expr::Ident(name, _),
-                    } => {
-                        if let Some(super::env::Value::Signal(sig)) = self.env.lookup(name) {
-                            return Some(*sig);
-                        }
-                    }
-                    // `bind: theme.dark` binds a toggle straight to the reactive
-                    // scheme flag (RFC-0022 §1), tapping it recolors the tree.
-                    AttrKind::Prop { value } => {
-                        if let Some(sig) = self.resolve_theme_scheme_target(value) {
-                            return Some(sig);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        None
+    /// name a place that can be written.
+    pub(super) fn resolve_bind_sig(&mut self, attrs: &[Attr]) -> Option<SignalId> {
+        self.first_bound(attrs, &["bind", "value"])
     }
 
     /// Resolves *only* the `bind:` attribute of a `RadioButton` (RFC-0018) to the
@@ -124,21 +102,49 @@ impl Interpreter {
     /// `value:`, for a radio, `value` is the button's literal identity string,
     /// not a signal binding. Returns `None` if `bind:` is absent or doesn't name
     /// a `var`.
-    pub(super) fn resolve_group_bind_sig(&self, attrs: &[Attr]) -> Option<super::env::SignalId> {
-        use crate::parser::ast::Expr;
-        for attr in attrs {
-            if attr.name.as_str() == "bind" {
-                if let AttrKind::Prop {
-                    value: Expr::Ident(name, _),
-                } = &attr.kind
-                {
-                    if let Some(super::env::Value::Signal(sig)) = self.env.lookup(name) {
-                        return Some(*sig);
-                    }
-                }
+    pub(super) fn resolve_group_bind_sig(&mut self, attrs: &[Attr]) -> Option<SignalId> {
+        self.first_bound(attrs, &["bind"])
+    }
+
+    fn first_bound(&mut self, attrs: &[Attr], names: &[&str]) -> Option<SignalId> {
+        attrs.iter().find_map(|attr| match &attr.kind {
+            AttrKind::Prop { value } if names.contains(&attr.name.as_str()) => {
+                self.bound_signal(value)
             }
+            _ => None,
+        })
+    }
+
+    /// The signal a control bound to `target` reads and writes: a `var`'s or a
+    /// binding's, the scheme flag of `theme.dark` (RFC-0022 §1), a store's, or
+    /// a field of the record one of those holds (`form.name`).
+    fn bound_signal(&mut self, target: &Expr) -> Option<SignalId> {
+        let mut names = Vec::new();
+        let mut at = target;
+        let whole = loop {
+            match at {
+                Expr::Ident(name, _) => match self.env.lookup(name) {
+                    Some(Value::Signal(sig)) => break *sig,
+                    _ => return None,
+                },
+                Expr::Member { base, field, .. } => {
+                    if let Some(sig) = self
+                        .resolve_theme_scheme_target(at)
+                        .or_else(|| self.store_signal(base, field))
+                    {
+                        break sig;
+                    }
+                    names.push(field.as_str());
+                    at = base;
+                }
+                _ => return None,
+            }
+        };
+        if names.is_empty() {
+            return Some(whole);
         }
-        None
+        names.reverse();
+        self.ctx.field_signal(whole, names.join("."))
     }
 
     /// Resolves the attribute `name`'s value to a writable `var`'s `SignalId`
@@ -150,7 +156,6 @@ impl Interpreter {
         attrs: &[Attr],
         name: &str,
     ) -> Option<super::env::SignalId> {
-        use crate::parser::ast::Expr;
         for attr in attrs {
             if attr.name.as_str() == name {
                 if let AttrKind::Prop {

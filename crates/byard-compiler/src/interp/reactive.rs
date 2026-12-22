@@ -248,6 +248,42 @@ struct SignalCell {
     written: u64,
 }
 
+/// A signal that is one field of the record in another, for a control bound to
+/// `form.name`. Each holds its own value, and a write to either reaches the
+/// other in the same cascade.
+struct FieldSignal {
+    whole: SignalId,
+    /// The names from the record to the field, with dots between.
+    path: String,
+    part: SignalId,
+}
+
+/// The value at `path` of `whole`, taken out of it.
+fn into_part(whole: Value, path: &str) -> Option<Value> {
+    path.split('.').try_fold(whole, |value, name| {
+        let Value::Record(fields) = value else {
+            return None;
+        };
+        let mut fields = fields.into_iter();
+        fields
+            .find(|(field, _)| field.as_str() == name)
+            .map(|(_, value)| value)
+    })
+}
+
+/// Where the value at `path` of `whole` is.
+fn part_mut<'v>(whole: &'v mut Value, path: &str) -> Option<&'v mut Value> {
+    path.split('.').try_fold(whole, |value, name| {
+        let Value::Record(fields) = value else {
+            return None;
+        };
+        let mut fields = fields.iter_mut();
+        fields
+            .find(|(field, _)| field.as_str() == name)
+            .map(|(_, value)| value)
+    })
+}
+
 /// What a surface read while it was drawn: one bit per signal and one per scope
 /// (a memo or a value binding), by slot. Kept per surface, so that a tick can
 /// ask whether anything the surface showed has changed, without walking it
@@ -326,6 +362,8 @@ pub struct ReactiveCtx {
     /// The signals written since [`start_write_log`](Self::start_write_log),
     /// `None` (and no cost beyond the check) when nobody is listening.
     write_log: Option<Vec<SignalId>>,
+    /// The signals that are fields of the record another holds.
+    fields: Vec<FieldSignal>,
     /// What was read since [`start_read_log`](Self::start_read_log), `None`
     /// when nobody is listening.
     read_log: Option<(Vec<SignalId>, Vec<ScopeId>)>,
@@ -780,7 +818,47 @@ impl ReactiveCtx {
         self.write_snapshot(sig, Snapshot::new(value));
     }
 
+    /// The signal that is the field at `path` of the record `whole` holds, if
+    /// it has one.
+    pub(super) fn field_signal(&mut self, whole: SignalId, path: String) -> Option<SignalId> {
+        let mut known = self.fields.iter();
+        if let Some(field) = known.find(|f| f.whole == whole && f.path == path) {
+            return Some(field.part);
+        }
+        let value = into_part(self.peek_signal(whole), &path)?;
+        let part = self.create_signal(value);
+        self.fields.push(FieldSignal { whole, path, part });
+        Some(part)
+    }
+
     fn write_snapshot(&mut self, sig: SignalId, value: Snapshot) {
+        self.store(sig, value);
+        if self.fields.is_empty() {
+            return;
+        }
+        let mut whole = sig;
+        if let Some(at) = self.fields.iter().position(|f| f.part == sig) {
+            whole = self.fields[at].whole;
+            let (mut record, value) = (self.peek_signal(whole), self.peek_signal(sig));
+            if let Some(place) = part_mut(&mut record, &self.fields[at].path) {
+                *place = value;
+                self.store(whole, Snapshot::new(record));
+            }
+        }
+        for at in 0..self.fields.len() {
+            let field = &self.fields[at];
+            if field.whole != whole {
+                continue;
+            }
+            let part = field.part;
+            let value = into_part(self.peek_signal(whole), &field.path).unwrap_or(Value::Unit);
+            if *self.peek_signal_ref(part) != value {
+                self.store(part, Snapshot::new(value));
+            }
+        }
+    }
+
+    fn store(&mut self, sig: SignalId, value: Snapshot) {
         self.edits += 1;
         if let Some(log) = &mut self.write_log {
             log.push(sig);

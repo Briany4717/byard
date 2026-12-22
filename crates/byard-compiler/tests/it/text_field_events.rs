@@ -202,3 +202,104 @@ fn an_event_payload_is_read_once_whatever_the_handler_writes_first() {
     app.type_text("ab");
     assert_eq!(app.line(), "seen=bb count=0 q=");
 }
+
+#[test]
+fn text_field_binds_to_record_field_of_var_state() {
+    let src = r#"type Form = { name: Str, count: Int }
+View Main() {
+    var form: Form = { name: "a", count: 0 }
+    Column #[p: 20, gap: 10] {
+        TextField #[bind: form.name, width: 200, height: 40]
+        Button("Reset") => form = { name: "z", count: 1 }
+        Text("{form.name}:{form.count}")
+    }
+}"#;
+    let parsed = parse(src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let mut app = App {
+        interp,
+        tree,
+        frame: RenderFrame::new(),
+        t: 0,
+    };
+    app.send(&[]);
+    assert!(app.frame.texts().iter().any(|t| t.text == "a:0"));
+
+    app.focus("a");
+    app.key("End");
+    app.type_text("!");
+    assert!(
+        app.frame.texts().iter().any(|t| t.text == "a!:0"),
+        "{:?}",
+        app.frame
+            .texts()
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    app.focus("Reset");
+    assert!(
+        app.frame.texts().iter().any(|t| t.text == "z:1"),
+        "{:?}",
+        app.frame
+            .texts()
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    app.focus("z");
+    app.key("End");
+    app.type_text("!");
+    assert!(
+        app.frame.texts().iter().any(|t| t.text == "z!:1"),
+        "{:?}",
+        app.frame
+            .texts()
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn checker_rejects_binding_control_to_field_of_let_record() {
+    struct NoPackages;
+
+    impl byard_compiler::resolve::PackageProvider for NoPackages {
+        fn package_files(
+            &mut self,
+            _dependent: &str,
+            _package: &str,
+        ) -> Result<Vec<byard_compiler::resolve::SourceFile>, String> {
+            Err("no packages in this test".to_string())
+        }
+    }
+
+    let src = r#"type Form = { name: Str }
+View Main() {
+    let frozen: Form = { name: "a" }
+    TextField #[bind: frozen.name]
+}"#;
+    let resolved = byard_compiler::resolve::resolve_program(
+        vec![byard_compiler::resolve::SourceFile {
+            name: "main.byd".to_string(),
+            source: src.to_string(),
+        }],
+        &mut NoPackages,
+    );
+    let said: Vec<String> = resolved
+        .errors
+        .iter()
+        .map(|e| format!("{}: {}", e.kind(), e.headline()))
+        .collect();
+    assert!(
+        said.iter().any(|s| s.contains("frozen.name")),
+        "expected an error mentioning frozen.name, got: {said:?}"
+    );
+}

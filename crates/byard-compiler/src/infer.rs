@@ -2994,6 +2994,24 @@ impl Checker<'_> {
                 Some((target, BindTarget::Expression))
             }
             _ if strict => Some(("an expression".to_string(), BindTarget::Expression)),
+            // A control writes the field of a record a `var` holds, or a
+            // store's, and has nowhere to write one of any other value.
+            Expr::Member { .. } => {
+                let mut path = Vec::new();
+                let mut root = value;
+                while let Expr::Member { base, field, .. } = root {
+                    path.push(field.as_str());
+                    root = base;
+                }
+                let Expr::Ident(name, _) = root else {
+                    return None;
+                };
+                let written = matches!(self.origins.get(name), Some(Origin::Var) | None)
+                    || matches!(self.env.get(name), Some(Ty::Named(n)) if self.contexts.contains_key(n));
+                path.push(name.as_str());
+                path.reverse();
+                (!written).then(|| (format!("`{}`", path.join(".")), BindTarget::Expression))
+            }
             _ => None,
         }
     }

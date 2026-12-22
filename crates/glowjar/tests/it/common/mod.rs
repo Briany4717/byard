@@ -1092,6 +1092,10 @@ impl Drop for InspectedApp {
 /// Integration tests use a fresh graphics device per shot. Keep one
 /// device's teardown from racing another's creation or submissions.
 /// Take the turn before starting any threads that drive the picture.
+///
+/// A test that takes it is ignored on Windows: CI's machine there has no GPU,
+/// and drew each picture in three to four minutes, one after another. What
+/// Direct3D draws is checked by `byard-platform`'s own readback tests.
 pub fn shot_turn() -> std::sync::MutexGuard<'static, ()> {
     static SHOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     SHOT.lock()

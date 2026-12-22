@@ -236,6 +236,19 @@ impl IdleGate {
         *pending = false;
         signalled
     }
+
+    /// Parks indefinitely until [`signal`](Self::signal) is called, clearing
+    /// the pending flag. Returns immediately if already signalled.
+    fn park_forever(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*pending {
+            pending = self
+                .woken
+                .wait(pending)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *pending = false;
+    }
 }
 
 /// The sender an async task uses to hand a completed result to the **logic**
@@ -416,6 +429,7 @@ pub struct Relay {
     /// or timer tick opens (RFC-0029 §2). See [`IdleGate`].
     idle: Arc<IdleGate>,
     wake_hub: Arc<WakeHub>,
+    next_wake: Mutex<Option<std::time::Instant>>,
     publish_seq: AtomicU64,
 }
 
@@ -730,13 +744,24 @@ impl Relay {
             frame_waker: Arc::new(Mutex::new(None)),
             idle,
             wake_hub,
+            next_wake: Mutex::new(None),
             publish_seq: AtomicU64::new(0),
         })
     }
 
-    /// Pushes an input event into the logic queue.
+    /// Earliest monotonic deadline requested by the logic runtime, if any.
+    #[must_use]
+    pub fn next_wake(&self) -> Option<std::time::Instant> {
+        *self
+            .next_wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Pushes an input event into the logic queue and wakes the logic thread.
     pub fn push_input(&self, event: InputEvent) {
         let _ = self.input_tx.send(event);
+        self.idle.signal();
     }
 
     /// A `Send` handle that pushes into the same input queue
@@ -1276,6 +1301,23 @@ impl Relay {
     pub fn request_shutdown(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
         self.wake_hub.close();
+        self.idle.signal();
+    }
+
+    fn park_for_runtime(&self, parks_until_wake: bool, wake: Option<std::time::Instant>) {
+        if parks_until_wake {
+            match wake {
+                Some(at) => {
+                    let timeout = at.saturating_duration_since(std::time::Instant::now());
+                    if !timeout.is_zero() {
+                        self.idle.park(timeout);
+                    }
+                }
+                None => self.idle.park_forever(),
+            }
+        } else {
+            self.idle.park(IDLE_PARK);
+        }
     }
 
     /// Spawns the logic thread: a loop that acquires a recycled frame, lets
@@ -1390,7 +1432,8 @@ impl Relay {
                     while let Some(result) = relay.try_recv_io_result() {
                         results.push(result);
                     }
-                    let applied = !results.is_empty() && runtime.apply_io_results(results);
+                    let applied = (!results.is_empty() && runtime.apply_io_results(results))
+                        || runtime.advance_timers(std::time::Instant::now());
                     let mut inputs = Vec::new();
                     while let Ok(ev) = relay.input_rx.try_recv() {
                         inputs.push(ev);
@@ -1435,6 +1478,11 @@ impl Relay {
                         }
                     };
                     let more = runtime.wants_another_frame();
+                    let wake = runtime.next_wake();
+                    *relay
+                        .next_wake
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = wake;
                     if let Some(req) = runtime.take_drag_out() {
                         relay.push_drag_out(req);
                     }
@@ -1494,8 +1542,9 @@ impl Relay {
                         // Edge-triggered, with a timeout only as a lost-signal
                         // backstop (RFC-0029 §2): a result queued by the pool
                         // opens this gate immediately instead of waiting out
-                        // the park.
-                        relay.idle.park(IDLE_PARK);
+                        // the park. A runtime whose producers all signal the
+                        // gate parks until its next timer deadline (or forever).
+                        relay.park_for_runtime(runtime.parks_until_wake(), wake);
                     }
                 }
             })

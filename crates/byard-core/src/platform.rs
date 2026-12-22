@@ -2021,6 +2021,14 @@ pub trait PlatformHost {
         None
     }
 
+    /// Earliest instant at which the host needs the event loop to wake even
+    /// without OS events (for example, a compiled view's next timer deadline).
+    ///
+    /// Defaults to `None` (block indefinitely in `Wait` mode).
+    fn next_wake_deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
+
     /// Releases GPU targets of any surface whose hidden grace period has
     /// elapsed by `now` (RFC-0072 §3).
     ///

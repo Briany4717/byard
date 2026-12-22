@@ -16,6 +16,18 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
         depth: usize,
     ) -> Result<String, Failure> {
+        let was_in_action = self.expressions.set_in_action(true);
+        let result = self.action_inner(expr, env, depth);
+        self.expressions.set_in_action(was_in_action);
+        result
+    }
+
+    fn action_inner(
+        &mut self,
+        expr: &'a Expr,
+        env: &Bindings<'a>,
+        depth: usize,
+    ) -> Result<String, Failure> {
         let error = (
             expr.span(),
             "expected an assignment or a supported native action",

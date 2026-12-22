@@ -194,6 +194,27 @@ pub trait LogicRuntime {
     fn was_woken(&self) -> bool {
         false
     }
+
+    /// Earliest monotonic instant at which this runtime needs a tick with no
+    /// input (for example, a compiled view's next timer deadline).
+    ///
+    /// Defaulted to `None` so runtimes without scheduled wakes remain unaffected.
+    fn next_wake(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// Runs scheduled work due by `now` (such as a compiled view's timers)
+    /// before input is handled. Returns whether state changed.
+    fn advance_timers(&mut self, _now: std::time::Instant) -> bool {
+        false
+    }
+
+    /// Whether every external producer for this runtime signals the relay's
+    /// idle gate, so the logic thread may park until `next_wake()` (or
+    /// indefinitely when `None`) without waking on the 6 ms backstop.
+    fn parks_until_wake(&self) -> bool {
+        false
+    }
 }
 
 use std::fmt;

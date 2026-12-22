@@ -234,6 +234,8 @@ pub(super) struct Expressions<'a> {
     nodes: usize,
     generated_bytes: usize,
     helpers: u16,
+    in_action: bool,
+    uses_clock: bool,
 }
 
 impl<'a> Expressions<'a> {
@@ -259,7 +261,19 @@ impl<'a> Expressions<'a> {
             nodes: 0,
             generated_bytes: 0,
             helpers: 0,
+            in_action: false,
+            uses_clock: false,
         }
+    }
+
+    pub fn set_in_action(&mut self, on: bool) -> bool {
+        let prev = self.in_action;
+        self.in_action = on;
+        prev
+    }
+
+    pub fn uses_clock(&self) -> bool {
+        self.uses_clock
     }
 
     pub fn code(&self, value: Value) -> &str {
@@ -872,7 +886,9 @@ impl<'a> Expressions<'a> {
             }
         }
         match expr {
-            Expr::IntLit(n, _) => Ok(self.value(Kind::Int, format!("({n}_i64)"))),
+            Expr::IntLit(n, _) | Expr::DurationLit(n, _) => {
+                Ok(self.value(Kind::Int, format!("({n}_i64)")))
+            }
             Expr::FloatLit(f, _) => Ok(self.value(Kind::Float, float_literal(*f))),
             Expr::StrLit(parts, _) => self.text(parts, scope),
             Expr::Array(items, span) => self.compile_array(items, *span, scope, expected),
@@ -1121,6 +1137,21 @@ impl<'a> Expressions<'a> {
                         Err(error)
                     };
                 }
+                if name == "__whole" {
+                    let [arg] = args.as_slice() else {
+                        return Err(error);
+                    };
+                    let val = self.compile_in(&arg.value, scope, None)?;
+                    return match val.kind {
+                        Kind::Int => Ok(val),
+                        Kind::Float if !val.optional => {
+                            self.helpers |= HELPER_FLOAT_TO_INT;
+                            let text = format!("byld_float_to_int(({}).round())", self.code(val));
+                            Ok(self.value_opt(Kind::Int, text))
+                        }
+                        _ => Err(error),
+                    };
+                }
                 if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
                     return Err(error);
                 }
@@ -1128,8 +1159,23 @@ impl<'a> Expressions<'a> {
                     .root
                     .helpers
                     .iter()
-                    .position(|f| f.name.as_str() == name)
-                    .ok_or(error)?;
+                    .position(|f| f.name.as_str() == name);
+                let Some(index) = index else {
+                    if name == "now"
+                        && args.is_empty()
+                        && !scope.keys().any(|k| k.as_str() == "now")
+                    {
+                        if !self.in_action {
+                            return Err((
+                                callee.span(),
+                                "`now()` reads the clock once, when an action runs",
+                            ));
+                        }
+                        self.uses_clock = true;
+                        return Ok(self.value(Kind::Str, "Str::Owned(_clock.local(_now_ms))"));
+                    }
+                    return Err(error);
+                };
                 let mut values = Vec::with_capacity(args.len());
                 for (i, arg) in args.iter().enumerate() {
                     let param = self.root.helpers[index].params.get(i);
@@ -3043,7 +3089,9 @@ impl<'a> Expressions<'a> {
         if !self.active.insert((constant, index)) {
             return Err(error);
         }
+        let was_in_action = self.set_in_action(false);
         let result = self.emit_helper(constant, index, &key.2, expr);
+        self.set_in_action(was_in_action);
         self.active.remove(&(constant, index));
         let (kind, body_val, params) = result?;
         let id = self.emitted.len();

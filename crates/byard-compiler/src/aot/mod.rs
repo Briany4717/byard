@@ -10,7 +10,7 @@ mod types;
 
 use crate::Span;
 use crate::infer::member_span;
-use crate::parser::ast::{ElementNode, Expr, Member, StrPart, Type, ViewDecl};
+use crate::parser::ast::{ElementNode, Expr, LifecycleKind, Member, StrPart, Type, ViewDecl};
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
 use expr::{ElemKind, Expressions, Kind, ScalarKind, Scope, Value};
@@ -145,12 +145,28 @@ enum ScopeKind {
     },
 }
 
+enum EffectKind {
+    Mount,
+    Unmount,
+    Timer { every: bool },
+}
+
+struct EffectMeta {
+    kind: EffectKind,
+    action_code: String,
+    dur_setup: String,
+    set_timer_code: String,
+}
+
 struct ScopeNode {
     parent: Option<usize>,
     kind: ScopeKind,
     vars: Vec<VarSlot>,
     children: Vec<usize>,
     own_lets: Vec<usize>,
+    effects: Vec<usize>,
+    has_effect_subtree: bool,
+    has_unmount_subtree: bool,
     init_stmts: String,
     sync_body: String,
     visit_body: String,
@@ -164,6 +180,9 @@ impl ScopeNode {
             vars: Vec::new(),
             children: Vec::new(),
             own_lets: Vec::new(),
+            effects: Vec::new(),
+            has_effect_subtree: false,
+            has_unmount_subtree: false,
             init_stmts: String::new(),
             sync_body: String::new(),
             visit_body: String::new(),
@@ -182,14 +201,21 @@ struct Model {
     fields: Vec<(String, String, String)>,
     actions: Vec<(bool, String)>,
     controls: Vec<controls::ControlCode>,
+    effects: Vec<EffectMeta>,
+    collect_effects_fns: String,
+    collect_effects_root: String,
+    clear_retired_fns: String,
+    clear_retired_root: String,
     structs: String,
     sync_fns: String,
     root_children: Vec<(String, String)>,
     root_child_inits: Vec<(String, String)>,
+    root_effects_init: String,
     root_init: String,
     sync_root: String,
     visit: String,
     colors: bool,
+    uses_clock: bool,
     sites: Vec<(&'static str, Span)>,
 }
 
@@ -211,6 +237,7 @@ struct Lower<'a> {
     site: usize,
     passive_tmp: usize,
     passive_depth: usize,
+    has_effects: bool,
 }
 
 /// Emit a standalone model and visitor with no platform dependency.
@@ -273,6 +300,8 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         .views
         .first()
         .ok_or("project: error[aot]: missing entry view")?;
+    let mut fx_seen = HashSet::new();
+    let has_effects = members_have_effects(&root.body, &program.views, &mut fx_seen);
     let mut lower = Lower {
         program,
         expressions: Expressions::new(root, &program.desugared),
@@ -285,6 +314,7 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         site: 0,
         passive_tmp: 0,
         passive_depth: 0,
+        has_effects,
     };
     lower
         .component(root, None, &Bindings::default())
@@ -321,6 +351,7 @@ impl<'a> Lower<'a> {
     }
 
     fn finalize(&mut self) {
+        self.model.uses_clock = self.expressions.uses_clock();
         if !self.model.fields.is_empty() {
             let _ = writeln!(
                 self.model.structs,
@@ -331,7 +362,37 @@ impl<'a> Lower<'a> {
             }
             self.model.structs.push_str("}\n");
         }
-        let root_children = std::mem::take(&mut self.scopes[0].children);
+        // Compute bottom-up effect/unmount subtree flags for root and verify non-root scopes.
+        let root_has_fx = !self.scopes[0].effects.is_empty()
+            || self.scopes[0]
+                .children
+                .iter()
+                .any(|&c| self.scopes[c].has_effect_subtree);
+        let root_has_unmount = self.scopes[0]
+            .effects
+            .iter()
+            .any(|&e| matches!(self.model.effects[e].kind, EffectKind::Unmount))
+            || self.scopes[0]
+                .children
+                .iter()
+                .any(|&c| self.scopes[c].has_unmount_subtree);
+        self.scopes[0].has_effect_subtree = root_has_fx;
+        self.scopes[0].has_unmount_subtree = root_has_unmount;
+        if !self.scopes[0].effects.is_empty() {
+            let mut init = String::from("[");
+            for (i, &eid) in self.scopes[0].effects.iter().enumerate() {
+                if i > 0 {
+                    init.push_str(", ");
+                }
+                let _ = write!(
+                    init,
+                    "EffectSlot {{ order: {i}u64, mounted: false, timer: 0, effect: {eid} }}"
+                );
+            }
+            init.push(']');
+            self.model.root_effects_init = init;
+        }
+        let root_children = copy_ids(&self.scopes[0].children);
         for child in root_children {
             let (field, ty, init) = self.scope_field_desc(child);
             self.model.root_children.push((field, ty));
@@ -355,10 +416,13 @@ impl<'a> Lower<'a> {
                 sync_root.push_str("let _rvars = &self.vars;\n");
             }
             sync_root.push_str("let _next_token = &mut self.next_token;\n");
+            if self.has_effects {
+                sync_root.push_str("let _next_effect = &mut self.next_effect;\n");
+            }
             sync_root.push_str(&self.scopes[0].sync_body);
             self.model.sync_root = sync_root;
         }
-        // Emit structs and sync functions for all non-root scopes.
+        // Emit structs for all non-root scopes.
         for id in 1..self.scopes.len() {
             if !self.scopes[id].vars.is_empty() {
                 let _ = writeln!(
@@ -377,16 +441,32 @@ impl<'a> Lower<'a> {
                         "#[allow(dead_code)]\nstruct ByldBranch{id} {{\n    token: usize,"
                     );
                 }
-                ScopeKind::Row { .. } => {
+                ScopeKind::Row { elem_ty, .. } => {
                     let _ = writeln!(
                         self.model.structs,
                         "#[allow(dead_code)]\nstruct ByldRow{id} {{"
                     );
+                    if self.has_effects && self.scopes[id].has_effect_subtree {
+                        let _ = writeln!(self.model.structs, "    token: usize,");
+                    }
+                    if self.has_effects && self.scopes[id].has_unmount_subtree {
+                        let _ = writeln!(
+                            self.model.structs,
+                            "    snap_item: {elem_ty},\n    snap_idx: i64,"
+                        );
+                    }
                 }
                 ScopeKind::Root => unreachable!(),
             }
             if !self.scopes[id].vars.is_empty() {
                 let _ = writeln!(self.model.structs, "    vars: ByldVars{id},");
+            }
+            if !self.scopes[id].effects.is_empty() {
+                let _ = writeln!(
+                    self.model.structs,
+                    "    effects: [EffectSlot; {}],",
+                    self.scopes[id].effects.len()
+                );
             }
             for &child in &self.scopes[id].children {
                 let (field, ty, _) = self.scope_field_desc(child);
@@ -394,6 +474,147 @@ impl<'a> Lower<'a> {
             }
             self.model.structs.push_str("}\n");
         }
+        if self.has_effects {
+            self.emit_effect_walkers();
+        }
+    }
+
+    fn emit_effect_walkers(&mut self) {
+        for id in 1..self.scopes.len() {
+            if !self.scopes[id].has_effect_subtree {
+                continue;
+            }
+            let self_tok = match self.scopes[id].kind {
+                ScopeKind::Branch | ScopeKind::Row { .. } => format!("_s{id}.token"),
+                ScopeKind::Root => unreachable!(),
+            };
+            let _ = writeln!(
+                self.model.collect_effects_fns,
+                "#[allow(dead_code, unused_variables)]\nfn byld_collect_{id}(_s{id}: &mut Byld{}{id}, _live: bool, _unmounted: &mut Vec<(u64, usize, usize, u64)>, _mounted: &mut Vec<(u64, usize, usize)>) {{",
+                match self.scopes[id].kind {
+                    ScopeKind::Branch => "Branch",
+                    ScopeKind::Row { .. } => "Row",
+                    ScopeKind::Root => unreachable!(),
+                }
+            );
+            if !self.scopes[id].effects.is_empty() {
+                let _ = writeln!(
+                    self.model.collect_effects_fns,
+                    "for _slot in &mut _s{id}.effects {{ byld_collect_slot(_slot, {self_tok}, _live, _unmounted, _mounted); }}"
+                );
+            }
+            for &child in &self.scopes[id].children {
+                if !self.scopes[child].has_effect_subtree {
+                    continue;
+                }
+                match self.scopes[child].kind {
+                    ScopeKind::Branch => {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "if let Some(_cs) = _s{id}.b_{child}.state.as_mut() {{ byld_collect_{child}(_cs, _live && _s{id}.b_{child}.mounted, _unmounted, _mounted); }}"
+                        );
+                    }
+                    ScopeKind::Row { .. } => {
+                        let _ = writeln!(
+                            self.model.collect_effects_fns,
+                            "for _cs in &mut _s{id}.r_{child}.state {{ byld_collect_{child}(_cs, _live, _unmounted, _mounted); }}\nfor (_, _cs) in &mut _s{id}.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
+                        );
+                    }
+                    ScopeKind::Root => unreachable!(),
+                }
+            }
+            self.model.collect_effects_fns.push_str("}\n");
+            let has_row_in_subtree = self.scope_has_row_with_effects(id);
+            if has_row_in_subtree {
+                let _ = writeln!(
+                    self.model.clear_retired_fns,
+                    "#[allow(dead_code, unused_variables)]\nfn byld_clear_retired_{id}(_s{id}: &mut Byld{}{id}) {{",
+                    match self.scopes[id].kind {
+                        ScopeKind::Branch => "Branch",
+                        ScopeKind::Row { .. } => "Row",
+                        ScopeKind::Root => unreachable!(),
+                    }
+                );
+                for &child in &self.scopes[id].children {
+                    if !self.scope_has_row_with_effects(child) {
+                        continue;
+                    }
+                    match self.scopes[child].kind {
+                        ScopeKind::Branch => {
+                            let _ = writeln!(
+                                self.model.clear_retired_fns,
+                                "if let Some(_cs) = _s{id}.b_{child}.state.as_mut() {{ byld_clear_retired_{child}(_cs); }}"
+                            );
+                        }
+                        ScopeKind::Row { .. } => {
+                            let _ = writeln!(
+                                self.model.clear_retired_fns,
+                                "for _cs in &mut _s{id}.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\n_s{id}.r_{child}.retired.clear();"
+                            );
+                        }
+                        ScopeKind::Root => unreachable!(),
+                    }
+                }
+                self.model.clear_retired_fns.push_str("}\n");
+            }
+        }
+        if !self.scopes[0].effects.is_empty() {
+            self.model.collect_effects_root.push_str(
+                "for _slot in &mut self.effects { byld_collect_slot(_slot, 0, true, _unmounted, _mounted); }\n",
+            );
+        }
+        for &child in &self.scopes[0].children {
+            if !self.scopes[child].has_effect_subtree {
+                continue;
+            }
+            match self.scopes[child].kind {
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "if let Some(_cs) = self.b_{child}.state.as_mut() {{ byld_collect_{child}(_cs, self.b_{child}.mounted, _unmounted, _mounted); }}"
+                    );
+                }
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        self.model.collect_effects_root,
+                        "for _cs in &mut self.r_{child}.state {{ byld_collect_{child}(_cs, true, _unmounted, _mounted); }}\nfor (_, _cs) in &mut self.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for &child in &self.scopes[0].children {
+            if !self.scope_has_row_with_effects(child) {
+                continue;
+            }
+            match self.scopes[child].kind {
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        self.model.clear_retired_root,
+                        "if let Some(_cs) = self.b_{child}.state.as_mut() {{ byld_clear_retired_{child}(_cs); }}"
+                    );
+                }
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        self.model.clear_retired_root,
+                        "for _cs in &mut self.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\nself.r_{child}.retired.clear();"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+    }
+
+    fn scope_has_row_with_effects(&self, id: usize) -> bool {
+        if matches!(self.scopes[id].kind, ScopeKind::Row { .. })
+            && self.scopes[id].has_effect_subtree
+        {
+            return true;
+        }
+        self.scopes[id]
+            .children
+            .iter()
+            .any(|&c| self.scope_has_row_with_effects(c))
     }
 
     fn scope_field_desc(&self, id: usize) -> (String, String, String) {
@@ -418,8 +639,14 @@ impl<'a> Lower<'a> {
             ScopeKind::Row { .. } => format!("ByldRow{id} {{"),
             ScopeKind::Root => unreachable!(),
         };
-        if with_token {
+        if with_token || (self.has_effects && self.scopes[id].has_effect_subtree) {
             out.push_str(" token: _tok,");
+        }
+        if matches!(self.scopes[id].kind, ScopeKind::Row { .. })
+            && self.has_effects
+            && self.scopes[id].has_unmount_subtree
+        {
+            let _ = write!(out, " snap_item: _snap_init_{id}, snap_idx: _idx_{id},");
         }
         if !self.scopes[id].vars.is_empty() {
             let _ = write!(out, " vars: ByldVars{id} {{");
@@ -427,6 +654,19 @@ impl<'a> Lower<'a> {
                 let _ = write!(out, " {}: {},", var.field, var.local);
             }
             out.push_str(" },");
+        }
+        if !self.scopes[id].effects.is_empty() {
+            out.push_str(" effects: [");
+            for (i, &eid) in self.scopes[id].effects.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                let _ = write!(
+                    out,
+                    "EffectSlot {{ order: {{ let _o = *_next_effect; *_next_effect += 1; _o }}, mounted: false, timer: 0, effect: {eid} }}"
+                );
+            }
+            out.push_str("],");
         }
         for &child in &self.scopes[id].children {
             let (field, _, init) = self.scope_field_desc(child);
@@ -438,6 +678,9 @@ impl<'a> Lower<'a> {
 
     fn sync_call_args(&self, parent_scope: usize) -> String {
         let mut args = String::from("_next_token");
+        if self.has_effects {
+            args.push_str(", _next_effect");
+        }
         if !self.model.integers.is_empty() {
             args.push_str(", _rstate");
         }
@@ -460,6 +703,9 @@ impl<'a> Lower<'a> {
 
     fn sync_fn_params(&self, parent_scope: usize) -> String {
         let mut params = String::from("_next_token: &mut usize");
+        if self.has_effects {
+            params.push_str(", _next_effect: &mut u64");
+        }
         if !self.model.integers.is_empty() {
             let _ = write!(params, ", _rstate: &[i64; {}]", self.model.integers.len());
         }
@@ -529,17 +775,29 @@ impl<'a> Lower<'a> {
     }
 
     fn emit_sync_row(&mut self, id: usize, parent_scope: usize, parent_lets: &[usize]) {
+        let sync_key_tmp = match &mut self.scopes[id].kind {
+            ScopeKind::Row { sync_key, .. } => std::mem::take(sync_key),
+            _ => unreachable!(),
+        };
         let ScopeKind::Row {
-            iter_code,
-            sync_key,
-            ..
-        } = &self.scopes[id].kind
+            iter_code, elem, ..
+        } = self.scopes[id].kind
         else {
             unreachable!()
         };
         let params = self.sync_fn_params(parent_scope);
         let has_vars = !self.scopes[id].vars.is_empty();
         let has_children = !self.scopes[id].children.is_empty();
+        let has_unmount = self.has_effects && self.scopes[id].has_unmount_subtree;
+        let need_copy = if has_unmount {
+            let c = self.expressions.needs_copy(elem);
+            if c {
+                self.expressions.mark_traits();
+            }
+            c
+        } else {
+            false
+        };
         let _ = writeln!(
             self.model.sync_fns,
             "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_rows: &mut Rows<ByldRow{id}>, {params}) {{"
@@ -554,15 +812,56 @@ impl<'a> Lower<'a> {
         let _ = writeln!(
             self.model.sync_fns,
             "let _items_{id} = &({});",
-            self.expressions.code_by_id(*iter_code)
+            self.expressions.code_by_id(iter_code)
         );
         let init_struct = self.scope_struct_init(id, false);
-        let _ = writeln!(
-            self.model.sync_fns,
-            "_rows.sync(_next_token, _items_{id}, |item| {sync_key}, |_ri_{id}, _item_{id}| {{\nlet _idx_{id} = _ri_{id} as i64;"
-        );
+        if self.has_effects {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "_rows.sync(_next_token, _items_{id}, |item| {sync_key_tmp}, |_ri_{id}, _item_{id}, _tok| {{\nlet _idx_{id} = _ri_{id} as i64;"
+            );
+        } else {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "_rows.sync(_next_token, _items_{id}, |item| {sync_key_tmp}, |_ri_{id}, _item_{id}| {{\nlet _idx_{id} = _ri_{id} as i64;"
+            );
+        }
+        if let ScopeKind::Row { sync_key, .. } = &mut self.scopes[id].kind {
+            *sync_key = sync_key_tmp;
+        }
+        if has_unmount {
+            if need_copy {
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "let _snap_init_{id} = ByldCopy::byld_copy(_item_{id});"
+                );
+            } else {
+                let _ = writeln!(self.model.sync_fns, "let _snap_init_{id} = *_item_{id};");
+            }
+        }
         self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
         let _ = writeln!(self.model.sync_fns, "{init_struct}\n}});");
+        if has_unmount {
+            let _ = writeln!(
+                self.model.sync_fns,
+                "for (ri_{id}, &(ii_{id}, _)) in _rows.visible.iter().enumerate() {{"
+            );
+            if need_copy {
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "_rows.state[ri_{id}].snap_item = ByldCopy::byld_copy(&_items_{id}[ii_{id}]);"
+                );
+            } else {
+                let _ = writeln!(
+                    self.model.sync_fns,
+                    "_rows.state[ri_{id}].snap_item = _items_{id}[ii_{id}];"
+                );
+            }
+            let _ = writeln!(
+                self.model.sync_fns,
+                "_rows.state[ri_{id}].snap_idx = ri_{id} as i64;\n}}"
+            );
+        }
         if has_children {
             let _ = writeln!(
                 self.model.sync_fns,
@@ -947,10 +1246,29 @@ impl<'a> Lower<'a> {
             } => {
                 self.lower_for(var, index.as_ref(), iter, key_expr, body, env)?;
             }
+            Member::Lifecycle {
+                kind,
+                binding: None,
+                action,
+                span,
+            } if matches!(kind, LifecycleKind::Mount | LifecycleKind::Unmount) => {
+                self.lower_lifecycle(*kind, action, *span, env)?;
+            }
+            Member::Lifecycle { span, .. } => {
+                return Err((*span, "unsupported lifecycle event in native view"));
+            }
+            Member::Timer {
+                every,
+                dur,
+                action,
+                span,
+            } => {
+                self.lower_timer(*every, dur, action, *span, env)?;
+            }
             _ => {
                 return Err((
                     member_span(member),
-                    "expected a native element, when or for item in [strings] key item",
+                    "expected a native element, when, lifecycle, timer or for item in [strings] key item",
                 ));
             }
         }
@@ -1044,6 +1362,7 @@ impl<'a> Lower<'a> {
             let mut local = env.child_live();
             self.branch_members(then, &mut local, Some(cond), true)?;
             self.cur_scope = parent;
+            self.propagate_effect_flags(id);
             self.emit_sync_branch(id, parent, &env.lets);
             let _ = writeln!(
                 self.scopes[parent].visit_body,
@@ -1066,6 +1385,7 @@ impl<'a> Lower<'a> {
                 let mut local = env.child_live();
                 self.branch_members(other, &mut local, None, true)?;
                 self.cur_scope = parent;
+                self.propagate_effect_flags(id);
                 self.emit_sync_branch(id, parent, &env.lets);
                 let _ = writeln!(
                     self.scopes[parent].visit_body,
@@ -1324,6 +1644,7 @@ impl<'a> Lower<'a> {
         }
         self.rows_stack.pop();
         self.cur_scope = parent;
+        self.propagate_effect_flags(id);
         self.emit_sync_row(id, parent, &env.lets);
         let _ = writeln!(
             self.scopes[parent].visit_body,
@@ -1367,6 +1688,423 @@ impl<'a> Lower<'a> {
             .visit_body
             .push_str("send(Node::Close);\n");
         Ok(())
+    }
+
+    fn propagate_effect_flags(&mut self, id: usize) {
+        let has_fx = !self.scopes[id].effects.is_empty()
+            || self.scopes[id]
+                .children
+                .iter()
+                .any(|&c| self.scopes[c].has_effect_subtree);
+        let has_unmount = self.scopes[id]
+            .effects
+            .iter()
+            .any(|&e| matches!(self.model.effects[e].kind, EffectKind::Unmount))
+            || self.scopes[id]
+                .children
+                .iter()
+                .any(|&c| self.scopes[c].has_unmount_subtree);
+        self.scopes[id].has_effect_subtree = has_fx;
+        self.scopes[id].has_unmount_subtree = has_unmount;
+    }
+
+    fn lower_lifecycle(
+        &mut self,
+        kind: LifecycleKind,
+        action: &'a Expr,
+        span: Span,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let body = self.action(action, env, 0)?;
+        let is_unmount = matches!(kind, LifecycleKind::Unmount);
+        let (_dynamic, action_code) = if is_unmount {
+            self.build_unmount_action_code(&body, env)
+        } else {
+            self.build_action_code(&body, env)
+        };
+        let cur = self.cur_scope;
+        let eid = self.model.effects.len();
+        self.model.sites.push(("effect", span));
+        self.model.effects.push(EffectMeta {
+            kind: if is_unmount {
+                EffectKind::Unmount
+            } else {
+                EffectKind::Mount
+            },
+            action_code,
+            dur_setup: String::new(),
+            set_timer_code: String::new(),
+        });
+        self.scopes[cur].effects.push(eid);
+        Ok(())
+    }
+
+    fn lower_timer(
+        &mut self,
+        every: bool,
+        dur: &'a Expr,
+        action: &'a Expr,
+        span: Span,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        if matches!(dur, Expr::IntLit(0, _) | Expr::DurationLit(0, _)) {
+            let msg = if every {
+                "`every 0ms` never fires: a timer needs a duration above zero"
+            } else {
+                "`after 0ms` never fires: a timer needs a duration above zero"
+            };
+            return Err((span, msg));
+        }
+        let dur_val = self.expressions.compile_in(dur, &env.values, None)?;
+        if !dur_val.kind.is_numeric() || dur_val.optional {
+            return Err((dur.span(), "expected a numeric timer duration"));
+        }
+        let dur_code = dur_val.code;
+        let dur_is_float = dur_val.kind == Kind::Float;
+        let body = self.action(action, env, 0)?;
+        let (_dynamic, action_code) = self.build_action_code(&body, env);
+        let dur_setup = self.build_dur_setup(dur_code, dur_is_float, env);
+        let cur = self.cur_scope;
+        let local_slot = self.scopes[cur].effects.len();
+        let set_timer_code = self.build_set_timer_code(cur, local_slot);
+        let eid = self.model.effects.len();
+        self.model.sites.push(("timer", span));
+        self.model.effects.push(EffectMeta {
+            kind: EffectKind::Timer { every },
+            action_code,
+            dur_setup,
+            set_timer_code,
+        });
+        self.scopes[cur].effects.push(eid);
+        Ok(())
+    }
+
+    fn build_dur_setup(&self, dur_code: usize, dur_is_float: bool, env: &Bindings<'a>) -> String {
+        let cur = self.cur_scope;
+        let conv = if dur_is_float {
+            "byld_dur_ms_float"
+        } else {
+            "byld_dur_ms_int"
+        };
+        if cur == 0 {
+            let mut out = String::new();
+            if !self.model.integers.is_empty() {
+                out.push_str("let _rstate = &self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                out.push_str("let _rvars = &self.vars;\n");
+            }
+            for &lid in &env.lets {
+                self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
+            }
+            let _ = writeln!(out, "{conv}({})", self.expressions.code_by_id(dur_code));
+            return out;
+        }
+        let chain = self.ancestors(cur);
+        let row_ids: Vec<usize> = chain
+            .iter()
+            .copied()
+            .filter(|&id| matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+            .collect();
+        let mut out = String::from("let mut _found = None;\n'search: {\n");
+        let mut closes = 0usize;
+        for (idx, &id) in chain.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            let is_last = idx + 1 == chain.len();
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "for (ri_{id}, &(ii_{id}, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
+                    );
+                    if is_last {
+                        out.push_str("if _tok_");
+                        let _ = write!(out, "{id} == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    } else {
+                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for _ in 0..closes {
+            out.push_str("}\n");
+        }
+        out.push_str("}\nlet Some((");
+        for &rid in &row_ids {
+            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+        }
+        out.push_str(")) = _found else { return 0; };\n");
+        if !self.model.integers.is_empty() {
+            out.push_str("let _rstate = &self.state;\n");
+        }
+        if !self.model.fields.is_empty() {
+            out.push_str("let _rvars = &self.vars;\n");
+        }
+        for &id in &chain {
+            if id == 0 {
+                for &lid in &env.lets {
+                    if self.lets[lid].scope == 0 {
+                        self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
+                    }
+                }
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            match self.scopes[id].kind {
+                ScopeKind::Row { iter_code, .. } => {
+                    let _ = writeln!(
+                        out,
+                        "let _items_{id} = &({});",
+                        self.expressions.code_by_id(iter_code)
+                    );
+                    let _ = writeln!(out, "let _item_{id} = &_items_{id}[ii_{id}];");
+                    let _ = writeln!(out, "let _idx_{id} = ri_{id} as i64;");
+                    let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_s{id}) = &{prefix}b_{id}.state else {{ return 0; }};"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(out, "let _v{id} = &_s{id}.vars;");
+            }
+            for &lid in &env.lets {
+                if self.lets[lid].scope == id {
+                    self.lets[lid].write_stmt(&mut out, &self.expressions, "return 0");
+                }
+            }
+        }
+        let _ = writeln!(out, "{conv}({})", self.expressions.code_by_id(dur_code));
+        out
+    }
+
+    fn build_set_timer_code(&self, cur: usize, local_slot: usize) -> String {
+        if cur == 0 {
+            return format!("self.effects[{local_slot}].timer = _tid;\n");
+        }
+        let chain = self.ancestors(cur);
+        let row_ids: Vec<usize> = chain
+            .iter()
+            .copied()
+            .filter(|&id| matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+            .collect();
+        let mut out = String::from("let mut _found = None;\n'search: {\n");
+        let mut closes = 0usize;
+        for (idx, &id) in chain.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            let is_last = idx + 1 == chain.len();
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "for (ri_{id}, &(_, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _tok_{id} == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    } else {
+                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for _ in 0..closes {
+            out.push_str("}\n");
+        }
+        out.push_str("}\nlet Some((");
+        for &rid in &row_ids {
+            let _ = write!(out, "ri_{rid}, ");
+        }
+        out.push_str(")) = _found else { return; };\n");
+        for &id in &chain {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(out, "let _s{id} = &mut {prefix}r_{id}.state[ri_{id}];");
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_s{id}) = {prefix}b_{id}.state.as_mut() else {{ return; }};"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        let _ = writeln!(out, "_s{cur}.effects[{local_slot}].timer = _tid;");
+        out
+    }
+
+    fn build_unmount_action_code(&mut self, body: &str, env: &Bindings<'a>) -> (bool, String) {
+        let cur = self.cur_scope;
+        if cur == 0 {
+            let mut out = String::new();
+            if !self.model.integers.is_empty() {
+                out.push_str("let _rstate = &mut self.state;\n");
+            }
+            if !self.model.fields.is_empty() {
+                out.push_str("let _rvars = &mut self.vars;\n");
+            }
+            for &lid in &env.lets {
+                self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+            }
+            out.push_str(body);
+            return (false, out);
+        }
+        let chain = self.ancestors(cur);
+        let row_ids: Vec<usize> = chain
+            .iter()
+            .copied()
+            .filter(|&id| matches!(self.scopes[id].kind, ScopeKind::Row { .. }))
+            .collect();
+        // Phase 1: search both live (`state`) and retired (`retired`) rows.
+        let mut out = String::from("let mut _found = None;\n'search: {\n");
+        let mut closes = 0usize;
+        for (idx, &id) in chain.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            let is_last = idx + 1 == chain.len();
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "for _pass_{id} in 0..2usize {{\nlet _len_{id} = if _pass_{id} == 0 {{ {prefix}r_{id}.state.len() }} else {{ {prefix}r_{id}.retired.len() }};\nfor ri_{id} in 0.._len_{id} {{\nlet (_tok_{id}, _s{id}) = if _pass_{id} == 0 {{ ({prefix}r_{id}.visible[ri_{id}].1, &{prefix}r_{id}.state[ri_{id}]) }} else {{ ({prefix}r_{id}.retired[ri_{id}].0, &{prefix}r_{id}.retired[ri_{id}].1) }};\nlet _ret_{id} = _pass_{id} == 1;"
+                    );
+                    if is_last {
+                        let _ = write!(out, "if _tok_{id} == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "_ret_{rid}, ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 2;
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(out, "if let Some(_s{id}) = &{prefix}b_{id}.state {{");
+                    if is_last {
+                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
+                        for &rid in &row_ids {
+                            let _ = write!(out, "_ret_{rid}, ri_{rid}, ");
+                        }
+                        out.push_str(")); break 'search; }\n");
+                    }
+                    closes += 1;
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+        }
+        for _ in 0..closes {
+            out.push_str("}\n");
+        }
+        out.push_str("}\nlet Some((");
+        for &rid in &row_ids {
+            let _ = write!(out, "_ret_{rid}, ri_{rid}, ");
+        }
+        out.push_str(")) = _found else { return None; };\n");
+
+        // Phase 2: bind disjoint mutable borrows along the path using snap_item/snap_idx.
+        if !self.model.integers.is_empty() {
+            out.push_str("let _rstate = &mut self.state;\n");
+        }
+        if !self.model.fields.is_empty() {
+            out.push_str("let _rvars = &mut self.vars;\n");
+        }
+        for &id in &chain {
+            if id == 0 {
+                for &lid in &env.lets {
+                    if self.lets[lid].scope == 0 {
+                        self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                    }
+                }
+                continue;
+            }
+            let parent = self.scopes[id].parent.unwrap_or(0);
+            let prefix = self.scope_child_prefix(parent);
+            match &self.scopes[id].kind {
+                ScopeKind::Row { .. } => {
+                    let _ = writeln!(
+                        out,
+                        "let _s{id} = if _ret_{id} {{ &mut {prefix}r_{id}.retired[ri_{id}].1 }} else {{ &mut {prefix}r_{id}.state[ri_{id}] }};\nlet _item_{id} = &_s{id}.snap_item;\nlet _idx_{id} = _s{id}.snap_idx;"
+                    );
+                }
+                ScopeKind::Branch => {
+                    let _ = writeln!(
+                        out,
+                        "let Some(_s{id}) = {prefix}b_{id}.state.as_mut() else {{ return None; }};"
+                    );
+                }
+                ScopeKind::Root => unreachable!(),
+            }
+            if !self.scopes[id].vars.is_empty() {
+                let _ = writeln!(out, "let _v{id} = &mut _s{id}.vars;");
+            }
+            for &lid in &env.lets {
+                if self.lets[lid].scope == id {
+                    self.lets[lid].write_stmt(&mut out, &self.expressions, "return None");
+                }
+            }
+        }
+        out.push_str(body);
+        (true, out)
     }
 
     fn build_action_code(&mut self, body: &str, env: &Bindings<'a>) -> (bool, String) {
@@ -1688,7 +2426,7 @@ fn members_have_dynamic<'a>(
     seen: &mut HashSet<&'a Symbol>,
 ) -> bool {
     members.iter().any(|m| match m {
-        Member::Var { .. } => true,
+        Member::Var { .. } | Member::Lifecycle { .. } | Member::Timer { .. } => true,
         Member::Element(el) => {
             if (el.name.as_str() == "Button" && el.action.is_some())
                 || matches!(
@@ -1729,6 +2467,49 @@ fn members_have_dynamic<'a>(
                     .is_some_and(|e| members_have_dynamic(e, views, seen))
         }
         Member::For { body, .. } => members_have_dynamic(body, views, seen),
+        _ => false,
+    })
+}
+
+fn members_have_effects<'a>(
+    members: &'a [Member],
+    views: &'a [ViewDecl],
+    seen: &mut HashSet<&'a Symbol>,
+) -> bool {
+    members.iter().any(|m| match m {
+        Member::Lifecycle { .. } | Member::Timer { .. } => true,
+        Member::Element(el) => {
+            if members_have_effects(&el.children, views, seen) {
+                return true;
+            }
+            if !matches!(
+                el.name.as_str(),
+                "Row"
+                    | "Column"
+                    | "Box"
+                    | "Spacer"
+                    | "Text"
+                    | "Button"
+                    | "TextField"
+                    | "Toggle"
+                    | "Checkbox"
+                    | "Slider"
+            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
+                && seen.insert(&view.name)
+            {
+                let found = members_have_effects(&view.body, views, seen);
+                seen.remove(&view.name);
+                return found;
+            }
+            false
+        }
+        Member::When { then, els, .. } => {
+            members_have_effects(then, views, seen)
+                || els
+                    .as_deref()
+                    .is_some_and(|e| members_have_effects(e, views, seen))
+        }
+        Member::For { body, .. } => members_have_effects(body, views, seen),
         _ => false,
     })
 }

@@ -3,7 +3,169 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 7;
+pub(super) const SCHEMA: u32 = 8;
+
+const EFFECTS_HELPER: &str = r"
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct EffectSlot {
+    order: u64,
+    mounted: bool,
+    timer: u64,
+    effect: usize,
+}
+#[allow(dead_code)]
+struct ByldTimer {
+    id: u64,
+    effect: usize,
+    token: usize,
+    due_ms: u64,
+    period_ms: u64,
+    every: bool,
+}
+#[allow(dead_code)]
+fn byld_collect_slot(
+    slot: &mut EffectSlot,
+    token: usize,
+    live: bool,
+    unmounted: &mut Vec<(u64, usize, usize, u64)>,
+    mounted: &mut Vec<(u64, usize, usize)>,
+) {
+    if slot.mounted && !live {
+        slot.mounted = false;
+        unmounted.push((slot.order, slot.effect, token, slot.timer));
+        slot.timer = 0;
+    } else if !slot.mounted && live {
+        slot.mounted = true;
+        mounted.push((slot.order, slot.effect, token));
+    }
+}
+#[allow(dead_code)]
+fn byld_dur_ms_int(n: i64) -> u64 {
+    u64::try_from(n).unwrap_or(0)
+}
+#[allow(dead_code, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn byld_dur_ms_float(f: f64) -> u64 {
+    if f >= 0.0 { f as u64 } else { 0 }
+}
+";
+
+const CLOCK_HELPER: &str = r#"
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum ByldClock {
+    Fixed { base_secs: i64, anchor_ms: u64 },
+    Fn(fn() -> String),
+}
+#[allow(dead_code)]
+impl ByldClock {
+    const DEFAULT: Self = Self::Fixed { base_secs: 0, anchor_ms: 0 };
+    fn local(self, now_ms: u64) -> String {
+        match self {
+            Self::Fixed { base_secs, anchor_ms } => {
+                let elapsed_secs = i64::try_from(now_ms.saturating_sub(anchor_ms) / 1000).unwrap_or(i64::MAX);
+                byld_format_iso_secs(base_secs.saturating_add(elapsed_secs))
+            }
+            Self::Fn(f) => f(),
+        }
+    }
+}
+#[allow(dead_code)]
+fn byld_is_leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+#[allow(dead_code)]
+fn byld_days_in(y: i64, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if byld_is_leap(y) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+#[allow(dead_code)]
+fn byld_days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(m);
+    let d = i64::from(d);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+#[allow(dead_code)]
+fn byld_civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), u32::try_from(m).unwrap_or(1), u32::try_from(d).unwrap_or(1))
+}
+#[allow(dead_code)]
+fn byld_parse_iso_secs(text: &str) -> Result<i64, String> {
+    let bad = || format!("`{text}` is not a date and time; write it as 2026-11-05T09:00:00");
+    let bytes = text.as_bytes();
+    let num = |range: std::ops::Range<usize>| -> Option<u32> {
+        let part = text.get(range)?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return Err(bad());
+    }
+    let year = i64::from(num(0..4).ok_or_else(bad)?);
+    let month = num(5..7).ok_or_else(bad)?;
+    let day = num(8..10).ok_or_else(bad)?;
+    if !(1..=12).contains(&month) || day == 0 || day > byld_days_in(year, month) {
+        return Err(bad());
+    }
+    let (h, m, s) = if bytes.len() >= 16 && (bytes[10] == b'T' || bytes[10] == b' ') {
+        if bytes[13] != b':' {
+            return Err(bad());
+        }
+        let h = num(11..13).ok_or_else(bad)?;
+        let m = num(14..16).ok_or_else(bad)?;
+        if h > 23 || m > 59 {
+            return Err(bad());
+        }
+        let s = if bytes.get(16) == Some(&b':') {
+            let s = num(17..19).ok_or_else(bad)?;
+            if s > 59 {
+                return Err(bad());
+            }
+            s
+        } else {
+            0
+        };
+        (h, m, s)
+    } else if bytes.len() == 10 {
+        (0, 0, 0)
+    } else {
+        return Err(bad());
+    };
+    let days = byld_days_from_civil(year, month, day);
+    Ok(days * 86_400 + i64::from(h) * 3600 + i64::from(m) * 60 + i64::from(s))
+}
+#[allow(dead_code)]
+fn byld_format_iso_secs(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = byld_civil_from_days(days);
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}")
+}
+"#;
 
 const SLIDER_HELPER: &str = r#"
 fn byld_step_decimals(step: f64) -> i32 {
@@ -231,6 +393,89 @@ impl<T> Rows<T> {
                 Key::Int(value) => OwnedKey::Int(value),
                 Key::Str(value) => OwnedKey::Str(value.into()),
             });
+        }
+        self.keys = keys;
+    }
+}
+";
+
+const ROWS_FX: &str = r"
+#[allow(dead_code)]
+enum OwnedKey {
+    Str(Box<str>),
+    Int(i64),
+}
+#[allow(dead_code)]
+impl OwnedKey {
+    fn borrowed(&self) -> Key<'_> {
+        match self {
+            Self::Str(key) => Key::Str(key),
+            Self::Int(key) => Key::Int(*key),
+        }
+    }
+}
+#[allow(dead_code)]
+struct WhenState<T> {
+    mounted: bool,
+    state: Option<T>,
+}
+#[allow(dead_code)]
+impl<T> WhenState<T> {
+    fn new() -> Self {
+        Self { mounted: false, state: None }
+    }
+}
+#[allow(dead_code)]
+struct Rows<T> {
+    keys: Vec<OwnedKey>,
+    visible: Vec<(usize, usize)>,
+    state: Vec<T>,
+    retired: Vec<(usize, T)>,
+}
+#[allow(dead_code)]
+impl<T> Rows<T> {
+    fn new() -> Self {
+        Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new(), retired: Vec::new() }
+    }
+
+    fn sync<I>(
+        &mut self,
+        next_token: &mut usize,
+        items: &[I],
+        key: impl Fn(&I) -> Key<'_>,
+        mut init: impl FnMut(usize, &I, usize) -> T,
+    ) {
+        if self.keys.len() == items.len()
+            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+        {
+            return;
+        }
+        // Move retained state into the new list order and hold retired keys until unmount settles.
+        let mut previous: std::collections::HashMap<_, _> = self.visible.drain(..)
+            .zip(self.state.drain(..))
+            .map(|((item_index, token), state)| (self.keys[item_index].borrowed(), (token, state)))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut keys = Vec::with_capacity(items.len());
+        for (item_index, item) in items.iter().enumerate() {
+            let key = key(item);
+            if seen.insert(key) {
+                let (token, state) = previous.remove(&key).unwrap_or_else(|| {
+                    let token = *next_token;
+                    *next_token += 1;
+                    let row_index = self.visible.len();
+                    (token, init(row_index, item, token))
+                });
+                self.visible.push((item_index, token));
+                self.state.push(state);
+            }
+            keys.push(match key {
+                Key::Int(value) => OwnedKey::Int(value),
+                Key::Str(value) => OwnedKey::Str(value.into()),
+            });
+        }
+        for (_, (token, state)) in previous {
+            self.retired.push((token, state));
         }
         self.keys = keys;
     }
@@ -481,7 +726,17 @@ pub type Str = std::borrow::Cow<'static, str>;
 ",
     );
     if model.has_dynamic() {
-        out.push_str(ROWS);
+        if lower.has_effects {
+            out.push_str(ROWS_FX);
+        } else {
+            out.push_str(ROWS);
+        }
+    }
+    if lower.has_effects {
+        out.push_str(EFFECTS_HELPER);
+    }
+    if model.uses_clock {
+        out.push_str(CLOCK_HELPER);
     }
     if !model.actions.is_empty() {
         let _ = writeln!(out, "const ACTION_COUNT: usize = {};", model.actions.len());
@@ -541,6 +796,10 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     out.push_str(&lower.expressions.functions());
     out.push_str(&model.structs);
     out.push_str(&model.sync_fns);
+    if lower.has_effects {
+        out.push_str(&model.collect_effects_fns);
+        out.push_str(&model.clear_retired_fns);
+    }
     let _ = writeln!(
         out,
         "/// State for one mounted application.\n#[allow(dead_code)]\npub struct View {{ state: [i64; {}],",
@@ -552,45 +811,166 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     if model.has_dynamic() {
         out.push_str("next_token: usize,\n");
     }
+    if lower.has_effects || model.uses_clock {
+        out.push_str("now_ms: u64,\n");
+    }
+    if model.uses_clock {
+        out.push_str("clock: ByldClock,\n");
+    }
+    if lower.has_effects {
+        out.push_str("next_effect: u64,\nnext_timer: u64,\ntimers: Vec<ByldTimer>,\n");
+    }
+    if !model.root_effects_init.is_empty() {
+        let _ = writeln!(
+            out,
+            "effects: [EffectSlot; {}],",
+            lower.scopes[0].effects.len()
+        );
+    }
     for (field, ty) in &model.root_children {
         let _ = writeln!(out, "{field}: {ty},");
     }
     out.push_str("}\n#[allow(unused_parens,unused_variables,clippy::derivable_impls,clippy::double_parens,clippy::unreadable_literal,clippy::cast_precision_loss,clippy::cast_possible_truncation,clippy::needless_borrow,clippy::redundant_closure_call,clippy::used_underscore_binding,clippy::no_effect_underscore_binding)]\nimpl Default for View { fn default() -> Self {");
-    out.push_str(&model.root_init);
-    if model.has_dynamic() {
-        out.push_str("let mut view = ");
-    }
-    out.push_str("Self { state: [");
-    for (i, local) in model.integers.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
+    if model.uses_clock {
+        out.push_str("Self::build_with_clock(ByldClock::DEFAULT)");
+    } else {
+        out.push_str(&model.root_init);
+        if model.has_dynamic() || lower.has_effects {
+            out.push_str("let mut view = ");
         }
-        out.push_str(local);
-    }
-    out.push_str("],");
-    if !model.fields.is_empty() {
-        out.push_str("vars: ByldVars0 {");
-        for (name, _, local) in &model.fields {
-            let _ = write!(out, " {name}: {local},");
+        out.push_str("Self { state: [");
+        for (i, local) in model.integers.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(local);
         }
-        out.push_str(" },");
+        out.push_str("],");
+        if !model.fields.is_empty() {
+            out.push_str("vars: ByldVars0 {");
+            for (name, _, local) in &model.fields {
+                let _ = write!(out, " {name}: {local},");
+            }
+            out.push_str(" },");
+        }
+        if model.has_dynamic() {
+            out.push_str("next_token: 1,");
+        }
+        if lower.has_effects {
+            let _ = write!(
+                out,
+                "now_ms: 0, next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
+                lower.scopes[0].effects.len()
+            );
+        }
+        if !model.root_effects_init.is_empty() {
+            let _ = write!(out, "effects: {},", model.root_effects_init);
+        }
+        for (field, init) in &model.root_child_inits {
+            let _ = writeln!(out, "{field}: {init},");
+        }
+        out.push('}');
+        if lower.has_effects {
+            out.push_str("; let mut _init_update = Update { changed: false, overflow: None }; view.settle(&mut _init_update); view");
+        } else if model.has_dynamic() {
+            out.push_str("; view.sync_rows(); view");
+        }
     }
-    if model.has_dynamic() {
-        out.push_str("next_token: 1,");
+    out.push_str("\n}}\n#[allow(dead_code, unused_parens)]\nimpl View {\n");
+    if model.uses_clock {
+        out.push_str(
+            "#[allow(unused_parens,unused_variables,clippy::double_parens,clippy::unreadable_literal,clippy::cast_precision_loss,clippy::cast_possible_truncation,clippy::needless_borrow,clippy::redundant_closure_call,clippy::used_underscore_binding,clippy::no_effect_underscore_binding)]\nfn build_with_clock(clock: ByldClock) -> Self {",
+        );
+        out.push_str(&model.root_init);
+        if model.has_dynamic() || lower.has_effects {
+            out.push_str("let mut view = ");
+        }
+        out.push_str("Self { state: [");
+        for (i, local) in model.integers.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(local);
+        }
+        out.push_str("],");
+        if !model.fields.is_empty() {
+            out.push_str("vars: ByldVars0 {");
+            for (name, _, local) in &model.fields {
+                let _ = write!(out, " {name}: {local},");
+            }
+            out.push_str(" },");
+        }
+        if model.has_dynamic() {
+            out.push_str("next_token: 1,");
+        }
+        out.push_str("now_ms: 0, clock,");
+        if lower.has_effects {
+            let _ = write!(
+                out,
+                "next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
+                lower.scopes[0].effects.len()
+            );
+        }
+        if !model.root_effects_init.is_empty() {
+            let _ = write!(out, "effects: {},", model.root_effects_init);
+        }
+        for (field, init) in &model.root_child_inits {
+            let _ = writeln!(out, "{field}: {init},");
+        }
+        out.push('}');
+        if lower.has_effects {
+            out.push_str("; let mut _init_update = Update { changed: false, overflow: None }; view.settle(&mut _init_update); view");
+        } else if model.has_dynamic() {
+            out.push_str("; view.sync_rows(); view");
+        }
+        out.push_str("}\n");
+        out.push_str(
+            r"    /// Mount the view using a caller-supplied local wall clock.
+    #[must_use]
+    pub fn with_clock(clock: fn() -> String) -> Self { Self::build_with_clock(ByldClock::Fn(clock)) }
+    /// Mount the view with its wall clock fixed at an ISO date or date-time.
+    ///
+    /// # Errors
+    /// Returns a message when `iso` is not an ISO date or date-time.
+    pub fn with_wall_clock(iso: &str) -> Result<Self, String> {
+        let base_secs = byld_parse_iso_secs(iso)?;
+        Ok(Self::build_with_clock(ByldClock::Fixed { base_secs, anchor_ms: 0 }))
     }
-    for (field, init) in &model.root_child_inits {
-        let _ = writeln!(out, "{field}: {init},");
+    /// Replace the wall clock callback consulted by `now()`.
+    pub fn set_clock(&mut self, clock: fn() -> String) { self.clock = ByldClock::Fn(clock); }
+    /// Fix the wall clock at `iso` anchored at the current monotonic time.
+    ///
+    /// # Errors
+    /// Returns a message when `iso` is not an ISO date or date-time.
+    pub fn set_wall_clock(&mut self, iso: &str) -> Result<(), String> {
+        let base_secs = byld_parse_iso_secs(iso)?;
+        self.clock = ByldClock::Fixed { base_secs, anchor_ms: self.now_ms };
+        Ok(())
     }
-    out.push('}');
-    if model.has_dynamic() {
-        out.push_str("; view.sync_rows(); view");
+",
+        );
+    } else {
+        out.push_str(
+            r"    /// Mount the view using a caller-supplied local wall clock (unused by this view).
+    #[must_use]
+    pub fn with_clock(_clock: fn() -> String) -> Self { Self::default() }
+    /// Mount the view with a fixed wall clock (unused by this view).
+    ///
+    /// # Errors
+    /// Never fails when this view does not read the clock.
+    pub fn with_wall_clock(_iso: &str) -> Result<Self, String> { Ok(Self::default()) }
+    /// Replace the wall clock callback (unused by this view).
+    pub fn set_clock(&mut self, _clock: fn() -> String) {}
+    /// Fix the wall clock (unused by this view).
+    ///
+    /// # Errors
+    /// Never fails when this view does not read the clock.
+    pub fn set_wall_clock(&mut self, _iso: &str) -> Result<(), String> { Ok(()) }
+",
+        );
     }
     out.push_str(
-        r"
-}}
-#[allow(unused_parens)]
-impl View {
-    /// Fixed integer slots in mount order. Repeated component state is private.
+        r"    /// Fixed integer slots in mount order. Repeated component state is private.
     #[must_use]
     pub fn state(&self) -> &[i64] { &self.state }
     /// Visit the view tree in source order.
@@ -610,6 +990,133 @@ impl View {
     if model.has_dynamic() {
         let _ = writeln!(out, "fn sync_rows(&mut self) {{ {} }}", model.sync_root);
     }
+    if lower.has_effects {
+        out.push_str(
+            "#[allow(unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn settle(&mut self, update: &mut Update) {\nlet mut _passes = 0usize;\nloop {\n",
+        );
+        if model.has_dynamic() {
+            out.push_str("self.sync_rows();\n");
+        }
+        out.push_str(
+            "let mut _unmounted_buf = Vec::new();\nlet mut _mounted_buf = Vec::new();\n{\nlet _unmounted = &mut _unmounted_buf;\nlet _mounted = &mut _mounted_buf;\n",
+        );
+        out.push_str(&model.collect_effects_root);
+        out.push_str(
+            "}\n_unmounted_buf.sort_unstable_by_key(|entry| entry.0);\n_mounted_buf.sort_unstable_by_key(|entry| entry.0);\nlet _pass_changed = !_unmounted_buf.is_empty() || !_mounted_buf.is_empty();\nfor (_, _eid, _tok, _tid) in _unmounted_buf {\nif _tid != 0 { self.timers.retain(|t| t.id != _tid); }\nself.run_unmount(_eid, _tok, update);\n}\nfor (_, _eid, _tok) in _mounted_buf {\nself.arm_effect(_eid, _tok);\nself.run_mount(_eid, _tok, update);\n}\n",
+        );
+        out.push_str(&model.clear_retired_root);
+        out.push_str("if !_pass_changed || _passes >= 64 { break; }\n_passes += 1;\n}\n}\n");
+        for (fn_name, matches_kind) in
+            [("run_mount", 0u8), ("run_unmount", 1u8), ("run_timer", 2u8)]
+        {
+            let _ = writeln!(
+                out,
+                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn {fn_name}(&mut self, effect: usize, _token: usize, update: &mut Update) {{"
+            );
+            if model.uses_clock {
+                out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+            }
+            out.push_str("match effect {\n");
+            for (eid, fx) in model.effects.iter().enumerate() {
+                let want = match fx.kind {
+                    super::EffectKind::Mount => matches_kind == 0,
+                    super::EffectKind::Unmount => matches_kind == 1,
+                    super::EffectKind::Timer { .. } => matches_kind == 2,
+                };
+                if want {
+                    let _ = writeln!(
+                        out,
+                        "{eid} => {{ let _ = (|| -> Option<()> {{ {} Some(()) }})(); }}",
+                        fx.action_code
+                    );
+                }
+            }
+            out.push_str("_ => {}\n}\n}\n");
+        }
+        let has_timers = model
+            .effects
+            .iter()
+            .any(|fx| matches!(fx.kind, super::EffectKind::Timer { .. }));
+        if has_timers {
+            out.push_str(
+                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn arm_effect(&mut self, effect: usize, _token: usize) {\nlet (_every, _dur_ms) = match effect {\n",
+            );
+            for (eid, fx) in model.effects.iter().enumerate() {
+                if let super::EffectKind::Timer { every, .. } = fx.kind {
+                    let _ = writeln!(
+                        out,
+                        "{eid} => ({every}, (|| -> u64 {{ {} }})()),",
+                        fx.dur_setup
+                    );
+                }
+            }
+            out.push_str(
+                "_ => return,\n};\nif _dur_ms == 0 { return; }\nlet _tid = self.next_timer;\nself.next_timer += 1;\nmatch effect {\n",
+            );
+            for (eid, fx) in model.effects.iter().enumerate() {
+                if matches!(fx.kind, super::EffectKind::Timer { .. }) {
+                    let _ = writeln!(out, "{eid} => {{ {} }}", fx.set_timer_code);
+                }
+            }
+            out.push_str(
+                "_ => return,\n}\nself.timers.push(ByldTimer { id: _tid, effect, token: _token, due_ms: self.now_ms.saturating_add(_dur_ms), period_ms: _dur_ms, every: _every });\n}\n",
+            );
+        } else {
+            out.push_str(
+                "#[allow(dead_code)]\nfn arm_effect(&mut self, _effect: usize, _token: usize) {}\n",
+            );
+        }
+        out.push_str(
+            r"    /// Earliest monotonic timer deadline in milliseconds, or `None` when no timer is armed.
+    #[must_use]
+    pub fn next_wake(&self) -> Option<u64> { self.timers.iter().map(|t| t.due_ms).min() }
+    /// Advance the monotonic clock to `now_ms`, firing due timers and settling lifecycle effects.
+    #[allow(unused_mut, unused_variables)]
+    pub fn advance(&mut self, now_ms: u64) -> Option<Update> {
+        if now_ms < self.now_ms { return None; }
+        self.now_ms = now_ms;
+        let mut due = Vec::new();
+        let mut i = 0;
+        while i < self.timers.len() {
+            if self.timers[i].due_ms <= now_ms {
+                let timer = &mut self.timers[i];
+                due.push((timer.effect, timer.token));
+                if timer.every {
+                    timer.due_ms = now_ms.saturating_add(timer.period_ms);
+                    i += 1;
+                } else {
+                    self.timers.remove(i);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        if due.is_empty() { return None; }
+        let mut update = Update { changed: false, overflow: None };
+        for (effect, token) in due {
+            self.run_timer(effect, token, &mut update);
+        }
+        if update.changed { self.settle(&mut update); }
+        Some(update)
+    }
+",
+        );
+    } else {
+        out.push_str(
+            r"    /// Earliest monotonic timer deadline in milliseconds, or `None` when no timer is armed.
+    #[must_use]
+    pub fn next_wake(&self) -> Option<u64> { None }
+    /// Advance the monotonic clock to `now_ms`, returning `None` when no timer fires.
+    pub fn advance(&mut self, now_ms: u64) -> Option<Update> {
+",
+        );
+        if model.uses_clock {
+            out.push_str("if now_ms >= self.now_ms { self.now_ms = now_ms; }\n");
+        } else {
+            out.push_str("let _ = now_ms;\n");
+        }
+        out.push_str("None\n}\n");
+    }
     out.push_str(
         r"
     /// Apply a button action, returning None for an unknown ID.
@@ -620,6 +1127,9 @@ impl View {
     if model.actions.is_empty() {
         out.push_str("let _ = action; None\n");
     } else {
+        if model.uses_clock {
+            out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+        }
         out.push_str("let mut update=Update { changed:false, overflow:None }; match action % ACTION_COUNT {\n");
         for (id, (dynamic, code)) in model.actions.iter().enumerate() {
             if *dynamic {
@@ -632,7 +1142,9 @@ impl View {
             }
         }
         out.push_str("_=>return None, }");
-        if model.has_dynamic() {
+        if lower.has_effects {
+            out.push_str("if update.changed { self.settle(&mut update); }");
+        } else if model.has_dynamic() {
             out.push_str("if update.changed { self.sync_rows(); }");
         }
         out.push_str("Some(update)\n");
@@ -648,6 +1160,9 @@ impl View {
     if model.controls.is_empty() {
         out.push_str("let _ = event; None\n");
     } else {
+        if model.uses_clock {
+            out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+        }
         out.push_str(
             "let mut update = Update { changed: false, overflow: None };\nmatch event {\n",
         );
@@ -686,7 +1201,9 @@ impl View {
         emit_arms(&mut out, ControlKind::Slider, false);
         out.push_str("_ => return None,\n},\n");
         out.push_str("}\n");
-        if model.has_dynamic() {
+        if lower.has_effects {
+            out.push_str("if update.changed { self.settle(&mut update); }\n");
+        } else if model.has_dynamic() {
             out.push_str("if update.changed { self.sync_rows(); }\n");
         }
         out.push_str("Some(update)\n");
@@ -766,11 +1283,22 @@ const WINDOW: &str = r"impl byard_platform::aot::View for View {
         };
         View::input(self, mapped).and_then(|update| update.overflow)
     }
+
+    fn next_wake(&self) -> Option<u64> {
+        View::next_wake(self)
+    }
+
+    fn advance(&mut self, now_ms: u64) -> Option<byard_platform::aot::Update> {
+        View::advance(self, now_ms).map(|update| byard_platform::aot::Update {
+            changed: update.changed,
+            overflow: update.overflow,
+        })
+    }
 }
 
 ";
 const MAIN: &str = r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
-    byard_platform::aot::run("Byard", 480, 360, View::default())?;
+    byard_platform::aot::run("Byard", 480, 360, View::with_clock(byard_platform::aot::local_now))?;
     Ok(())
 }
 "#;

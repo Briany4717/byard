@@ -50,6 +50,24 @@ pub enum Input<'a> {
     },
 }
 
+/// Result of advancing a compiled view's monotonic clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Update {
+    /// Whether state changed.
+    pub changed: bool,
+    /// Source byte range of an overflowing assignment.
+    pub overflow: Option<std::ops::Range<u32>>,
+}
+
+/// Current local wall clock formatted for Byld's `now()` (`YYYY-MM-DDTHH:MM:SS`).
+#[must_use]
+pub fn local_now() -> String {
+    chrono::Local::now()
+        .naive_local()
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string()
+}
+
 /// Implemented by the Rust module emitted by `byard build --emit-window`.
 pub trait View: Send + 'static {
     /// Stream the view tree in source order. Action and control IDs stay stable for the view's lifetime.
@@ -58,6 +76,14 @@ pub trait View: Send + 'static {
     fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>>;
     /// Apply a control input, returning the original source span on overflow.
     fn input(&mut self, _event: Input<'_>) -> Option<std::ops::Range<u32>> {
+        None
+    }
+    /// Earliest monotonic timer deadline in milliseconds since the view's epoch.
+    fn next_wake(&self) -> Option<u64> {
+        None
+    }
+    /// Advance the view's monotonic clock to `now_ms`, firing due timers.
+    fn advance(&mut self, _now_ms: u64) -> Option<Update> {
         None
     }
 }
@@ -1061,6 +1087,8 @@ pub struct Runtime<V> {
     focus: Option<FocusTarget>,
     dirty: bool,
     seq: u64,
+    epoch: std::time::Instant,
+    now_ms: u64,
 }
 
 impl<V: View> Runtime<V> {
@@ -1082,7 +1110,33 @@ impl<V: View> Runtime<V> {
             focus: None,
             dirty: true,
             seq: 0,
+            epoch: std::time::Instant::now(),
+            now_ms: 0,
         }
+    }
+
+    fn elapsed_ms(&mut self, now: std::time::Instant) -> u64 {
+        let ms = u64::try_from(now.saturating_duration_since(self.epoch).as_millis())
+            .unwrap_or(u64::MAX);
+        self.now_ms = self.now_ms.max(ms);
+        self.now_ms
+    }
+
+    fn deadline(&self) -> Option<std::time::Instant> {
+        self.view
+            .next_wake()
+            .map(|ms| self.epoch + std::time::Duration::from_millis(ms))
+    }
+
+    #[cfg(test)]
+    fn evaluate_tick_at(
+        &mut self,
+        frame: &mut RenderFrame,
+        events: &[InputEvent],
+        now: std::time::Instant,
+    ) {
+        let _ = self.advance_timers(now);
+        self.evaluate_tick_inner(frame, events);
     }
 
     /// Supply the clipboard used for copy, cut and paste inside text fields.
@@ -1761,13 +1815,8 @@ impl<V: View> Runtime<V> {
     }
 }
 
-impl<V: View> LogicRuntime for Runtime<V> {
-    fn evaluate_tick(
-        &mut self,
-        frame: &mut RenderFrame,
-        events: &[InputEvent],
-        _dirty: &[TargetId],
-    ) {
+impl<V: View> Runtime<V> {
+    fn evaluate_tick_inner(&mut self, frame: &mut RenderFrame, events: &[InputEvent]) {
         let mut saw_access = false;
         for event in events {
             if matches!(event.kind, EventKind::AccessAction) {
@@ -1817,6 +1866,37 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 }
 
+impl<V: View> LogicRuntime for Runtime<V> {
+    fn next_wake(&self) -> Option<std::time::Instant> {
+        self.deadline()
+    }
+
+    fn advance_timers(&mut self, now: std::time::Instant) -> bool {
+        let ms = self.elapsed_ms(now);
+        let Some(update) = self.view.advance(ms) else {
+            return false;
+        };
+        if update.changed {
+            self.dirty = true;
+        }
+        update.changed
+    }
+
+    fn parks_until_wake(&self) -> bool {
+        true
+    }
+
+    fn evaluate_tick(
+        &mut self,
+        frame: &mut RenderFrame,
+        events: &[InputEvent],
+        _dirty: &[TargetId],
+    ) {
+        let _ = self.advance_timers(std::time::Instant::now());
+        self.evaluate_tick_inner(frame, events);
+    }
+}
+
 /// Run a compiled view on the main thread.
 ///
 /// # Errors
@@ -1853,6 +1933,14 @@ impl<V> Host<V> {
 }
 
 impl<V: View> PlatformHost for Host<V> {
+    fn wants_frames(&self) -> bool {
+        false
+    }
+
+    fn next_wake_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_wake()
+    }
+
     fn on_access_active(&mut self, active: bool) {
         if let Some(engine) = &self.engine {
             engine.set_access_active(active);
@@ -2463,5 +2551,149 @@ mod tests {
         );
         assert_eq!(second.instances().len(), 1);
         assert!(!runtime.wants_another_frame());
+        assert!(runtime.next_wake().is_none());
+    }
+
+    struct TimerView {
+        due: Option<u64>,
+        period: Option<u64>,
+        ticks: u64,
+        last_now: u64,
+        noop: bool,
+    }
+
+    impl View for TimerView {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.open(&Style::default());
+            column.text(format_args!("ticks={}", self.ticks), &Style::default());
+            column.close();
+        }
+
+        fn activate(&mut self, _action: usize) -> Option<std::ops::Range<u32>> {
+            None
+        }
+
+        fn next_wake(&self) -> Option<u64> {
+            self.due
+        }
+
+        fn advance(&mut self, now_ms: u64) -> Option<Update> {
+            if now_ms < self.last_now {
+                return None;
+            }
+            self.last_now = now_ms;
+            let due = self.due?;
+            if due > now_ms {
+                return None;
+            }
+            self.due = self.period.map(|p| now_ms.saturating_add(p));
+            if self.noop {
+                return Some(Update {
+                    changed: false,
+                    overflow: None,
+                });
+            }
+            self.ticks += 1;
+            Some(Update {
+                changed: true,
+                overflow: None,
+            })
+        }
+    }
+
+    #[test]
+    fn host_stays_idle_without_timers_and_sets_no_deadline() {
+        let host = Host::<TimerView> {
+            engine: None,
+            view: None,
+            mods: KeyModifiers::default(),
+        };
+        assert!(!host.wants_frames());
+        assert!(host.next_wake_deadline().is_none());
+
+        let mut runtime = Runtime::new(
+            TimerView {
+                due: None,
+                period: None,
+                ticks: 0,
+                last_now: 0,
+                noop: false,
+            },
+            (200.0, 200.0),
+        );
+        let epoch = runtime.epoch;
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick_at(&mut frame, &[], epoch);
+        assert!(!runtime.wants_another_frame());
+        assert!(runtime.next_wake().is_none());
+        assert!(runtime.parks_until_wake());
+        assert!(!runtime.advance_timers(epoch + std::time::Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn host_wakes_at_deadline_and_keeps_clock_monotonic() {
+        let mut runtime = Runtime::new(
+            TimerView {
+                due: Some(200),
+                period: Some(200),
+                ticks: 0,
+                last_now: 0,
+                noop: false,
+            },
+            (200.0, 200.0),
+        );
+        let epoch = runtime.epoch;
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick_at(&mut frame, &[], epoch);
+        assert!(!runtime.wants_another_frame());
+        assert_eq!(
+            runtime.next_wake(),
+            Some(epoch + std::time::Duration::from_millis(200))
+        );
+
+        // Before deadline: no state change and no frame requested.
+        assert!(!runtime.advance_timers(epoch + std::time::Duration::from_millis(199)));
+        assert_eq!(runtime.view.ticks, 0);
+
+        // At deadline: advances once and reschedules relative to current time.
+        assert!(runtime.advance_timers(epoch + std::time::Duration::from_millis(250)));
+        assert_eq!(runtime.view.ticks, 1);
+        assert_eq!(
+            runtime.next_wake(),
+            Some(epoch + std::time::Duration::from_millis(450))
+        );
+        assert!(!runtime.wants_another_frame());
+
+        // An earlier instant never moves the monotonic clock backwards.
+        assert!(!runtime.advance_timers(epoch + std::time::Duration::from_millis(100)));
+        assert_eq!(runtime.now_ms, 250);
+        assert_eq!(runtime.view.last_now, 250);
+
+        // A timer that changes nothing does not request a repaint.
+        runtime.view.noop = true;
+        assert!(!runtime.advance_timers(epoch + std::time::Duration::from_millis(450)));
+        assert_eq!(
+            runtime.next_wake(),
+            Some(epoch + std::time::Duration::from_millis(650))
+        );
+    }
+
+    #[test]
+    fn local_now_formats_iso_seconds() {
+        let text = local_now();
+        let bytes = text.as_bytes();
+        assert_eq!(bytes.len(), 19, "{text}");
+        assert_eq!(bytes[4], b'-', "{text}");
+        assert_eq!(bytes[7], b'-', "{text}");
+        assert_eq!(bytes[10], b'T', "{text}");
+        assert_eq!(bytes[13], b':', "{text}");
+        assert_eq!(bytes[16], b':', "{text}");
+        assert!(
+            bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| matches!(i, 4 | 7 | 10 | 13 | 16) || b.is_ascii_digit()),
+            "{text}"
+        );
     }
 }

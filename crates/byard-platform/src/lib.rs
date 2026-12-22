@@ -2131,7 +2131,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         let now = std::time::Instant::now();
         let wants = self.host.wants_frames();
         self.host.release_hidden_surfaces(now);
-        let deadline = self.host.next_visibility_deadline();
+        let deadline = match (
+            self.host.next_visibility_deadline(),
+            self.host.next_wake_deadline(),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let all_hidden = self.visibility.all_hidden();
         if self.multi {
             // Every window that asked this round is drawn together, so the

@@ -335,7 +335,7 @@ or retired ID. `View::state()` exposes the fixed integer slots in mount order. A
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 7 accepts the following constructs.
+Native schema 8 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -464,11 +464,35 @@ Native schema 7 accepts the following constructs.
   measured; an unsized label is sized from its character count).
   `wrap`, `row_gap`, `opacity`, animated values, tuple lengths and every other
   property stop the build with an `error[aot]` diagnostic.
+- Lifecycle effects (`on mount => …`, `on unmount => …`), timers (`every D => …`,
+  `after D => …`) and the local clock (`now()`). Lifecycle blocks and timers
+  work in the root view, in components, in `when` branches and in keyed `for`
+  rows. `on mount` runs in source/mount order inside the same turn as its scope
+  appears, so state it writes is visible immediately. `on unmount` runs once
+  with the scope's state, row item and row index as they were when the scope
+  left; a keyed row that only moves fires neither. Timer durations are numeric
+  expressions evaluated when the scope mounts; a dynamic duration of zero or
+  less is not armed, and a literal `0ms` fails strictly. Timers follow the
+  caller's monotonic clock via `View::next_wake() -> Option<u64>` and
+  `View::advance(now_ms: u64) -> Option<Update>`, never reading real time or
+  spawning a thread. `every` drifts to `now_ms + period_ms` after a late tick
+  or a large advance rather than bursting, matching the interpreter's test
+  clock. Closing a `when` branch or removing a keyed row cancels its timers and
+  ignores late ticks; reopening starts fresh. `now()` is allowed only inside
+  actions and returns local ISO text (`YYYY-MM-DDTHH:MM:SS`) from a
+  caller-supplied clock (`View::with_wall_clock`, `View::set_wall_clock`,
+  `View::with_clock`, `View::set_clock`); the generated module stays `std`-only.
+  The native window host feeds `now()` from the system local wall clock and
+  sleeps until `next_wake()` (staying idle with no deadline when no timer is
+  mounted). `nowUtc()`, streams, controller calls, `on key`, `on open`,
+  `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
+  `on leave`, `shortcut` and every other member stop the build with an
+  `error[aot]` diagnostic.
 
 This backend still lacks grids, scroll views, stacks, recursive and
 uninstantiated generic types, contexts, maps, sets, lambda list methods (`map`, `filter`,
 `reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
-navigation, async effects, streams and multiple surfaces.
+navigation, `nowUtc()`, async I/O, streams and multiple surfaces.
 Some list methods require concrete scalar or record elements. In a list
 literal, write an expression that produces an absent item, such as
 `present ? value : none`. A bare `none` item is a text token in Byld.

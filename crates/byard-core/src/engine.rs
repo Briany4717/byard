@@ -1603,6 +1603,13 @@ impl Engine {
             .min()
     }
 
+    /// Earliest monotonic deadline requested by the logic runtime (for example,
+    /// a compiled view's next timer wakeup).
+    #[must_use]
+    pub fn next_wake(&self) -> Option<Instant> {
+        self.relay.next_wake()
+    }
+
     /// Releases GPU targets of every hidden surface whose [`HIDDEN_GRACE`]
     /// period has elapsed by `now` (RFC-0072 §3).
     ///

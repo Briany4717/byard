@@ -115,7 +115,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,7);
+    assert_eq!(native::SCHEMA,8);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -614,7 +614,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 7);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1030,7 +1030,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 7);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1495,7 +1495,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 7);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1686,7 +1686,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 7);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1901,7 +1901,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 7);
+    assert_eq!(native::SCHEMA, 8);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -2007,7 +2007,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 7);
+    assert_eq!(native::SCHEMA, 8);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -2166,7 +2166,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 7);
+    assert_eq!(native::SCHEMA, 8);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2974,7 +2974,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 7);
+    assert_eq!(native::SCHEMA, 8);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -3357,5 +3357,505 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
         assert_eq!(output.stdout, b"");
         let err = String::from_utf8_lossy(&output.stderr);
         assert!(err.contains(reason), "{source}: {err}");
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EffectStep {
+    Tap(usize),
+    Advance(u64),
+}
+
+fn interpreted_effects(dir: &Path, wall_clock: Option<&str>, steps: &[EffectStep]) -> String {
+    use byard_compiler::interp::events::EventKind as CompKind;
+    use byard_core::platform::{EventKind, InputEvent};
+    let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
+    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    let mut interp = Interpreter::new();
+    interp.use_virtual_timers();
+    if let Some(iso) = wall_clock {
+        interp.set_wall_clock(iso).unwrap();
+    }
+    interp.set_now_ms(0);
+    interp.load_views(&program.views);
+    let root = &program.views[0];
+    let tree = interp.lower_view(root, &["Main"]);
+    let mut output = String::new();
+    let mut current_ms = 0_u64;
+
+    let render = |interp: &mut Interpreter, output: &mut String| {
+        interp.tick();
+        let mut frame = RenderFrame::new();
+        interp.render(&tree, &mut frame, 800.0, 600.0);
+        for text in frame.texts() {
+            output.push_str(&text.text);
+            output.push('\n');
+        }
+    };
+
+    render(&mut interp, &mut output);
+    for step in steps {
+        match *step {
+            EffectStep::Tap(idx) => {
+                let mut targets: Vec<_> = interp
+                    .router
+                    .handler_rects()
+                    .into_iter()
+                    .filter(|(_, kind, _)| matches!(kind, CompKind::Tap))
+                    .collect();
+                targets.sort_by(|a, b| a.2.y.total_cmp(&b.2.y).then(a.2.x.total_cmp(&b.2.x)));
+                let (_, _, rect) = targets[idx];
+                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                let event = |kind, offset| InputEvent {
+                    kind,
+                    pos,
+                    time_ms: current_ms + offset,
+                    ..InputEvent::default()
+                };
+                interp.dispatch_events(&[
+                    event(EventKind::PointerDown, 0),
+                    event(EventKind::PointerUp, 8),
+                ]);
+            }
+            EffectStep::Advance(ms) => {
+                current_ms = ms;
+                interp.set_now_ms(u32::try_from(ms).unwrap());
+            }
+        }
+        render(&mut interp, &mut output);
+    }
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    output
+}
+
+fn parity_effects(
+    name: &str,
+    source: &str,
+    wall_clock: Option<&str>,
+    steps: &[EffectStep],
+    extra_checks: &str,
+) {
+    let project = Project::new(name);
+    let mut script = String::new();
+    for step in steps {
+        match *step {
+            EffectStep::Tap(idx) => {
+                use std::fmt::Write as _;
+                let _ = writeln!(
+                    script,
+                    "let btns = buttons(&view); let _ = view.tap(btns[{idx}]);"
+                );
+            }
+            EffectStep::Advance(ms) => {
+                use std::fmt::Write as _;
+                let _ = writeln!(script, "let _ = view.advance({ms});");
+            }
+        }
+        script.push_str("let _ = collect(&view);\n");
+    }
+    let init = if let Some(iso) = wall_clock {
+        format!("View::with_wall_clock({iso:?}).unwrap()")
+    } else {
+        "View::default()".to_owned()
+    };
+    let host = format!(
+        r#"
+pub mod native;
+use native::{{Node, View}};
+fn collect(view: &View) -> Vec<usize> {{
+    let mut buttons = Vec::new();
+    view.visit(|node| match node {{
+        Node::Text {{ label, .. }} => println!("{{label}}"),
+        Node::Button {{ label, action, .. }} => {{
+            buttons.push(action);
+            println!("{{label}}");
+        }}
+        _ => {{}}
+    }});
+    buttons
+}}
+#[allow(dead_code)]
+fn buttons(view: &View) -> Vec<usize> {{
+    let mut out = Vec::new();
+    view.visit(|node| {{
+        if let Node::Button {{ action, .. }} = node {{
+            out.push(action);
+        }}
+    }});
+    out
+}}
+fn main() {{
+    assert_eq!(native::SCHEMA, 8);
+    let mut view = {init};
+    let _ = collect(&view);
+    {script}
+    {extra_checks}
+}}
+"#
+    );
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{name} ({edition}): {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = interpreted_effects(&project.0, wall_clock, steps);
+        fs::write(project.0.join("native.rs"), result.stdout).unwrap();
+        fs::write(project.0.join("main.rs"), &host).unwrap();
+        fs::remove_file(project.0.join("main.byd")).unwrap();
+        fs::remove_file(project.0.join("byard.toml")).unwrap();
+        let exe = project
+            .0
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition=2024", "-Dwarnings"])
+            .arg(project.0.join("main.rs"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{name} ({edition}) rustc failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let native = Command::new(&exe).arg(edition).output().unwrap();
+        assert!(
+            native.status.success(),
+            "{name} ({edition}) run failed:\n{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(native.stdout).unwrap(),
+            expected,
+            "{name} ({edition}) parity mismatch"
+        );
+    }
+}
+
+#[test]
+fn lifecycle_order_in_nested_components_when_and_keyed_rows() {
+    let source = r#"
+type Item = { id: Str, val: Int }
+View Main() {
+    var show = false
+    var items: List<Item> = [{ id: "a", val: 1 }, { id: "b", val: 2 }]
+    var log = ""
+    on mount => {
+        log = log + "M0,"
+        show = true
+    }
+    when show {
+        on mount => log = log + "Mw,"
+        on unmount => log = log + "Uw,"
+        Child(bind log: log)
+    }
+    Column {
+        Text("{log}")
+        Button("Toggle") => show = !show
+        Button("Reorder") => items = [{ id: "b", val: 2 }, { id: "a", val: 1 }]
+        Button("DropB") => items = [{ id: "a", val: 1 }]
+        Button("ReAddB") => items = [{ id: "a", val: 1 }, { id: "b", val: 3 }]
+        for i, item in items key item.id {
+            RowItem(item: item, idx: i, bind log: log)
+        }
+    }
+}
+View RowItem(item: Item, idx: Int, bind log: Str) {
+    var local = item.val * 10
+    on mount => log = log + "MR{item.id}:{idx}:{local},"
+    on unmount => log = log + "UR{item.id}:{idx}:{local},"
+    Text("{item.id}={local}")
+}
+View Child(bind log: Str) {
+    on mount => log = log + "Mc,"
+    on unmount => log = log + "Uc,"
+    Text("child")
+}
+"#;
+    parity_effects(
+        "lifecycle-order",
+        source,
+        None,
+        &[
+            EffectStep::Tap(1), // Reorder: no mount/unmount
+            EffectStep::Tap(2), // DropB: unmount b with its index/state
+            EffectStep::Tap(0), // Toggle off: unmount when & child
+            EffectStep::Tap(0), // Toggle on: mount when & child again
+            EffectStep::Tap(3), // ReAddB: fresh mount b with val=3
+        ],
+        "",
+    );
+}
+
+#[test]
+fn timer_in_when_cancels_on_close_and_restarts_on_reopen() {
+    let source = r#"
+View Main() {
+    var open = true
+    var delay = 200
+    var ticks = 0
+    when open {
+        every delay * 1ms => ticks += 1
+        Text("open")
+    } else {
+        Text("closed")
+    }
+    Column {
+        Text("ticks={ticks} delay={delay}")
+        Button("Close") => open = false
+        Button("Reopen") => {
+            delay = 500
+            open = true
+        }
+    }
+}
+"#;
+    parity_effects(
+        "timer-when-cancel",
+        source,
+        None,
+        &[
+            EffectStep::Advance(100),
+            EffectStep::Tap(0), // Close before 200ms tick
+            EffectStep::Advance(250),
+            EffectStep::Advance(400),
+            EffectStep::Tap(1), // Reopen at 400ms with delay=500 -> due at 900ms
+            EffectStep::Advance(899),
+            EffectStep::Advance(900),
+        ],
+        "assert_eq!(view.next_wake(), Some(1400));",
+    );
+}
+
+#[test]
+fn timers_in_keyed_rows_survive_move_and_stop_on_remove() {
+    let source = r#"
+type RowItem = { id: Str, period: Int }
+View Main() {
+    var rows: List<RowItem> = [{ id: "a", period: 300 }, { id: "b", period: 200 }]
+    var log = ""
+    Column {
+        Text("{log}")
+        Button("Move") => rows = [{ id: "b", period: 200 }, { id: "a", period: 300 }]
+        Button("DropB") => rows = [{ id: "a", period: 300 }]
+        for item in rows key item.id {
+            every item.period * 1ms => log = log + "{item.id},"
+            Text("{item.id}")
+        }
+    }
+}
+"#;
+    parity_effects(
+        "timer-keyed-rows",
+        source,
+        None,
+        &[
+            EffectStep::Advance(100),
+            EffectStep::Tap(0),       // Move: keep both deadlines (b=200, a=300)
+            EffectStep::Advance(200), // b fires, next b=400
+            EffectStep::Tap(1),       // DropB: cancel b
+            EffectStep::Advance(300), // a fires, next a=600
+            EffectStep::Advance(500), // b must not fire
+            EffectStep::Advance(600), // a fires again
+        ],
+        "assert_eq!(view.next_wake(), Some(900));",
+    );
+}
+
+#[test]
+fn simultaneous_timers_and_large_advance_drift() {
+    let source = r#"
+View Main() {
+    var log = ""
+    var n = 0
+    every 100ms => {
+        n += 1
+        log = log + "e{n},"
+    }
+    after 100ms => log = log + "a,"
+    Column {
+        Text("{log}")
+    }
+}
+"#;
+    parity_effects(
+        "timer-simul-drift",
+        source,
+        None,
+        &[
+            EffectStep::Advance(100), // both fire in arm order
+            EffectStep::Advance(550), // large advance: fires ONCE, drifts to 650
+            EffectStep::Advance(649), // not due yet
+            EffectStep::Advance(650), // fires again, next 750
+        ],
+        "assert_eq!(view.next_wake(), Some(750));",
+    );
+}
+
+#[test]
+fn after_removing_own_scope_and_timer_starting_another() {
+    let source = r#"
+View Main() {
+    var stage = 0
+    var log = ""
+    when stage == 0 {
+        after 150ms => {
+            log = log + "s0,"
+            stage = 1
+        }
+        on unmount => log = log + "u0,"
+    }
+    when stage == 1 {
+        after 250ms => {
+            log = log + "s1,"
+            stage = 2
+        }
+        on unmount => log = log + "u1,"
+    }
+    Column {
+        Text("stage={stage} log={log}")
+    }
+}
+"#;
+    parity_effects(
+        "timer-chain-self-remove",
+        source,
+        None,
+        &[
+            EffectStep::Advance(149),
+            EffectStep::Advance(150), // s0 fires, unmounts stage 0, mounts stage 1 (due 400)
+            EffectStep::Advance(399),
+            EffectStep::Advance(400), // s1 fires, unmounts stage 1, no timers left
+            EffectStep::Advance(1000),
+        ],
+        "assert_eq!(view.next_wake(), None);",
+    );
+}
+
+#[test]
+fn dynamic_zero_duration_timer_is_never_armed() {
+    let source = r#"
+View Main() {
+    var delay = 0
+    var n = 0
+    every delay * 1ms => n += 1
+    Column {
+        Text("n={n}")
+    }
+}
+"#;
+    parity_effects(
+        "timer-dyn-zero",
+        source,
+        None,
+        &[EffectStep::Advance(1000)],
+        "assert_eq!(view.next_wake(), None);",
+    );
+}
+
+#[test]
+fn now_in_mount_every_and_button_matches_fixed_clock() {
+    let source = r#"
+View Main() {
+    var mounted = ""
+    var ticked = ""
+    var clicked = ""
+    on mount => mounted = now()
+    every 1s => ticked = now()
+    Column {
+        Text("m={mounted} t={ticked} c={clicked}")
+        Button("Stamp") => clicked = now()
+    }
+}
+"#;
+    parity_effects(
+        "clock-now",
+        source,
+        Some("2026-11-05T09:00:00"),
+        &[
+            EffectStep::Advance(1000),
+            EffectStep::Advance(3500),
+            EffectStep::Tap(0),
+            EffectStep::Advance(4500),
+        ],
+        "assert_eq!(view.next_wake(), Some(5500));",
+    );
+}
+
+#[test]
+fn unsupported_members_and_clock_uses_fail_strictly() {
+    let project = Project::new("effects-reject");
+    let aot_cases = [
+        // Controller inject / call (Http, Store)
+        "View Main() {\n inject Http as h\n var x = \"\"\n Button(\"Go\") => h.get(\"https://example.com\") ok r => x = \"ok\"\n Column { Text(\"{x}\") }\n}",
+        "View Main() {\n inject Store as s\n var x = \"\"\n Button(\"Go\") => s.get(\"k\") ok r => x = \"ok\"\n Column { Text(\"{x}\") }\n}",
+        // Controller stream
+        "View Main() {\n inject Page as page\n var title = \"\"\n on mount => {\n page.events() each e => title = e\n }\n Column { Text(\"{title}\") }\n}",
+        // Unsupported lifecycle variants
+        "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
+        "View Main() {\n var x = \"\"\n on notification_click(id) => x = id\n Column { Text(\"{x}\") }\n}",
+        // on memory_pressure, on change, on measure, shortcut, style, fn, provide, route, on leave, key_down
+        "View Main() {\n var x = \"\"\n on memory_pressure(level) => x = \"low\"\n Column { Text(\"{x}\") }\n}",
+        "View Main() {\n var n = 0\n var c = 0\n on change(n) => c += 1\n Column { Text(\"{c}\") }\n}",
+        "View Main() {\n var w = 0.0\n Column {\n on measure => w = it.w\n Text(\"{w}\")\n }\n}",
+        "View Main() {\n var n = 0\n shortcut \"mod+k\" => n += 1\n Column { Text(\"{n}\") }\n}",
+        "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
+        "View Main() {\n fn double(x: Int) -> Int => x * 2\n Column { Text(\"{double(2)}\") }\n}",
+        "context Ctx {\n v: Int = 0\n}\nView Main() {\n provide Ctx(v: 1)\n Column { Text(\"hi\") }\n}",
+        "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
+        "View Main() {\n var n = 0\n Column #[key_down(e) => n += 1] { Text(\"{n}\") }\n}",
+        "View Main() {\n var show = true\n Column {\n when show {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
+        // nowUtc()
+        "View Main() {\n var t = \"\"\n on mount => t = nowUtc()\n Column { Text(\"{t}\") }\n}",
+    ];
+    for source in aot_cases {
+        let output = project.emit("2026", source);
+        assert!(!output.status.success(), "expected failure for:\n{source}");
+        assert_eq!(output.stdout, b"", "unexpected stdout for:\n{source}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("error[aot]"),
+            "expected error[aot] for:\n{source}\ngot:\n{err}"
+        );
+    }
+    let checker_cases = [
+        // Zero literal timers
+        (
+            "View Main() {\n var n = 0\n every 0ms => n += 1\n Column { Text(\"{n}\") }\n}",
+            "0ms",
+        ),
+        (
+            "View Main() {\n var n = 0\n after 0ms => n += 1\n Column { Text(\"{n}\") }\n}",
+            "0ms",
+        ),
+        // now() outside actions
+        (
+            "View Main() {\n let t = now()\n Column { Text(\"{t}\") }\n}",
+            "error[aot]",
+        ),
+        (
+            "View Main() {\n var t = now()\n Column { Text(\"{t}\") }\n}",
+            "error[aot]",
+        ),
+        (
+            "View Main() {\n Column { Text(\"{now()}\") }\n}",
+            "error[aot]",
+        ),
+        (
+            "fn stamp() -> Str => now()\nView Main() {\n Column { Text(\"{stamp()}\") }\n}",
+            "ImpureFunction",
+        ),
+    ];
+    for (source, expected) in checker_cases {
+        let output = project.emit("2026", source);
+        assert!(!output.status.success(), "expected failure for:\n{source}");
+        assert_eq!(output.stdout, b"", "unexpected stdout for:\n{source}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains(expected),
+            "expected {expected} for:\n{source}\ngot:\n{err}"
+        );
     }
 }

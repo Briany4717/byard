@@ -768,6 +768,7 @@ dependencies = [
  "byard-core",
  "byard-project",
  "byard-test-gpu",
+ "chrono",
  "crossbeam-channel",
  "image",
  "libc",

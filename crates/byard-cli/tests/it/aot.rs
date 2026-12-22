@@ -5296,3 +5296,26 @@ View Main() {
         );
     }
 }
+
+#[test]
+fn a_component_with_state_after_a_branch_or_a_row_compiles() {
+    let source = r#"
+View Main() {
+    var n = 1
+    var on = true
+    Column {
+        Button("toggle") => on = !on
+        when on { Counter(start: n) } else { Text("off") }
+        for x in [1, 2] key x { Counter(start: x) }
+        Counter(start: n + 5)
+        Counter(start: n + 6)
+    }
+}
+View Counter(start: Int) {
+    var k = start
+    Button("{k}") => k += 1
+}
+"#;
+    let steps = [1, 2, 0, 1, 4, 0, 1, 5].map(NavStep::Tap);
+    parity_nav("state_after_branch", source, &steps, false, false, "");
+}

@@ -913,7 +913,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     }
     let _ = writeln!(
         out,
-        "/// State for one mounted application.\n#[allow(dead_code)]\npub struct View {{ state: [i64; {}],",
+        "type ByldState = [i64; {}];\n/// State for one mounted application.\n#[allow(dead_code)]\npub struct View {{ state: ByldState,",
         model.integers.len()
     );
     if !model.fields.is_empty() {

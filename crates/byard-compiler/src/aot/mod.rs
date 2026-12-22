@@ -993,7 +993,7 @@ impl<'a> Lower<'a> {
                 .push_str(", _rns: &mut std::collections::HashMap<(usize, usize), ByldNavShared>");
         }
         if !self.model.integers.is_empty() {
-            let _ = write!(params, ", _rstate: &[i64; {}]", self.model.integers.len());
+            params.push_str(", _rstate: &ByldState");
         }
         if !self.model.fields.is_empty() {
             params.push_str(", _rvars: &ByldVars0");

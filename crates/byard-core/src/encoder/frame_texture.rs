@@ -84,7 +84,11 @@ impl EncoderSubsystem {
         if !any {
             return Ok(());
         }
-        let Some(format) = TextureFormat::from_wgpu(self.surface_format) else {
+        // A frame's pixels are sRGB bytes in a `Unorm` target (RFC-0060). The
+        // texture keeps the same bytes under the format's sRGB twin, so
+        // sampling decodes them, and the window's shader encodes them once.
+        let kept = self.surface_format.add_srgb_suffix();
+        let Some(format) = TextureFormat::from_wgpu(kept) else {
             refused_format(self.surface_format);
             return Ok(());
         };

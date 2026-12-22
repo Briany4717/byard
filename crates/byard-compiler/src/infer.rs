@@ -14,7 +14,10 @@
 //! - **`Text` is a view, not a type**: using it in any annotation is
 //!   [`CompileError::TextUsedAsType`]; the scalar string type is `Str`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+
+use byard_core::cap::CapabilityMethod;
 
 use crate::diagnostics::{BindTarget, BindingProblem, CompileError, Span};
 use crate::edition::{Edition, EditionMap};
@@ -122,11 +125,11 @@ const LIST_METHODS: [&str; 32] = [
 ];
 
 /// The methods of a value of type `ty`, where it is one the checker knows them
-/// all of. A controller handle, a record, an `anim.*` curve and an unresolved
-/// type are not modelled, so nothing is claimed of them.
+/// all of. The handle of an app's own controller, a record, an `anim.*` curve
+/// and an unresolved type are not modelled, so nothing is claimed of them. The
+/// handle of a built-in capability is, by [`Checker::capability_methods`].
 fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
     match ty {
-        Ty::Named(name) if name.as_str() == "System" => Some(&SYSTEM_METHODS),
         Ty::List(_) => Some(&LIST_METHODS),
         Ty::Map(..) => Some(&MAP_METHODS),
         Ty::Color => Some(&COLOR_METHODS),
@@ -140,17 +143,6 @@ fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
 
 /// The methods of a `Map`, and of a `Set`.
 const MAP_METHODS: [&str; 4] = ["set", "remove", "keys", "values"];
-/// The methods of the `System` capability (RFC-0073 §5).
-const SYSTEM_METHODS: [&str; 8] = [
-    "openUrl",
-    "reveal",
-    "openFile",
-    "saveFile",
-    "pickFolder",
-    "notify",
-    "badge",
-    "progress",
-];
 /// The methods of a `Color`.
 const COLOR_METHODS: [&str; 4] = ["alpha", "mix", "lighten", "darken"];
 const SET_METHODS: [&str; 6] = [
@@ -5329,12 +5321,32 @@ impl Checker<'_> {
         }
     }
 
+    /// The methods of the built-in capability `ty` is a handle to (`Http` in
+    /// `inject Http as http`). `None` for any other type, also for one of the
+    /// program's own that has the name of a capability.
+    fn capability_methods(&self, ty: &Ty) -> Option<&'static [CapabilityMethod]> {
+        let Ty::Named(name) = ty else { return None };
+        if self.type_names.contains(name) {
+            return None;
+        }
+        Some(byard_core::cap::methods_of(name.as_str())).filter(|methods| !methods.is_empty())
+    }
+
+    /// The names of the methods a value of type `ty` has, where the checker
+    /// knows them all.
+    fn method_names(&self, ty: &Ty) -> Option<Cow<'static, [&'static str]>> {
+        match self.capability_methods(ty) {
+            Some(methods) => Some(methods.iter().map(|m| m.name).collect()),
+            None => methods_of(ty).map(Cow::Borrowed),
+        }
+    }
+
     /// `value.name`, read and not called, where `value` is no record: a list,
     /// a text, a map and a set have a `len`, and no value of these types has
     /// any other field. `None` where `recv` is not one of them.
     fn member_of_a_value(&mut self, recv: &Ty, name: &Symbol, span: Span) -> Option<Ty> {
-        let methods = methods_of(recv).or(match recv {
-            Ty::Bool | Ty::Duration | Ty::Angle => Some(&[]),
+        let methods = self.method_names(recv).or(match recv {
+            Ty::Bool | Ty::Duration | Ty::Angle => Some(Cow::Borrowed(&[][..])),
             _ => None,
         })?;
         let has_len = matches!(recv, Ty::List(_) | Ty::Str | Ty::Map(..) | Ty::Set(_));
@@ -5367,7 +5379,9 @@ impl Checker<'_> {
     /// Checks a method call against a `List` or `Str` receiver (RFC-0027 §4):
     /// unknown methods are `UnknownMethod`; `map`/`filter` lambdas must be pure
     /// (`EffectInPureLambda`) and a `filter` predicate must be `Bool`
-    /// (`PredicateNotBool`). Any other receiver (or `Unknown`) stays lenient.
+    /// (`PredicateNotBool`). A call on the handle of a built-in capability is
+    /// checked for the method and for how many arguments it takes. Any other
+    /// receiver (or `Unknown`) stays lenient.
     fn check_method(
         &mut self,
         recv: &Ty,
@@ -5378,8 +5392,7 @@ impl Checker<'_> {
         if matches!(name.as_str(), PUT_ITEM | CHANGE_ITEM) {
             return self.check_item_write(recv, name, span, args);
         }
-        let known = methods_of(recv);
-        if let Some(known) = known {
+        if let Some(known) = self.method_names(recv) {
             if !known.contains(&name.as_str()) {
                 let hint = crate::util::closest_match(name.as_str(), known.iter().copied())
                     .map(str::to_string);
@@ -5392,6 +5405,20 @@ impl Checker<'_> {
                     recv_ty: ty_name(recv),
                     name: name.as_str().to_string(),
                     hint,
+                });
+            }
+        }
+        let of_capability = self
+            .capability_methods(recv)
+            .and_then(|methods| methods.iter().find(|m| m.name == name.as_str()));
+        if let Some(method) = of_capability {
+            let expected = args.len().clamp(method.least, method.most);
+            if expected != args.len() {
+                self.errors.push(CompileError::ArityMismatch {
+                    span,
+                    name: method.name.to_string(),
+                    expected,
+                    found: args.len(),
                 });
             }
         }

@@ -292,7 +292,14 @@ mod tests {
             (30, Edition::E2027),
             (900, Edition::E2027),
         ] {
-            assert_eq!(map.at(Span::new(at, at + 1)), edition, "at {at}");
+            let call = Span::new(at, at + 1);
+            assert_eq!(map.at(call), edition, "at {at}");
+            assert_eq!(
+                map.strict(call, "Json"),
+                edition == Edition::E2027,
+                "at {at}"
+            );
+            assert!(!map.strict(call, "Undescribed"));
         }
     }
 

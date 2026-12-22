@@ -41,43 +41,57 @@ impl Message {
         };
         value
             .cross(self, param.ty, 0)
-            .map_err(|e| refused("bad_argument", e.in_field(param.name)))
+            .map_err(|e| refused("bad_argument", &e.in_field(param.name)))
     }
 
     /// Check a leaf and canonicalise floats.
     ///
     /// # Errors
     /// Fails on a mismatched type or an exhausted budget.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub fn scalar(&mut self, mut value: V, ty: T, depth: usize) -> Result<V, Error> {
+        self.leaf(&mut value, ty, depth)?;
+        Ok(value)
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn leaf(&mut self, value: &mut V, ty: T, depth: usize) -> Result<(), Error> {
         self.charge(depth, 8)?;
-        if let V::Str(text) = &value {
+        if let V::Str(text) = value {
             self.charge(depth, text.len())?;
         }
-        if let V::Float(f) = &mut value
-            && f.is_nan()
-        {
-            *f = f64::NAN;
-        }
         if matches!(value, V::Unit) && matches!(ty, T::Optional(_)) {
-            return Ok(value);
+            return Ok(());
         }
-        match (inner(ty), &value) {
+        match (inner(ty), &*value) {
             (_, V::Bytes(_)) => return Err(Error::new("bytes are only available to native views")),
-            (T::Any, _)
+            (T::Any, V::Unit | V::Bool(_) | V::Int(_) | V::Str(_))
             | (T::Nothing, V::Unit)
             | (T::Bool, V::Bool(_))
             | (T::Str, V::Str(_))
-            | (T::Duration, V::Int(0..))
-            | (T::Float, V::Float(_)) => {}
+            | (T::Duration, V::Int(0..)) => {}
             (T::Int { min, max }, V::Int(i)) if (min..=max).contains(i) => {}
-            (T::Float | T::Float32, V::Int(i)) => return Ok(V::Float(*i as f64)),
-            (T::Float32, V::Float(f)) if !f.is_finite() || (*f as f32).is_finite() => {}
-            (T::Named { shape, .. }, V::Str(name)) if matches!(shape(),ShapeRef::Enum(cases) if cases.iter().any(|c| c.name == name && c.fields.is_empty())) =>
-                {}
+            (T::Float, V::Int(i)) => *value = V::Float(*i as f64),
+            (T::Float32, V::Int(i)) => *value = V::Float(f64::from(*i as f32)),
+            (T::Float | T::Float32 | T::Any, V::Float(f)) => {
+                if f.is_nan() {
+                    *value = V::Float(f64::NAN);
+                } else if matches!(inner(ty), T::Float32) {
+                    let rounded = *f as f32;
+                    if f.is_finite() && !rounded.is_finite() {
+                        return Err(mismatch(ty));
+                    }
+                    *value = V::Float(f64::from(rounded));
+                }
+            }
+            (T::Named { shape, .. }, V::Str(name)) => {
+                if !matches!(shape(), ShapeRef::Enum(cases) if cases.iter().any(|c| c.name == name && c.fields.is_empty()))
+                {
+                    return Err(mismatch(ty));
+                }
+            }
             _ => return Err(mismatch(ty)),
         }
-        Ok(value)
+        Ok(())
     }
 
     /// Begin a list, set or map.
@@ -115,7 +129,10 @@ impl Message {
                         .ok_or_else(|| Error::new("unknown or missing case").in_field("case"))?
                         .fields
                 }
-                ShapeRef::Error(_) => return Err(mismatch(ty)),
+                ShapeRef::Error(kinds) => kinds
+                    .iter()
+                    .find(|kind| Some(kind.name) == case)
+                    .map_or(&[][..], |kind| kind.fields),
             },
             _ => return Err(mismatch(ty)),
         };
@@ -142,7 +159,7 @@ fn inner(ty: T) -> T {
 fn mismatch(ty: T) -> Error {
     let name = match inner(ty) {
         T::Int { min, max } => return Error::new(format!("expected an Int in {min}..={max}")),
-        T::Named { name,.. } => name,
+        T::Named { name, .. } => name,
         T::Float32 => "Float representable as f32",
         T::Float => "Float",
         T::Duration => "nonnegative Duration",
@@ -150,14 +167,14 @@ fn mismatch(ty: T) -> Error {
         T::Bool => "Bool",
         T::List(_) => "List",
         T::Set(_) => "Set",
-        T::Map(_,_) => "Map",
+        T::Map(_, _) => "Map",
         T::Nothing => "nothing",
         T::Any | T::Optional(_) => "a data value",
     };
     Error::new(format!("expected {name}"))
 }
 
-fn refused(kind: &str, e: Error) -> V {
+fn refused(kind: &str, e: &Error) -> V {
     if e.message() == LARGE {
         return crate::cap::error("too_large", LARGE);
     }
@@ -165,58 +182,85 @@ fn refused(kind: &str, e: Error) -> V {
 }
 
 impl Cross for V {
-    fn cross(self, message: &mut Message, ty: T, depth: usize) -> Result<Self, Error> {
-        match self {
-            Self::List(mut items) => {
-                let collection = message.collection(ty, depth)?;
+    fn cross(mut self, message: &mut Message, ty: T, depth: usize) -> Result<Self, Error> {
+        message.visit(&mut self, ty, depth)?;
+        Ok(self)
+    }
+}
+
+impl Message {
+    fn visit(&mut self, value: &mut V, ty: T, depth: usize) -> Result<(), Error> {
+        match value {
+            V::List(items) => {
+                let collection = self.collection(ty, depth)?;
                 for (i, item) in items.iter_mut().enumerate() {
-                    let value = std::mem::replace(item, Self::Unit);
-                    *item = match collection {
-                        T::Map(k, v) => entry(message, value, *k, *v, depth),
-                        T::List(t) | T::Set(t) => value.cross(message, *t, depth + 1),
-                        _ => value.cross(message, T::Any, depth + 1),
+                    match collection {
+                        T::Map(k, v) => self.entry(item, *k, *v, depth),
+                        T::List(t) | T::Set(t) => self.visit(item, *t, depth + 1),
+                        _ => self.visit(item, T::Any, depth + 1),
                     }
                     .map_err(|e| e.in_item(i))?;
                 }
-                Ok(Self::List(items))
             }
-            Self::Record(mut fields) => {
-                let case = fields.iter().find_map(|(name, v)| match v {
-                    Self::Str(s) if name == "case" => Some(s.as_str()),
+            V::Record(fields) => {
+                let tag = match inner(ty) {
+                    T::Named { shape, .. } => match shape() {
+                        ShapeRef::Record(_) => None,
+                        ShapeRef::Enum(_) => Some("case"),
+                        ShapeRef::Error(_) => Some("kind"),
+                    },
                     _ => None,
+                };
+                let case = tag.and_then(|tag| {
+                    fields.iter().find_map(|(name, v)| match v {
+                        V::Str(s) if name == tag => Some(s.as_str()),
+                        _ => None,
+                    })
                 });
-                let types = message.record(ty, depth, case, |key| {
+                let types = self.record(ty, depth, case, |key| {
                     fields.iter().any(|(name, _)| name == key)
                 })?;
-                for (name, v) in &mut fields {
+                for (name, v) in fields {
                     let ty = types
                         .iter()
                         .find(|f| f.name == name)
                         .map_or(T::Any, |f| f.ty);
-                    *v = std::mem::replace(v, Self::Unit)
-                        .cross(message, ty, depth + 1)
-                        .map_err(|e| e.in_field(name))?;
+                    self.visit(v, ty, depth + 1).map_err(|e| e.in_field(name))?;
                 }
-                Ok(Self::Record(fields))
             }
-            scalar => message.scalar(scalar, ty, depth),
+            scalar => self.leaf(scalar, ty, depth)?,
         }
+        Ok(())
     }
-}
 
-fn entry(message: &mut Message, value: V, key: T, item: T, depth: usize) -> Result<V, Error> {
-    let V::Record(mut fields) = value else {
-        return Err(Error::new("expected a map entry"));
-    };
-    for (name, ty) in [("key", key), ("value", item)] {
-        let Some((_, v)) = fields.iter_mut().find(|(n, _)| n == name) else {
-            return Err(Error::new("missing field").in_field(name));
+    fn entry(&mut self, value: &mut V, key: T, item: T, depth: usize) -> Result<(), Error> {
+        let V::Record(fields) = value else {
+            return Err(Error::new("expected a map entry"));
         };
-        *v = std::mem::replace(v, V::Unit)
-            .cross(message, ty, depth + 1)
-            .map_err(|e| e.in_field(name))?;
+        let mut seen = [false; 2];
+        for (name, v) in fields {
+            let ty = match name.as_str() {
+                "key" => {
+                    seen[0] = true;
+                    key
+                }
+                "value" => {
+                    seen[1] = true;
+                    item
+                }
+                _ => T::Any,
+            };
+            self.visit(v, ty, depth + 1).map_err(|e| e.in_field(name))?;
+        }
+        if seen != [true, true] {
+            return Err(Error::new("missing field").in_field(if seen[0] {
+                "value"
+            } else {
+                "key"
+            }));
+        }
+        Ok(())
     }
-    Ok(V::Record(fields))
 }
 
 pub(super) fn answer(method: Option<&MethodRef>, result: Result<V, V>) -> Result<V, V> {
@@ -229,7 +273,7 @@ pub(super) fn answer(method: Option<&MethodRef>, result: Result<V, V>) -> Result
             let (AnswerRef::Once(ty) | AnswerRef::Each(ty)) = method.answer;
             value
                 .cross(&mut message, ty, 0)
-                .map_err(|e| refused("bad_reply", e))
+                .map_err(|e| refused("bad_reply", &e))
         }
         Err(error) => {
             let error = match error {
@@ -244,9 +288,13 @@ pub(super) fn answer(method: Option<&MethodRef>, result: Result<V, V>) -> Result
                 }
                 _ => crate::cap::error("failed", "controller call failed"),
             };
+            let ty = match method.err {
+                Some(t @ T::Named { shape, .. }) if matches!(shape(), ShapeRef::Error(_)) => t,
+                _ => T::Any,
+            };
             Err(error
-                .cross(&mut message, T::Any, 0)
-                .unwrap_or_else(|e| refused("bad_reply", e)))
+                .cross(&mut message, ty, 0)
+                .unwrap_or_else(|e| refused("bad_reply", &e)))
         }
     }
 }
@@ -286,6 +334,10 @@ mod tests {
             };
             assert_eq!(actual.to_bits(), output.to_bits());
         }
+        assert_eq!(
+            check(V::Float(16_777_217.), T::Float32).unwrap(),
+            V::Float(16_777_216.)
+        );
         assert_eq!(check(V::Unit, T::Optional(&T::Str)).unwrap(), V::Unit);
         assert_eq!(
             check(V::Str("a\0b".into()), T::Str).unwrap(),
@@ -350,6 +402,31 @@ mod tests {
     }
 
     #[test]
+    fn checking_an_existing_message_allocates_nothing_in_either_direction() {
+        use crate::telemetry::allocation_count;
+        for size in [1, 10_000] {
+            let rows = V::List(
+                (0..size)
+                    .map(|_| {
+                        V::Record(vec![
+                            ("count".into(), V::Int(42)),
+                            ("note".into(), V::Str("ready".into())),
+                        ])
+                    })
+                    .collect(),
+            );
+            let before = allocation_count();
+            let argument = Message::default().argument(&METHOD, 0, rows).unwrap();
+            let sent = allocation_count();
+            let result = answer(Some(&METHOD), Ok(argument)).unwrap();
+            let received = allocation_count();
+            assert_eq!(before, sent, "argument of {size} rows");
+            assert_eq!(sent, received, "answer of {size} rows");
+            assert!(matches!(result, V::List(items) if items.len() == size));
+        }
+    }
+
+    #[test]
     fn one_message_has_one_budget() {
         let nested = |n| (0..n).fold(V::Unit, |x, _| V::List(vec![x]));
         assert!(check(nested(32), T::Any).is_ok());
@@ -361,6 +438,75 @@ mod tests {
             .unwrap();
         assert_eq!(budget.used, LIMIT);
         assert!(check(V::Str("x".repeat(LIMIT - 7)), T::Any).is_err());
+    }
+
+    #[test]
+    fn limits_apply_to_replies_and_all_arguments_together() {
+        const ANY: MethodRef = MethodRef {
+            params: &[
+                FieldRef {
+                    name: "a",
+                    ty: T::Any,
+                },
+                FieldRef {
+                    name: "b",
+                    ty: T::Any,
+                },
+            ],
+            answer: AnswerRef::Once(T::Any),
+            ..METHOD
+        };
+        let mut message = Message::default();
+        message.argument(&ANY, 0, V::Int(1)).unwrap();
+        let error = message
+            .argument(&ANY, 1, V::Str("x".repeat(LIMIT - 15)))
+            .unwrap_err();
+        assert_eq!(error.field("kind"), Some(&V::Str("too_large".into())));
+        for (contract, extra, fits) in [
+            (None, 1, true),
+            (Some(&ANY), 0, true),
+            (Some(&ANY), 1, false),
+        ] {
+            let result = answer(contract, Ok(V::Str("x".repeat(LIMIT - 8 + extra))));
+            assert_eq!(result.is_ok(), fits);
+            if let Err(error) = result {
+                assert_eq!(error.field("kind"), Some(&V::Str("too_large".into())));
+            }
+        }
+    }
+
+    #[test]
+    fn declared_error_fields_are_checked_by_kind() {
+        use super::super::contract::CaseRef;
+        const ERROR: T = T::Named {
+            name: "Short",
+            args: &[],
+            key: false,
+            shape: || {
+                &ShapeRef::Error(&[CaseRef {
+                    name: "short",
+                    fields: &[FieldRef {
+                        name: "left",
+                        ty: u8::HOST_TYPE,
+                    }],
+                }])
+            },
+        };
+        let method = MethodRef {
+            err: Some(ERROR),
+            ..METHOD
+        };
+        let short = || {
+            Err(V::Record(vec![
+                ("kind".into(), V::Str("short".into())),
+                ("message".into(), V::Str("empty".into())),
+                ("left".into(), V::Int(-1)),
+            ]))
+        };
+        assert_eq!(answer(None, short()), short());
+        let bad = answer(Some(&method), short()).unwrap_err();
+        assert_eq!(bad.field("kind"), Some(&V::Str("bad_reply".into())));
+        assert_eq!(bad.field("path"), Some(&V::Str("left".into())));
     }
 
     #[test]

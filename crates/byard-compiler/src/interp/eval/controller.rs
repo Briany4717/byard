@@ -1259,18 +1259,22 @@ impl Interpreter {
         let Some(arm) = arms.each.as_mut() else {
             return false;
         };
-        let value = crate::interp::bridge::answer_value(&item.item, continuation.answer);
-        let strict=continuation.answer.is_some();
+        let value = crate::interp::bridge::answer_value(item.item, continuation.answer, true);
+        let strict = continuation.answer.is_some();
         if let Some((path, why)) = self.run_arm(arm, &captured, Some(&value)) {
             drop(arms);
             if strict {
-                let message = if path.is_empty() { why } else { format!("`{path}` {why}") };
+                let message = if path.is_empty() {
+                    why
+                } else {
+                    format!("`{path}` {why}")
+                };
                 return self.stream_error(StreamError {
-                    continuation_id:item.continuation_id,
-                    error:HostValue::Record(vec![
-                        ("kind".into(),HostValue::Str("shape".into())),
-                        ("message".into(),HostValue::Str(message)),
-                        ("path".into(),HostValue::Str(path)),
+                    continuation_id: item.continuation_id,
+                    error: HostValue::Record(vec![
+                        ("kind".into(), HostValue::Str("shape".into())),
+                        ("message".into(), HostValue::Str(message)),
+                        ("path".into(), HostValue::Str(path)),
                     ]),
                 });
             }
@@ -1314,7 +1318,7 @@ impl Interpreter {
             span,
             ..
         } = continuation;
-        let value = host_to_value(&error.error);
+        let value = crate::interp::bridge::answer_value(error.error, continuation.answer, false);
         let mut arms = arms.borrow_mut();
         let Some(arm) = arms.err.as_mut() else {
             drop(arms);
@@ -1402,10 +1406,7 @@ impl Interpreter {
             Ok(value) => (value, true),
             Err(value) => (value, false),
         };
-        let value = crate::interp::bridge::answer_value(
-            &payload,
-            if is_ok { continuation.answer } else { None },
-        );
+        let value = crate::interp::bridge::answer_value(payload, continuation.answer, is_ok);
         let mut arms = continuation.arms.borrow_mut();
         let arm = if is_ok {
             arms.ok.as_mut()

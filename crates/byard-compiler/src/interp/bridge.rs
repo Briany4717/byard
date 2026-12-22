@@ -180,63 +180,95 @@ impl Cross for &Value {
 /// The wire uses lists for maps and sets. Recover the declared collection
 /// at the same time as interning the record keys in a reply.
 pub(super) fn answer_value(
-    host: &HostValue,
+    host: HostValue,
     method: Option<&byard_core::bridge::contract::MethodRef>,
+    success: bool,
 ) -> Value {
     use byard_core::bridge::contract::AnswerRef;
     let Some(m) = method else {
-        return host_to_value(host);
+        return host_to_value(&host);
     };
     let (AnswerRef::Once(ty) | AnswerRef::Each(ty)) = m.answer;
-    typed_value(host, ty)
+    typed_value(
+        host,
+        if success {
+            ty
+        } else {
+            m.err.unwrap_or(TypeRef::Any)
+        },
+    )
 }
 
-fn typed_value(host: &HostValue, ty: TypeRef) -> Value {
+fn typed_value(host: HostValue, ty: TypeRef) -> Value {
     use super::collections::{MapData, SetData};
     use byard_core::bridge::contract::{ShapeRef, TypeRef as T};
-    match (host, ty) {
-        (_, T::Optional(t)) => typed_value(host, *t),
-        (HostValue::List(xs), T::Set(t)) => Value::Set(SetData::from_items(
-            xs.iter().map(|x| typed_value(x, *t)).collect(),
-        )),
-        (HostValue::List(xs), T::List(t)) => {
-            Value::List(xs.iter().map(|x| typed_value(x, *t)).collect())
-        }
-        (HostValue::List(xs), T::Map(k, v)) => Value::Map(MapData::from_pairs(
-            xs.iter()
-                .filter_map(|entry| {
-                    Some((
-                        typed_value(entry.field("key")?, *k),
-                        typed_value(entry.field("value")?, *v),
-                    ))
+    let ty = if let T::Optional(t) = ty { *t } else { ty };
+    match host {
+        HostValue::Str(text) => Value::Str(text),
+        HostValue::List(xs) => match ty {
+            T::Set(t) => Value::Set(SetData::from_items(
+                xs.into_iter().map(|x| typed_value(x, *t)).collect(),
+            )),
+            T::Map(k, v) => Value::Map(MapData::from_pairs(
+                xs.into_iter()
+                    .map(|entry| {
+                        let (mut key, mut value) = (Value::Unit, Value::Unit);
+                        if let HostValue::Record(fields) = entry {
+                            for (name, field) in fields {
+                                match name.as_str() {
+                                    "key" => key = typed_value(field, *k),
+                                    "value" => value = typed_value(field, *v),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        (key, value)
+                    })
+                    .collect(),
+            )),
+            _ => {
+                let item = if let T::List(t) = ty { *t } else { T::Any };
+                Value::List(xs.into_iter().map(|x| typed_value(x, item)).collect())
+            }
+        },
+        HostValue::Record(fields) => {
+            let tag = |key: &str| {
+                fields.iter().find_map(|(name, value)| match value {
+                    HostValue::Str(s) if name == key => Some(s.as_str()),
+                    _ => None,
                 })
-                .collect(),
-        )),
-        (HostValue::Record(fields), T::Named { shape, .. }) => {
-            let types = match shape() {
-                ShapeRef::Record(types) => *types,
-                ShapeRef::Enum(cases) => cases
-                    .iter()
-                    .find(
-                        |c| matches!(host.field("case"),Some(HostValue::Str(name)) if name==c.name),
-                    )
-                    .map_or(&[][..], |c| c.fields),
-                ShapeRef::Error(_) => &[],
+            };
+            let types = match ty {
+                T::Named { shape, .. } => match shape() {
+                    ShapeRef::Record(types) => *types,
+                    ShapeRef::Enum(cases) | ShapeRef::Error(cases) => {
+                        let name = tag(if matches!(shape(), ShapeRef::Enum(_)) {
+                            "case"
+                        } else {
+                            "kind"
+                        });
+                        cases
+                            .iter()
+                            .find(|c| Some(c.name) == name)
+                            .map_or(&[][..], |c| c.fields)
+                    }
+                },
+                _ => &[][..],
             };
             Value::Record(
                 fields
-                    .iter()
+                    .into_iter()
                     .map(|(name, v)| {
                         let ty = types
                             .iter()
                             .find(|f| f.name == name)
                             .map_or(T::Any, |f| f.ty);
-                        (Symbol::intern(name), typed_value(v, ty))
+                        (Symbol::intern(&name), typed_value(v, ty))
                     })
                     .collect(),
             )
         }
-        _ => host_to_value(host),
+        leaf => host_to_value(&leaf),
     }
 }
 

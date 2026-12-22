@@ -1300,7 +1300,16 @@ mod tests {
             (method == "limited").then_some(std::time::Duration::from_millis(20))
         }
 
-        fn invoke_stream(&self, _method: &str, _args: Vec<HostValue>) -> Option<BoxStream> {
+        fn invoke_stream(&self, method: &str, _args: Vec<HostValue>) -> Option<BoxStream> {
+            if method == "nested" {
+                return Some(Box::pin(feed(|tx| async move {
+                    for depth in [32, 33, 0] {
+                        let value =
+                            (0..depth).fold(HostValue::Unit, |v, _| HostValue::List(vec![v]));
+                        let _ = tx.send(Ok(value)).await;
+                    }
+                })));
+            }
             let every = std::time::Duration::from_millis(1);
             Some(Box::pin(Ticks(tokio::time::interval(every))))
         }
@@ -1337,6 +1346,53 @@ mod tests {
             std::thread::yield_now();
         };
         assert!(first.downcast_ref::<StreamItem>().is_some());
+    }
+
+    #[cfg(feature = "runtime-io")]
+    #[test]
+    fn only_a_checked_stream_stops_at_the_first_oversized_item() {
+        static NESTED: MethodRef = MethodRef {
+            name: "nested",
+            doc: "",
+            params: &[],
+            answer: contract::AnswerRef::Each(TypeRef::Any),
+            err: None,
+            mode: None,
+        };
+        let mut registry = ControllerRegistry::new();
+        let clock = registry.insert(Arc::new(Clock));
+        let relay = crate::relay::Relay::new().unwrap();
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        for method in [Some(&NESTED), None] {
+            let _stream =
+                dispatcher.spawn_view(clock, "nested".into(), Vec::new(), 1, true, Ok(method));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut count = 0;
+            loop {
+                assert!(std::time::Instant::now() < until);
+                let Some(message) = relay.try_recv_io_result() else {
+                    std::thread::yield_now();
+                    continue;
+                };
+                if message.is::<StreamItem>() {
+                    count += 1;
+                    continue;
+                }
+                if method.is_some() {
+                    let error = &message.downcast_ref::<StreamError>().unwrap().error;
+                    assert_eq!(
+                        error.field("kind"),
+                        Some(&HostValue::Str("too_large".into()))
+                    );
+                    assert!(matches!(error.field("message"), Some(HostValue::Str(_))));
+                    assert_eq!(count, 1);
+                } else {
+                    assert!(message.is::<StreamEnd>());
+                    assert_eq!(count, 3);
+                }
+                break;
+            }
+        }
     }
 
     #[cfg(feature = "runtime-io")]

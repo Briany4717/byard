@@ -2030,6 +2030,12 @@ impl Interpreter {
         }
     }
 
+    /// Gives the program an icon whose field was generated when it was built,
+    /// under the path the program names it by.
+    pub fn provide_vector(&mut self, handle: String, field: crate::vector::MsdfGlyph) {
+        self.vector_jit.provide(handle, field);
+    }
+
     /// Points the vector JIT at a persistent on-disk field cache (RFC-0009 §5),
     /// so cold `byard dev` starts load previously generated fields instead
     /// of regenerating them. The dev runner passes `.byard/cache/vectors/`.

@@ -46,6 +46,8 @@ pub struct MsdfGlyph {
     pub px_range: f32,
 }
 
+crate::wire::wire_struct! { MsdfGlyph { bitmap, width, height, px_range } }
+
 /// Parses `svg_bytes`, validates it against the RFC-0009 §2 complexity
 /// guardrail, and generates an MSDF field on a `grid × grid` bitmap with the
 /// given baked `px_range`. `span` anchors any [`CompileError`] at the

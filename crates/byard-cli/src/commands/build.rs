@@ -105,7 +105,7 @@ pub fn run_native(
         .join(".byard")
         .join("cache")
         .join("vectors");
-    let baked = bake_atlas(&refs, &manifest.project_root, Some(&cache_dir)).map_err(|errs| {
+    let baked = bake_atlas(refs, &manifest.project_root, Some(&cache_dir)).map_err(|errs| {
         crate::commands::check::print_diagnostics(&errs, &program.source_map, false);
         format!("{} vector bake error(s)", errs.len())
     })?;

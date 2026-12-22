@@ -12,7 +12,7 @@ pub mod jit;
 pub mod pack;
 pub mod validate;
 
-pub use aot::{BakedGlyph, BakedVectorAtlas, bake_atlas, collect_static_vector_refs};
+pub use aot::{BakedGlyph, BakedVectorAtlas, bake_atlas, bake_fields, collect_static_vector_refs};
 pub use cache::{cache_key, generate_cached};
 pub use generate::{
     EDGE_ANGLE_DEGREES, GENERATOR_VERSION, GRID_SIZE, MsdfGlyph, PX_RANGE, generate,

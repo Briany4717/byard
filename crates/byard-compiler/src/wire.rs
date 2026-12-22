@@ -167,6 +167,7 @@ impl<'a> Reader<'a> {
 
 /// Writes a struct field by field, in the order given. Naming every field is
 /// checked by the compiler on both sides, so a new one cannot be forgotten.
+#[macro_export]
 macro_rules! wire_struct {
     ($($name:ident { $($field:ident),* $(,)? })*) => {$(
         impl $crate::wire::Wire for $name {
@@ -185,6 +186,7 @@ macro_rules! wire_struct {
 
 /// Writes an enum as the number of its case and then the case's fields. A case
 /// is numbered by its place in the list.
+#[macro_export]
 macro_rules! wire_enum {
     ($($name:ident { $($case:ident $(($($item:ident),*))? $({ $($field:ident),* })?),* $(,)? })*) => {$(
         impl $crate::wire::Wire for $name {
@@ -221,7 +223,7 @@ macro_rules! wire_enum {
     )*};
 }
 
-pub(crate) use {wire_enum, wire_struct};
+pub use {wire_enum, wire_struct};
 
 impl Wire for bool {
     fn write(&self, out: &mut Writer) {

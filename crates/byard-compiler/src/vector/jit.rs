@@ -174,6 +174,18 @@ impl VectorJit {
         self.cache_dir = Some(dir);
     }
 
+    /// Takes in a field that was generated earlier, as `handle` (RFC-0082 §2).
+    /// It is resident from the first frame, so nothing is read or generated
+    /// for it.
+    pub fn provide(&mut self, handle: String, glyph: super::generate::MsdfGlyph) {
+        self.entries
+            .insert(String::from(&*handle), CacheEntry::Pending);
+        self.arrived.push(JitMessage {
+            handle,
+            result: Ok(glyph),
+        });
+    }
+
     /// Whether a field is still being generated on a worker thread: its result
     /// arrives on a later tick, so a frame drawn now is not the last one.
     #[must_use]
@@ -1086,5 +1098,20 @@ mod tests {
             let _ = std::fs::remove_file(p);
         }
         let _ = std::fs::remove_file(&extra);
+    }
+
+    #[test]
+    fn a_field_made_earlier_is_there_on_the_first_tick() {
+        let mut jit = VectorJit::new();
+        let glyph = super::super::generate::MsdfGlyph {
+            bitmap: vec![9; (GRID_SIZE * GRID_SIZE * 4) as usize],
+            width: GRID_SIZE,
+            height: GRID_SIZE,
+            px_range: PX_RANGE,
+        };
+        jit.provide("no/such/file.svg".to_string(), glyph);
+        assert_eq!(jit.drain_ready().len(), 1);
+        assert!(jit.lookup_or_dispatch("no/such/file.svg").is_some());
+        assert!(!jit.is_generating());
     }
 }

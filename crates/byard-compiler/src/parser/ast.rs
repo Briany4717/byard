@@ -1812,6 +1812,47 @@ const _: () = {
     assert_send::<UseDecl>();
 };
 
+/// Visits every [`ElementNode`] in `members`, descending through elements and
+/// the members that can contain further elements.
+pub fn walk_elements<'a>(members: &'a [Member], visit: &mut impl FnMut(&'a ElementNode)) {
+    for m in members {
+        match m {
+            Member::Element(el) => {
+                visit(el);
+                walk_elements(&el.children, visit);
+                for slot in el.slot_members() {
+                    walk_elements(slot, visit);
+                }
+            }
+            Member::For { body, .. } | Member::Route { body, .. } => walk_elements(body, visit),
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    walk_elements(&arm.body, visit);
+                }
+            }
+            Member::When { then, els, .. } => {
+                walk_elements(then, visit);
+                if let Some(els) = els {
+                    walk_elements(els, visit);
+                }
+            }
+            Member::Var { .. }
+            | Member::Let { .. }
+            | Member::Fn { .. }
+            | Member::Inject { .. }
+            | Member::Provide { .. }
+            | Member::Lifecycle { .. }
+            | Member::Timer { .. }
+            | Member::Shortcut { .. }
+            | Member::Measure { .. }
+            | Member::Change { .. }
+            | Member::MemoryPressure { .. }
+            | Member::Style { .. }
+            | Member::Expr(_) => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

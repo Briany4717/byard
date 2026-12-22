@@ -14,8 +14,9 @@ type Face = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 static FONTS: OnceLock<(String, Database)> = OnceLock::new();
 
-/// Makes `faces`, the files of one family, what text with no font of its own
-/// is drawn in. Called once, before any text is measured; without it such text is
+/// Makes `faces` what stands in for the system's fonts: text with no font of
+/// its own is drawn in the first, and what a face lacks is looked for in the
+/// others. Called once, before any text is measured; without it such text is
 /// not drawn.
 pub fn set_fonts(faces: impl IntoIterator<Item = Face>) {
     let _ = FONTS.set(prepared(faces));
@@ -30,9 +31,15 @@ fn prepared(faces: impl IntoIterator<Item = Face>) -> (String, Database) {
     let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string());
     let mut db = Database::new();
     for face in faces {
-        db.load_font_source(Source::Binary(face));
+        for id in db.load_font_source(Source::Binary(face)) {
+            super::declare_axis_weights(&mut db, id);
+        }
     }
-    // No face is called what a sans-serif is by default; this makes the family
-    // that is there the one.
+    // No face is called what a sans-serif is by default.
+    let first = db.faces().next().and_then(|face| face.families.first());
+    if let Some((family, _)) = first {
+        let family = String::from(family.as_str());
+        db.set_sans_serif_family(family);
+    }
     prepare_system_fonts(FontSystem::new_with_locale_and_db(locale, db)).into_locale_and_db()
 }

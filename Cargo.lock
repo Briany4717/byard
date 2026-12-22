@@ -1872,6 +1872,7 @@ dependencies = [
  "byard",
  "byard-compiler",
  "byard-core",
+ "byard-inspect-protocol",
  "byard-platform",
  "byard-project",
  "crossbeam-channel",

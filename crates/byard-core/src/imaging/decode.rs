@@ -3,6 +3,7 @@
 
 use std::io::Cursor;
 
+use ::image::metadata::Orientation;
 use ::image::{ColorType, ImageDecoder, ImageReader};
 use bytes::Bytes;
 
@@ -65,7 +66,8 @@ fn corrupt(e: impl std::fmt::Display) -> DecodeError {
 }
 
 /// Decodes `encoded` (PNG or JPEG) to RGBA8 in a buffer from `pool`, on the
-/// calling thread.
+/// calling thread. A photo that says how the camera was held comes the right
+/// way up.
 ///
 /// # Errors
 ///
@@ -78,7 +80,7 @@ pub fn decode_into(encoded: &[u8], pool: &BufferPool) -> Result<DecodedImage, De
     if reader.format().is_none() {
         return Err(DecodeError::Unsupported);
     }
-    let decoder = reader.into_decoder().map_err(|e| match e {
+    let mut decoder = reader.into_decoder().map_err(|e| match e {
         ::image::ImageError::Unsupported(_) => DecodeError::Unsupported,
         e => corrupt(e),
     })?;
@@ -106,17 +108,87 @@ pub fn decode_into(encoded: &[u8], pool: &BufferPool) -> Result<DecodedImage, De
     let (Ok(native), Ok(rgba)) = (usize::try_from(native), usize::try_from(rgba)) else {
         return Err(DecodeError::TooLarge { width, height });
     };
+    // What the camera wrote beside the picture is no reason to refuse it.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut buf = pool.take(native.max(rgba));
     if let Err(e) = decoder.read_image(&mut buf[..native]) {
         pool.give(buf);
         return Err(corrupt(e));
     }
     to_rgba8(&mut buf, color, rgba / 4);
+    let Some(turn) = Turn::of(orientation, width as usize, height as usize) else {
+        return Ok(DecodedImage {
+            width,
+            height,
+            pixels: pool.share(buf, rgba),
+        });
+    };
+    let mut turned = pool.take(rgba);
+    turn.apply(&buf[..rgba], width as usize, &mut turned);
+    pool.give(buf);
+    let (width, height) = if turn.on_its_side {
+        (height, width)
+    } else {
+        (width, height)
+    };
     Ok(DecodedImage {
         width,
         height,
-        pixels: pool.share(buf, rgba),
+        pixels: pool.share(turned, rgba),
     })
+}
+
+/// How a picture is turned upright: where its first pixel goes, and how far
+/// from there each step to the right and each step down is, in pixels. The
+/// steps wrap, so one that goes back is a step too.
+struct Turn {
+    first: usize,
+    right: usize,
+    down: usize,
+    on_its_side: bool,
+}
+
+impl Turn {
+    /// The one for a picture of `w` by `h`, or `None` when it is upright.
+    fn of(orientation: Orientation, w: usize, h: usize) -> Option<Self> {
+        let back = usize::wrapping_neg;
+        let last = (w * h).wrapping_sub(1);
+        let (first, right, down) = match orientation {
+            Orientation::NoTransforms => return None,
+            Orientation::FlipHorizontal => (w - 1, back(1), w),
+            Orientation::Rotate180 => (last, back(1), back(w)),
+            Orientation::FlipVertical => (w * (h - 1), 1, back(w)),
+            Orientation::Rotate90FlipH => (0, h, 1),
+            Orientation::Rotate90 => (h - 1, h, back(1)),
+            Orientation::Rotate270FlipH => (last, back(h), back(1)),
+            Orientation::Rotate270 => (h * (w - 1), back(h), 1),
+        };
+        Some(Self {
+            first,
+            right,
+            down,
+            on_its_side: matches!(
+                orientation,
+                Orientation::Rotate90
+                    | Orientation::Rotate270
+                    | Orientation::Rotate90FlipH
+                    | Orientation::Rotate270FlipH
+            ),
+        })
+    }
+
+    /// Writes the RGBA8 picture `from`, `width` pixels wide, turned, to `to`.
+    fn apply(&self, from: &[u8], width: usize, to: &mut [u8]) {
+        let mut start = self.first;
+        for row in from.chunks_exact(4 * width) {
+            let mut at = start;
+            for pixel in row.chunks_exact(4) {
+                to[4 * at..4 * at + 4].copy_from_slice(pixel);
+                at = at.wrapping_add(self.right);
+            }
+            start = start.wrapping_add(self.down);
+        }
+    }
 }
 
 /// The high byte of a native-endian 16-bit sample, rounded as `image`
@@ -249,6 +321,34 @@ mod tests {
     fn a_jpeg_decodes_to_the_pixels_image_gives() {
         let base = DynamicImage::ImageRgba32F(sample(40, 30));
         check_against_image(&DynamicImage::ImageRgb8(base.to_rgb8()), ImageFormat::Jpeg);
+    }
+
+    #[test]
+    fn a_photo_comes_the_way_up_its_camera_was_held() {
+        use ::image::ImageEncoder;
+        use ::image::codecs::png::PngEncoder;
+
+        let picture = DynamicImage::ImageRgba32F(sample(5, 3)).to_rgba8();
+        let pool = BufferPool::default();
+        for held in 1..=8 {
+            // The one entry (274, a 16-bit number) of a little-endian Exif block.
+            let exif = [
+                b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0",
+                [held, 0, 0, 0, 0, 0, 0, 0].as_slice(),
+            ]
+            .concat();
+            let mut encoded = Vec::new();
+            let mut png = PngEncoder::new(&mut encoded);
+            png.set_exif_metadata(exif).unwrap();
+            png.write_image(&picture, 5, 3, ColorType::Rgba8.into())
+                .unwrap();
+
+            let mut want = ::image::load_from_memory(&encoded).unwrap();
+            want.apply_orientation(Orientation::from_exif(held).unwrap());
+            let got = decode_into(&encoded, &pool).unwrap();
+            assert_eq!((got.width, got.height), (want.width(), want.height()));
+            assert_eq!(got.pixels, want.to_rgba8().into_raw(), "held as {held}");
+        }
     }
 
     #[test]

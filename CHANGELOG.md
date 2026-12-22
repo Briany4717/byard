@@ -174,6 +174,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A photo comes the way up its camera was held.** `Image` drew a JPEG as its pixels are stored and ignored the orientation the camera writes beside them, so a photo taken with the phone upright was on its side. The decoder now turns it, for `Image` and for `byard::image::decode`, and the size it reports is that of the picture as shown.
 - **A stream marked `latest` or `state` queues one item.** Up to 64 values waited for a view that was behind, which then went through all of them; now only the newest waits.
 
 - **A finger that held a control which went away moves nothing else.** When the row of a held slider was replaced by another, the drag went on in the slider that took its place. It now ends with the element it began on, and the new one waits to be pressed.

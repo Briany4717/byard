@@ -16,3 +16,4 @@ pub mod publish;
 pub mod screens;
 pub mod shot;
 pub mod test;
+pub mod web;

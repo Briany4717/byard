@@ -565,10 +565,10 @@ impl Project {
             style::err(&format!(
                 "{n} error{}; {} (`byard check` rejects this program)",
                 if n == 1 { "" } else { "s" },
-                if what == "render" {
-                    "no picture drawn"
-                } else {
-                    "no test run"
+                match what {
+                    "render" => "no picture drawn",
+                    "build" => "nothing built",
+                    _ => "no test run",
                 }
             ));
             return Err(String::new());
@@ -581,6 +581,17 @@ impl Project {
             program,
             warned: diagnostics,
         })
+    }
+
+    /// The manifest, the program, and what the check said of it.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Manifest,
+        byard_compiler::resolve::ResolvedProgram,
+        Vec<byard_compiler::CompileError>,
+    ) {
+        (self.manifest, self.program, self.warned)
     }
 
     /// Whether loading the project already told what `fault` tells, at the

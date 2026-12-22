@@ -95,7 +95,9 @@ enum Command {
         /// The project directory. Defaults to the current project.
         path: Option<PathBuf>,
     },
-    /// Bake vector assets or compile a supported Byld view to native code.
+    /// Bake vector assets, compile a supported Byld view to native code, or
+    /// build the program for a browser.
+    #[command(group(clap::ArgGroup::new("whole").args(["aot", "web"])))]
     Build {
         /// Emit a strict native Rust view module on stdout instead of baking vectors.
         #[arg(long, conflicts_with = "aot")]
@@ -106,8 +108,16 @@ enum Command {
         /// Compile a standalone native executable using the local Byard checkout.
         #[arg(long)]
         aot: bool,
-        /// Destination executable for --aot.
-        #[arg(short, long, value_name = "EXE", requires = "aot")]
+        /// Build the program for a browser: a directory any static host can
+        /// serve, `.byard/web` unless `--output` names another.
+        #[arg(long, conflicts_with_all = ["emit_rust", "emit_window", "aot", "source_map"])]
+        web: bool,
+        /// The directory with the module for the web, for a `byard` that was
+        /// not built in a checkout of Byard.
+        #[arg(long, value_name = "DIR", requires = "web")]
+        engine: Option<PathBuf>,
+        /// Destination executable for --aot, or directory for --web.
+        #[arg(short, long, value_name = "PATH", requires = "whole")]
         output: Option<PathBuf>,
         /// Write source locations for the generated native code.
         #[arg(long, value_name = "PATH")]
@@ -626,12 +636,20 @@ pub fn main() {
         }
         Command::Fix { path } => commands::fix::run(path.as_deref()),
         Command::Build {
+            web: true,
+            file,
+            engine,
+            output,
+            ..
+        } => commands::web::run(file.as_deref(), output.as_deref(), engine.as_deref()),
+        Command::Build {
             file,
             emit_rust,
             emit_window,
             aot,
             output: destination,
             source_map,
+            ..
         } => {
             use commands::build::Output;
             let output = if aot {

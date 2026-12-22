@@ -639,6 +639,7 @@ dependencies = [
  "byard-platform",
  "byard-project",
  "byard-test-attach",
+ "byard-web",
  "clap",
  "crossbeam-channel",
  "flate2",

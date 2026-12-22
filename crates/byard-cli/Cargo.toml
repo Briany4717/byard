@@ -27,6 +27,9 @@ byard-compiler.workspace = true
 byard-platform = { workspace = true, features = ["system"] }
 byard-core.workspace = true
 byard-project.workspace = true
+# RFC-0082: the bundle `byard build --web` writes and the page around it. The
+# host itself is only there for `wasm32`.
+byard-web.workspace = true
 # RFC-0077: `byard dev` is always inspectable, so the command links the
 # server. An app's own binary does not: only the `byard` binary uses this
 # crate.

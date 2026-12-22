@@ -34,7 +34,7 @@ View Workspace() {
                     on_end: { act.saveLayout() },
                 )
             }
-            Column #[grow: 1, basis: 0] {
+            Column #[grow: 1, width: 0] {
                 Editor() #[grow: 1]
                 when desk.problemsOpen {
                     Splitter(

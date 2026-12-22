@@ -13,6 +13,7 @@ use crate::common::{inventory, run_dir, scratch};
 
 #[test]
 fn glowjar_with_a_project_draws_without_a_fault() {
+    let _gpu = crate::common::shot_turn();
     let dir = scratch("shot");
     let jar = Glowjar::with_source(
         dir.join("data"),

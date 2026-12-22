@@ -1,6 +1,34 @@
 //! Run with `cargo run -p aot-counter`.
 include!(concat!(env!("OUT_DIR"), "/window.rs"));
 
+// The controller macro only needs the engine's bridge.
+extern crate byard_core as byard;
+
+#[derive(Clone)]
+struct History {
+    label: &'static str,
+}
+
+#[byard_macro::byard_controller]
+impl History {
+    fn reset(&self, count: i64) {
+        println!("{} reset from {count}", self.label);
+    }
+}
+
+fn main() -> Result<(), byard_core::ByardError> {
+    use byard_platform::aot;
+    let mut registry = aot::ControllerRegistry::new();
+    registry.insert(std::sync::Arc::new(History { label: "Counter" }));
+    aot::run(
+        "Counter",
+        480,
+        360,
+        View::with_clock(aot::local_now),
+        registry,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::View;

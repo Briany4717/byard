@@ -22,3 +22,9 @@ These are warnings through edition 2026. From edition 2027 they are errors
 except for `UnknownErrorKind`, which stays a warning. Remove the descriptor
 and the injection gives `UncheckableInject` in both editions. A dependency
 uses the interface and edition of its own package.
+
+Native controller calls require edition 2027 and a descriptor. A call can
+pass the checker and still use a type or scope the native backend cannot
+represent. In that case the native build reports `error[aot]` at the call.
+See [native controller calls](../../guide/src/cli-reference.md#call-a-controller-from-native-byld)
+for the host interface and supported shapes.

@@ -1,0 +1,29 @@
+/// Untyped data accepted at a checked cast.
+pub enum Data {
+    /// Missing value.
+    Unit,
+    /// Boolean.
+    Bool(bool),
+    /// Integer.
+    Int(i64),
+    /// Floating point number.
+    Float(f64),
+    /// Text.
+    Str(String),
+    /// Ordered sequence.
+    List(Vec<Data>),
+    /// Named fields in arrival order.
+    Record(Vec<(String,Data)>),
+}
+impl Data {
+    fn mismatch(&self, path:&str, wanted:&str)->Failure {
+        let found=match self {
+            Self::Unit=>"nothing", Self::Bool(_)=>"true or false",
+            Self::Int(_)|Self::Float(_)=>"a number", Self::Str(_)=>"text",
+            Self::List(_)=>"a list",Self::Record(_)=>"a record",
+        };
+        let message=if path.is_empty() {format!("is {found}, not {wanted}")}
+            else {format!("`{path}` is {found}, not {wanted}")};
+        Failure{kind:"shape".into(),message}
+    }
+}

@@ -407,7 +407,7 @@ impl<'a> Lower<'a> {
                 read
             };
             local.writable.remove(param);
-            local.values.insert(param, read);
+            local.values.push_local(param, read);
         }
         let start = self.flow.open();
         self.expressions.enter(callback.id, span)?;

@@ -58,7 +58,11 @@ impl<'e> LambdaCall<'e> {
         let Expr::Member { base, field, .. } = callee.as_ref() else {
             return None;
         };
-        let (start, lambda) = match (field.as_str(), args.as_slice()) {
+        Self::on(base, field.as_str(), args, *span)
+    }
+
+    pub fn on(base: &'e Expr, method: &'e str, args: &'e [Arg], span: Span) -> Option<Self> {
+        let (start, lambda) = match (method, args) {
             (
                 "map" | "filter" | "find" | "any" | "all" | "count" | "sortBy" | "flatMap"
                 | "groupBy",
@@ -69,10 +73,10 @@ impl<'e> LambdaCall<'e> {
         };
         matches!(lambda.value, Expr::Lambda { .. }).then_some(Self {
             base,
-            method: field.as_str(),
+            method,
             start,
             lambda,
-            span: *span,
+            span,
         })
     }
 

@@ -100,11 +100,19 @@ pub struct SourceFile {
 /// Controller descriptions supplied by a package, indexed by injection name.
 pub type Controllers = std::collections::BTreeMap<String, byard_core::bridge::contract::Interface>;
 
+/// Serializes a resolved interface to its digest and descriptor file.
+pub type ContractWriter = fn(&byard_core::bridge::contract::Interface) -> (String, String);
+
 /// Supplies package sources to the resolver. Implemented by the CLI (manifest,
 /// lockfile, and cache) and the LSP; tests use an in-memory map. The resolver
 /// itself never touches the filesystem, acquisition policy lives one layer up
 /// (RFC-0008 Pillar C).
 pub trait PackageProvider {
+    /// The package format's writer for embedding descriptors in native views.
+    fn contract_writer(&self) -> Option<ContractWriter> {
+        None
+    }
+
     /// Reads this package's controller interfaces once per resolution.
     fn controllers(&mut self, _package: &str) -> Result<Controllers, String> {
         Ok(Controllers::new())
@@ -159,6 +167,7 @@ impl MapEntry {
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
     entries: Vec<MapEntry>,
+    pub(crate) contract_writer: Option<ContractWriter>,
     controllers: HashMap<Symbol, std::sync::Arc<Controllers>>,
 }
 
@@ -667,6 +676,7 @@ fn resolve_root(
     let mut stack = Vec::new();
     r.load_package(ROOT_PACKAGE, root_files, edition, &mut stack);
     r.rewrite_all();
+    r.map.contract_writer = r.provider.contract_writer();
     for package in &r.order {
         match r.provider.controllers(package) {
             Ok(table) if !table.is_empty() => {

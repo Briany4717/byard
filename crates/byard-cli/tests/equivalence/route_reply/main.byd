@@ -1,0 +1,27 @@
+View Main() {
+    inject Stock as stock
+    var path = "/"
+    var count = 0
+    Column {
+        Text("{count}")
+        NavStack(path: path) #[transition: none] {
+            route "/" {
+                on mount => {
+                    stock.buy() err e => {
+                        count = e.left ?? 0
+                        navigate(path, "/end")
+                    }
+                    stock.load() ok n => { count = n }
+                }
+                Text("start")
+            }
+            route "/end" { Text("end") }
+        }
+    }
+}
+
+preview "short" {
+    answer Stock.buy() after 100 => err({ kind: "short", message: "short", left: 3 })
+    answer Stock.load() after 200 => ok(10)
+    Main()
+}

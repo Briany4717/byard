@@ -1,0 +1,20 @@
+type Reading = { count: Int }
+
+View Main() {
+    inject Source as source
+    var reading: Reading = { count: 0 }
+    var error = ""
+    on mount => {
+        source.load(1) ok raw => { reading = raw as Reading }
+            err e => { error = e.message }
+        source.load(2) ok raw => { reading = raw as Reading }
+            err e => { error = e.kind + e.message }
+    }
+    Column { Text("{reading.count} {error}") }
+}
+
+preview "shapes" {
+    answer Source.load(1) after 100 => ok({ count: 3 })
+    answer Source.load(2) after 200 => ok({ count: "three" })
+    Main()
+}

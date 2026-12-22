@@ -1226,6 +1226,15 @@ impl FsProvider {
 }
 
 impl PackageProvider for FsProvider {
+    fn contract_writer(&self) -> Option<byard_compiler::resolve::ContractWriter> {
+        Some(|api| {
+            (
+                crate::controllers::digest(api),
+                crate::controllers::text(api),
+            )
+        })
+    }
+
     fn controllers(
         &mut self,
         package: &str,

@@ -715,7 +715,7 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     }
     let _ = writeln!(
         main,
-        "const SCHEMA: u32 = 8;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
+        "const SCHEMA: u32 = 9;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
     );
     let main_path = dir.join("main.rs");
     fs::write(&main_path, main).unwrap();

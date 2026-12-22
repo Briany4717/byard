@@ -1,0 +1,9 @@
+{
+  "format": [1, 0],
+  "name": "Feed",
+  "methods": {
+    "read": {"params": [{"name":"key","type":"Int"}], "ok":"Int", "err":"Str", "mode":"read"},
+    "watch": {"params": [], "each":"Int","mode":"latest"},
+    "save": {"params": [], "ok":null, "mode":"complete"}
+  }
+}

@@ -220,6 +220,7 @@ enum Slot {
 /// What the names in sight stand for.
 #[derive(Default)]
 pub(super) struct Scope<'a> {
+    stack: Vec<&'a Symbol>,
     values: HashMap<&'a Symbol, Value>,
     /// The names that are run instead of read. No name is in both tables.
     callbacks: HashMap<&'a Symbol, Runs>,
@@ -227,7 +228,10 @@ pub(super) struct Scope<'a> {
 
 impl<'a> Scope<'a> {
     pub fn child(&self) -> Self {
+        let mut stack = Vec::with_capacity(self.stack.len());
+        stack.extend_from_slice(&self.stack);
         Self {
+            stack,
             values: self.values.iter().map(|(&k, &v)| (k, v)).collect(),
             callbacks: self.callbacks.iter().map(|(&k, &v)| (k, v)).collect(),
         }
@@ -245,7 +249,19 @@ impl<'a> Scope<'a> {
         self.values.contains_key(name) || self.callbacks.contains_key(name)
     }
 
+    pub fn stack_values(&self) -> impl Iterator<Item = (&'a Symbol, Value)> + '_ {
+        self.stack
+            .iter()
+            .filter_map(|&name| self.get(name).map(|&v| (name, v)))
+    }
+
+    pub fn push_local(&mut self, name: &'a Symbol, value: Value) {
+        self.insert(name, value);
+        self.stack.push(name);
+    }
+
     pub fn insert(&mut self, name: &'a Symbol, value: Value) {
+        self.stack.retain(|&n| n != name);
         self.callbacks.remove(name);
         self.values.insert(name, value);
     }
@@ -268,6 +284,7 @@ const HELPER_SORT_BY: u16 = 1 << 7;
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
     desugared: &'a Desugared,
+    pub(super) checked_reply: Option<(Span, Value)>,
     codes: Vec<String>,
     // A helper is specialized once for each set of argument types.
     emitted: Vec<(Kind, bool, String)>,
@@ -301,6 +318,7 @@ impl<'a> Expressions<'a> {
         Self {
             root,
             desugared,
+            checked_reply: None,
             codes: Vec::new(),
             emitted: Vec::new(),
             cache: HashMap::new(),
@@ -807,7 +825,7 @@ impl<'a> Expressions<'a> {
         Ok(id)
     }
 
-    fn resolve_record_name(&mut self, name: &str, span: Span) -> Result<usize, Failure> {
+    pub(super) fn resolve_record_name(&mut self, name: &str, span: Span) -> Result<usize, Failure> {
         if let Some(&id) = self.record_names.get(name) {
             return Ok(id);
         }
@@ -968,6 +986,12 @@ impl<'a> Expressions<'a> {
         scope: &Scope<'_>,
         expected: Option<ValType>,
     ) -> Result<Value, Failure> {
+        if let Some((span, value)) = self.checked_reply
+            && expr.span() == span
+            && matches!(expr, Expr::Cast { .. })
+        {
+            return Ok(value);
+        }
         let error = (expr.span(), "unsupported native expression");
         if let Some(case) = self
             .desugared
@@ -1259,11 +1283,37 @@ impl<'a> Expressions<'a> {
                 Ok(chosen.with_decimal(decimal))
             }
             Expr::Call { callee, args, span } => {
-                // `x?.trim()` runs the method only when `x` holds a value; no
-                // native method takes that path, so it is refused here rather
-                // than compiled as a plain call.
-                if let Expr::OptionalMember { span, .. } = callee.as_ref() {
-                    return Err((*span, "unsupported method call through `?.`"));
+                if let Expr::OptionalMember { base, field, .. } = callee.as_ref() {
+                    let receiver = self.compile_in(base, scope, None)?;
+                    let held = if receiver.optional {
+                        self.value(receiver.kind, format!("_held{}", self.next_code()))
+                            .with_decimal(receiver.decimal)
+                    } else {
+                        receiver
+                    };
+                    let slot =
+                        Expr::Ident(Symbol::intern(&format!("$held{}", held.code)), base.span());
+                    let result =
+                        if let Some(call) = LambdaCall::on(&slot, field.as_str(), args, *span) {
+                            let Expr::Ident(name, _) = &slot else {
+                                unreachable!()
+                            };
+                            let mut inner = scope.child();
+                            inner.insert(name, held);
+                            self.compile_lambda_method(call, &inner, expected)?
+                        } else {
+                            self.compile_method_value(held, field.as_str(), args, *span, scope)?
+                                .ok_or((*span, "unsupported native method"))?
+                        };
+                    if !receiver.optional {
+                        return Ok(result);
+                    }
+                    let map = if result.optional { "and_then" } else { "map" };
+                    let body = format!("|{}| {}", self.code(held), self.code(result));
+                    let code = format!("({}).{map}({body})", self.owned(receiver));
+                    return Ok(self
+                        .value_opt(result.kind, code)
+                        .with_decimal(result.decimal));
                 }
                 if let Some(value) = self.compile_callback(expr, scope, expected) {
                     return value;
@@ -2098,9 +2148,61 @@ impl<'a> Expressions<'a> {
         span: Span,
         scope: &Scope<'_>,
     ) -> Result<Option<Value>, Failure> {
+        if !matches!(
+            method,
+            "trim"
+                | "toUpper"
+                | "toLower"
+                | "contains"
+                | "min"
+                | "max"
+                | "abs"
+                | "round"
+                | "floor"
+                | "ceil"
+                | "sin"
+                | "cos"
+                | "sqrt"
+                | "atan2"
+                | "toFloat"
+                | "toInt"
+                | "push"
+                | "removeAt"
+                | "insertAt"
+                | "updateAt"
+                | "reverse"
+                | "take"
+                | "skip"
+                | "slice"
+                | "sort"
+                | "unique"
+                | "indexOf"
+                | "sum"
+                | "join"
+                | "get"
+                | "first"
+                | "last"
+        ) {
+            return Ok(None);
+        }
+        let receiver = self.compile_in(base, scope, None)?;
+        self.compile_method_value(receiver, method, args, span, scope)
+    }
+
+    fn compile_method_value(
+        &mut self,
+        base_val: Value,
+        method: &str,
+        args: &[crate::parser::ast::Arg],
+        span: Span,
+        scope: &Scope<'_>,
+    ) -> Result<Option<Value>, Failure> {
         let is_scalar_method = matches!(
             method,
-            "abs"
+            "trim"
+                | "toUpper"
+                | "toLower"
+                | "abs"
                 | "round"
                 | "floor"
                 | "ceil"
@@ -2111,35 +2213,10 @@ impl<'a> Expressions<'a> {
                 | "toFloat"
                 | "toInt"
         );
-        let is_list_method = matches!(
-            method,
-            "push"
-                | "removeAt"
-                | "insertAt"
-                | "updateAt"
-                | "reverse"
-                | "take"
-                | "skip"
-                | "slice"
-                | "sort"
-                | "unique"
-                | "contains"
-                | "indexOf"
-                | "sum"
-                | "join"
-                | "get"
-                | "first"
-                | "last"
-                | "min"
-                | "max"
-        );
-        if !is_scalar_method && !is_list_method {
-            return Ok(None);
-        }
         if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
             return Err((span, "unsupported method argument"));
         }
-        let base_val = self.compile_in(base, scope, None)?;
+
         if is_scalar_method
             || (matches!(method, "min" | "max") && !args.is_empty())
             || (method == "contains" && base_val.kind == Kind::Str)
@@ -2150,7 +2227,7 @@ impl<'a> Expressions<'a> {
             return Err((span, "unsupported native method"));
         };
         if base_val.optional {
-            return Err((base.span(), "cannot call method on an optional list"));
+            return Err((span, "cannot call method on an optional list"));
         }
         let elem_kind = elem.to_kind();
         if (elem.optional || matches!(elem.base, ScalarKind::Enum(_)))
@@ -2542,6 +2619,14 @@ impl<'a> Expressions<'a> {
                     return Err(err);
                 }
                 self.widen(base, Some(Kind::Float)).with_decimal(true)
+            }
+            (Kind::Str, "trim" | "toUpper" | "toLower") if args.is_empty() && !base.optional => {
+                let op = match method {
+                    "trim" => "trim().into()",
+                    "toUpper" => "to_uppercase()",
+                    _ => "to_lowercase()",
+                };
+                self.value(Kind::Str, format!("Str::Owned(({code}).{op})"))
             }
             (Kind::Str, "contains") => {
                 let [arg] = args else { return Err(err) };
@@ -3504,15 +3589,15 @@ mod tests {
     }
 
     #[test]
-    fn a_method_called_through_optional_chaining_is_refused() {
-        let view = view("View Main() { let result = name?.trim() }");
+    fn optional_method_flattens_a_fallible_result() {
+        let view = view("View Main() { let result = name?.toInt() }");
         let desugared = Desugared::default();
         let mut expressions = Expressions::new(&view, &desugared);
-        let Err((span, why)) = expressions.compile(initializer(&view), &Scope::default()) else {
-            panic!("compiled a call through `?.`");
-        };
-        assert_eq!(why, "unsupported method call through `?.`");
-        assert_eq!(span, Span::new(27, 37), "the callee, `name?.trim`");
+        let name = Symbol::intern("name");
+        let mut scope = Scope::default();
+        scope.insert(&name, expressions.value_opt(Kind::Str, "input"));
+        let result = expressions.compile(initializer(&view), &scope).unwrap();
+        assert!(result.optional && expressions.code(result).contains(".and_then("));
     }
 
     #[test]

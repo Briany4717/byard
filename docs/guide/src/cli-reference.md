@@ -246,10 +246,11 @@ worked out at run time is invisible to this, so list it under `[assets.vectors] 
 
 ### Build a standalone executable
 
+Save the [standalone counter](#compile-a-view-to-rust) below as `counter.byd`.
 From a CLI built in a Byard checkout, run
 
 ```sh
-byard build --aot -o ./counter examples/aot_counter
+byard build --aot -o ./counter counter.byd
 ```
 
 The first build compiles the window host with Cargo in release mode. Build
@@ -280,10 +281,15 @@ file for the output. Shell redirection truncates an existing file.
 cargo run -q -p byard-cli -- build --emit-window examples/aot_counter > window.rs
 ```
 
-After a successful build, use `window.rs` as the binary's entry point. The
+For a view without controller calls, use `window.rs` as the binary's entry point.
+The counter calls `History.reset(count)` before resetting the display, so its
+[main function](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/src/main.rs)
+registers `History` and passes the registry to `byard_platform::aot::run`.
+The window checks the required methods against the registered descriptors
+before it opens. Reset prints the previous count to the terminal. The
 [example build script](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/build.rs)
-shows how to generate it directly in Cargo's output directory. Both native modes
-accept the same view subset described below and reject unsupported syntax.
+shows how to generate it directly in Cargo's output directory. Use this route for application controllers. The standalone `--aot` build
+cannot link the application's Rust code.
 
 ### Compile a view to Rust
 
@@ -336,7 +342,35 @@ or retired ID. `View::state()` exposes the fixed integer slots in mount order. A
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 8 accepts the following constructs.
+### Call a controller from native Byld
+
+In edition 2027, put the [controller descriptor](rust-controllers.md#controller-descriptors)
+in `controllers/<Name>.json`. A missing descriptor stops the build at `inject`.
+Use `ok` and `err` for a call and `each`, `done` and `err` for a stream.
+A call with no arms can outlive the row or branch that started it. A stream
+or a call marked `latest` stays tied to its scope. Repeating a `latest` call
+discards the previous answer. A `complete` method continues working even
+when the view discards its answer.
+
+With `--emit-rust`, the host compares `CONTRACTS` and drains
+`view.take_orders()` after construction and after every action, including
+`answer`. Start or cancel each id in order. The numbered `Call` variants
+identify methods in the generated source. Pass a frame's replies in arrival
+order to `view.answer(Vec<(u64, Answer)>)`. A batch of late replies returns
+`None`. Otherwise check `changed`, `overflow` and `unhandled` on the update.
+The last field gives the source range of the first failure without an error
+arm. The view settles its scopes once per batch.
+
+The current subset takes positional scalar arguments. Replies can also be
+flat records and lists of scalars or flat records. For a method returning
+`Any`, start the `ok` arm with a binding or assignment such as
+`let reading = raw as Reading`. The decoder accepts `Bool`, `Int`, `Str`
+and flat records of those types. A wrong shape runs `err` with kind
+`shape`. Other uses of `Any` and calls with arms in `on unmount` stop the build.
+
+### Native language support
+
+Native schema 9 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -373,7 +407,8 @@ Native schema 8 accepts the following constructs.
   edition 2027 and as empty text in edition 2026.
 - Optional types (`T?`) in state, parameters, fields and list items. Use
   `none` for an absent value, `??` for a fallback, and `?.` for an optional
-  field projection. An absent value interpolates as empty text. View
+  field projection or method call. For example, `query?.trim() ?? ""` skips
+  the method when the query is absent. An absent value interpolates as empty text. View
   `when let` and action `if let` can bind a present value.
 - `match` in a value, view body or action uses the same pattern and
   exhaustiveness checks as interpreted code. Payload case patterns bind
@@ -526,7 +561,7 @@ Native schema 8 accepts the following constructs.
   `View::with_clock`, `View::set_clock`); the generated module stays `std`-only.
   The native window host feeds `now()` from the system local wall clock and
   sleeps until `next_wake()` (staying idle with no deadline when no timer is
-  mounted). `nowUtc()`, streams, controller calls, `on key`, `on open`,
+  mounted). `nowUtc()`, `on key`, `on open`,
   `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
   `on leave`, `shortcut` and every other member stop the build with an
   `error[aot]` diagnostic.
@@ -554,8 +589,8 @@ Native schema 8 accepts the following constructs.
 
 This backend still lacks grids, scroll views, stacks, recursive and
 uninstantiated generic types, contexts, maps, sets, lists of lists (`chunk`),
-anonymous shapes (`enumerate`, `zip`), controllers,
-transitions, edge swipe, deep links, `nowUtc()`, async I/O, streams and multiple surfaces.
+anonymous shapes (`enumerate`, `zip`),
+transitions, edge swipe, deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record
 elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
 whole number where the checker does not know the type of the value read

@@ -137,6 +137,8 @@ fn write_native(
     use std::io::Write as _;
     let source = if output == Output::Module {
         view.module()
+    } else if output == Output::Executable {
+        view.executable()?
     } else {
         view.window()
     };

@@ -70,7 +70,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libgl1-mesa-dri mesa-vulkan-drivers
 
       # `--locked` on every cargo invocation that resolves. The lockfile is
       # committed, so a build that needs to change it is a build whose inputs
@@ -274,7 +274,7 @@ jobs:
       # publishing. The examples are `publish = false` and not listed.
       - name: package
         if: runner.os == 'Linux'
-        run: cargo package --locked --no-verify -p byard-macro -p byard-shared -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-cli -p byard -p byld-lsp
+        run: cargo package --locked --no-verify -p byard-macro -p byard-shared -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-inspect-protocol -p byard-inspect -p byard-cli -p byard -p byld-channel -p byld-lsp
 
   # The resource budgets that are not tests (RFC-0046 sections 3 and 4): the
   # size of the release binary, and the speed of the engine's benchmarks. The

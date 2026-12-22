@@ -277,9 +277,9 @@ impl Documents {
                         .cond
                         .wait_timeout(p, t)
                         .unwrap_or_else(PoisonError::into_inner);
-                    if result.timed_out() {
-                        let serial = guard.serial;
-                        return Some((serial, Vec::new()));
+                    // A change made as the time ran out is still told.
+                    if result.timed_out() && guard.serial <= seen {
+                        return Some((guard.serial, Vec::new()));
                     }
                     guard
                 }

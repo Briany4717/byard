@@ -27,7 +27,7 @@ use crate::message::{ClientHello, ClientMessage, Refused, ServerHello, ServerMes
 pub type LocalStream = std::os::unix::net::UnixStream;
 /// The stream [`Client::attach`] opens: a named pipe.
 #[cfg(windows)]
-pub type LocalStream = std::fs::File;
+pub type LocalStream = crate::pipe::Pipe;
 
 /// Why a client stopped.
 #[derive(Debug)]
@@ -122,7 +122,7 @@ impl Client<LocalStream> {
         let stream = open(&app.endpoint)?;
         #[cfg(windows)]
         {
-            let found = crate::sys::pipe_server_pid(&stream)?;
+            let found = stream.server_pid()?;
             if found != app.pid {
                 return Err(ClientError::WrongServer {
                     expected: app.pid,
@@ -150,11 +150,7 @@ fn open(endpoint: &str) -> io::Result<LocalStream> {
     const PIPE_BUSY: i32 = 231;
     let start = std::time::Instant::now();
     loop {
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(endpoint)
-        {
+        match crate::pipe::Pipe::open(endpoint) {
             Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && start.elapsed() < PIPE_BUSY_WAIT => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -262,7 +258,7 @@ impl<S: Read + Write> Client<S> {
 }
 
 /// A stream that can be opened twice, so one thread reads it while another
-/// writes it: a Unix socket or a named pipe.
+/// writes it, neither waiting for the other: a Unix socket or a named pipe.
 pub trait Duplicate: Sized {
     /// A second handle on the same stream.
     ///
@@ -279,9 +275,10 @@ impl Duplicate for std::os::unix::net::UnixStream {
     }
 }
 
-impl Duplicate for std::fs::File {
+#[cfg(windows)]
+impl Duplicate for crate::pipe::Pipe {
     fn duplicate(&self) -> io::Result<Self> {
-        self.try_clone()
+        self.duplicate()
     }
 }
 

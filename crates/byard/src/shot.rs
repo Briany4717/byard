@@ -275,6 +275,10 @@ impl App {
     /// not a positive finite number, there is no GPU to draw with or the file
     /// cannot be written.
     pub fn shot(self, out: impl AsRef<Path>, plan: &Shot) -> Result<(), ByardError> {
+        self.check_registrations()?;
+        if crate::controllers::maybe_describe(&self.provided)? {
+            return Ok(());
+        }
         let scale = plan.scale.unwrap_or(DEFAULT_SCALE);
         if !(scale.is_finite() && scale > 0.0) {
             return Err(ByardError::Platform(format!(
@@ -391,6 +395,11 @@ impl App {
     /// The app as [`run`](App::run) would start it, without a window.
     fn mounted(self, plan: &Shot) -> Result<Mounted, ByardError> {
         self.check_registrations()?;
+        let provided = if plan.preview.is_some() {
+            None
+        } else {
+            Some(self.provided.as_slice())
+        };
         let (
             Program {
                 views,
@@ -402,7 +411,7 @@ impl App {
                 ..
             },
             previews,
-        ) = load_program_and_previews(&self.entry).map_err(announced)?;
+        ) = load_program_and_previews(&self.entry, provided).map_err(announced)?;
         let preview = plan
             .preview
             .as_deref()

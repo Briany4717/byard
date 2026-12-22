@@ -16,16 +16,21 @@ use std::sync::Arc;
 
 mod arguments;
 mod caught;
+pub mod contract;
 pub mod inspect;
 mod order;
 mod stream;
+mod values;
 
-pub use arguments::{Arguments, HostValueError};
+pub use arguments::{Arguments, HostValueError, failure, reply};
+use contract::{Descriptor, TypeRef};
 pub use inspect::{FieldsWriter, InspectFields, InspectValue, ValueWriter};
 pub use stream::{
     BoxStream, Feed, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
     StreamItem, feed, next_item,
 };
+#[doc(hidden)]
+pub use values::{case_of, not_a_case};
 
 /// A boxed, `Send` future, the return shape of an async controller method
 /// after type erasure (RFC-0028 §2).
@@ -93,17 +98,22 @@ impl HostValue {
 /// and user data never panics). A number past the end of an integer type is what
 /// a call is refused for, by [`try_from_host`](Self::try_from_host).
 ///
-/// Implemented for scalars, `String`, `HostValue`
-/// itself, `Option<T>` and `Vec<T>`. A struct with named fields derives it,
-/// from a [`HostValue::Record`]: `#[derive(FromHostValue)]`, re-exported by
-/// the `byard` crate. Anything else implements it by hand.
+/// Implemented for scalars, `String`, `Duration`, `HostValue`
+/// itself, `Option<T>`, `Vec<T>`, and the sets and maps of the standard
+/// library. A struct with named fields derives it, from a
+/// [`HostValue::Record`], and so does an enum: `#[derive(FromHostValue)]`,
+/// re-exported by the `byard` crate. Anything else implements it by hand.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be read from a controller argument",
     label = "this type does not implement `FromHostValue`",
-    note = "a struct with named fields can derive it: `#[derive(byard::FromHostValue)]`",
+    note = "a struct with named fields, or an enum, can derive it: `#[derive(byard::FromHostValue)]`",
     note = "or take a `HostValue` and read it with `HostValue::field`"
 )]
 pub trait FromHostValue: Sized {
+    /// What this type is to a view, for the controller's [`Descriptor`]. A derive says it; a
+    /// conversion written by hand that does not is described as `Any`, which every value is.
+    const HOST_TYPE: TypeRef = TypeRef::Any;
+
     /// Builds `Self` from a boundary value, whatever it is. A number past the
     /// end of an integer type is the nearest number the type has.
     fn from_host(value: HostValue) -> Self;
@@ -132,18 +142,41 @@ pub trait FromHostValue: Sized {
 
 /// Converts a controller method's return/error type into a [`HostValue`] to send
 /// back across the boundary (RFC-0028 §2). Implemented for scalars, `String`,
-/// `HostValue` itself, `Option<T>` and `Vec<T>`. A struct with named fields
-/// derives it, into a [`HostValue::Record`]: `#[derive(IntoHostValue)]`,
+/// `Duration`, `HostValue` itself, `Option<T>`, `Vec<T>`, and the sets and maps
+/// of the standard library. A struct with named fields derives it, into a
+/// [`HostValue::Record`], and so does an enum: `#[derive(IntoHostValue)]`,
 /// re-exported by the `byard` crate. Anything else implements it by hand.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be sent back from a controller method",
     label = "this type does not implement `IntoHostValue`",
-    note = "a struct with named fields can derive it: `#[derive(byard::IntoHostValue)]`",
+    note = "a struct with named fields, or an enum, can derive it: `#[derive(byard::IntoHostValue)]`",
     note = "or build a `HostValue::Record` by hand"
 )]
 pub trait IntoHostValue {
-    /// Consumes `self` into a boundary value.
+    /// What this type is to a view, as
+    /// [`FromHostValue::HOST_TYPE`] says it for a parameter.
+    const HOST_TYPE: TypeRef = TypeRef::Any;
+
+    /// Consumes `self` into a boundary value, whatever it is. A number past the
+    /// end of what crosses is the nearest number that does.
     fn into_host(self) -> HostValue;
+
+    /// Consumes `self` into a boundary value, or says why it has none. A call
+    /// whose answer is refused is answered with that error.
+    ///
+    /// The default sends everything [`into_host`](Self::into_host) does. A type
+    /// with values that do not cross, as a `u64` past the largest `Int`, or
+    /// that holds others, says more.
+    ///
+    /// # Errors
+    ///
+    /// Why the value does not cross, and where in it.
+    fn try_into_host(self) -> Result<HostValue, HostValueError>
+    where
+        Self: Sized,
+    {
+        Ok(self.into_host())
+    }
 }
 
 impl FromHostValue for HostValue {
@@ -158,26 +191,31 @@ impl IntoHostValue for HostValue {
 }
 
 impl FromHostValue for () {
+    const HOST_TYPE: TypeRef = TypeRef::Nothing;
     fn from_host(_: HostValue) -> Self {}
 }
 impl IntoHostValue for () {
+    const HOST_TYPE: TypeRef = TypeRef::Nothing;
     fn into_host(self) -> HostValue {
         HostValue::Unit
     }
 }
 
 impl FromHostValue for bool {
+    const HOST_TYPE: TypeRef = TypeRef::Bool;
     fn from_host(value: HostValue) -> Self {
         matches!(value, HostValue::Bool(true))
     }
 }
 impl IntoHostValue for bool {
+    const HOST_TYPE: TypeRef = TypeRef::Bool;
     fn into_host(self) -> HostValue {
         HostValue::Bool(self)
     }
 }
 
 impl FromHostValue for String {
+    const HOST_TYPE: TypeRef = TypeRef::Str;
     fn from_host(value: HostValue) -> Self {
         match value {
             HostValue::Str(s) => s,
@@ -196,22 +234,26 @@ impl FromHostValue for String {
     }
 }
 impl IntoHostValue for String {
+    const HOST_TYPE: TypeRef = TypeRef::Str;
     fn into_host(self) -> HostValue {
         HostValue::Str(self)
     }
 }
 impl IntoHostValue for &str {
+    const HOST_TYPE: TypeRef = TypeRef::Str;
     fn into_host(self) -> HostValue {
         HostValue::Str(self.to_string())
     }
 }
 
 impl IntoHostValue for f64 {
+    const HOST_TYPE: TypeRef = TypeRef::Float;
     fn into_host(self) -> HostValue {
         HostValue::Float(self)
     }
 }
 impl FromHostValue for f64 {
+    const HOST_TYPE: TypeRef = TypeRef::Float;
     #[allow(clippy::cast_precision_loss)]
     fn from_host(value: HostValue) -> Self {
         match value {
@@ -228,6 +270,7 @@ impl FromHostValue for f64 {
 /// geometry is `f32` because the GPU's is. Narrowing here, once, is what keeps
 /// every native view from writing the same cast (RFC-0039).
 impl FromHostValue for f32 {
+    const HOST_TYPE: TypeRef = TypeRef::Float;
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn from_host(value: HostValue) -> Self {
         match value {
@@ -238,6 +281,7 @@ impl FromHostValue for f32 {
     }
 }
 impl IntoHostValue for f32 {
+    const HOST_TYPE: TypeRef = TypeRef::Float;
     fn into_host(self) -> HostValue {
         HostValue::Float(f64::from(self))
     }
@@ -266,6 +310,10 @@ impl IntoHostValue for (f32, f32) {
 macro_rules! int_host_value {
     ($($t:ident),*) => {$(
         impl FromHostValue for $t {
+            const HOST_TYPE: TypeRef = TypeRef::Int {
+                min: $t::MIN as i64,
+                max: $t::MAX as i64,
+            };
             fn from_host(value: HostValue) -> Self {
                 match value {
                     HostValue::Int(n) => {
@@ -287,6 +335,7 @@ macro_rules! int_host_value {
             }
         }
         impl IntoHostValue for $t {
+            const HOST_TYPE: TypeRef = <Self as FromHostValue>::HOST_TYPE;
             fn into_host(self) -> HostValue {
                 HostValue::Int(i64::from(self))
             }
@@ -296,6 +345,10 @@ macro_rules! int_host_value {
 int_host_value!(i8, i16, i32, u8, u16, u32);
 
 impl FromHostValue for i64 {
+    const HOST_TYPE: TypeRef = TypeRef::Int {
+        min: i64::MIN,
+        max: i64::MAX,
+    };
     fn from_host(value: HostValue) -> Self {
         match value {
             HostValue::Int(n) => n,
@@ -310,6 +363,10 @@ impl FromHostValue for i64 {
     }
 }
 impl IntoHostValue for i64 {
+    const HOST_TYPE: TypeRef = TypeRef::Int {
+        min: i64::MIN,
+        max: i64::MAX,
+    };
     fn into_host(self) -> HostValue {
         HostValue::Int(self)
     }
@@ -318,6 +375,7 @@ impl IntoHostValue for i64 {
 /// Nothing is `None`, and anything else is `Some`: how a record field that may
 /// be left out crosses.
 impl<T: FromHostValue> FromHostValue for Option<T> {
+    const HOST_TYPE: TypeRef = TypeRef::optional(&T::HOST_TYPE);
     fn from_host(value: HostValue) -> Self {
         match value {
             HostValue::Unit => None,
@@ -335,12 +393,17 @@ impl<T: FromHostValue> FromHostValue for Option<T> {
     }
 }
 impl<T: IntoHostValue> IntoHostValue for Option<T> {
+    const HOST_TYPE: TypeRef = TypeRef::optional(&T::HOST_TYPE);
     fn into_host(self) -> HostValue {
         self.map_or(HostValue::Unit, IntoHostValue::into_host)
+    }
+    fn try_into_host(self) -> Result<HostValue, HostValueError> {
+        self.map_or(Ok(HostValue::Unit), IntoHostValue::try_into_host)
     }
 }
 
 impl<T: FromHostValue> FromHostValue for Vec<T> {
+    const HOST_TYPE: TypeRef = TypeRef::List(&T::HOST_TYPE);
     fn from_host(value: HostValue) -> Self {
         match value {
             HostValue::List(xs) => xs.into_iter().map(T::from_host).collect(),
@@ -358,8 +421,12 @@ impl<T: FromHostValue> FromHostValue for Vec<T> {
     }
 }
 impl<T: IntoHostValue> IntoHostValue for Vec<T> {
+    const HOST_TYPE: TypeRef = TypeRef::List(&T::HOST_TYPE);
     fn into_host(self) -> HostValue {
         HostValue::List(self.into_iter().map(IntoHostValue::into_host).collect())
+    }
+    fn try_into_host(self) -> Result<HostValue, HostValueError> {
+        values::try_list(self.into_iter())
     }
 }
 
@@ -370,6 +437,13 @@ impl<T: IntoHostValue> IntoHostValue for Vec<T> {
 pub trait Controller: Send + Sync {
     /// The stable type name used as the `inject` key, the struct's ident.
     fn type_name(&self) -> &'static str;
+
+    /// What this controller offers, when `#[byard_controller]` wrote it
+    /// (RFC-0080 §2). `None`, the default, for one written by hand, which no
+    /// file describes and nothing compares.
+    fn descriptor(&self) -> Option<&'static Descriptor> {
+        None
+    }
 
     /// Dispatches one async method by name, converting `args` into the method's
     /// Rust parameter types, awaiting it, and mapping `Ok`/`Err` back to

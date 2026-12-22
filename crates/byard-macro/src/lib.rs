@@ -5,18 +5,19 @@
 //!
 //! `#[byard_controller]` has two forms, distinguished by what it annotates:
 //!
-//! - **On a `struct`** it emits the struct **unchanged** plus an inherent `impl`
-//!   exposing field metadata (`BYARD_FIELDS` / `byard_field_type`) the LSP and
-//!   interpreter use for type-directed member access. It does **not** by itself
-//!   make the struct callable, that is the impl-block form below.
+//! - **On a `struct`** it emits the struct **unchanged**, and with the
+//!   `inspect` feature its fields for an inspect tool. It does **not** by
+//!   itself make the struct callable, that is the impl-block form below.
 //! - **On an `impl` block** it emits the block unchanged plus
-//!   `impl ::byard::bridge::Controller`: a `type_name` and an `invoke` that
+//!   `impl ::byard::bridge::Controller`: a `type_name`, an `invoke` that
 //!   dispatches each method taking `&self`, `async` or not, by name,
 //!   converting arguments from `HostValue`, running the method on the pool, and
-//!   mapping `Ok`/`Err` back to `HostValue`.
+//!   mapping `Ok`/`Err` back to `HostValue`, and a `descriptor` that says what
+//!   those methods take and give (RFC-0080 §2).
 //!
 //! `#[derive(FromHostValue, IntoHostValue)]` (or `#[derive(HostValue)]`, both)
-//! lets a struct with named fields cross the boundary as a record.
+//! lets a struct with named fields cross the boundary as a record, and an enum
+//! as its case. `#[derive(HostError)]` makes an enum the error of a method.
 //!
 //! The generated code references only `::byard::bridge::*` from the *app* crate's
 //! dependency graph, so `byard-macro` keeps **no** dependency on
@@ -26,9 +27,11 @@
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::ext::IdentExt as _;
-use syn::{DeriveInput, Fields, Item, ReturnType, Type, parse_macro_input};
+use syn::{DeriveInput, Item, ReturnType, Type, parse_macro_input};
 
+mod attributes;
 mod command_view;
+mod describe;
 mod host_value;
 mod inspect;
 mod names;
@@ -36,20 +39,37 @@ mod native_view;
 #[cfg(test)]
 mod snapshots;
 
+use attributes::Mode;
+
 /// Derives `::byard::bridge::FromHostValue` for a struct with named fields: a
 /// `HostValue::Record` becomes the struct, each field read by name through its
 /// own type's `from_host`. A field the record lacks, or a value that is not a
 /// record, gives the field what its type makes of nothing (`0`, `""`, `None`),
-/// as the conversions written by hand do. `#[host(rename = "…")]` on a field
-/// names it differently in the record. Enums and tuple structs are a compile
-/// error.
+/// as the conversions written by hand do.
+///
+/// An enum is read from its case: the variant's name in camelCase, as a
+/// `HostValue::Str`, or for a variant with fields a `HostValue::Record` of them
+/// and `case`. An argument that names no case of the enum is refused.
+///
+/// `#[host(rename = "…")]` on a field or a variant names it differently. A
+/// tuple struct, or a tuple variant, is a compile error.
+///
+/// Nested `Option`s cannot be described by the contract:
+///
+/// ```compile_fail
+/// #[derive(byard::FromHostValue)]
+/// struct Bad {
+///     twice: Option<Option<String>>,
+/// }
+/// ```
 #[proc_macro_derive(FromHostValue, attributes(host))]
 pub fn derive_from_host_value(input: TokenStream) -> TokenStream {
     derive(input, host_value::from_host_value)
 }
 
 /// Derives `::byard::bridge::IntoHostValue` for a struct with named fields: it
-/// becomes a `HostValue::Record` with a key per field, in declaration order.
+/// becomes a `HostValue::Record` with a key per field, in declaration order. An
+/// enum becomes its case.
 /// See [`FromHostValue`](macro@FromHostValue) for `#[host(rename = "…")]` and
 /// for what is refused.
 #[proc_macro_derive(IntoHostValue, attributes(host))]
@@ -62,6 +82,41 @@ pub fn derive_into_host_value(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(HostValue, attributes(host))]
 pub fn derive_host_value(input: TokenStream) -> TokenStream {
     derive(input, host_value::host_value)
+}
+
+/// Derives `::byard::bridge::IntoHostValue` for an enum that is the error of a
+/// controller method: each variant is a kind of error, and an `err` arm receives
+/// a record of its `kind` (the variant's name in `snake_case`), its `message`
+/// and its fields.
+///
+/// ```
+/// #[derive(byard::HostError)]
+/// enum StockError {
+///     #[host(message = "there is no part `{sku}`")]
+///     Missing { sku: String },
+///     #[host(message = "only {left} left", rename = "too_few")]
+///     Short { left: i64 },
+/// }
+/// ```
+///
+/// Every variant has a `message`, written as for `format!` and with the
+/// variant's fields in reach. `#[host(rename = "…")]` on a variant replaces its
+/// kind, and on a field its name. Two kinds may share a field when it has one
+/// type, no field can be called `kind` or `message`, and no kind can be one of
+/// those Byard answers with itself, as `bad_argument`.
+///
+/// ```compile_fail
+/// #[derive(byard::HostError)]
+/// enum StockError {
+///     #[host(message = "only {left} left")]
+///     Short { left: i64 },
+///     #[host(message = "{left} left the shelf")]
+///     Gone { left: String }, // `left` is a number above
+/// }
+/// ```
+#[proc_macro_derive(HostError, attributes(host))]
+pub fn derive_host_error(input: TokenStream) -> TokenStream {
+    derive(input, host_value::host_error)
 }
 
 fn derive(
@@ -172,15 +227,86 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Marks a Rust struct, or its `impl` block, as a byard controller (RFC-0028
-/// §2). See the crate docs for the two forms. On a struct it emits
-/// `BYARD_FIELDS` + `byard_field_type`; on an `impl` block it emits
-/// `impl Controller` dispatching the block's methods that take `&self`.
+/// §2). See the crate docs for the two forms. On a struct it changes nothing a
+/// view sees; on an `impl` block it emits `impl Controller` dispatching the
+/// block's methods that take `&self`.
+///
+/// On the `impl` block it takes two options (RFC-0080 §2):
+///
+/// - `needs("files", "network", "processes", "devices")`: what the controller
+///   touches outside the app. It is written in its descriptor and stops
+///   nothing.
+/// - `version = 2`: raised when a method comes to mean something else and its
+///   types stay the same, as a price that is now in cents. An app whose views
+///   were written for another version does not start.
+///
+/// On a method, `#[byard(…)]` takes `rename = "…"`, the name a view calls it by,
+/// and one of these: `complete`, a call that runs to its end when its scope
+/// unmounts; `read`, a call that changes nothing, which for now only its
+/// descriptor says; `latest`, a stream of which a view gets the newest item of
+/// each tick; `state`, a `latest` stream that sends its current value first.
+///
+/// `complete` cannot be used on a stream:
+///
+/// ```compile_fail
+/// #[derive(Clone)]
+/// struct Feed;
+/// #[byard::byard_controller]
+/// impl Feed {
+///     #[byard(complete)]
+///     fn watch(&self) -> impl byard::Stream<Item = i64> {
+///         byard::feed(|_| async {})
+///     }
+/// }
+/// ```
+///
+/// Unknown options such as `deadline` are rejected:
+///
+/// ```compile_fail
+/// #[derive(Clone)]
+/// struct Feed;
+/// #[byard::byard_controller]
+/// impl Feed {
+///     #[byard(deadline = "30s")]
+///     fn ping(&self) {}
+/// }
+/// ```
+///
+/// Misspelt options and options on a controller struct are rejected:
+///
+/// ```compile_fail
+/// #[byard::byard_controller(need("files"))]
+/// #[derive(Clone)]
+/// struct Feed;
+/// ```
+///
+/// ```compile_fail
+/// #[byard::byard_controller(version = 2)]
+/// #[derive(Clone)]
+/// struct Feed;
+/// ```
 #[proc_macro_attribute]
-pub fn byard_controller(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn byard_controller(attr: TokenStream, item: TokenStream) -> TokenStream {
     let parsed = parse_macro_input!(item as Item);
     match parsed {
-        Item::Struct(s) => expand_struct(&s).into(),
-        Item::Impl(i) => expand_impl(&i).into(),
+        Item::Struct(s) => {
+            let misplaced = attributes::no_struct_args(&attr.into())
+                .err()
+                .map(syn::Error::into_compile_error);
+            let expanded = expand_struct(&s);
+            quote!(#misplaced #expanded).into()
+        }
+        Item::Impl(i) => {
+            let (args, wrong) = match attributes::controller_args(attr.into()) {
+                Ok(args) => (args, None),
+                Err(e) => (
+                    attributes::ControllerArgs::default(),
+                    Some(e.into_compile_error()),
+                ),
+            };
+            let expanded = expand_impl(i, &args);
+            quote!(#wrong #expanded).into()
+        }
         other => syn::Error::new_spanned(
             other,
             "#[byard_controller] applies to a struct or an `impl` block",
@@ -190,54 +316,13 @@ pub fn byard_controller(_attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-/// Emits a controller struct unchanged plus its field-metadata inherent `impl`.
+/// Emits a controller struct unchanged, plus its fields for an inspect tool.
 fn expand_struct(input: &syn::ItemStruct) -> proc_macro2::TokenStream {
-    let name = &input.ident;
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
-
-    // Collect (field name, byld type) for each named field. Tuple/unit structs
-    // simply produce empty metadata (still valid).
-    let mut entries = Vec::new();
-    if let Fields::Named(named) = &input.fields {
-        for field in &named.named {
-            if let Some(ident) = &field.ident {
-                let fname = ident.to_string();
-                let bty = byld_type_name(&field.ty);
-                entries.push((fname, bty));
-            }
-        }
-    }
-
-    let field_names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
-    let field_types: Vec<&str> = entries.iter().map(|(_, t)| t.as_str()).collect();
     let inspect_fields = inspect::controller_struct(input);
-
-    let expanded = quote! {
+    quote! {
         #input
-
-        impl #impl_generics #name #ty_generics #where_clause {
-            /// `(field name, byld type)` metadata for every named field, in
-            /// declaration order. Consumed by the byard interpreter for
-            /// type-directed `member` access (generated by `#[byard_controller]`).
-            pub const BYARD_FIELDS: &'static [(&'static str, &'static str)] = &[
-                #( ( #field_names, #field_types ) ),*
-            ];
-
-            /// The byld type name of one field, or `None` if no such field
-            /// exists (generated by `#[byard_controller]`).
-            #[must_use]
-            pub fn byard_field_type(name: &str) -> ::core::option::Option<&'static str> {
-                Self::BYARD_FIELDS
-                    .iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, t)| *t)
-            }
-        }
-
         #inspect_fields
-    };
-
-    expanded
+    }
 }
 
 /// What a function of a `#[byard_controller] impl` is to the macro.
@@ -311,45 +396,51 @@ fn classify(f: &syn::ImplItemFn) -> syn::Result<Method> {
     clippy::too_many_lines,
     reason = "one walk of the impl that emits every arm; splitting it would only move the same lines"
 )]
-fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
-    let self_ty = &input.self_ty;
+fn expand_impl(
+    mut input: syn::ItemImpl,
+    args: &attributes::ControllerArgs,
+) -> proc_macro2::TokenStream {
+    let type_name = controller_name(&input.self_ty);
 
     // One match arm per method; what cannot be one is an error, reported
     // beside the untouched impl so nothing else of the person's code is lost.
     let mut arms = Vec::new();
-    // The stream half: one `invoke_stream` arm per stream method, and the
-    // names the descriptor reports to the interpreter and the checker.
+    // The stream half: one `invoke_stream` arm per stream method, and indices
+    // into `taken` for the names the descriptor reports.
     let mut stream_arms = Vec::new();
-    let mut stream_names: Vec<String> = Vec::new();
-    let mut latest_names: Vec<String> = Vec::new();
-    let mut complete_names: Vec<String> = Vec::new();
+    let mut stream_indices: Vec<usize> = Vec::new();
+    let mut latest_indices: Vec<usize> = Vec::new();
+    let mut complete_indices: Vec<usize> = Vec::new();
+    // What the descriptor says of each.
+    let mut described = Vec::new();
     let mut errors: Option<syn::Error> = None;
     // (name in Byld, name in Rust) of each method taken so far, to refuse two
     // that would be one name, and to answer the Rust spelling with the Byld one.
     let mut taken: Vec<(String, String)> = Vec::new();
-    let mut spelled: Vec<(String, String)> = Vec::new();
     for item in &input.items {
         let syn::ImplItem::Fn(f) = item else { continue };
         match classify(f) {
             Ok(Method::Call) => {}
-            Ok(Method::Other) => continue,
+            Ok(Method::Other) => {
+                if let Err(e) = attributes::no_method_attrs(f) {
+                    refuse(&mut errors, e);
+                }
+                continue;
+            }
             Err(e) => {
                 refuse(&mut errors, e);
                 continue;
             }
         }
         let ident = &f.sig.ident;
-        let attrs = match method_attrs(f) {
+        let attrs = match attributes::method_attrs(f) {
             Ok(attrs) => attrs,
             Err(e) => {
                 refuse(&mut errors, e);
                 continue;
             }
         };
-        let name_str = attrs
-            .rename
-            .clone()
-            .unwrap_or_else(|| names::of_ident(ident));
+        let name_str = attrs.rename.unwrap_or_else(|| names::of_ident(ident));
         let rust_name = ident.unraw().to_string();
         if let Some((_, other)) = taken.iter().find(|(public, _)| *public == name_str) {
             let e = syn::Error::new_spanned(
@@ -362,55 +453,38 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             refuse(&mut errors, e);
             continue;
         }
-        taken.push((name_str.clone(), rust_name.clone()));
-        spelled.push((name_str.clone(), rust_name));
+        let index = taken.len();
+        taken.push((name_str, rust_name));
+        let name_str = &taken[index].0;
 
         let params = parameters(f);
         let shape = match &f.sig.output {
             ReturnType::Type(_, ty) => stream_shape(ty),
             ReturnType::Default => None,
         };
+        let mode = attrs.mode.map(|(mode, _)| mode);
+        described.push(describe::method(f, name_str, &params, shape.as_ref(), mode));
+        if let Some((mode, at)) = attrs.mode
+            && let Some(why) = mode.refusal(&ident.unraw(), shape.is_some())
+        {
+            refuse(&mut errors, syn::Error::new(at, why));
+        }
         if let Some(shape) = shape {
-            stream_names.push(name_str.clone());
-            if attrs.latest {
-                latest_names.push(name_str.clone());
+            stream_indices.push(index);
+            if mode.is_some_and(Mode::keeps_the_newest) {
+                latest_indices.push(index);
             }
-            if attrs.complete {
-                let method = ident.unraw();
-                refuse(
-                    &mut errors,
-                    syn::Error::new_spanned(
-                        ident,
-                        format!(
-                            "`{method}` is a stream, and `complete` is for a method that answers \
-                             once: a stream stops when its view goes, and with `complete` nothing \
-                             could stop it\n\
-                             help: put the work that has to finish in a method of its own, marked \
-                             `complete`, and leave it off the stream"
-                        ),
-                    ),
-                );
-            }
-            stream_arms.push(stream_arm(f, &shape, &name_str, &params));
+            stream_arms.push(stream_arm(f, &shape, name_str, &params));
             // A stream method called with `ok`/`err` still has to say
             // something useful rather than "unknown method".
-            arms.push(not_a_future_arm(&name_str));
+            arms.push(not_a_future_arm(name_str));
         } else {
-            if attrs.latest {
-                refuse(
-                    &mut errors,
-                    syn::Error::new_spanned(
-                        ident,
-                        "`latest` applies to a stream method: a one-shot call has one answer",
-                    ),
-                );
+            if mode == Some(Mode::Complete) {
+                complete_indices.push(index);
             }
-            if attrs.complete {
-                complete_names.push(name_str.clone());
-            }
-            let dispatch = dispatch(f, &params);
+            let dispatch = dispatch(f, name_str, &params);
             let take = take_arguments(
-                &name_str,
+                name_str,
                 &params,
                 &quote! {
                     ::std::boxed::Box::pin(::core::future::ready(::core::result::Result::Err(
@@ -430,15 +504,27 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
 
     // A view that calls the Rust spelling is told the Byld one, rather than
     // left to wonder why a method it can see in the source is "unknown".
-    let hints = rust_name_hints(&spelled);
+    let hints = rust_name_hints(&taken);
+    let stream_names: Vec<&str> = stream_indices
+        .iter()
+        .map(|&i| taken[i].0.as_str())
+        .collect();
+    let latest_names: Vec<&str> = latest_indices
+        .iter()
+        .map(|&i| taken[i].0.as_str())
+        .collect();
+    let complete_names: Vec<&str> = complete_indices
+        .iter()
+        .map(|&i| taken[i].0.as_str())
+        .collect();
 
     // `#[byard(rename = "…")]` is ours; the impl that comes out is ordinary Rust.
-    let mut input = input.clone();
     for item in &mut input.items {
         if let syn::ImplItem::Fn(f) = item {
             f.attrs.retain(|a| !a.path().is_ident("byard"));
         }
     }
+    let self_ty = &input.self_ty;
 
     let errors = errors.map(syn::Error::into_compile_error);
     let stream_methods = (!stream_names.is_empty()).then(|| {
@@ -477,6 +563,7 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
         }
     });
     let inspect_fields = inspect::controller_impl();
+    let attributes::ControllerArgs { needs, version } = args;
     quote! {
         #errors
         // A controller method is `async` because the boundary is async, not
@@ -489,7 +576,20 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
 
         impl ::byard::bridge::Controller for #self_ty {
             fn type_name(&self) -> &'static str {
-                ::core::stringify!(#self_ty)
+                #type_name
+            }
+
+            fn descriptor(
+                &self,
+            ) -> ::core::option::Option<&'static ::byard::bridge::contract::Descriptor> {
+                ::core::option::Option::Some(const {
+                    &::byard::bridge::contract::Descriptor {
+                        name: #type_name,
+                        version: #version,
+                        needs: &[#(::byard::bridge::contract::Need::#needs),*],
+                        methods: &[#(#described),*],
+                    }
+                })
             }
 
             #stream_methods
@@ -521,6 +621,21 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             #invoke_stream
             #inspect_fields
         }
+    }
+}
+
+/// The name an `inject` calls a controller by: its type's, without the path it
+/// was written with, which no view could write.
+fn controller_name(self_ty: &Type) -> proc_macro2::TokenStream {
+    let last = match self_ty {
+        Type::Path(ty) => ty.path.segments.last(),
+        _ => None,
+    };
+    if let Some(last) = last {
+        let name = &last.ident;
+        quote!(::core::stringify!(#name))
+    } else {
+        quote!(::core::stringify!(#self_ty))
     }
 }
 
@@ -590,7 +705,7 @@ pub(crate) fn take_arguments(
 }
 
 /// The call of `f` and the mapping of its result back to a `HostValue`.
-fn dispatch(f: &syn::ImplItemFn, params: &[Parameter<'_>]) -> proc_macro2::TokenStream {
+fn dispatch(f: &syn::ImplItemFn, name: &str, params: &[Parameter<'_>]) -> proc_macro2::TokenStream {
     let ident = &f.sig.ident;
     let call_args = params.iter().map(|p| &p.var);
     let is_async = f.sig.asyncness.is_some();
@@ -606,18 +721,13 @@ fn dispatch(f: &syn::ImplItemFn, params: &[Parameter<'_>]) -> proc_macro2::Token
     if returns_result {
         quote! {
             match #call_expr {
-                ::core::result::Result::Ok(__v) =>
-                    ::core::result::Result::Ok(::byard::bridge::IntoHostValue::into_host(__v)),
+                ::core::result::Result::Ok(__v) => ::byard::bridge::reply(#name, __v),
                 ::core::result::Result::Err(__e) =>
-                    ::core::result::Result::Err(::byard::bridge::IntoHostValue::into_host(__e)),
+                    ::core::result::Result::Err(::byard::bridge::failure(#name, __e)),
             }
         }
     } else {
-        quote! {
-            ::core::result::Result::Ok(
-                ::byard::bridge::IntoHostValue::into_host(#call_expr)
-            )
-        }
+        quote! { ::byard::bridge::reply(#name, #call_expr) }
     }
 }
 
@@ -658,7 +768,7 @@ fn stream_arm(
                 ::core::result::Result::Ok(__s) => __s,
                 ::core::result::Result::Err(__e) => {
                     let _ = __tx.send(::core::result::Result::Err(
-                        ::byard::bridge::IntoHostValue::into_host(__e)
+                        ::byard::bridge::failure(#name, __e)
                     )).await;
                     return;
                 }
@@ -667,32 +777,16 @@ fn stream_arm(
     } else {
         quote! { let __stream = #call; }
     };
-    let send_item = if is_result(shape.item) {
+    let item = if is_result(shape.item) {
         quote! {
             match __item {
-                ::core::result::Result::Ok(__v) => {
-                    if __tx.send(::core::result::Result::Ok(
-                        ::byard::bridge::IntoHostValue::into_host(__v)
-                    )).await.is_err() {
-                        return;
-                    }
-                }
-                ::core::result::Result::Err(__e) => {
-                    let _ = __tx.send(::core::result::Result::Err(
-                        ::byard::bridge::IntoHostValue::into_host(__e)
-                    )).await;
-                    return;
-                }
+                ::core::result::Result::Ok(__v) => ::byard::bridge::reply(#name, __v),
+                ::core::result::Result::Err(__e) =>
+                    ::core::result::Result::Err(::byard::bridge::failure(#name, __e)),
             }
         }
     } else {
-        quote! {
-            if __tx.send(::core::result::Result::Ok(
-                ::byard::bridge::IntoHostValue::into_host(__item)
-            )).await.is_err() {
-                return;
-            }
-        }
+        quote! { ::byard::bridge::reply(#name, __item) }
     };
     quote! {
         #name => {
@@ -705,7 +799,12 @@ fn stream_arm(
                     while let ::core::option::Option::Some(__item) =
                         ::byard::bridge::next_item(&mut __stream).await
                     {
-                        #send_item
+                        let __item = #item;
+                        // An error is the last thing a stream says.
+                        let __over = __item.is_err();
+                        if __tx.send(__item).await.is_err() || __over {
+                            return;
+                        }
                     }
                 })
             ))
@@ -766,56 +865,17 @@ fn refuse(errors: &mut Option<syn::Error>, e: syn::Error) {
     }
 }
 
-/// The name a view calls `f` by: its `#[byard(rename = "…")]`, or its Rust name
-/// in camelCase.
+/// The name a view calls the command `f` by: its `#[byard(rename = "…")]`, or
+/// its Rust name in camelCase.
 pub(crate) fn method_name(f: &syn::ImplItemFn) -> syn::Result<String> {
-    Ok(method_attrs(f)?
+    let attrs = attributes::method_attrs(f)?;
+    if let Some((mode, at)) = attrs.mode {
+        let message = format!("`{}` is for the methods of a controller", mode.word());
+        return Err(syn::Error::new(at, message));
+    }
+    Ok(attrs
         .rename
         .unwrap_or_else(|| names::of_ident(&f.sig.ident)))
-}
-
-/// What a method's `#[byard(…)]` attributes say.
-#[derive(Default)]
-struct MethodAttrs {
-    /// The name a view calls it by, when renamed.
-    rename: Option<String>,
-    /// Keep only the newest item of a stream per tick.
-    latest: bool,
-    /// Do not cancel it when its scope unmounts. Only for a one-shot method.
-    complete: bool,
-}
-
-/// The name a view calls `f` by: its `#[byard(rename = "…")]`, or its Rust name
-/// in camelCase, and the other things its `#[byard(…)]` says.
-fn method_attrs(f: &syn::ImplItemFn) -> syn::Result<MethodAttrs> {
-    let mut attrs = MethodAttrs::default();
-    for attr in f.attrs.iter().filter(|a| a.path().is_ident("byard")) {
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("rename") {
-                if attrs.rename.is_some() {
-                    return Err(meta.error("`rename` is given twice"));
-                }
-                let name: syn::LitStr = meta.value()?.parse()?;
-                if name.value().is_empty() {
-                    return Err(syn::Error::new(name.span(), "a method needs a name"));
-                }
-                attrs.rename = Some(name.value());
-                return Ok(());
-            }
-            if meta.path.is_ident("latest") {
-                attrs.latest = true;
-                return Ok(());
-            }
-            if meta.path.is_ident("complete") {
-                attrs.complete = true;
-                return Ok(());
-            }
-            Err(meta.error(
-                "unknown `byard` option; the options are `rename = \"…\"`, `latest` and `complete`",
-            ))
-        })?;
-    }
-    Ok(attrs)
 }
 
 /// Whether a return type is syntactically a `Result<…>` (so `invoke` maps its
@@ -843,8 +903,7 @@ fn stream_shape(ty: &Type) -> Option<StreamShape<'_>> {
         Type::Paren(p) => stream_shape(&p.elem),
         Type::Group(g) => stream_shape(&g.elem),
         Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Result") => {
-            let first = result_ok_type(ty)?;
-            let inner = stream_shape(first)?;
+            let inner = stream_shape(type_arguments(ty).first()?)?;
             Some(StreamShape {
                 outer_result: true,
                 item: inner.item,
@@ -882,42 +941,24 @@ fn stream_item(
     None
 }
 
-/// The `T` of a `Result<T, E>` written as a path.
-fn result_ok_type(ty: &Type) -> Option<&Type> {
-    let Type::Path(p) = ty else {
-        return None;
+/// The types written between the `<` and `>` of a path: `T` and `E` of a
+/// `Result<T, E>`.
+fn type_arguments(ty: &Type) -> Vec<&Type> {
+    let Type::Path(path) = ty else {
+        return Vec::new();
     };
-    let segment = p.path.segments.last()?;
-    if segment.ident != "Result" {
-        return None;
-    }
-    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
-        return None;
+    let Some(syn::PathArguments::AngleBracketed(args)) =
+        path.path.segments.last().map(|last| &last.arguments)
+    else {
+        return Vec::new();
     };
-    args.args.iter().find_map(|arg| match arg {
-        syn::GenericArgument::Type(ty) => Some(ty),
-        _ => None,
-    })
-}
-
-/// Maps a Rust field type to the byld type name the interpreter understands.
-fn byld_type_name(ty: &Type) -> String {
-    let ident = match ty {
-        Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
-        Type::Reference(r) => return byld_type_name(&r.elem),
-        _ => None,
-    };
-    match ident.as_deref() {
-        Some(
-            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128"
-            | "usize",
-        ) => "Int".to_string(),
-        Some("f32" | "f64") => "Float".to_string(),
-        Some("bool") => "Bool".to_string(),
-        Some("String" | "str") => "Str".to_string(),
-        Some(other) => other.to_string(),
-        None => "Unknown".to_string(),
-    }
+    args.args
+        .iter()
+        .filter_map(|arg| match arg {
+            syn::GenericArgument::Type(ty) => Some(ty),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -925,8 +966,8 @@ mod tests {
     use super::*;
     use syn::parse_quote;
 
-    fn expansion(item: &syn::ItemImpl) -> String {
-        expand_impl(item).to_string()
+    fn expansion(item: syn::ItemImpl) -> String {
+        expand_impl(item, &attributes::ControllerArgs::default()).to_string()
     }
 
     #[test]
@@ -936,7 +977,7 @@ mod tests {
                 fn double(&self, n: i64) -> i64 { n * 2 }
             }
         };
-        let text = expansion(&item);
+        let text = expansion(item);
         assert!(text.contains("\"double\" =>"), "{text}");
         assert!(!text.contains(". await"), "{text}");
         assert!(!text.contains("compile_error"), "{text}");
@@ -947,7 +988,7 @@ mod tests {
         let item: syn::ItemImpl = parse_quote! {
             impl Calc { async fn slow(&self) -> i64 { 1 } }
         };
-        assert!(expansion(&item).contains(". await"));
+        assert!(expansion(item).contains(". await"));
     }
 
     #[test]
@@ -959,14 +1000,14 @@ mod tests {
                 fn helper(&self) -> i64 { 1 }
             }
         };
-        let text = expansion(&item);
+        let text = expansion(item);
         assert!(!text.contains("compile_error"), "{text}");
         assert!(!text.contains("\"new\""), "{text}");
         assert!(!text.contains("\"with_base\""), "{text}");
         assert!(text.contains("\"helper\""), "{text}");
     }
 
-    fn refusal(item: &syn::ItemImpl) -> String {
+    fn refusal(item: syn::ItemImpl) -> String {
         let text = expansion(item);
         assert!(text.contains("compile_error"), "should refuse: {text}");
         text
@@ -974,30 +1015,30 @@ mod tests {
 
     #[test]
     fn a_mutable_receiver_is_refused_and_says_why() {
-        let text = refusal(&parse_quote! { impl C { fn bump(&mut self) {} } });
+        let text = refusal(parse_quote! { impl C { fn bump(&mut self) {} } });
         assert!(text.contains("takes `&mut self`"), "{text}");
         assert!(text.contains("Arc<Mutex"), "{text}");
-        let text = refusal(&parse_quote! { impl C { async fn bump(&mut self) {} } });
+        let text = refusal(parse_quote! { impl C { async fn bump(&mut self) {} } });
         assert!(text.contains("takes `&mut self`"), "{text}");
     }
 
     #[test]
     fn an_async_function_that_is_not_a_method_is_refused() {
-        let text = refusal(&parse_quote! { impl C { async fn make() -> i64 { 1 } } });
+        let text = refusal(parse_quote! { impl C { async fn make() -> i64 { 1 } } });
         assert!(text.contains("does not take `&self`"), "{text}");
-        let text = refusal(&parse_quote! { impl C { async fn eat(self) {} } });
+        let text = refusal(parse_quote! { impl C { async fn eat(self) {} } });
         assert!(text.contains("does not take `&self`"), "{text}");
     }
 
     #[test]
     fn a_generic_method_is_refused() {
-        let text = refusal(&parse_quote! { impl C { fn id<T>(&self, t: T) -> T { t } } });
+        let text = refusal(parse_quote! { impl C { fn id<T>(&self, t: T) -> T { t } } });
         assert!(text.contains("cannot be generic"), "{text}");
     }
 
     #[test]
     fn a_stream_cannot_be_marked_complete() {
-        let text = refusal(&parse_quote! {
+        let text = refusal(parse_quote! {
             impl C {
                 #[byard(complete)]
                 fn watch(&self) -> impl byard::Stream<Item = i64> { ticks() }
@@ -1006,7 +1047,7 @@ mod tests {
         assert!(text.contains("`watch` is a stream"), "{text}");
         assert!(text.contains("nothing could stop it"), "{text}");
         // `Result<impl Stream<…>, E>` is one too.
-        let text = refusal(&parse_quote! {
+        let text = refusal(parse_quote! {
             impl C {
                 #[byard(complete)]
                 fn watch(&self) -> Result<impl byard::Stream<Item = i64>, String> { ticks() }
@@ -1014,7 +1055,7 @@ mod tests {
         });
         assert!(text.contains("`watch` is a stream"), "{text}");
         // A one-shot method can.
-        let text = expansion(&parse_quote! {
+        let text = expansion(parse_quote! {
             impl C {
                 #[byard(complete)]
                 fn save(&self) {}
@@ -1025,7 +1066,7 @@ mod tests {
 
     #[test]
     fn every_problem_is_reported_and_the_impl_is_kept() {
-        let text = refusal(&parse_quote! {
+        let text = refusal(parse_quote! {
             impl C {
                 fn a(&mut self) {}
                 async fn b() {}

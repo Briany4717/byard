@@ -1,14 +1,17 @@
-//! The arguments of a call, checked before the method runs.
+//! The arguments of a call, checked before the method runs, and its answer,
+//! checked before it is sent.
 //!
 //! A conversion is lenient about shapes (`FromHostValue::from_host` always gives
 //! a value), but a call that hands a method a number its type cannot hold, or
 //! the wrong number of arguments, is a mistake in the view, and running the
 //! method on a number nobody wrote hides it. Such a call answers with an error
 //! instead, of the kind `bad_argument`, that names the method and the argument.
+//! An answer with a number no view can hold is an error of the kind `bad_reply`
+//! in the same way.
 
 use std::fmt;
 
-use super::{FromHostValue, HostValue};
+use super::{FromHostValue, HostValue, IntoHostValue};
 
 /// Why a value from a view cannot be a value of the Rust type it is for: what
 /// [`FromHostValue::try_from_host`] answers.
@@ -155,7 +158,7 @@ impl Arguments {
         if given > params.len() {
             let takes = counted(params.len());
             let message = format!("{} takes {takes}, and this call gives {given}", args.call());
-            return Err(refused(&message, ""));
+            return Err(refused(BAD_ARGUMENT, &message, ""));
         }
         Ok(args)
     }
@@ -176,7 +179,7 @@ impl Arguments {
                     "{} needs `{name}`, and this call gives {given}",
                     self.call()
                 );
-                refused(&message, name)
+                refused(BAD_ARGUMENT, &message, name)
             });
         };
         T::try_from_host(value).map_err(|error| {
@@ -185,7 +188,7 @@ impl Arguments {
                 "`{}` cannot take its argument `{}`: {}",
                 self.method, error.path, error.message
             );
-            refused(&message, &error.path)
+            refused(BAD_ARGUMENT, &message, &error.path)
         })
     }
 
@@ -204,10 +207,46 @@ fn counted(n: usize) -> String {
     }
 }
 
-/// The error a call whose arguments do not fit is answered with. `path` is the
-/// argument, and where in it, as in an error of kind `shape`.
-fn refused(message: &str, path: &str) -> HostValue {
-    let mut error = crate::cap::error("bad_argument", message);
+/// The kind of the error for an argument that does not fit.
+const BAD_ARGUMENT: &str = "bad_argument";
+/// The kind of the error for an answer that does not cross.
+const BAD_REPLY: &str = "bad_reply";
+
+/// What the controller method `method` answers with `value`: the value as it
+/// crosses, or, for one that does not, the error the call is answered with.
+///
+/// What `#[byard_controller]` writes around an answer and around each item of a
+/// stream.
+///
+/// # Errors
+///
+/// An error of the kind `bad_reply`, when `value` has no boundary value.
+pub fn reply<T: IntoHostValue>(method: &str, value: T) -> Result<HostValue, HostValue> {
+    value.try_into_host().map_err(|error| {
+        let whose = if error.path.is_empty() {
+            String::new()
+        } else {
+            format!(" in `{}`", error.path)
+        };
+        let message = format!(
+            "`{method}` answered what no view can hold{whose}: {}",
+            error.message
+        );
+        refused(BAD_REPLY, &message, &error.path)
+    })
+}
+
+/// What a call to `method` that failed with `error` is answered with.
+///
+/// What `#[byard_controller]` writes around the error of a method.
+pub fn failure<E: IntoHostValue>(method: &str, error: E) -> HostValue {
+    reply(method, error).unwrap_or_else(|refusal| refusal)
+}
+
+/// The error a call whose arguments or answer do not fit is answered with.
+/// `path` is the argument, and where in it, as in an error of kind `shape`.
+fn refused(kind: &str, message: &str, path: &str) -> HostValue {
+    let mut error = crate::cap::error(kind, message);
     if let HostValue::Record(fields) = &mut error {
         fields.push(("path".to_string(), HostValue::Str(path.to_string())));
     }

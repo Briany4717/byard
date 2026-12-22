@@ -61,6 +61,15 @@ pub fn parse(source: &str) -> ParsedFile {
     parse_in(source, crate::edition::Edition::BASELINE)
 }
 
+/// Reads `source` as one type and nothing else, as the type of a `var` is read:
+/// `List<Item>?`. `None` when it is not one.
+#[must_use]
+pub fn parse_type(source: &str) -> Option<ast::Type> {
+    let mut parser = Parser::new(source);
+    let ty = parser.parse_type_maybe_none();
+    (parser.cur().is_none() && parser.errors.is_empty()).then_some(ty)
+}
+
 /// [`parse`] for a file written in `edition`: from 2027 the `? :` is looser than
 /// `||`, so `a || b ? x : y` is `(a || b) ? x : y`.
 #[must_use]

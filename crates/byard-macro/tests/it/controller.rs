@@ -37,31 +37,6 @@ fn struct_is_emitted_unchanged() {
     assert!((c.ratio - 0.5).abs() < f64::EPSILON);
 }
 
-#[test]
-fn metadata_maps_fields_to_byld_types() {
-    // The interpreter's `member → field type` inference (M5) consumes this.
-    assert_eq!(CounterController::byard_field_type("count"), Some("Int"));
-    assert_eq!(CounterController::byard_field_type("tries"), Some("Int"));
-    assert_eq!(CounterController::byard_field_type("ratio"), Some("Float"));
-    assert_eq!(CounterController::byard_field_type("label"), Some("Str"));
-    assert_eq!(CounterController::byard_field_type("enabled"), Some("Bool"));
-    assert_eq!(CounterController::byard_field_type("missing"), None);
-}
-
-#[test]
-fn fields_are_in_declaration_order() {
-    assert_eq!(
-        CounterController::BYARD_FIELDS,
-        &[
-            ("count", "Int"),
-            ("label", "Str"),
-            ("ratio", "Float"),
-            ("enabled", "Bool"),
-            ("tries", "Int"),
-        ]
-    );
-}
-
 #[byard_controller]
 struct StrRefHolder<'a> {
     name: &'a str,
@@ -69,7 +44,6 @@ struct StrRefHolder<'a> {
 
 #[test]
 fn handles_references_and_generics() {
-    assert_eq!(StrRefHolder::byard_field_type("name"), Some("Str"));
     let h = StrRefHolder { name: "x" };
     assert_eq!(h.name, "x");
 }
@@ -299,18 +273,6 @@ fn an_explicit_name_replaces_the_automatic_one() {
     // The Rust name still points at the name that works.
     let text = error_text(pollster::block_on(Room.invoke("to_csv_text", vec![])));
     assert!(text.contains("`csv`"), "{text}");
-}
-
-#[test]
-fn a_controller_field_keeps_its_name() {
-    // A field is data, not a method: it is read as it was declared.
-    #[byard_controller]
-    struct Counter {
-        page_size: i64,
-    }
-    assert_eq!(Counter::byard_field_type("page_size"), Some("Int"));
-    assert_eq!(Counter::byard_field_type("pageSize"), None);
-    assert_eq!(Counter { page_size: 1 }.page_size, 1);
 }
 
 // ── Streams (RFC-0070 §1) ────────────────────────────────────────────────────

@@ -71,6 +71,17 @@ pub enum ProjectError {
         message: String,
     },
 
+    /// The file of a controller, `controllers/<Name>.json`, cannot be read as
+    /// one (RFC-0080 §2).
+    Controller {
+        /// The file.
+        path: PathBuf,
+        /// The 1-based line the problem is on.
+        line: usize,
+        /// What is wrong, in full: it leads with the file and the place in it.
+        message: String,
+    },
+
     /// A package archive is malformed or refused.
     Archive {
         /// The file inside the archive the problem is about, or the
@@ -162,6 +173,7 @@ impl fmt::Display for ProjectError {
             Self::Manifest { message, .. }
             | Self::Fetch { message, .. }
             | Self::Lock { message, .. }
+            | Self::Controller { message, .. }
             | Self::Archive { message, .. } => write!(f, "{message}"),
         }
     }
@@ -319,6 +331,7 @@ mod tests {
         let _: fn(&Path, &Dependency, Option<&Lockfile>) -> Result<_, ProjectError> =
             crate::deps::dep_root;
         let _: fn(&Path) -> Result<Option<Lockfile>, ProjectError> = Lockfile::read;
+        let _: fn(&Path) -> Result<Option<_>, ProjectError> = crate::controllers::read;
         let _: fn(&Lockfile, &Path) -> Result<(), ProjectError> = Lockfile::write;
         let _: fn(&Path) -> Result<RegistryIndex, ProjectError> = RegistryIndex::read;
         let _: fn(&str, &str) -> Result<RegistryIndex, ProjectError> = RegistryIndex::parse;

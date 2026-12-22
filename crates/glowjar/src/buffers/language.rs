@@ -369,6 +369,9 @@ impl Buffers {
         let Some(path) = byld_channel::text::path_of(&location.uri) else {
             return CodePlace::default();
         };
+        // As the roots and the open files are named, which on Windows is not
+        // how a URI names them.
+        let path = path.canonicalize().unwrap_or(path);
         let text = self
             .text_of(&path)
             .or_else(|| std::fs::read_to_string(&path).ok());

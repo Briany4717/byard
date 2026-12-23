@@ -1,6 +1,8 @@
 //! What the services cost while nothing changes: no wake, and no thread
 //! (RFC-0083 §11).
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,28 +19,24 @@ use crate::testing::ceiling;
 
 use crate::testing::private_memory;
 
-/// How often a thread of this process has gone to sleep by itself, which is how
-/// often one has been woken, and how many there are.
-fn threads() -> (u64, usize) {
-    let mut slept = 0;
-    let mut count = 0;
-    for thread in std::fs::read_dir("/proc/self/task").unwrap() {
-        let status = std::fs::read_to_string(thread.unwrap().path().join("status")).unwrap();
+/// How often each thread of this process has gone to sleep by itself, which is
+/// how often it has been woken.
+fn threads() -> BTreeMap<OsString, u64> {
+    let all = std::fs::read_dir("/proc/self/task").unwrap();
+    let slept = all.filter_map(|thread| {
+        let thread = thread.unwrap();
+        // One that ended since it was listed is not there.
+        let status = std::fs::read_to_string(thread.path().join("status")).ok()?;
         let times = status
             .lines()
             .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
-        slept += times.unwrap().trim().parse::<u64>().unwrap();
-        count += 1;
-    }
-    (slept, count)
+        Some((thread.file_name(), times?.trim().parse().unwrap()))
+    });
+    slept.collect()
 }
 
 /// Every way to follow something in `project`, each with its first value read.
-async fn everything(
-    project: &Path,
-    daemon: &UnixListener,
-    bus: Option<&PrivateBus>,
-) -> Vec<Items> {
+async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateBus>) -> Vec<Items> {
     let config = DesktopConfig {
         programs: vec!["sh".into()],
         read: vec!["*".into()],
@@ -149,15 +147,19 @@ fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
         // What is measured is this pause: a wake a second would show in it.
         std::thread::sleep(PAUSE);
         let after = threads();
+        // One that ended took its count with it, so a pause says how many wakes
+        // there were only when it has the same threads at both ends.
+        let same = before.keys().eq(after.keys());
+        let woken = |(thread, times)| times - before.get(thread).unwrap_or(&0);
+        let woken: u64 = after.iter().map(woken).sum();
         // The pause itself is one.
-        if after.1 <= WORKERS + 2 + extra && after.0 <= before.0 + 1 + wakes {
+        if same && after.len() <= WORKERS + 2 + extra && woken <= 1 + wakes {
             return;
         }
         assert!(
             std::time::Instant::now() < limit,
-            "{} wakes in 3 s, {} threads",
-            after.0 - before.0 - 1,
-            after.1
+            "{woken} wakes in 3 s with that of the pause, {} threads",
+            after.len()
         );
         before = after;
     }

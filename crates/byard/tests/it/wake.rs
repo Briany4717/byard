@@ -235,9 +235,12 @@ fn start_headless_probe() -> (Engine, Arc<ProbeState>, Arc<AtomicUsize>, Weak<()
         })
         .expect("start logic thread");
 
-    // Wait for initial attach and first tick.
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // Wait for the initial attach, the first tick, and the one wake of the
+    // renderer that says the first frame has settled. It comes after the tick,
+    // and a busy machine can hold the logic thread back between the two.
+    let deadline = Instant::now() + Duration::from_secs(10);
     while (probe.renders.load(Ordering::SeqCst) == 0
+        || waker_hits.load(Ordering::SeqCst) == 0
         || probe
             .wake
             .lock()
@@ -258,9 +261,8 @@ fn waking_from_a_spawned_thread_produces_a_frame_within_one_vsync() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (engine, probe, waker_hits, _waker_weak) = start_headless_probe();
 
-    // Let the engine settle into idle before waking. The first frame wakes
-    // the renderer once when it settles; after that an idle app wakes nobody.
-    std::thread::sleep(Duration::from_millis(20));
+    // The first frame woke the renderer once, when it settled; after that an
+    // idle app wakes nobody.
     let base_hits = waker_hits.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(
@@ -326,14 +328,11 @@ fn an_app_that_never_wakes_has_zero_idle_wakes() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (_engine, _probe, waker_hits, _waker_weak) = start_headless_probe();
 
-    // The first frame wakes the renderer once when it settles; nothing after.
-    std::thread::sleep(Duration::from_millis(20));
-    let settled = waker_hits.load(Ordering::SeqCst);
-    assert!(settled <= 1, "only the first frame may wake the renderer");
+    // The first frame woke the renderer once, when it settled; nothing after.
     std::thread::sleep(Duration::from_millis(250));
     assert_eq!(
         waker_hits.load(Ordering::SeqCst),
-        settled,
+        1,
         "an app that never wakes must keep 0 idle wakes"
     );
 }

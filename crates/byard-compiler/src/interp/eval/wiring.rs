@@ -101,7 +101,7 @@ impl Interpreter {
             .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
         for ev in unhandled {
             if let Some(Value::Str(key)) = &ev.value {
-                let _ = self.fire_shortcut(ev.mods, key);
+                self.shortcut_ran |= self.fire_shortcut(ev.mods, key);
             }
         }
     }
@@ -1659,6 +1659,7 @@ impl Interpreter {
         self.fire_route_changes();
 
         let focused = self.router.focused();
+        self.shortcut_ran = false;
         // A preceding click or Tab can change the owner of an arrow.
         // Dispatch that input before asking the enabled shortcut, and
         // release held chords in order even if key up is in the same tick.
@@ -1681,6 +1682,7 @@ impl Interpreter {
                         self.shortcut_key_up(key);
                     } else if self.router.single_line_focused() && self.fire_shortcut(ev.mods, key)
                     {
+                        self.shortcut_ran = true;
                         continue;
                     }
                 }

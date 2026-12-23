@@ -48,6 +48,9 @@ impl Page {
         self.hear(&self.document, "visibilitychange", |page, _: &Event| {
             page.seen();
         });
+        if cfg!(feature = "webgl") {
+            self.hear_context(canvas);
+        }
         if let Ok(Some(dark)) = self.window.match_media("(prefers-color-scheme: dark)") {
             self.scheme(dark.matches());
             self.hear(&dark, "change", |page, dom: &MediaQueryListEvent| {
@@ -60,6 +63,27 @@ impl Page {
             self.focused(Place::Here);
         }
         self.watch_size(self.id);
+    }
+
+    /// Ends the program when the browser takes WebGL2 back, which leaves nothing
+    /// of what was made with it, and says so once there is WebGL2 again. The
+    /// browser gives it back only to a page that asks here to have it.
+    fn hear_context(&self, canvas: &EventTarget) {
+        self.hear(canvas, "webglcontextlost", |page, dom: &Event| {
+            dom.prevent_default();
+            // Now, while deleting is nothing: what comes back is another
+            // context, that knows none of it.
+            page.end();
+            let once = web_sys::AddEventListenerOptions::new();
+            once.set_once(true);
+            let _ = page
+                .canvas
+                .add_event_listener_with_callback_and_add_event_listener_options(
+                    "webglcontextrestored",
+                    &page.lost,
+                    &once,
+                );
+        });
     }
 
     /// Calls `heard` with every `name` event of `target`, for as long as the

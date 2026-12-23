@@ -144,8 +144,8 @@ enum Command {
         /// serve, `.byard/web` unless `--output` names another.
         #[arg(long, conflicts_with_all = ["emit_rust", "emit_window", "aot", "source_map"])]
         web: bool,
-        /// The directory with the module for the web, for a `byard` that was
-        /// not built in a checkout of Byard.
+        /// The directory with the module for the web, instead of the one of
+        /// this `byard`'s release or checkout.
         #[arg(long, value_name = "DIR", requires = "web")]
         engine: Option<PathBuf>,
         /// Destination executable for --aot, or directory for --web.

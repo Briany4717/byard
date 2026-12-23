@@ -11,14 +11,34 @@ const here = import.meta.url;
 /** The build this file is of, asked for with each file it loads. */
 const build = new URL(here).search;
 
-/** Loads the module once, however many programs the page runs. */
+/**
+ * Whether the browser draws with WebGPU on a graphics card. One that has the
+ * name may still have nothing behind it, on a system or a card it does not
+ * trust, or a stand-in that draws on the processor, where WebGL2 may well have
+ * the card.
+ */
+async function webgpu() {
+  try {
+    const adapter = await navigator.gpu?.requestAdapter();
+    return Boolean(adapter) && !(adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Loads the module once, however many programs the page runs: the one for
+ * WebGPU, or the larger one that brings what WebGL2 lacks.
+ */
 let engine;
 function load() {
   engine ??= (async () => {
-    const module = await import(new URL(`byard_web.js${build}`, here));
-    await module.default({
-      module_or_path: new URL(`byard_web_bg.wasm${build}`, here),
-    });
+    const name = (await webgpu()) ? "byard_web" : "byard_web_gl";
+    // Asked for before the script that reads it, so they arrive together.
+    const wasm = fetch(new URL(`${name}_bg.wasm${build}`, here));
+    wasm.catch(() => {});
+    const module = await import(new URL(`${name}.js${build}`, here));
+    await module.default({ module_or_path: wasm });
     return module;
   })();
   return engine;

@@ -165,3 +165,11 @@ codegen-units = 16
 inherits = "release"
 panic = "abort"
 strip = true
+opt-level = "s"
+
+# What runs in every frame.
+[profile.web.package.byard-core]
+opt-level = 3
+
+[profile.web.package.taffy]
+opt-level = 3

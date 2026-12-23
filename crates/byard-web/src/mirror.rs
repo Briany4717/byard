@@ -1,4 +1,4 @@
-//! The program as elements a screen reader can find (RFC-0082 §7).
+//! The program as elements a screen reader can find (RFC-0082 §6).
 //!
 //! A canvas is one picture to a browser. So the accessibility tree the engine
 //! already makes for the desktop's screen readers (RFC-0042) is laid over it

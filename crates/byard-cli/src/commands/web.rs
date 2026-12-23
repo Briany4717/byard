@@ -7,6 +7,7 @@
 //!   byard.js            loads the module, runs the program
 //!   byard_web.js        the module: the engine and the interpreter, the same
 //!   byard_web_bg.wasm   for every program of one version of Byard
+//!   byard_web_gl…       the module for a browser with no WebGPU
 //!   app.byweb           the program, checked, with its theme, fonts and icons
 //!   assets/…            its pictures, where the program names them
 //! ```
@@ -42,8 +43,14 @@ const FACE: &[u8] = include_bytes!("../../examples/assets/fonts/Manrope-Variable
 /// The kinds of picture `Image` reads.
 const PICTURES: [&str; 3] = ["png", "jpg", "jpeg"];
 
-/// The module's two files, as `wasm-bindgen` names them.
-const MODULE: [&str; 2] = ["byard_web.js", "byard_web_bg.wasm"];
+/// The module's files, as `wasm-bindgen` names them: for WebGPU, and for
+/// WebGL2. A page loads one of the two.
+const MODULE: [&str; 4] = [
+    "byard_web.js",
+    "byard_web_bg.wasm",
+    "byard_web_gl.js",
+    "byard_web_gl_bg.wasm",
+];
 
 /// The name of the module's crate, and of the profile it is built with.
 const CRATE: &str = "byard-web";
@@ -103,7 +110,8 @@ pub fn run(file: Option<&Path>, out: Option<&Path>, engine: Option<&Path>) -> Re
     files.push(("index.html".to_string(), page.into_bytes()));
 
     files.sort();
-    let mut sent = 0;
+    // What a first visit downloads, with WebGPU and with WebGL2.
+    let mut sent = [0, 0];
     style::fact("Web", &out.display().to_string());
     for (name, bytes) in &files {
         let to = out.join(name);
@@ -112,19 +120,27 @@ pub fn run(file: Option<&Path>, out: Option<&Path>, engine: Option<&Path>) -> Re
         }
         std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
         let zipped = zipped(bytes)?;
-        sent += zipped;
+        if name.starts_with("byard_web_gl") {
+            sent[1] += zipped;
+        } else if name.starts_with("byard_web") {
+            sent[0] += zipped;
+        } else {
+            sent = sent.map(|sum| sum + zipped);
+        }
         println!(
             "  {name:<24} {:>9} kB {:>9} kB gzipped",
             kilobytes(bytes.len()),
             kilobytes(zipped)
         );
     }
-    println!(
-        "  {:<24} {:>9}    {:>9} kB gzipped",
-        "",
-        "",
-        kilobytes(sent)
-    );
+    for (with, sent) in ["with WebGPU", "with WebGL2"].into_iter().zip(sent) {
+        println!(
+            "  {:<24} {:>9}    {:>9} kB gzipped",
+            format!("a visit {with}"),
+            "",
+            kilobytes(sent)
+        );
+    }
     Ok(())
 }
 
@@ -375,9 +391,14 @@ fn names(written: &str, file: &str) -> bool {
         .any(|at| names(rest, &file[at..]))
 }
 
-/// The module's files: those in `dir`, or built from the checkout this command
-/// was built in.
+/// The module's files: those in `dir`, those of the release this command is
+/// from, or built from the checkout it was built in.
 fn module(dir: Option<&Path>) -> Result<Vec<(String, Vec<u8>)>, String> {
+    if dir.is_none()
+        && let Some(tag) = RELEASED
+    {
+        return released(tag);
+    }
     let built;
     let dir = if let Some(dir) = dir {
         dir
@@ -393,18 +414,40 @@ fn module(dir: Option<&Path>) -> Result<Vec<(String, Vec<u8>)>, String> {
                 .map(|bytes| (name.to_string(), bytes))
                 .map_err(|e| {
                     format!(
-                        "{}: {e}\nhint: `--engine` names the directory with {} and {}",
+                        "{}: {e}\nhint: `--engine` names the directory with {}",
                         from.display(),
-                        MODULE[0],
-                        MODULE[1]
+                        MODULE.join(", ")
                     )
                 })
         })
         .collect()
 }
 
-/// Builds the module from the checkout, which takes minutes the first time and
-/// nothing after that, and answers with the directory it is in.
+/// The `sha256:` tag of the archive with the module in the release this command
+/// is from, which the release workflow builds first and says here. A command
+/// from anywhere else has none.
+const RELEASED: Option<&str> = option_env!("BYARD_WEB_MODULE");
+
+/// The module of the release, downloaded the first time.
+fn released(tag: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let version = byard_web::bundle::VERSION;
+    let name = format!("byard-web-{version}.tar.gz");
+    let url = format!(
+        "{}/releases/download/v{version}/{name}",
+        env!("CARGO_PKG_REPOSITORY")
+    );
+    let archive = byard_project::deps::fetch_pinned(&url, &name, tag).map_err(|e| {
+        format!(
+            "{e}\nhint: the module for the web is downloaded once; without a connection, \
+             `--engine` names a directory with the files of that archive"
+        )
+    })?;
+    byard_project::archive::files(&archive).map_err(|e| e.to_string())
+}
+
+/// Builds the module from the checkout, once for WebGPU and once for WebGL2,
+/// which takes minutes the first time and nothing after that, and answers with
+/// the directory both are in.
 fn build_module() -> Result<PathBuf, String> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -412,36 +455,45 @@ fn build_module() -> Result<PathBuf, String> {
         .filter(|dir| dir.join("crates/byard-web/Cargo.toml").is_file())
         .ok_or_else(|| {
             format!(
-                "this `byard` was not built in a checkout of Byard, so it has no module for the \
-                 web to put in the build\nhint: `--engine` names a directory with {} and {}, of \
-                 byard {}",
-                MODULE[0],
-                MODULE[1],
+                "this `byard` is of no release and was not built in a checkout of Byard, so it \
+                 has no module for the web to put in the build\nhint: `--engine` names a \
+                 directory with {}, of byard {}",
+                MODULE.join(", "),
                 byard_web::bundle::VERSION
             )
         })?;
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| workspace.join("target"), PathBuf::from);
-    style::action("building the module for wasm32");
+    let out = target.join("web-module");
+    style::action("building the module for WebGPU");
+    build_one(workspace, &target, &out, "byard_web", &[])?;
+    style::action("building the module for WebGL2");
+    build_one(
+        workspace,
+        &target,
+        &out,
+        "byard_web_gl",
+        &["--features", "webgl"],
+    )?;
+    Ok(out)
+}
+
+/// Builds the module with `features` and writes it into `out` as `name`.
+fn build_one(
+    workspace: &Path,
+    target: &Path,
+    out: &Path,
+    name: &str,
+    features: &[&str],
+) -> Result<(), String> {
     let status = std::process::Command::new("cargo")
         .current_dir(workspace)
-        .args([
-            "rustc",
-            "--locked",
-            "-p",
-            CRATE,
-            "--lib",
-            "--profile",
-            "web",
-        ])
-        .args([
-            "--target",
-            "wasm32-unknown-unknown",
-            "--crate-type",
-            "cdylib",
-        ])
+        .args(["rustc", "--locked", "-p", CRATE, "--lib"])
+        .args(["--profile", "web", "--target", "wasm32-unknown-unknown"])
+        .args(["--crate-type", "cdylib"])
+        .args(features)
         .arg("--target-dir")
-        .arg(&target)
+        .arg(target)
         .status()
         .map_err(|e| format!("could not run cargo: {e}"))?;
     if !status.success() {
@@ -451,12 +503,11 @@ fn build_module() -> Result<PathBuf, String> {
                 .into(),
         );
     }
-    let out = target.join("web-module");
-    let wasm = target.join("wasm32-unknown-unknown/web/byard_web.wasm");
     let status = std::process::Command::new("wasm-bindgen")
-        .args(["--target", "web", "--no-typescript", "--out-dir"])
-        .arg(&out)
-        .arg(&wasm)
+        .args(["--target", "web", "--no-typescript"])
+        .args(["--out-name", name, "--out-dir"])
+        .arg(out)
+        .arg(target.join("wasm32-unknown-unknown/web/byard_web.wasm"))
         .status()
         .map_err(|e| {
             format!(
@@ -470,7 +521,7 @@ fn build_module() -> Result<PathBuf, String> {
              `cargo install wasm-bindgen-cli --locked --version {WASM_BINDGEN}`"
         ));
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The version of `wasm-bindgen` in `Cargo.lock`, which the command that
@@ -566,7 +617,9 @@ mod tests {
 
     const PROJECT: &str = "[project]\nname = \"cats\"\nentry = \"src/main.byd\"\n\n\
          [bundle]\nname = \"Cats & more\"\nid = \"dev.byard.cats\"\n";
-    const ENGINE: [(&str, &str); 2] = [
+    const ENGINE: [(&str, &str); 4] = [
+        ("engine/byard_web_gl.js", "export {}"),
+        ("engine/byard_web_gl_bg.wasm", "\0asm"),
         ("engine/byard_web.js", "export {}"),
         ("engine/byard_web_bg.wasm", "\0asm"),
     ];
@@ -605,6 +658,7 @@ mod tests {
         assert!(page.contains("<title>Cats &amp; more</title>"), "{page}");
         assert!(out.join("byard.js").is_file());
         assert!(out.join("byard_web_bg.wasm").is_file());
+        assert!(out.join("byard_web_gl_bg.wasm").is_file());
 
         let bundle = std::fs::read(out.join("app.byweb")).unwrap();
         let bundle = Bundle::from_bytes(&bundle).unwrap();
@@ -652,6 +706,12 @@ mod tests {
         );
         assert_eq!(controller.len(), 1, "{controller:?}");
         assert!(controller[0].contains("`Weather`"), "{controller:?}");
+
+        let desktop = format!("{PROJECT}\n[desktop]\nservices = [\"Clock\"]\n");
+        let service = "View Main() {\n    inject Clock as clock\n    Text(\"a\")\n}\n";
+        let service = refused("service", &desktop, service);
+        assert_eq!(service.len(), 1, "{service:?}");
+        assert!(service[0].contains("`Clock`"), "{service:?}");
 
         let fine = "View Main() {\n    inject Http as http\n    inject Store as store\n    \
                     Text(\"a\") #[tap => store.set(\"a\", \"b\")]\n}\n";

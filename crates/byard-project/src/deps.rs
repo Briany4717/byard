@@ -915,6 +915,47 @@ fn http_get(url: &str) -> Result<Vec<u8>, ProjectError> {
     read_capped(response, MAX_DOWNLOAD).map_err(|e| fail(format!("GET {url}: {e}")))
 }
 
+/// The bytes at `url` whose [`sha256_tag`] is `tag`, from the cache's file
+/// `name` when it has them. What arrives is checked before it is kept, and
+/// what was kept before it is used, so a file that changed is fetched again.
+///
+/// # Errors
+///
+/// When the bytes cannot be fetched or are not the ones `tag` names.
+pub fn fetch_pinned(url: &str, name: &str, tag: &str) -> Result<Vec<u8>, ProjectError> {
+    pinned(&cache_dir().join(name), url, tag, || http_get(url))
+}
+
+fn pinned(
+    kept: &Path,
+    url: &str,
+    tag: &str,
+    fetch: impl FnOnce() -> Result<Vec<u8>, ProjectError>,
+) -> Result<Vec<u8>, ProjectError> {
+    if let Ok(bytes) = std::fs::read(kept)
+        && sha256_tag(&bytes) == tag
+    {
+        return Ok(bytes);
+    }
+    let bytes = fetch()?;
+    let found = sha256_tag(&bytes);
+    if found != tag {
+        return Err(ProjectError::fetch(
+            None,
+            url,
+            format!("GET {url}: not the file expected\nexpected: {tag}\nfound:    {found}"),
+        ));
+    }
+    // Beside it and renamed, so nobody reads half a file.
+    let partial = kept.with_extension(format!("{}.partial", std::process::id()));
+    if let Some(dir) = kept.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| ProjectError::io(dir, e))?;
+    }
+    std::fs::write(&partial, &bytes).map_err(|e| ProjectError::io(&partial, e))?;
+    std::fs::rename(&partial, kept).map_err(|e| ProjectError::io(kept, e))?;
+    Ok(bytes)
+}
+
 /// The most `byard get` reads from one registry response. An index or a
 /// package archive is kilobytes to a few megabytes; a server that sends more
 /// is broken or hostile, and is stopped before it fills memory.
@@ -1524,6 +1565,33 @@ pub fn resolve_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_file_is_fetched_once_and_never_another() {
+        let dir = std::env::temp_dir().join(format!("byard-pinned-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let kept = dir.join("module.tar.gz");
+        let tag = sha256_tag(b"right");
+        let get = |answer: Option<&'static [u8]>| {
+            pinned(&kept, "https://x.test/m", &tag, || match answer {
+                Some(bytes) => Ok(bytes.to_vec()),
+                None => Err(ProjectError::fetch(None, "https://x.test/m", "no network")),
+            })
+        };
+
+        let wrong = get(Some(b"wrong")).unwrap_err().to_string();
+        assert!(wrong.contains("not the file expected"), "{wrong}");
+        assert!(!kept.exists(), "what is refused is not kept");
+
+        assert_eq!(get(Some(b"right")).unwrap(), b"right");
+        assert_eq!(get(None).unwrap(), b"right", "from the cache");
+
+        std::fs::write(&kept, "changed").unwrap();
+        assert!(get(None).is_err(), "a file that changed is not used");
+        assert_eq!(get(Some(b"right")).unwrap(), b"right");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn checksum_is_deterministic_and_content_sensitive() {

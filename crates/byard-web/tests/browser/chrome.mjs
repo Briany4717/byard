@@ -143,7 +143,8 @@ export async function launch(flags = []) {
       });
       if (touch) await page.send("Emulation.setTouchEmulationEnabled", { enabled: true });
       await page.send("Page.addScriptToEvaluateOnNewDocument", { source: COUNTERS });
-      if (!webgpu) await page.send("Page.addScriptToEvaluateOnNewDocument", { source: NO_WEBGPU });
+      const gpu = webgpu ? ANY_WEBGPU : NO_WEBGPU;
+      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: gpu });
       await page.send("Page.navigate", { url });
       return page;
     },
@@ -182,6 +183,12 @@ const COUNTERS = `
 
 // A browser that has WebGL2 and nothing newer.
 const NO_WEBGPU = `delete Navigator.prototype.gpu;`;
+
+// One whose WebGPU is taken for a graphics card's, which it is not where there
+// is no card.
+const ANY_WEBGPU = `
+Object.defineProperty(GPUAdapterInfo.prototype, "isFallbackAdapter", { value: false });
+`;
 
 /** The number Windows has for a key, by which Chrome knows what it does. */
 const KEYS = {
@@ -244,11 +251,12 @@ export class Page {
     return result.value;
   }
 
-  /** Waits until `expression` is true. */
+  /** Waits until `expression` is true, or the page says why it never will be. */
   async until(expression, within = 20_000) {
     const end = Date.now() + within;
     while (!(await this.evaluate(`Boolean(${expression})`))) {
-      if (Date.now() > end) {
+      const over = await this.evaluate("Boolean(document.querySelector('p[role=alert]'))");
+      if (over || Date.now() > end) {
         throw new Error(`never came true: ${expression}\n${this.console.join("\n")}`);
       }
       await sleep(25);

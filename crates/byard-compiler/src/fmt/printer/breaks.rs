@@ -425,7 +425,12 @@ impl<'p, 's> Layout<'p, 's> {
                 for m in self.item_breaks(group) {
                     plan.before.insert(self.marks[m].piece);
                 }
-                if group.list && !self.is_style(group) {
+                // A word before parentheses need not be a call. A preview
+                // result, for example, encloses exactly one expression.
+                // Breaking it is safe, inventing its first comma is not.
+                let single_paren =
+                    matches!(self.token(group.open), Token::LParen) && group.commas.is_empty();
+                if group.list && !single_paren && !self.is_style(group) {
                     plan.lists.insert(self.marks[group.close].piece);
                 }
                 true

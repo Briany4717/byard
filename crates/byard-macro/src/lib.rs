@@ -780,7 +780,7 @@ fn dispatch(f: &syn::ImplItemFn, name: &str, params: &[Parameter<'_>]) -> proc_m
 
 /// The `invoke_stream` arm of a stream method (RFC-0070 §1): converts the
 /// arguments, starts the method, then forwards each item through
-/// `IntoHostValue` into a [`feed`](::byard::bridge::feed). Doing it with `feed`
+/// `IntoHostValue` into what [`feed`](::byard::bridge::feed) makes. Doing it so
 /// keeps every return shape (a stream, a `Result` of one, an item that is
 /// itself a `Result`, an `async fn`) on one path.
 fn stream_arm(
@@ -796,11 +796,7 @@ fn stream_arm(
         name,
         params,
         &quote! {
-            ::core::option::Option::Some(::std::boxed::Box::pin(
-                ::byard::bridge::feed(move |__tx| async move {
-                    let _ = __tx.send(::core::result::Result::Err(__error)).await;
-                })
-            ))
+            ::core::option::Option::Some(::byard::bridge::refused_stream(__error))
         },
     );
     let is_async = f.sig.asyncness.is_some();
@@ -839,8 +835,8 @@ fn stream_arm(
         #name => {
             #take
             let __this = ::core::clone::Clone::clone(self);
-            ::core::option::Option::Some(::std::boxed::Box::pin(
-                ::byard::bridge::feed(move |__tx| async move {
+            ::core::option::Option::Some(
+                ::byard::bridge::feed_boxed(move |__tx| async move {
                     #start
                     let mut __stream = ::std::pin::pin!(__stream);
                     while let ::core::option::Option::Some(__item) =
@@ -854,7 +850,7 @@ fn stream_arm(
                         }
                     }
                 })
-            ))
+            )
         }
     }
 }

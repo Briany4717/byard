@@ -33,6 +33,8 @@ pub use stream::{
     StreamItem, feed, next_item,
 };
 #[doc(hidden)]
+pub use stream::{feed_boxed, refused_stream};
+#[doc(hidden)]
 pub use values::{case_of, not_a_case};
 
 /// A boxed, `Send` future, the return shape of an async controller method

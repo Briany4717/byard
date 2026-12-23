@@ -19,9 +19,10 @@ mod web;
 pub use tokio::{
     runtime::Handle,
     task::{AbortHandle, JoinHandle, yield_now},
+    time::{Instant, timeout_at},
 };
 #[cfg(target_family = "wasm")]
-pub use web::{AbortHandle, Handle, JoinHandle, Pool, background, yield_now};
+pub use web::{AbortHandle, Handle, Instant, JoinHandle, Pool, background, timeout_at, yield_now};
 
 #[cfg(all(feature = "runtime-io", not(target_family = "wasm")))]
 pub use tokio::time::{sleep, timeout};
@@ -49,15 +50,13 @@ impl Pool {
     /// [`ByardError::RuntimeCreation`](crate::ByardError::RuntimeCreation) if
     /// the OS refuses to start its threads.
     pub fn new() -> Result<Self, crate::ByardError> {
-        // RFC-0029 O1: the `runtime-io` feature turns on Tokio's `net` and
-        // `time` drivers, which is what a socket or a `tokio::time::sleep`
-        // needs to exist at all (without them either panics with "no reactor
-        // running"). It is default-on because every capability RFC-0029 adds
-        // depends on it; a headless or embedded build that wants none of them
-        // drops the feature and gets the original compute-only runtime back,
-        // with no `net`/`time` code compiled in.
+        // RFC-0029 O1: the `runtime-io` feature turns on Tokio's `net` driver,
+        // without which a socket panics with "no reactor running". It is
+        // default-on because every capability RFC-0029 adds depends on it; a
+        // headless or embedded build that wants none of them drops it. The
+        // clock is always there: the deadlines of controllers need it.
         let mut builder = tokio::runtime::Builder::new_multi_thread();
-        builder.thread_name("byard-io-worker");
+        builder.thread_name("byard-io-worker").enable_time();
         #[cfg(feature = "runtime-io")]
         builder.enable_all();
         builder

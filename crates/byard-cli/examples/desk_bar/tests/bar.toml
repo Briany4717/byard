@@ -1,0 +1,44 @@
+# The bar in a desktop played from a file, so it is the same on any system.
+desktop = "scenes/day.json"
+screens = "DP-1:1280x720, HDMI-A-1:1920x1080"
+
+[[test]]
+name = "it shows what the desktop says, on every screen"
+expect = [
+  'Panel "bar" @ DP-1',
+  'Panel "bar" @ HDMI-A-1',
+  "Good morning",
+  "main",
+  "Tue 22 Dec, 09:41",
+]
+
+[[test]]
+name = "it follows its configuration, and a bad one leaves it as it was"
+screens = "DP-1:1280x720"
+steps = [
+  { desktop = { Files = { json = { "bar.json" = { value = { greeting = "Good night", clock = "HH:mm" } } } } } },
+  { expect = ["Good night", '"09:41"'] },
+  { desktop = { Files = { json = { "bar.json" = { value = { greeting = "Good night", clock = "HH:mm" }, problem = "expected `,` at line 3" } } } } },
+  { expect = ["bar.json: expected `,` at line 3", '"09:41"'], not = "Good night" },
+  { desktop = { Files = { json = { "bar.json" = { value = { greeting = "Better" } } } } } },
+]
+expect = "Better"
+
+[[test]]
+name = "what another program says is put on the bar, and it is answered"
+screens = "DP-1:1280x720"
+steps = [
+  { desktop = { Commands = { on = { say = [{ id = "1", args = ["back", "in", "five"] }] } } } },
+  { expect_calls = ['Commands.reply("1", "Good morning")'] },
+]
+expect = "back in five"
+
+[[test]]
+name = "a taller bar is kept for the next run"
+screens = "DP-1:1280x720"
+steps = [
+  { tap = "Make the bar taller" },
+  { expect_calls = ['Files.write("state.json", "{ \"tall\": true }")'] },
+  { desktop = { Files = { json = { "state.json" = { value = { tall = true } } } } } },
+]
+expect = "Make the bar shorter"

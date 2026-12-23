@@ -1,0 +1,14 @@
+[project]
+name = "launcher"
+entry = "src/main.byd"
+edition = "2027"
+icon = "../../../../logo.png"
+
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"
+
+[desktop]
+services = ["Apps"]

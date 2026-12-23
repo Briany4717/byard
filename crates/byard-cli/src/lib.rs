@@ -13,8 +13,9 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 
 mod capabilities;
-use byard_project::{archive, deps, manifest};
+use byard_project::{archive, manifest};
 mod commands;
+mod deps;
 mod hud;
 mod iconfont;
 mod statusline;
@@ -63,6 +64,37 @@ enum Command {
         /// `Mod+Shift+P`.
         #[arg(long)]
         profile: bool,
+        /// Run with no desktop: every service says what this file does, and
+        /// what is called is written down. `sample` is an ordinary working
+        /// day that comes with Byard.
+        #[arg(long, value_name = "SCENE")]
+        desktop: Option<String>,
+    },
+    /// Run a project that has no Rust of its own: its window or its panels,
+    /// with the desktop's services it declares and no tools. A file that is
+    /// saved is loaded, and one that does not check leaves what runs as it is.
+    Run {
+        /// The project directory, `byard.toml` or a `.byd` file. Defaults to
+        /// the current project.
+        path: Option<PathBuf>,
+        /// Ask the instance that is running to end, and take its place.
+        #[arg(long)]
+        replace: bool,
+        /// Run with no desktop: every service says what this file does, and
+        /// what is called is written down. `sample` is an ordinary working
+        /// day that comes with Byard.
+        #[arg(long, value_name = "SCENE")]
+        desktop: Option<String>,
+    },
+    /// Call a command of an app that is running (`desk --call volume 0.05`),
+    /// and print what it answers. Exits 1 when there is no such command, 2
+    /// when the app is not running and 3 when it takes more than 2 seconds.
+    Call {
+        /// The app: the project's name for one that `byard run` runs.
+        app: String,
+        /// The command and its arguments. Without them, lists the commands.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
     },
     /// Parse and validate without opening a window (CI-friendly).
     Check {
@@ -321,6 +353,10 @@ enum Command {
         /// surface made once per screen.
         #[arg(long, value_name = "NAME")]
         screen: Option<String>,
+        /// Draw it with no desktop: every service says what this file does. `sample` is an ordinary working
+        /// day that comes with Byard.
+        #[arg(long, value_name = "SCENE")]
+        desktop: Option<String>,
     },
     /// Run the project's scenario files, `tests/*.toml`, without a window or
     /// a GPU (RFC-0058).
@@ -335,6 +371,10 @@ enum Command {
         /// there is a GPU.
         #[arg(long, value_name = "DIR")]
         shots: Option<PathBuf>,
+        /// The scene of the tests that name none (`desktop = "day.json"`):
+        /// every service says what this file does.
+        #[arg(long, value_name = "SCENE")]
+        desktop: Option<String>,
     },
     /// Publish the package in this directory to a registry (RFC-0008).
     Publish {
@@ -602,10 +642,27 @@ fn shot_steps(
     steps.into_iter().map(|(_, s)| s).collect()
 }
 
+/// What `byard run` was asked.
+pub struct Run {
+    /// The project's `byard.toml`, or the `.byd` file it is.
+    pub entry: PathBuf,
+    /// Its name, which other programs call it by.
+    pub name: String,
+    /// Whether to take the place of the instance that is running.
+    pub replace: bool,
+    /// The desktop it is run in, when it is not the one there is.
+    pub desktop: Option<byard_desktop::Scene>,
+}
+
+/// Runs a project as an app. The app's runner is above this crate, so whoever
+/// calls [`main`] brings it.
+pub type Runner = fn(Run) -> Result<(), String>;
+
 /// Runs the `byard` command with the process's arguments, and exits with its
-/// status. What the `byard` binary's `main` is.
+/// status. What the `byard` binary's `main` is. `runner` is what `byard run`
+/// does.
 #[allow(clippy::too_many_lines)]
-pub fn main() {
+pub fn main(runner: Runner) {
     let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
@@ -616,12 +673,29 @@ pub fn main() {
             deep_link,
             trace,
             profile,
+            desktop,
         } => commands::dev::run(commands::dev::Options {
             file: file.as_deref(),
             deep_link: deep_link.as_deref(),
             trace: trace.as_deref(),
             profile,
+            desktop: desktop.as_deref(),
         }),
+        Command::Run {
+            path,
+            replace,
+            desktop,
+        } => {
+            let run = commands::run::run(path.as_deref(), replace, desktop.as_deref(), runner);
+            run.map_err(|message| {
+                // What it prints is the shell's own: a problem goes beside it.
+                eprintln!("byard: {message}");
+                String::new()
+            })
+        }
+        Command::Call { app, words } => {
+            std::process::exit(i32::from(byard_desktop::call(&app, &words)))
+        }
         Command::Check { file, short } => commands::check::run(file.as_deref(), short),
         Command::Fmt {
             paths,
@@ -748,7 +822,9 @@ pub fn main() {
             surface,
             screens,
             screen,
+            desktop,
         } => commands::shot::run(&commands::shot::ShotArgs {
+            desktop: desktop.as_deref(),
             surface: surface.as_deref(),
             screens: screens.as_ref().map(|s| s.0.as_slice()),
             screen: screen.as_deref(),
@@ -794,7 +870,9 @@ pub fn main() {
             path,
             filter,
             shots,
+            desktop,
         } => commands::test::run(&commands::test::TestArgs {
+            desktop: desktop.as_deref(),
             path: path.as_deref(),
             filter: filter.as_deref(),
             shots: shots.as_deref(),

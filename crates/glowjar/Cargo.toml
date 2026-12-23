@@ -17,6 +17,8 @@ byard          = { path = "../byard", version = "0.2.0-beta.1", default-features
 byard-compiler = { workspace = true, features = ["code-editor"] }
 # Reading a project's `byard.toml`.
 byard-project  = { workspace = true }
+# What the desktop's services offer, to check a project that declares some.
+byard-desktop  = { workspace = true }
 # Discovery files, the connection to a running app and its element tree
 # (RFC-0077 §1 to §3): the protocol's own client, so nothing of it is
 # written twice.

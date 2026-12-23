@@ -1233,6 +1233,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
         }
         "Image" => {
             let mut props = props_from(&[LAYOUT]);
+            props.insert("color", pnt(PropType::Color));
             props.insert("radius", pnt(PropType::Len));
             // RFC-0031 §S3: `smooth` goes wherever `radius` goes.
             props.insert("smooth", pnt(PropType::Float));

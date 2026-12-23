@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::diagnostics::CompileError;
+use crate::diagnostics::{CompileError, Span};
 use crate::parser::ast::{
     AnswerPattern, AttrKind, ElementNode, Expr, Member, PreviewDecl, RecordDecl, ViewDecl,
 };
@@ -136,51 +136,61 @@ fn address_of(decl: &PreviewDecl) -> String {
     format!("{}/{}", decl.call.name.as_str(), decl.name)
 }
 
-/// What a preview's answers may name: the type of every `inject` of the
-/// program's views that is no context or store (nor the engine's `Theme`),
-/// and the capabilities.
-pub(crate) fn controllers(views: &[ViewDecl], records: &[RecordDecl]) -> HashSet<Symbol> {
-    fn injected(members: &[Member], out: &mut HashSet<Symbol>) {
+/// Every `inject` of the views that is no context or store (nor the engine's
+/// `Theme`): the name it asks for, and where.
+pub(super) fn injected<'a>(
+    views: &'a [ViewDecl],
+    records: &[RecordDecl],
+) -> Vec<(&'a Symbol, Span)> {
+    fn within<'a>(members: &'a [Member], out: &mut Vec<(&'a Symbol, Span)>) {
         for member in members {
             match member {
                 Member::Inject {
                     ty: crate::parser::ast::Type::Named { name, .. },
+                    span,
                     ..
-                } => {
-                    out.insert(name.clone());
-                }
+                } => out.push((name, *span)),
                 Member::Element(el) => element(el, out),
-                Member::For { body, .. } | Member::Route { body, .. } => injected(body, out),
+                Member::For { body, .. } | Member::Route { body, .. } => within(body, out),
                 Member::When { then, els, .. } => {
-                    injected(then, out);
+                    within(then, out);
                     if let Some(els) = els {
-                        injected(els, out);
+                        within(els, out);
                     }
                 }
                 Member::Match { arms, .. } => {
                     for arm in arms {
-                        injected(&arm.body, out);
+                        within(&arm.body, out);
                     }
                 }
                 _ => {}
             }
         }
     }
-    fn element(el: &ElementNode, out: &mut HashSet<Symbol>) {
-        injected(&el.children, out);
+    fn element<'a>(el: &'a ElementNode, out: &mut Vec<(&'a Symbol, Span)>) {
+        within(&el.children, out);
         for slot in el.slot_members() {
-            injected(slot, out);
+            within(slot, out);
         }
     }
-    let mut out = HashSet::new();
+    let mut out = Vec::new();
     for view in views {
-        injected(&view.body, &mut out);
-    }
-    for record in records {
-        out.remove(&record.name);
+        within(&view.body, &mut out);
     }
     // The engine's own context: no controller is behind it.
-    out.remove(&Symbol::intern("Theme"));
+    let theme = Symbol::intern("Theme");
+    let ambient: HashSet<&Symbol> = records.iter().map(|r| &r.name).chain([&theme]).collect();
+    out.retain(|(name, _)| !ambient.contains(name));
+    out
+}
+
+/// What a preview's answers may name: what the program's views inject, and the
+/// capabilities.
+pub(crate) fn controllers(views: &[ViewDecl], records: &[RecordDecl]) -> HashSet<Symbol> {
+    let mut out: HashSet<Symbol> = injected(views, records)
+        .into_iter()
+        .map(|(name, _)| Symbol::intern(name.as_str()))
+        .collect();
     for name in byard_core::cap::RESERVED_NAMES {
         if !byard_core::cap::methods_of(name).is_empty() {
             out.insert(Symbol::intern(name));

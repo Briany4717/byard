@@ -33,6 +33,7 @@
 - [Panels and screens](panels.md)
 - [Menus](menus.md)
 - [Data and I/O](data-and-io.md)
+- [Desktop services](desktop.md)
 
 # Theming
 

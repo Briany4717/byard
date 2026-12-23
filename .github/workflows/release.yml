@@ -93,7 +93,11 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             export RUSTFLAGS="-C target-feature=+crt-static"
           fi
-          cargo build --release --locked --target "$TARGET" -p byard -p byld-lsp -p glowjar
+          # In turns: each is linked as a whole, in up to 3 GB of memory, and a
+          # runner has room for one at a time.
+          for program in byard byld-lsp glowjar; do
+            cargo build --release --locked --target "$TARGET" -p "$program"
+          done
 
       # What a person does first, with the file they will be given. Not for the
       # Intel Mac, which the runner cannot be relied on to execute.

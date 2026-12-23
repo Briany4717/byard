@@ -1,0 +1,16 @@
+[package]
+name = "wayland-clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+byard = { path = "../../crates/byard", default-features = false, features = ["wayland"] }
+
+[lints]
+workspace = true

@@ -76,6 +76,7 @@ mod record;
 mod retire;
 mod scroll;
 mod shortcuts;
+mod stand_in;
 mod states;
 mod surfaces;
 mod text_field;
@@ -90,6 +91,7 @@ pub(super) type WheelHandler =
 
 pub use inspect_events::AppliedReload;
 pub use record::{Recorded, RecordedControl};
+pub use stand_in::{Reader, Said, StandIn};
 
 use animation::{AnimKey, AnimSlot, Instances, LoopClock};
 use canvas::{CachedMesh, MESH_CACHE_FRAMES};
@@ -856,6 +858,9 @@ pub struct Interpreter {
     /// the router's own writes to it are the only ones. A control that binds
     /// `focused:` still gets its own `var`.
     focus_sink: Option<SignalId>,
+    // A controlled widget owns only its display signal. Remember the source
+    // sampled during a press so a late answer cannot pull the thumb back.
+    controlled: std::collections::HashMap<SignalId, Value>,
     /// Pool indices whose container went away with the screen it was in, reused
     /// before the pools grow. Without them, a route with a `when` in it adds a
     /// pool (and a copy of the branch's AST) every time it is visited.
@@ -1770,6 +1775,12 @@ impl Interpreter {
         &self.errors
     }
 
+    /// Takes the errors out, for a program that ends with them.
+    #[must_use]
+    pub fn take_errors(&mut self) -> Vec<CompileError> {
+        std::mem::take(&mut self.errors)
+    }
+
     /// Turns on checking mode, what `byard check` and the language server run.
     ///
     /// A call of a user view is then checked against the callee's signature
@@ -1969,7 +1980,7 @@ impl Interpreter {
             self.set_surface_clocks(u64::from(ms));
         }
         self.fire_due_timers(u64::from(ms));
-        self.deliver_preview_replies(u64::from(ms));
+        self.deliver_due(u64::from(ms));
     }
 
     /// Fixes the wall clock `now()` and `nowUtc()` read at `iso` (an ISO date

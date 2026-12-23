@@ -3072,7 +3072,7 @@ impl Checker<'_> {
     /// control would draw its default and change nothing, with no word said.
     fn check_binds(&mut self, el: &crate::parser::ast::ElementNode) {
         let spellings = bind_attrs(el.name.as_str());
-        if spellings.is_empty() {
+        if spellings.is_empty() || el.controlled(EDITIONS.with(|e| e.borrow().at(el.span))) {
             return;
         }
         for attr in &el.attrs {
@@ -3540,7 +3540,10 @@ impl Checker<'_> {
                         owner: owner.to_string(),
                     });
                 }
-                if let Some(what) = Keymap::here().editing_key(&parsed.key, parsed.mods) {
+                if let Some(what) = Keymap::here().editing_key(&parsed.key, parsed.mods)
+                    && !(parsed.mods == byard_core::KeyModifiers::default()
+                        && matches!(parsed.key.as_str(), "ArrowUp" | "ArrowDown"))
+                {
                     self.errors
                         .push(CompileError::ShortcutShadowedByTextEditing {
                             span: chord_span,

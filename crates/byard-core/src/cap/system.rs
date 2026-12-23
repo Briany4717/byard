@@ -51,18 +51,11 @@
 #[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 use super::linux_portal;
 
-#[cfg(not(target_family = "wasm"))]
-#[path = "system/desktop.rs"]
-mod opener;
-#[cfg(target_family = "wasm")]
-#[path = "system/page.rs"]
-mod opener;
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::bridge::{BoxFuture, Controller, HostValue};
-use crate::cap::error;
+use crate::cap::{error, open};
 
 /// The paths a scripted dialog answers with, shared between the test that
 /// writes them and the [`System`] that reads them (RFC-0073 §5).
@@ -480,16 +473,8 @@ impl System {
                 ),
             ));
         }
-        opener::open(url)
-            .map(|()| HostValue::Unit)
-            .map_err(SystemError::into_host_value)
-    }
-
-    /// Shows `path` in the platform's file manager.
-    fn reveal(path: &str) -> Result<HostValue, HostValue> {
-        opener::reveal(path)
-            .map(|()| HostValue::Unit)
-            .map_err(SystemError::into_host_value)
+        open::open(url).map_err(SystemError::into_host_value)?;
+        Ok(HostValue::Unit)
     }
 
     /// Shows a panel (or reads its scripted answer) and returns its
@@ -712,7 +697,12 @@ impl Controller for System {
                 let Some(HostValue::Str(path)) = args.next() else {
                     return ready(Err(error("bad_argument", "`reveal` takes a path string")));
                 };
-                ready(Self::reveal(&path))
+                Box::pin(async move {
+                    open::reveal(path)
+                        .await
+                        .map(|()| HostValue::Unit)
+                        .map_err(SystemError::into_host_value)
+                })
             }
             "openFile" | "saveFile" | "pickFolder" => {
                 let kind = match method {

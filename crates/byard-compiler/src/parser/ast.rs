@@ -820,6 +820,24 @@ impl ElementSpans {
 }
 
 impl ElementNode {
+    /// A change handler supplies the write side of a controlled value.
+    pub(crate) fn controlled(&self, edition: crate::edition::Edition) -> bool {
+        edition >= crate::edition::Edition::E2027
+            && matches!(self.name.as_str(), "Slider" | "Toggle" | "Checkbox")
+            && self.attrs.iter().any(|a| a.name.as_str() == "value")
+            && !self.attrs.iter().any(|a| a.name.as_str() == "bind")
+            && self.attrs.iter().any(|a| {
+                a.name.as_str() == "change"
+                    && matches!(
+                        a.kind,
+                        AttrKind::Event {
+                            payload: Some(_),
+                            ..
+                        }
+                    )
+            })
+    }
+
     /// The members of every slot block written as an argument of this call
     /// (RFC-0062), in written order: elements in them are part of this view's
     /// body as much as its children are.

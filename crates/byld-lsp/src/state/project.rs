@@ -105,6 +105,13 @@ impl PackageProvider for MemoPackages {
         self.inner.controllers(package)
     }
 
+    fn check_services(
+        &mut self,
+        injected: &[byard_compiler::resolve::Injected<'_>],
+    ) -> Vec<byard_compiler::CompileError> {
+        self.inner.check_services(injected)
+    }
+
     fn declarations(&self) -> &[ViewDeclaration] {
         self.inner.declarations()
     }
@@ -328,6 +335,7 @@ impl Project {
         }
 
         let lock = Lockfile::read(&manifest.project_root).map_err(|e| e.to_string())?;
+        byard_desktop::link();
         let packages = Mutex::new(MemoPackages {
             inner: FsProvider::new(&manifest, lock.clone()),
             memo: HashMap::new(),

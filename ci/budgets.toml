@@ -8,6 +8,7 @@
 [idle]
 # Wakes of the logic thread per second for an app with nothing animating and
 # nothing in flight. A ratchet that does not move: an idle app sleeps.
+# crates/byard/src/app.rs counts each return from park, including timeouts.
 # Read by examples/aura_weather/tests/it/budgets.rs, and by
 # crates/glowjar/tests/it/idle.rs for Glowjar with nothing attached.
 logic_wakes_per_second = 0
@@ -72,12 +73,27 @@ first_frame_ms = 3000
 # release build makes it too, since views and program may be updated apart. The
 # rest is spread over the conversions of the values that cross. The new ceiling
 # is that measured size plus 1%, rounded up.
-# Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 25_660_000
+#
+# Raised from 25_660_000 on 2026-12-22 for the D-Bus core (RFC-0083 §10): the
+# stripped binary goes from 25_568_216 to 25_767_288 bytes locally, 199_072
+# more. An app whose theme follows the system now reads the setting itself, in
+# place of keeping `dbus-monitor` running with a thread to read it, and what it
+# reads it with is what every other service of the desktop is made on. As one
+# codegen unit the crate is 22 KB less than it was. The new ceiling is that
+# measured size plus 1%, rounded up.
+# Read by the `size` job in .github/workflows/ci.yml.
+#
+# Lowered from 26_030_000 on 2026-12-23: a release program is optimized as a
+# whole now, with `lto = "fat"` and one unit per crate. 25_965_136 to 21_282_288
+# bytes locally. The new ceiling is that measured size plus 1%, rounded up.
+aura_weather_stripped_bytes = 21_500_000
 
 # Bytes of the stripped release `web-shell`: 25_388_432 bytes on 2026-12-15,
-# plus 10%, rounded up. Read by the `budgets` job in .github/workflows/ci.yml.
-web_shell_stripped_bytes = 28_000_000
+# plus 10%, rounded up. Read by the `size` job in .github/workflows/ci.yml.
+#
+# Lowered from 28_000_000 on 2026-12-23, for the reason given above:
+# 26_697_208 to 21_898_264 bytes locally, and 1% over that, rounded up.
+web_shell_stripped_bytes = 22_120_000
 
 # Bytes of the stripped release `glowjar` (G17): 27_853_184 bytes on Linux
 # on 2026-12-19, plus 5%, rounded up. Its views are read beside it, so this
@@ -86,15 +102,25 @@ web_shell_stripped_bytes = 28_000_000
 #
 # On 2026-12-22, with the contract of a controller, 29_361_408 bytes: the same
 # check as above, and about 93 KB of conversions for its controllers' many
-# records. The new ceiling is that measured size plus 1%, rounded up. Read by
-# the `budgets` job in .github/workflows/ci.yml.
-glowjar_stripped_bytes = 29_660_000
+# records. The new ceiling is that measured size plus 1%, rounded up.
+#
+# Raised from 29_660_000 on 2026-12-22 for the D-Bus core, for the reason given
+# at `aura_weather_stripped_bytes`: 29_558_560 to 29_697_216 bytes locally. It
+# is 138_656 more and not 199_072 because Glowjar already had the client that
+# posts notifications, whose own D-Bus reader and writer went away. The new
+# ceiling is that measured size plus 1%, rounded up. Read by the `size` job
+# in .github/workflows/ci.yml.
+#
+# Lowered from 30_350_000 on 2026-12-23, for the reason given above:
+# 30_104_464 to 24_540_168 bytes locally. The new ceiling is that measured size
+# plus 1%, rounded up.
+glowjar_stripped_bytes = 24_790_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of
 # `byard-compiler --bench language` (lexing, parsing, checking, formatting and
 # running a program) may get against the baseline before CI warns. Read by the
-# `budgets` job in ci.yml.
+# `benchmarks` job in ci.yml.
 regression_percent = 10
 
 [inventory]
@@ -176,11 +202,25 @@ per_window_bytes.windows = 4_800_000
 window_return_percent = 2
 
 # Navigating every screen of Aura Weather 50 times, and opening/closing a
-# second window 50 times, leaves RSS within this percent of after the first
-# tour / start.
+# second window 50 times, leaves RSS within this percent of where it was once
+# warm: ten tours, and 400 windows. Aura Weather was compared with its first
+# tour until 2026-12-23 and grew 1.8 to 3.0% on Linux, 6.6% at worst, with
+# nothing leaked: 0.9% was the graphics driver's, up to 4.7% was huge pages the
+# kernel gathers on its own, and both are now left out of the measure; 0.8% was
+# the allocator touching new pages, most of it in the first tours. It measures
+# 0.3 to 0.6% now.
 # Read by examples/aura_weather/tests/it/memory.rs and
 # crates/byard-platform/tests/it/memory.rs.
 leak_percent = 2
+
+# Bytes the program's own heap may have more after those 50 tours of Aura
+# Weather than before them, counted at the allocator. Measured on Linux and
+# macOS on 2026-12-23: 0, in every run. The ceiling is for something made late
+# and once, as a table that doubles; a leak of 21 bytes a tour is over it. No
+# ceiling on Windows until it is measured there; the test prints it.
+# Read by examples/aura_weather/tests/it/memory.rs.
+leak_heap_bytes.linux = 1_024
+leak_heap_bytes.macos = 1_024
 
 # Tracked GPU memory (byard_core::gpu::total_bytes()) for the frame_budget
 # reference scene (640x480), idle: measured 36_409_397 bytes on 2026-12-07
@@ -262,7 +302,7 @@ off_frame_allocations = 0
 steady_frame_allocations = 0
 # Symbols of `byard_inspect` (the server and its protocol) in the unstripped
 # release `aura-weather`, which is built without the `inspect` feature. Read
-# by the `Binary size` step of the `budgets` job in .github/workflows/ci.yml.
+# by the `Binary size` step of the `size` job in .github/workflows/ci.yml.
 binary_symbols = 0
 # Percent of the frame budget a frame pays for a tool that watches telemetry
 # (RFC-0077 section 6): the meter's work on the thread that presents frames,
@@ -310,3 +350,46 @@ open_20k_lines_ms = 60
 # frame that shows fewer lines of a larger file: nothing a line drawn or the
 # file's size adds.
 steady_frame_allocations = 17
+
+[desktop]
+# Cold list of 1,000 local entries and median search for up to 12 rows,
+# including conversion to controller values, in the debug suite.
+apps_list_ms = 1000
+apps_search_us = 5000
+# Pixel storage of 200 different 48 px icons. The isolated process grew
+# by 1,994,752 bytes of anonymous resident memory including the decoder.
+icons_rgba_bytes = 1_843_200
+# What the services of `byard-desktop` cost (RFC-0083 §17), with the clock,
+# files, programs, sockets, commands, installed applications, notifications,
+# sound, the network, bluetooth, players and the battery and the screen.
+#
+# Bytes they add to a stripped release program:
+# `crates/byard/examples/desktop` as it is, minus the same built with
+# `BYARD_PLAIN` set, which takes none. Read by the `size` job in
+# .github/workflows/ci.yml. 3_225_216 bytes on Linux on 2026-12-23, plus 5%,
+# rounded up.
+services_stripped_bytes = 3_390_000
+# Symbols of `byard_desktop` in the unstripped release `aura-weather`, which
+# names the crate nowhere: an app that does not ask for it links nothing of it.
+# An invariant, not a ratchet. Read by the same step.
+binary_symbols = 0
+# Times a minute that a thread wakes with something of every service followed
+# and nothing changing, and the threads there are beyond those there were
+# without them. The one wake is the clock's, when the minute turns.
+# Read by crates/byard-desktop/src/rest.rs, on Linux.
+idle_wakes_per_minute = 1
+extra_threads = 0
+# Private memory the services add with something of each followed, in bytes,
+# in the debug build the test suite uses. Read by the same test. 593_920 to
+# 606_208 bytes on 2026-12-23, and half as much again.
+services_private_bytes = 910_000
+# A hundred notifications in one go with a hundred on the screen: the most
+# lists a view is given in one frame, and the milliseconds of CPU of all of it
+# but the drawing, the program that sends them too, in the same build. Read by
+# crates/byard-desktop/src/notifications/burst.rs, on Linux.
+burst_lists_per_frame = 1
+burst_cpu_ms = 150
+# Volumes of one device that wait while another is being written: the newest,
+# however fast a slider moves. An invariant, not a ratchet. Read by
+# crates/byard-desktop/src/audio/server/wish.rs.
+pending_volume_writes = 1

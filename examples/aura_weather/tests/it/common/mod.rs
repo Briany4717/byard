@@ -44,6 +44,19 @@ impl Server {
     /// route's answer, so a test can make one reply arrive after another.
     /// Each request is answered on its own thread.
     pub fn slow_routes(routes: Vec<(&'static str, &'static str, &'static str, u64)>) -> Self {
+        Self::listen(routes, true)
+    }
+
+    /// The memory runs include the server in their process RSS. Keep no
+    /// request history across tours.
+    pub fn unrecorded(routes: Vec<Route>) -> Self {
+        Self::listen(
+            routes.into_iter().map(|(k, s, b)| (k, s, b, 0)).collect(),
+            false,
+        )
+    }
+
+    fn listen(routes: Vec<(&'static str, &'static str, &'static str, u64)>, record: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -60,7 +73,6 @@ impl Server {
                     while reader.read_line(&mut line).unwrap_or(0) > 0 {
                         if request.is_empty() {
                             request = line.trim_end().to_string();
-                            log.lock().unwrap().push(request.clone());
                         }
                         if line == "\r\n" {
                             break;
@@ -71,10 +83,14 @@ impl Server {
                         .iter()
                         .find(|(key, _, _, _)| request.contains(key))
                         .map_or(("", "404 Not Found", "{}", 0), |r| *r);
+                    let tile_request = key.is_empty() && request.contains("/tiles/");
+                    if record {
+                        log.lock().unwrap().push(request);
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(delay));
                     // A map tile, unless a route of its own says otherwise:
                     // the map's controller asks this same server.
-                    if key.is_empty() && request.contains("/tiles/") {
+                    if tile_request {
                         let tile = tile_png();
                         let head = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\
@@ -106,6 +122,12 @@ impl Server {
     /// The request lines received so far, like `GET /v1/forecast?... HTTP/1.1`.
     pub fn requests(&self) -> Vec<String> {
         self.seen.lock().unwrap().clone()
+    }
+
+    /// Lets go of the request lines so far, for a test that counts memory:
+    /// they are the harness's, and there are more with every tour of the app.
+    pub fn forget_requests(&self) {
+        drop(std::mem::take(&mut *self.seen.lock().unwrap()));
     }
 }
 

@@ -73,7 +73,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libgl1-mesa-dri mesa-vulkan-drivers
+          sudo apt-get install -y dbus-daemon libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libgl1-mesa-dri mesa-vulkan-drivers
 
       # `--locked` on every cargo invocation that resolves. The lockfile is
       # committed, so a build that needs to change it is a build whose inputs
@@ -203,7 +203,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev
+          sudo apt-get install -y dbus-daemon libegl1-mesa-dev libgl1-mesa-dev libasound2-dev
 
       # The same on every platform, so once.
       - name: fmt
@@ -243,6 +243,15 @@ jobs:
       - name: test (external-textures)
         run: cargo test --locked -p byard-core -p byard --features byard-core/external-textures,byard/external-textures
 
+      # `App::wayland` (RFC-0068 §8b) is opt-in and there on Linux alone.
+      - name: clippy (wayland)
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked -p byard-platform -p byard --all-targets --features byard-platform/wayland,byard/wayland
+
+      - name: test (wayland)
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p byard-platform -p byard --features byard-platform/wayland,byard/wayland
+
       # `--workspace` turns `byard-macro/inspect` on (controller-demo builds
       # `byard` with `inspect`), so what the macros write without it, which
       # must stay what it was (RFC-0077 Q4), is tested with the crate alone.
@@ -271,6 +280,12 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --locked --no-deps -p byard-core -p byard --features byard-core/external-textures,byard/external-textures
 
+      - name: doc (wayland)
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --no-deps -p byard-platform -p byard --features byard-platform/wayland,byard/wayland
+
       # The crates stay publishable: a path dependency without a version, a
       # missing description or a file outside the package fails here, not on
       # release day. `--no-verify` because building them again from their
@@ -278,22 +293,30 @@ jobs:
       # publishing. The examples are `publish = false` and not listed.
       - name: package
         if: runner.os == 'Linux'
-        run: cargo package --locked --no-verify -p byard-macro -p byard-shared -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-inspect-protocol -p byard-inspect -p byard-cli -p byard -p byld-channel -p byld-lsp
+        run: cargo package --locked --no-verify -p byard-macro -p byard-shared -p byard-dbus -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-inspect-protocol -p byard-inspect -p byard-desktop -p byard-cli -p byard -p byld-channel -p byld-lsp
 
   # The resource budgets that are not tests (RFC-0046 sections 3 and 4): the
-  # size of the release binary, and the speed of the engine's benchmarks. The
-  # ceilings are in ci/budgets.toml; the two that are tests (idle wakes, time
-  # to the first frame) run in `check` above.
+  # size of the release binaries here, and the speed of the engine's benchmarks
+  # in the job below. The ceilings are in ci/budgets.toml; the two that are
+  # tests (idle wakes, time to the first frame) run in `check` above.
   #
   # A job cannot be skipped by a path filter, only a whole workflow can, and
   # a workflow that skipped on a docs-only change would also skip fmt, clippy
-  # and the tests. So the job always runs, decides in its first step whether
-  # the change can have moved either number, and ends green, saying so, when
-  # it cannot. That is also what lets it be a required check.
-  budgets:
-    name: Budgets
+  # and the tests. So both jobs always run, decide in their first step whether
+  # the change can have moved their number, and end green, saying so, when it
+  # cannot. That is also what lets `ci` below require them.
+  #
+  # Two machines, because a release program is linked as a whole and that takes
+  # minutes on one thread: in turns, the five of them would be the longest wait
+  # of a pull request.
+  size:
+    name: Size (${{ matrix.programs }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        programs: [apps, tools]
 
     steps:
       - uses: actions/checkout@v5
@@ -305,44 +328,35 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT" != "pull_request" ]; then
-            echo "A push to main: both budgets run."
-            echo "binary=true" >> "$GITHUB_OUTPUT"
-            echo "bench=true" >> "$GITHUB_OUTPUT"
+            echo "A push to main: every size is measured."
+            echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           changed="$(git diff --name-only "$BASE_SHA" HEAD)"
           printf 'Files this pull request changes:\n%s\n' "$changed"
-          # What goes into the binary: the manifests, the toolchain, every
+          # What goes into the binaries: the manifests, the toolchain, every
           # crate (Glowjar's among them), the vendored crates, the apps
           # themselves, and the budgets.
           if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/|third_party/|examples/aura_weather/|examples/web_shell/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
-            echo "binary=true" >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "binary=false" >> "$GITHUB_OUTPUT"
-            echo "Nothing that goes into the binary changed: its size is not measured."
-          fi
-          # What the benchmarks run: byard-core, the language (byard-compiler)
-          # and what they are built from.
-          if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/byard-shared/|crates/byard-core/|crates/byard-compiler/|crates/byard-test-gpu/|third_party/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
-            echo "bench=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "bench=false" >> "$GITHUB_OUTPUT"
-            echo "Nothing the benchmarks run changed: they are not run."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing that goes into the binaries changed: their size is not measured."
           fi
 
       - name: Install the toolchain
-        if: steps.scope.outputs.binary == 'true' || steps.scope.outputs.bench == 'true'
+        if: steps.scope.outputs.run == 'true'
         run: rustup toolchain install --no-self-update
 
       - name: Cache cargo
-        if: steps.scope.outputs.binary == 'true' || steps.scope.outputs.bench == 'true'
+        if: steps.scope.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Linux GPU dependencies
-        if: steps.scope.outputs.binary == 'true' || steps.scope.outputs.bench == 'true'
+        if: steps.scope.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
@@ -350,20 +364,32 @@ jobs:
       # What a user downloads is the stripped binary, so that is what is
       # measured: a copy is stripped and the build's own output is left alone.
       - name: Build release binaries
-        if: steps.scope.outputs.binary == 'true'
+        if: steps.scope.outputs.run == 'true'
+        env:
+          PROGRAMS: ${{ matrix.programs }}
         # One build each: built together, cargo unifies their features, so
         # aura-weather would carry the web view's platform-texture code and be
         # measured larger than anyone who builds it gets.
         run: |
-          cargo build --release --locked -p aura-weather
-          cp target/release/aura-weather aura-weather.built
-          cargo build --release --locked -p web-shell
-          cp target/release/web-shell web-shell.built
-          cargo build --release --locked -p glowjar
-          cp target/release/glowjar glowjar.built
+          if [ "$PROGRAMS" = "apps" ]; then
+            cargo build --release --locked -p aura-weather
+            cp target/release/aura-weather aura-weather.built
+            cargo build --release --locked -p web-shell
+            cp target/release/web-shell web-shell.built
+          else
+            cargo build --release --locked -p glowjar
+            cp target/release/glowjar glowjar.built
+            # The same app twice: with the services of the desktop, and with none.
+            cargo build --release --locked -p byard --example desktop
+            cp target/release/examples/desktop desktop.built
+            BYARD_PLAIN=1 cargo build --release --locked -p byard --example desktop
+            cp target/release/examples/desktop plain.built
+          fi
 
       - name: Binary size
-        if: steps.scope.outputs.binary == 'true'
+        if: steps.scope.outputs.run == 'true'
+        env:
+          PROGRAMS: ${{ matrix.programs }}
         run: |
           check_binary() {
             local bin="$1"
@@ -383,21 +409,98 @@ jobs:
           }
           echo "### Binary size" >> "$GITHUB_STEP_SUMMARY"
           failed=0
-          check_binary aura-weather aura_weather_stripped_bytes || failed=1
-          check_binary web-shell web_shell_stripped_bytes || failed=1
-          check_binary glowjar glowjar_stripped_bytes || failed=1
-          # RFC-0077 §9: an app built without the `inspect` feature links
-          # nothing of the inspect server or its protocol. Counted on the
-          # unstripped binary, whose symbols name their crates.
-          symbols="$(nm -C aura-weather.built | grep -c 'byard_inspect' || true)"
-          ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['inspect']['binary_symbols'])")"
-          echo "aura-weather: $symbols symbols of byard_inspect, ceiling $ceiling"
-          echo "\`byard_inspect\` symbols in the release \`aura-weather\`: **$symbols**, ceiling $ceiling." >> "$GITHUB_STEP_SUMMARY"
-          if [ "$symbols" -gt "$ceiling" ]; then
-            echo "::error title=Inspect symbols::the release aura-weather links $symbols symbols of byard_inspect, over the ceiling of $ceiling in ci/budgets.toml [inspect] binary_symbols."
-            failed=1
+          if [ "$PROGRAMS" = "apps" ]; then
+            check_binary aura-weather aura_weather_stripped_bytes || failed=1
+            check_binary web-shell web_shell_stripped_bytes || failed=1
+            # RFC-0077 §9: an app built without the `inspect` feature links
+            # nothing of the inspect server or its protocol. Counted on the
+            # unstripped binary, whose symbols name their crates.
+            symbols="$(nm -C aura-weather.built | grep -c 'byard_inspect' || true)"
+            ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['inspect']['binary_symbols'])")"
+            echo "aura-weather: $symbols symbols of byard_inspect, ceiling $ceiling"
+            echo "\`byard_inspect\` symbols in the release \`aura-weather\`: **$symbols**, ceiling $ceiling." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$symbols" -gt "$ceiling" ]; then
+              echo "::error title=Inspect symbols::the release aura-weather links $symbols symbols of byard_inspect, over the ceiling of $ceiling in ci/budgets.toml [inspect] binary_symbols."
+              failed=1
+            fi
+            # RFC-0083 §2, §17: an app that does not name `byard-desktop` links
+            # nothing of it and does not even compile it without the `byard`
+            # command, and one that does pays this much.
+            tree="$(cargo tree --locked -p byard --no-default-features -e normal --prefix none)"
+            if grep '^byard-desktop ' <<< "$tree"; then
+              echo "::error title=Desktop services::\`byard\` reaches byard-desktop without its \`cli\` feature."
+              failed=1
+            fi
+            symbols="$(nm -C aura-weather.built | grep -c 'byard_desktop' || true)"
+            ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['desktop']['binary_symbols'])")"
+            echo "aura-weather: $symbols symbols of byard_desktop, ceiling $ceiling"
+            echo "\`byard_desktop\` symbols in the release \`aura-weather\`: **$symbols**, ceiling $ceiling." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$symbols" -gt "$ceiling" ]; then
+              echo "::error title=Desktop symbols::the release aura-weather links $symbols symbols of byard_desktop, over the ceiling of $ceiling in ci/budgets.toml [desktop] binary_symbols."
+              failed=1
+            fi
+          else
+            check_binary glowjar glowjar_stripped_bytes || failed=1
+            strip desktop.built plain.built
+            size="$(( $(stat -c %s desktop.built) - $(stat -c %s plain.built) ))"
+            ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['desktop']['services_stripped_bytes'])")"
+            echo "services of the desktop: $size bytes, ceiling $ceiling bytes ($(( ceiling - size )) to spare)"
+            echo "The services of the desktop in a stripped release app: **$size** bytes, ceiling $ceiling bytes." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$size" -gt "$ceiling" ]; then
+              echo "::error title=Desktop services::they add $size bytes to a stripped app, over the ceiling of $ceiling bytes in ci/budgets.toml [desktop] services_stripped_bytes."
+              failed=1
+            fi
           fi
           exit "$failed"
+
+  # Whether the change made the engine or the language slower. See `size` above
+  # for why the job always runs.
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: What this change can move
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "A push to main: the benchmarks run."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          changed="$(git diff --name-only "$BASE_SHA" HEAD)"
+          printf 'Files this pull request changes:\n%s\n' "$changed"
+          # What the benchmarks run: byard-core, the language (byard-compiler)
+          # and what they are built from.
+          if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/byard-shared/|crates/byard-core/|crates/byard-compiler/|crates/byard-test-gpu/|third_party/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing the benchmarks run changed: they are not run."
+          fi
+
+      - name: Install the toolchain
+        if: steps.scope.outputs.run == 'true'
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache cargo
+        if: steps.scope.outputs.run == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install Linux GPU dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
 
       # The benchmarks are the repository's own (crates/byard-core/benches for
       # the engine, crates/byard-compiler/benches/language.rs for the language:
@@ -413,7 +516,7 @@ jobs:
       # fails at random gets ignored, and guards nothing. A push to main runs
       # them once and prints the numbers.
       - name: Benchmarks
-        if: steps.scope.outputs.bench == 'true'
+        if: steps.scope.outputs.run == 'true'
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -456,7 +559,7 @@ jobs:
 
   # The editor extension is built, type-checked and packaged on every change,
   # so a broken package is found in the pull request, not on release day. It
-  # cannot be skipped by a path filter for the reason `budgets` explains, so it
+  # cannot be skipped by a path filter for the reason `size` explains, so it
   # is cheap instead: a few seconds of npm.
   #
   # `--no-dependencies`: the extension is one esbuild bundle that already holds
@@ -546,6 +649,44 @@ jobs:
             exit 1
           fi
 
+  # The sound service against a real server of its own (RFC-0083 §19). Arch
+  # Linux packages WirePlumber 0.5, whose profiles leave the hardware out,
+  # whereas ubuntu-latest has 0.4: there these tests skip themselves.
+  audio:
+    name: Audio (Arch Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: archlinux:latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # And a font: two of the tests draw the slider, and the image has none.
+      - name: Install PipeWire
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git pkgconf rustup pipewire pipewire-audio pipewire-pulse wireplumber \
+            fontconfig ttf-dejavu
+          pacman -Q pipewire wireplumber
+
+      - name: Install the toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-all-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: audio
+
+      - name: Test the sound service
+        env:
+          # A test that finds no server fails here instead of skipping itself.
+          BYARD_AUDIO_REQUIRE_SERVER: "1"
+        run: |
+          cargo test --locked -p byard-desktop --lib audio:: -- --nocapture
+
   # One check that is green only when every job above is, for branch
   # protection to require. Requiring the jobs one by one means editing the
   # protection each time a job is added, split or renamed, and a job left off
@@ -553,7 +694,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [check, lint, budgets, vscode, webview]
+    needs: [check, lint, size, benchmarks, vscode, webview, audio]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

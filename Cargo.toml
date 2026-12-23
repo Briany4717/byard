@@ -24,7 +24,12 @@ members = [
     "crates/byard-shared",
     # RFC-0082: a byld program on a canvas in a browser tab.
     "crates/byard-web",
+    # RFC-0083 §10: the D-Bus client, for Linux; empty elsewhere.
+    "crates/byard-dbus",
     "crates/byard-webview",
+    # RFC-0083: what a shell asks of the desktop, as controllers. Only the
+    # `byard` command and a program that names it link it.
+    "crates/byard-desktop",
     # RFC-0077: the inspect protocol, shared by the server and its clients,
     # and the server a running app inspects itself through.
     "crates/byard-inspect-protocol",
@@ -43,6 +48,7 @@ members = [
     "examples/aura_weather",
     "examples/inventory",
     "examples/platform_view_probe",
+    "examples/wayland",
     "examples/web_shell",
     "examples/plan",
     "examples/pulse",
@@ -69,6 +75,8 @@ rust-version = "1.86"
 # workspace entry that leaves them on (an error up to cargo 1.98).
 byard-cli      = { path = "crates/byard-cli", version = "0.2.0-beta.1", default-features = false }
 byard-compiler = { path = "crates/byard-compiler", version = "0.2.0-beta.1" }
+byard-dbus     = { path = "crates/byard-dbus", version = "0.2.0-beta.1" }
+byard-desktop  = { path = "crates/byard-desktop", version = "0.2.0-beta.1" }
 byard-core     = { path = "crates/byard-core", version = "0.2.0-beta.1" }
 byard-macro    = { path = "crates/byard-macro", version = "0.2.0-beta.1" }
 byard-platform = { path = "crates/byard-platform", version = "0.2.0-beta.1" }
@@ -137,16 +145,23 @@ missing_errors_doc      = "allow"
 [profile.dev.package."*"]
 opt-level = 2
 
-# Optimize the interpreter as one unit so LLVM can share code across the
-# expression and collection paths linked into each application.
-[profile.release.package.byard-compiler]
+# A program that ships is optimized as a whole: every crate is one unit, and the
+# linker sees all of them at once, drops what nothing reaches and inlines
+# across them. Aura Weather is 18% smaller for it, and takes a minute or two more
+# to build. One unit per crate is smaller than sixteen, and links faster too.
+[profile.release]
+lto = "fat"
 codegen-units = 1
+
+# A benchmark is compared with the same one at another commit, never with a
+# program that ships, so it does without: there are eight of them to link.
+[profile.bench]
+lto = false
+codegen-units = 16
 
 # The module a page downloads (RFC-0082 §3), so size counts as much as speed.
 # There is nothing to unwind to on `wasm32`.
 [profile.web]
 inherits = "release"
-lto = "fat"
-codegen-units = 1
 panic = "abort"
 strip = true

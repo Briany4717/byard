@@ -66,12 +66,14 @@ fn rewrite(manifest: &Manifest, from: Edition) -> Result<Vec<(PathBuf, String)>,
             .unwrap_or(&manifest.project_root)
             .to_path_buf()
     };
+    let controllers =
+        byard_project::controllers::load(&manifest.project_root).map_err(|e| e.to_string())?;
     let mut changed = Vec::new();
     let mut failed = Vec::new();
     for file in byd_files_under(&dir).map_err(|e| e.to_string())? {
         let source =
             std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        match from.migrate(&source) {
+        match from.migrate_with_controllers(&source, &controllers) {
             Ok(Some(next)) => changed.push((file, next)),
             Ok(None) => {}
             Err(e) => failed.push(format!("{}:{e}", file.display())),

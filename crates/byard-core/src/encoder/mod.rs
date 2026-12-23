@@ -2419,10 +2419,17 @@ impl EncoderSubsystem {
             let handle = io.handle.clone();
             let tx = io.tx.clone();
             for t in textures {
-                self.texture_cache.ensure(&handle, &tx, &t.src);
+                self.texture_cache.ensure(
+                    &handle,
+                    &tx,
+                    &crate::imaging::source::key(&t.src, t.rect, self.t.scale_factor),
+                );
             }
         } else {
             for t in textures {
+                if crate::imaging::source::handles(&t.src) {
+                    continue;
+                }
                 // Already resident: uploaded by the host, as a platform view's
                 // snapshot is, so there is no file to decode.
                 if self.texture_cache.mark_used(&t.src) {
@@ -2601,6 +2608,19 @@ impl EncoderSubsystem {
     pub fn reload_image(&mut self, changed: &std::path::Path) {
         if let Some(io) = &self.io {
             self.texture_cache.reload(&io.handle, &io.tx, changed);
+        }
+    }
+
+    /// Prepare extension pictures for a single offscreen shot without a relay.
+    /// Live windows queue their decodes automatically and never wait for them.
+    pub async fn prepare_pictures(&mut self, textures: &[crate::frame::TextureSampler]) {
+        for texture in textures {
+            let key = crate::imaging::source::key(&texture.src, texture.rect, self.t.scale_factor);
+            if let std::borrow::Cow::Owned(key) = key
+                && !self.texture_cache.mark_used(&key)
+            {
+                self.apply_decoded(texture_sampler::picture(key).await);
+            }
         }
     }
 

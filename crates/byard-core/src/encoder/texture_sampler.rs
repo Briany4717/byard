@@ -295,6 +295,15 @@ impl TextureCache {
     /// once they all have been.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
+        // Failed dynamic sources have no texture bytes for the budget to
+        // evict. Bound stale misses as a launcher changes themes or rows.
+        if self.entries.len() > 1024 && self.frame % EVICT_AFTER_IDLE_FRAMES == 0 {
+            self.entries.retain(|key, slot| {
+                !matches!(slot.state, TextureState::Failed)
+                    || self.frame.saturating_sub(slot.last_used) < EVICT_AFTER_IDLE_FRAMES
+                    || !crate::imaging::source::custom(key)
+            });
+        }
     }
 
     /// Requests `src` without blocking: if unseen, inserts a `Pending` marker
@@ -543,6 +552,14 @@ impl TextureCache {
             Some(TextureState::Ready(entry) | TextureState::Reloading(entry)) => Some(entry),
             _ => None,
         }
+    }
+}
+
+pub(super) async fn picture(key: String) -> DecodedImage {
+    let (src, image) = crate::imaging::picture(key).await;
+    DecodedImage {
+        src,
+        result: image.map(into_rgba),
     }
 }
 
@@ -820,6 +837,7 @@ pub(crate) async fn build_pipeline_with_cache(
 pub struct StagedImage {
     /// Index into the caller's `textures` slice.
     pub index: usize,
+    scale: f32,
     /// Content-clip scissor (RFC-0005), resolved at staging time.
     pub scissor: super::Scissor,
     /// This image's single-instance region in the arena.
@@ -843,7 +861,7 @@ pub fn stage(
     ctx: super::ClipCtx<'_>,
 ) {
     for (i, t) in textures.iter().enumerate() {
-        let Some(entry) = cache.get(&t.src) else {
+        let Some(entry) = cache.get(&crate::imaging::source::key(&t.src, t.rect, ctx.scale)) else {
             continue;
         };
         // Content clip (RFC-0005): scissor this image to its ScrollView
@@ -867,6 +885,7 @@ pub fn stage(
         let region = arena.push_vertex(std::slice::from_ref(&instance));
         out.push(StagedImage {
             index: i,
+            scale: ctx.scale,
             scissor,
             region,
         });
@@ -896,7 +915,10 @@ pub fn draw(
     for image in staged {
         // `cache.get` succeeded during staging and the cache is not mutated
         // between the two passes, so this lookup cannot fail.
-        let Some(entry) = textures.get(image.index).and_then(|t| cache.get(&t.src)) else {
+        let Some(entry) = textures
+            .get(image.index)
+            .and_then(|t| cache.get(&crate::imaging::source::key(&t.src, t.rect, image.scale)))
+        else {
             continue;
         };
         let (sx, sy, sw, sh) = image.scissor;

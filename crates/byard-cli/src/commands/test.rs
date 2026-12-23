@@ -10,6 +10,7 @@ use toml::{Table, Value};
 
 use byard_compiler::parser::ast::ViewDecl;
 use byard_compiler::preview::Preview;
+use byard_desktop::scene::Expected;
 
 use super::shot::{Gpu, Key, Project, Scene, SceneOptions, Step};
 use crate::style;
@@ -22,6 +23,8 @@ pub struct TestArgs<'a> {
     pub filter: Option<&'a str>,
     /// Where to write each test's final picture, if anywhere.
     pub shots: Option<&'a Path>,
+    /// The scene of the tests that name none (RFC-0083 §15).
+    pub desktop: Option<&'a str>,
 }
 
 /// Where a pointer step goes: a point, or the node whose line contains a text.
@@ -89,6 +92,17 @@ enum TestStep {
         view: String,
         calls: Vec<String>,
     },
+    /// Have the services of the desktop say something else (RFC-0083 §15).
+    Desktop(serde_json::Value),
+    /// Assert the calls that were made to them, in order.
+    ExpectCalls(Vec<Expected>),
+}
+
+impl TestStep {
+    /// Whether it is about the desktop a test runs in.
+    const fn is_of_the_desktop(&self) -> bool {
+        matches!(self, Self::Desktop(_) | Self::ExpectCalls(_))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +121,9 @@ struct Test {
     dark: Option<bool>,
     at: u32,
     now: Option<String>,
+    /// The desktop it runs in: `sample`, or a file by its path from the
+    /// project's directory (RFC-0083 §15).
+    desktop: Option<String>,
     steps: Vec<TestStep>,
     /// Checked after the last step and `at`.
     last: Check,
@@ -119,7 +136,7 @@ impl Test {
 }
 
 const FILE_KEYS: &[&str] = &[
-    "view", "preview", "size", "screens", "scheme", "at", "now", "test",
+    "view", "preview", "size", "screens", "scheme", "at", "now", "desktop", "test",
 ];
 const TEST_KEYS: &[&str] = &[
     "name",
@@ -130,6 +147,7 @@ const TEST_KEYS: &[&str] = &[
     "scheme",
     "at",
     "now",
+    "desktop",
     "steps",
     "expect",
     "exact",
@@ -152,7 +170,7 @@ const ACT_KEYS: &[&str] = &[
     "smart_zoom",
     "answer_dialog",
 ];
-const VIEW_KEYS: &[&str] = &["emit", "expect_commands"];
+const VIEW_KEYS: &[&str] = &["emit", "expect_commands", "desktop", "expect_calls"];
 const CHECK_KEYS: &[&str] = &["expect", "exact", "not", "not_exact"];
 
 fn unknown_key(key: &str, allowed: &[&str]) -> String {
@@ -385,8 +403,8 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
         ([], [], false) => Err("an empty step".into()),
         ([_], [], true) | ([_, _, ..], _, _) | (_, [_, _, ..], _) | ([_], [_], _) => Err(
             "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, \
-             pinch, rotate, swipe, smart_zoom, answer_dialog, emit, expect_commands, or checks \
-             (expect, exact, not, not_exact)"
+             pinch, rotate, swipe, smart_zoom, answer_dialog, emit, expect_commands, desktop, \
+             expect_calls, or checks (expect, exact, not, not_exact)"
                 .into(),
         ),
         ([act], [], false) => {
@@ -429,6 +447,15 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
             let (view, calls) = expect_commands_of(&t["expect_commands"])?;
             Ok(TestStep::ExpectCommands { view, calls })
         }
+        ([], ["desktop"], false) => serde_json::to_value(&t["desktop"])
+            .map(TestStep::Desktop)
+            .map_err(|e| format!("`desktop`: {e}")),
+        ([], ["expect_calls"], false) => strings_of(&t["expect_calls"], "expect_calls")?
+            .iter()
+            .map(|call| Expected::parse(call))
+            .collect::<Result<_, _>>()
+            .map(TestStep::ExpectCalls)
+            .map_err(|e| format!("`expect_calls`: {e}")),
         _ => Err("a step does one thing".into()),
     }
 }
@@ -520,7 +547,9 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
     }
     // The file's own defaults, which a test overrides key by key.
     let mut base = Table::new();
-    for k in ["view", "preview", "size", "screens", "scheme", "at", "now"] {
+    for k in [
+        "view", "preview", "size", "screens", "scheme", "at", "now", "desktop",
+    ] {
         if let Some(v) = table.get(k) {
             base.insert(k.into(), v.clone());
         }
@@ -572,6 +601,7 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
             dark: None,
             at: 0,
             now: None,
+            desktop: None,
             steps: Vec::new(),
             last: Check::default(),
         };
@@ -633,6 +663,10 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
             case.now = Some(string_of(v, "now")?);
             Ok(())
         }));
+        field(pick("desktop").map_or(Ok(()), |v| {
+            case.desktop = Some(string_of(v, "desktop")?);
+            Ok(())
+        }));
         field(check_of(t).map(|c| case.last = c));
         match t.get("steps") {
             None => {}
@@ -654,8 +688,8 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
             && case.last.is_empty()
             && !case.steps.iter().any(|s| match s {
                 TestStep::Check(c) => !c.is_empty(),
-                TestStep::ExpectCommands { .. } => true,
-                TestStep::Act(_) | TestStep::Emit { .. } => false,
+                TestStep::ExpectCommands { .. } | TestStep::ExpectCalls(_) => true,
+                TestStep::Act(_) | TestStep::Emit { .. } | TestStep::Desktop(_) => false,
             })
         {
             err(
@@ -896,9 +930,47 @@ fn start_of<'p>(project: &'p Project, test: &Test) -> Result<Start<'p>, String> 
     })
 }
 
+/// The desktop `test` runs in: the one it names, or else the command line's.
+/// One of its own, since what a test says and calls is no other's.
+fn desktop_of(
+    project: &Project,
+    test: &Test,
+    given: Option<&str>,
+) -> Result<Option<byard_desktop::Scene>, String> {
+    match (&test.desktop, given) {
+        (Some(name), _) => project.desktop(name, project.root()).map(Some),
+        (None, Some(name)) => project.desktop(name, Path::new("")).map(Some),
+        (None, None) if test.steps.iter().any(TestStep::is_of_the_desktop) => Err(
+            "`desktop` and `expect_calls` steps are about the desktop the test runs in: name one, \
+             as in `desktop = \"sample\"`"
+                .into(),
+        ),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Whether the test's desktop is there and can say what the steps have it say.
+fn check_desktop(project: &Project, test: &Test, given: Option<&str>) -> Result<(), String> {
+    let Some(desktop) = desktop_of(project, test, given)? else {
+        return Ok(());
+    };
+    for (i, step) in test.steps.iter().enumerate() {
+        if let TestStep::Desktop(says) = step {
+            desktop
+                .say(says)
+                .map_err(|e| format!("step {}: `desktop`: {e}", i + 1))?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs one test. `Ok` carries the scene, for its picture.
 #[allow(clippy::too_many_lines)]
-fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) {
+fn run_test(
+    project: &Project,
+    test: &Test,
+    desktop: Option<&str>,
+) -> (Option<Failure>, Option<Scene>) {
     let Start {
         view,
         preview,
@@ -906,6 +978,19 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
         dark,
     } = match start_of(project, test) {
         Ok(start) => start,
+        Err(e) => {
+            return (
+                Some(Failure {
+                    at: "starting".to_string(),
+                    reasons: vec![e],
+                    tree: String::new(),
+                }),
+                None,
+            );
+        }
+    };
+    let desktop = match desktop_of(project, test, desktop) {
+        Ok(desktop) => desktop,
         Err(e) => {
             return (
                 Some(Failure {
@@ -932,6 +1017,7 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
                 .any(|s| matches!(s, TestStep::Act(Act::AnswerDialog(_))))
                 .then(byard_core::cap::system::DialogAnswers::new),
             preview,
+            desktop: desktop.as_ref().map(byard_desktop::Scene::shared),
         },
     ) {
         Ok(scene) => scene,
@@ -1012,6 +1098,28 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
                         )],
                     )),
                 };
+                prev = Some(desc);
+                failed
+            }
+            TestStep::Desktop(says) => {
+                let desc = "the desktop changed".to_string();
+                let said = desktop.as_ref().map_or(Ok(()), |desktop| desktop.say(says));
+                scene.hear_desktop();
+                scene.apply(&Step::Wait(1));
+                let failed = said
+                    .err()
+                    .map(|e| (format!("step {} ({desc}) could not run", i + 1), vec![e]));
+                prev = Some(desc);
+                failed
+            }
+            TestStep::ExpectCalls(calls) => {
+                let made = desktop
+                    .as_ref()
+                    .map_or(Ok(()), |desktop| desktop.was_called(calls));
+                let desc = "expect_calls".to_string();
+                let failed = made
+                    .err()
+                    .map(|e| (format!("step {} ({desc})", i + 1), vec![e]));
                 prev = Some(desc);
                 failed
             }
@@ -1096,7 +1204,7 @@ fn scenario_files(root: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Every test of the project's scenario files, or all the mistakes in them.
-fn load_tests(project: &Project) -> Result<Vec<Test>, String> {
+fn load_tests(project: &Project, desktop: Option<&str>) -> Result<Vec<Test>, String> {
     let mut tests = Vec::new();
     let mut errors = Vec::new();
     for file in scenario_files(project.root())? {
@@ -1113,7 +1221,8 @@ fn load_tests(project: &Project) -> Result<Vec<Test>, String> {
         }
     }
     for t in &tests {
-        if let Err(e) = start_of(project, t) {
+        let ready = start_of(project, t).and_then(|_| check_desktop(project, t, desktop));
+        if let Err(e) = ready {
             errors.push(format!("{}.toml: test \"{}\": {e}", t.file, t.name));
         }
     }
@@ -1162,7 +1271,7 @@ pub fn run(args: &TestArgs<'_>) -> Result<(), String> {
         );
     }
     let project = Project::load(args.path, "test")?;
-    let mut tests = load_tests(&project)?;
+    let mut tests = load_tests(&project, args.desktop)?;
     let total = tests.len();
     if let Some(f) = args.filter {
         tests.retain(|t| t.id().contains(f));
@@ -1185,7 +1294,7 @@ pub fn run(args: &TestArgs<'_>) -> Result<(), String> {
     let mut failures: Vec<(String, Failure)> = Vec::new();
     let mut passed = 0_usize;
     for test in &tests {
-        let (outcome, scene) = run_test(&project, test);
+        let (outcome, scene) = run_test(&project, test, args.desktop);
         println!(
             "test {} ... {}",
             test.id(),

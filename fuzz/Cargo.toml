@@ -1,7 +1,8 @@
-# The fuzz targets of byld, run by `cargo fuzz` on nightly (the `fuzz` workflow
-# runs them every night). A workspace of its own, so the main one never needs
-# nightly or libFuzzer; its tests run the same targets on stable over the seeds
-# (crates/byard-cli/tests/it/fuzz_targets.rs).
+# The fuzz targets of byld, and of what other programs send Byard, run by
+# `cargo fuzz` on nightly (the `fuzz` workflow runs them every night). A
+# workspace of its own, so the main one never needs nightly or libFuzzer; its
+# tests run the same targets on stable over the seeds
+# (crates/byard-cli/tests/it/fuzz_targets.rs, crates/byard-dbus/tests/it/fuzzed.rs).
 [package]
 name = "byld-fuzz"
 version = "0.0.0"
@@ -16,6 +17,9 @@ libfuzzer-sys = "0.4"
 byard-compiler = { path = "../crates/byard-compiler" }
 byard-core = { path = "../crates/byard-core" }
 byard-project = { path = "../crates/byard-project" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+byard-dbus = { path = "../crates/byard-dbus", features = ["testing"] }
 
 [workspace]
 members = ["."]
@@ -44,6 +48,27 @@ bench = false
 [[bin]]
 name = "run"
 path = "fuzz_targets/run.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbus"
+path = "fuzz_targets/dbus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markup"
+path = "fuzz_targets/markup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "picture"
+path = "fuzz_targets/picture.rs"
 test = false
 doc = false
 bench = false

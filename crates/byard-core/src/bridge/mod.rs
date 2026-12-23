@@ -20,15 +20,20 @@ pub mod contract;
 pub mod inspect;
 mod order;
 mod stream;
+mod strict;
+mod subscription;
+pub use strict::{Cross, Message, fits};
 mod values;
 
 pub use arguments::{Arguments, HostValueError, failure, reply};
-use contract::{Descriptor, TypeRef};
+use contract::{Descriptor, MethodRef, TypeRef};
 pub use inspect::{FieldsWriter, InspectFields, InspectValue, ValueWriter};
 pub use stream::{
-    BoxStream, Feed, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
+    BoxStream, Feed, ItemGuard, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
     StreamItem, feed, next_item,
 };
+#[doc(hidden)]
+pub use stream::{feed_boxed, refused_stream};
 #[doc(hidden)]
 pub use values::{case_of, not_a_case};
 
@@ -270,7 +275,7 @@ impl FromHostValue for f64 {
 /// geometry is `f32` because the GPU's is. Narrowing here, once, is what keeps
 /// every native view from writing the same cast (RFC-0039).
 impl FromHostValue for f32 {
-    const HOST_TYPE: TypeRef = TypeRef::Float;
+    const HOST_TYPE: TypeRef = TypeRef::Float32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn from_host(value: HostValue) -> Self {
         match value {
@@ -430,6 +435,16 @@ impl<T: IntoHostValue> IntoHostValue for Vec<T> {
     }
 }
 
+/// A controller that says what it offers without being made (RFC-0080 §2).
+///
+/// `#[byard_controller]` writes it, and [`Controller::descriptor`] gives the
+/// same. A program that checks calls and runs none, as an editor does, names
+/// this constant and links nothing of what the methods do.
+pub trait Described {
+    /// What it offers.
+    const DESCRIPTOR: &'static Descriptor;
+}
+
 /// A Rust struct exposed to `byld` as an ambient, async-dispatchable service
 /// (RFC-0028 §2). `#[byard_controller]` generates the implementation; apps may
 /// also implement it by hand. Object-safe so the registry can hold
@@ -498,6 +513,14 @@ pub trait Controller: Send + Sync {
         None
     }
 
+    /// What to hold until `item`, which a stream of `method` has just given,
+    /// is over: see [`ItemGuard`]. Asked right after the item is made and
+    /// before the stream is polled again. `None`, the default, for a stream
+    /// that does not need to know.
+    fn follow_item(&self, _method: &str, _item: &HostValue) -> Option<ItemGuard> {
+        None
+    }
+
     /// Whether a call of `method` still running when its scope unmounts must
     /// run to its end (RFC-0070 §2). By default it is cancelled with the
     /// scope; answer `true` for a write that must not be cut short, marked
@@ -514,6 +537,11 @@ pub trait Controller: Send + Sync {
     /// for one that only reads, marked `#[byard(read)]`.
     fn abandoned_on_exit(&self, _method: &str) -> bool {
         false
+    }
+
+    /// Maximum running time, starting when the method gets its turn.
+    fn deadline(&self, _method: &str) -> Option<std::time::Duration> {
+        None
     }
 
     /// Writes the controller's fields for an inspect tool (RFC-0077 Q4). By
@@ -775,6 +803,14 @@ impl Dispatcher {
         self.tx.wake_hub()
     }
 
+    /// Hands the program an answer that no call of this one gives: a
+    /// [`ControllerReply`] or a [`StreamItem`] of whatever stands in for a
+    /// controller. It arrives as those of the pool do.
+    pub fn deliver(&self, answer: crate::relay::IoResult) {
+        // Nobody is left to hear it when the program is ending.
+        let _ = self.tx.send(answer);
+    }
+
     /// Arms a timer that delivers a [`TimerTick`] for `continuation_id`
     /// (RFC-0029 §5), repeating every `dur_ms` when `every`, or once after it.
     ///
@@ -849,6 +885,68 @@ impl Dispatcher {
         args: Vec<HostValue>,
         continuation_id: u64,
     ) -> CallHandle {
+        self.run_call(id, method.into(), args, continuation_id, None)
+    }
+
+    /// Place a call whose arguments were converted by [`Message::argument`].
+    /// A refusal takes the same route back as an asynchronous answer.
+    #[must_use]
+    pub fn spawn_view(
+        &self,
+        id: ControllerId,
+        method: String,
+        args: Vec<HostValue>,
+        continuation_id: u64,
+        stream: bool,
+        checked: Result<Option<&'static MethodRef>, HostValue>,
+    ) -> CallHandle {
+        let contract = match checked {
+            Ok(contract) => contract,
+            Err(error) => return self.reject(continuation_id, stream, error),
+        };
+        if let Some(m) = contract
+            && let Some(missing) = m
+                .params
+                .iter()
+                .skip(args.len())
+                .find(|p| !matches!(p.ty, TypeRef::Optional(_)))
+        {
+            return self.reject(
+                continuation_id,
+                stream,
+                arguments::refused("bad_argument", "missing argument", missing.name),
+            );
+        }
+        if stream {
+            self.run_stream(id, method, args, continuation_id, contract)
+        } else {
+            self.run_call(id, method, args, continuation_id, contract)
+        }
+    }
+
+    fn reject(&self, continuation_id: u64, stream: bool, error: HostValue) -> CallHandle {
+        if stream {
+            let _ = self.tx.send(Box::new(StreamError {
+                continuation_id,
+                error,
+            }));
+        } else {
+            let _ = self.tx.send(Box::new(ControllerReply {
+                continuation_id,
+                result: Err(error),
+            }));
+        }
+        CallHandle::detached()
+    }
+
+    fn run_call(
+        &self,
+        id: ControllerId,
+        method: String,
+        args: Vec<HostValue>,
+        continuation_id: u64,
+        contract: Option<&'static MethodRef>,
+    ) -> CallHandle {
         let Some(controller) = self.registry.get(id) else {
             // Delivered through the same channel as a real reply so the
             // failure is observed at the same place, and in the same tick
@@ -867,19 +965,23 @@ impl Dispatcher {
             }));
             return CallHandle::detached();
         };
-        let complete = controller.completes_on_unmount(method);
+        let complete = controller.completes_on_unmount(&method);
+        let deadline = controller.deadline(&method);
+        let running = match self.orders[id.0 as usize].reserve(contract.is_some()) {
+            Ok(guard) => guard,
+            Err(error) => return self.reject(continuation_id, false, error),
+        };
         let tx = self.tx.clone();
         // Counted here, not in the task: a task the pool has not started yet
         // is asked for all the same.
-        let held = (complete || !controller.abandoned_on_exit(method)).then(|| tx.hold_exit());
+        let held = (complete || !controller.abandoned_on_exit(&method)).then(|| tx.hold_exit());
         let quit = held.is_none().then(|| tx.on_exit());
         // Called here, on the logic thread, and not inside the task: tasks
         // start in whatever order the pool picks them up, so two calls made one
         // after the other could reach the controller the other way round. The
         // body of a macro-made method is in the future, so that is polled in
         // the same order.
-        let call = caught::caught(method, || controller.invoke(method, args));
-        let method = method.to_string();
+        let call = caught::caught(&method, || controller.invoke(&method, args));
         let timed = self.timed;
         let run = move |place: order::Place| async move {
             // Timed from its turn, not from when it was placed: what it waited
@@ -889,12 +991,39 @@ impl Dispatcher {
                 Ok(call) => {
                     let starting = place.turn().await;
                     let started_ns = clock();
-                    let answer = starting.begin(caught::answer(&method, call)).await;
+                    let work = starting.begin(caught::answer(&method, call));
+                    let mut work = std::pin::pin!(work);
+                    let answer = match deadline {
+                        None => work.await,
+                        Some(limit) => {
+                            let end = crate::task::Instant::now() + limit;
+                            match crate::task::timeout_at(end, work.as_mut()).await {
+                                Ok(answer) if crate::task::Instant::now() < end => answer,
+                                late => {
+                                    let _ = tx.send(Box::new(ControllerReply {
+                                        continuation_id,
+                                        result: Err(crate::cap::error(
+                                            "timed_out",
+                                            "controller deadline passed",
+                                        )),
+                                    }));
+                                    // Keep the write's place until it finishes. A blocking
+                                    // poll may already have finished past the deadline.
+                                    if complete && late.is_err() {
+                                        let _ = work.await;
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    };
                     (started_ns, answer)
                 }
                 Err(panicked) => (clock(), Err(panicked)),
             };
             let finished_ns = clock();
+            let result = strict::answer(contract, result);
+            drop(running);
             drop(held);
             let reply = ControllerReply {
                 continuation_id,
@@ -929,7 +1058,8 @@ impl Dispatcher {
     /// back as a [`StreamItem`] and ending with [`StreamEnd`] or
     /// [`StreamError`] (RFC-0070 §1).
     ///
-    /// At most [`STREAM_QUEUE`] items are queued for the logic thread; the
+    /// At most [`STREAM_QUEUE`] items are queued for the logic thread, and one of
+    /// a `latest` stream, which is the newest there is when it is sent; the
     /// task waits for the logic thread to apply one before polling again, so a
     /// fast producer cannot fill memory. A stream has its place among its
     /// controller's calls, and starts in order with them, as [`spawn_call`] says; its
@@ -946,6 +1076,17 @@ impl Dispatcher {
         args: Vec<HostValue>,
         continuation_id: u64,
     ) -> CallHandle {
+        self.run_stream(id, method, args, continuation_id, None)
+    }
+
+    fn run_stream(
+        &self,
+        id: ControllerId,
+        method: String,
+        args: Vec<HostValue>,
+        continuation_id: u64,
+        contract: Option<&'static MethodRef>,
+    ) -> CallHandle {
         let Some(controller) = self.registry.get(id) else {
             let _ = self.tx.send(Box::new(StreamError {
                 continuation_id,
@@ -961,6 +1102,10 @@ impl Dispatcher {
             }));
             return CallHandle::detached();
         };
+        let running = match self.orders[id.0 as usize].reserve(contract.is_some()) {
+            Ok(guard) => guard,
+            Err(error) => return self.reject(continuation_id, true, error),
+        };
         let tx = self.tx.clone();
         // On the logic thread, as a call's `invoke` is and for the same reason.
         // The pool's context is there all the same, for a stream made of a
@@ -975,7 +1120,7 @@ impl Dispatcher {
                 crate::cap::error("not_a_stream", &message)
             })
         });
-        let mut stream = match started {
+        let stream = match started {
             Ok(stream) => stream,
             Err(error) => {
                 let _ = tx.send(Box::new(StreamError {
@@ -985,49 +1130,20 @@ impl Dispatcher {
                 return CallHandle::detached();
             }
         };
+        let limit = controller.deadline(&method);
+        let subscription = subscription::Subscription {
+            controller: Arc::clone(&controller),
+            newest_only: controller.latest_methods().contains(&method.as_str()),
+            method,
+            stream,
+            continuation_id,
+            contract,
+            tx,
+        };
         let place = self.place(id);
         let task = self.handle.spawn(async move {
-            let mut starting = Some(place.turn().await);
-            let permits = Arc::new(tokio::sync::Semaphore::new(STREAM_QUEUE));
-            loop {
-                // One slot before the poll, so that at most STREAM_QUEUE
-                // items are waiting for the logic thread.
-                let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
-                    break;
-                };
-                let next = caught::next_item(&method, &mut stream);
-                let next = match starting.take() {
-                    Some(starting) => {
-                        let first = starting.begin(next).await;
-                        // The call after this one was woken on this thread, and
-                        // runs when it is given back.
-                        crate::task::yield_now().await;
-                        first
-                    }
-                    None => next.await,
-                };
-                match next {
-                    Some(Ok(item)) => {
-                        let message = StreamItem::with_permit(continuation_id, item, permit);
-                        if tx.send(Box::new(message)).is_err() {
-                            break;
-                        }
-                    }
-                    Some(Err(error)) => {
-                        drop(permit);
-                        let _ = tx.send(Box::new(StreamError {
-                            continuation_id,
-                            error,
-                        }));
-                        break;
-                    }
-                    None => {
-                        drop(permit);
-                        let _ = tx.send(Box::new(StreamEnd { continuation_id }));
-                        break;
-                    }
-                }
-            }
+            let _running = running;
+            subscription.run(place, limit).await;
         });
         CallHandle::aborting(task.abort_handle())
     }
@@ -1059,9 +1175,46 @@ mod tests {
             })
         }
 
+        fn deadline(&self, method: &str) -> Option<std::time::Duration> {
+            matches!(method, "late" | "save").then_some(std::time::Duration::from_millis(5))
+        }
+
+        fn completes_on_unmount(&self, method: &str) -> bool {
+            method == "save"
+        }
+
         fn abandoned_on_exit(&self, method: &str) -> bool {
             method == "read"
         }
+    }
+
+    #[test]
+    fn only_a_complete_call_finishes_after_its_deadline() {
+        let ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = ControllerRegistry::new();
+        let slow = registry.insert(Arc::new(Slow(Arc::clone(&ended))));
+        let relay = crate::relay::Relay::new().unwrap();
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let _late = dispatcher.spawn_call(slow, "late", Vec::new(), 1);
+        let _save = dispatcher.spawn_call(slow, "save", Vec::new(), 2);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut seen = Vec::new();
+        while seen.len() < 2 || ended.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < until);
+            if let Some(message) = relay.try_recv_io_result() {
+                let reply = message.downcast_ref::<ControllerReply>().unwrap();
+                assert_eq!(
+                    reply.result.as_ref().unwrap_err().field("kind"),
+                    Some(&HostValue::Str("timed_out".into()))
+                );
+                seen.push(reply.continuation_id);
+            }
+            std::thread::yield_now();
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [1, 2]);
+        drop(relay);
+        assert_eq!(ended.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[cfg(feature = "runtime-io")]
@@ -1113,7 +1266,20 @@ mod tests {
             Box::pin(async { Ok(HostValue::Unit) })
         }
 
-        fn invoke_stream(&self, _method: &str, _args: Vec<HostValue>) -> Option<BoxStream> {
+        fn deadline(&self, method: &str) -> Option<std::time::Duration> {
+            (method == "limited").then_some(std::time::Duration::from_millis(20))
+        }
+
+        fn invoke_stream(&self, method: &str, _args: Vec<HostValue>) -> Option<BoxStream> {
+            if method == "nested" {
+                return Some(Box::pin(feed(|tx| async move {
+                    for depth in [32, 33, 0] {
+                        let value =
+                            (0..depth).fold(HostValue::Unit, |v, _| HostValue::List(vec![v]));
+                        let _ = tx.send(Ok(value)).await;
+                    }
+                })));
+            }
             let every = std::time::Duration::from_millis(1);
             Some(Box::pin(Ticks(tokio::time::interval(every))))
         }
@@ -1150,6 +1316,78 @@ mod tests {
             std::thread::yield_now();
         };
         assert!(first.downcast_ref::<StreamItem>().is_some());
+    }
+
+    #[cfg(feature = "runtime-io")]
+    #[test]
+    fn only_a_checked_stream_stops_at_the_first_oversized_item() {
+        static NESTED: MethodRef = MethodRef {
+            name: "nested",
+            doc: "",
+            params: &[],
+            secret: &[],
+            answer: contract::AnswerRef::Each(TypeRef::Any),
+            err: None,
+            mode: None,
+        };
+        let mut registry = ControllerRegistry::new();
+        let clock = registry.insert(Arc::new(Clock));
+        let relay = crate::relay::Relay::new().unwrap();
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        for method in [Some(&NESTED), None] {
+            let _stream =
+                dispatcher.spawn_view(clock, "nested".into(), Vec::new(), 1, true, Ok(method));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut count = 0;
+            loop {
+                assert!(std::time::Instant::now() < until);
+                let Some(message) = relay.try_recv_io_result() else {
+                    std::thread::yield_now();
+                    continue;
+                };
+                if message.is::<StreamItem>() {
+                    count += 1;
+                    continue;
+                }
+                if method.is_some() {
+                    let error = &message.downcast_ref::<StreamError>().unwrap().error;
+                    assert_eq!(
+                        error.field("kind"),
+                        Some(&HostValue::Str("too_large".into()))
+                    );
+                    assert!(matches!(error.field("message"), Some(HostValue::Str(_))));
+                    assert_eq!(count, 1);
+                } else {
+                    assert!(message.is::<StreamEnd>());
+                    assert_eq!(count, 3);
+                }
+                break;
+            }
+        }
+    }
+
+    #[cfg(feature = "runtime-io")]
+    #[test]
+    fn a_stream_deadline_covers_all_items() {
+        let mut registry = ControllerRegistry::new();
+        let clock = registry.insert(Arc::new(Clock));
+        let relay = crate::relay::Relay::new().unwrap();
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let _ticks = dispatcher.spawn_stream(clock, "limited".into(), Vec::new(), 1);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < until);
+            if let Some(message) = relay.try_recv_io_result()
+                && let Some(error) = message.downcast_ref::<StreamError>()
+            {
+                assert_eq!(
+                    error.error.field("kind"),
+                    Some(&HostValue::Str("timed_out".into()))
+                );
+                break;
+            }
+            std::thread::yield_now();
+        }
     }
 
     #[test]

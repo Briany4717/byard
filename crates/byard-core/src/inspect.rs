@@ -399,7 +399,7 @@ impl InspectChannel {
     /// otherwise it is the one relaxed load of [`is_active`](Self::is_active).
     pub fn note_presented(&self) {
         if self.is_active() {
-            self.presented.fetch_add(1, Ordering::Relaxed);
+            self.presented.fetch_add(1, Ordering::Release);
             self.wake_server();
         }
     }
@@ -455,7 +455,7 @@ impl InspectChannel {
     /// How many frames were presented while recording was on.
     #[must_use]
     pub fn presented(&self) -> u64 {
-        self.presented.load(Ordering::Relaxed)
+        self.presented.load(Ordering::Acquire)
     }
 }
 

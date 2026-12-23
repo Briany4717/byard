@@ -336,7 +336,14 @@ pub struct SurfaceTarget {
     saved_size: (u32, u32),
     /// Estimated swapchain allocation tracked under [`crate::gpu::Kind::Swapchain`].
     swapchain: crate::gpu::Tracked<()>,
+    /// How many draws in a row found no texture to draw into.
+    missed: u8,
 }
+
+/// How many draws in a row may ask for another after finding no texture. The
+/// frame they missed can be the last one the app makes, and then nothing else
+/// asks. A surface that never gives one is not asked for ever.
+const MISSED_DRAWS: u8 = 3;
 
 impl SurfaceTarget {
     fn new(
@@ -363,7 +370,40 @@ impl SurfaceTarget {
             redraw_released: false,
             swapchain_shrunk: false,
             saved_size,
+            missed: 0,
         }
+    }
+
+    /// The texture to draw the next frame into. `None` when there is none now:
+    /// another draw is asked for, since nothing else may ask for one.
+    fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        relay: &Relay,
+    ) -> Result<Option<wgpu::SurfaceTexture>, ByardError> {
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                self.missed = 0;
+                return Ok(Some(f));
+            }
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                self.reconfigure(device);
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => {}
+            // Drawn when the window is uncovered.
+            wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err(ByardError::RenderSurface(
+                    "GPU validation error during surface texture acquire".to_string(),
+                ));
+            }
+        }
+        if self.missed < MISSED_DRAWS {
+            self.missed += 1;
+            relay.wake_renderer();
+        }
+        Ok(None)
     }
 
     /// Configures the surface with its current `config`, and counts the
@@ -1087,6 +1127,12 @@ impl Engine {
         self.relay.platform_sender()
     }
 
+    /// The pool the program's controllers run on, for work of the host's own.
+    #[must_use]
+    pub fn io_handle(&self) -> crate::task::Handle {
+        self.relay.io_handle()
+    }
+
     /// The relay handle a platform view raises its events with (RFC-0069 §2).
     #[must_use]
     pub fn input_sender(&self) -> crate::relay::InputSender {
@@ -1199,6 +1245,13 @@ impl Engine {
             reason = "both everywhere but in a page, which has no other thread"
         )]
         let device = Arc::new(device);
+        #[cfg_attr(
+            target_family = "wasm",
+            allow(
+                clippy::arc_with_non_send_sync,
+                reason = "WebGL2's queue stays on the one thread a page has"
+            )
+        )]
         let queue = Arc::new(queue);
         let config = configure_surface(&surface, &adapter, &device, width, height, transparent);
         let target_format = config
@@ -2078,6 +2131,24 @@ impl Engine {
     /// [`ByardError::RenderSurface`] if an id has no surface, and as
     /// [`render_latest`](Self::render_latest).
     pub fn render_surfaces(&mut self, ids: &[SurfaceId]) -> Result<(), ByardError> {
+        self.render_round(ids, |_| {})
+    }
+
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[doc(hidden)]
+    pub fn render_with_hook(
+        &mut self,
+        ids: &[SurfaceId],
+        hook: &mut dyn FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
+        self.render_round(ids, hook)
+    }
+
+    fn render_round(
+        &mut self,
+        ids: &[SurfaceId],
+        mut hook: impl FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
         let Some(r) = self.render.as_mut() else {
             return Ok(());
         };
@@ -2085,7 +2156,7 @@ impl Engine {
         self.presented.clear();
         let mut first_error = None;
         for &id in ids {
-            let result = self.render_one(id);
+            let result = self.render_one(id, &mut hook);
             if let Err(e) = result {
                 first_error.get_or_insert(e);
             }
@@ -2096,7 +2167,11 @@ impl Engine {
         first_error.map_or(Ok(()), Err)
     }
 
-    fn render_one(&mut self, id: SurfaceId) -> Result<(), ByardError> {
+    fn render_one(
+        &mut self,
+        id: SurfaceId,
+        hook: &mut impl FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
         let Self {
             render,
             relay,
@@ -2154,27 +2229,16 @@ impl Engine {
         // work it performs.
         let frame = {
             crate::profile_scope!("present.acquire");
-            match target.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    target.reconfigure(gpu.encoder.device());
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    return Err(ByardError::RenderSurface(
-                        "GPU validation error during surface texture acquire".to_string(),
-                    ));
-                }
+            match target.acquire(gpu.encoder.device(), relay)? {
+                Some(frame) => frame,
+                None => return Ok(()),
             }
         };
 
         upload_pending_images(gpu, relay, image_reload_rx);
 
         gpu.render_target(target.key, &frame.texture, &relay_frame)?;
+        hook(id);
         // *This* frame reached the GPU: its dirty bits have been acted on, so
         // the publish that replaces it need not carry them forward (RFC-0032
         // §R3 step 6). Named by version, because the logic thread has very

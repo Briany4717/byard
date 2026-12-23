@@ -15,6 +15,7 @@ use crate::error::{ProjectError, ResolveError};
 use crate::manifest::RegistryLocation;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Lowercase hex encoding of `bytes` (avoids a `format!`-per-byte allocation).
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
@@ -24,8 +25,9 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     })
 }
 
+use byard_compiler::CompileError;
 use byard_compiler::edition::Edition;
-use byard_compiler::resolve::{PackageProvider, ROOT_PACKAGE, SourceFile};
+use byard_compiler::resolve::{Injected, PackageProvider, ROOT_PACKAGE, SourceFile};
 use sha2::{Digest, Sha256};
 
 use crate::manifest::{DepSource, Dependency, GitRef, Manifest, parse_dependencies, parse_edition};
@@ -1156,6 +1158,12 @@ pub struct FsProvider {
     project_deps: Vec<Dependency>,
     /// The lockfile, when present, used to verify fetched content (D-I).
     lock: Option<Lockfile>,
+    /// The project's desktop services (RFC-0083 §3).
+    desktop: Option<Arc<crate::desktop::DesktopConfig>>,
+    /// Whether the project may have controllers no file describes.
+    has_rust: bool,
+    /// What each package may inject, in the resolution that is under way.
+    grants: crate::desktop::Grants,
 }
 
 impl FsProvider {
@@ -1170,6 +1178,13 @@ impl FsProvider {
             broken_controller: None,
             project_deps: manifest.dependencies.clone(),
             lock,
+            desktop: manifest.desktop.as_ref().map(Arc::clone),
+            has_rust: manifest.single_file
+                || manifest
+                    .project_root
+                    .ancestors()
+                    .any(|dir| dir.join("Cargo.toml").exists()),
+            grants: crate::desktop::Grants::default(),
         }
     }
 
@@ -1237,11 +1252,22 @@ impl PackageProvider for FsProvider {
                 .get(package)
                 .ok_or_else(|| format!("missing package {package}"))?
         };
-        crate::controllers::load(root).map_err(|error| {
+        let mut described = crate::controllers::load(root).map_err(|error| {
             let message = error.to_string();
             self.broken_controller.get_or_insert(error);
             message
-        })
+        })?;
+        if let Some(linked) = crate::desktop::linking() {
+            (linked.describe)(self, package, &mut described);
+        }
+        Ok(described)
+    }
+
+    fn check_services(&mut self, injected: &[Injected<'_>]) -> Vec<CompileError> {
+        match crate::desktop::linking() {
+            Some(linked) => (linked.check)(self, injected),
+            None => crate::desktop::check_unlinked(self.desktop.as_deref()),
+        }
     }
 
     fn declarations(&self) -> &[crate::manifest::ViewDeclaration] {
@@ -1261,6 +1287,59 @@ impl PackageProvider for FsProvider {
 }
 
 impl FsProvider {
+    /// Adds to `described`, the controllers `package` has of its own, the
+    /// services it was given. The project is asked about before its packages.
+    pub(crate) fn describe_services(
+        &mut self,
+        package: &str,
+        described: &mut byard_compiler::resolve::Controllers,
+    ) {
+        if package == ROOT_PACKAGE {
+            self.grants = self.grant();
+        }
+        self.grants.describe(package, described);
+    }
+
+    /// What is wrong with the services the manifests name and the views inject,
+    /// in a program that links some.
+    pub(crate) fn check_linked_services(&self, injected: &[Injected<'_>]) -> Vec<CompileError> {
+        let is_service = |inject: &Injected<'_>| crate::desktop::service(inject.name).is_some();
+        if !self.names_services() && !injected.iter().any(is_service) {
+            return Vec::new();
+        }
+        let lines = self.lines();
+        let project = crate::desktop::Project {
+            desktop: self.desktop.as_deref(),
+            has_rust: self.has_rust,
+            grants: &self.grants,
+            lines: &lines,
+        };
+        project.check(injected)
+    }
+
+    /// Whether a manifest of the project says anything about a service.
+    fn names_services(&self) -> bool {
+        self.desktop.is_some() || self.project_deps.iter().any(|dep| !dep.services.is_empty())
+    }
+
+    /// What each package may inject.
+    fn grant(&self) -> crate::desktop::Grants {
+        match &self.desktop {
+            Some(desktop) => crate::desktop::Grants::new(&desktop.services, &self.lines()),
+            // Nobody has what the project does not.
+            None => crate::desktop::Grants::default(),
+        }
+    }
+
+    /// The dependencies of the project and of every package it uses, the
+    /// project's first. A manifest that cannot be read was told of already.
+    fn lines(&self) -> Vec<(&str, Vec<Dependency>)> {
+        std::iter::once(ROOT_PACKAGE)
+            .chain(self.roots.keys().map(String::as_str))
+            .filter_map(|package| Some((package, self.deps_of(package).ok()?.1)))
+            .collect()
+    }
+
     /// The `.byd` files of `package`, requested by `dependent`.
     fn files_of(
         &mut self,
@@ -1500,6 +1579,7 @@ mod tests {
             dependencies: vec![Dependency {
                 name: "kit".into(),
                 source: DepSource::Path(PathBuf::from("../kit")),
+                services: Vec::new(),
             }],
             single_file: false,
             library: false,
@@ -1508,6 +1588,7 @@ mod tests {
             dev: crate::manifest::DevConfig::default(),
             http: crate::manifest::HttpConfig::default(),
             system: crate::manifest::SystemConfig::default(),
+            desktop: None,
             watch_files: Vec::new(),
             native_views: Vec::new(),
             platform_views: Vec::new(),

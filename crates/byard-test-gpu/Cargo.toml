@@ -1,6 +1,6 @@
 [package]
 name = "byard-test-gpu"
-description = "One GPU device per test process, used by one test at a time."
+description = "One GPU device per test process, used by one test at a time, and resident memory without what the system adds."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

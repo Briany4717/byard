@@ -138,6 +138,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/context_and_optional
     crates/byard-cli/examples/corner_smoothing
     crates/byard-cli/examples/data_ops
+    crates/byard-cli/examples/desk_bar
     crates/byard-cli/examples/error_overlay
     crates/byard-cli/examples/font_families
     crates/byard-cli/examples/frosted_glass
@@ -150,12 +151,14 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/incremental
     crates/byard-cli/examples/interaction_styles
     crates/byard-cli/examples/keyboard_focus
+    crates/byard-cli/examples/launcher
     crates/byard-cli/examples/layout_and_text
     crates/byard-cli/examples/layout_motion
     crates/byard-cli/examples/list_animations
     crates/byard-cli/examples/looping_animations
     crates/byard-cli/examples/modal_dialog
     crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/notifications
     crates/byard-cli/examples/number_input
     crates/byard-cli/examples/on_change
     crates/byard-cli/examples/organic_fusion
@@ -202,6 +205,19 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/data-and-io.md#late-answers
     docs/guide/src/data-and-io.md#store
     docs/guide/src/data-and-io.md#system
+    docs/guide/src/desktop.md#audio
+    docs/guide/src/desktop.md#bluetooth
+    docs/guide/src/desktop.md#commands
+    docs/guide/src/desktop.md#desktop-services
+    docs/guide/src/desktop.md#files
+    docs/guide/src/desktop.md#media
+    docs/guide/src/desktop.md#network
+    docs/guide/src/desktop.md#notifications
+    docs/guide/src/desktop.md#one-state-for-every-screen
+    docs/guide/src/desktop.md#power
+    docs/guide/src/desktop.md#processes
+    docs/guide/src/desktop.md#processes-2
+    docs/guide/src/desktop.md#sockets
     docs/guide/src/language-reference.md#previews
     docs/guide/src/language-reference.md#stores
     docs/guide/src/language-reference.md#stores-2

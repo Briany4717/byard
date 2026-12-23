@@ -90,6 +90,9 @@ pub(crate) type Pixels = Bytes;
 /// What an `Image` draws: the file `src`, read on the runtime this is polled
 /// on and decoded on the decode threads, or why it cannot be drawn.
 pub(crate) async fn load(src: String) -> Result<DecodedImage, String> {
+    if source::custom(&src) {
+        return picture(src).await.1;
+    }
     let read = tokio::task::spawn_blocking(move || std::fs::read(src)).await;
     let encoded = read
         .map_err(|e| e.to_string())?
@@ -161,4 +164,21 @@ pub fn trim_pool() {
     if let Some(d) = decoder::global() {
         d.pool().trim_all();
     }
+}
+
+pub mod source;
+
+pub(crate) async fn picture(key: String) -> (String, Result<DecodedImage, String>) {
+    let Some(decoder) = decoder::global() else {
+        return (key, Err(DecodeError::Unsupported.to_string()));
+    };
+    let key = std::sync::Arc::new(key);
+    let result = decoder
+        .submit(decoder::Input::Picture(std::sync::Arc::clone(&key)))
+        .await;
+    // The worker releases its reference before sending the reply.
+    let Ok(key) = std::sync::Arc::try_unwrap(key) else {
+        unreachable!("the decoder has returned the key")
+    };
+    (key, result.map_err(|e| e.to_string()))
 }

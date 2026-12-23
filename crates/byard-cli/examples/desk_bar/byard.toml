@@ -1,0 +1,23 @@
+[project]
+name = "desk_bar"
+entry = "src/main.byd"
+icon = "../../../../logo.png"
+edition = "2027"
+
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"
+
+# What the bar has of the desktop. A view that injects any other service does not
+# check, and a call outside these lists ends with `denied`.
+[desktop]
+services = ["Clock", "Commands", "Files", "Processes"]
+
+[desktop.files]
+read = ["bar.json", "state.json"]
+write = ["state.json"]
+
+[desktop.processes]
+allow = ["git"]

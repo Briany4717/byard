@@ -45,6 +45,7 @@ Every step is a method on `App`, chained before `run`, in any order:
 | `title(…)` | The window title. Defaults to the name of the entry |
 | `size(w, h)` | The starting size in logical pixels. Defaults to 1280 by 720 |
 | `provide(controller)` | Registers a [controller](rust-controllers.md) a view can `inject` |
+| `with(extension)` | Adds what another crate offers: `byard_desktop::services()` gives the views the [desktop's services](desktop.md) that `byard.toml` declares |
 | `native_view::<V>()` | Registers a [native view](rust-native-views.md) |
 | `shader::<S>()` | Registers a shader a native view draws through |
 | `app_id(…)` | The identity this app's saved data is filed under |

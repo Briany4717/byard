@@ -133,31 +133,20 @@ fn a_frame_that_changes_nothing_sends_nothing() {
 }
 
 #[test]
-fn changes_wait_for_a_frame_to_reach_the_screen() {
-    let app = App::start("paced");
+fn an_app_that_presents_nothing_still_shows_its_changes() {
+    let app = App::start("covered");
     let mut client = app.connect(vec![Feature::Tree]);
     watch_tree(&mut client, 1);
     wait_until("recording to turn on", || app.channel.is_active());
     let dict = dictionary();
-    // Owed its first tree, the client is sent it without waiting; no frame
-    // has been presented yet.
     let _ = app.channel.publish(record(1, &dict, &[node(1, 0, "a")]));
     let _ = first_tree(&mut client, Some(1));
-    // Recorded, not presented: held.
     let _ = app.channel.publish(record(2, &dict, &[node(1, 0, "b")]));
-    client.send_raw(b"{\"t\":\"ping\"}\n").unwrap();
-    assert_eq!(
-        recv(&mut client),
-        ServerMessage::Unknown { of: "ping".into() }
-    );
-    // Presented: sent, the latest record only.
-    let _ = app.channel.publish(record(3, &dict, &[node(1, 0, "c")]));
-    app.channel.note_presented();
     let ServerMessage::Ops(ops) = recv(&mut client) else {
         panic!("ops");
     };
-    assert_eq!(ops.frame, 3);
-    assert_eq!(ops.ops, [Op::Text(1, "c".into())]);
+    assert_eq!(ops.frame, 2);
+    assert_eq!(ops.ops, [Op::Text(1, "b".into())]);
 }
 
 #[test]

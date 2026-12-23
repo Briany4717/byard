@@ -59,6 +59,13 @@ pub const STREAM_QUEUE: usize = 64;
 /// How many items a [`feed`] producer may run ahead of the pool.
 const FEED_QUEUE: usize = 64;
 
+/// Something a controller hands out with an item, to be told when the item is
+/// over: every copy is dropped once its `each` arm has run and every call the
+/// arm made, and the arms of those calls made, has answered or was cancelled.
+///
+/// A stream that the arm starts does not count, since it may have no end.
+pub type ItemGuard = std::sync::Arc<dyn Any + Send + Sync>;
+
 /// One stream item on its way from the pool to the logic thread.
 ///
 /// Sent over the relay's io-result channel as a `Box<dyn Any + Send>` and
@@ -70,6 +77,8 @@ pub struct StreamItem {
     pub continuation_id: u64,
     /// The item, already converted to the boundary type.
     pub item: HostValue,
+    /// What the controller holds until this item is over.
+    pub guard: Option<ItemGuard>,
     /// The queue slot this item occupies, released on drop.
     _permit: Option<OwnedSemaphorePermit>,
 }
@@ -82,6 +91,7 @@ impl StreamItem {
         Self {
             continuation_id,
             item,
+            guard: None,
             _permit: None,
         }
     }
@@ -91,11 +101,13 @@ impl StreamItem {
     pub(crate) fn with_permit(
         continuation_id: u64,
         item: HostValue,
+        guard: Option<ItemGuard>,
         permit: OwnedSemaphorePermit,
     ) -> Self {
         Self {
             continuation_id,
             item,
+            guard,
             _permit: Some(permit),
         }
     }
@@ -181,7 +193,7 @@ impl<T> Sender<T> {
 ///
 /// If the producer panics, the items it had sent still come out, and the poll
 /// after the last of them panics.
-pub struct Feed<T, Fut> {
+pub struct Feed<T, Fut: ?Sized> {
     rx: tokio::sync::mpsc::Receiver<T>,
     producer: Option<Pin<Box<Fut>>>,
     /// The panic that ended the producer, until every item sent before it has
@@ -192,7 +204,7 @@ pub struct Feed<T, Fut> {
 
 impl<T, Fut> Stream for Feed<T, Fut>
 where
-    Fut: Future<Output = ()>,
+    Fut: Future<Output = ()> + ?Sized,
 {
     type Item = T;
 
@@ -228,7 +240,7 @@ where
     }
 }
 
-impl<T, Fut> Unpin for Feed<T, Fut> {}
+impl<T, Fut: ?Sized> Unpin for Feed<T, Fut> {}
 
 /// Builds a stream from a closure that pushes items into it.
 ///
@@ -258,6 +270,56 @@ where
         rx,
         producer: Some(Box::pin(make(Sender { tx }))),
         panic: Mutex::new(None),
+    }
+}
+
+/// An item of a [`BoxStream`].
+type Crossing = Result<HostValue, HostValue>;
+
+/// [`feed`] for the stream a controller's method returns, which is what
+/// `#[byard_controller]` writes around each.
+///
+/// What reads the channel and runs the producer is compiled here, once, and not
+/// again for every method there is.
+#[doc(hidden)]
+pub fn feed_boxed<F, Fut>(make: F) -> BoxStream
+where
+    F: FnOnce(Sender<Crossing>) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let (tx, rx) = crossing();
+    boxed(rx, Box::pin(make(tx)))
+}
+
+fn crossing() -> (Sender<Crossing>, tokio::sync::mpsc::Receiver<Crossing>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(FEED_QUEUE);
+    (Sender { tx }, rx)
+}
+
+fn boxed(
+    rx: tokio::sync::mpsc::Receiver<Crossing>,
+    producer: super::BoxFuture<'static, ()>,
+) -> BoxStream {
+    Box::pin(Feed {
+        rx,
+        producer: Some(producer),
+        panic: Mutex::new(None),
+    })
+}
+
+/// The stream of a call that was refused: `error`, and it is over.
+#[doc(hidden)]
+pub fn refused_stream(error: HostValue) -> BoxStream {
+    Box::pin(Refused(Some(error)))
+}
+
+struct Refused(Option<HostValue>);
+
+impl Stream for Refused {
+    type Item = Crossing;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Crossing>> {
+        Poll::Ready(self.0.take().map(Err))
     }
 }
 
@@ -324,6 +386,34 @@ mod tests {
             }));
             let said = after.err().and_then(|p| p.downcast_ref::<&str>().copied());
             assert_eq!(said, Some("out of numbers"));
+        });
+    }
+
+    #[test]
+    fn the_stream_of_a_method_gives_what_was_sent_and_then_its_panic() {
+        let mut stream = feed_boxed(|tx| async move {
+            let _ = tx.send(Ok(HostValue::Int(1))).await;
+            let _ = tx.send(Err(HostValue::Int(2))).await;
+            panic!("out of numbers");
+        });
+        runtime().block_on(async {
+            assert_eq!(next_item(&mut stream).await, Some(Ok(HostValue::Int(1))));
+            assert_eq!(next_item(&mut stream).await, Some(Err(HostValue::Int(2))));
+        });
+        let after = catch_unwind(AssertUnwindSafe(|| {
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            stream.as_mut().poll_next(&mut cx)
+        }));
+        let said = after.err().and_then(|p| p.downcast_ref::<&str>().copied());
+        assert_eq!(said, Some("out of numbers"));
+    }
+
+    #[test]
+    fn the_stream_of_a_refused_call_is_its_error_alone() {
+        let mut stream = refused_stream(HostValue::Int(1));
+        runtime().block_on(async {
+            assert_eq!(next_item(&mut stream).await, Some(Err(HostValue::Int(1))));
+            assert_eq!(next_item(&mut stream).await, None);
         });
     }
 

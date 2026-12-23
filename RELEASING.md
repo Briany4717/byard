@@ -52,7 +52,7 @@ git push origin :refs/tags/v0.2.0-beta.2
 - Every crate packages and builds from its archive:
 
   ```sh
-  cargo package --locked -p byard-macro -p byard-shared -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-inspect-protocol -p byard-inspect -p byard-cli -p byard -p byld-channel -p byld-lsp
+  cargo package --locked -p byard-macro -p byard-shared -p byard-dbus -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-inspect-protocol -p byard-inspect -p byard-desktop -p byard-cli -p byard -p byld-channel -p byld-lsp
   ```
 
   CI runs the same with `--no-verify`.
@@ -77,12 +77,14 @@ resolve it:
 cargo login
 cargo publish -p byard-macro
 cargo publish -p byard-shared
+cargo publish -p byard-dbus
 cargo publish -p byard-core
 cargo publish -p byard-compiler
 cargo publish -p byard-project
 cargo publish -p byard-platform
 cargo publish -p byard-inspect-protocol
 cargo publish -p byard-inspect
+cargo publish -p byard-desktop
 cargo publish -p byard-cli
 cargo publish -p byard
 cargo publish -p byld-channel

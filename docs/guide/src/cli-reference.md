@@ -8,6 +8,8 @@ byard <COMMAND>
 |---------|------|
 | [`new`](#byard-new) | Scaffold a new project |
 | [`dev`](#byard-dev) | Open the app in a window that reloads as you save |
+| [`run`](#byard-run) | Run a project that has no Rust as a finished app |
+| [`call`](#byard-call) | Call a command of an app that is running |
 | [`check`](#byard-check) | Check the project without a window |
 | [`shot`](#byard-shot) | Draw the project to a PNG without a window |
 | [`test`](#byard-test) | Run the project's scenarios in `tests/` without a window or a GPU |
@@ -63,9 +65,41 @@ Opens the app in a window and reloads it as you save. Not available in a library
 | `--deep-link <URL>` | Delivers a URL at startup, as an operating system intent would: `--deep-link byard://item/42`. |
 | `--trace <PATH>` | Writes a Chrome Trace Event file of every frame. Open it in Perfetto, `chrome://tracing` or speedscope. |
 | `--profile` | Starts with the expanded per-scope profile block instead of the one-line status. Toggle it at run time with `Mod+Shift+P`. |
+| `--desktop <SCENE>` | Starts no [service of the desktop](desktop.md): each says what this file does, and what is called is written on the standard error. `sample` comes with Byard. The file is followed as the project's are. |
 
 While it runs, `Mod+Shift+D` shows or hides the in-window HUD. The `[dev]` table in `byard.toml` sets
 `frame_budget`, `hud` and `statusline`. See [the dev loop](dev-loop.md).
+
+## `byard run`
+
+```text
+byard run [OPTIONS] [PATH]
+```
+
+Runs a project that has no Rust of its own as a finished app: no HUD, and nothing for a tool to attach
+to. It follows the project's files as `dev` does. An edit that does not check is told on the standard
+error, and the program that was running stays. One instance of a project runs at a time: a second one
+says so and exits with status 1. Not available in a library package.
+
+| Argument or flag | |
+|------------------|-|
+| `[PATH]` | The project directory, `byard.toml` or `.byd` file. Defaults to the current project. |
+| `--replace` | Asks the instance that is running to end, waits up to 5 seconds for it, and takes its place. |
+| `--desktop <SCENE>` | As for `dev`. |
+
+## `byard call`
+
+```text
+byard call <APP> [COMMAND] [ARGUMENTS]...
+```
+
+Calls a [command](desktop.md#commands) of an app that is running, `byard call desk volume 5`, and prints
+what it answers. Without a command it lists those there are. It exits with status 1 when there is no such
+command, 2 when the app is not running and 3 when it takes more than 2 seconds.
+
+| Argument | |
+|----------|-|
+| `<APP>` | The project's name, or the `app_id` of an app with a Rust half. |
 
 ## `byard check`
 
@@ -125,6 +159,7 @@ library package.
 | `--screens <SCREENS>` | one `screen-1` of `--size` | The screens a program of windows and panels is drawn on, `NAME:WxH[@SCALE][+X+Y]` separated by commas, like `"DP-1:2560x1440@1.5, HDMI-A-1:1920x1080"`. `WxH` is the mode in device pixels, so the logical size is that divided by the scale (1707 by 960 for the first); a screen with no `+X+Y` sits right of the one before it. They are what `screens` lists. A program with no `Window` or `Panel` refuses it. |
 | `--screen <NAME>` | | The screen to draw alone, or, with `--surface`, the one whose instance of a surface made once per screen is meant. |
 | `--surface <NAME>` | | In a program of windows and panels, the surface to draw alone: its `as` name, else its namespace (a panel) or its title (a window). It is drawn at its own size, `--size` is not used, and the taps and keys are for it, in its own coordinates. A surface made once per screen needs `--screen` too. A program with no `Window` or `Panel` refuses it. |
+| `--desktop <SCENE>` | | Draws it in the [desktop a file describes](desktop.md#without-a-desktop), `sample` for the one that comes with Byard. Without it the services say nothing. |
 | `--a11y <FILE>` | | Writes the accessibility tree to a text file, one node a line. A control a screen reader could not name is marked `(unnamed)`. In a program of windows and panels, each surface starts with a `Window "title"`, `Panel "namespace" @ DP-1` or `Popup "name" @ DP-1` line and its tree is indented below it. |
 
 `--tap`, `--hold`, `--release`, `--hover`, `--drag`, `--key`, `--type`, `--wait`, `--pinch`, `--rotate`, `--swipe` and `--smart-zoom` run in the order they are written on the command line. A pinch, a
@@ -186,6 +221,7 @@ and [panels and screens](panels.md).
 |------------------|---------|-|
 | `[PATH]` | the current project | The project directory or `byard.toml`. A `.byd` file is refused. |
 | `--filter <TEXT>` | | Runs the tests whose `file::name` contains the text. A filter that matches none is an error. |
+| `--desktop <SCENE>` | | The [scene](desktop.md#without-a-desktop) of the tests that name none. |
 | `--shots <DIR>` | | Also writes each test's final picture, `<file>-<name>.png`, at scale 2 in the test's scheme. Without a GPU it says so once and skips the pictures. |
 
 ## `byard fmt`
@@ -252,7 +288,8 @@ From a CLI built in a Byard checkout, run
 byard build --aot -o ./counter examples/aot_counter
 ```
 
-The first build compiles the window host with Cargo in release mode. Build
+The first build compiles the window host with Cargo in release mode. Every build optimizes
+the program as a whole, which makes it smaller and takes a minute or two. Build
 artifacts are cached in the checkout's `target/` directory. Set `CARGO_TARGET_DIR`
 to choose another Cargo compilation cache. The checkout used to build the CLI must
 remain available during compilation. The resulting executable can run without
@@ -468,7 +505,7 @@ Native schema 8 accepts the following constructs.
   callback.
 - Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
   emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
-  `Node::Slider` and driven through `View::input(Input::...)`. Each control
+  `Node::Slider` and driven through `View::input(Input::...)`. By default a control
   requires a `bind` (or `value`) pointing to writable view state, component
   state inside a keyed `for` loop or `when` branch, a record field of writable
   state, or a component's `bind` parameter; any other target fails strictly with
@@ -481,6 +518,10 @@ Native schema 8 accepts the following constructs.
   and `color`. `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
   `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
   to `step` (or 3 decimal places without one), matching the interpreter.
+  `Toggle`, `Checkbox` and `Slider` accept `change(v)`. From edition 2027
+  this lets `value:` read an expression without writing it. A controlled
+  slider in a dynamic scope is rejected at build time.
+
   `CodeEditor`, `RadioButton` and any unsupported control attribute stop the
   build with an `error[aot]` diagnostic. The native window host reuses
   `byard_core::edit` for text field focus, typing, caret, selection, clipboard,
@@ -712,6 +753,8 @@ an error that suggests the closest one.
 | `[theme]` | Scheme, seed, colours, type, shapes, breakpoints | [Theming](theming.md) |
 | `[assets.fonts]` | Typefaces | [Theming](theming.md) |
 | `[assets.vectors]` | Icons to bake that no literal names | `byard build` above |
+| `[desktop]`, `[desktop.files]`, `[desktop.processes]`, `[desktop.sockets]` | The services of the desktop the project uses, and what they may reach | [Desktop services](desktop.md) |
+| `[desktop.notifications]` | `timeout`, `keep` and `replace`, for a shell that shows the notifications | [Desktop services](desktop.md#notifications) |
 | `[http]`, `[http.hosts]` | Where requests go | [Data and I/O](data-and-io.md) |
 | `[native_views.Name]` | Elements the Rust half draws | [Native views](rust-native-views.md) |
 | `[platform_views.Name]` | OS views the app hosts | [Platform views](rust-platform-views.md) |

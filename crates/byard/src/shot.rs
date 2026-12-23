@@ -302,7 +302,7 @@ impl App {
         let mut lost = Vec::new();
 
         if let Some(dark) = plan.system_dark {
-            announce_scheme(&mut interp, dark);
+            interp.set_system_dark(dark);
         }
         let mut trace = plan
             .trace
@@ -393,7 +393,7 @@ impl App {
     }
 
     /// The app as [`run`](App::run) would start it, without a window.
-    fn mounted(self, plan: &Shot) -> Result<Mounted, ByardError> {
+    fn mounted(mut self, plan: &Shot) -> Result<Mounted, ByardError> {
         self.check_registrations()?;
         let provided = if plan.preview.is_some() {
             None
@@ -406,12 +406,13 @@ impl App {
                 theme,
                 http,
                 system,
+                desktop,
                 assets,
                 source_map,
                 ..
             },
             previews,
-        ) = load_program_and_previews(&self.entry, provided).map_err(announced)?;
+        ) = load_program_and_previews(&self.entry, provided, None).map_err(announced)?;
         let preview = plan
             .preview
             .as_deref()
@@ -423,11 +424,15 @@ impl App {
         // A preview runs none of the app's controllers: its answers stand in
         // for them, so it gets no dispatcher.
         if preview.is_none() {
+            self.extend(&assets, desktop.as_deref())?;
             let mut registry = self.registry();
             byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
             byard_core::cap::configure_system(&mut registry, &system.open_schemes);
             let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
             interp.set_dispatcher(dispatcher);
+            if let Some(one) = self.stands_in.take() {
+                interp.use_stand_in(one.who);
+            }
         }
         interp.set_native_shared(self.shared);
         interp.set_asset_root(assets);
@@ -458,7 +463,7 @@ impl App {
         };
         let tree = interp.lower_view(root, &known);
         if !interp.errors().is_empty() {
-            let report = CompileReport::new(interp.errors().to_vec(), source_map);
+            let report = CompileReport::new(interp.take_errors(), source_map);
             return Err(announced(ByardError::compile(report)));
         }
         let faults = FaultLog {
@@ -483,20 +488,6 @@ struct Mounted {
     faults: FaultLog,
     /// The size to draw at: the app's, or the preview's.
     size: (u32, u32),
-}
-
-/// Tells the app the system's scheme, as a window would at its start.
-fn announce_scheme(interp: &mut Interpreter, dark: bool) {
-    interp.dispatch_events(&[InputEvent {
-        surface: byard_core::SurfaceId::MAIN,
-        kind: EventKind::SystemScheme,
-        pos: (0.0, 0.0),
-        delta: (0.0, 0.0),
-        payload: Some(byard_core::platform::InputPayload::Bool(dark)),
-        time_ms: 0,
-        mods: byard_core::KeyModifiers::default(),
-        ..byard_core::InputEvent::default()
-    }]);
 }
 
 /// Whether another frame could draw something this one did not: something

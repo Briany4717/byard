@@ -218,7 +218,7 @@ pub trait LogicRuntime {
 
     /// Whether another tick with nothing queued would give the frame already
     /// published, and if so how long the logic thread may sleep before it
-    /// asks again.
+    /// asks again. `Some(Duration::MAX)` waits indefinitely for a signal.
     ///
     /// Input, async results, wakes and lost textures end the sleep by
     /// themselves; the answer has to cover what the runtime learns some other
@@ -641,3 +641,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod activation;

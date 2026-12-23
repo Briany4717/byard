@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
-use crate::time::Instant;
+pub use crate::time::Instant;
 
 /// The page's event loop, which is already running: there is nothing to start
 /// and nothing to stop.
@@ -348,8 +348,20 @@ pub struct Elapsed(());
 ///
 /// [`Elapsed`] when the time ran out first.
 pub async fn timeout<F: Future>(at_most: Duration, work: F) -> Result<F::Output, Elapsed> {
+    timeout_at(Instant::now() + at_most, work).await
+}
+
+/// Waits for `work`, but not past `end`.
+///
+/// # Errors
+///
+/// [`Elapsed`] when that moment came first.
+pub async fn timeout_at<F: Future>(end: Instant, work: F) -> Result<F::Output, Elapsed> {
     let mut work = std::pin::pin!(work);
-    let mut clock = std::pin::pin!(sleep(at_most));
+    let mut clock = std::pin::pin!(Sleep {
+        at: end,
+        number: None,
+    });
     std::future::poll_fn(|cx| {
         if let Poll::Ready(output) = work.as_mut().poll(cx) {
             return Poll::Ready(Ok(output));

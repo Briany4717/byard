@@ -202,6 +202,7 @@ pub fn gate(kind: ReloadKind, pointer_pressed: bool) -> Gated {
 /// parsed results here; rapid saves coalesce so only the most recent survives,
 /// and the logic thread takes it at tick step 1.
 pub struct LatestWins<T> {
+    signal: std::sync::OnceLock<byard_core::relay::InputSender>,
     tx: crossbeam_channel::Sender<T>,
     rx: crossbeam_channel::Receiver<T>,
 }
@@ -217,7 +218,22 @@ impl<T> LatestWins<T> {
     #[must_use]
     pub fn new() -> Self {
         let (tx, rx) = crossbeam_channel::bounded(1);
-        Self { tx, rx }
+        Self {
+            tx,
+            rx,
+            signal: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Wakes the consumer after a project or asset change is queued.
+    pub fn wake_on_change(&self, sender: byard_core::relay::InputSender) {
+        let _ = self.signal.set(sender);
+    }
+
+    fn notify(&self) {
+        if let Some(sender) = self.signal.get() {
+            sender.wake_logic();
+        }
     }
 
     /// Publishes `value`, discarding any previous unconsumed value (latest-wins).
@@ -225,6 +241,7 @@ impl<T> LatestWins<T> {
     pub fn publish(&self, value: T) {
         let _ = self.rx.try_recv(); // drop the stale pending value, if any
         let _ = self.tx.try_send(value);
+        self.notify();
     }
 
     /// Whether nothing waits to be taken.
@@ -302,10 +319,10 @@ pub fn start_watcher<F>(
     files: &[std::path::PathBuf],
     channel: std::sync::Arc<LatestWins<ParsedFile>>,
     assets: crossbeam_channel::Sender<std::path::PathBuf>,
-    reparse: F,
+    mut reparse: F,
 ) -> Result<Watching, notify::Error>
 where
-    F: Fn() -> ParsedFile + Send + 'static,
+    F: FnMut() -> ParsedFile + Send + 'static,
 {
     use notify::{EventKind, RecursiveMode, Watcher};
     use std::collections::HashSet;
@@ -329,6 +346,7 @@ where
     let watched_files = Arc::clone(&files);
     let (changed_tx, changed_rx) = crossbeam_channel::unbounded::<()>();
 
+    let asset_signal = Arc::clone(&channel);
     let watcher = notify::RecommendedWatcher::new(
         move |result: notify::Result<notify::Event>| {
             let Ok(event) = result else { return };
@@ -339,14 +357,14 @@ where
                 return;
             }
             let mut source_changed = false;
-            for p in event.paths.iter().filter(|p| !is_generated(p)) {
+            for p in event.paths.into_iter().filter(|p| !is_generated(p)) {
                 let named = watched_files
                     .lock()
-                    .is_ok_and(|f| f.contains(p) || f.contains(&normal(p)));
-                if named || reparses_on(p) {
+                    .is_ok_and(|f| f.contains(&p) || f.contains(&normal(&p)));
+                if named || reparses_on(&p) {
                     source_changed = true;
                 }
-                if is_raster(p) || p.extension().is_some_and(|e| e == "svg") {
+                if is_raster(&p) || p.extension().is_some_and(|e| e == "svg") {
                     // An image or vector asset changed: hand its path to
                     // the runtime, which decodes or regenerates it in
                     // place. A disconnected receiver (runtime torn down)
@@ -354,7 +372,9 @@ where
                     // a half-written image fails its decode, and the write
                     // that finishes it is an event of its own, which decodes
                     // again while the old picture keeps drawing.
-                    let _ = assets.send(p.clone());
+                    if assets.send(p).is_ok() {
+                        asset_signal.notify();
+                    }
                 }
             }
             if source_changed {

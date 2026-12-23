@@ -1,19 +1,23 @@
 name: fuzz
 
-# The fuzz targets of byld (fuzz/), each for a quarter of an hour, every night.
+# The fuzz targets of byld, and of what Byard reads over D-Bus (fuzz/), each for
+# a quarter of an hour, every night.
 #
 # The pull request checks cannot do this: they run the same targets on stable
-# over the seeds (crates/byard-cli/tests/it/fuzz_targets.rs), which keeps them
-# compiling and passing on what is known, but finding what nobody wrote takes
-# time a pull request does not have. So this runs on its own clock, keeps the
-# corpus it grows from one night to the next, and fails, with the input that
-# panicked attached, when a target panics or hangs.
+# over the seeds (crates/byard-cli/tests/it/fuzz_targets.rs, and
+# crates/byard-dbus/tests/it/fuzzed.rs for `dbus`), which keeps them compiling
+# and passing on what is known, but finding what nobody wrote takes time a pull
+# request does not have. So this runs on its own clock, keeps the corpus it
+# grows from one night to the next, and fails, with the input that panicked
+# attached, when a target panics or hangs.
 #
 # What a failure means: some text makes the parser, the checker, the formatter
-# or the interpreter panic or hang, which the language promises never happens.
-# Download the artifact, reduce it (`cargo +nightly fuzz tmin <target> <file>`),
-# fix the cause, and add the reduced input to fuzz/regressions so the fix
-# cannot come undone.
+# or the interpreter panic or hang, which the language promises never happens;
+# or, for `dbus`, some bytes do that to the reader of messages, or are read as
+# something that cannot be written back; or, for `markup`, a text of another
+# program keeps something a view must not be given. Download the artifact,
+# reduce it (`cargo +nightly fuzz tmin <target> <file>`), fix the cause, and add
+# the reduced input to fuzz/regressions so the fix cannot come undone.
 
 on:
   schedule:
@@ -33,7 +37,7 @@ jobs:
       # One target's panic must not stop the others from running.
       fail-fast: false
       matrix:
-        target: [parse, check, format, run]
+        target: [parse, check, format, run, dbus, markup, picture]
 
     steps:
       - uses: actions/checkout@v5
@@ -66,7 +70,12 @@ jobs:
           restore-keys: fuzz-corpus-${{ matrix.target }}-
 
       - name: Write the seeds
-        run: python3 ci/fuzz-seeds.py fuzz/corpus/seeds
+        run: |
+          if [ -d "fuzz/seeds/${{ matrix.target }}" ]; then
+            mkdir -p fuzz/corpus && cp -r "fuzz/seeds/${{ matrix.target }}" fuzz/corpus/seeds
+          else
+            python3 ci/fuzz-seeds.py fuzz/corpus/seeds
+          fi
 
       - name: Fuzz
         working-directory: fuzz

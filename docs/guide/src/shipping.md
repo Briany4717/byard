@@ -8,6 +8,20 @@ with a copy of its project, so it runs where neither the sources nor the Byard t
 This is for an app with a Rust half, one that has a program of its own. See
 [the App](rust-app.md). A project that only runs under `byard dev` has no executable to ship.
 
+## A smaller program
+
+Put this in the app's `Cargo.toml`, or in the workspace's if it is part of one:
+
+```toml
+[profile.release]
+lto = "fat"
+codegen-units = 1
+```
+
+It has Rust optimize the program as a whole and leave out what nothing reaches. The Aura Weather
+example is 18% smaller for it, and a release build takes a minute or two more. `cargo run`
+and `byard dev` are as fast as before. `byard build --aot` already does it.
+
 ## Bundling
 
 Build the app, then bundle it:
@@ -218,6 +232,10 @@ Apps that declare URL schemes or file types are single-instance by default on Li
 launch forwards its arguments to the running instance over an abstract Unix socket keyed by the
 bundle id and exits, so the link or file reaches `on open` in the existing window. Set
 `single_instance = false` under `[bundle]` to opt out.
+Linux checks the effective user ID of both peers before sending or reading
+arguments. A failed check prevents forwarding. Windows starts another process
+and currently has no forwarding pipe.
+
 The forwarding is part of the opt-in `system` feature (`features = ["system"]` on `byard`); an app built
 without it starts a second window instead.
 

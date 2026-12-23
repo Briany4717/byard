@@ -283,6 +283,8 @@ impl Devices {
     fn pressed(&mut self, serial: u32, device: impl Fn(&Seat) -> bool) {
         if let Some(seat) = self.seats.iter().find(|s| device(s)) {
             self.last_press = Some((seat.proxy.clone(), serial));
+        } else {
+            self.last_press = None;
         }
     }
 
@@ -305,6 +307,18 @@ impl Shell {
             self.remove_capability(seat, capability);
         }
         self.seat.seats.retain(|s| &s.proxy != seat);
+        #[cfg(feature = "wayland")]
+        if self.door.is_some() {
+            for (_, surf) in self.surfs.iter_mut() {
+                if surf
+                    .press
+                    .as_ref()
+                    .is_some_and(|(weak, _)| weak.upgrade().as_ref() == Ok(seat))
+                {
+                    surf.press = None;
+                }
+            }
+        }
     }
 
     /// A seat gained a device.
@@ -526,6 +540,8 @@ impl Shell {
                         self.seat.pressed(serial, |s| {
                             s.pointer.as_ref().is_some_and(|p| p.pointer() == pointer)
                         });
+                        #[cfg(feature = "wayland")]
+                        self.record_press(id);
                     }
                     let ptr_button = keys::pointer_button(button);
                     if ptr_button == byard_core::PointerButton::Left
@@ -793,6 +809,10 @@ impl Shell {
             hit.origin.0 + position.0 as f32,
             hit.origin.1 + position.1 as f32,
         );
+        #[cfg(feature = "wayland")]
+        if touch.is_some() {
+            self.record_press(id);
+        }
         self.seat.touch = Some(ActiveTouch {
             finger,
             surface: id,
@@ -906,6 +926,10 @@ impl Shell {
                         self.seat.pressed(serial, |s| {
                             s.keyboard.as_ref().is_some_and(|k| &k.proxy == proxy)
                         });
+                        #[cfg(feature = "wayland")]
+                        if let Some(id) = self.seat.keyboard_focus {
+                            self.record_press(id);
+                        }
                         self.key_pressed(proxy, code);
                     }
                     WEnum::Value(KeyState::Released) => self.key_released(proxy, code),

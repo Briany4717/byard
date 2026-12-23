@@ -24,11 +24,10 @@ mod contracts;
 pub mod http;
 #[cfg(feature = "json")]
 pub mod json;
-#[cfg(any(
-    all(unix, not(target_os = "macos"), feature = "notifications"),
-    all(test, unix, feature = "notifications")
-))]
+#[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 mod linux_portal;
+#[cfg_attr(target_family = "wasm", path = "open/page.rs")]
+mod open;
 #[cfg(feature = "storage")]
 pub mod store;
 pub mod system;

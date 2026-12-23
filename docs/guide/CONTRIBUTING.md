@@ -75,6 +75,9 @@ to show them:
 
 For these, show the `byard.toml` in a `toml` block, and keep the byld block beside it.
 
+A sample can inject the [services of the desktop](src/desktop.md) (`Clock`, `Files` and the rest) as if
+`[desktop]` named them all. A reader's project has to, so show that table too.
+
 ## The book
 
 `book.toml` and `SUMMARY.md` must exist, every `.md` file under `src/` must be listed in

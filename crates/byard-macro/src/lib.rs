@@ -231,7 +231,7 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// view sees; on an `impl` block it emits `impl Controller` dispatching the
 /// block's methods that take `&self`.
 ///
-/// On the `impl` block it takes two options (RFC-0080 §2):
+/// On the `impl` block it takes these options (RFC-0080 §2):
 ///
 /// - `needs("files", "network", "processes", "devices")`: what the controller
 ///   touches outside the app. It is written in its descriptor and stops
@@ -239,12 +239,18 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `version = 2`: raised when a method comes to mean something else and its
 ///   types stay the same, as a price that is now in cents. An app whose views
 ///   were written for another version does not start.
+/// - `follow = Feed::over`: a function `(&self, method: &str, item: &HostValue)
+///   -> Option<ItemGuard>`, asked for each item a stream gives. What it returns
+///   is dropped when the view is done with the item and with the calls it made
+///   for it, so a controller can answer somebody who waits for that.
 ///
 /// On a method, `#[byard(…)]` takes `rename = "…"`, the name a view calls it by,
 /// and one of these: `complete`, a call that runs to its end when its scope
 /// unmounts; `read`, a call that changes nothing, which for now only its
 /// descriptor says; `latest`, a stream of which a view gets the newest item of
 /// each tick; `state`, a `latest` stream that sends its current value first.
+/// On a parameter, `#[byard(secret)]` marks an argument as secret so it is
+/// taken as a secret value and listed in the descriptor.
 ///
 /// `complete` cannot be used on a stream:
 ///
@@ -260,14 +266,14 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// Unknown options such as `deadline` are rejected:
+/// A deadline such as `#[byard(deadline = "30s")]` starts at the first poll. A unit is required:
 ///
 /// ```compile_fail
 /// #[derive(Clone)]
 /// struct Feed;
 /// #[byard::byard_controller]
 /// impl Feed {
-///     #[byard(deadline = "30s")]
+///     #[byard(deadline = "30")]
 ///     fn ping(&self) {}
 /// }
 /// ```
@@ -410,6 +416,7 @@ fn expand_impl(
     let mut stream_arms = Vec::new();
     let mut stream_indices: Vec<usize> = Vec::new();
     let mut latest_indices: Vec<usize> = Vec::new();
+    let mut deadlines = Vec::new();
     let mut complete_indices: Vec<usize> = Vec::new();
     let mut read_indices: Vec<usize> = Vec::new();
     // What the descriptor says of each.
@@ -424,6 +431,9 @@ fn expand_impl(
             Ok(Method::Call) => {}
             Ok(Method::Other) => {
                 if let Err(e) = attributes::no_method_attrs(f) {
+                    refuse(&mut errors, e);
+                }
+                if let Err(e) = attributes::no_param_attrs(f) {
                     refuse(&mut errors, e);
                 }
                 continue;
@@ -458,7 +468,16 @@ fn expand_impl(
         taken.push((name_str, rust_name));
         let name_str = &taken[index].0;
 
-        let params = parameters(f);
+        if let Some(ms) = attrs.deadline {
+            deadlines.push(quote! { #name_str => Some(::std::time::Duration::from_millis(#ms)), });
+        }
+        let params = match controller_parameters(f) {
+            Ok(params) => params,
+            Err(e) => {
+                refuse(&mut errors, e);
+                continue;
+            }
+        };
         let shape = match &f.sig.output {
             ReturnType::Type(_, ty) => stream_shape(ty),
             ReturnType::Default => None,
@@ -522,10 +541,15 @@ fn expand_impl(
         .collect();
     let read_names: Vec<&str> = read_indices.iter().map(|&i| taken[i].0.as_str()).collect();
 
-    // `#[byard(rename = "…")]` is ours; the impl that comes out is ordinary Rust.
+    // `#[byard(…)]` is ours; the impl that comes out is ordinary Rust.
     for item in &mut input.items {
         if let syn::ImplItem::Fn(f) = item {
             f.attrs.retain(|a| !a.path().is_ident("byard"));
+            for arg in &mut f.sig.inputs {
+                if let syn::FnArg::Typed(param) = arg {
+                    param.attrs.retain(|a| !a.path().is_ident("byard"));
+                }
+            }
         }
     }
     let self_ty = &input.self_ty;
@@ -552,6 +576,13 @@ fn expand_impl(
             }
         }
     });
+    let deadline = (!deadlines.is_empty()).then(|| {
+        quote! {
+            fn deadline(&self, method: &str) -> ::core::option::Option<::std::time::Duration> {
+                match method { #(#deadlines)* _ => None }
+            }
+        }
+    });
     let completes_on_unmount = (!complete_names.is_empty()).then(|| {
         quote! {
             fn completes_on_unmount(&self, method: &str) -> bool {
@@ -574,7 +605,22 @@ fn expand_impl(
         }
     });
     let inspect_fields = inspect::controller_impl();
-    let attributes::ControllerArgs { needs, version } = args;
+    let attributes::ControllerArgs {
+        needs,
+        version,
+        follow,
+    } = args;
+    let follow_item = follow.as_ref().map(|follow| {
+        quote! {
+            fn follow_item(
+                &self,
+                method: &str,
+                item: &::byard::bridge::HostValue,
+            ) -> ::core::option::Option<::byard::bridge::ItemGuard> {
+                #follow(self, method, item)
+            }
+        }
+    });
     quote! {
         #errors
         // A controller method is `async` because the boundary is async, not
@@ -585,6 +631,16 @@ fn expand_impl(
         #[allow(clippy::unused_async_trait_impl)]
         #input
 
+        impl ::byard::bridge::Described for #self_ty {
+            const DESCRIPTOR: &'static ::byard::bridge::contract::Descriptor =
+                &::byard::bridge::contract::Descriptor {
+                    name: #type_name,
+                    version: #version,
+                    needs: &[#(::byard::bridge::contract::Need::#needs),*],
+                    methods: &[#(#described),*],
+                };
+        }
+
         impl ::byard::bridge::Controller for #self_ty {
             fn type_name(&self) -> &'static str {
                 #type_name
@@ -593,19 +649,13 @@ fn expand_impl(
             fn descriptor(
                 &self,
             ) -> ::core::option::Option<&'static ::byard::bridge::contract::Descriptor> {
-                ::core::option::Option::Some(const {
-                    &::byard::bridge::contract::Descriptor {
-                        name: #type_name,
-                        version: #version,
-                        needs: &[#(::byard::bridge::contract::Need::#needs),*],
-                        methods: &[#(#described),*],
-                    }
-                })
+                ::core::option::Option::Some(<Self as ::byard::bridge::Described>::DESCRIPTOR)
             }
 
             #stream_methods
             #latest_methods
             #abandoned_on_exit
+            #deadline
             #completes_on_unmount
 
             fn invoke(
@@ -631,6 +681,7 @@ fn expand_impl(
             }
 
             #invoke_stream
+            #follow_item
             #inspect_fields
         }
     }
@@ -658,9 +709,11 @@ pub(crate) struct Parameter<'a> {
     ty: &'a Type,
     /// What an error about its argument calls it: its name in Rust.
     name: String,
+    /// Whether the parameter is marked `#[byard(secret)]`.
+    secret: bool,
 }
 
-/// The parameters of `f`, besides `&self`.
+/// The parameters of `f`, besides `&self`, with no `#[byard(…)]` attributes read.
 fn parameters(f: &syn::ImplItemFn) -> Vec<Parameter<'_>> {
     f.sig
         .inputs
@@ -670,16 +723,30 @@ fn parameters(f: &syn::ImplItemFn) -> Vec<Parameter<'_>> {
             syn::FnArg::Receiver(_) => None,
         })
         .enumerate()
-        .map(|(i, param)| Parameter {
+        .map(|(i, input)| Parameter {
             var: quote::format_ident!("__arg{i}"),
-            ty: &param.ty,
-            name: match &*param.pat {
+            ty: &input.ty,
+            name: match &*input.pat {
                 syn::Pat::Ident(p) => p.ident.unraw().to_string(),
                 // `(x, y): (f32, f32)` has no name to call it by.
                 _ => format!("argument {}", i + 1),
             },
+            secret: false,
         })
         .collect()
+}
+
+/// The parameters of a controller method `f`, besides `&self`, with `#[byard(secret)]` parsed.
+fn controller_parameters(f: &syn::ImplItemFn) -> syn::Result<Vec<Parameter<'_>>> {
+    let mut params = parameters(f);
+    let attrs = f.sig.inputs.iter().filter_map(|input| match input {
+        syn::FnArg::Typed(param) => Some(&param.attrs),
+        syn::FnArg::Receiver(_) => None,
+    });
+    for (param, attrs) in params.iter_mut().zip(attrs) {
+        param.secret = attributes::param_secret(attrs)?;
+    }
+    Ok(params)
 }
 
 /// Takes each argument of a call to `method` from `__args` into its variable. A
@@ -699,14 +766,23 @@ pub(crate) fn take_arguments(
             }
         };
     }
-    let binds = params.iter().map(|Parameter { var, ty, .. }| {
-        quote! {
-            let #var: #ty = match __args.take() {
-                ::core::result::Result::Ok(__value) => __value,
-                ::core::result::Result::Err(__error) => return #refusal,
+    let binds = params.iter().map(
+        |Parameter {
+             var, ty, secret, ..
+         }| {
+            let take = if *secret {
+                quote! { __args.take_secret() }
+            } else {
+                quote! { __args.take() }
             };
-        }
-    });
+            quote! {
+                let #var: #ty = match #take {
+                    ::core::result::Result::Ok(__value) => __value,
+                    ::core::result::Result::Err(__error) => return #refusal,
+                };
+            }
+        },
+    );
     quote! {
         let mut __args = match #open {
             ::core::result::Result::Ok(__args) => __args,
@@ -745,7 +821,7 @@ fn dispatch(f: &syn::ImplItemFn, name: &str, params: &[Parameter<'_>]) -> proc_m
 
 /// The `invoke_stream` arm of a stream method (RFC-0070 §1): converts the
 /// arguments, starts the method, then forwards each item through
-/// `IntoHostValue` into a [`feed`](::byard::bridge::feed). Doing it with `feed`
+/// `IntoHostValue` into what [`feed`](::byard::bridge::feed) makes. Doing it so
 /// keeps every return shape (a stream, a `Result` of one, an item that is
 /// itself a `Result`, an `async fn`) on one path.
 fn stream_arm(
@@ -761,11 +837,7 @@ fn stream_arm(
         name,
         params,
         &quote! {
-            ::core::option::Option::Some(::std::boxed::Box::pin(
-                ::byard::bridge::feed(move |__tx| async move {
-                    let _ = __tx.send(::core::result::Result::Err(__error)).await;
-                })
-            ))
+            ::core::option::Option::Some(::byard::bridge::refused_stream(__error))
         },
     );
     let is_async = f.sig.asyncness.is_some();
@@ -804,8 +876,8 @@ fn stream_arm(
         #name => {
             #take
             let __this = ::core::clone::Clone::clone(self);
-            ::core::option::Option::Some(::std::boxed::Box::pin(
-                ::byard::bridge::feed(move |__tx| async move {
+            ::core::option::Option::Some(
+                ::byard::bridge::feed_boxed(move |__tx| async move {
                     #start
                     let mut __stream = ::std::pin::pin!(__stream);
                     while let ::core::option::Option::Some(__item) =
@@ -819,7 +891,7 @@ fn stream_arm(
                         }
                     }
                 })
-            ))
+            )
         }
     }
 }

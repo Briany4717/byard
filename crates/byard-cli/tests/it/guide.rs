@@ -58,7 +58,8 @@ use std::path::{Path, PathBuf};
 
 use byard_compiler::interp::eval::Interpreter;
 use byard_compiler::interp::theme::Theme;
-use byard_compiler::resolve::{PackageProvider, SourceFile};
+use byard_compiler::resolve::{Controllers, PackageProvider, SourceFile};
+use byard_core::bridge::contract::Interface;
 use byard_core::frame::RenderFrame;
 
 /// The repository, as the book links to it.
@@ -244,12 +245,20 @@ pub(crate) fn all_blocks() -> Vec<Block> {
 // ── Checking a sample ───────────────────────────────────────────────────────
 
 /// A bare file has no `[dependencies]`, so a `use` in a sample is an error
-/// that says so (what `byard check file.byd` does).
+/// that says so (what `byard check file.byd` does). It has the services of the
+/// desktop, as if a `[desktop]` table named them all.
 pub(crate) struct NoPackages<'a>(pub &'a [ViewDeclaration]);
 
 impl PackageProvider for NoPackages<'_> {
     fn declarations(&self) -> &[ViewDeclaration] {
         self.0
+    }
+    fn controllers(&mut self, _: &str) -> Result<Controllers, String> {
+        let services = byard_desktop::offered().iter().map(|service| {
+            let interface = Interface::of(service).map_err(|e| e.to_string())?;
+            Ok((service.name.to_string(), interface))
+        });
+        services.collect()
     }
     fn package_files(&mut self, _: &str, _: &str) -> Result<Vec<SourceFile>, String> {
         Err("a sample has no `[dependencies]`".to_string())

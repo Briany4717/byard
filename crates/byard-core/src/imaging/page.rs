@@ -102,6 +102,31 @@ async fn fetch(src: &str) -> Result<DecodedImage, String> {
     })
 }
 
+/// The sources a program's host may add (`imaging/source.rs`). A page has none.
+pub mod source {
+    use std::borrow::Cow;
+
+    /// Whether a source of the host's owns `uri`: no.
+    #[must_use]
+    pub fn handles(_uri: &str) -> bool {
+        false
+    }
+
+    pub(crate) fn custom(_key: &str) -> bool {
+        false
+    }
+
+    pub(crate) fn key(src: &str, _rect: [f32; 4], _scale: f32) -> Cow<'_, str> {
+        Cow::Borrowed(src)
+    }
+}
+
+/// The picture `key` of a source of the host's: see [`source`].
+#[allow(clippy::unused_async)] // A native target waits for its decoder.
+pub(crate) async fn picture(key: String) -> (String, Result<DecodedImage, String>) {
+    (key, Err("a page has no picture sources".to_string()))
+}
+
 /// Says there is none: a page waits for nothing.
 pub(crate) fn load_blocking(_: &str) -> Result<DecodedImage, String> {
     Err("a page has to be asked to load it".to_string())

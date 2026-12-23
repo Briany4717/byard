@@ -676,6 +676,27 @@ impl Interpreter {
                         self.anchor_uid_rects.insert(*uid, landed);
                     }
                     let elem_idx = self.atlas.node_index(atlas_node);
+                    if let Some(sig) = bound_sig.filter(|sig| self.controlled.contains_key(sig))
+                        && let Some(value) = attrs.iter().find_map(|a| match &a.kind {
+                            AttrKind::Prop { value } if a.name.as_str() == "value" => Some(value),
+                            _ => None,
+                        })
+                    {
+                        let source = self.eval_pure(value);
+                        let held = elem_idx.is_some_and(|i| self.router.press_gesture(i).is_some());
+                        if !held
+                            && (name.as_str() != "Slider"
+                                || self.controlled.get(&sig) != Some(&source))
+                        {
+                            match source {
+                                Value::Bool(b) => self.ctx.write_signal(sig, Value::Bool(b)),
+                                Value::Int(n) => self.ctx.write_signal(sig, Value::Int(n)),
+                                Value::Float(f) => self.ctx.write_signal(sig, Value::Float(f)),
+                                _ => (),
+                            }
+                        }
+                        self.controlled.insert(sig, source);
+                    }
                     // RFC-0012 S5: a `disabled:` element still lays out and paints,
                     // but the router gates every handler it registers below and
                     // reports the `DISABLED` interaction state. Marked here, before
@@ -1910,7 +1931,18 @@ impl Interpreter {
                     }
                     frame.push_texture(byard_core::frame::TextureSampler {
                         rect: [tl[0], tl[1], tw, th],
-                        src: self.asset_path(src_val),
+                        src: if byard_core::imaging::source::handles(&src_val) {
+                            if src_val.starts_with("icon:")
+                                && src_val.ends_with("-symbolic")
+                                && let Some(rgb) = self.eval_color_prop(attrs, "color")
+                            {
+                                format!("{src_val}#{:06x}", rgb & 0x00ff_ffff)
+                            } else {
+                                src_val
+                            }
+                        } else {
+                            self.asset_path(src_val)
+                        },
                         fit,
                         radii,
                         // RFC-0031 §S3: an image's rounded clip follows the same

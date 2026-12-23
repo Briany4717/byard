@@ -767,6 +767,7 @@ dependencies = [
  "byard-compiler",
  "byard-core",
  "byard-project",
+ "byard-shared",
  "byard-test-gpu",
  "chrono",
  "crossbeam-channel",

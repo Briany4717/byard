@@ -269,10 +269,10 @@ default browser, which the user still chooses in the system's settings.
 
 - macOS: `application:openURLs:` and `application:openFiles:`, added to winit's application
   delegate class at startup (winit 0.30 does not forward them).
-- Windows and Linux: the OS starts a second process with the URL in its arguments. Byard apps
+- Linux: the OS starts a second process with the URL in its arguments. Byard apps
   are **single instance by default when the bundle declares schemes or file types**: the second
-  process sends its arguments to the first over a local socket (a named pipe on Windows, an
-  abstract Unix socket on Linux, keyed by the bundle id) and exits; the first delivers them.
+  process sends its arguments over an abstract Unix socket keyed by the bundle id.
+  Both peers check the other's effective user ID before transferring arguments.
   `[bundle] single_instance = false` turns it off.
 
 ## Cost
@@ -336,6 +336,10 @@ a new value kind in byld for no gain.
 **Resolution: (c).** An app that handles links must route a second launch to the running one, or
 every clicked link opens a new process with a new window and none of the user's state. An app
 that handles nothing has no reason to change how it starts.
+
+Linux checks the effective user ID of both peers before sending or reading
+arguments. A failed check prevents forwarding. Windows starts another process
+and currently has no forwarding pipe.
 
 ## Future possibilities
 

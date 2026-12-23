@@ -20,8 +20,9 @@ release only, not to crates.io, where a version can be yanked and never removed.
    ```
 
 The `Release` workflow refuses a tag that is not the workspace's version or a version with no
-notes. It builds `byard` and `byld-lsp` for Linux, both kinds of Mac and Windows, the VS Code
-extension and the guide, and publishes them with their checksums as a pre-release whose text is
+notes. It builds the module for the web first, then `byard`, which carries that archive's
+checksum, and `byld-lsp` for Linux, both kinds of Mac and Windows, the VS Code extension and the
+guide, and publishes them with their checksums as a pre-release whose text is
 the version's notes followed by `ci/release-readme.md`, what a person trying it is told. The
 binaries are not signed. A pull request that changes the workflow, and a run started by hand
 from the Actions tab, build all of it and publish nothing.
@@ -52,7 +53,7 @@ git push origin :refs/tags/v0.2.0-beta.2
 - Every crate packages and builds from its archive:
 
   ```sh
-  cargo package --locked -p byard-macro -p byard-shared -p byard-dbus -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-inspect-protocol -p byard-inspect -p byard-desktop -p byard-cli -p byard -p byld-channel -p byld-lsp
+  cargo package --locked -p byard-macro -p byard-shared -p byard-dbus -p byard-core -p byard-compiler -p byard-web -p byard-project -p byard-platform -p byard-inspect-protocol -p byard-inspect -p byard-desktop -p byard-cli -p byard -p byld-channel -p byld-lsp
   ```
 
   CI runs the same with `--no-verify`.
@@ -80,6 +81,7 @@ cargo publish -p byard-shared
 cargo publish -p byard-dbus
 cargo publish -p byard-core
 cargo publish -p byard-compiler
+cargo publish -p byard-web
 cargo publish -p byard-project
 cargo publish -p byard-platform
 cargo publish -p byard-inspect-protocol

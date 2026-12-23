@@ -393,3 +393,11 @@ burst_cpu_ms = 150
 # however fast a slider moves. An invariant, not a ratchet. Read by
 # crates/byard-desktop/src/audio/server/wish.rs.
 pending_volume_writes = 1
+
+[web]
+# Bytes of the module a visit to a page downloads, its script and its
+# WebAssembly, each gzipped at level 9: one of the two, by what the browser
+# draws with. 1_805_000 and 2_526_000 on 2026-12-23, plus 5%, rounded up.
+# Read by the `web` job in .github/workflows/ci.yml.
+webgpu_gzipped_bytes = 1_900_000
+webgl_gzipped_bytes = 2_660_000

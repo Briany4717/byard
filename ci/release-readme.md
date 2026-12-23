@@ -23,6 +23,7 @@ And, to design and inspect with, Glowjar for the same computer:
 | Linux, x86-64, glibc 2.35 or newer | `glowjar-…-x86_64-unknown-linux-gnu.tar.gz` |
 
 Also `byard-guide.zip`, the guide for this build, and `byld.vsix`, the extension for VS Code.
+`byard-web-….tar.gz` is what `byard build --web` puts in a site; it downloads it by itself.
 `SHA256SUMS` lists the checksum of each file.
 
 Byard draws on the GPU: it needs Metal on macOS, Direct3D 12 on Windows and Vulkan or OpenGL

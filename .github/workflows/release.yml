@@ -49,9 +49,49 @@ jobs:
           path: notes.md
           if-no-files-found: error
 
+  # The module `byard build --web` puts in a site (RFC-0082 §8). Before the
+  # programs, because `byard` carries the checksum of the archive it downloads
+  # and takes no other.
+  web:
+    name: Module for the web
+    needs: notes
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pack.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen
+        run: |
+          version="$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('Cargo.lock', 'rb'))['package'] if p['name'] == 'wasm-bindgen'))")"
+          cargo install wasm-bindgen-cli --locked --version "$version"
+
+      - name: Build
+        run: cargo run --locked -p byard-cli -- build --web -o "$RUNNER_TEMP/site" crates/byard-web/tests/browser/app
+
+      - name: Pack
+        id: pack
+        env:
+          ARCHIVE: byard-web-${{ needs.notes.outputs.version }}.tar.gz
+        run: |
+          mkdir dist
+          tar -C "$RUNNER_TEMP/site" --format=ustar -czf "dist/$ARCHIVE" byard_web.js byard_web_bg.wasm byard_web_gl.js byard_web_gl_bg.wasm
+          echo "tag=sha256:$(sha256sum "dist/$ARCHIVE" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: byard-web
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   binaries:
     name: Build (${{ matrix.target }})
-    needs: notes
+    needs: [notes, web]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -89,6 +129,8 @@ jobs:
       # C++ redistributable can run it.
       - name: Build
         shell: bash
+        env:
+          BYARD_WEB_MODULE: ${{ needs.web.outputs.tag }}
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             export RUSTFLAGS="-C target-feature=+crt-static"
@@ -232,7 +274,7 @@ jobs:
   # in `assets/`, its own folder of that name was gathered with them.
   assemble:
     name: Assemble the release
-    needs: [notes, binaries, guide, extension]
+    needs: [notes, web, binaries, guide, extension]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -253,9 +295,9 @@ jobs:
           (cd release/assets && sha256sum -- * > SHA256SUMS)
           { cat release/notes.md; echo; cat ci/release-readme.md; } > release/body.md
           ls -l release/assets
-          # Byard and Glowjar for four targets, the guide, the extension and
-          # the checksums.
-          test "$(find release/assets -maxdepth 1 -type f | wc -l)" -eq 11
+          # Byard and Glowjar for four targets, the module for the web, the
+          # guide, the extension and the checksums.
+          test "$(find release/assets -maxdepth 1 -type f | wc -l)" -eq 12
 
       - uses: actions/upload-artifact@v7
         with:

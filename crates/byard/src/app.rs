@@ -1832,6 +1832,7 @@ impl Host {
     /// Everything that follows making the engine: the waker, the controllers,
     /// the logic thread. The same for a program of one window, which has its
     /// surface already, and for one of several, which has none yet.
+    #[allow(clippy::too_many_lines, reason = "one step after another of a start")]
     fn begin(
         &mut self,
         mut engine: Engine,
@@ -2643,7 +2644,7 @@ mod tests {
         let relay = Arc::new(Relay::new().unwrap());
         let reloads: Reloads = Arc::default();
         reloads.wake_on_change(relay.input_sender());
-        let next = byard_project::live::reresolve(Some(&dir));
+        let next = byard_project::live::Reader::new(Some(&dir)).read();
         let watched = Arc::clone(&reloads);
         let thread = Relay::spawn_logic_from_view(&relay, move |_| {
             let mut app = runtime(&dir, &watched);

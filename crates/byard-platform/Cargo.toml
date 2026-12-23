@@ -153,7 +153,6 @@ smithay-client-toolkit = { version = "0.19", default-features = false, features 
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
 xkbcommon-dl = "0.4"
-tokio = { workspace = true, features = ["sync"], optional = true }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # RFC-0069 §9: the X11 child-window host. winit already loads Xlib on X11, so
@@ -182,7 +181,7 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # the tree through wgpu, so this names features rather than a new crate. Opt-in
 # with the rest of the notification backend (`system`).
 [features]
-wayland = ["byard-core/wayland", "dep:tokio"]
+wayland = ["byard-core/wayland", "tokio/sync"]
 external-textures = ["byard-core/external-textures", "dep:libc"]
 platform-textures = ["external-textures", "byard-core/platform-textures"]
 default = []

@@ -1798,12 +1798,10 @@ impl Shell {
     /// unmapped `SurfaceId::MAIN` toplevel, and attaches `views`. Returns
     /// `None` when no Wayland compositor is reachable.
     pub(crate) fn connect_for_test(
-        mut host: Box<dyn PlatformHost>,
+        host: Box<dyn PlatformHost>,
         views: WindowViews,
     ) -> Option<TestShell> {
         std::env::var_os("WAYLAND_DISPLAY")?;
-        let waker: FrameWaker = Arc::new(|| {});
-        let scheme = SystemScheme::follow(&mut *host, Arc::clone(&waker));
         let conn = Connection::connect_to_env().ok()?;
         Self::test_connection(
             host,
@@ -1815,12 +1813,14 @@ impl Shell {
         )
     }
     fn test_connection(
-        host: Box<dyn PlatformHost>,
+        mut host: Box<dyn PlatformHost>,
         views: WindowViews,
         conn: Connection,
         descriptor: wgpu::InstanceDescriptor,
         #[cfg(feature = "wayland")] extensions: wayland::Extensions,
     ) -> Option<TestShell> {
+        let waker: FrameWaker = Arc::new(|| {});
+        let scheme = SystemScheme::follow(&mut *host, Arc::clone(&waker));
         let (globals, mut queue) = registry_queue_init::<Shell>(&conn).ok()?;
         let qh = queue.handle();
         let compositor = CompositorState::bind(&globals, &qh).ok()?;

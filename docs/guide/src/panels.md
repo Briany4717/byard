@@ -257,3 +257,56 @@ One known limit: text edges. The text renderer (glyphon) blends glyphs with a fi
 blend whose alpha dips at anti-aliased edges, so on a panel over an opaque background the
 edge pixels of letters can be up to 25% see-through (alpha 0.75 at half coverage). Boxes,
 shapes, images and everything else Byard draws keep full alpha there.
+
+## Binding a Wayland protocol from Rust
+
+Enable the `wayland` feature on your `byard` dependency. On Linux,
+`App::new("main.byd").wayland(Monitor).run()` registers a
+`byard::wayland::WaylandExtension`. You can register several. A window without
+a panel works too when the session uses the shell backend. Startup on winit
+returns a platform error. On macOS and Windows the module and builder method
+are absent, so guard both imports and registration with
+`#[cfg(target_os = "linux")]`.
+
+Run `cargo run -p wayland-clock` from the repository in a Wayland session.
+The example in `examples/wayland` prints the compositor's presentation clock
+and follows the screens. These are the steps in its `connected` hook.
+
+```rust,ignore
+let (globals, queue) = cx.own_queue::<Clock>();
+match globals.bind::<WpPresentation, _, _>(&queue.handle(), 1..=1, ()) {
+    Ok(_) => cx.insert_queue(queue, Clock),
+    Err(error) => eprintln!("Monitor: wp_presentation unavailable: {error}"),
+}
+```
+
+Implement `wayland_client::Dispatch` on your queue state (`Clock` here).
+Import `wayland_client`, `wayland_protocols`, `wayland_protocols_wlr`, `sctk`
+and `calloop` from `byard::wayland` to use Byard's versions. The registry
+behind `cx.globals()` tracks every interface and version. Keep the registry
+name if you need to release a binding in `global_removed`. For protocols that
+come and go, you can also request your own registry on `cx.connection().display()`
+with your queue handle and dispatch its events yourself.
+
+The shell reads the connection and dispatches your queues on the main thread.
+Keep hooks, queue callbacks and sources registered with `cx.loop_handle()`
+short. Never wait for input or make a round trip there. Share an `Arc` with
+a controller registered through `App::provide` and send incoming values to
+Byld through a `state` stream.
+
+- `surface_created` runs before the first commit. Use `name()` to find a surface
+  by its `as` name, namespace or title. Keep extension objects by `id()` and
+  release them in `surface_destroyed`.
+- `surface_configured` gives the logical size. `screen()` is the requested panel
+  output, if specified. `screens_changed` supplies the full list of screens.
+- `before_commit` runs for a rendered frame. Use `cx.request_commit(surface.id())`
+  for changes that have no frame coming. Byard owns its roles and buffers.
+  Never destroy those objects, attach a buffer or commit the surface yourself.
+  A debug assertion catches direct `surface.wl_surface().attach(...)` calls.
+  Raw proxies reached through the role bypass this check.
+- In `input` or a later surface hook, `cx.activation_token(surface)` returns a
+  receiver. Pass it to a worker for a launch or use `try_recv()`. The request
+  uses the seat and serial of the last key press, button press or touch down
+  on that surface. `Missing` means the protocol is unavailable, `NoInput` means
+  there is no usable press, and `Refused` means an empty token. `TimedOut` means no reply in five seconds. A compositor
+  may also return an opaque token and silently decline to grant focus later.

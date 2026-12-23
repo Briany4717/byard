@@ -1,0 +1,3 @@
+View Main() {
+    Text("The presentation clock and screen changes are printed in the terminal.")
+}

@@ -640,11 +640,11 @@ byard::App::new("shell/main.byd").wayland(Blur { manager: None, queue: None }).r
   a debug build checks the second with an assertion in `before_commit`.
 - **Talking to Byld.** An extension that is also a controller (`App::provide`)
   can be called from a view, and shares its state with the extension half through
-  an `Arc`. Values that arrive on their own, a compositor's event, reach a view
-  through a controller method that resolves on the next event, which the view
-  calls again from its `ok` arm. A proper stream from Rust into a signal is the
-  first thing Mantle's RFC needs, and it will propose one. This RFC does not
-  invent it on the side.
+  an `Arc`. Values that arrive on their own, such as a compositor event, reach
+  the view through a `state` stream (RFC-0070, RFC-0080).
+- **Activation.** `cx.activation_token(surface)` requests an `xdg_activation_v1`
+  token for the last input on that surface. The answer arrives asynchronously.
+  `Apps.launch`, `Notifications.invoke` and `Media.raise` can pass the token on.
 - **On winit** there is no Wayland connection to share, and `App::wayland` is a
   startup error that says the program has no `Panel` and so runs on winit. Raw
   window handles for winit windows stay out of this RFC, as they are today.

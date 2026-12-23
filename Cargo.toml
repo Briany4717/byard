@@ -41,6 +41,7 @@ members = [
     "examples/aura_weather",
     "examples/inventory",
     "examples/platform_view_probe",
+    "examples/wayland",
     "examples/web_shell",
     "examples/plan",
     "examples/pulse",

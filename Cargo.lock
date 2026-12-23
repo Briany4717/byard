@@ -5146,6 +5146,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wayland-clock"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+]
+
+[[package]]
 name = "wayland-csd-frame"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -122,6 +122,8 @@ pub fn panels_not_built() -> String {
 mod shell;
 #[cfg(target_os = "linux")]
 pub use shell::ShellHost;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use shell::wayland;
 #[cfg(not(target_os = "linux"))]
 mod shell_absent;
 #[cfg(not(target_os = "linux"))]

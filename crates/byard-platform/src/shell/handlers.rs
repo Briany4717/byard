@@ -357,6 +357,9 @@ impl ProvidesRegistryState for Shell {
         &mut self.registry
     }
 
+    #[cfg(feature = "wayland")]
+    registry_handlers![OutputState, SeatState, super::wayland::Door];
+    #[cfg(not(feature = "wayland"))]
     registry_handlers![OutputState, SeatState];
 }
 

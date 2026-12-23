@@ -41,7 +41,7 @@ struct VertexOutput {
     @location(7) @interpolate(flat) grad_kind: u32,
 };
 
-@group(0) @binding(0) var<uniform> viewport_size: vec2<f32>;
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
 
 /// Applies a paint-time transform (RFC-0011) to a world-space position:
 /// rotate + scale about `origin`, then translate. Identity inputs collapse to
@@ -73,8 +73,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         instance.t_rotate_origin.yz,
     );
     out.position = vec4<f32>(
-        (world.x / viewport_size.x) * 2.0 - 1.0,
-        1.0 - (world.y / viewport_size.y) * 2.0,
+        (world.x / viewport.x) * 2.0 - 1.0,
+        1.0 - (world.y / viewport.y) * 2.0,
         instance.misc.y,
         1.0
     );

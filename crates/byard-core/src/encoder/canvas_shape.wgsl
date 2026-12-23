@@ -72,7 +72,7 @@ struct VertexOutput {
     @location(13) @interpolate(flat) grad_kind: u32,
 };
 
-@group(0) @binding(0) var<uniform> viewport_size: vec2<f32>;
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
 
 /// One member of a shape group (RFC-0031 §S4), exactly the fields
 /// `eval_shape` consumes. Mirrors `frame::ShapeRecord` field for field.
@@ -146,8 +146,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // misc.y carries the draw-order depth (NDC-z, RFC-0011) so shapes honour
     // global paint order against every other pipeline.
     out.position = vec4<f32>(
-        (transformed.x / viewport_size.x) * 2.0 - 1.0,
-        1.0 - (transformed.y / viewport_size.y) * 2.0,
+        (transformed.x / viewport.x) * 2.0 - 1.0,
+        1.0 - (transformed.y / viewport.y) * 2.0,
         instance.misc.y,
         1.0
     );

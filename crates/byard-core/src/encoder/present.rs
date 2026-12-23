@@ -28,6 +28,23 @@ pub(super) fn extra_usage(device: &wgpu::Device) -> wgpu::TextureUsages {
     }
 }
 
+/// Which channels are drawn. A page's canvas is opaque, as WebGPU makes it, and
+/// WebGL2 has no such setting: the picture's alpha, which is short of whole
+/// where the edges of shapes were blended, would show the page through it.
+const CHANNELS: wgpu::ColorWrites = if cfg!(target_family = "wasm") {
+    wgpu::ColorWrites::COLOR
+} else {
+    wgpu::ColorWrites::ALL
+};
+
+/// What is under the picture, which is all there is of what [`CHANNELS`] leaves
+/// out.
+const UNDER: wgpu::Color = if cfg!(target_family = "wasm") {
+    wgpu::Color::BLACK
+} else {
+    wgpu::Color::TRANSPARENT
+};
+
 /// The pipeline that draws it.
 pub(super) struct Presenter {
     pipeline: wgpu::RenderPipeline,
@@ -52,7 +69,11 @@ impl Presenter {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
-                targets: &[Some(format.into())],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: CHANNELS,
+                })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             }),
             primitive: wgpu::PrimitiveState::default(),
@@ -91,7 +112,7 @@ impl Presenter {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load: wgpu::LoadOp::Clear(UNDER),
                     store: wgpu::StoreOp::Store,
                 },
             })],

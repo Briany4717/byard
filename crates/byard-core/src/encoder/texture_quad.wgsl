@@ -21,7 +21,7 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
 };
 
-@group(0) @binding(0) var<uniform> viewport_size: vec2<f32>;
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 
@@ -35,8 +35,8 @@ fn vs_main(
     var out: VertexOutput;
     let world_pos = instance.rect.xy + vertex.quad_pos * instance.rect.zw;
     out.position = vec4<f32>(
-        (world_pos.x / viewport_size.x) * 2.0 - 1.0,
-        1.0 - (world_pos.y / viewport_size.y) * 2.0,
+        (world_pos.x / viewport.x) * 2.0 - 1.0,
+        1.0 - (world_pos.y / viewport.y) * 2.0,
         depth,
         1.0,
     );

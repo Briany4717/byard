@@ -158,6 +158,9 @@ pub(crate) fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &Pixel
             premultiplied_alpha: false,
         };
         queue.copy_external_image_to_texture(&source, to, texture.size());
+        // WebGL2 copies when the queue is submitted, not when it is asked, and
+        // a closed picture has nothing to copy.
+        queue.submit([]);
         if let wgpu::ExternalImageSource::ImageBitmap(bitmap) = source.source {
             bitmap.close();
         }

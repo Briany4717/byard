@@ -64,7 +64,7 @@ struct VertexOutput {
     @location(13) @interpolate(flat) border_gap: vec2<f32>,
 };
 
-@group(0) @binding(0) var<uniform> viewport_size: vec2<f32>;
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
 
 const QUAD_PADDING: f32 = 2.0;
 
@@ -117,8 +117,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // misc.y carries the draw-order depth (NDC-z); the encoder writes it per
     // instance so decorated boxes honour global paint order against solids/text.
     out.position = vec4<f32>(
-        (transformed.x / viewport_size.x) * 2.0 - 1.0,
-        1.0 - (transformed.y / viewport_size.y) * 2.0,
+        (transformed.x / viewport.x) * 2.0 - 1.0,
+        1.0 - (transformed.y / viewport.y) * 2.0,
         instance.misc.y,
         1.0
     );

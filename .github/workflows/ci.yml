@@ -243,6 +243,15 @@ jobs:
       - name: test (external-textures)
         run: cargo test --locked -p byard-core -p byard --features byard-core/external-textures,byard/external-textures
 
+      # `App::wayland` (RFC-0068 §8b) is opt-in and there on Linux alone.
+      - name: clippy (wayland)
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked -p byard-platform -p byard --all-targets --features byard-platform/wayland,byard/wayland
+
+      - name: test (wayland)
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p byard-platform -p byard --features byard-platform/wayland,byard/wayland
+
       # `--workspace` turns `byard-macro/inspect` on (controller-demo builds
       # `byard` with `inspect`), so what the macros write without it, which
       # must stay what it was (RFC-0077 Q4), is tested with the crate alone.
@@ -270,6 +279,12 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --locked --no-deps -p byard-core -p byard --features byard-core/external-textures,byard/external-textures
+
+      - name: doc (wayland)
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --no-deps -p byard-platform -p byard --features byard-platform/wayland,byard/wayland
 
       # The crates stay publishable: a path dependency without a version, a
       # missing description or a file outside the package fails here, not on

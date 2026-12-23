@@ -159,7 +159,10 @@ fn field_writes(fields: &syn::Fields, out: &TokenStream) -> Vec<TokenStream> {
                 },
                 |ident| (quote!(#ident), ident.to_string()),
             );
+            // A field that is only there on some systems is only written there.
+            let when = field.attrs.iter().filter(|a| a.path().is_ident("cfg"));
             quote! {
+                #(#when)*
                 (&::byard::bridge::inspect::specialize::Probe(&self.#member)).field_to(#key, #out);
             }
         })

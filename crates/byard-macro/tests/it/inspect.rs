@@ -25,6 +25,9 @@ struct Stockroom {
     products: Arc<Mutex<Vec<Product>>>,
     threshold: i64,
     socket: Arc<Socket>,
+    /// On no system, as a field can be on some.
+    #[cfg(any())]
+    nowhere: i64,
 }
 
 #[byard_controller]

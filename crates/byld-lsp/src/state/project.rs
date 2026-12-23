@@ -335,6 +335,7 @@ impl Project {
         }
 
         let lock = Lockfile::read(&manifest.project_root).map_err(|e| e.to_string())?;
+        byard_desktop::link();
         let packages = Mutex::new(MemoPackages {
             inner: FsProvider::new(&manifest, lock.clone()),
             memo: HashMap::new(),

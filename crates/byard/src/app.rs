@@ -52,6 +52,7 @@ use byard_core::relay::IoResult;
 use byard_core::telemetry::trace::TraceWriter;
 use byard_core::window::WindowViews;
 use byard_project::ProjectError;
+use byard_project::desktop::DesktopConfig;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
 use byard_core::{
@@ -79,7 +80,7 @@ pub struct App {
         clippy::struct_field_names,
         reason = "`app_id` is the domain term an app author writes; bare `id` would read as a handle"
     )]
-    app_id: String,
+    pub(crate) app_id: String,
     title: String,
     pub(crate) size: (u32, u32),
     /// Whether the framework's own capabilities are registered
@@ -93,6 +94,8 @@ pub struct App {
     /// `Store`; `without_default_capabilities`) discard whatever an earlier
     /// call had put there, so the chain's order changed what ran.
     pub(crate) provided: Vec<Arc<dyn Controller>>,
+    /// What the app was given with [`App::with`], until it runs.
+    pub(crate) extensions: Vec<Box<dyn byard_project::extension::Extension>>,
     /// Controllers rejected for taking a reserved capability name (RFC-0029
     /// §7), reported by [`App::run`].
     ///
@@ -111,6 +114,9 @@ pub struct App {
     /// Whether the running app follows its project's files: see
     /// [`hot_reload`](App::hot_reload).
     hot_reload: bool,
+    /// Whether a program that `byard check` refuses is not run: for one whose
+    /// sources nobody checked when it was built, since nobody builds it.
+    pub(crate) checked: bool,
     /// Whether a tool may attach to the running app: see
     /// [`inspect`](App::inspect).
     #[cfg(feature = "inspect")]
@@ -122,6 +128,11 @@ pub struct App {
     /// What the Rust half frees when memory is short: see
     /// [`on_memory_pressure`](App::on_memory_pressure).
     pub(crate) on_memory_pressure: Option<MemoryPressureHook>,
+    /// The native half of `System`, for the apps that have it.
+    pub(crate) system: Option<crate::system::Parts>,
+    /// The name its windows go by when no bundle gives them an id: the
+    /// executable's, except for `byard run`, whose executable runs any app.
+    pub(crate) runs_as: Option<String>,
     /// The views this app tells about its windows (RFC-0069 §1).
     views: WindowViews,
     /// The platform-view presenter, once the app registers a platform view
@@ -163,6 +174,7 @@ impl App {
             // `inject Http as http` works in an app that provided nothing.
             defaults: true,
             provided: Vec::new(),
+            extensions: Vec::new(),
             app_id,
             title,
             size: (1280, 720),
@@ -170,11 +182,14 @@ impl App {
             duplicate_views: Vec::new(),
             shared: byard_core::render::Shared::new(),
             hot_reload: false,
+            checked: false,
             #[cfg(feature = "inspect")]
             inspect: false,
             trace: None,
             on_fault: None,
             on_memory_pressure: None,
+            system: crate::system::OF_AN_APP,
+            runs_as: executable_name(),
             views: WindowViews::new(),
             platform: None,
         }
@@ -577,7 +592,8 @@ impl App {
     /// - Whatever engine/platform error initialisation or the event loop
     ///   produces; [`ByardError::Platform`] means the window, the surface or
     ///   the event loop failed, and little else.
-    pub fn run(self) -> Result<(), ByardError> {
+    pub fn run(mut self) -> Result<(), ByardError> {
+        self.answer_arguments();
         // First, before the watcher, the relays or the host start a thread
         // (RFC-0072 §4).
         byard_core::telemetry::limit_heap_arenas();
@@ -585,9 +601,10 @@ impl App {
         if crate::controllers::maybe_describe(&self.provided)? {
             return Ok(());
         }
-        let program = load_program_and_previews(&self.entry, Some(&self.provided))
+        let program = load_program_and_previews(&self.entry, Some(&self.provided), self.checked)
             .map(|(program, _)| program)
             .map_err(announced)?;
+        self.extend(&program.assets, program.desktop.as_deref())?;
         self.run_program(program, None)
     }
 
@@ -602,6 +619,7 @@ impl App {
             theme,
             http,
             system,
+            desktop: _,
             opens,
             click,
             icon,
@@ -612,21 +630,16 @@ impl App {
             #[cfg(feature = "inspect")]
             place,
         } = program;
-        let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
+        let window_id = window_id(bundle_id.as_deref(), self.runs_as.as_deref());
         // Only with `system`: an app that did not ask for it forwards nothing,
         // and a second launch simply starts a second window.
-        #[cfg(feature = "system")]
-        let single_instance_lock = if single_instance {
-            let raw_args: Vec<String> = std::env::args().skip(1).collect();
-            match byard_platform::single_instance::claim(&window_id, &raw_args) {
-                byard_platform::single_instance::Claim::Forwarded => return Ok(()),
-                byard_platform::single_instance::Claim::Primary(lock) => Some(lock),
-            }
-        } else {
-            None
+        let lock = match self.system.filter(|_| single_instance) {
+            Some(parts) => match parts.claim(&window_id) {
+                None => return Ok(()),
+                lock => lock,
+            },
+            None => None,
         };
-        #[cfg(not(feature = "system"))]
-        let _ = single_instance;
         let reloads = if self.hot_reload {
             Some(self.follow_project()?)
         } else {
@@ -635,10 +648,6 @@ impl App {
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
         byard_core::cap::configure_system(&mut registry, &system.open_schemes);
-        #[cfg(feature = "system")]
-        let open_schemes = system.open_schemes.clone();
-        #[cfg(not(feature = "system"))]
-        let _ = &system.open_schemes;
         let trace = self.trace.as_deref().map(trace_to).transpose()?;
 
         let (width, height) = self.size;
@@ -680,8 +689,7 @@ impl App {
             multi: shape.is_multi(),
             title: self.title.clone(),
             app_id: window_id.clone(),
-            #[cfg(feature = "system")]
-            open_schemes,
+            open_schemes: system.open_schemes,
             initial_open: opens,
             pending_notification_clicks: click.into_iter().collect(),
             platform: self.platform,
@@ -695,8 +703,8 @@ impl App {
             // The views this app told about windows, so the host can hand the
             // window a view is drawn in when its window is made (RFC-0069 §1).
             views: self.views,
-            #[cfg(feature = "system")]
-            single_instance_lock,
+            system: self.system,
+            lock,
         }
         .run(host)
     }
@@ -712,13 +720,15 @@ impl App {
         // Images the app draws are decoded by the engine, which a running app
         // already re-reads when they change; only the program is followed here.
         let (assets, _ignored) = crossbeam_channel::unbounded();
-        let entry = self.entry.clone();
+        let mut project = byard_project::live::Reader::new(Some(&self.entry))
+            .since(&manifest)
+            .checked(self.checked);
         let watcher = byard_compiler::interp::reload::start_watcher(
             &paths,
             &manifest.watch_files,
             Arc::clone(&reloads),
             assets,
-            move || byard_project::live::reresolve(Some(&entry)),
+            move || project.read(),
         )
         .map_err(|e| ByardError::Platform(format!("hot reload: {e}")))?;
         std::mem::forget(watcher);
@@ -742,8 +752,10 @@ struct Launch {
     has_panel: bool,
     icon: Option<(Vec<u8>, u32, u32)>,
     views: WindowViews,
-    #[cfg(feature = "system")]
-    single_instance_lock: Option<byard_platform::single_instance::InstanceLock>,
+    /// The native half of `System`, and with it what a later launch of the app
+    /// finds.
+    system: Option<crate::system::Parts>,
+    lock: Option<crate::system::Lock>,
 }
 
 impl Launch {
@@ -771,12 +783,8 @@ impl Launch {
             }
             // The same `System` the winit host is given below: on a Wayland
             // session this is the only host the program runs on.
-            #[cfg(feature = "system")]
-            {
-                shell = shell.with_system_bridge();
-                if let Some(lock) = self.single_instance_lock {
-                    shell = shell.with_single_instance(lock);
-                }
+            if let Some(parts) = self.system {
+                shell = parts.shell(shell, self.lock);
             }
             return shell.run(host);
         }
@@ -798,12 +806,8 @@ impl Launch {
         let mut window = byard_platform::WinitHost::new(self.title, width, height)
             .with_app_id(self.window_id)
             .with_window_views(self.views);
-        #[cfg(feature = "system")]
-        {
-            window = window.with_system_bridge();
-            if let Some(lock) = self.single_instance_lock {
-                window = window.with_single_instance(lock);
-            }
+        if let Some(parts) = self.system {
+            window = parts.window(window, self.lock);
         }
         if let Some((rgba, w, h)) = self.icon {
             window = window.with_icon(rgba, w, h);
@@ -856,6 +860,8 @@ pub(crate) struct Program {
     pub(crate) http: byard_project::manifest::HttpConfig,
     /// The `[system]` schemes, for the built-in `System` (RFC-0073 §5).
     pub(crate) system: byard_project::manifest::SystemConfig,
+    /// The `[desktop]` table, for the app's extensions (RFC-0083 §3).
+    pub(crate) desktop: Option<Arc<DesktopConfig>>,
     /// URLs and files the system started the app with (RFC-0073 §6), when the
     /// bundle handles any: the arguments of a launch from a link or a file.
     pub(crate) opens: Vec<byard_core::OpenItem>,
@@ -904,17 +910,22 @@ pub(crate) fn announced(error: ByardError) -> ByardError {
 pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
     // A running app draws no preview (RFC-0077 §7): they are dropped here,
     // right after the program is read.
-    load_program_and_previews(entry, None).map(|(program, _)| program)
+    load_program_and_previews(entry, None, false).map(|(program, _)| program)
 }
 
 /// [`load_program`], with the project's previews (RFC-0077 §7), for a shot of
-/// one of them.
+/// one of them. When it is to be `checked`, one that `byard check` refuses is
+/// not loaded.
 pub(crate) fn load_program_and_previews(
     entry: &Path,
     provided: Option<&[Arc<dyn Controller>]>,
+    checked: bool,
 ) -> Result<(Program, Vec<byard_compiler::preview::Preview>), ByardError> {
     let manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
-    let (program, packages) = byard_project::deps::resolve_project(&manifest)?;
+    let (mut program, packages) = byard_project::deps::resolve_project(&manifest)?;
+    if checked {
+        program.errors = byard_project::live::errors(&program, &manifest);
+    }
     // A warning is told by `byard check`; it does not stop an app from opening.
     if program.errors.iter().any(|e| !e.is_warning()) {
         return Err(ByardError::compile(CompileReport::new(
@@ -977,6 +988,7 @@ pub(crate) fn load_program_and_previews(
         assets: manifest.project_root,
         http: manifest.http,
         system: manifest.system,
+        desktop: manifest.desktop,
         opens: if manifest.bundle.handles_anything() {
             open_items_from_arguments()
         } else {
@@ -1084,7 +1096,6 @@ struct Host {
     initial_open: Vec<byard_core::OpenItem>,
     /// `[system] open_schemes`, kept so a bridge arriving after the registry
     /// was configured reconfigures `System` with both.
-    #[cfg(feature = "system")]
     open_schemes: Vec<String>,
     /// Notification clicks that arrived before the engine was up (a click
     /// that relaunched the app, RFC-0073 §5), delivered once it is.
@@ -1388,7 +1399,6 @@ impl PlatformHost for Host {
         );
     }
 
-    #[cfg(feature = "system")]
     fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
         byard_core::cap::configure_system_with(
             &mut self.registry,
@@ -2014,7 +2024,7 @@ impl AppRuntime {
         if !parsed.errors.is_empty() {
             eprintln!("  the edit does not compile; the app keeps the last program that did:");
             for error in &parsed.errors {
-                eprintln!("    {}", error.headline());
+                eprintln!("    {}", parsed.source_map.render_line(error));
             }
             return;
         }
@@ -2482,7 +2492,7 @@ mod tests {
             "View Main() {\n    var n = 0\n    let more = 1\n    Text(\"{more % n}\")\n}",
         )
         .unwrap();
-        reloads.publish(byard_project::live::reresolve(Some(&dir)));
+        reloads.publish(byard_project::live::Reader::new(Some(&dir)).read());
         texts(&mut app);
         let told = told.lock().unwrap();
         assert_eq!(told.len(), 2, "{told:?}");
@@ -2500,7 +2510,7 @@ mod tests {
         assert!(!app.wants_another_frame());
 
         std::fs::write(dir.join("src/main.byd"), "View Main() { Text(\"after\") }").unwrap();
-        reloads.publish(byard_project::live::reresolve(Some(&dir)));
+        reloads.publish(byard_project::live::Reader::new(Some(&dir)).read());
         assert_eq!(texts(&mut app), ["after"]);
         assert!(app.wants_another_frame(), "the reload asks for its frame");
         assert!(!app.wants_another_frame(), "once");
@@ -2513,7 +2523,7 @@ mod tests {
         let reloads: Reloads = Arc::default();
         let mut app = runtime(&dir, &reloads);
         std::fs::write(dir.join("src/main.byd"), "View Main() { Text(\"good\" }").unwrap();
-        reloads.publish(byard_project::live::reresolve(Some(&dir)));
+        reloads.publish(byard_project::live::Reader::new(Some(&dir)).read());
         assert_eq!(texts(&mut app), ["good"]);
     }
 
@@ -2537,7 +2547,7 @@ mod tests {
              Panel #[edge: top] { Text(\"bar\") } }",
         )
         .unwrap();
-        reloads.publish(byard_project::live::reresolve(Some(&dir)));
+        reloads.publish(byard_project::live::Reader::new(Some(&dir)).read());
         app.follow();
         assert!(
             !byard_compiler::surfaces::surface_shape(&app.views).has_panel,
@@ -2573,7 +2583,7 @@ mod tests {
             "View Main() { var n: Int = 0\n Button(\"add\") => n++\n Text(\"count {n}\") }",
         )
         .unwrap();
-        reloads.publish(byard_project::live::reresolve(Some(&dir)));
+        reloads.publish(byard_project::live::Reader::new(Some(&dir)).read());
         assert!(
             texts(&mut app).contains(&"count 5".to_string()),
             "{:?}",

@@ -13,8 +13,9 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 
 mod capabilities;
-use byard_project::{archive, deps, manifest};
+use byard_project::{archive, manifest};
 mod commands;
+mod deps;
 mod hud;
 mod iconfont;
 mod statusline;
@@ -63,6 +64,27 @@ enum Command {
         /// `Mod+Shift+P`.
         #[arg(long)]
         profile: bool,
+    },
+    /// Run a project that has no Rust of its own: its window or its panels,
+    /// with the desktop's services it declares and no tools. A file that is
+    /// saved is loaded, and one that does not check leaves what runs as it is.
+    Run {
+        /// The project directory, `byard.toml` or a `.byd` file. Defaults to
+        /// the current project.
+        path: Option<PathBuf>,
+        /// Ask the instance that is running to end, and take its place.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Call a command of an app that is running (`desk --call volume 0.05`),
+    /// and print what it answers. Exits 1 when there is no such command, 2
+    /// when the app is not running and 3 when it takes more than 2 seconds.
+    Call {
+        /// The app: the project's name for one that `byard run` runs.
+        app: String,
+        /// The command and its arguments. Without them, lists the commands.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
     },
     /// Parse and validate without opening a window (CI-friendly).
     Check {
@@ -592,10 +614,26 @@ fn shot_steps(
     steps.into_iter().map(|(_, s)| s).collect()
 }
 
+/// What `byard run` was asked.
+#[derive(Debug)]
+pub struct Run {
+    /// The project's `byard.toml`, or the `.byd` file it is.
+    pub entry: PathBuf,
+    /// Its name, which other programs call it by.
+    pub name: String,
+    /// Whether to take the place of the instance that is running.
+    pub replace: bool,
+}
+
+/// Runs a project as an app. The app's runner is above this crate, so whoever
+/// calls [`main`] brings it.
+pub type Runner = fn(Run) -> Result<(), String>;
+
 /// Runs the `byard` command with the process's arguments, and exits with its
-/// status. What the `byard` binary's `main` is.
+/// status. What the `byard` binary's `main` is. `runner` is what `byard run`
+/// does.
 #[allow(clippy::too_many_lines)]
-pub fn main() {
+pub fn main(runner: Runner) {
     let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
@@ -612,6 +650,16 @@ pub fn main() {
             trace: trace.as_deref(),
             profile,
         }),
+        Command::Run { path, replace } => {
+            commands::run::run(path.as_deref(), replace, runner).map_err(|message| {
+                // What it prints is the shell's own: a problem goes beside it.
+                eprintln!("byard: {message}");
+                String::new()
+            })
+        }
+        Command::Call { app, words } => {
+            std::process::exit(i32::from(byard_desktop::call(&app, &words)))
+        }
         Command::Check { file, short } => commands::check::run(file.as_deref(), short),
         Command::Fmt {
             paths,

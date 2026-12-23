@@ -1,0 +1,171 @@
+//! The services as an app takes them (RFC-0083 §2).
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use byard_core::bridge::Controller;
+use byard_core::bridge::contract::Descriptor;
+use byard_project::desktop::{self, DesktopConfig};
+use byard_project::extension::{Extension, Setup};
+
+/// The desktop's services, for `App::with`. Which of them are made is what
+/// `[desktop] services` in the project's `byard.toml` says.
+#[must_use]
+pub fn services() -> Desktop {
+    link();
+    Desktop::default()
+}
+
+/// Tells this process which services it links, which is what a project's
+/// manifest and views are checked against.
+pub fn link() {
+    desktop::link(offered());
+}
+
+/// Every service there is, in the order they are listed.
+const SERVICES: [&str; 5] = ["Clock", "Commands", "Files", "Processes", "Sockets"];
+
+/// What each service this crate was built with offers.
+#[must_use]
+pub fn offered() -> &'static [&'static Descriptor] {
+    static OFFERED: OnceLock<Vec<&'static Descriptor>> = OnceLock::new();
+
+    OFFERED.get_or_init(|| {
+        let nothing = DesktopConfig::default();
+        let nowhere = Setup::new("", Path::new(""), None);
+        SERVICES
+            .iter()
+            .filter_map(|name| make(name, &nothing, &nowhere)?.descriptor())
+            .collect()
+    })
+}
+
+/// The service `name` for the app of `setup`, unless this crate was built
+/// without it.
+#[allow(
+    unused_variables,
+    unreachable_code,
+    reason = "a build with one service uses what that one needs, and with none nothing"
+)]
+fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn Controller>> {
+    Some(match name {
+        #[cfg(feature = "clock")]
+        "Clock" => Arc::new(crate::Clock::default()),
+        #[cfg(feature = "commands")]
+        "Commands" => Arc::new(crate::Commands::new(setup.app_id)),
+        #[cfg(feature = "files")]
+        "Files" => Arc::new(crate::Files::new(config, setup.project)),
+        #[cfg(feature = "processes")]
+        "Processes" => Arc::new(crate::Processes::new(config, setup.project)),
+        #[cfg(feature = "sockets")]
+        "Sockets" => Arc::new(crate::Sockets::new(config, setup.project)),
+        _ => return None,
+    })
+}
+
+/// What [`services`] gives.
+#[derive(Debug, Default)]
+pub struct Desktop {
+    #[cfg(feature = "commands")]
+    instance: Option<crate::Instance>,
+}
+
+#[cfg(feature = "commands")]
+impl Desktop {
+    /// For a program that has shown already that it is the only instance of
+    /// its app.
+    #[must_use]
+    pub fn of(mut self, instance: crate::Instance) -> Self {
+        self.instance = Some(instance);
+        self
+    }
+}
+
+impl Extension for Desktop {
+    /// `desk --call volume 0.05`.
+    #[cfg(feature = "commands")]
+    fn answer(&self, app_id: &str, args: &[String]) -> Option<u8> {
+        let (first, words) = args.split_first()?;
+        (first == "--call").then(|| crate::call(app_id, words))
+    }
+
+    fn extend(self: Box<Self>, setup: &mut Setup<'_>) -> Result<(), String> {
+        #[cfg(feature = "commands")]
+        let mut instance = self.instance;
+        let Some(config) = setup.desktop else {
+            #[cfg(feature = "commands")]
+            keep(instance);
+            return Ok(());
+        };
+        for name in &config.services {
+            #[cfg(feature = "commands")]
+            if name == "Commands"
+                && let Some(instance) = instance.take()
+            {
+                setup.provide(Arc::new(crate::Commands::of(setup.app_id, instance)));
+                continue;
+            }
+            let Some(service) = make(name, config, setup) else {
+                return Err(format!(
+                    "this program was built without the service `{name}`: turn on its feature of \
+                     `byard-desktop`"
+                ));
+            };
+            setup.provide(service);
+        }
+        #[cfg(feature = "commands")]
+        keep(instance);
+        Ok(())
+    }
+}
+
+/// An app that takes no commands is still the only one of its name for as long
+/// as it runs.
+#[cfg(feature = "commands")]
+fn keep(instance: Option<crate::Instance>) {
+    std::mem::forget(instance);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_service_that_is_offered_can_be_made() {
+        let named: Vec<&str> = offered().iter().map(|service| service.name).collect();
+        assert!(named.is_sorted(), "{named:?}");
+        let config = DesktopConfig {
+            services: named.iter().map(|name| String::from(*name)).collect(),
+            ..DesktopConfig::default()
+        };
+        let mut setup = Setup::new("desk", Path::new("/"), Some(&config));
+        Box::new(services()).extend(&mut setup).unwrap();
+        let made = setup.into_controllers();
+        let made: Vec<&str> = made.iter().map(|service| service.type_name()).collect();
+        assert_eq!(made, named);
+    }
+
+    #[test]
+    fn a_service_nobody_named_is_not_made() {
+        for config in [None, Some(&DesktopConfig::default())] {
+            let mut setup = Setup::new("desk", Path::new("/"), config);
+            Box::new(services()).extend(&mut setup).unwrap();
+            assert!(setup.into_controllers().is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_call_is_answered() {
+        let args = |args: &[&str]| args.iter().map(|a| String::from(*a)).collect::<Vec<_>>();
+        let services = services();
+        assert_eq!(services.answer("desk", &[]), None);
+        assert_eq!(services.answer("desk", &args(&["https://a.b"])), None);
+        assert_eq!(services.answer("desk", &args(&["x", "--call"])), None);
+        // Nobody runs an app of this name.
+        #[cfg(unix)]
+        assert_eq!(
+            services.answer("byard-nobody", &args(&["--call", "x"])),
+            Some(2)
+        );
+    }
+}

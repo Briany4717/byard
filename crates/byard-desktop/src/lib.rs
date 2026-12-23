@@ -13,6 +13,19 @@
 //! No service has a thread. Each is tasks on the pool that runs every
 //! controller, and while nothing changes nothing wakes.
 
+// What the services share is written for all of them: with some left out, what
+// is only the others' is not a mistake.
+#![cfg_attr(
+    not(all(
+        feature = "clock",
+        feature = "commands",
+        feature = "files",
+        feature = "processes",
+        feature = "sockets"
+    )),
+    allow(dead_code, unused_imports)
+)]
+
 // What the macros write names `::byard`, the crate an app depends on. This one
 // is below it, and what they need of it is all in `byard-core`.
 extern crate byard_core as byard;
@@ -28,6 +41,7 @@ mod error;
     feature = "sockets"
 ))]
 mod rest;
+mod services;
 mod shared;
 mod status;
 #[cfg(test)]
@@ -60,6 +74,7 @@ pub use error::ServiceError;
 pub use files::{Entry, Files, JsonFile};
 #[cfg(feature = "processes")]
 pub use processes::{Output, Processes, Run};
+pub use services::{Desktop, link, offered, services};
 #[cfg(feature = "sockets")]
 pub use sockets::Sockets;
 pub use status::{ServiceState, ServiceStatus};

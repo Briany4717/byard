@@ -82,6 +82,7 @@ impl ProjectFiles {
     /// The manifest's message, when `root` has no `byard.toml` that reads,
     /// or the project's files cannot be listed.
     pub fn open(root: &Path) -> Result<Self, String> {
+        byard_desktop::link();
         let manifest = Manifest::discover(Some(root)).map_err(|e| e.to_string())?;
         let listed =
             byard_project::deps::project_source_paths(&manifest).map_err(|e| e.to_string())?;

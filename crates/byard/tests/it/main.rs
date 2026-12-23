@@ -5,5 +5,7 @@ mod controller_contract;
 #[cfg(feature = "external-textures")]
 mod external_texture;
 mod host_value;
+#[cfg(feature = "cli")]
+mod run;
 mod shot;
 mod wake;

@@ -13,6 +13,7 @@ pub mod get;
 pub mod jar;
 pub mod new;
 pub mod publish;
+pub mod run;
 pub mod screens;
 pub mod shot;
 pub mod test;

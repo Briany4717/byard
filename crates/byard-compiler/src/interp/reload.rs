@@ -302,10 +302,10 @@ pub fn start_watcher<F>(
     files: &[std::path::PathBuf],
     channel: std::sync::Arc<LatestWins<ParsedFile>>,
     assets: crossbeam_channel::Sender<std::path::PathBuf>,
-    reparse: F,
+    mut reparse: F,
 ) -> Result<Watching, notify::Error>
 where
-    F: Fn() -> ParsedFile + Send + 'static,
+    F: FnMut() -> ParsedFile + Send + 'static,
 {
     use notify::{EventKind, RecursiveMode, Watcher};
     use std::collections::HashSet;

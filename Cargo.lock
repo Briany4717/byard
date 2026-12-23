@@ -616,6 +616,7 @@ dependencies = [
  "byard-cli",
  "byard-compiler",
  "byard-core",
+ "byard-desktop",
  "byard-inspect",
  "byard-macro",
  "byard-platform",
@@ -634,6 +635,7 @@ dependencies = [
  "byard",
  "byard-compiler",
  "byard-core",
+ "byard-desktop",
  "byard-inspect",
  "byard-inspect-protocol",
  "byard-platform",
@@ -894,6 +896,7 @@ name = "byld-lsp"
 version = "0.2.0-beta.1"
 dependencies = [
  "byard-compiler",
+ "byard-desktop",
  "byard-inspect-protocol",
  "byard-project",
  "byld-channel",
@@ -1926,6 +1929,7 @@ dependencies = [
  "byard",
  "byard-compiler",
  "byard-core",
+ "byard-desktop",
  "byard-inspect",
  "byard-inspect-protocol",
  "byard-platform",

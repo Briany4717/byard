@@ -18,11 +18,14 @@ use byard_compiler::interp::reload::{
     LatestWins, ParsedFile, ReloadKind, diff_program, gate, start_watcher,
 };
 use byard_compiler::parser::ast::ViewDecl;
+use byard_core::bridge::Controller;
 use byard_core::frame::{BoxInstance, RenderFrame, TargetId, TextLine};
 use byard_core::{
     ByardError, Engine, LogicRuntime, PlatformHost, PointerButton, PointerState, WindowSize,
 };
 use byard_platform::WinitHost;
+use byard_project::extension::{Extension as _, Setup};
+use byard_project::live::Reader;
 
 use crate::statusline::StatusLine;
 use std::path::{Path, PathBuf};
@@ -112,16 +115,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // appear without waiting for the next mouse event (RFC-0006 §3.2).
     // Opened before the window so a bad path fails immediately rather than
     // after the event loop has taken over the process.
-    let trace = match trace {
-        Some(path) => {
-            crate::style::fact("Trace", &path.display().to_string());
-            Some(
-                byard_core::telemetry::trace::TraceWriter::create(path)
-                    .map_err(|e| format!("{}: {e}", path.display()))?,
-            )
-        }
-        None => None,
-    };
+    let trace = trace.map(trace_to).transpose()?;
 
     // RFC-0030 §P6: the counters the statusline reads. `reloads` and
     // `reload_pending` are written by the logic thread and read by the render
@@ -154,7 +148,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         width_bits: None,
         height_bits: None,
         animating: None,
-        file_override: file.map(Path::to_path_buf),
+        sources: Reader::new(file).since(&manifest),
         watch_paths,
         watch_files: manifest.watch_files.clone(),
         vector_cache_dir,
@@ -179,6 +173,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         panels,
         title: title.clone(),
         namespace: manifest.name.clone(),
+        services: services(&manifest)?,
         system_bridge: None,
         inspect_entry: Some(manifest.entry_from_root()),
         inspect_source_dir: manifest.source_dir(),
@@ -226,9 +221,22 @@ fn run_app(app: App, title: &str, panels: bool, host: WinitHost) -> Result<(), S
     host.run(app).map_err(|e| format!("event loop error: {e}"))
 }
 
-/// Re-derives the whole program for the watcher thread (RFC-0008 Pillar E).
-fn reresolve(file_override: Option<&Path>) -> ParsedFile {
-    byard_project::live::reresolve(file_override)
+/// The file `--trace` writes.
+fn trace_to(path: &Path) -> Result<byard_core::telemetry::trace::TraceWriter, String> {
+    crate::style::fact("Trace", &path.display().to_string());
+    byard_core::telemetry::trace::TraceWriter::create(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The desktop's services the project declares (RFC-0083 §3).
+fn services(manifest: &Manifest) -> Result<Vec<Arc<dyn Controller>>, String> {
+    let mut setup = Setup::new(
+        &manifest.name,
+        &manifest.project_root,
+        manifest.desktop.as_deref(),
+    );
+    Box::new(byard_desktop::services()).extend(&mut setup)?;
+    Ok(setup.into_controllers())
 }
 
 /// Applies a new program to a running interpreter and returns the root's
@@ -1198,9 +1206,8 @@ struct App {
     /// Mirror of the logic thread's active-animation set (RFC-0010), read by the
     /// event loop to decide whether to keep spinning.
     animating: Option<Arc<AtomicBool>>,
-    /// The `byard dev [file]` override, threaded into the watcher's
-    /// re-resolve closure so it re-discovers the same manifest.
-    file_override: Option<PathBuf>,
+    /// The project, as the watcher reads it again after a change.
+    sources: Reader,
     /// Directories the watcher covers: project sources + `path` deps (D-J).
     watch_paths: Vec<PathBuf>,
     /// The manifest's files besides the sources (itself, a seed image), which
@@ -1289,6 +1296,8 @@ struct App {
     title: String,
     /// The namespace of a panel that names none: the project's name.
     namespace: String,
+    /// The desktop's services the project declares.
+    services: Vec<Arc<dyn Controller>>,
     /// The platform bridge for notifications, badges, progress and native
     /// panels, handed over by the window host before the program starts
     /// (RFC-0073 §5).
@@ -1327,12 +1336,16 @@ impl App {
     /// The capabilities a `.byd` file may `inject`, with the project's
     /// `[http]` origins applied.
     fn capabilities(&self) -> byard_core::bridge::ControllerRegistry {
-        crate::capabilities::registry(
+        let mut registry = crate::capabilities::registry(
             &self.project,
             &self.http,
             &self.system,
             self.system_bridge.clone(),
-        )
+        );
+        for service in &self.services {
+            registry.insert(Arc::clone(service));
+        }
+        registry
     }
 
     /// Starts the file watcher and returns the two channels the logic thread
@@ -1358,13 +1371,13 @@ impl App {
         // paths, the logic thread drains them each tick and invalidates the
         // matching MSDF field so it regenerates live (RFC-0009 §3).
         let (asset_tx, asset_rx) = crossbeam_channel::unbounded::<std::path::PathBuf>();
-        let file_override = self.file_override.clone();
+        let mut project = Reader::clone(&self.sources);
         let watcher = start_watcher(
             &self.watch_paths,
             &self.watch_files,
             watcher_channel,
             asset_tx,
-            move || reresolve(file_override.as_deref()),
+            move || project.read(),
         )
         .map_err(|e| ByardError::RenderSurface(format!("file watcher error: {e}")))?;
         // Keep the watcher alive for the entire process lifetime. Intentional:

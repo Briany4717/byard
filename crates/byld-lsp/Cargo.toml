@@ -14,6 +14,8 @@ byard-compiler.workspace = true
 # The project on disk and the check `byard check` runs, so the editor and the
 # command agree on what a project is and what is wrong with it.
 byard-project.workspace = true
+# What the desktop's services offer, to check the calls to them.
+byard-desktop.workspace = true
 lsp-server.workspace = true
 lsp-types.workspace = true
 serde = { version = "1.0.228", features = ["derive"] }

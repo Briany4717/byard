@@ -393,7 +393,7 @@ impl App {
     }
 
     /// The app as [`run`](App::run) would start it, without a window.
-    fn mounted(self, plan: &Shot) -> Result<Mounted, ByardError> {
+    fn mounted(mut self, plan: &Shot) -> Result<Mounted, ByardError> {
         self.check_registrations()?;
         let provided = if plan.preview.is_some() {
             None
@@ -406,12 +406,13 @@ impl App {
                 theme,
                 http,
                 system,
+                desktop,
                 assets,
                 source_map,
                 ..
             },
             previews,
-        ) = load_program_and_previews(&self.entry, provided).map_err(announced)?;
+        ) = load_program_and_previews(&self.entry, provided, false).map_err(announced)?;
         let preview = plan
             .preview
             .as_deref()
@@ -423,6 +424,7 @@ impl App {
         // A preview runs none of the app's controllers: its answers stand in
         // for them, so it gets no dispatcher.
         if preview.is_none() {
+            self.extend(&assets, desktop.as_deref())?;
             let mut registry = self.registry();
             byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
             byard_core::cap::configure_system(&mut registry, &system.open_schemes);

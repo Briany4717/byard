@@ -1412,9 +1412,14 @@ impl Interpreter {
         result: Result<HostValue, HostValue>,
     ) -> bool {
         // A call with no arms: there is nothing to run, and an error is one
-        // nobody handled, as when only an `ok` arm was written.
+        // nobody handled, as when only an `ok` arm was written. Except that
+        // what it was about is `gone`: a notification dismissed as it expires
+        // is what the view wanted, and it has said it does not care (RFC-0083
+        // §4).
         if let Some(Armless { span, .. }) = self.bridge.armless.remove(&continuation_id) {
-            if let Err(error) = result {
+            if let Err(error) = result
+                && !is_gone(&error)
+            {
                 self.report_unhandled_error(&host_to_value(&error), span);
             }
             return false;
@@ -2024,4 +2029,9 @@ impl Interpreter {
     pub fn mounted_effects(&self) -> usize {
         self.bridge.effects.iter().filter(|e| e.mounted).count()
     }
+}
+
+/// Whether a call ended because what it was about is no longer there.
+fn is_gone(error: &HostValue) -> bool {
+    matches!(error.field("kind"), Some(HostValue::Str(kind)) if kind == "gone")
 }

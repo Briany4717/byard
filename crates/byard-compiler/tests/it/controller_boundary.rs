@@ -103,6 +103,10 @@ impl Controller for Echo {
                 "message".to_string(),
                 HostValue::Str("nope".to_string()),
             )])),
+            "dismiss" => Err(HostValue::Record(vec![
+                ("kind".to_string(), HostValue::Str("gone".to_string())),
+                ("message".to_string(), HostValue::Str("late".to_string())),
+            ])),
             other => Err(HostValue::Record(vec![(
                 "message".to_string(),
                 HostValue::Str(format!("no method {other}")),
@@ -973,6 +977,28 @@ View Main() {{
     assert_eq!(with_ok.len(), 1, "{with_ok:?}");
     assert!(with_ok[0].contains("nope"), "{with_ok:?}");
     assert_eq!(report("echo.fail()"), with_ok);
+}
+
+#[test]
+fn a_call_with_no_arms_about_something_that_is_gone_is_not_a_failure() {
+    let reported = |call: &str| {
+        let source = format!(
+            r#"
+View Main() {{
+    inject Echo as echo
+    Button("go") #[width: 100, height: 40] => {{ {call} }}
+}}
+"#
+        );
+        let mut harness = Harness::new(&source);
+        harness.tap(50.0, 20.0);
+        harness.pump();
+        assert_eq!(harness.calls.load(Ordering::SeqCst), 1);
+        failures(&harness, &source).len()
+    };
+    assert_eq!(reported("echo.dismiss()"), 0);
+    // One that has an arm for the answer wanted it.
+    assert_eq!(reported("echo.dismiss() ok r => {}"), 1);
 }
 
 #[test]

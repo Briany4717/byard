@@ -195,6 +195,11 @@ impl<T: Send + Sync + 'static> Reader<T> {
     }
 }
 
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    any(feature = "bluetooth", feature = "network")
+))]
 impl<T: Send + Sync + 'static> Reader<Arc<T>> {
     /// The value now, as `show` gives it, and again whenever `same` reports a
     /// change from the last emitted snapshot.

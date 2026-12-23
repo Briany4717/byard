@@ -15,6 +15,7 @@ use byard_macro::{IntoHostValue, byard_controller};
 use crate::error::ServiceError;
 use crate::status::ServiceStatus;
 
+#[cfg(all(unix, not(target_os = "macos")))]
 mod model;
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -27,8 +28,13 @@ mod dbus;
 use dbus::Backend;
 
 #[cfg(not(all(unix, not(target_os = "macos"))))]
+#[allow(
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    clippy::unused_self,
+    reason = "what answers `unsupported` has the shape of what answers"
+)]
 mod unsupported {
-    use std::sync::Arc;
     use std::time::Duration;
 
     use byard_core::bridge::{Stream, feed};
@@ -42,11 +48,6 @@ mod unsupported {
 
     impl Backend {
         pub(super) fn system(_scan_interval: Duration) -> Self {
-            Self
-        }
-
-        #[cfg(test)]
-        pub(super) fn on_address(_address: impl Into<Arc<str>>, _scan_interval: Duration) -> Self {
             Self
         }
 
@@ -159,7 +160,7 @@ impl Default for Network {
 
 impl Network {
     /// Connects to a D-Bus daemon at `address` with a custom scan interval.
-    #[cfg(test)]
+    #[cfg(all(test, unix, not(target_os = "macos")))]
     pub(crate) fn on_address(address: impl Into<Arc<str>>, scan_interval: Duration) -> Self {
         Self {
             backend: Arc::new(Backend::on_address(address, scan_interval)),
@@ -219,5 +220,5 @@ impl Network {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix, not(target_os = "macos")))]
 mod tests;

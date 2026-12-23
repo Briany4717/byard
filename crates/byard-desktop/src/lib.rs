@@ -94,7 +94,11 @@ mod watch;
 
 #[cfg(feature = "audio")]
 mod audio;
-#[cfg(any(feature = "network", feature = "bluetooth"))]
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    any(feature = "bluetooth", feature = "network")
+))]
 mod text;
 
 #[cfg(feature = "bluetooth")]

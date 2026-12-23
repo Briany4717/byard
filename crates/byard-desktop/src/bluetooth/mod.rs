@@ -21,9 +21,13 @@ mod model;
 use dbus::Backend;
 
 #[cfg(not(all(unix, not(target_os = "macos"))))]
+#[allow(
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    clippy::unused_self,
+    reason = "what answers `unsupported` has the shape of what answers"
+)]
 mod unsupported {
-    use std::sync::Arc;
-
     use byard_core::bridge::{Stream, feed};
 
     use super::BluetoothDevice;
@@ -35,11 +39,6 @@ mod unsupported {
 
     impl Backend {
         pub(super) fn system() -> Self {
-            Self
-        }
-
-        #[cfg(test)]
-        pub(super) fn on_address(_address: impl Into<Arc<str>>) -> Self {
             Self
         }
 
@@ -113,7 +112,7 @@ impl Default for Bluetooth {
 
 impl Bluetooth {
     /// Connects to a D-Bus daemon at `address`.
-    #[cfg(test)]
+    #[cfg(all(test, unix, not(target_os = "macos")))]
     pub(crate) fn on_address(address: impl Into<Arc<str>>) -> Self {
         Self {
             backend: Arc::new(Backend::on_address(address)),
@@ -161,5 +160,5 @@ impl Bluetooth {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix, not(target_os = "macos")))]
 mod tests;

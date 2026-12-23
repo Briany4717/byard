@@ -1,10 +1,8 @@
 //! Unit and private-bus tests for `Bluetooth`.
 
-#[cfg(all(unix, not(target_os = "macos")))]
 #[path = "fake.rs"]
 mod fake;
 
-#[cfg(all(unix, not(target_os = "macos")))]
 mod unix {
     use std::time::Duration;
 

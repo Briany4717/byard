@@ -222,11 +222,9 @@ fn descriptor_marks_join_password_as_secret() {
     assert!(join.is_secret(1));
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
 #[path = "fake.rs"]
 mod fake;
 
-#[cfg(all(unix, not(target_os = "macos")))]
 mod dbus_tests {
     use std::sync::atomic::Ordering;
     use std::time::Duration;

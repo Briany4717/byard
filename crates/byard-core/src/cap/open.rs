@@ -1,15 +1,39 @@
 //! Handing a URL or a file to the program the platform has for it, behind
 //! `System`'s `openUrl` and `reveal`.
 
+#[cfg(unix)]
+use std::process::Child;
 use std::process::Command;
+#[cfg(unix)]
+use std::sync::{Mutex, PoisonError};
 
 /// Starts `command` and says whether the platform took it. The process is not
 /// waited for: opening a browser is not something the app has an answer for.
 fn hand_over(mut command: Command) -> Result<(), String> {
-    command
+    let started = command
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("the platform did not take it: {e}"))
+        .map_err(|e| format!("the platform did not take it: {e}"))?;
+    #[cfg(unix)]
+    leave(started, &STARTED);
+    // Nothing is left of it here: it is only a handle to close.
+    #[cfg(windows)]
+    drop(started);
+    Ok(())
+}
+
+/// The processes started and not yet seen to end.
+#[cfg(unix)]
+static STARTED: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+
+/// Leaves `child` to itself. A process that has ended stays in the system's
+/// table until its parent asks how it went, for as long as the app runs, so
+/// the ones before it are asked now. That needs no thread and no signal, and
+/// what is left at any time is what was open at the last opening.
+#[cfg(unix)]
+fn leave(child: Child, started: &Mutex<Vec<Child>>) {
+    let mut started = started.lock().unwrap_or_else(PoisonError::into_inner);
+    started.retain_mut(|before| matches!(before.try_wait(), Ok(None)));
+    started.push(child);
 }
 
 /// Opens `target`, a URL or a path, with the platform's handler.
@@ -116,6 +140,32 @@ fn file_uri(path: &str) -> String {
         }
     }
     uri
+}
+
+#[cfg(all(test, unix))]
+mod process_tests {
+    use super::*;
+    use std::process::Stdio;
+
+    #[test]
+    fn a_process_that_has_ended_is_let_go_at_a_later_opening_and_one_that_runs_is_not() {
+        let ends = Command::new("true").spawn().unwrap();
+        let ended = ends.id();
+        let started = Mutex::new(vec![ends]);
+        let mut running = 0;
+        while started.lock().unwrap().iter().any(|c| c.id() == ended) {
+            // Runs until its input is closed.
+            let runs = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+            leave(runs, &started);
+            running += 1;
+        }
+        let left = started.into_inner().unwrap();
+        assert_eq!(left.len(), running);
+        for mut child in left {
+            // Closes its input first.
+            child.wait().unwrap();
+        }
+    }
 }
 
 #[cfg(all(

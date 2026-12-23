@@ -85,6 +85,27 @@ View Main() {
 error[ArityMismatch]: `Text` takes 1 argument(s), found 0
 ```
 
+## ArmWithoutController
+
+An arm (`each`, `done`, `ok` or `err`) belongs to the call right before it, and this call is no controller's: it answers at once, so the arm would never run. It is most often the arm of an earlier call, taken by a method in the arm between them: braces around that arm end it.
+
+```byld,fails
+View Main() {
+    inject Http as http
+    var text = ""
+    on mount => {
+        http.get("https://example.com")
+            ok r => text = r.body.trim()
+            err e => text = e.message
+    }
+    Text(text)
+}
+```
+
+```diagnostic
+error[ArmWithoutController]: `err` is an arm of the call right before it, and `trim` is no controller's method: when it belongs to an earlier call, put braces around the arm between them, as in `ok r => { … }`
+```
+
 ## AttributeNeedsRole
 
 A range attribute (`a11y_value_min`, `a11y_value_max`, `a11y_value_step`) on an element whose role has no value to give a range to.

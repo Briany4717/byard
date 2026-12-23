@@ -1475,6 +1475,16 @@ pub enum CompileError {
         /// The controller's own message, taken from the error record.
         message: String,
     },
+    /// An arm follows a call that is no controller's, so nothing would ever
+    /// run it.
+    ArmWithoutController {
+        /// Source range of the call and its arms.
+        span: Span,
+        /// The arm's first word: `each`, `done`, `ok` or `err`.
+        arm: String,
+        /// The method that was called.
+        method: String,
+    },
     /// `each` or `done` was written on a one-shot controller method that does
     /// not return a stream (RFC-0070 §1).
     NotAStream {
@@ -2091,6 +2101,7 @@ impl CompileError {
             | Self::ControllerCallFailed { span, .. }
             | Self::NotAStream { span, .. }
             | Self::StreamNeedsEach { span, .. }
+            | Self::ArmWithoutController { span, .. }
             | Self::NonDataControllerArg { span, .. }
             | Self::UnknownCommand { span, .. }
             | Self::NeverNone { span, .. }
@@ -2290,6 +2301,7 @@ impl CompileError {
             | Self::ControllerCallFailed { span, .. }
             | Self::NotAStream { span, .. }
             | Self::StreamNeedsEach { span, .. }
+            | Self::ArmWithoutController { span, .. }
             | Self::NonDataControllerArg { span, .. }
             | Self::UnknownCommand { span, .. }
             | Self::NeverNone { span, .. }
@@ -2500,6 +2512,7 @@ impl CompileError {
             Self::ControllerCallFailed { .. } => "ControllerCallFailed",
             Self::NotAStream { .. } => "NotAStream",
             Self::StreamNeedsEach { .. } => "StreamNeedsEach",
+            Self::ArmWithoutController { .. } => "ArmWithoutController",
             Self::NonDataControllerArg { .. } => "NonDataControllerArg",
             Self::UnknownCommand { .. } => "UnknownCommand",
             Self::NeverNone { .. } => "NeverNone",
@@ -2775,6 +2788,11 @@ impl CompileError {
             }
             Self::NotAStream { method, .. } => format!(
                 "`{method}` is not a stream, so `each`/`done` have nothing to run; use `ok`/`err`"
+            ),
+            Self::ArmWithoutController { arm, method, .. } => format!(
+                "`{arm}` is an arm of the call right before it, and `{method}` is no controller's \
+                 method: when it belongs to an earlier call, put braces around the arm between \
+                 them, as in `ok r => {{ … }}`"
             ),
             Self::StreamNeedsEach { method, .. } => {
                 format!("`{method}` is a stream and has no single answer; use `each`/`done`")

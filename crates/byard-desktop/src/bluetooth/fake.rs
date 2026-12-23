@@ -73,6 +73,7 @@ pub(super) struct FakeDevice {
 pub(super) struct FakeModel {
     adapters: BTreeMap<String, FakeAdapter>,
     devices: BTreeMap<String, FakeDevice>,
+    pub(super) deny_all: bool,
 }
 
 impl FakeModel {
@@ -122,6 +123,12 @@ impl FakeBlueZ {
         served.push(
             bus.serve("/", OBJECT_MANAGER, "", move |req| match req.ask {
                 Ask::Method("GetManagedObjects", _) => {
+                    if lock(&om_model).deny_all {
+                        return Err(Fault::new(
+                            "org.freedesktop.DBus.Error.AccessDenied",
+                            "policy refused",
+                        ));
+                    }
                     Ok(vec![lock(&om_model).to_managed_objects()])
                 }
                 _ => Err(Fault::unknown()),

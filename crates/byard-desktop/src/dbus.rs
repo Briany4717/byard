@@ -139,7 +139,27 @@ pub(crate) fn is_missing_owner(err: &DbusError) -> bool {
         )
 }
 
+pub(crate) fn denied_message(err: &DbusError) -> Option<String> {
+    match err {
+        DbusError::Refused { name, message }
+            if name.contains("AccessDenied")
+                || name.contains("NotAuthorized")
+                || name.contains("PermissionDenied") =>
+        {
+            Some(if message.is_empty() {
+                name.as_str().into()
+            } else {
+                message.as_str().into()
+            })
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn map_error(service: &str, err: DbusError) -> ServiceError {
+    if let Some(what) = denied_message(&err) {
+        return ServiceError::denied(what);
+    }
     match err {
         DbusError::NoBus(_) | DbusError::Closed(_) => ServiceError::Unavailable {
             service: service.into(),
@@ -154,14 +174,6 @@ pub(crate) fn map_error(service: &str, err: DbusError) -> ServiceError {
             ServiceError::Unavailable {
                 service: service.into(),
             }
-        }
-        DbusError::Refused { name, message }
-            if name.contains("AccessDenied")
-                || name.contains("NotAuthorized")
-                || name.contains("PermissionDenied") =>
-        {
-            let what = if message.is_empty() { name } else { message };
-            ServiceError::denied(what)
         }
         DbusError::Refused { name, message } => {
             let reason = if message.is_empty() { name } else { message };
@@ -334,6 +346,46 @@ mod tests {
             name: "org.freedesktop.DBus.Error.AccessDenied".into(),
             message: "no".into(),
         }));
+    }
+
+    #[test]
+    fn identifies_denied_errors() {
+        assert_eq!(
+            denied_message(&DbusError::Refused {
+                name: "org.freedesktop.DBus.Error.AccessDenied".into(),
+                message: "policy refused".into(),
+            }),
+            Some("policy refused".into())
+        );
+        assert_eq!(
+            denied_message(&DbusError::Refused {
+                name: "org.freedesktop.DBus.Error.AccessDenied".into(),
+                message: String::new(),
+            }),
+            Some("org.freedesktop.DBus.Error.AccessDenied".into())
+        );
+        assert_eq!(
+            denied_message(&DbusError::Refused {
+                name: "org.freedesktop.PolicyKit1.Error.NotAuthorized".into(),
+                message: "not authorized".into(),
+            }),
+            Some("not authorized".into())
+        );
+        assert_eq!(
+            denied_message(&DbusError::Refused {
+                name: "org.freedesktop.NetworkManager.PermissionDenied".into(),
+                message: "permission denied".into(),
+            }),
+            Some("permission denied".into())
+        );
+        assert_eq!(
+            denied_message(&DbusError::Refused {
+                name: "org.freedesktop.DBus.Error.ServiceUnknown".into(),
+                message: String::new(),
+            }),
+            None
+        );
+        assert_eq!(denied_message(&DbusError::TimedOut), None);
     }
 
     #[test]

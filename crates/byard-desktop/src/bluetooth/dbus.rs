@@ -7,7 +7,7 @@ use byard_dbus::{Connection, DEADLINE, Event, Message, PATIENCE, RETRIES, Rule, 
 
 use super::BluetoothDevice;
 use super::model::{ADAPTER_IFACE, BluezState, DEVICE_IFACE, SERVICE, Snapshot};
-use crate::dbus::{BusHandle, OBJECT_MANAGER, PROPERTIES, map_error, set_prop};
+use crate::dbus::{BusHandle, OBJECT_MANAGER, PROPERTIES, denied_message, map_error, set_prop};
 use crate::error::ServiceError;
 use crate::shared::{Reader, Say, Sources};
 use crate::status::ServiceStatus;
@@ -156,6 +156,31 @@ enum Incoming {
     Changed(Event),
 }
 
+enum OwnerState {
+    Absent,
+    Denied(Arc<str>),
+    Ready(Arc<str>),
+}
+
+impl OwnerState {
+    fn current(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Absent => None,
+            Self::Denied(name) | Self::Ready(name) => Some(name),
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready(_))
+    }
+}
+
+enum SyncOutcome {
+    Ready,
+    Denied,
+    Missing,
+}
+
 async fn run_on(conn: &Arc<Connection>, say: &Say<Arc<Snapshot>>) -> bool {
     let Ok(mut added) = conn.subscribe(
         Rule::new(OBJECT_MANAGER, "InterfacesAdded")
@@ -180,7 +205,7 @@ async fn run_on(conn: &Arc<Connection>, say: &Say<Arc<Snapshot>>) -> bool {
     };
 
     let mut state = BluezState::default();
-    let mut owner: Option<Arc<str>> = None;
+    let mut owner = OwnerState::Absent;
     let mut heard = false;
 
     loop {
@@ -207,34 +232,43 @@ async fn handle_event(
     incoming: Incoming,
     conn: &Connection,
     state: &mut BluezState,
-    owner: &mut Option<Arc<str>>,
+    owner: &mut OwnerState,
     say: &Say<Arc<Snapshot>>,
 ) {
     match incoming {
         Incoming::Added(Event::Owner(None)) => {
-            *owner = None;
+            *owner = OwnerState::Absent;
             state.clear();
             say.tell(Arc::new(Snapshot::missing()));
         }
         Incoming::Added(Event::Owner(Some(new_owner))) => {
-            if owner.as_ref() != Some(&new_owner) {
-                if sync_state(conn, state, say).await {
-                    *owner = Some(new_owner);
-                } else {
-                    *owner = None;
-                }
+            if owner.current() != Some(&new_owner) {
+                *owner = match sync_state(conn, state, say).await {
+                    SyncOutcome::Ready => OwnerState::Ready(new_owner),
+                    SyncOutcome::Denied => OwnerState::Denied(new_owner),
+                    SyncOutcome::Missing => OwnerState::Absent,
+                };
             }
         }
         Incoming::Removed(Event::Owner(_)) | Incoming::Changed(Event::Owner(_)) => {}
         Incoming::Added(Event::Missed)
         | Incoming::Removed(Event::Missed)
         | Incoming::Changed(Event::Missed) => {
-            if owner.is_some() && !sync_state(conn, state, say).await {
-                *owner = None;
+            if owner.is_ready() {
+                match sync_state(conn, state, say).await {
+                    SyncOutcome::Ready => {}
+                    SyncOutcome::Denied => {
+                        if let OwnerState::Ready(cur) = std::mem::replace(owner, OwnerState::Absent)
+                        {
+                            *owner = OwnerState::Denied(cur);
+                        }
+                    }
+                    SyncOutcome::Missing => *owner = OwnerState::Absent,
+                }
             }
         }
         Incoming::Added(Event::Signal(signal)) => {
-            if owner.is_some()
+            if owner.is_ready()
                 && let [path, ifaces] = &signal.body[..]
                 && let Some(path) = path.as_str()
             {
@@ -243,7 +277,7 @@ async fn handle_event(
             }
         }
         Incoming::Removed(Event::Signal(signal)) => {
-            if owner.is_some()
+            if owner.is_ready()
                 && let [path, ifaces] = &signal.body[..]
                 && let Some(path) = path.as_str()
             {
@@ -252,7 +286,7 @@ async fn handle_event(
             }
         }
         Incoming::Changed(Event::Signal(signal)) => {
-            if owner.is_some()
+            if owner.is_ready()
                 && let Some(path) = signal.path.as_deref()
                 && let [iface, props, invalidated] = &signal.body[..]
                 && let Some(iface) = iface.as_str()
@@ -264,15 +298,27 @@ async fn handle_event(
     }
 }
 
-async fn sync_state(conn: &Connection, state: &mut BluezState, say: &Say<Arc<Snapshot>>) -> bool {
+async fn sync_state(
+    conn: &Connection,
+    state: &mut BluezState,
+    say: &Say<Arc<Snapshot>>,
+) -> SyncOutcome {
     state.clear();
-    if let Ok(objects) = get_managed_objects(conn).await {
-        state.apply_managed_objects(&objects);
-        say.tell(Arc::new(state.snapshot()));
-        true
-    } else {
-        say.tell(Arc::new(Snapshot::missing()));
-        false
+    match get_managed_objects(conn).await {
+        Ok(objects) => {
+            state.apply_managed_objects(&objects);
+            say.tell(Arc::new(state.snapshot()));
+            SyncOutcome::Ready
+        }
+        Err(err) => {
+            if let Some(msg) = denied_message(&err) {
+                say.tell(Arc::new(Snapshot::denied(msg)));
+                SyncOutcome::Denied
+            } else {
+                say.tell(Arc::new(Snapshot::missing()));
+                SyncOutcome::Missing
+            }
+        }
     }
 }
 

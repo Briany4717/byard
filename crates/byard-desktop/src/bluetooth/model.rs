@@ -47,6 +47,18 @@ impl Snapshot {
             devices: Vec::new(),
         }
     }
+
+    pub(super) fn denied(message: String) -> Self {
+        Self {
+            status: ServiceStatus {
+                state: ServiceState::Denied,
+                message,
+                owner: None,
+            },
+            radio: None,
+            devices: Vec::new(),
+        }
+    }
 }
 
 /// Mirror of the `BlueZ` object tree received via `ObjectManager` and

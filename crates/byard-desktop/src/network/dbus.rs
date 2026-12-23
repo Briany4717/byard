@@ -16,7 +16,7 @@ use super::model::{
     NM_DEVICE_TYPE_WIFI, NmState, Security, Snapshot, build_wifi_settings, reason_text,
     with_updated_password,
 };
-use super::sync::{handle_signal, read_device_paths, read_full_state, reload_state};
+use super::sync::{Reload, handle_signal, read_device_paths, read_full_state, reload_state};
 use super::{Connection, WifiNetwork};
 use crate::dbus::{BusHandle, PROPERTIES, get_prop, map_error, set_prop};
 use crate::error::ServiceError;
@@ -599,17 +599,29 @@ async fn monitor_on(inner: &Inner, bus: &Arc<Bus>, say: &Say<Arc<Snapshot>>) -> 
                 }
             }
             (Kind::Props, Event::Owner(Some(_)) | Event::Missed) | (_, Event::Missed) => {
-                if reload_state(bus, &mut state).await {
-                    live = true;
-                    reported_missing = false;
-                    update_scan_hint(inner, true, &state);
-                    say.tell(Arc::new(state.snapshot()));
-                } else if matches!(kind, Kind::Props) {
-                    state.clear();
-                    live = false;
-                    reported_missing = true;
-                    update_scan_hint(inner, false, &state);
-                    say.tell(Arc::new(Snapshot::missing()));
+                match reload_state(bus, &mut state).await {
+                    Reload::Ready => {
+                        live = true;
+                        reported_missing = false;
+                        update_scan_hint(inner, true, &state);
+                        say.tell(Arc::new(state.snapshot()));
+                    }
+                    Reload::Denied(msg) => {
+                        state.clear();
+                        live = false;
+                        reported_missing = false;
+                        update_scan_hint(inner, false, &state);
+                        say.tell(Arc::new(Snapshot::denied(msg)));
+                    }
+                    Reload::Missing => {
+                        if matches!(kind, Kind::Props) {
+                            state.clear();
+                            live = false;
+                            reported_missing = true;
+                            update_scan_hint(inner, false, &state);
+                            say.tell(Arc::new(Snapshot::missing()));
+                        }
+                    }
                 }
             }
             (_, Event::Owner(None)) => {

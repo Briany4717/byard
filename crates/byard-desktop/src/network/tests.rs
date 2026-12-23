@@ -232,14 +232,16 @@ mod dbus_tests {
     use std::time::Duration;
 
     use byard_core::bridge::HostValue;
-    use byard_dbus::Value;
     use byard_dbus::testing::PrivateBus;
+    use byard_dbus::{Message, Value};
 
     use super::super::Network;
-    use super::super::dbus::{NM, NM_PATH};
+    use super::super::dbus::{Kind, NM, NM_ACTIVE_IFACE, NM_PATH};
     use super::super::model::{
-        NM_CONNECTIVITY_PORTAL, Security, build_wifi_settings, with_updated_password,
+        NM_AC_REASON_USER_DISCONNECTED, NM_ACTIVE_CONNECTION_STATE_DEACTIVATED,
+        NM_CONNECTIVITY_PORTAL, NmState, Security, build_wifi_settings, with_updated_password,
     };
+    use super::super::sync::handle_signal;
     use super::fake::{FakeNm, FakeState, emit_props, lock};
     use crate::testing::{call, field, kind, open, soon, text};
 
@@ -307,9 +309,12 @@ mod dbus_tests {
         } else {
             panic!("expected wifi list");
         }
-        tokio::time::sleep(Duration::from_millis(130)).await;
-        let count_while_open = nm.scans.load(Ordering::SeqCst);
-        assert!(count_while_open >= 2, "got {count_while_open}");
+        soon("at least two scans while open", async {
+            while nm.scans.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
 
         drop(wifi_readers);
         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -460,5 +465,62 @@ mod dbus_tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn denied_status_recovers_after_daemon_restart() {
+        let Some(private) = PrivateBus::start() else {
+            return;
+        };
+        let mut denied = FakeState::new_default();
+        denied.deny_all = true;
+        let nm = FakeNm::start(&private.address(), denied).await;
+        let network = Network::on_address(private.address(), Duration::from_secs(30));
+
+        let mut status = open(&network, "status", Vec::new());
+        let mut conn = open(&network, "connection", Vec::new());
+        let denied_status = status.until(|v| field(v, "state") == &text("denied")).await;
+        assert_eq!(field(&denied_status, "message"), &text("policy refused"));
+        conn.until(|v| matches!(v, HostValue::Unit)).await;
+
+        drop(nm);
+        status
+            .until(|v| field(v, "state") == &text("missing"))
+            .await;
+
+        let _nm2 = FakeNm::start(&private.address(), FakeState::new_default()).await;
+        status.until(|v| field(v, "state") == &text("ready")).await;
+        let ready_conn = conn.until(|v| !matches!(v, HostValue::Unit)).await;
+        assert_eq!(field(&ready_conn, "kind"), &text("ethernet"));
+    }
+
+    #[tokio::test]
+    async fn stale_deactivated_active_connection_signal_is_ignored() {
+        let Some(private) = PrivateBus::start() else {
+            return;
+        };
+        let nm = FakeNm::start(&private.address(), FakeState::new_default()).await;
+        let ac_path = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+        let mut state = NmState::default();
+
+        let state_msg = Message::signal(ac_path, NM_ACTIVE_IFACE, "StateChanged")
+            .arg(Value::Uint32(NM_ACTIVE_CONNECTION_STATE_DEACTIVATED))
+            .arg(Value::Uint32(NM_AC_REASON_USER_DISCONNECTED));
+        assert!(!handle_signal(&nm.bus, &mut state, Kind::ActiveState, &state_msg).await);
+        assert!(state.active.is_empty());
+
+        let props_msg = Message::signal(
+            ac_path,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .arg(NM_ACTIVE_IFACE)
+        .arg(Value::record([(
+            "State",
+            Value::Uint32(NM_ACTIVE_CONNECTION_STATE_DEACTIVATED),
+        )]))
+        .arg(Value::texts([]));
+        assert!(!handle_signal(&nm.bus, &mut state, Kind::Props, &props_msg).await);
+        assert!(state.active.is_empty());
     }
 }

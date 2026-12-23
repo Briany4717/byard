@@ -258,6 +258,20 @@ impl Snapshot {
             radio: None,
         }
     }
+
+    /// Emitted when `NetworkManager` refuses access over D-Bus.
+    pub(crate) fn denied(message: String) -> Self {
+        Self {
+            status: ServiceStatus {
+                state: ServiceState::Denied,
+                message,
+                owner: None,
+            },
+            connection: None,
+            wifi: Vec::new(),
+            radio: None,
+        }
+    }
 }
 
 /// Metadata for a `NetworkManager` device object.

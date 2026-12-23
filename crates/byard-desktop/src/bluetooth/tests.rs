@@ -486,4 +486,37 @@ mod unix {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn denied_status_recovers_after_daemon_restart() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let address = bus.address();
+        let mut denied = FakeModel::default();
+        denied.deny_all = true;
+        let fake = FakeBlueZ::start(&address, denied).await;
+        let bt = Bluetooth::on_address(address.as_str());
+
+        let mut status = open(&bt, "status", Vec::new());
+        let mut devices = open(&bt, "devices", Vec::new());
+
+        status
+            .until(|v| {
+                *field(v, "state") == text("denied")
+                    && *field(v, "message") == text("policy refused")
+            })
+            .await;
+        devices.until(|v| as_list(v).is_empty()).await;
+
+        drop(fake);
+        status
+            .until(|v| *field(v, "state") == text("missing"))
+            .await;
+
+        let fake = FakeBlueZ::start(&address, sample_model()).await;
+        status.until(|v| *field(v, "state") == text("ready")).await;
+        devices.until(|v| as_list(v).len() == 2).await;
+        drop(fake);
+    }
 }

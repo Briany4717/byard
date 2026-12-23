@@ -462,24 +462,18 @@ impl StandIn for Playing {
         let mut stage = self.scene.stage();
         let said = stage.answer(controller, method, args);
         if matches!(said, Said::Once(_)) {
-            let args = args
-                .iter()
-                .enumerate()
-                .map(|(i, arg)| {
-                    if stage
-                        .method(controller, method)
-                        .is_some_and(|(_, m)| m.is_secret(i))
-                    {
-                        HostValue::Unit
-                    } else {
-                        HostValue::clone(arg)
+            let mut recorded = Vec::from(args);
+            if let Some((_, m)) = stage.method(controller, method) {
+                for (i, arg) in recorded.iter_mut().enumerate() {
+                    if m.is_secret(i) {
+                        *arg = HostValue::Unit;
                     }
-                })
-                .collect();
+                }
+            }
             let call = Called {
                 controller: controller.into(),
                 method: method.into(),
-                args,
+                args: recorded,
             };
             if let Some(echo) = stage.echo {
                 echo(&call);

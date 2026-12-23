@@ -55,6 +55,7 @@ pub(super) struct FakeState {
     last_psk: Option<String>,
     pub(super) updated_count: usize,
     pub(super) expected_psk: Option<String>,
+    pub(super) deny_all: bool,
     next_ac_id: u32,
 }
 
@@ -134,6 +135,7 @@ impl FakeState {
             last_psk: None,
             updated_count: 0,
             expected_psk: Some("goodpass".into()),
+            deny_all: false,
             next_ac_id: 10,
         }
     }
@@ -170,6 +172,7 @@ impl FakeState {
             last_psk: None,
             updated_count: 0,
             expected_psk: None,
+            deny_all: false,
             next_ac_id: 10,
         }
     }
@@ -250,7 +253,15 @@ fn serve_manager(bus: &Arc<Bus>, state: &Arc<Mutex<FakeState>>) -> Served {
     let st = Arc::clone(state);
     let weak_bus = Arc::downgrade(bus);
     bus.serve(NM_PATH, NM, "", move |req| match req.ask {
-        Ask::GetAll => Ok(vec![manager_props(&lock(&st))]),
+        Ask::GetAll => {
+            if lock(&st).deny_all {
+                return Err(Fault::new(
+                    "org.freedesktop.DBus.Error.AccessDenied",
+                    "policy refused",
+                ));
+            }
+            Ok(vec![manager_props(&lock(&st))])
+        }
         Ask::Get(p) => manager_prop(&lock(&st), p)
             .map(|v| vec![v.into_variant()])
             .ok_or_else(Fault::unknown),

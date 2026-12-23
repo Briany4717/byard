@@ -10,18 +10,28 @@ use super::dbus::{
 };
 use super::model::{
     ActiveConnInfo, ApInfo, DeviceInfo, MAX_ACTIVE_CONNECTIONS, MAX_APS_PER_DEVICE, MAX_DEVICES,
-    MAX_SAVED_CONNECTIONS, NM_DEVICE_TYPE_WIFI, NmState, SavedConnInfo, Security,
+    MAX_SAVED_CONNECTIONS, NM_ACTIVE_CONNECTION_STATE_DEACTIVATED, NM_DEVICE_TYPE_WIFI, NmState,
+    SavedConnInfo, Security,
 };
-use crate::dbus::{get_all, is_missing_owner};
+use crate::dbus::{denied_message, get_all, is_missing_owner};
 
-pub(super) async fn reload_state(bus: &Bus, state: &mut NmState) -> bool {
+pub(super) enum Reload {
+    Ready,
+    Missing,
+    Denied(String),
+}
+
+pub(super) async fn reload_state(bus: &Bus, state: &mut NmState) -> Reload {
     match read_full_state(bus).await {
         Ok(fresh) => {
             *state = fresh;
-            true
+            Reload::Ready
         }
-        Err(err) if is_missing_owner(&err) => false,
-        Err(_) => false,
+        Err(err) if is_missing_owner(&err) => Reload::Missing,
+        Err(err) => match denied_message(&err) {
+            Some(msg) => Reload::Denied(msg),
+            None => Reload::Missing,
+        },
     }
 }
 
@@ -376,8 +386,12 @@ async fn handle_props_changed(bus: &Bus, state: &mut NmState, msg: &Message) -> 
                 apply_active_props(ac, changed);
                 return true;
             }
+            if prop_u32(changed, "State") == Some(NM_ACTIVE_CONNECTION_STATE_DEACTIVATED) {
+                return false;
+            }
             if state.active.len() < MAX_ACTIVE_CONNECTIONS
                 && let Ok(ac) = fetch_active_conn(bus, path).await
+                && ac.state != NM_ACTIVE_CONNECTION_STATE_DEACTIVATED
             {
                 state.active.insert(path.into(), ac);
                 return true;
@@ -467,8 +481,12 @@ async fn handle_active_state(bus: &Bus, state: &mut NmState, msg: &Message) -> b
         ac.state = ac_state;
         return true;
     }
+    if ac_state == NM_ACTIVE_CONNECTION_STATE_DEACTIVATED {
+        return false;
+    }
     if state.active.len() < MAX_ACTIVE_CONNECTIONS
         && let Ok(ac) = fetch_active_conn(bus, ac_path).await
+        && ac.state != NM_ACTIVE_CONNECTION_STATE_DEACTIVATED
     {
         state.active.insert(ac_path.into(), ac);
         return true;

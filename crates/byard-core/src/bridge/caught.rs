@@ -51,6 +51,40 @@ pub(super) async fn answer(
     result
 }
 
+/// The newest item of `stream` that is there already, `item` being the first
+/// of them. What ends the stream is left in `after`, for once the item is sent.
+///
+/// It looks at [`STREAM_QUEUE`](super::STREAM_QUEUE) items at most, so a stream
+/// that always has another one still gives some.
+pub(super) async fn newest(
+    method: &str,
+    stream: &mut BoxStream,
+    item: Option<Result<HostValue, HostValue>>,
+    after: &mut Poll<Option<Result<HostValue, HostValue>>>,
+) -> Option<Result<HostValue, HostValue>> {
+    let mut newest = item;
+    for _ in 1..super::STREAM_QUEUE {
+        if !matches!(newest, Some(Ok(_))) {
+            break;
+        }
+        let there = poll_fn(|cx| {
+            Poll::Ready(match caught(method, || stream.as_mut().poll_next(cx)) {
+                Ok(poll) => poll,
+                Err(panicked) => Poll::Ready(Some(Err(panicked))),
+            })
+        })
+        .await;
+        match there {
+            Poll::Ready(Some(Ok(newer))) => newest = Some(Ok(newer)),
+            end => {
+                *after = end;
+                break;
+            }
+        }
+    }
+    newest
+}
+
 /// The next item of `stream`, which is an error if asking for it panics.
 pub(super) async fn next_item(
     method: &str,

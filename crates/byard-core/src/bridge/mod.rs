@@ -21,6 +21,7 @@ pub mod inspect;
 mod order;
 mod stream;
 mod strict;
+mod subscription;
 pub use strict::{Cross, Message};
 mod values;
 
@@ -1041,7 +1042,8 @@ impl Dispatcher {
     /// back as a [`StreamItem`] and ending with [`StreamEnd`] or
     /// [`StreamError`] (RFC-0070 §1).
     ///
-    /// At most [`STREAM_QUEUE`] items are queued for the logic thread; the
+    /// At most [`STREAM_QUEUE`] items are queued for the logic thread, and one of
+    /// a `latest` stream, which is the newest there is when it is sent; the
     /// task waits for the logic thread to apply one before polling again, so a
     /// fast producer cannot fill memory. A stream has its place among its
     /// controller's calls, and starts in order with them, as [`spawn_call`] says; its
@@ -1102,7 +1104,7 @@ impl Dispatcher {
                 crate::cap::error("not_a_stream", &message)
             })
         });
-        let mut stream = match started {
+        let stream = match started {
             Ok(stream) => stream,
             Err(error) => {
                 let _ = tx.send(Box::new(StreamError {
@@ -1112,68 +1114,19 @@ impl Dispatcher {
                 return CallHandle::detached();
             }
         };
-        let deadline = controller.deadline(&method);
+        let limit = controller.deadline(&method);
+        let subscription = subscription::Subscription {
+            newest_only: controller.latest_methods().contains(&method.as_str()),
+            method,
+            stream,
+            continuation_id,
+            contract,
+            tx,
+        };
         let place = self.place(id);
         let task = self.handle.spawn(async move {
             let _running = running;
-            let mut starting = Some(place.turn().await);
-            let end = deadline.map(|limit| tokio::time::Instant::now() + limit);
-            let pump = async {
-                let permits = Arc::new(tokio::sync::Semaphore::new(STREAM_QUEUE));
-                loop {
-                    // One slot before the poll, so that at most STREAM_QUEUE
-                    // items are waiting for the logic thread.
-                    let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
-                        break;
-                    };
-                    let next = caught::next_item(&method, &mut stream);
-                    let next = match starting.take() {
-                        Some(starting) => {
-                            let first = starting.begin(next).await;
-                            // The call after this one was woken on this thread, and
-                            // runs when it is given back.
-                            tokio::task::yield_now().await;
-                            first
-                        }
-                        None => next.await,
-                    };
-                    if end.is_some_and(|at| tokio::time::Instant::now() >= at) {
-                        return false;
-                    }
-                    match next.map(|result| strict::answer(contract, result)) {
-                        Some(Ok(item)) => {
-                            let message = StreamItem::with_permit(continuation_id, item, permit);
-                            if tx.send(Box::new(message)).is_err() {
-                                break;
-                            }
-                        }
-                        Some(Err(error)) => {
-                            drop(permit);
-                            let _ = tx.send(Box::new(StreamError {
-                                continuation_id,
-                                error,
-                            }));
-                            break;
-                        }
-                        None => {
-                            drop(permit);
-                            let _ = tx.send(Box::new(StreamEnd { continuation_id }));
-                            break;
-                        }
-                    }
-                }
-                true
-            };
-            let finished = match end {
-                None => pump.await,
-                Some(at) => tokio::time::timeout_at(at, pump).await.unwrap_or(false),
-            };
-            if !finished {
-                let _ = tx.send(Box::new(StreamError {
-                    continuation_id,
-                    error: crate::cap::error("timed_out", "controller deadline passed"),
-                }));
-            }
+            subscription.run(place, limit).await;
         });
         CallHandle::aborting(task.abort_handle())
     }

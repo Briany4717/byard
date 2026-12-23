@@ -72,12 +72,20 @@ fn slider_value(raw: f64, (min, max): (f64, f64), step: Option<f64>) -> f64 {
 
 /// Writes a slider's value to its `var`, which stays of the type it is: an
 /// `Int` takes the nearest whole number.
-fn write_number(ctx: &mut ReactiveCtx, sig: SignalId, value: f64) {
+fn set_number(
+    ctx: &mut ReactiveCtx,
+    sig: SignalId,
+    value: f64,
+    handlers: &mut [super::events::Action],
+) {
     #[allow(clippy::cast_possible_truncation)]
     let value = match ctx.peek_signal(sig) {
         Value::Int(_) => Value::Int(value.round() as i64),
         _ => Value::Float(value),
     };
+    for handler in handlers {
+        handler(ctx, Some(&value));
+    }
     ctx.write_signal(sig, value);
 }
 
@@ -260,9 +268,16 @@ impl Interpreter {
 
         // Tap handler to flip the bool.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
+            let mut flip = self.composed(
+                attrs,
+                "change",
+                super::events::EventKind::Change,
+                rect,
+                super::events::write_back_action(sig),
+            );
             let flip: super::events::Action = Box::new(move |ctx, _| {
                 let cur = ctx.peek_signal(sig).as_bool().unwrap_or(false);
-                ctx.write_signal(sig, Value::Bool(!cur));
+                flip(ctx, Some(&Value::Bool(!cur)));
             });
             self.register_event_attrs_except(attrs, hit_rect, rect, elem_idx, &["tap"]);
             let flip = self.composed(attrs, "tap", super::events::EventKind::Tap, rect, flip);
@@ -423,9 +438,16 @@ impl Interpreter {
 
         // Handlers: Tap + Space flip the bool; `change` write-back; focusable.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
+            let mut flip = self.composed(
+                attrs,
+                "change",
+                super::events::EventKind::Change,
+                rect,
+                super::events::write_back_action(sig),
+            );
             let flip: super::events::Action = Box::new(move |ctx, _| {
                 let cur = ctx.peek_signal(sig).as_bool().unwrap_or(false);
-                ctx.write_signal(sig, Value::Bool(!cur));
+                flip(ctx, Some(&Value::Bool(!cur)));
             });
             self.register_event_attrs_except(
                 attrs,
@@ -439,11 +461,18 @@ impl Interpreter {
                 .on(idx, hit_rect, super::events::EventKind::Tap, flip);
 
             // Space toggles when focused (WAI-ARIA checkbox keyboard pattern).
+            let mut flip = self.composed(
+                attrs,
+                "change",
+                super::events::EventKind::Change,
+                rect,
+                super::events::write_back_action(sig),
+            );
             let key_flip: super::events::Action = Box::new(move |ctx, payload| {
                 if let Some(Value::Str(key)) = payload {
                     if matches!(key.as_str(), " " | "Space" | "Spacebar") {
                         let cur = ctx.peek_signal(sig).as_bool().unwrap_or(false);
-                        ctx.write_signal(sig, Value::Bool(!cur));
+                        flip(ctx, Some(&Value::Bool(!cur)));
                     }
                 }
             });
@@ -753,18 +782,24 @@ impl Interpreter {
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
             let track_x = rect.x;
             let track_w = rect.w;
-            let make_drag_action =
-                |min: f64, max: f64, step: Option<f64>| -> super::events::Action {
-                    Box::new(move |ctx, _| {
-                        let pos = super::events::CURRENT_EVENT_POS.with(std::cell::Cell::get);
-                        // Pixel positions are `f32`; widen before the value math so
-                        // the stored value never carries `f32` rounding noise.
-                        let t = ((f64::from(pos.0) - f64::from(track_x)) / f64::from(track_w))
-                            .clamp(0.0, 1.0);
-                        let raw = min + t * (max - min);
-                        write_number(ctx, sig, slider_value(raw, (min, max), step));
-                    })
-                };
+            let changes = self.field_actions(attrs, rect, &["change"]);
+            let drag_changes = self.field_actions(attrs, rect, &["change"]);
+            let mut key_changes = self.field_actions(attrs, rect, &["change"]);
+            let make_drag_action = |min: f64,
+                                    max: f64,
+                                    step: Option<f64>,
+                                    mut handlers: Vec<super::events::Action>|
+             -> super::events::Action {
+                Box::new(move |ctx, _| {
+                    let pos = super::events::CURRENT_EVENT_POS.with(std::cell::Cell::get);
+                    // Pixel positions are `f32`; widen before the value math so
+                    // the stored value never carries `f32` rounding noise.
+                    let t = ((f64::from(pos.0) - f64::from(track_x)) / f64::from(track_w))
+                        .clamp(0.0, 1.0);
+                    let raw = min + t * (max - min);
+                    set_number(ctx, sig, slider_value(raw, (min, max), step), &mut handlers);
+                })
+            };
             // RFC-0063 §3: what the element wrote runs too, and for the kinds
             // the slider handles itself it runs first, from the one handler
             // the router fires per kind.
@@ -780,7 +815,7 @@ impl Interpreter {
                 "pointer_down",
                 super::events::EventKind::PointerDown,
                 rect,
-                make_drag_action(min_f, max_f, step_f),
+                make_drag_action(min_f, max_f, step_f, changes),
             );
             self.router
                 .on(idx, hit_rect, super::events::EventKind::PointerDown, down);
@@ -788,7 +823,7 @@ impl Interpreter {
                 idx,
                 hit_rect,
                 super::events::EventKind::PointerDrag,
-                make_drag_action(min_f, max_f, step_f),
+                make_drag_action(min_f, max_f, step_f, drag_changes),
             );
             // Change write-back (RFC-0003 E1), as the other value widgets
             // have: the way a value set from outside the pointer, an
@@ -798,17 +833,16 @@ impl Interpreter {
             } else {
                 (max_f, min_f)
             };
-            let set: super::events::Action = Box::new(move |ctx, payload| {
+            let mut access_changes = self.field_actions(attrs, rect, &["change"]);
+            let change: super::events::Action = Box::new(move |ctx, payload| {
                 #[allow(clippy::cast_precision_loss)]
                 let asked = match payload {
                     Some(Value::Float(asked)) => *asked,
                     Some(Value::Int(asked)) => *asked as f64,
                     _ => return,
                 };
-                write_number(ctx, sig, asked.clamp(low, high));
+                set_number(ctx, sig, asked.clamp(low, high), &mut access_changes);
             });
-            let change =
-                self.composed(attrs, "change", super::events::EventKind::Change, rect, set);
             self.router
                 .on(idx, hit_rect, super::events::EventKind::Change, change);
 
@@ -831,7 +865,12 @@ impl Interpreter {
                     _ => min_f,
                 };
                 let next = current + direction * key_step;
-                write_number(ctx, sig, slider_value(next, (min_f, max_f), step_f));
+                set_number(
+                    ctx,
+                    sig,
+                    slider_value(next, (min_f, max_f), step_f),
+                    &mut key_changes,
+                );
             });
             let arrows = self.composed(
                 attrs,
@@ -911,10 +950,10 @@ mod tests {
         let int_sig = ctx.create_signal(Value::Int(0));
         let float_sig = ctx.create_signal(Value::Float(0.0));
 
-        write_number(&mut ctx, int_sig, 2.6);
+        set_number(&mut ctx, int_sig, 2.6, &mut []);
         assert_eq!(ctx.peek_signal(int_sig), Value::Int(3));
 
-        write_number(&mut ctx, float_sig, 2.6);
+        set_number(&mut ctx, float_sig, 2.6, &mut []);
         assert_eq!(ctx.peek_signal(float_sig), Value::Float(2.6));
     }
 

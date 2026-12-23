@@ -140,6 +140,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A window no longer keeps an old frame.** When the surface had no texture for a draw (it had to be configured again, or took too long), nothing drew the frame it missed. If that was the last change, it stayed off the screen until something else happened. Another draw is now asked for.
 - **An app that is covered shows its changes to the tool that inspects it.** They waited for a frame to reach the screen, and a covered window presents none. They now wait 250 ms at most. A change published while the server read the one before it could also stay behind.
+- **A slider tells what it was dragged to.** `change` on a `Slider` ran for assistive technology only. It now runs for the pointer and the arrow keys too.
 - **A one-line field gives Up and Down to a shortcut that asks for them**, so a launcher can move its selection while the text keeps the focus. An input method that is composing keeps both.
 - **Only the user who runs an app can hand it links and files.** On Linux nothing checked who connected to the socket a second launch uses.
 - **`byard fmt` no longer adds a comma after the answer of a preview** that it breaks over several lines.

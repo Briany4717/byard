@@ -2733,15 +2733,72 @@ fn main() {
 }
 
 #[test]
+fn a_change_handler_writes_only_what_it_names_from_2027() {
+    let source = r#"View Main() {
+    var heard = 0.0
+    var level = 0.2
+    var flag = false
+    Column {
+        Slider #[value: level, change(v) => heard = v, width: 100]
+        Toggle #[value: flag, change(v) => flag = v]
+        Text("{level} {heard} {flag}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn show(view: &View) {
+    view.visit(|node| if let Node::Text { label, .. } = node { println!("{label}"); });
+}
+fn main() {
+    let mut view = View::default();
+    show(&view);
+    view.input(Input::Slide { control: 0, value: 0.6 }).unwrap();
+    show(&view);
+    view.input(Input::Toggle { control: 1 }).unwrap();
+    show(&view);
+}
+"#;
+    let steps = [
+        TestInput::Slide {
+            slider: 0,
+            ratio: 0.6,
+        },
+        TestInput::Toggle { idx: 0 },
+    ];
+    parity_inputs("external-control", source, host, &steps);
+
+    let expression = source.replace("value: level,", "value: level + 0.0,");
+    let project = Project::new("external-expression");
+    let old = project.emit("2026", &expression);
+    assert!(!old.status.success());
+    let refused = String::from_utf8_lossy(&old.stderr);
+    assert!(
+        refused.contains("bind target must be writable"),
+        "{refused}"
+    );
+    let new = project.emit("2027", &expression);
+    assert!(
+        new.status.success(),
+        "{}",
+        String::from_utf8_lossy(&new.stderr)
+    );
+    let expected = interpreted_inputs(&project, &steps);
+    assert_eq!(project.printed(&new.stdout, host, "2027"), expected);
+}
+
+#[test]
 fn slider_clamps_and_steps_matching_the_interpreter() {
     let source = r#"
 View Main() {
     var stepped = 0.0
     var smooth = 0.0
+    var heard = 0.0
     Column {
-        Slider #[bind: stepped, min: 0.0, max: 1.0, step: 0.1, width: 100]
+        Slider #[bind: stepped, change(v) => heard = v, min: 0.0, max: 1.0, step: 0.1, width: 100]
         Slider #[bind: smooth, min: 0.0, max: 1.0, width: 100]
-        Text("{stepped} {smooth}")
+        Text("{stepped} {smooth} {heard}")
     }
 }
 "#;

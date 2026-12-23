@@ -3072,7 +3072,7 @@ impl Checker<'_> {
     /// control would draw its default and change nothing, with no word said.
     fn check_binds(&mut self, el: &crate::parser::ast::ElementNode) {
         let spellings = bind_attrs(el.name.as_str());
-        if spellings.is_empty() {
+        if spellings.is_empty() || el.controlled(EDITIONS.with(|e| e.borrow().at(el.span))) {
             return;
         }
         for attr in &el.attrs {

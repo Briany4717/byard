@@ -344,7 +344,13 @@ impl Interpreter {
             // `Checkbox` (RFC-0018) joins them: a `bind: Bool` leaf that owns its
             // square-plus-checkmark visual and flips on tap/Space.
             ("Toggle" | "Slider" | "TextField" | "Checkbox", _) => {
-                let bound_sig = self.resolve_bind_sig(&attrs);
+                let bound_sig = if el.controlled(self.editions.at(el.span)) {
+                    let sig = self.ctx.create_signal(Value::Bool(false));
+                    self.controlled.insert(sig, Value::Bool(false));
+                    Some(sig)
+                } else {
+                    self.resolve_bind_sig(&attrs)
+                };
                 RenderNode::Box {
                     name: el.name.clone(),
                     attrs,

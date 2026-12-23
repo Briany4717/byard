@@ -191,6 +191,7 @@ struct Model {
     fields: Vec<(String, String, String)>,
     actions: Vec<(bool, String)>,
     controls: Vec<controls::ControlCode>,
+    controlled_sliders: Vec<usize>,
     effects: Vec<EffectMeta>,
     collect_effects_fns: String,
     collect_effects_root: String,

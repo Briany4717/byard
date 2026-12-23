@@ -72,11 +72,17 @@ pub fn local_now() -> String {
 pub trait View: Send + 'static {
     /// Stream the view tree in source order. Action and control IDs stay stable for the view's lifetime.
     fn draw(&self, column: &mut Column<'_>);
+    /// Keep a controlled thumb under the pointer while its owner replies.
+    fn pressed_slider(&mut self, _control: Option<usize>) {}
     /// Apply a button action, returning the original source span on overflow.
     fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>>;
     /// Apply a control input, returning the original source span on overflow.
     fn input(&mut self, _event: Input<'_>) -> Option<std::ops::Range<u32>> {
         None
+    }
+    /// Set the exact number requested by assistive technology.
+    fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {
+        self.input(Input::Slide { control, value })
     }
     /// Earliest monotonic timer deadline in milliseconds since the view's epoch.
     fn next_wake(&self) -> Option<u64> {
@@ -1226,6 +1232,8 @@ impl<V: View> Runtime<V> {
         self.seq = self.seq.wrapping_add(1);
         self.items.clear();
         self.rows.clear();
+        self.view
+            .pressed_slider(self.dragging_slider.map(|(_, id)| id));
         let scene = Scene::build(self.size, |column| self.view.draw(column));
         let mut painter = Painter {
             frame: None,
@@ -1459,10 +1467,9 @@ impl<V: View> Runtime<V> {
                     && self.items[index].enabled
                     && let FocusKind::Slider { control, .. } = self.items[index].kind
                 {
-                    self.send_input(Input::Slide {
-                        control,
-                        value: *value,
-                    });
+                    Self::report_overflow(self.view.set_number(control, *value));
+                    self.dirty = true;
+                    self.refresh_rows();
                 }
             }
             AccessAction::Increment | AccessAction::Decrement => {
@@ -1849,6 +1856,8 @@ impl<V: View> Runtime<V> {
             transform: Transform::IDENTITY,
             smooth: 0.0,
         });
+        self.view
+            .pressed_slider(self.dragging_slider.map(|(_, id)| id));
         let scene = Scene::build(self.size, |column| self.view.draw(column));
         let mut painter = Painter {
             frame: Some(frame),

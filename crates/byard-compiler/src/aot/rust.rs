@@ -964,6 +964,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             lower.scopes[0].effects.len()
         );
     }
+    if !model.controlled_sliders.is_empty() {
+        out.push_str("pressed_slider: Option<usize>,");
+        for id in &model.controlled_sliders {
+            let _ = writeln!(out, "slider_{id}: std::cell::Cell<Option<(f64, f64)>>,");
+        }
+    }
     for (field, ty) in &model.root_children {
         let _ = writeln!(out, "{field}: {ty},");
     }
@@ -983,6 +989,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
+        if !model.controlled_sliders.is_empty() {
+            out.push_str("pressed_slider: None,");
+            for id in &model.controlled_sliders {
+                let _ = writeln!(out, "slider_{id}: std::cell::Cell::new(None),");
+            }
+        }
         if !model.fields.is_empty() {
             out.push_str("vars: ByldVars0 {");
             for (name, _, local) in &model.fields {
@@ -1033,6 +1045,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
+        if !model.controlled_sliders.is_empty() {
+            out.push_str("pressed_slider: None,");
+            for id in &model.controlled_sliders {
+                let _ = writeln!(out, "slider_{id}: std::cell::Cell::new(None),");
+            }
+        }
         if !model.fields.is_empty() {
             out.push_str("vars: ByldVars0 {");
             for (name, _, local) in &model.fields {
@@ -1304,10 +1322,14 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     /// Apply a typed control input, returning None for an unknown, unmounted or disabled control.
     #[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
     pub fn input(&mut self, event: Input<'_>) -> Option<Update> {
+        self.apply_input(event, false)
+    }
+    #[allow(unused_mut, unused_variables, unused_assignments, unused_parens)]
+    fn apply_input(&mut self, event: Input<'_>, _exact: bool) -> Option<Update> {
 ",
     );
     if model.controls.is_empty() {
-        out.push_str("let _ = event; None\n");
+        out.push_str("let _ = (self, event); None\n");
     } else {
         if model.uses_clock {
             out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
@@ -1362,13 +1384,19 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     }
     out.push_str("}\n}\n");
     if window {
+        out.push_str("impl byard_platform::aot::View for View {");
+        if !model.controlled_sliders.is_empty() {
+            out.push_str(
+                "fn pressed_slider(&mut self, id: Option<usize>) { self.pressed_slider = id; }",
+            );
+        }
         out.push_str(WINDOW);
         out.push_str(MAIN);
     }
     out
 }
 
-const WINDOW: &str = r"impl byard_platform::aot::View for View {
+const WINDOW: &str = r"
     fn draw(&self, column: &mut byard_platform::aot::Column<'_>) {
         use byard_platform::aot as host;
         fn style(props: &Props) -> host::Style {
@@ -1424,6 +1452,10 @@ const WINDOW: &str = r"impl byard_platform::aot::View for View {
 
     fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
         self.tap(action).and_then(|update| update.overflow)
+    }
+
+    fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {
+        self.apply_input(Input::Slide { control, value }, true).and_then(|update| update.overflow)
     }
 
     fn input(&mut self, event: byard_platform::aot::Input<'_>) -> Option<std::ops::Range<u32>> {

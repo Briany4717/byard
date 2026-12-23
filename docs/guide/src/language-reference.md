@@ -1446,6 +1446,13 @@ After a spread, an attribute written later wins. States are `hover`, `pressed`, 
 `NotAnimatable` too. See
 [motion](motion.md).
 
+From edition 2027, `Slider`, `Toggle` and `Checkbox` can show a value owned
+elsewhere. Pair `value:` with `change(v) => …` to display an expression
+without writing to it. The handler receives the proposed value. A slider
+follows the pointer during a drag and keeps its position until the source
+changes again. With `bind:`, the handler runs before the control writes
+the new value.
+
 ## Actions
 
 An action is what runs when something happens: after `=>` on an element, an event, a

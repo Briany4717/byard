@@ -508,6 +508,59 @@ fn radio_arrow_keys_move_selection_with_wrap() {
 }
 
 #[test]
+fn a_controlled_slider_tracks_the_finger_until_a_fresh_answer() {
+    use byard_core::{EventKind, InputEvent, InputPayload};
+    let mut parsed = parse(
+        r"View Main() {
+        var source = 0.25
+        var proposed = 0.0
+        Slider #[value: source + 0.0, change(v) => proposed = v, width: 100, height: 20]
+    }",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    std::sync::Arc::make_mut(&mut parsed.views[0].editions).push(0, crate::edition::Edition::E2027);
+    let mut interp = Interpreter::new();
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    let source = interp.var_signal(&Symbol::intern("source")).unwrap();
+    let proposed = interp.var_signal(&Symbol::intern("proposed")).unwrap();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    let mut render = |app: &mut Interpreter| {
+        app.tick();
+        frame.clear();
+        app.render(&tree, &mut frame, 400.0, 300.0);
+        let shown = *app.controlled.keys().next().unwrap();
+        app.peek(shown)
+    };
+    assert_eq!(render(&mut interp), Value::Float(0.25));
+    let pointer = |kind, x| InputEvent {
+        kind,
+        pos: (x, 5.0),
+        ..InputEvent::default()
+    };
+    interp.dispatch_events(&[pointer(EventKind::PointerDown, 60.0)]);
+    assert_eq!(render(&mut interp), Value::Float(0.6));
+    assert_eq!(interp.peek(source), Value::Float(0.25));
+    assert_eq!(interp.peek(proposed), Value::Float(0.6));
+    interp.write_var(source, Value::Float(0.4));
+    assert_eq!(render(&mut interp), Value::Float(0.6));
+    interp.dispatch_events(&[pointer(EventKind::PointerMove, 80.0)]);
+    assert_eq!(render(&mut interp), Value::Float(0.8));
+    assert_eq!(interp.peek(proposed), Value::Float(0.8));
+    interp.dispatch_events(&[pointer(EventKind::PointerUp, 80.0)]);
+    assert_eq!(render(&mut interp), Value::Float(0.8));
+    interp.write_var(source, Value::Float(0.5));
+    assert_eq!(render(&mut interp), Value::Float(0.5));
+    interp.dispatch_events(&[InputEvent {
+        kind: EventKind::KeyDown,
+        payload: Some(InputPayload::Key("ArrowRight".into())),
+        ..InputEvent::default()
+    }]);
+    assert_eq!(render(&mut interp), Value::Float(0.6));
+    assert_eq!(interp.peek(proposed), Value::Float(0.6));
+}
+
+#[test]
 fn slider_value_has_no_f32_widening_tail() {
     // Regression: a drag landing on 0.6 used to be stored as
     // `f64::from(0.6_f32)` = 0.6000000238418579 because the value math ran

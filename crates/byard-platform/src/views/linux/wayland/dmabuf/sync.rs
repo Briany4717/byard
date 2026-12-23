@@ -236,40 +236,52 @@ mod tests {
 
     #[test]
     fn syncobj_timeline_signal_fires_release_callback() {
-        let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+        // The timeline belongs to the DRM file. No graphics device or
+        // shared GPU turn is needed to signal our own syncobj.
+        let Ok(nodes) = std::fs::read_dir("/dev/dri") else {
+            eprintln!("skipping syncobj timeline test: no DRM device directory");
             return;
         };
-        let Ok((device, _queue)) =
-            pollster::block_on(byard_core::engine::request_device_with_external_textures(
-                adapter,
-                &wgpu::DeviceDescriptor {
-                    required_limits: byard_core::engine::device_limits(adapter),
-                    ..Default::default()
-                },
-            ))
-        else {
+        let Some((drm, (syncobj_fd, event_fd))) = nodes.flatten().find_map(|entry| {
+            if !entry.file_name().as_encoded_bytes().starts_with(b"renderD") {
+                return None;
+            }
+            let drm = File::options()
+                .read(true)
+                .write(true)
+                .open(entry.path())
+                .ok()?;
+            let pair = timeline(&drm).ok()?;
+            Some((drm, pair))
+        }) else {
+            eprintln!(
+                "skipping syncobj timeline test: no accessible render node with timeline support"
+            );
             return;
         };
-        let support =
-            byard_core::render::ExternalSupport::from_adapter_and_device(adapter, &device);
-        let Some(gpu) = support.dma_buf_support else {
-            return;
-        };
-        let Ok(drm) = File::options()
-            .read(true)
-            .write(true)
-            .open(&gpu.render_node)
-        else {
-            return;
-        };
-        let Ok((syncobj_fd, event_fd)) = timeline(&drm) else {
-            return;
-        };
+        check_release(event_fd, || signal_timeline(&drm, &syncobj_fd));
+    }
+
+    #[test]
+    fn readable_descriptor_releases_once_and_watcher_stops() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        let (reader, writer) = UnixStream::pair().unwrap();
+        let mut writer = File::from(OwnedFd::from(writer));
+        check_release(reader.into(), || writer.write_all(&[1]).unwrap());
+    }
+
+    fn check_release(event_fd: OwnedFd, signal: impl FnOnce()) {
         let (watches, receiver) = channel::channel();
+        let (done, stopped) = crossbeam_channel::bounded(1);
         let thread = std::thread::Builder::new()
             .name("byard-release-test".into())
-            .spawn(move || watch(receiver))
-            .expect("spawn release watcher");
+            .spawn(move || {
+                watch(receiver);
+                done.send(()).unwrap();
+            })
+            .unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
         watches
             .send((
@@ -279,8 +291,17 @@ mod tests {
                     id: 42,
                 },
             ))
-            .expect("send watch");
+            .unwrap();
 
+        signal();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(42));
+        drop(watches);
+        assert_eq!(stopped.recv_timeout(Duration::from_secs(2)), Ok(()));
+        thread.join().unwrap();
+        assert!(rx.try_recv().is_err());
+    }
+
+    fn signal_timeline(drm: &File, syncobj_fd: &OwnedFd) {
         let drm_fd = drm.as_raw_fd();
         let mut import = Export {
             handle: 0,
@@ -321,9 +342,5 @@ mod tests {
                 &raw mut destroy,
             )
         };
-
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(42));
-        drop(watches);
-        thread.join().expect("join release watcher");
     }
 }

@@ -4,9 +4,10 @@
 //! on the crate that runs it: the `byard` command is part of that one, and it
 //! links the desktop services too.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use byard_compiler::interp::eval::StandIn;
 use byard_core::bridge::Controller;
 
 use crate::desktop::DesktopConfig;
@@ -39,7 +40,22 @@ pub struct Setup<'a> {
     /// What its manifest says of the desktop's services.
     pub desktop: Option<&'a DesktopConfig>,
     controllers: Vec<Arc<dyn Controller>>,
+    stands_in: Option<StandsIn>,
 }
+
+/// What answers for controllers in their place while the app runs.
+pub struct StandsIn {
+    /// The one that answers.
+    pub who: Box<dyn StandIn>,
+    /// The file that says what it answers, if one does.
+    pub file: Option<PathBuf>,
+    /// Reads the file again, for an app that follows its files. What is wrong
+    /// with it goes to the standard error.
+    pub read_again: ReadAgain,
+}
+
+/// Reads something again, on the thread that heard it changed.
+pub type ReadAgain = Arc<dyn Fn() + Send + Sync>;
 
 impl<'a> Setup<'a> {
     /// The app `app_id`, whose project is in `project`.
@@ -54,6 +70,7 @@ impl<'a> Setup<'a> {
             project,
             desktop,
             controllers: Vec::new(),
+            stands_in: None,
         }
     }
 
@@ -62,9 +79,14 @@ impl<'a> Setup<'a> {
         self.controllers.push(controller);
     }
 
-    /// The controllers that were added.
+    /// Has `one` answer for its controllers, and none of them asked.
+    pub fn stand_in(&mut self, one: StandsIn) {
+        self.stands_in = Some(one);
+    }
+
+    /// The controllers that were added, and what answers for others.
     #[must_use]
-    pub fn into_controllers(self) -> Vec<Arc<dyn Controller>> {
-        self.controllers
+    pub fn into_parts(self) -> (Vec<Arc<dyn Controller>>, Option<StandsIn>) {
+        (self.controllers, self.stands_in)
     }
 }

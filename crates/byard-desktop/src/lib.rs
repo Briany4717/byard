@@ -41,6 +41,7 @@ mod error;
     feature = "sockets"
 ))]
 mod rest;
+pub mod scene;
 mod services;
 mod shared;
 mod status;
@@ -74,6 +75,7 @@ pub use error::ServiceError;
 pub use files::{Entry, Files, JsonFile};
 #[cfg(feature = "processes")]
 pub use processes::{Output, Processes, Run};
+pub use scene::Scene;
 pub use services::{Desktop, link, offered, services};
 #[cfg(feature = "sockets")]
 pub use sockets::Sockets;

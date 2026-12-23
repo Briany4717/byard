@@ -65,7 +65,9 @@ impl App {
         for extension in std::mem::take(&mut self.extensions) {
             extension.extend(&mut setup).map_err(ByardError::Platform)?;
         }
-        self.provided.extend(setup.into_controllers());
+        let (controllers, stands_in) = setup.into_parts();
+        self.provided.extend(controllers);
+        self.stands_in = stands_in;
         Ok(())
     }
 }

@@ -13,7 +13,7 @@ rust-version.workspace = true
 # One feature per service (RFC-0083 §2), so a program carries the ones it uses.
 default = ["clock", "commands", "files", "processes", "sockets"]
 clock = []
-commands = ["dep:byard-compiler", "dep:byard-shared", "dep:serde"]
+commands = ["dep:byard-shared", "dep:serde"]
 files = []
 processes = []
 sockets = []
@@ -26,8 +26,9 @@ byard-core.workspace = true
 byard-macro.workspace = true
 # `[desktop]` as `byard.toml` writes it, and what `App::with` takes.
 byard-project.workspace = true
-# The nearest name, for a command that is not there.
-byard-compiler = { workspace = true, optional = true }
+# What a scene answers calls through, and the nearest name to one that is not
+# there.
+byard-compiler.workspace = true
 # The directory only this user can enter, and who is at the other end of a
 # socket.
 byard-shared = { workspace = true, optional = true }

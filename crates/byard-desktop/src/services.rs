@@ -6,7 +6,9 @@ use std::sync::{Arc, OnceLock};
 use byard_core::bridge::Controller;
 use byard_core::bridge::contract::Descriptor;
 use byard_project::desktop::{self, DesktopConfig};
-use byard_project::extension::{Extension, Setup};
+use byard_project::extension::{Extension, Setup, StandsIn};
+
+use crate::Scene;
 
 /// The desktop's services, for `App::with`. Which of them are made is what
 /// `[desktop] services` in the project's `byard.toml` says.
@@ -64,8 +66,9 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
 }
 
 /// What [`services`] gives.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Desktop {
+    scene: Option<Scene>,
     #[cfg(feature = "commands")]
     instance: Option<crate::Instance>,
 }
@@ -81,6 +84,16 @@ impl Desktop {
     }
 }
 
+impl Desktop {
+    /// For a program that plays `scene`: no service is started, and it answers
+    /// for all of them.
+    #[must_use]
+    pub fn playing(mut self, scene: Option<Scene>) -> Self {
+        self.scene = scene;
+        self
+    }
+}
+
 impl Extension for Desktop {
     /// `desk --call volume 0.05`.
     #[cfg(feature = "commands")]
@@ -92,6 +105,20 @@ impl Extension for Desktop {
     fn extend(self: Box<Self>, setup: &mut Setup<'_>) -> Result<(), String> {
         #[cfg(feature = "commands")]
         let mut instance = self.instance;
+        if let Some(scene) = self.scene {
+            #[cfg(feature = "commands")]
+            keep(instance);
+            setup.stand_in(StandsIn {
+                who: scene.stand_in(),
+                file: scene.file(),
+                read_again: Arc::new(move || {
+                    if let Err(wrong) = scene.read_again() {
+                        eprintln!("byard: the scene stays as it was:\n{wrong}");
+                    }
+                }),
+            });
+            return Ok(());
+        }
         let Some(config) = setup.desktop else {
             #[cfg(feature = "commands")]
             keep(instance);
@@ -140,7 +167,8 @@ mod tests {
         };
         let mut setup = Setup::new("desk", Path::new("/"), Some(&config));
         Box::new(services()).extend(&mut setup).unwrap();
-        let made = setup.into_controllers();
+        let (made, stands_in) = setup.into_parts();
+        assert!(stands_in.is_none());
         let made: Vec<&str> = made.iter().map(|service| service.type_name()).collect();
         assert_eq!(made, named);
     }
@@ -150,8 +178,25 @@ mod tests {
         for config in [None, Some(&DesktopConfig::default())] {
             let mut setup = Setup::new("desk", Path::new("/"), config);
             Box::new(services()).extend(&mut setup).unwrap();
-            assert!(setup.into_controllers().is_empty());
+            assert!(setup.into_parts().0.is_empty());
         }
+    }
+
+    #[test]
+    fn with_a_scene_no_service_is_made_and_it_answers_for_them() {
+        let scene = Scene::open(crate::scene::SAMPLE, Path::new("/"), []).unwrap();
+        let config = DesktopConfig {
+            services: vec!["Clock".into(), "Processes".into()],
+            ..DesktopConfig::default()
+        };
+        let mut setup = Setup::new("desk", Path::new("/"), Some(&config));
+        let services = services().playing(Some(scene));
+        Box::new(services).extend(&mut setup).unwrap();
+        let (made, stands_in) = setup.into_parts();
+        assert!(made.is_empty());
+        let stands_in = stands_in.unwrap();
+        assert!(stands_in.who.controllers().contains(&"Processes"));
+        assert_eq!(stands_in.file, None);
     }
 
     #[test]

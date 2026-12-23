@@ -16,6 +16,7 @@ use crate::check::check_program_at;
 use crate::deps::{FsProvider, cache_dir, resolve_project};
 use crate::desktop::DesktopConfig;
 use crate::error::ProjectError;
+use crate::extension::ReadAgain;
 use crate::manifest::Manifest;
 
 /// The directories to watch for a project: the project itself (its
@@ -44,12 +45,14 @@ pub fn watch_paths(manifest: &Manifest, provider: &FsProvider) -> Vec<PathBuf> {
 }
 
 /// The project of a program that is running, for its files to be read again.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Reader {
     entry: Option<PathBuf>,
     /// The `[desktop]` table the program began with.
     desktop: Option<Arc<DesktopConfig>>,
     checked: bool,
+    /// A file read beside the project, and what reads it.
+    beside: Option<(PathBuf, ReadAgain)>,
 }
 
 impl Reader {
@@ -80,10 +83,28 @@ impl Reader {
         self
     }
 
+    /// With `file` watched too, and read by `read_again` before the project is.
+    #[must_use]
+    pub fn beside(mut self, file: Option<&Path>, read_again: &ReadAgain) -> Self {
+        self.beside = file.map(|file| (file.into(), Arc::clone(read_again)));
+        self
+    }
+
     /// The whole program read again: the manifest discovered afresh (so a
     /// `byard.toml` edit applies, its theme included), the module resolver run
     /// again, and a project-level failure folded into the program's errors.
     pub fn read(&mut self) -> ParsedFile {
+        if let Some((_, read_again)) = &self.beside {
+            read_again();
+        }
+        let mut read = self.program_or_why_not();
+        if let Some((file, _)) = &self.beside {
+            read.watch_files.push(file.into());
+        }
+        read
+    }
+
+    fn program_or_why_not(&mut self) -> ParsedFile {
         match self.program() {
             Ok(file) => file,
             Err(message) => ParsedFile {

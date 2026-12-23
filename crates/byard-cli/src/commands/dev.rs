@@ -12,7 +12,7 @@
 //! Fetched, lock-pinned cache packages are immutable and not watched.
 
 use byard_compiler::CompileError;
-use byard_compiler::interp::eval::{Interpreter, RenderNode};
+use byard_compiler::interp::eval::{Interpreter, RenderNode, StandIn};
 use byard_compiler::interp::reload::{Gated, ViewReload};
 use byard_compiler::interp::reload::{
     LatestWins, ParsedFile, ReloadKind, diff_program, gate, start_watcher,
@@ -50,6 +50,8 @@ pub struct Options<'a> {
     pub trace: Option<&'a Path>,
     /// `--profile` (RFC-0030 §V1).
     pub profile: bool,
+    /// `--desktop <scene>` (RFC-0083 §15).
+    pub desktop: Option<&'a str>,
 }
 
 pub fn run(opts: Options<'_>) -> Result<(), String> {
@@ -61,6 +63,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         deep_link,
         trace,
         profile,
+        desktop,
     } = opts;
     let manifest = Manifest::discover(file).map_err(|e| e.to_string())?;
     manifest.require_app("run").map_err(|e| e.to_string())?;
@@ -116,6 +119,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // Opened before the window so a bad path fails immediately rather than
     // after the event loop has taken over the process.
     let trace = trace.map(trace_to).transpose()?;
+    let desktop = Desktop::of(&manifest, file, desktop)?;
 
     // RFC-0030 §P6: the counters the statusline reads. `reloads` and
     // `reload_pending` are written by the logic thread and read by the render
@@ -148,9 +152,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         width_bits: None,
         height_bits: None,
         animating: None,
-        sources: Reader::new(file).since(&manifest),
+        sources: desktop.sources,
         watch_paths,
-        watch_files: manifest.watch_files.clone(),
+        watch_files: desktop.watch_files,
         vector_cache_dir,
         asset_root,
         initial_views,
@@ -173,7 +177,8 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         panels,
         title: title.clone(),
         namespace: manifest.name.clone(),
-        services: services(&manifest)?,
+        services: desktop.services,
+        stands_in: desktop.stands_in,
         system_bridge: None,
         inspect_entry: Some(manifest.entry_from_root()),
         inspect_source_dir: manifest.source_dir(),
@@ -228,15 +233,39 @@ fn trace_to(path: &Path) -> Result<byard_core::telemetry::trace::TraceWriter, St
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The desktop's services the project declares (RFC-0083 §3).
-fn services(manifest: &Manifest) -> Result<Vec<Arc<dyn Controller>>, String> {
-    let mut setup = Setup::new(
-        &manifest.name,
-        &manifest.project_root,
-        manifest.desktop.as_deref(),
-    );
-    Box::new(byard_desktop::services()).extend(&mut setup)?;
-    Ok(setup.into_controllers())
+/// What a session has of the desktop: the services the project declares
+/// (RFC-0083 §3), or the scene that answers for them, and with it one more file
+/// to follow.
+struct Desktop {
+    services: Vec<Arc<dyn Controller>>,
+    stands_in: Option<Box<dyn StandIn>>,
+    sources: Reader,
+    watch_files: Vec<PathBuf>,
+}
+
+impl Desktop {
+    fn of(manifest: &Manifest, file: Option<&Path>, scene: Option<&str>) -> Result<Self, String> {
+        let scene = super::desktop::played(scene, &manifest.project_root)?;
+        let mut setup = Setup::new(
+            &manifest.name,
+            &manifest.project_root,
+            manifest.desktop.as_deref(),
+        );
+        Box::new(byard_desktop::services().playing(scene)).extend(&mut setup)?;
+        let (services, stands_in) = setup.into_parts();
+        let mut sources = Reader::new(file).since(manifest);
+        let mut watch_files = Vec::from(&*manifest.watch_files);
+        if let Some(one) = &stands_in {
+            sources = sources.beside(one.file.as_deref(), &one.read_again);
+            watch_files.extend(one.file.as_deref().map(PathBuf::from));
+        }
+        Ok(Self {
+            services,
+            stands_in: stands_in.map(|one| one.who),
+            sources,
+            watch_files,
+        })
+    }
 }
 
 /// Applies a new program to a running interpreter and returns the root's
@@ -879,6 +908,8 @@ impl ByldRuntime {
     fn reload_steps(&mut self) {
         // ── Step 0: drain latest-wins reload channel (RFC-0006 §3.2 C3) ───────
         if let Some(parsed) = self.reload_channel.take() {
+            // What was read again may be the scene, and not the program.
+            self.interp.hear_stand_in();
             if parsed.errors.is_empty()
                 && byard_compiler::surfaces::surface_shape(&parsed.views).has_panel != self.panels
             {
@@ -1298,6 +1329,8 @@ struct App {
     namespace: String,
     /// The desktop's services the project declares.
     services: Vec<Arc<dyn Controller>>,
+    /// The scene that answers for them, until the program starts.
+    stands_in: Option<Box<dyn StandIn>>,
     /// The platform bridge for notifications, badges, progress and native
     /// panels, handed over by the window host before the program starts
     /// (RFC-0073 §5).
@@ -1452,6 +1485,7 @@ impl App {
         // on. Built here, on the main thread, because it has to be `Send` into
         // the logic-thread factory below and cannot be built inside it.
         let dispatcher = engine.dispatcher(self.capabilities());
+        let stands_in = self.stands_in.take();
         let image_reloader = engine.image_reloader();
         let (multi, panels, title) = (self.multi, self.panels, self.title.clone());
         let namespace = self.namespace.clone();
@@ -1466,6 +1500,9 @@ impl App {
                 interp.set_inspect_sources(&initial_source_map, &inspect_source_dir);
                 interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 interp.set_dispatcher(dispatcher);
+                if let Some(who) = stands_in {
+                    interp.use_stand_in(who);
+                }
                 interp.set_theme(initial_theme);
                 if multi {
                     interp.enable_surfaces();
@@ -1485,6 +1522,9 @@ impl App {
                 // at lower time, so anything provided afterwards is invisible
                 // to the view that asked for it (RFC-0022, RFC-0028 §3).
                 interp.set_dispatcher(dispatcher);
+                if let Some(who) = stands_in {
+                    interp.use_stand_in(who);
+                }
                 interp.set_theme(initial_theme);
                 interp.load_views(&initial_views);
                 if multi {

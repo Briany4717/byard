@@ -430,6 +430,9 @@ impl App {
             byard_core::cap::configure_system(&mut registry, &system.open_schemes);
             let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
             interp.set_dispatcher(dispatcher);
+            if let Some(one) = self.stands_in.take() {
+                interp.use_stand_in(one.who);
+            }
         }
         interp.set_native_shared(self.shared);
         interp.set_asset_root(assets);

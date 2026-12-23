@@ -18,43 +18,45 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// When it does not check, an instance of it is running already, or no window
 /// can be opened.
 pub fn project(run: Run) -> Result<(), String> {
-    let mut services = byard_desktop::services();
-    if let Some(instance) = only_one(&run)? {
+    let Run {
+        entry,
+        name,
+        replace,
+        desktop,
+    } = run;
+    let mut services = byard_desktop::services().playing(desktop);
+    if let Some(instance) = only_one(&name, replace)? {
         services = services.of(instance);
     }
-    let mut app = App::new(&run.entry)
-        .app_id(run.name.as_str())
-        .title(run.name.as_str())
+    let mut app = App::new(&entry)
+        .app_id(name.as_str())
+        .title(name.as_str())
         .hot_reload(true)
         .with(services);
     app.checked = true;
     app.system = Some(Parts::ALL);
-    app.runs_as = Some(run.name);
+    app.runs_as = Some(name);
     app.run().map_err(|e| e.to_string())
 }
 
 /// Makes this process the only instance of the project (RFC-0083 §12): two of
 /// them are two bars on the screen.
-fn only_one(run: &Run) -> Result<Option<Instance>, String> {
-    let claimed = if run.replace {
-        Instance::replace(&run.name, PATIENCE).map(Ok)
+fn only_one(name: &str, replace: bool) -> Result<Option<Instance>, String> {
+    let claimed = if replace {
+        Instance::replace(name, PATIENCE).map(Ok)
     } else {
-        Instance::claim(&run.name)
+        Instance::claim(name)
     };
     match claimed {
         Ok(Ok(instance)) => Ok(Some(instance)),
         Ok(Err(pid)) => Err(format!(
-            "`{}` is running already, as process {pid}: `byard run --replace` ends it and takes \
-             its place",
-            run.name
+            "`{name}` is running already, as process {pid}: `byard run --replace` ends it and \
+             takes its place"
         )),
-        Err(e) if run.replace => Err(format!("`{}` was not replaced: {e}", run.name)),
+        Err(e) if replace => Err(format!("`{name}` was not replaced: {e}")),
         Err(e) => {
             // Nobody can be told, and it is no reason not to have a bar.
-            eprintln!(
-                "byard: this may not be the only `{}` running: {e}",
-                run.name
-            );
+            eprintln!("byard: this may not be the only `{name}` running: {e}");
             Ok(None)
         }
     }

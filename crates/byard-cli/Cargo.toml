@@ -30,6 +30,8 @@ byard-project.workspace = true
 # RFC-0083: `byard run` and `byard dev` are the program of a project with no
 # Rust, so they have every service such a project may declare.
 byard-desktop.workspace = true
+# A scene's own form: what a `desktop` step of a scenario has it say.
+serde_json.workspace = true
 # RFC-0077: `byard dev` is always inspectable, so the command links the
 # server. An app's own binary does not: only the `byard` binary uses this
 # crate.

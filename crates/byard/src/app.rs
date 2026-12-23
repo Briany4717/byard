@@ -53,6 +53,7 @@ use byard_core::telemetry::trace::TraceWriter;
 use byard_core::window::WindowViews;
 use byard_project::ProjectError;
 use byard_project::desktop::DesktopConfig;
+use byard_project::extension::StandsIn;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
 use byard_core::{
@@ -96,6 +97,8 @@ pub struct App {
     pub(crate) provided: Vec<Arc<dyn Controller>>,
     /// What the app was given with [`App::with`], until it runs.
     pub(crate) extensions: Vec<Box<dyn byard_project::extension::Extension>>,
+    /// What answers for controllers in their place, once an extension has said.
+    pub(crate) stands_in: Option<StandsIn>,
     /// Controllers rejected for taking a reserved capability name (RFC-0029
     /// §7), reported by [`App::run`].
     ///
@@ -175,6 +178,7 @@ impl App {
             defaults: true,
             provided: Vec::new(),
             extensions: Vec::new(),
+            stands_in: None,
             app_id,
             title,
             size: (1280, 720),
@@ -670,6 +674,7 @@ impl App {
             theme: Some(theme),
             assets,
             registry,
+            stands_in: self.stands_in.map(|one| one.who),
             width_bits: Arc::new(AtomicU32::new(w0.to_bits())),
             height_bits: Arc::new(AtomicU32::new(h0.to_bits())),
             reloads,
@@ -723,9 +728,14 @@ impl App {
         let mut project = byard_project::live::Reader::new(Some(&self.entry))
             .since(&manifest)
             .checked(self.checked);
+        let mut files = manifest.watch_files;
+        if let Some(one) = &self.stands_in {
+            project = project.beside(one.file.as_deref(), &one.read_again);
+            files.extend(one.file.as_deref().map(PathBuf::from));
+        }
         let watcher = byard_compiler::interp::reload::start_watcher(
             &paths,
-            &manifest.watch_files,
+            &files,
             Arc::clone(&reloads),
             assets,
             move || project.read(),
@@ -1054,6 +1064,8 @@ struct Host {
     /// The project's directory (see [`Program::assets`]).
     assets: PathBuf,
     registry: ControllerRegistry,
+    /// What answers for controllers in their place, until the program starts.
+    stands_in: Option<Box<dyn byard_compiler::interp::eval::StandIn>>,
     width_bits: Arc<AtomicU32>,
     height_bits: Arc<AtomicU32>,
     /// Where a re-read program arrives, when the app follows its project.
@@ -1752,6 +1764,7 @@ impl Host {
         // lower time: a handle provided after the view was lowered would be
         // invisible to the view that asked for it (RFC-0028 §3).
         let dispatcher = engine.dispatcher(std::mem::take(&mut self.registry));
+        let stands_in = self.stands_in.take();
         let views = std::mem::take(&mut self.views);
         let root_name = self.root_name.take();
         let theme = self.theme.take();
@@ -1789,6 +1802,9 @@ impl Host {
                 interp.set_memory_pressure_hook(hook);
             }
             interp.set_dispatcher(dispatcher);
+            if let Some(who) = stands_in {
+                interp.use_stand_in(who);
+            }
             interp.set_native_shared(shared);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
@@ -2021,6 +2037,8 @@ impl AppRuntime {
         let Some(parsed) = self.reloads.as_ref().and_then(|r| r.take()) else {
             return;
         };
+        // What was read again may be what the stand-in says, and not the program.
+        self.interp.hear_stand_in();
         if !parsed.errors.is_empty() {
             eprintln!("  the edit does not compile; the app keeps the last program that did:");
             for error in &parsed.errors {

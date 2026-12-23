@@ -1748,7 +1748,10 @@ impl Host {
         let assets = std::mem::take(&mut self.assets);
         let width_bits = Arc::clone(&self.width_bits);
         let height_bits = Arc::clone(&self.height_bits);
-        let reloads = self.reloads.clone();
+        let reloads = self.reloads.take();
+        if let Some(queue) = &reloads {
+            queue.wake_on_change(engine.input_sender());
+        }
         let title = self.title.clone();
         let app_id = self.app_id.clone();
         let faults = std::mem::take(&mut self.faults);
@@ -1970,12 +1973,6 @@ struct AppRuntime {
     inspect_source_dir: Option<String>,
 }
 
-/// How often an app at rest that follows its project looks for a saved file.
-const FOLLOW_PACE: std::time::Duration = std::time::Duration::from_millis(6);
-
-/// How often any other app at rest looks for what did not signal it.
-const REST_PACE: std::time::Duration = std::time::Duration::from_millis(250);
-
 impl AppRuntime {
     /// Brings the interpreter's clock to now. Before anything that may start
     /// a motion or a press: after a rest it is behind by as long as the rest.
@@ -2103,13 +2100,7 @@ impl LogicRuntime for AppRuntime {
         if news || resized || !self.interp.is_at_rest() {
             return None;
         }
-        // A saved file is seen as soon as it is read; a shipped app follows
-        // no files, and a resize signals the thread by itself.
-        Some(if self.reloads.is_some() {
-            FOLLOW_PACE
-        } else {
-            REST_PACE
-        })
+        Some(std::time::Duration::MAX)
     }
 
     fn is_surface_hidden(&self) -> bool {
@@ -2443,6 +2434,65 @@ mod tests {
             #[cfg(feature = "inspect")]
             inspect_source_dir: None,
         }
+    }
+
+    #[test]
+    fn idle_budget_counts_returns_from_park() {
+        for following in [false, true] {
+            measure_idle_wakes(following);
+        }
+    }
+
+    fn measure_idle_wakes(following: bool) {
+        use byard_core::relay::Relay;
+        use std::time::Duration;
+        let dir = hot_project("park", r#"View Main() { Text("Still") }"#);
+        let relay = Arc::new(Relay::new().unwrap());
+        let reloads: Reloads = Arc::default();
+        reloads.wake_on_change(relay.input_sender());
+        let next = byard_project::live::reresolve(Some(&dir));
+        let watched = Arc::clone(&reloads);
+        let thread = Relay::spawn_logic_from_view(&relay, move |_| {
+            let mut app = runtime(&dir, &watched);
+            if !following {
+                app.reloads = None;
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+            Box::new(app)
+        })
+        .unwrap();
+        let start = std::time::Instant::now();
+        while relay.logic_wakes() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let before = relay.logic_wakes();
+        std::thread::sleep(Duration::from_secs(1));
+        let wakes = relay.logic_wakes() - before;
+        if following {
+            reloads.publish(next);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !reloads.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let consumed = reloads.is_empty();
+        relay.request_shutdown();
+        thread.join().unwrap();
+        let limit: u64 = include_str!("../../../ci/budgets.toml")
+            .split("[idle]")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("logic_wakes_per_second = "))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        eprintln!("{wakes} wakes in one second, ceiling {limit}");
+        assert!(wakes <= limit, "{wakes} wakes in one second");
+        assert!(consumed, "publishing a reload must wake a sleeping app");
     }
 
     fn texts(app: &mut AppRuntime) -> Vec<String> {

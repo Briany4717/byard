@@ -327,9 +327,12 @@ fn an_app_that_never_wakes_has_zero_idle_wakes() {
     let (_engine, _probe, waker_hits, _waker_weak) = start_headless_probe();
 
     // The first frame wakes the renderer once when it settles; nothing after.
-    std::thread::sleep(Duration::from_millis(20));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while waker_hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
     let settled = waker_hits.load(Ordering::SeqCst);
-    assert!(settled <= 1, "only the first frame may wake the renderer");
+    assert_eq!(settled, 1, "only the first frame may wake the renderer");
     std::thread::sleep(Duration::from_millis(250));
     assert_eq!(
         waker_hits.load(Ordering::SeqCst),

@@ -17,6 +17,9 @@ single `.byd` file.
 
 ## `byard dev`
 
+A settled preview sleeps until work arrives. Saving a source file or an image
+wakes it immediately, even when the window has no input.
+
 ```sh
 byard dev
 ```

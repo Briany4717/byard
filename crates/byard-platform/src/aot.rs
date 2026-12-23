@@ -88,8 +88,8 @@ pub trait View: Send + 'static {
     }
 }
 
-/// How long a view with no timer running sleeps before it looks again.
-const NO_TIMER: std::time::Duration = std::time::Duration::from_secs(3600);
+/// A view without timers waits for input or a platform signal.
+const NO_TIMER: std::time::Duration = std::time::Duration::MAX;
 
 const CONTROL_ID_BASE: u32 = 1 << 30;
 const BUTTON_ID_BASE: u32 = 1 << 31;

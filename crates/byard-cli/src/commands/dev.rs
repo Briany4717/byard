@@ -587,10 +587,6 @@ impl ByldRuntime {
     }
 }
 
-/// How often a program at rest looks for a saved file: often enough that a
-/// reload is as quick as when every tick looked.
-const REST_PACE: std::time::Duration = std::time::Duration::from_millis(6);
-
 impl ByldRuntime {
     /// Milliseconds since the logic runtime started, the clock the animations
     /// go by (RFC-0010).
@@ -641,7 +637,7 @@ impl LogicRuntime for ByldRuntime {
             || self.flash.is_active(self.elapsed_ms())
             || self.pending_reload.is_waiting()
             || self.pending_deep_link.is_some();
-        (!news && !live && self.interp.is_at_rest()).then_some(REST_PACE)
+        (!news && !live && self.interp.is_at_rest()).then_some(std::time::Duration::MAX)
     }
 
     fn is_surface_hidden(&self) -> bool {
@@ -1404,6 +1400,7 @@ impl App {
         self.hud_telemetry = Some(hud_tx);
 
         let (reload_channel, asset_rx) = self.start_file_watcher()?;
+        reload_channel.wake_on_change(engine.input_sender());
 
         let initial_views = self.initial_views.clone();
         let initial_theme = self.initial_theme.clone();

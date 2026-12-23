@@ -56,7 +56,7 @@ struct Measured {
 }
 
 fn server() -> Server {
-    Server::routes(vec![
+    Server::unrecorded(vec![
         ("/v1/air-quality", "200 OK", AIR),
         ("forecast_days=10", "200 OK", OUTLOOK),
         ("forecast_days=7", "200 OK", TRENDS),

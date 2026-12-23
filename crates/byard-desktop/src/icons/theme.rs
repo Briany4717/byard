@@ -10,6 +10,7 @@ pub struct Theme {
     files: usize,
     roots: Vec<PathBuf>,
     seen: HashSet<String>,
+    index_dirs: Vec<PathBuf>,
 }
 
 struct Choice {
@@ -129,11 +130,12 @@ impl Theme {
             return;
         }
         let order = self.seen.len();
-        let Some(bytes) = self
-            .roots
-            .iter()
-            .find_map(|r| xdg::read(&r.join(name).join("index.theme"), 2 * 1024 * 1024))
-        else {
+        let Some(bytes) = self.roots.iter().find_map(|root| {
+            let dir = root.join(name);
+            let bytes = xdg::read(&dir.join("index.theme"), 2 * 1024 * 1024)?;
+            self.index_dirs.push(dir);
+            Some(bytes)
+        }) else {
             return;
         };
         let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -208,7 +210,10 @@ impl Theme {
 
     #[cfg(all(feature = "apps", target_os = "linux"))]
     pub fn directories(&self) -> impl Iterator<Item = &Path> {
-        self.dirs.iter().map(|dir| dir.path.as_path())
+        self.dirs
+            .iter()
+            .map(|dir| dir.path.as_path())
+            .chain(self.index_dirs.iter().map(PathBuf::as_path))
     }
 
     pub fn lookup(&self, name: &str, side: u32, scale: u32) -> Option<PathBuf> {

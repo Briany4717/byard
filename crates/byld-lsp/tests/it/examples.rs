@@ -45,6 +45,8 @@ fn check(manifest: &Manifest) -> BTreeSet<(String, u64, String)> {
 
 #[test]
 fn the_editor_and_byard_check_agree_on_every_example() {
+    // Register the same service descriptors as the CLI and the editor.
+    byard_desktop::link();
     let mut compared = 0;
     let mut with_findings = 0;
     for dir in projects() {

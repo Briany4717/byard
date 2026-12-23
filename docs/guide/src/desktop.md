@@ -154,8 +154,8 @@ to override the KDE or GTK settings files.
 
 The first request indexes the theme directories. Later requests, including misses, need no
 directory scan. While Apps is active, changes in watched application and icon directories or
-to existing KDE and GTK settings files invalidate the index. For a new settings file or a
-change made while Apps was closed, restart the shell or call
+to the theme index or KDE and GTK settings files invalidate the cache. This includes newly
+created settings files. For a change made while Apps was closed, restart the shell or call
 `byard_desktop::clear_icons()` from Rust before the next frame. Size, scale and tint each
 have their own texture. Idle textures share the normal image cache budget.
 

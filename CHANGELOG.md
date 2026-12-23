@@ -22,6 +22,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`#[byard_controller(follow = …)]`.** A controller can be told when the view is done with an item of its stream and with the calls it made for it.
 
+- **`byard::bridge::Described`.** What a controller offers is a constant of its type, `T::DESCRIPTOR`, so Rust code can read it without making one. `#[byard_controller]` writes it.
+
 - **`ArmWithoutController`.** An `err` or `ok` after a method of a value, as in `ok r => text = r.body.trim()` with an `err` on the next line, is told as what it is and with the braces that fix it.
 
 - Mark a controller method `#[byard(read)]` when it changes nothing. Quitting drops the read without waiting for it.
@@ -139,6 +141,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - In every edition, `#[byard(complete)]` writes to one controller run one at a time in call order. Unmounting, `latest` and reloading leave queued writes in place. Other methods and controllers can still run.
+
+- **Smaller programs.** What runs a controller's stream is compiled once and not again for each stream method. The five services of `byard-desktop` take 60 KB less for it.
 
 - **A native view registered again is no longer refused.** `byard_core::render::registry::register` answered `false` and kept the first entry whenever the name was taken, so a second `App` in one process (as tests make) could not register its views, and a view declared from a manifest as a stand-in (`declare`) could not be replaced by its Rust when that was linked after. Registering the same Rust type again is now `true` and changes nothing, and registering over a declared stand-in replaces it; two different Rust types under one name are still refused.
 - **Functions are lowered once and shared across call sites.** Top-level `fn` helpers, view-level `fn`s, named actions (`let f = (...) => ...`), and callbacks used to inline their body at every call site, growing lowering time and closure memory with call sites times body size. Shareable bodies are now lowered once per `fn_table` entry into a reference-counted `SharedFn` whose parameters read runtime slots, while call sites hold only a pointer to it and their lowered argument expressions; calls that depend on the call site (controller calls, `window`/`screens`, probing under `??`, shadowed free variables, or recursive/erroneous bodies) keep inlining. `Interpreter::functions_lowered` counts function body lowerings (50 call sites of one function lower it once).

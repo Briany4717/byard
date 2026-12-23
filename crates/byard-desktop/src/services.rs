@@ -137,8 +137,7 @@ impl Extension for Desktop {
     /// `desk --call volume 0.05`.
     #[cfg(feature = "commands")]
     fn answer(&self, app_id: &str, args: &[String]) -> Option<u8> {
-        let (first, words) = args.split_first()?;
-        (first == "--call").then(|| crate::call(app_id, words))
+        called(args).map(|words| crate::call(app_id, words))
     }
 
     fn extend(self: Box<Self>, setup: &mut Setup<'_>) -> Result<(), String> {
@@ -169,6 +168,13 @@ impl Extension for Desktop {
         keep(instance);
         Ok(())
     }
+}
+
+/// The words of a call, when that is what the arguments of an app are.
+#[cfg(feature = "commands")]
+fn called(args: &[String]) -> Option<&[String]> {
+    let (first, words) = args.split_first()?;
+    (first == "--call").then_some(words)
 }
 
 /// An app that takes no commands is still the only one of its name for as long
@@ -226,18 +232,17 @@ mod tests {
         assert_eq!(stands_in.file, None);
     }
 
+    #[cfg(feature = "commands")]
     #[test]
     fn only_a_call_is_answered() {
         let args = |args: &[&str]| args.iter().map(|a| String::from(*a)).collect::<Vec<_>>();
-        let services = services();
-        assert_eq!(services.answer("desk", &[]), None);
-        assert_eq!(services.answer("desk", &args(&["https://a.b"])), None);
-        assert_eq!(services.answer("desk", &args(&["x", "--call"])), None);
-        // Nobody runs an app of this name.
-        #[cfg(unix)]
+        assert_eq!(called(&[]), None);
+        assert_eq!(called(&args(&["https://a.b"])), None);
+        assert_eq!(called(&args(&["x", "--call"])), None);
+        assert_eq!(called(&args(&["--call"])), Some(&[][..]), "to list them");
         assert_eq!(
-            services.answer("byard-nobody", &args(&["--call", "x"])),
-            Some(2)
+            called(&args(&["--call", "x", "1"])),
+            Some(&args(&["x", "1"])[..])
         );
     }
 }

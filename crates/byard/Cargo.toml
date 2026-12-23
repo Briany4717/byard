@@ -14,7 +14,7 @@ rust-version.workspace = true
 # compiled with the `cli` feature.
 [[bin]]
 name = "byard"
-path = "src/bin/byard.rs"
+path = "src/bin/byard/main.rs"
 required-features = ["cli"]
 doc = false
 

@@ -1257,26 +1257,17 @@ impl PackageProvider for FsProvider {
             self.broken_controller.get_or_insert(error);
             message
         })?;
-        if package == ROOT_PACKAGE {
-            self.grants = self.grant();
+        if let Some(linked) = crate::desktop::linking() {
+            (linked.describe)(self, package, &mut described);
         }
-        self.grants.describe(package, &mut described);
         Ok(described)
     }
 
     fn check_services(&mut self, injected: &[Injected<'_>]) -> Vec<CompileError> {
-        let is_service = |inject: &Injected<'_>| crate::desktop::service(inject.name).is_some();
-        if !self.names_services() && !injected.iter().any(is_service) {
-            return Vec::new();
+        match crate::desktop::linking() {
+            Some(linked) => (linked.check)(self, injected),
+            None => crate::desktop::check_unlinked(self.desktop.as_deref()),
         }
-        let lines = self.lines();
-        let project = crate::desktop::Project {
-            desktop: self.desktop.as_deref(),
-            has_rust: self.has_rust,
-            grants: &self.grants,
-            lines: &lines,
-        };
-        project.check(injected)
     }
 
     fn declarations(&self) -> &[crate::manifest::ViewDeclaration] {
@@ -1296,6 +1287,36 @@ impl PackageProvider for FsProvider {
 }
 
 impl FsProvider {
+    /// Adds to `described`, the controllers `package` has of its own, the
+    /// services it was given. The project is asked about before its packages.
+    pub(crate) fn describe_services(
+        &mut self,
+        package: &str,
+        described: &mut byard_compiler::resolve::Controllers,
+    ) {
+        if package == ROOT_PACKAGE {
+            self.grants = self.grant();
+        }
+        self.grants.describe(package, described);
+    }
+
+    /// What is wrong with the services the manifests name and the views inject,
+    /// in a program that links some.
+    pub(crate) fn check_linked_services(&self, injected: &[Injected<'_>]) -> Vec<CompileError> {
+        let is_service = |inject: &Injected<'_>| crate::desktop::service(inject.name).is_some();
+        if !self.names_services() && !injected.iter().any(is_service) {
+            return Vec::new();
+        }
+        let lines = self.lines();
+        let project = crate::desktop::Project {
+            desktop: self.desktop.as_deref(),
+            has_rust: self.has_rust,
+            grants: &self.grants,
+            lines: &lines,
+        };
+        project.check(injected)
+    }
+
     /// Whether a manifest of the project says anything about a service.
     fn names_services(&self) -> bool {
         self.desktop.is_some() || self.project_deps.iter().any(|dep| !dep.services.is_empty())

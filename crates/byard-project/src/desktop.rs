@@ -1,7 +1,6 @@
 //! `[desktop]` in `byard.toml` (RFC-0083 §3): the services a project uses, and
 //! what each may reach.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use byard_compiler::resolve::{Controllers, Injected, ROOT_PACKAGE};
@@ -9,6 +8,7 @@ use byard_compiler::util::closest_match;
 use byard_compiler::{CompileError, Span};
 use byard_core::bridge::contract::{Descriptor, Interface};
 
+use crate::deps::FsProvider;
 use crate::manifest::Dependency;
 
 /// The `[desktop]` table.
@@ -44,19 +44,40 @@ pub struct DesktopConfig {
 /// What services offer, one descriptor each.
 pub type Services = &'static [&'static Descriptor];
 
-static LINKED: OnceLock<Services> = OnceLock::new();
+/// What a program that links services adds to the reading of a project.
+///
+/// Behind pointers that [`link`] alone sets: every app reads a project, and one
+/// that links no service carries nothing of what they do.
+pub(crate) struct Linked {
+    services: Services,
+    /// Adds to the controllers of a package the services it was given.
+    pub describe: fn(&mut FsProvider, &str, &mut Controllers),
+    /// What is wrong with the services the manifests name and the views inject.
+    pub check: fn(&FsProvider, &[Injected<'_>]) -> Vec<CompileError>,
+}
+
+static LINKED: OnceLock<Linked> = OnceLock::new();
 
 /// Tells this process which services it links, by what each offers. What a
 /// program links does not change as it runs, so the first word is the last, as
 /// it is with a native view's.
 pub fn link(services: Services) {
-    let _ = LINKED.set(services);
+    let _ = LINKED.set(Linked {
+        services,
+        describe: FsProvider::describe_services,
+        check: FsProvider::check_linked_services,
+    });
+}
+
+/// What this process does of the services it links, once it has said so.
+pub(crate) fn linking() -> Option<&'static Linked> {
+    LINKED.get()
 }
 
 /// The services this process links, once it has said so.
 #[must_use]
 pub fn linked() -> Option<Services> {
-    LINKED.get().copied()
+    linking().map(|linked| linked.services)
 }
 
 /// What the service `name` offers, when this process links it.
@@ -151,48 +172,49 @@ pub(crate) fn granted_by_line(spec: &toml::Table, package: &str) -> Result<Vec<S
 /// What the packages of a program may inject, worked out once per resolution.
 #[derive(Debug, Default)]
 pub(crate) struct Grants {
-    /// The services each package has: the project under [`ROOT_PACKAGE`].
-    services: BTreeMap<String, BTreeSet<String>>,
+    /// The services each package has, the project under [`ROOT_PACKAGE`].
+    services: Vec<Named>,
     /// The controllers of its own each package describes.
-    own: BTreeMap<String, BTreeSet<String>>,
+    own: Vec<Named>,
+}
+
+/// A package, and the name of something it has. A list of these is looked
+/// through from its start: a program has a handful, and only a project that
+/// uses services has any.
+type Named = (String, String);
+
+fn has(all: &[Named], package: &str, name: &str) -> bool {
+    all.iter().any(|(p, n)| p == package && n == name)
+}
+
+fn named(package: &str, name: &str) -> Named {
+    (package.into(), name.into())
 }
 
 impl Grants {
     /// The grants of a program whose project has `declared`. `lines` are the
     /// dependencies of every package that has any, the project's first.
     pub fn new(declared: &[String], lines: &[(&str, Vec<Dependency>)]) -> Self {
-        let own = declared.iter().map(|name| String::from(name.as_str()));
-        let mut services = BTreeMap::from([(String::from(ROOT_PACKAGE), own.collect())]);
+        let own = declared.iter().map(|name| named(ROOT_PACKAGE, name));
+        let mut services: Vec<Named> = own.collect();
         // A package has what a line gives it out of what whoever wrote the line
         // has. Lines go from a package to those it uses and never around, so
         // this ends, after as many turns as the longest way down.
         loop {
-            let mut more = false;
+            let known = services.len();
             for (dependent, dependencies) in lines {
                 for line in dependencies {
-                    let given: Vec<String> = {
-                        let has: Option<&BTreeSet<String>> = services.get(*dependent);
-                        line.services
-                            .iter()
-                            .filter(|name| has.is_some_and(|has| has.contains(*name)))
-                            .map(|name| String::from(name.as_str()))
-                            .collect()
-                    };
-                    if given.is_empty() {
-                        continue;
-                    }
-                    let to = services
-                        .entry(String::from(line.name.as_str()))
-                        .or_default();
-                    for name in given {
-                        more |= to.insert(name);
+                    for name in &line.services {
+                        if has(&services, dependent, name) && !has(&services, &line.name, name) {
+                            services.push(named(&line.name, name));
+                        }
                     }
                 }
             }
-            if !more {
+            if services.len() == known {
                 return Self {
                     services,
-                    own: BTreeMap::new(),
+                    own: Vec::new(),
                 };
             }
         }
@@ -201,9 +223,9 @@ impl Grants {
     /// Adds to `described`, the controllers `package` has of its own, the
     /// services it was given.
     pub fn describe(&mut self, package: &str, described: &mut Controllers) {
-        let own = described.keys().map(|name| String::from(name.as_str()));
-        self.own.insert(package.into(), own.collect());
-        for name in self.services.get(package).into_iter().flatten() {
+        self.own
+            .extend(described.keys().map(|name| named(package, name)));
+        for (_, name) in self.services.iter().filter(|(to, _)| to == package) {
             if let Some(Ok(offered)) = service(name).map(Interface::of) {
                 described
                     .entry(String::from(name.as_str()))
@@ -213,10 +235,7 @@ impl Grants {
     }
 
     fn has(&self, package: &str, name: &str) -> bool {
-        let named = |all: &BTreeMap<String, BTreeSet<String>>| {
-            all.get(package).is_some_and(|names| names.contains(name))
-        };
-        named(&self.services) || named(&self.own)
+        has(&self.services, package, name) || has(&self.own, package, name)
     }
 }
 
@@ -236,22 +255,8 @@ impl Project<'_> {
     pub fn check(&self, injected: &[Injected<'_>]) -> Vec<CompileError> {
         let declared = self.desktop.map_or(&[][..], |desktop| &desktop.services);
         let mut errors = Vec::new();
-        let mut in_manifest = |message| {
-            errors.push(CompileError::Project {
-                span: Span::new(0, 0),
-                message,
-            });
-        };
-        let Some(linked) = linked() else {
-            if !declared.is_empty() {
-                in_manifest(String::from(
-                    "byard.toml: [desktop] names services, and this program links none: add \
-                     `.with(byard_desktop::services())` to the `App`",
-                ));
-            }
-            return errors;
-        };
-        let known = || linked.iter().map(|service| service.name);
+        let mut in_manifest = |message| errors.push(manifest_error(message));
+        let known = || linked().into_iter().flatten().map(|service| service.name);
         for name in declared.iter().filter(|name| service(name).is_none()) {
             in_manifest(match closest_match(name, known()) {
                 Some(near) => format!(
@@ -279,18 +284,17 @@ impl Project<'_> {
                 ));
             }
         }
-        for (package, own) in &self.grants.own {
-            for name in declared.iter().filter(|name| own.contains(*name)) {
-                errors.push(CompileError::ServiceNameTaken {
-                    span: Span::new(0, 0),
-                    name: String::from(name.as_str()),
-                    by: if package == ROOT_PACKAGE {
-                        format!("controllers/{name}.json")
-                    } else {
-                        format!("a controller of the package `{package}`")
-                    },
-                });
-            }
+        let own = self.grants.own.iter();
+        for (package, name) in own.filter(|(_, name)| declared.contains(name)) {
+            errors.push(CompileError::ServiceNameTaken {
+                span: Span::new(0, 0),
+                name: String::from(name.as_str()),
+                by: if package == ROOT_PACKAGE {
+                    format!("controllers/{name}.json")
+                } else {
+                    format!("a controller of the package `{package}`")
+                },
+            });
         }
         errors.extend(injected.iter().filter_map(|inject| self.undeclared(inject)));
         errors
@@ -357,6 +361,26 @@ impl Project<'_> {
         } else {
             format!("{}, and {add}", declare())
         }
+    }
+}
+
+/// What is wrong with a project that has `desktop`, in a program that links no
+/// service.
+pub(crate) fn check_unlinked(desktop: Option<&DesktopConfig>) -> Vec<CompileError> {
+    match desktop {
+        Some(desktop) if !desktop.services.is_empty() => vec![manifest_error(String::from(
+            "byard.toml: [desktop] names services, and this program links none: add \
+             `.with(byard_desktop::services())` to the `App`",
+        ))],
+        _ => Vec::new(),
+    }
+}
+
+/// What is wrong with a manifest, which is no place in a view.
+fn manifest_error(message: String) -> CompileError {
+    CompileError::Project {
+        span: Span::new(0, 0),
+        message,
     }
 }
 

@@ -130,10 +130,8 @@ pub struct App {
     pub(crate) on_memory_pressure: Option<MemoryPressureHook>,
     /// The native half of `System`, for the apps that have it.
     pub(crate) system: Option<crate::system::Parts>,
-    /// The project's name under `byard run`, whose executable runs any app: its
-    /// windows go by it where another app's go by the executable's. Nobody
-    /// built such a project, so one that `byard check` refuses is not run.
-    pub(crate) runs_as: Option<String>,
+    /// What `byard run` says of the project it is the program of.
+    pub(crate) runs_as: Option<crate::command::RunsAs>,
     /// The views this app tells about its windows (RFC-0069 §1).
     views: WindowViews,
     /// The platform-view presenter, once the app registers a platform view
@@ -602,12 +600,17 @@ impl App {
         if crate::controllers::maybe_describe(&self.provided)? {
             return Ok(());
         }
-        let program =
-            load_program_and_previews(&self.entry, Some(&self.provided), self.runs_as.is_some())
-                .map(|(program, _)| program)
-                .map_err(announced)?;
+        let program = load_program_and_previews(&self.entry, Some(&self.provided), self.check())
+            .map(|(program, _)| program)
+            .map_err(announced)?;
         self.extend(&program.assets, program.desktop.as_deref())?;
         self.run_program(program, None)
+    }
+
+    /// What finds the errors that keep the project from running, besides those
+    /// that keep it from being read.
+    fn check(&self) -> Option<byard_project::live::Check> {
+        self.runs_as.as_ref().map(|project| project.check)
     }
 
     /// Runs an already loaded program, optionally selecting a generated root.
@@ -633,7 +636,8 @@ impl App {
             place,
         } = program;
         let executable = executable_name();
-        let name = self.runs_as.as_deref().or(executable.as_deref());
+        let project = self.runs_as.as_ref().map(|project| project.name.as_str());
+        let name = project.or(executable.as_deref());
         let window_id = window_id(bundle_id.as_deref(), name);
         // Only with `system`: an app that did not ask for it forwards nothing,
         // and a second launch simply starts a second window.
@@ -727,7 +731,7 @@ impl App {
         let (assets, _ignored) = crossbeam_channel::unbounded();
         let mut project = byard_project::live::Reader::new(Some(&self.entry))
             .since(&manifest)
-            .checked(self.runs_as.is_some());
+            .checked(self.check());
         let mut files = manifest.watch_files;
         if let Some(one) = &self.stands_in {
             project = project.beside(one.file.as_deref(), &one.read_again);
@@ -920,21 +924,20 @@ pub(crate) fn announced(error: ByardError) -> ByardError {
 pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
     // A running app draws no preview (RFC-0077 §7): they are dropped here,
     // right after the program is read.
-    load_program_and_previews(entry, None, false).map(|(program, _)| program)
+    load_program_and_previews(entry, None, None).map(|(program, _)| program)
 }
 
 /// [`load_program`], with the project's previews (RFC-0077 §7), for a shot of
-/// one of them. When it is to be `checked`, one that `byard check` refuses is
-/// not loaded.
+/// one of them. One in which `check` finds an error is not loaded.
 pub(crate) fn load_program_and_previews(
     entry: &Path,
     provided: Option<&[Arc<dyn Controller>]>,
-    checked: bool,
+    check: Option<byard_project::live::Check>,
 ) -> Result<(Program, Vec<byard_compiler::preview::Preview>), ByardError> {
     let manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
     let (mut program, packages) = byard_project::deps::resolve_project(&manifest)?;
-    if checked {
-        program.errors = byard_project::live::errors(&program, &manifest);
+    if let Some(check) = check {
+        program.errors = check(&program, &manifest);
     }
     // A warning is told by `byard check`; it does not stop an app from opening.
     if program.errors.iter().any(|e| !e.is_warning()) {

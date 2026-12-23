@@ -44,13 +44,18 @@ pub fn watch_paths(manifest: &Manifest, provider: &FsProvider) -> Vec<PathBuf> {
     paths
 }
 
+/// What finds the errors of a program that was read: [`errors`], as `byard
+/// check` does. A pointer, so that an app that asks for no such thing does not
+/// link the checker.
+pub type Check = fn(&ResolvedProgram, &Manifest) -> Vec<CompileError>;
+
 /// The project of a program that is running, for its files to be read again.
 #[derive(Clone, Default)]
 pub struct Reader {
     entry: Option<PathBuf>,
     /// The `[desktop]` table the program began with.
     desktop: Option<Arc<DesktopConfig>>,
-    checked: bool,
+    check: Option<Check>,
     /// A file read beside the project, and what reads it.
     beside: Option<(PathBuf, ReadAgain)>,
 }
@@ -74,12 +79,12 @@ impl Reader {
         self
     }
 
-    /// With all that `byard check` finds among the errors, and not only what
-    /// keeps the program from being read: for a program that has nothing to
-    /// show an error with once it draws.
+    /// With all that `check` finds for errors, and not only what keeps the
+    /// program from being read: for a program that has nothing to show an error
+    /// with once it draws.
     #[must_use]
-    pub const fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
+    pub const fn checked(mut self, check: Option<Check>) -> Self {
+        self.check = check;
         self
     }
 
@@ -122,8 +127,8 @@ impl Reader {
             self.desktop = manifest.desktop.as_ref().map(Arc::clone);
         }
         let (mut program, _) = resolve_project(&manifest)?;
-        if self.checked {
-            program.errors = errors(&program, &manifest);
+        if let Some(check) = self.check {
+            program.errors = check(&program, &manifest);
         }
         let mut watch_files = manifest.watch_files;
         watch_files.extend(self.beside.as_ref().map(|(file, _)| file.into()));
@@ -159,16 +164,16 @@ mod tests {
         let toml = "[project]\nname = \"p\"\nentry = \"main.byd\"\n";
         std::fs::write(dir.join("byard.toml"), toml).unwrap();
         std::fs::write(dir.join("main.byd"), "View Main() { Txt(\"a\") }").unwrap();
-        let read = |checked| Reader::new(Some(&dir)).checked(checked).read().errors;
-        assert_eq!(read(false).len(), 0);
-        let errors = read(true);
+        let read = |check| Reader::new(Some(&dir)).checked(check).read().errors;
+        assert_eq!(read(None).len(), 0);
+        let errors = read(Some(super::errors));
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].kind(), "UnknownView");
 
         // What is only advice does not keep an edit away.
         let advice = "View Main() { inject Feed as feed  Text(\"a\") }";
         std::fs::write(dir.join("main.byd"), advice).unwrap();
-        assert_eq!(read(true).len(), 0);
+        assert_eq!(read(Some(super::errors)).len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

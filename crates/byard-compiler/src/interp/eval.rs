@@ -1769,6 +1769,12 @@ impl Interpreter {
         &self.errors
     }
 
+    /// Takes the errors out, for a program that ends with them.
+    #[must_use]
+    pub fn take_errors(&mut self) -> Vec<CompileError> {
+        std::mem::take(&mut self.errors)
+    }
+
     /// Turns on checking mode, what `byard check` and the language server run.
     ///
     /// A call of a user view is then checked against the callee's signature

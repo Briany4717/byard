@@ -412,7 +412,7 @@ impl App {
                 ..
             },
             previews,
-        ) = load_program_and_previews(&self.entry, provided, false).map_err(announced)?;
+        ) = load_program_and_previews(&self.entry, provided, None).map_err(announced)?;
         let preview = plan
             .preview
             .as_deref()
@@ -463,7 +463,7 @@ impl App {
         };
         let tree = interp.lower_view(root, &known);
         if !interp.errors().is_empty() {
-            let report = CompileReport::new(interp.errors().to_vec(), source_map);
+            let report = CompileReport::new(interp.take_errors(), source_map);
             return Err(announced(ByardError::compile(report)));
         }
         let faults = FaultLog {

@@ -23,15 +23,13 @@
 //! ```
 
 pub mod app;
+mod command;
 mod controllers;
 mod extensions;
 pub mod host;
 #[cfg(feature = "inspect")]
 mod inspect;
 mod report;
-#[cfg(feature = "cli")]
-#[doc(hidden)]
-pub mod run;
 mod shot;
 mod system;
 pub use shot::Shot;

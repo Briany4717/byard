@@ -76,7 +76,7 @@ pub use files::{Entry, Files, JsonFile};
 #[cfg(feature = "processes")]
 pub use processes::{Output, Processes, Run};
 pub use scene::Scene;
-pub use services::{Desktop, link, offered, services};
+pub use services::{Desktop, Played, link, offered, services};
 #[cfg(feature = "sockets")]
 pub use sockets::Sockets;
 pub use status::{ServiceState, ServiceStatus};

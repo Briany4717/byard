@@ -68,7 +68,6 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
 /// What [`services`] gives.
 #[derive(Default)]
 pub struct Desktop {
-    scene: Option<Scene>,
     #[cfg(feature = "commands")]
     instance: Option<crate::Instance>,
 }
@@ -88,9 +87,41 @@ impl Desktop {
     /// For a program that plays `scene`: no service is started, and it answers
     /// for all of them.
     #[must_use]
-    pub fn playing(mut self, scene: Option<Scene>) -> Self {
-        self.scene = scene;
-        self
+    pub const fn playing(self, scene: Scene) -> Played {
+        Played {
+            desktop: self,
+            scene,
+        }
+    }
+}
+
+/// What [`Desktop::playing`] gives: a type of its own, so an app that plays no
+/// scene does not carry what plays them.
+pub struct Played {
+    desktop: Desktop,
+    scene: Scene,
+}
+
+impl Extension for Played {
+    #[cfg(feature = "commands")]
+    fn answer(&self, app_id: &str, args: &[String]) -> Option<u8> {
+        self.desktop.answer(app_id, args)
+    }
+
+    fn extend(self: Box<Self>, setup: &mut Setup<'_>) -> Result<(), String> {
+        #[cfg(feature = "commands")]
+        keep(self.desktop.instance);
+        let scene = self.scene;
+        setup.stand_in(StandsIn {
+            who: scene.stand_in(),
+            file: scene.file(),
+            read_again: Arc::new(move || {
+                if let Err(wrong) = scene.read_again() {
+                    eprintln!("byard: the scene stays as it was:\n{wrong}");
+                }
+            }),
+        });
+        Ok(())
     }
 }
 
@@ -105,20 +136,6 @@ impl Extension for Desktop {
     fn extend(self: Box<Self>, setup: &mut Setup<'_>) -> Result<(), String> {
         #[cfg(feature = "commands")]
         let mut instance = self.instance;
-        if let Some(scene) = self.scene {
-            #[cfg(feature = "commands")]
-            keep(instance);
-            setup.stand_in(StandsIn {
-                who: scene.stand_in(),
-                file: scene.file(),
-                read_again: Arc::new(move || {
-                    if let Err(wrong) = scene.read_again() {
-                        eprintln!("byard: the scene stays as it was:\n{wrong}");
-                    }
-                }),
-            });
-            return Ok(());
-        }
         let Some(config) = setup.desktop else {
             #[cfg(feature = "commands")]
             keep(instance);
@@ -190,7 +207,7 @@ mod tests {
             ..DesktopConfig::default()
         };
         let mut setup = Setup::new("desk", Path::new("/"), Some(&config));
-        let services = services().playing(Some(scene));
+        let services = services().playing(scene);
         Box::new(services).extend(&mut setup).unwrap();
         let (made, stands_in) = setup.into_parts();
         assert!(made.is_empty());

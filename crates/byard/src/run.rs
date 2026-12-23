@@ -24,15 +24,18 @@ pub fn project(run: Run) -> Result<(), String> {
         replace,
         desktop,
     } = run;
-    let mut services = byard_desktop::services().playing(desktop);
+    let mut services = byard_desktop::services();
     if let Some(instance) = only_one(&name, replace)? {
         services = services.of(instance);
     }
     let mut app = App::new(&entry)
         .app_id(name.as_str())
         .title(name.as_str())
-        .hot_reload(true)
-        .with(services);
+        .hot_reload(true);
+    app = match desktop {
+        Some(scene) => app.with(services.playing(scene)),
+        None => app.with(services),
+    };
     app.checked = true;
     app.system = Some(Parts::ALL);
     app.runs_as = Some(name);

@@ -251,7 +251,11 @@ impl Desktop {
             &manifest.project_root,
             manifest.desktop.as_deref(),
         );
-        Box::new(byard_desktop::services().playing(scene)).extend(&mut setup)?;
+        let services = byard_desktop::services();
+        match scene {
+            Some(scene) => Box::new(services.playing(scene)).extend(&mut setup)?,
+            None => Box::new(services).extend(&mut setup)?,
+        }
         let (services, stands_in) = setup.into_parts();
         let mut sources = Reader::new(file).since(manifest);
         let mut watch_files = Vec::from(&*manifest.watch_files);

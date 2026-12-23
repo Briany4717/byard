@@ -10,6 +10,24 @@ use crate::paths::tests::Scratch;
 use crate::testing::{Items, alone, field, open, soon, text};
 use crate::{Clock, Commands, Files, Processes, Sockets};
 
+/// A ceiling of `[desktop]` in `ci/budgets.toml`.
+fn ceiling(key: &str) -> u64 {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/budgets.toml");
+    let budgets = std::fs::read_to_string(file).unwrap();
+    let budgets: toml::Table = budgets.parse().unwrap();
+    let value = budgets["desktop"][key].as_integer().unwrap();
+    value.try_into().unwrap()
+}
+
+/// The memory of this process that is nobody else's, in bytes.
+fn private_memory() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let private = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:")?.strip_suffix("kB"));
+    private.unwrap().trim().parse::<u64>().unwrap() * 1024
+}
+
 /// How often a thread of this process has gone to sleep by itself, which is how
 /// often one has been woken, and how many there are.
 fn threads() -> (u64, usize) {
@@ -77,6 +95,7 @@ async fn everything(scratch: &Scratch, daemon: &UnixListener) -> Vec<Items> {
 #[test]
 fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
     const WORKERS: usize = 2;
+    const PAUSE: Duration = Duration::from_secs(3);
 
     if !alone("rest::nothing_wakes_while_nothing_changes_and_no_service_has_a_thread") {
         return;
@@ -92,19 +111,30 @@ fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
     let scratch = Scratch::new("rest");
     scratch.file("note", "one");
     scratch.file("bar.json", "1");
+    // The threads of the runtime are there before any of it is counted.
+    runtime
+        .block_on(async { tokio::spawn(async {}).await })
+        .unwrap();
+    let memory = private_memory();
     let _everything = runtime.block_on(async {
         let daemon = UnixListener::bind(scratch.0.join("d.sock")).unwrap();
         everything(&scratch, &daemon).await
     });
+    let memory = private_memory().saturating_sub(memory);
+    let most = ceiling("services_private_bytes");
+    println!("private memory of the services: {memory} bytes, ceiling {most}");
+    assert!(memory <= most);
+    let wakes = ceiling("idle_wakes_per_minute") * PAUSE.as_secs() / 60;
+    let extra = usize::try_from(ceiling("extra_threads")).unwrap();
     // The harness has one thread and this test another.
     let limit = std::time::Instant::now() + crate::testing::LIMIT;
     let mut before = threads();
     loop {
         // What is measured is this pause: a wake a second would show in it.
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(PAUSE);
         let after = threads();
         // The pause itself is one.
-        if after.1 == WORKERS + 2 && after.0 == before.0 + 1 {
+        if after.1 <= WORKERS + 2 + extra && after.0 <= before.0 + 1 + wakes {
             return;
         }
         assert!(

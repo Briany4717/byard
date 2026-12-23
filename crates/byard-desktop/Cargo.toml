@@ -62,6 +62,8 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+# The ceilings of `ci/budgets.toml`.
+toml.workspace = true
 
 [lints]
 workspace = true

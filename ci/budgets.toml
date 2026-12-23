@@ -310,3 +310,25 @@ open_20k_lines_ms = 60
 # frame that shows fewer lines of a larger file: nothing a line drawn or the
 # file's size adds.
 steady_frame_allocations = 17
+
+[desktop]
+# What the services of `byard-desktop` cost (RFC-0083 §17), with the five there
+# are: the clock, files, programs, sockets and commands.
+#
+# Bytes they add to a stripped release program: `crates/byard/examples/desktop`
+# as it is, minus the same built with `BYARD_PLAIN` set, which takes none. Read
+# by the `budgets` job in .github/workflows/ci.yml.
+services_stripped_bytes = 2_000_000
+# Symbols of `byard_desktop` in the unstripped release `aura-weather`, which
+# names the crate nowhere: an app that does not ask for it links nothing of it.
+# An invariant, not a ratchet. Read by the same step.
+binary_symbols = 0
+# Times a minute that a thread wakes with something of every service followed
+# and nothing changing, and the threads there are beyond those there were
+# without them. The one wake is the clock's, when the minute turns.
+# Read by crates/byard-desktop/src/rest.rs, on Linux.
+idle_wakes_per_minute = 1
+extra_threads = 0
+# Private memory the services add with something of each followed, in bytes, in
+# the debug build the test suite uses. Read by the same test.
+services_private_bytes = 4_000_000

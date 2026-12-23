@@ -361,6 +361,11 @@ jobs:
           cp target/release/web-shell web-shell.built
           cargo build --release --locked -p glowjar
           cp target/release/glowjar glowjar.built
+          # The same app twice: with the services of the desktop, and with none.
+          cargo build --release --locked -p byard --example desktop
+          cp target/release/examples/desktop desktop.built
+          BYARD_PLAIN=1 cargo build --release --locked -p byard --example desktop
+          cp target/release/examples/desktop plain.built
 
       - name: Binary size
         if: steps.scope.outputs.binary == 'true'
@@ -395,6 +400,30 @@ jobs:
           echo "\`byard_inspect\` symbols in the release \`aura-weather\`: **$symbols**, ceiling $ceiling." >> "$GITHUB_STEP_SUMMARY"
           if [ "$symbols" -gt "$ceiling" ]; then
             echo "::error title=Inspect symbols::the release aura-weather links $symbols symbols of byard_inspect, over the ceiling of $ceiling in ci/budgets.toml [inspect] binary_symbols."
+            failed=1
+          fi
+          # RFC-0083 §2, §17: an app that does not name `byard-desktop` links
+          # nothing of it and does not even compile it without the `byard`
+          # command, and one that does pays this much.
+          if cargo tree --locked -p byard --no-default-features -e normal | grep byard-desktop; then
+            echo "::error title=Desktop services::\`byard\` reaches byard-desktop without its \`cli\` feature."
+            failed=1
+          fi
+          symbols="$(nm -C aura-weather.built | grep -c 'byard_desktop' || true)"
+          ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['desktop']['binary_symbols'])")"
+          echo "aura-weather: $symbols symbols of byard_desktop, ceiling $ceiling"
+          echo "\`byard_desktop\` symbols in the release \`aura-weather\`: **$symbols**, ceiling $ceiling." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$symbols" -gt "$ceiling" ]; then
+            echo "::error title=Desktop symbols::the release aura-weather links $symbols symbols of byard_desktop, over the ceiling of $ceiling in ci/budgets.toml [desktop] binary_symbols."
+            failed=1
+          fi
+          strip desktop.built plain.built
+          size="$(( $(stat -c %s desktop.built) - $(stat -c %s plain.built) ))"
+          ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['desktop']['services_stripped_bytes'])")"
+          echo "services of the desktop: $size bytes, ceiling $ceiling bytes ($(( ceiling - size )) to spare)"
+          echo "The services of the desktop in a stripped release app: **$size** bytes, ceiling $ceiling bytes." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt "$ceiling" ]; then
+            echo "::error title=Desktop services::they add $size bytes to a stripped app, over the ceiling of $ceiling bytes in ci/budgets.toml [desktop] services_stripped_bytes."
             failed=1
           fi
           exit "$failed"

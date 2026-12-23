@@ -45,7 +45,9 @@ fn a_call_nobody_can_answer_is_refused_by_name() {
             refused.name(),
             Some("org.freedesktop.DBus.Error.ServiceUnknown")
         );
-        assert!(refused.to_string().contains("org.example.Nobody"));
+        // The words are the bus's own: dbus-daemon has the name in them, and
+        // dbus-broker does not.
+        assert!(refused.to_string().contains("ServiceUnknown"));
     });
 }
 

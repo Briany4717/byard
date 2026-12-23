@@ -29,7 +29,8 @@ async fn shared(slot: &Slot, address: &str) -> Result<Arc<Connection>, Error> {
 ///
 /// Everybody in the program who asks gets the same connection. It closes when
 /// the last of them lets go, and one that has ended is replaced by the next
-/// call of this.
+/// call of this. Its task is on the runtime of who asked first and ends with
+/// it, so a program asks from the one that lives as long as it does.
 ///
 /// # Errors
 ///

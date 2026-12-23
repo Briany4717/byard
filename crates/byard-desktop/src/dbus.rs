@@ -1,113 +1,155 @@
-//! Shared helpers for talking to system D-Bus services on Linux.
+//! What the services that speak D-Bus share (RFC-0083 §10, §12): which bus,
+//! when to look for one that is not there, and the calls all of them make.
 
-use std::ffi::{OsStr, OsString};
-use std::mem::MaybeUninit;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::slice::Iter;
+use std::sync::Arc;
 use std::time::Duration;
 
-use byard_dbus::{Connection, Error as DbusError, Message, Value};
-use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
-use tokio::io::unix::AsyncFd;
-use tokio::sync::Mutex;
+use byard_dbus::{Connection, Error, Message, RETRIES, Value};
+use tokio::task::spawn_blocking;
 
-use crate::ServiceError;
+use crate::watch::{Watch, Watcher};
+use crate::{ServiceError, paths};
 
 pub(crate) const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 pub(crate) const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
-const DEFAULT_SYSTEM_SOCKET: &str = "/var/run/dbus/system_bus_socket";
-const FALLBACK_WAIT: Duration = Duration::from_secs(4);
-
-/// A handle to either the shared system bus or a test bus address.
-pub(crate) struct BusHandle {
-    address: Option<Arc<str>>,
-    cached: Mutex<Weak<Connection>>,
-}
-
-impl Default for BusHandle {
-    fn default() -> Self {
-        Self {
-            address: None,
-            cached: Mutex::new(Weak::new()),
-        }
-    }
-}
-
-impl BusHandle {
+/// Which bus a service is on.
+pub(crate) enum Bus {
+    Session,
+    System,
+    /// A bus of a test's own, and the one connection to it.
     #[cfg(test)]
-    pub(crate) fn on_address(address: impl Into<Arc<str>>) -> Self {
-        Self {
-            address: Some(address.into()),
-            cached: Mutex::new(Weak::new()),
+    At(String, tokio::sync::Mutex<std::sync::Weak<Connection>>),
+}
+
+impl Bus {
+    #[cfg(test)]
+    pub fn at(address: impl Into<String>) -> Self {
+        Self::At(address.into(), tokio::sync::Mutex::default())
+    }
+
+    /// The connection this program has to it, opened when there is none.
+    pub async fn open(&self) -> Result<Arc<Connection>, Error> {
+        match self {
+            Self::Session => byard_dbus::session().await,
+            Self::System => byard_dbus::system().await,
+            #[cfg(test)]
+            Self::At(address, open) => {
+                let mut open = open.lock().await;
+                if let Some(bus) = open.upgrade().filter(|bus| bus.is_open()) {
+                    return Ok(bus);
+                }
+                let bus = Connection::open(address).await?;
+                *open = Arc::downgrade(&bus);
+                Ok(bus)
+            }
         }
     }
 
-    pub(crate) async fn open(&self) -> Result<Arc<Connection>, DbusError> {
-        let Some(address) = &self.address else {
-            return byard_dbus::system().await;
-        };
-        let mut slot = self.cached.lock().await;
-        if let Some(open) = slot.upgrade().filter(|bus| bus.is_open()) {
-            return Ok(open);
-        }
-        let bus = Connection::open(address).await?;
-        *slot = Arc::downgrade(&bus);
-        Ok(bus)
-    }
-
-    /// Waits without polling for the bus socket (or its missing parent
-    /// directory) to appear via inotify.
-    pub(crate) async fn wait_for_bus(&self) {
-        let Some(socket) = socket_path(self.address.as_deref()) else {
-            tokio::time::sleep(FALLBACK_WAIT).await;
-            return;
-        };
-        if !wait_for_path(&socket).await {
-            tokio::time::sleep(FALLBACK_WAIT).await;
-        }
+    /// What tells that the bus may be there again, already listening when this
+    /// returns. Nothing for a bus with no file.
+    async fn door(&self) -> Option<Watch> {
+        let file = match self {
+            Self::Session => byard_dbus::session_socket(),
+            Self::System => byard_dbus::system_socket(),
+            #[cfg(test)]
+            Self::At(address, _) => byard_dbus::socket_file(address),
+        }?;
+        let mut door = Watcher::watch();
+        let armed = spawn_blocking(move || {
+            let look = || paths::resolve(&file).map_err(|e| ServiceError::refused(e.to_string()));
+            door.settle(look).is_ok().then_some(door)
+        });
+        armed.await.ok().flatten()
     }
 }
 
+/// When to look for a bus that was not there: soon and a few times, and then
+/// each time it makes its file. In between nothing wakes.
+pub(crate) struct Tries {
+    waits: Iter<'static, Duration>,
+    door: Option<Watch>,
+}
+
+impl Tries {
+    pub fn new() -> Self {
+        Self {
+            waits: RETRIES.iter(),
+            door: None,
+        }
+    }
+
+    /// The bus was there and did what it was asked.
+    pub fn found(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Ends when it is time to look again. `false` when it never will be: a bus
+    /// with no file cannot be waited for.
+    pub async fn again(&mut self, bus: &Bus) -> bool {
+        if let Some(wait) = self.waits.next() {
+            tokio::time::sleep(*wait).await;
+            return true;
+        }
+        // The file may have been made before anybody looked, so once more after
+        // looking, and a file that a bus left behind is no reason to try.
+        let Some(door) = &self.door else {
+            self.door = bus.door().await;
+            return self.door.is_some();
+        };
+        door.changed().await;
+        // The file is there before the bus listens at it.
+        self.found();
+        true
+    }
+
+    /// Whether only the file of the bus will wake it now.
+    #[cfg(test)]
+    pub const fn at_the_door(&self) -> bool {
+        self.door.is_some()
+    }
+}
+
+/// The first value of an answer.
+fn only(answer: Message) -> Result<Value, Error> {
+    let first = answer.body.into_iter().next();
+    first.ok_or(Error::Invalid("the answer has no value"))
+}
+
+/// Reads every property on `iface` of the object at `path` owned by `dest`.
 pub(crate) async fn get_all(
     bus: &Connection,
     dest: &str,
     path: &str,
     iface: &str,
-) -> Result<Value, DbusError> {
-    let answer = bus
+) -> Result<Value, Error> {
+    let reply = bus
         .call(Message::call(dest, path, PROPERTIES, "GetAll").arg(iface))
         .await?;
-    answer
-        .body
-        .into_iter()
-        .next()
-        .ok_or(DbusError::Invalid("empty GetAll reply"))
+    only(reply)
 }
 
+/// Reads one property on `iface` of the object at `path` owned by `dest`,
+/// unwrapped from its variant.
 pub(crate) async fn get_prop(
     bus: &Connection,
     dest: &str,
     path: &str,
     iface: &str,
     prop: &str,
-) -> Result<Value, DbusError> {
-    let answer = bus
+) -> Result<Value, Error> {
+    let reply = bus
         .call(
             Message::call(dest, path, PROPERTIES, "Get")
                 .arg(iface)
                 .arg(prop),
         )
         .await?;
-    answer
-        .body
-        .into_iter()
-        .next()
-        .map(Value::into_plain)
-        .ok_or(DbusError::Invalid("empty Get reply"))
+    Ok(only(reply)?.into_plain())
 }
 
+/// Sets one property of the object at `path` of `dest`.
 pub(crate) async fn set_prop(
     bus: &Connection,
     dest: &str,
@@ -115,7 +157,7 @@ pub(crate) async fn set_prop(
     iface: &str,
     prop: &str,
     value: Value,
-) -> Result<(), DbusError> {
+) -> Result<(), Error> {
     bus.call(
         Message::call(dest, path, PROPERTIES, "Set")
             .arg(iface)
@@ -126,11 +168,12 @@ pub(crate) async fn set_prop(
     Ok(())
 }
 
-pub(crate) fn is_missing_owner(err: &DbusError) -> bool {
-    matches!(err, DbusError::NoBus(_) | DbusError::Closed(_))
+/// Whether what was asked is not running, or the bus is not.
+pub(crate) fn is_missing_owner(err: &Error) -> bool {
+    matches!(err, Error::NoBus(_) | Error::Closed(_))
         || matches!(
             err,
-            DbusError::Refused { name, .. }
+            Error::Refused { name, .. }
                 if matches!(
                     name.as_str(),
                     "org.freedesktop.DBus.Error.ServiceUnknown"
@@ -139,10 +182,12 @@ pub(crate) fn is_missing_owner(err: &DbusError) -> bool {
         )
 }
 
-pub(crate) fn denied_message(err: &DbusError) -> Option<String> {
+/// What the refusal says, when it is one of who may do it.
+pub(crate) fn denied_message(err: &Error) -> Option<String> {
     match err {
-        DbusError::Refused { name, message }
+        Error::Refused { name, message }
             if name.contains("AccessDenied")
+                || name.contains("AuthFailed")
                 || name.contains("NotAuthorized")
                 || name.contains("PermissionDenied") =>
         {
@@ -156,154 +201,35 @@ pub(crate) fn denied_message(err: &DbusError) -> Option<String> {
     }
 }
 
-pub(crate) fn map_error(service: &str, err: DbusError) -> ServiceError {
-    if let Some(what) = denied_message(&err) {
-        return ServiceError::denied(what);
+/// Whether a call failed because its service, or its object, is not there.
+fn is_gone(name: &str) -> bool {
+    matches!(
+        name,
+        "org.freedesktop.DBus.Error.ServiceUnknown"
+            | "org.freedesktop.DBus.Error.NameHasNoOwner"
+            | "org.freedesktop.DBus.Error.UnknownObject"
+    )
+}
+
+/// What a view is told when a call to `service` fails. `id` is what the call was
+/// about, when it is one of many that come and go.
+pub(crate) fn map_error(err: Error, service: &str, id: Option<&str>) -> ServiceError {
+    if let Some(why) = denied_message(&err) {
+        return ServiceError::denied(why);
     }
+    let unavailable = || ServiceError::Unavailable {
+        service: service.into(),
+    };
     match err {
-        DbusError::NoBus(_) | DbusError::Closed(_) => ServiceError::Unavailable {
-            service: service.into(),
-        },
-        DbusError::Refused { name, .. }
-            if matches!(
-                name.as_str(),
-                "org.freedesktop.DBus.Error.ServiceUnknown"
-                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
-            ) =>
-        {
-            ServiceError::Unavailable {
-                service: service.into(),
-            }
+        Error::NoBus(_) | Error::Closed(_) => unavailable(),
+        Error::Refused { name, .. } if is_gone(&name) => {
+            id.map_or_else(unavailable, |id| ServiceError::Gone { id: id.into() })
         }
-        DbusError::Refused { name, message } => {
-            let reason = if message.is_empty() { name } else { message };
-            ServiceError::Refused { reason }
+        Error::Refused { name, message } => {
+            ServiceError::refused(if message.is_empty() { name } else { message })
         }
-        DbusError::TimedOut => ServiceError::refused(format!("`{service}` did not answer in time")),
-        other => ServiceError::refused(format!("{other}")),
-    }
-}
-
-fn socket_path(address: Option<&str>) -> Option<PathBuf> {
-    if let Some(addr) = address {
-        return parse_unix_path(addr);
-    }
-    match std::env::var("DBUS_SYSTEM_BUS_ADDRESS") {
-        Ok(addr) if !addr.is_empty() => parse_unix_path(&addr),
-        _ => Some(PathBuf::from(DEFAULT_SYSTEM_SOCKET)),
-    }
-}
-
-fn parse_unix_path(addresses: &str) -> Option<PathBuf> {
-    for one in addresses.split(';').filter(|s| !s.is_empty()) {
-        let Some(pairs) = one.strip_prefix("unix:") else {
-            continue;
-        };
-        for pair in pairs.split(',') {
-            let Some(("path", value)) = pair.split_once('=') else {
-                continue;
-            };
-            let bytes = unescape(value)?;
-            if !bytes.is_empty() {
-                return Some(OsString::from_vec(bytes).into());
-            }
-        }
-    }
-    None
-}
-
-fn unescape(value: &str) -> Option<Vec<u8>> {
-    let mut bytes = value.bytes();
-    let mut out = Vec::with_capacity(value.len());
-    while let Some(byte) = bytes.next() {
-        out.push(match byte {
-            b'%' => {
-                let mut digit = || char::from(bytes.next()?).to_digit(16);
-                u8::try_from(digit()? * 16 + digit()?).ok()?
-            }
-            b if b.is_ascii_alphanumeric() || b"-_/.\\*".contains(&b) => b,
-            _ => return None,
-        });
-    }
-    Some(out)
-}
-
-async fn wait_for_path(target: &Path) -> bool {
-    loop {
-        if target.exists() {
-            return true;
-        }
-        let Some((dir, name)) = watch_target(target) else {
-            return false;
-        };
-        if !watch_entry(&dir, &name, target).await {
-            return false;
-        }
-    }
-}
-
-/// Finds the deepest existing ancestor of `target` and the child name inside
-/// it that must appear next on the way to `target`.
-fn watch_target(target: &Path) -> Option<(PathBuf, OsString)> {
-    let mut child = target;
-    while let Some(parent) = child.parent() {
-        if parent.as_os_str().is_empty() {
-            return None;
-        }
-        if parent.is_dir() {
-            let name = child.file_name()?.into();
-            return Some((parent.into(), name));
-        }
-        child = parent;
-    }
-    None
-}
-
-async fn watch_entry(dir: &Path, name: &OsStr, target: &Path) -> bool {
-    let Ok(fd) = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC) else {
-        return false;
-    };
-    let Ok(fd) = AsyncFd::new(fd) else {
-        return false;
-    };
-    let flags =
-        WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::ONLYDIR | WatchFlags::DONT_FOLLOW;
-    if inotify::add_watch(fd.get_ref(), dir, flags).is_err() {
-        return false;
-    }
-    // Re-check after arming the watch so a creation right before add_watch is not missed.
-    if target.exists() || dir.join(name).exists() {
-        return true;
-    }
-    let want = name.as_bytes();
-    let mut space = [MaybeUninit::uninit(); 4096];
-    loop {
-        let Ok(mut ready) = fd.readable().await else {
-            return false;
-        };
-        let mut events = inotify::Reader::new(fd.get_ref(), &mut space);
-        loop {
-            match events.next() {
-                Ok(event) => {
-                    let what = event.events();
-                    if what.contains(ReadFlags::QUEUE_OVERFLOW) {
-                        return true;
-                    }
-                    if what.contains(ReadFlags::IGNORED) {
-                        return target.exists() || dir.join(name).exists();
-                    }
-                    if event.file_name().map(std::ffi::CStr::to_bytes) == Some(want) {
-                        return true;
-                    }
-                }
-                Err(rustix::io::Errno::INTR) => {}
-                Err(rustix::io::Errno::AGAIN) => {
-                    ready.clear_ready();
-                    break;
-                }
-                Err(_) => return false,
-            }
-        }
+        Error::TimedOut => ServiceError::refused(format!("`{service}` did not answer in time")),
+        other => ServiceError::refused(other.to_string()),
     }
 }
 
@@ -312,37 +238,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_unix_socket_paths() {
-        assert_eq!(
-            socket_path(Some("unix:path=/run/dbus/system_bus_socket")),
-            Some(PathBuf::from("/run/dbus/system_bus_socket"))
-        );
-        assert_eq!(
-            socket_path(Some("unix:guid=abcd,path=/tmp/my%20bus")),
-            Some(PathBuf::from("/tmp/my bus"))
-        );
-        assert_eq!(
-            socket_path(Some("tcp:host=127.0.0.1;unix:path=/tmp/second")),
-            Some(PathBuf::from("/tmp/second"))
-        );
-        assert_eq!(socket_path(Some("unix:abstract=/tmp/foo")), None);
-        assert_eq!(socket_path(Some("tcp:host=127.0.0.1,port=1234")), None);
-    }
-
-    #[test]
     fn identifies_missing_owner_errors() {
-        assert!(is_missing_owner(&DbusError::NoBus("gone".into())));
-        assert!(is_missing_owner(&DbusError::Closed("closed".into())));
-        assert!(is_missing_owner(&DbusError::Refused {
+        assert!(is_missing_owner(&Error::NoBus("gone".into())));
+        assert!(is_missing_owner(&Error::Closed("closed".into())));
+        assert!(is_missing_owner(&Error::Refused {
             name: "org.freedesktop.DBus.Error.ServiceUnknown".into(),
             message: String::new(),
         }));
-        assert!(is_missing_owner(&DbusError::Refused {
+        assert!(is_missing_owner(&Error::Refused {
             name: "org.freedesktop.DBus.Error.NameHasNoOwner".into(),
             message: String::new(),
         }));
-        assert!(!is_missing_owner(&DbusError::TimedOut));
-        assert!(!is_missing_owner(&DbusError::Refused {
+        assert!(!is_missing_owner(&Error::TimedOut));
+        assert!(!is_missing_owner(&Error::Refused {
             name: "org.freedesktop.DBus.Error.AccessDenied".into(),
             message: "no".into(),
         }));
@@ -351,58 +259,59 @@ mod tests {
     #[test]
     fn identifies_denied_errors() {
         assert_eq!(
-            denied_message(&DbusError::Refused {
+            denied_message(&Error::Refused {
                 name: "org.freedesktop.DBus.Error.AccessDenied".into(),
                 message: "policy refused".into(),
             }),
             Some("policy refused".into())
         );
         assert_eq!(
-            denied_message(&DbusError::Refused {
+            denied_message(&Error::Refused {
                 name: "org.freedesktop.DBus.Error.AccessDenied".into(),
                 message: String::new(),
             }),
             Some("org.freedesktop.DBus.Error.AccessDenied".into())
         );
         assert_eq!(
-            denied_message(&DbusError::Refused {
+            denied_message(&Error::Refused {
                 name: "org.freedesktop.PolicyKit1.Error.NotAuthorized".into(),
                 message: "not authorized".into(),
             }),
             Some("not authorized".into())
         );
         assert_eq!(
-            denied_message(&DbusError::Refused {
+            denied_message(&Error::Refused {
                 name: "org.freedesktop.NetworkManager.PermissionDenied".into(),
                 message: "permission denied".into(),
             }),
             Some("permission denied".into())
         );
         assert_eq!(
-            denied_message(&DbusError::Refused {
+            denied_message(&Error::Refused {
                 name: "org.freedesktop.DBus.Error.ServiceUnknown".into(),
                 message: String::new(),
             }),
             None
         );
-        assert_eq!(denied_message(&DbusError::TimedOut), None);
+        assert_eq!(denied_message(&Error::TimedOut), None);
     }
 
     #[test]
     fn maps_dbus_errors_to_service_errors() {
         assert_eq!(
-            map_error("NetworkManager", DbusError::NoBus("missing".into())),
+            map_error(Error::NoBus("missing".into()), "NetworkManager", None),
             ServiceError::Unavailable {
                 service: "NetworkManager".into(),
             }
         );
         assert_eq!(
             map_error(
-                "NetworkManager",
-                DbusError::Refused {
+                Error::Refused {
                     name: "org.freedesktop.DBus.Error.ServiceUnknown".into(),
                     message: String::new(),
-                }
+                },
+                "NetworkManager",
+                None
             ),
             ServiceError::Unavailable {
                 service: "NetworkManager".into(),
@@ -410,32 +319,34 @@ mod tests {
         );
         assert_eq!(
             map_error(
-                "NetworkManager",
-                DbusError::Refused {
+                Error::Refused {
                     name: "org.freedesktop.DBus.Error.AccessDenied".into(),
                     message: "policy refused".into(),
-                }
+                },
+                "NetworkManager",
+                None
             ),
             ServiceError::denied("policy refused")
         );
         assert_eq!(
             map_error(
-                "NetworkManager",
-                DbusError::Refused {
+                Error::Refused {
                     name: "org.freedesktop.NetworkManager.Settings.InvalidConnection".into(),
                     message: String::new(),
-                }
+                },
+                "NetworkManager",
+                None
             ),
             ServiceError::Refused {
                 reason: "org.freedesktop.NetworkManager.Settings.InvalidConnection".into(),
             }
         );
         assert_eq!(
-            map_error("NetworkManager", DbusError::TimedOut),
+            map_error(Error::TimedOut, "NetworkManager", None),
             ServiceError::refused("`NetworkManager` did not answer in time")
         );
         assert_eq!(
-            map_error("NetworkManager", DbusError::Busy),
+            map_error(Error::Busy, "NetworkManager", None),
             ServiceError::refused("the D-Bus bus is not reading what it is sent")
         );
     }

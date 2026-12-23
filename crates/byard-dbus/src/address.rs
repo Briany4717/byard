@@ -28,6 +28,12 @@ pub fn session_socket() -> Option<PathBuf> {
     session().ok().as_deref().and_then(socket_file)
 }
 
+/// The file the computer's bus listens on, as [`session_socket`].
+#[must_use]
+pub fn system_socket() -> Option<PathBuf> {
+    socket_file(&system())
+}
+
 /// The file a bus at `address` listens on, the first when there are several.
 #[must_use]
 pub fn socket_file(address: &str) -> Option<PathBuf> {

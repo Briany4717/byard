@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use byard_core::bridge::{Stream, feed, next_item};
 use byard_dbus::{
-    Connection as Bus, Error as BusError, Event, Message, PATIENCE, RETRIES, Rule, Subscription,
-    Value,
+    Connection as Bus, Error as BusError, Event, Message, PATIENCE, Rule, Subscription, Value,
 };
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
@@ -18,7 +17,7 @@ use super::model::{
 };
 use super::sync::{Reload, handle_signal, read_device_paths, read_full_state, reload_state};
 use super::{Connection, WifiNetwork};
-use crate::dbus::{BusHandle, PROPERTIES, get_prop, map_error, set_prop};
+use crate::dbus::{PROPERTIES, Tries, get_prop, map_error, set_prop};
 use crate::error::ServiceError;
 use crate::shared::{Say, Sources, spawn};
 use crate::status::ServiceStatus;
@@ -56,7 +55,7 @@ impl Drop for ScanSession {
 }
 
 struct Inner {
-    bus: BusHandle,
+    bus: crate::dbus::Bus,
     scan_interval: Duration,
     sources: Sources<(), Arc<Snapshot>>,
     scanner: Mutex<Weak<ScanSession>>,
@@ -71,15 +70,15 @@ pub(super) struct Backend {
 
 impl Backend {
     pub(super) fn system(scan_interval: Duration) -> Self {
-        Self::new(BusHandle::default(), scan_interval)
+        Self::new(crate::dbus::Bus::System, scan_interval)
     }
 
     #[cfg(test)]
     pub(super) fn on_address(address: impl Into<Arc<str>>, scan_interval: Duration) -> Self {
-        Self::new(BusHandle::on_address(address), scan_interval)
+        Self::new(crate::dbus::Bus::at(&*address.into()), scan_interval)
     }
 
-    fn new(bus: BusHandle, scan_interval: Duration) -> Self {
+    fn new(bus: crate::dbus::Bus, scan_interval: Duration) -> Self {
         Self {
             inner: Arc::new(Inner {
                 bus,
@@ -176,10 +175,10 @@ impl Backend {
             .bus
             .open()
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         let state = read_full_state(&bus)
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         let Some(target) = state.find_join_target(&id) else {
             return Err(ServiceError::Gone { id });
         };
@@ -196,14 +195,14 @@ impl Backend {
                     .sender(NM)
                     .under(NM_PATH),
             )
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         let mut prop_sub = bus
             .subscribe(
                 Rule::new(PROPERTIES, "PropertiesChanged")
                     .sender(NM)
                     .under(NM_PATH),
             )
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
 
         let active_path = activate_target(&bus, target, password.as_deref()).await?;
 
@@ -221,10 +220,10 @@ impl Backend {
             .bus
             .open()
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         let state = read_full_state(&bus)
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         let Some(active_path) = state.find_leave_target(&id) else {
             return Err(ServiceError::Gone { id });
         };
@@ -232,7 +231,7 @@ impl Backend {
             Message::call(NM, NM_PATH, NM, "DeactivateConnection").arg(Value::Path(active_path));
         bus.call_within(deactivate, Duration::from_secs(2))
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         Ok(())
     }
 
@@ -242,10 +241,10 @@ impl Backend {
             .bus
             .open()
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         let devices = read_device_paths(&bus)
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         let mut has_wifi = false;
         for dev_path in devices.into_iter().take(MAX_DEVICES) {
             if let Ok(val) = get_prop(&bus, NM, &dev_path, NM_DEVICE_IFACE, "DeviceType").await {
@@ -260,7 +259,7 @@ impl Backend {
         }
         set_prop(&bus, NM, NM_PATH, NM, "WirelessEnabled", Value::Bool(on))
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         if on {
             self.inner.scan_wake.notify_one();
         }
@@ -284,7 +283,7 @@ async fn activate_target(
             let reply = bus
                 .call_within(get_msg, PATIENCE)
                 .await
-                .map_err(|e| map_error(SERVICE_LABEL, e))?;
+                .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
             let settings = reply
                 .body
                 .into_iter()
@@ -294,7 +293,7 @@ async fn activate_target(
             let upd = Message::call(NM, &conn_path, NM_SETTINGS_CONN_IFACE, "Update").arg(updated);
             bus.call_within(upd, PATIENCE)
                 .await
-                .map_err(|e| map_error(SERVICE_LABEL, e))?;
+                .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         }
         let act = Message::call(NM, NM_PATH, NM, "ActivateConnection")
             .arg(Value::Path(conn_path))
@@ -303,7 +302,7 @@ async fn activate_target(
         let reply = bus
             .call_within(act, PATIENCE)
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         reply
             .body
             .into_iter()
@@ -324,7 +323,7 @@ async fn activate_target(
         let reply = bus
             .call_within(add, PATIENCE)
             .await
-            .map_err(|e| map_error(SERVICE_LABEL, e))?;
+            .map_err(|e| map_error(e, SERVICE_LABEL, None))?;
         reply
             .body
             .into_iter()
@@ -471,21 +470,18 @@ fn update_scan_hint(inner: &Inner, live: bool, state: &NmState) {
 }
 
 async fn monitor(inner: Arc<Inner>, say: Say<Arc<Snapshot>>) {
-    let mut retries = RETRIES.iter();
+    let mut tries = Tries::new();
     loop {
         if let Ok(bus) = inner.bus.open().await {
             if monitor_on(&inner, &bus, &say).await {
-                retries = RETRIES.iter();
+                tries.found();
             }
         } else {
             update_scan_hint(&inner, false, &NmState::default());
             say.tell(Arc::new(Snapshot::missing()));
         }
-        if let Some(&wait) = retries.next() {
-            tokio::time::sleep(wait).await;
-        } else {
-            inner.bus.wait_for_bus().await;
-            retries = RETRIES.iter();
+        if !tries.again(&inner.bus).await {
+            return;
         }
     }
 }

@@ -3,24 +3,24 @@
 use std::sync::Arc;
 
 use byard_core::bridge::Stream;
-use byard_dbus::{Connection, DEADLINE, Event, Message, PATIENCE, RETRIES, Rule, Value};
+use byard_dbus::{Connection, DEADLINE, Event, Message, PATIENCE, Rule, Value};
 
 use super::BluetoothDevice;
 use super::model::{ADAPTER_IFACE, BluezState, DEVICE_IFACE, SERVICE, Snapshot};
-use crate::dbus::{BusHandle, OBJECT_MANAGER, PROPERTIES, denied_message, map_error, set_prop};
+use crate::dbus::{OBJECT_MANAGER, PROPERTIES, Tries, denied_message, map_error, set_prop};
 use crate::error::ServiceError;
 use crate::shared::{Reader, Say, Sources};
 use crate::status::ServiceStatus;
 
 pub(super) struct Backend {
-    bus: Arc<BusHandle>,
+    bus: Arc<crate::dbus::Bus>,
     sources: Sources<(), Arc<Snapshot>>,
 }
 
 impl Backend {
     pub(super) fn system() -> Self {
         Self {
-            bus: Arc::new(BusHandle::default()),
+            bus: Arc::new(crate::dbus::Bus::System),
             sources: Sources::default(),
         }
     }
@@ -28,7 +28,7 @@ impl Backend {
     #[cfg(test)]
     pub(super) fn on_address(address: impl Into<Arc<str>>) -> Self {
         Self {
-            bus: Arc::new(BusHandle::on_address(address)),
+            bus: Arc::new(crate::dbus::Bus::at(&*address.into())),
             sources: Sources::default(),
         }
     }
@@ -57,7 +57,7 @@ impl Backend {
             .bus
             .open()
             .await
-            .map_err(|err| map_error(SERVICE, err))?;
+            .map_err(|err| map_error(err, SERVICE, None))?;
         let state = fetch_state(&conn).await?;
         let paths = state.adapter_paths();
         if paths.is_empty() {
@@ -73,7 +73,7 @@ impl Backend {
                 Value::Bool(on),
             )
             .await
-            .map_err(|err| map_error(SERVICE, err))?;
+            .map_err(|err| map_error(err, SERVICE, None))?;
         }
         Ok(())
     }
@@ -83,7 +83,7 @@ impl Backend {
             .bus
             .open()
             .await
-            .map_err(|err| map_error(SERVICE, err))?;
+            .map_err(|err| map_error(err, SERVICE, None))?;
         let state = fetch_state(&conn).await?;
         let Some((path, paired)) = state.find_device(&id) else {
             return Err(ServiceError::Gone { id });
@@ -98,7 +98,7 @@ impl Backend {
             PATIENCE,
         )
         .await
-        .map_err(|err| map_error(SERVICE, err))?;
+        .map_err(|err| map_error(err, SERVICE, None))?;
         Ok(())
     }
 
@@ -107,7 +107,7 @@ impl Backend {
             .bus
             .open()
             .await
-            .map_err(|err| map_error(SERVICE, err))?;
+            .map_err(|err| map_error(err, SERVICE, None))?;
         let state = fetch_state(&conn).await?;
         let Some((path, _)) = state.find_device(&id) else {
             return Err(ServiceError::Gone { id });
@@ -117,7 +117,7 @@ impl Backend {
             DEADLINE,
         )
         .await
-        .map_err(|err| map_error(SERVICE, err))?;
+        .map_err(|err| map_error(err, SERVICE, None))?;
         Ok(())
     }
 
@@ -132,20 +132,17 @@ impl Backend {
     }
 }
 
-async fn run(bus: Arc<BusHandle>, say: Say<Arc<Snapshot>>) {
-    let mut retries = RETRIES.iter();
+async fn run(bus: Arc<crate::dbus::Bus>, say: Say<Arc<Snapshot>>) {
+    let mut tries = Tries::new();
     loop {
-        if let Ok(conn) = bus.open().await {
-            if run_on(&conn, &say).await {
-                retries = RETRIES.iter();
-            }
+        if let Ok(conn) = bus.open().await
+            && run_on(&conn, &say).await
+        {
+            tries.found();
         }
         say.tell(Arc::new(Snapshot::missing()));
-        if let Some(&wait) = retries.next() {
-            tokio::time::sleep(wait).await;
-        } else {
-            bus.wait_for_bus().await;
-            retries = RETRIES.iter();
+        if !tries.again(&bus).await {
+            return;
         }
     }
 }
@@ -341,7 +338,7 @@ async fn get_managed_objects(conn: &Connection) -> Result<Value, byard_dbus::Err
 async fn fetch_state(conn: &Connection) -> Result<BluezState, ServiceError> {
     let objects = get_managed_objects(conn)
         .await
-        .map_err(|err| map_error(SERVICE, err))?;
+        .map_err(|err| map_error(err, SERVICE, None))?;
     let mut state = BluezState::default();
     state.apply_managed_objects(&objects);
     Ok(state)

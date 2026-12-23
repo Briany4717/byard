@@ -58,9 +58,8 @@ mod status;
 mod testing;
 
 #[cfg(all(
-    unix,
-    not(target_os = "macos"),
-    any(feature = "network", feature = "bluetooth")
+    target_os = "linux",
+    any(feature = "bluetooth", feature = "network", feature = "notifications")
 ))]
 mod dbus;
 #[cfg(all(
@@ -72,8 +71,10 @@ mod ending;
 mod lines;
 #[cfg(any(
     feature = "audio",
-    feature = "icons",
+    feature = "bluetooth",
     feature = "files",
+    feature = "icons",
+    feature = "network",
     feature = "processes",
     feature = "sockets"
 ))]
@@ -83,7 +84,10 @@ mod paths;
 #[cfg(any(
     feature = "audio",
     feature = "files",
-    all(feature = "icons", target_os = "linux")
+    all(
+        target_os = "linux",
+        any(feature = "bluetooth", feature = "icons", feature = "network")
+    )
 ))]
 #[path = "files/watch.rs"]
 mod watch;

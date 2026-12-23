@@ -6,13 +6,15 @@
 //! and wakes this one.
 
 use std::hash::{BuildHasher as _, RandomState};
+#[cfg(test)]
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use byard_core::bridge::Stream;
 use byard_dbus::{
-    Answer, Ask, Connection, DEADLINE, Error, Event, Fault, Message, OwnedName, RETRIES, Request,
-    Served, Subscription, Value,
+    Answer, Ask, Connection, DEADLINE, Error, Event, Fault, Message, OwnedName, Request, Served,
+    Subscription, Value,
 };
 use byard_project::desktop::NotificationsConfig;
 use tokio::sync::Notify;
@@ -21,9 +23,9 @@ use tokio::task::{JoinSet, spawn_blocking};
 use super::looks::{Looked, Looks};
 use super::shelf::{Card, Closed, Reason, Row, Shelf};
 use super::{Notification, message, text};
+use crate::dbus::{Bus, Tries};
 use crate::shared::{Say, Sources};
-use crate::watch::{Watch, Watcher};
-use crate::{ServiceError, ServiceState, ServiceStatus, paths};
+use crate::{ServiceError, ServiceState, ServiceStatus};
 
 /// The name on the bus and the interface, which are the same.
 const NAME: &str = "org.freedesktop.Notifications";
@@ -45,39 +47,6 @@ const CAPABILITIES: [&str; 5] = [
 
 /// How long another server has to say what it is called.
 const NAMING: Duration = Duration::from_secs(1);
-
-/// Which bus it is on.
-enum Bus {
-    Session,
-    #[cfg(test)]
-    At(String),
-}
-
-impl Bus {
-    async fn open(&self) -> Result<Arc<Connection>, Error> {
-        match self {
-            Self::Session => byard_dbus::session().await,
-            #[cfg(test)]
-            Self::At(address) => Connection::open(address).await,
-        }
-    }
-
-    /// What tells that the bus may be there again, already listening when this
-    /// returns. Nothing for a bus with no file.
-    async fn door(&self) -> Option<Watch> {
-        let file = match self {
-            Self::Session => byard_dbus::session_socket(),
-            #[cfg(test)]
-            Self::At(address) => byard_dbus::socket_file(address),
-        }?;
-        let mut door = Watcher::watch();
-        let armed = spawn_blocking(move || {
-            let look = || paths::resolve(&file).map_err(|e| ServiceError::refused(e.to_string()));
-            door.settle(look).is_ok().then_some(door)
-        });
-        armed.await.ok().flatten()
-    }
-}
 
 /// What the readers are told.
 #[derive(PartialEq)]
@@ -136,7 +105,7 @@ impl Server {
         address: String,
         token: fn() -> Option<String>,
     ) -> Self {
-        Self::on(Bus::At(address), config, app_id, token)
+        Self::on(Bus::at(address), config, app_id, token)
     }
 
     fn on(
@@ -191,7 +160,7 @@ impl Server {
 
     #[cfg(test)]
     pub fn waits(&self) -> bool {
-        self.waits.load(std::sync::atomic::Ordering::Relaxed)
+        self.waits.load(Relaxed)
     }
 
     pub fn dismiss(&self, id: String) -> Result<(), ServiceError> {
@@ -355,38 +324,21 @@ impl Server {
             &say,
             &Arc::new(ServiceStatus::plain(ServiceState::Starting)),
         );
-        let mut waits = RETRIES.iter();
-        let mut door = None;
+        let mut tries = Tries::new();
         loop {
             let why = match self.bus.open().await {
                 Ok(bus) => {
-                    waits = RETRIES.iter();
-                    door = None;
+                    tries.found();
                     self.serve(&bus, &say).await
                 }
                 Err(why) => why,
             };
             self.say(&say, &Arc::new(missing(&why)));
-            if let Some(wait) = waits.next() {
-                tokio::time::sleep(*wait).await;
-                continue;
-            }
-            // From here on it tries when the bus makes its file again. That may
-            // have been before anybody looked, so once more after looking.
-            let Some(there) = &door else {
-                door = self.bus.door().await;
-                if door.is_none() {
-                    // A bus with no file cannot be waited for.
-                    return;
-                }
-                continue;
-            };
             #[cfg(test)]
-            self.waits.store(true, std::sync::atomic::Ordering::Relaxed);
-            there.changed().await;
-            // The file is there before the bus listens at it.
-            waits = RETRIES.iter();
-            door = None;
+            self.waits.store(tries.at_the_door(), Relaxed);
+            if !tries.again(&self.bus).await {
+                return;
+            }
         }
     }
 

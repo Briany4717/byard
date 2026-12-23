@@ -74,6 +74,7 @@
 
 pub mod backdrop;
 pub mod canvas_fill;
+mod canvas_records;
 pub mod canvas_shape;
 pub mod clip_mask;
 pub mod decorated_box;
@@ -87,6 +88,7 @@ pub mod instance_arena;
 pub mod package_shader;
 pub mod persistent_texture;
 pub mod pipeline;
+pub(crate) mod present;
 pub mod ripple;
 pub mod text_glyph;
 pub mod texture_quad;
@@ -204,50 +206,6 @@ impl BoxInstance {
                     format: wgpu::VertexFormat::Float32,
                 },
             ],
-        }
-    }
-}
-
-/// The `CanvasShape` pipeline's shape-record binding (RFC-0031 §S4).
-///
-/// The pool lives in the instance arena, bound whole at offset zero, so a group
-/// head's member index is an element index into the entire buffer. That keeps
-/// the bind group *stable*: it only has to be rebuilt when the arena replaces
-/// its buffer, which RFC-0033 bounds to a handful of times per session. A
-/// dynamic offset would instead have meant a fresh bind group on every frame
-/// whose staging order shifted, a per-frame GPU allocation, which is the exact
-/// thing RFC-0033 removed from this encoder.
-struct CanvasRecordBinding {
-    layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
-    /// The arena's `buffer_creations` count when `bind_group` was built. Not a
-    /// pointer comparison: `buffer_creations` is the arena's own public record
-    /// of "the buffer you were given is no longer the buffer I have".
-    creations: u32,
-}
-
-impl CanvasRecordBinding {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        arena: &instance_arena::InstanceArena,
-    ) -> Self {
-        let bind_group = canvas_shape::records_bind_group(device, layout, arena.buffer());
-        Self {
-            layout: layout.clone(),
-            bind_group,
-            creations: arena.buffer_creations(),
-        }
-    }
-
-    /// Rebuilds the bind group iff the arena replaced its buffer since the last
-    /// call. Must run **after** `arena.upload`, which is where a growth
-    /// happens, and before any draw binds it.
-    fn refresh(&mut self, device: &wgpu::Device, arena: &instance_arena::InstanceArena) {
-        if self.creations != arena.buffer_creations() {
-            self.bind_group =
-                canvas_shape::records_bind_group(device, &self.layout, arena.buffer());
-            self.creations = arena.buffer_creations();
         }
     }
 }
@@ -523,7 +481,9 @@ pub struct EncoderSubsystem {
     /// viewport bind group (group 0); transparent geometry, so it tests but
     /// never writes the draw-order depth buffer (RFC-0017 split).
     /// The `CanvasShape` pipeline's shape-record binding (RFC-0031 §S4).
-    canvas_records: CanvasRecordBinding,
+    canvas_records: canvas_records::CanvasRecords,
+    /// Draws the finished picture on surfaces that cannot be copied to.
+    presenter: Option<present::Presenter>,
     /// `Ripple` pipeline (RFC-0023, the seventh pipeline), the Material ink
     /// reveal: an expanding, fading circle clipped in-shader to its element's
     /// rounded rect, composited with premultiplied-alpha "over" blending (so
@@ -880,7 +840,7 @@ impl EncoderSubsystem {
         // `CanvasShape` pipeline (RFC-0020, the sixth pipeline). Transparent
         // geometry (AA strokes/fills), so it uses the no-write depth state,
         // the same opaque/transparent split as `DecoratedBox` (RFC-0017).
-        let canvas_records_layout = canvas_shape::records_bind_group_layout(&device);
+        let canvas_records_layout = canvas_records::layout(&device);
         let canvas_pipeline = canvas_shape::build_pipeline_with_cache(
             &device,
             &bind_group_layout,
@@ -968,7 +928,10 @@ impl EncoderSubsystem {
 
         let gpu_timer = GpuTimer::new(&device, &queue, &[GPU_UI_PASS_SCOPE]);
         let arena = instance_arena::InstanceArena::new(&device);
-        let canvas_records = CanvasRecordBinding::new(&device, &canvas_records_layout, &arena);
+        let canvas_records =
+            canvas_records::CanvasRecords::new(&device, canvas_records_layout, &arena);
+        let presenter =
+            present::is_drawn(&device).then(|| present::Presenter::new(&device, surface_format));
 
         // RFC-0039 §"Pipeline registration": the core set, registered in its
         // historical draw order. A package's pipeline goes in through the same
@@ -1053,6 +1016,7 @@ impl EncoderSubsystem {
             pending_external_completions: Vec::new(),
             texture_lost_tx: None,
             canvas_records,
+            presenter,
             backdrop_pipelines,
             blur_scratch: backdrop::ScratchCache::new(),
             blur_auto_capable: false,
@@ -2268,25 +2232,19 @@ impl EncoderSubsystem {
         // Always a full, unscissored copy, every frame, regardless of
         // `should_draw`, see `persistent_color`'s doc comment for why the
         // swapchain's own previous contents can never be assumed valid.
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &persistent.color,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: self.t.phys_w,
-                height: self.t.phys_h,
-                depth_or_array_layers: 1,
-            },
-        );
+        if let Some(presenter) = &self.presenter {
+            presenter.draw(&self.device, &mut encoder, &persistent.view, target);
+        } else {
+            encoder.copy_texture_to_texture(
+                persistent.color.as_image_copy(),
+                target.as_image_copy(),
+                wgpu::Extent3d {
+                    width: self.t.phys_w,
+                    height: self.t.phys_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
 
         self.last_vectors.clear();
         self.last_vectors.extend_from_slice(vectors);
@@ -2687,7 +2645,8 @@ impl EncoderSubsystem {
         self.gpu_samples_scratch.shrink_to_fit();
 
         if self.arena.trim_slack(&self.device) {
-            self.canvas_records.refresh(&self.device, &self.arena);
+            self.canvas_records
+                .upload(&self.device, &self.queue, &self.arena);
         }
 
         let min_clips = self.last_clip_count.max(16).next_power_of_two();
@@ -3633,7 +3592,7 @@ fn draw_ui_pass(
     groups: GroupDraw<'_>,
     gpu_timer: Option<&GpuTimer>,
     arena: &mut instance_arena::InstanceArena,
-    records: &mut CanvasRecordBinding,
+    records: &mut canvas_records::CanvasRecords,
     staging: &mut FrameStaging,
     queue: &wgpu::Queue,
 ) -> Result<(), ByardError> {
@@ -3703,7 +3662,7 @@ fn draw_ui_pass(
         // because every canvas instance's member index is relative to this
         // base, and whole because a group's members are frame-global, a head
         // in segment 3 may index records appended while walking segment 1.
-        let record_base = arena.push_storage(primitives.shape_records).unwrap_or(0);
+        let record_base = records.stage(arena, primitives.shape_records);
         if let Some((bounds, ..)) = scissor {
             staging.clear_quad = Some(stage_clear_quad(arena, bounds));
         }
@@ -3767,7 +3726,7 @@ fn draw_ui_pass(
         // After the upload, because that is where a growth replaces the buffer
         // the bind group points at, and before the first pass opens, because
         // `wgpu` resolves a binding eagerly.
-        records.refresh(device, arena);
+        records.upload(device, queue, arena);
     }
 
     let mut pending: Option<(usize, backdrop::PreparedBackdrop)> = None;
@@ -3933,7 +3892,7 @@ fn draw_ui_pass(
                 clip_ctx,
                 viewport_bind_group,
                 quad_buffer,
-                records_bind_group: &records.bind_group,
+                records_bind_group: records.bind_group(),
                 vector_atlas,
                 texture_cache,
                 textures: &textures[seg.texture.clone()],
@@ -3962,7 +3921,7 @@ fn draw_ui_pass(
                     count: staged.count,
                     viewport_bind_group,
                     quad_buffer,
-                    records_bind_group: &records.bind_group,
+                    records_bind_group: records.bind_group(),
                     vector_atlas,
                     texture: staged.texture,
                     persistent_textures: primitives.persistent_textures,
@@ -4078,7 +4037,9 @@ fn create_persistent_target(
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | present::extra_usage(device),
             view_formats: &[],
         },
     );

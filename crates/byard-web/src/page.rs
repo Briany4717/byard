@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use byard_core::raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle};
 use byard_core::relay::{LogicLoop, Pace};
 use byard_core::time::{Duration, Instant};
 use byard_core::{
@@ -34,6 +35,24 @@ use crate::mirror::Mirror;
 use crate::program::{Program, Size};
 
 mod hear;
+
+/// What this module draws through. The page loads the one that fits its
+/// browser (`byard.js`).
+const BACKEND: wgpu::Backends = if cfg!(feature = "webgl") {
+    wgpu::Backends::GL
+} else {
+    wgpu::Backends::BROWSER_WEBGPU
+};
+
+/// The display every canvas is on, which WebGL2 is asked for by name.
+#[derive(Debug)]
+struct Browser;
+
+impl HasDisplayHandle for Browser {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Ok(DisplayHandle::web())
+    }
+}
 
 /// How often, at most, the mirror follows a program that keeps moving.
 const MIRROR_PACE: Duration = Duration::from_millis(250);
@@ -101,8 +120,8 @@ pub async fn start(
     canvas.set_height(height);
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+        backends: BACKEND,
+        ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(Browser))
     });
     let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(
         HtmlCanvasElement::clone(&canvas),

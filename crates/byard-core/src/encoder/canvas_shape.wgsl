@@ -34,7 +34,7 @@ struct InstanceInput {
     @location(9) t_rotate_origin: vec3<f32>,
     // Shape group (RFC-0031 §S4): (mode, param, first_member, member_count).
     // `mode == GROUP_NONE` is every shape that existed before RFC-0031 and
-    // takes the identical path below. `first_member` indexes `shape_records`
+    // takes the identical path below. `first_member` is an index for `shape_record`
     // directly, so a group's records are ordinary per-instance data.
     @location(10) group: vec4<f32>,
     // Stroke gradient (RFC-0035 §"Canvas arc strokes"): the three stops, the
@@ -85,9 +85,9 @@ struct ShapeRecord {
     misc: vec4<f32>,
 };
 
-/// This frame's shape-record pool, bound whole at offset zero, a group's
-/// `first_member` is an index into it.
-@group(1) @binding(0) var<storage, read> shape_records: array<ShapeRecord>;
+// `shape_record(index)` reads this frame's pool of them. It is in
+// `canvas_records_buffer.wgsl` or `canvas_records_texture.wgsl`, whichever the
+// device has room for, prepended to this file.
 
 const PI: f32 = 3.14159265358979;
 // `TAU` comes from `gradient.wgsl`, which is prepended to this file: two
@@ -494,7 +494,7 @@ fn resolve(in: VertexOutput, kind: u32, cap: u32, half_w: f32) -> Resolved {
         var col = vec4<f32>(0.0);
         for (var i = 0u; i < MAX_GROUP_MEMBERS; i = i + 1u) {
             if (i >= count) { break; }
-            let rec = shape_records[first + i];
+            let rec = shape_record(first + i);
             let s = eval_record(rec, in.world_pos, half_w);
             if (i == 0u) {
                 d_fill = s.fill;
@@ -538,8 +538,8 @@ fn resolve(in: VertexOutput, kind: u32, cap: u32, half_w: f32) -> Resolved {
         // evaluated distances has no seam, works between any two kinds, a
         // circle can morph to a seven-pointed star, and asks nothing of the
         // shapes being related.
-        let ra = shape_records[first + i0];
-        let rb = shape_records[first + i1];
+        let ra = shape_record(first + i0);
+        let rb = shape_record(first + i1);
         let da = eval_record(ra, in.world_pos, half_w);
         let db = eval_record(rb, in.world_pos, half_w);
         out.stroke = mix(da.stroke, db.stroke, t);
@@ -554,7 +554,7 @@ fn resolve(in: VertexOutput, kind: u32, cap: u32, half_w: f32) -> Resolved {
 
     // An unrecognised mode resolves to its first member rather than to a hole
     // in the frame.
-    let rec = shape_records[first];
+    let rec = shape_record(first);
     let d = eval_record(rec, in.world_pos, half_w);
     out.stroke = d.stroke;
     out.fill = d.fill;

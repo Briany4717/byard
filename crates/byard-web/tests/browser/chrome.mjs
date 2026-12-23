@@ -124,7 +124,9 @@ export async function launch(flags = []) {
   return {
     said,
     /** Opens `url` in a tab of its own. */
-    async open(url, { width = 480, height = 640, scale = 1, dark = false, touch = false } = {}) {
+    async open(url, options = {}) {
+      const { width = 480, height = 640, scale = 1 } = options;
+      const { dark = false, touch = false, webgpu = true } = options;
       const { targetId } = await send("Target.createTarget", { url: "about:blank" });
       const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
       const page = new Page(
@@ -141,6 +143,7 @@ export async function launch(flags = []) {
       });
       if (touch) await page.send("Emulation.setTouchEmulationEnabled", { enabled: true });
       await page.send("Page.addScriptToEvaluateOnNewDocument", { source: COUNTERS });
+      if (!webgpu) await page.send("Page.addScriptToEvaluateOnNewDocument", { source: NO_WEBGPU });
       await page.send("Page.navigate", { url });
       return page;
     },
@@ -176,6 +179,9 @@ const COUNTERS = `
   }, ...rest);
 })();
 `;
+
+// A browser that has WebGL2 and nothing newer.
+const NO_WEBGPU = `delete Navigator.prototype.gpu;`;
 
 /** The number Windows has for a key, by which Chrome knows what it does. */
 const KEYS = {

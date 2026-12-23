@@ -988,15 +988,17 @@ fn configure_surface(
 
     // --- Surface configuration (physical pixels, wgpu requirement) ---
     //
-    // COPY_DST is required in addition to RENDER_ATTACHMENT: per RFC §3.3's
+    // COPY_DST is asked for in addition to RENDER_ATTACHMENT: per RFC §3.3's
     // scissor-clipping implementation, `EncoderSubsystem::encode_frame`
     // never draws directly onto the swapchain image, it draws onto a
     // persistent off-screen target and `copy_texture_to_texture`s the
     // result onto this surface's current texture every frame (the
     // swapchain image's own previous contents are never assumed valid
     // under multi-buffering). See `encoder::EncoderSubsystem::persistent_color`.
+    // OpenGL's surfaces cannot be copied to, and are drawn on instead
+    // (`encoder::present`).
     let config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+        usage: crate::encoder::present::surface_usage(device),
         format: surface_format,
         width,
         height,

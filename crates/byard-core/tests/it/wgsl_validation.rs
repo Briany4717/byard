@@ -64,10 +64,24 @@ fn shaders() -> Vec<(&'static str, String)> {
         (
             "canvas_shape",
             format!(
-                "{}\n{CLIP}\n{GRADIENT}\n{}",
+                "{}\n{CLIP}\n{GRADIENT}\n{}\n{}",
                 transfer(),
+                include_str!("../../src/encoder/canvas_records_buffer.wgsl"),
                 include_str!("../../src/encoder/canvas_shape.wgsl")
             ),
+        ),
+        (
+            "canvas_shape without storage buffers",
+            format!(
+                "{}\n{CLIP}\n{GRADIENT}\n{}\n{}",
+                transfer(),
+                include_str!("../../src/encoder/canvas_records_texture.wgsl"),
+                include_str!("../../src/encoder/canvas_shape.wgsl")
+            ),
+        ),
+        (
+            "present",
+            include_str!("../../src/encoder/present.wgsl").to_string(),
         ),
         (
             "backdrop",

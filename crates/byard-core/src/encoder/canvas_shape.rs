@@ -138,49 +138,6 @@ impl CanvasShapeInstance {
     }
 }
 
-/// Bind-group layout for the per-frame shape-record pool (RFC-0031 §S4): one
-/// read-only storage buffer at `@group(1) @binding(0)`.
-///
-/// Bound whole, at offset zero, with no dynamic offset, a group's
-/// `first_member` is an element index into the entire buffer
-/// ([`InstanceArena::push_storage`](super::instance_arena::InstanceArena::push_storage)
-/// aligns each region to the record stride so that index is exact). The bind
-/// group therefore only has to be rebuilt when the arena replaces its buffer,
-/// which RFC-0033 already bounds to a handful of times per session.
-#[must_use]
-pub fn records_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("ByardCore - CanvasShape Records Layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    })
-}
-
-/// Binds `buffer` whole as the shape-record pool.
-#[must_use]
-pub fn records_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    buffer: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ByardCore - CanvasShape Records"),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buffer.as_entire_binding(),
-        }],
-    })
-}
-
 /// Compiles the WGSL shader and assembles the `CanvasShape` pipeline, wrapping
 /// the whole create sequence in a single validation error scope (RFC-0001 §8).
 ///
@@ -230,9 +187,11 @@ pub(crate) async fn build_pipeline_with_cache(
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(format!(
             "{}
 {}
+{}
 {}",
             super::clip_block(),
             include_str!("gradient.wgsl"),
+            super::canvas_records::shader(device),
             include_str!("canvas_shape.wgsl")
         ))),
     });

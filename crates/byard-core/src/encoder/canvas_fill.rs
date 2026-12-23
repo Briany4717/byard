@@ -302,7 +302,7 @@ pub fn draw(
         render_pass.set_bind_group(0, ctx.viewport_bind_group, &[super::clip_offset(fill.clip)]);
         render_pass.set_vertex_buffer(0, arena.slice(fill.vertices));
         render_pass.set_vertex_buffer(1, arena.slice(fill.record));
-        render_pass.set_index_buffer(arena.slice(fill.indices), wgpu::IndexFormat::Uint32);
+        render_pass.set_index_buffer(arena.index_slice(fill.indices), wgpu::IndexFormat::Uint32);
         render_pass.draw_indexed(0..fill.index_count, 0, 0..1);
     }
     let (x, y, w, h) = ctx.base;

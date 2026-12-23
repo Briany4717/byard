@@ -448,7 +448,7 @@ error[ContextFieldNeedsDefault]: field `current` of context `Tabs` needs a defau
 
 A controller deadline can trigger this diagnostic in either edition. Handle `timed_out` in the `err` arm if the view can recover.
 
-A controller call failed and its call site wrote no `err` arm, with an `ok` arm or with no arms at all. Write `err e => {}` when a failure does not matter. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure.
+A controller call failed and its call site wrote no `err` arm, with an `ok` arm or with no arms at all. Write `err e => {}` when a failure does not matter. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure. An error whose kind is `gone` is not reported: what the call was about had ended by itself.
 
 ## DashOnFusedStroke
 

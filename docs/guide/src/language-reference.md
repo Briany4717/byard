@@ -1467,14 +1467,20 @@ statements after it, in its block. `if` needs braces.
 
 A call to a capability or a controller returns at once. Its `ok` arm runs later with the
 answer, its `err` arm with the error, a record with a `kind` and a `message`; both arms are
-optional.
+optional. An error with no `err` arm to take it is reported as `ControllerCallFailed`, unless its
+kind is `gone`: what the call was about had ended by itself.
+
+An arm belongs to the call right before it, also when that call is the last thing another arm
+does. When it is a method of a value and not a controller's, the arm would never run, and it is
+`ArmWithoutController`; braces around the arm before it, `ok r => { text = r.body.trim() }`, end it.
 
 A method that returns a stream produces many values instead of one answer. `each name =>
 action` runs once per value, in the order they were sent, with the value bound to `name`;
 `done => action` runs once when the stream ends, and `err name => action` if it fails.
 `each` and `done` belong to a stream and `ok` to a one-shot call: the other pairing is an
-error. The subscription belongs to the block it is written in, like a timer: it ends, and
-the Rust side is cancelled, when that block unmounts. Writing `latest` before a call cancels
+error. A stream its controller marks `latest` or `state` gives a view that is behind the newest
+value and not each one in between. The subscription belongs to the block it is written in, like a
+timer: it ends, and the Rust side is cancelled, when that block unmounts. Writing `latest` before a call cancels
 any earlier in-flight call or stream from the same place in that view instance before starting
 the new one.
 

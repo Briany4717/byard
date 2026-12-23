@@ -15,7 +15,7 @@ So every step below ends the same way: **its cases lose their `gap:` line, the r
 loses its note, and this file loses the step.** When this file is empty and the suite has no
 gap, the language is where this document wanted it.
 
-As written, the suite has 1102 cases. 1101 hold, and one is a gap: step 1's
+As written, the suite has 1186 cases. 1185 hold, and one is a gap: step 1's
 `a-view-with-a-syntax-error-still-tells-its-attributes`.
 
 ```sh

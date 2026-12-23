@@ -467,6 +467,10 @@ impl Syncer {
   not a sandbox.
 - `version = N` sets the controller's contract version (default `1`; `0` is refused). Bump it
   when a semantic change is not visible in the method signatures alone.
+- `follow = Syncer::over` names a function `fn over(&self, method: &str, item: &HostValue) ->
+  Option<ItemGuard>`, asked for each item one of its streams gives. What it returns is dropped once the
+  view is done with the item and with every call it made for it, so a controller can tell somebody who
+  waits for that. `Commands` of `byard-desktop` answers its caller with it.
 - The mode of a method is recorded too: [`read` or `complete`](#reads-and-writes) for one that
   answers once, `latest` or `state` for a stream. `state` is a `latest` stream that starts with
   its current value. Nothing checks yet that the first value arrives.
@@ -583,7 +587,8 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   is a smaller version of the mistake of blocking the window.
 - **An error nobody handles is told.** A call with no `err` arm that fails is reported as
   [`ControllerCallFailed`](errors.md) at the call, whether it has an
-  `ok` arm or no arms at all. Write `err e => {}` on one that may fail and does not matter.
+  `ok` arm or no arms at all. Write `err e => {}` on one that may fail and does not matter. An error whose
+  kind is `gone` is not: use it for a call about something that ended by itself.
 - **Calls ready to run on one controller start in order.** What a method does before its first
   `.await`, all of it for a synchronous one, is done before the next call's method begins,
   so `notes.add("a")` and `notes.add("b")` in one action add in that order. From its first

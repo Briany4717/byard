@@ -350,13 +350,15 @@ exact = ['Switch "Bluetooth" = off [focusable focused]']
 not = ['(unnamed)']
 ```
 
-A file's top-level `view`, `size`, `scheme` (`"light"` or `"dark"`), `at` and `now` are defaults
-for its tests, and a test can set any of them. `view` is `Main` and `size` `"440x880"` unless said.
+A file's top-level `view`, `size`, `scheme` (`"light"` or `"dark"`), `at`, `now` and `desktop` are
+defaults for its tests, and a test can set any of them. `view` is `Main` and `size` `"440x880"` unless said.
 A test can start from a [preview](language-reference.md#previews) instead, with
 `preview = "ProductList/empty"`: the preview's call is drawn with its answers, and its size and
 scheme are the defaults. A test names a `view` or a `preview`, not both. `at` is the app time, in
 milliseconds, to have passed before the last checks; it is `0`, so a test that needs an animation
-to finish has a `{ wait = 400 }` where it matters.
+to finish has a `{ wait = 400 }` where it matters. `desktop` is the
+[scene](desktop.md#without-a-desktop) that answers for the desktop's services: `"sample"`, or a file by
+its path from the project's directory. Each test plays it from the start.
 
 `steps` run in order. Each is one of:
 
@@ -370,6 +372,8 @@ to finish has a `{ wait = 400 }` where it matters.
 | `{ pinch = 1.2 }`, `{ rotate = 30 }`, `{ swipe = "right" }`, `{ smart_zoom = [x, y] }` | A trackpad gesture, as its `--` flag: where the pointer is, or the middle before any pointer step |
 | `{ emit = { view = "web", event = "title", value = "Docs" } }` | Raises a platform view's event, as its OS half would. `view` is the element's `as` name (or its type name), `value` is a string, number, bool, list or record |
 | `{ expect_commands = { view = "web", calls = ["goBack()"] } }` | The commands the program has sent that platform view, in order, exactly as listed. Each is `name(args)`, as byld writes it |
+| `{ desktop = { Files = { … } } }` | The desktop's services say something else from now on, written as in a scene |
+| `{ expect_calls = ['Files.write("a.json", _)'] }` | The calls that act the program has made to them, in that order. Others may be between them, `_` is any argument, and a call that was found is not found again |
 | `{ expect = ... }` | A check (below), on the tree at that point |
 
 Naming a node by its line is better than a point: it keeps working when a padding changes.

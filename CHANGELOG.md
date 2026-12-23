@@ -12,6 +12,18 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Shells with no Rust (RFC-0083).** The new `byard-desktop` crate has services a view injects like any controller: `Clock` (the local time, when it turns), `Files` (a text, a JSON file or a directory, now and whenever it changes, and writing one whole), `Processes` (a program's output, whole or line by line), `Sockets` (a daemon's answers) and `Commands` (what other programs ask of yours). A project names those it uses under `[desktop] services` in `byard.toml`, and what they may read, write, open and run under `[desktop.files]`, `[desktop.sockets]` and `[desktop.processes]`; a call outside those lists ends with `denied` before anything starts. A dependency has the ones its line gives it with `services = […]`. `ServiceNotDeclared` and `ServiceNameTaken` say what to write, in `byard check` and in the editor. Nothing is polled and no service has a thread, and a program a view started ends with it. See the guide's *Desktop services* and the `desk_bar` example.
+
+- **`byard run` and `byard call`.** `byard run` runs a project that has no Rust as a finished app: it follows its files, keeps what runs when an edit does not check, and is the only instance of the project (`--replace` takes the place of another). `byard call desk volume 5` calls a command of an app that is running and prints its answer.
+
+- **`--desktop <scene>`.** `byard dev`, `run`, `shot` and `test` can play the desktop from a JSON file, on any system, and `sample` comes with Byard. A scenario names one with `desktop = "…"`, changes what it says with a `desktop` step, and asks what was called with `expect_calls`; `byard check` compares the scenes that scenarios name with what the services are.
+
+- **`App::with`.** An app takes what another crate offers in one call, as `App::new(…).with(byard_desktop::services())`. An app that does not depend on `byard-desktop` links none of it.
+
+- **`#[byard_controller(follow = …)]`.** A controller can be told when the view is done with an item of its stream and with the calls it made for it.
+
+- **`ArmWithoutController`.** An `err` or `ok` after a method of a value, as in `ok r => text = r.body.trim()` with an `err` on the next line, is told as what it is and with the braces that fix it.
+
 - Mark a controller method `#[byard(read)]` when it changes nothing. Quitting drops the read without waiting for it.
 
 - **Checked controller calls in edition 2027.** A call written in a file of edition 2027 to a controller with a descriptor, or to a built-in capability, checks its arguments before the method runs and the answer before the view reads it. A value of the wrong type, a missing field or a number out of range reaches `err` as `bad_argument` or `bad_reply` with the `path` of the field, where earlier editions put `0`, `""` or an empty list. Every error has `kind` and `message`; a method that fails with text gives `failed`, and `byard fix` rewrites `"{e}"` to `"{e.message}"`. A message holds up to 16 MiB and 32 levels, and a controller runs up to 1,024 calls at once. Files of edition 2026 keep their conversions.
@@ -141,6 +153,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Linux programs run on Byard's own Wayland shell backend.** In a Wayland session every program (`byard dev`, `byard shot`, `byard test` and a built app, windows and panels alike) opens its surfaces on one Wayland connection instead of through winit: a `Window` is an `xdg_toplevel`, a popup of it an `xdg_popup`. The backend is compiled on every Linux build, and the `wayland-shell` feature remains only as an empty compatibility switch. On Linux `winit` now builds with X11 only (without its Wayland backend, `sctk-adwaita` or `ab_glyph`), so the Wayland crates are linked once through Byard's shell backend. A text field gets an input method through `zwp_text_input_v3`, with the candidate window following the caret, and `scheme = "system"` follows the desktop's light or dark setting, read from the freedesktop portal and watched over D-Bus. Outside a Wayland session (or for a window-only program when `WAYLAND_DISPLAY` cannot connect and `DISPLAY` is set) windows run on winit over X11; startup connects to the Wayland compositor at most once, reusing the probe's connection when `DISPLAY` is also set; a window-only program with no `DISPLAY` and no reachable Wayland compositor stops with a clear error, and a `Panel` still stops with `PanelsUnsupported`. RFC-0068, RFC-0071.
 
 ### Fixed
+
+- **A stream marked `latest` or `state` queues one item.** Up to 64 values waited for a view that was behind, which then went through all of them; now only the newest waits.
+
+- **A failed call about something that is gone is not reported.** An error of kind `gone` with no `err` arm is what the view wanted.
 
 - **A name bound inside a lambda or a handler hides the parameter of that name.** In `loads.map(it => match it { .failed(it) => it, … })` the arm read the whole case and not the field it had just bound, and a handler's `let text = text.trim()` or `for text in …` went on reading the event's payload. A `let`, a `match` binding and a `for` variable are now what the code after them reads, as a nested lambda's parameter already was.
 - **An app at rest costs nothing.** The logic thread evaluated and laid out the whole view every 6 ms with nothing on screen changing, so an app with a large view kept a core busy while idle. It now sleeps until input, a result, a wake, a resize or a saved file, and a motion or a press that starts after a rest is timed from when it starts. A runtime of one's own says when it rests with `LogicRuntime::at_rest`; one that does not is ticked as before.

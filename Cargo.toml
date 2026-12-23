@@ -151,3 +151,8 @@ codegen-units = 1
 # 22 KB smaller there; for size and not speed it would be 4 KB less.
 [profile.release.package.byard-dbus]
 codegen-units = 1
+
+# The services share what tasks, streams and errors are made of. As one unit that
+# is there once, and a shell with all of them is 355 KB smaller.
+[profile.release.package.byard-desktop]
+codegen-units = 1

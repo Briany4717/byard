@@ -158,6 +158,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/looping_animations
     crates/byard-cli/examples/modal_dialog
     crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/notifications
     crates/byard-cli/examples/number_input
     crates/byard-cli/examples/on_change
     crates/byard-cli/examples/organic_fusion
@@ -207,6 +208,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/desktop.md#commands
     docs/guide/src/desktop.md#desktop-services
     docs/guide/src/desktop.md#files
+    docs/guide/src/desktop.md#notifications
     docs/guide/src/desktop.md#one-state-for-every-screen
     docs/guide/src/desktop.md#processes
     docs/guide/src/desktop.md#processes-2

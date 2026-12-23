@@ -402,18 +402,21 @@ impl Server {
         let by = tokio::time::Instant::now() + DEADLINE;
         let mut status = Arc::new(ServiceStatus::plain(ServiceState::Starting));
         let mut refused = false;
-        // At most one of each. They end with this.
-        let mut naming = JoinSet::new();
-        let mut looking = JoinSet::new();
+        // The connection that has the name, when it is not this one.
+        let mut other = None::<Arc<str>>;
+        let mut jobs = JoinSet::new();
+        let mut looking = false;
         loop {
             let next = {
                 let mut line = self.line();
                 let over = line.shelf.pass(Instant::now());
                 line.tell(over);
-                if looking.is_empty() {
+                // One at a time: what comes meanwhile is the next one's.
+                if !looking {
                     let looks = line.shelf.take_looks();
                     if !looks.is_empty() {
-                        looking.spawn_blocking(move || look(looks));
+                        looking = true;
+                        jobs.spawn_blocking(move || Found::Looks(look(looks)));
                     }
                 }
                 line.shelf.next()
@@ -432,7 +435,7 @@ impl Server {
                     Ok(Event::Owner(None) | Event::Signal(_) | Event::Missed) => {}
                     Ok(Event::Owner(Some(_))) if refused => {}
                     Ok(Event::Owner(Some(who))) if *who == *bus.name() => {
-                        naming = JoinSet::new();
+                        other = None;
                         status = Arc::new(ServiceStatus::plain(ServiceState::Ready));
                     }
                     Ok(Event::Owner(Some(who))) => {
@@ -440,8 +443,12 @@ impl Server {
                         let over = line.shelf.clear(Reason::Undefined);
                         line.tell(over);
                         status = Arc::new(self.taken(None));
-                        naming = JoinSet::new();
-                        naming.spawn(called(Arc::clone(bus), who));
+                        let bus = Arc::clone(bus);
+                        other = Some(Arc::clone(&who));
+                        jobs.spawn(async move {
+                            let name = called(&bus, &who).await;
+                            Found::Name(who, name)
+                        });
                     }
                 },
                 now = seat.claim.next(), if !refused => if now.is_err() && bus.is_open() {
@@ -452,15 +459,20 @@ impl Server {
                         owner: None,
                     });
                 },
-                Some(name) = naming.join_next() => if let Ok(Some(name)) = name {
-                    status = Arc::new(self.taken(Some(name)));
-                },
-                Some(looked) = looking.join_next() => {
-                    let mut line = self.line();
-                    for (arrival, looked) in looked.unwrap_or_default() {
-                        line.shelf.looked(arrival, looked);
+                Some(found) = jobs.join_next() => match found {
+                    // One that has ended since is not the one there is.
+                    Ok(Found::Name(who, name)) => if other.as_ref() == Some(&who) {
+                        status = Arc::new(self.taken(name));
+                    },
+                    Ok(Found::Looks(found)) => {
+                        looking = false;
+                        let mut line = self.line();
+                        for (arrival, looked) in found {
+                            line.shelf.looked(arrival, looked);
+                        }
                     }
-                }
+                    Err(_) => looking = false,
+                },
                 () = self.changed.notified() => {}
                 () = pass => {}
                 () = tokio::time::sleep_until(by), if status.state == ServiceState::Starting => {
@@ -551,6 +563,14 @@ fn missing(why: &Error) -> ServiceStatus {
     }
 }
 
+/// What was found out while nobody waited for it.
+enum Found {
+    /// What the server behind a connection is called.
+    Name(Arc<str>, Option<String>),
+    /// The pictures of what came, by arrival.
+    Looks(Vec<(u64, Looked)>),
+}
+
 /// The number of a notification, from what a view calls it.
 fn number(id: &str) -> Option<u32> {
     id.parse().ok()
@@ -575,10 +595,10 @@ async fn is_there(bus: &Connection, who: &str) -> bool {
 
 /// What the server behind the connection `who` is called: what it says, or the
 /// name of its process.
-async fn called(bus: Arc<Connection>, who: Arc<str>) -> Option<String> {
+async fn called(bus: &Connection, who: &str) -> Option<String> {
     const LONGEST: usize = 512;
 
-    let ask = Message::call(&who, PATH, NAME, "GetServerInformation");
+    let ask = Message::call(who, PATH, NAME, "GetServerInformation");
     if let Ok(answer) = bus.call_within(ask, NAMING).await {
         let name = answer.body.first().and_then(Value::as_str);
         let name = text::line(name.unwrap_or_default(), LONGEST);
@@ -586,7 +606,7 @@ async fn called(bus: Arc<Connection>, who: Arc<str>) -> Option<String> {
             return Some(name);
         }
     }
-    let answer = bus.call(ask_bus("GetConnectionUnixProcessID", &who));
+    let answer = bus.call(ask_bus("GetConnectionUnixProcessID", who));
     let process = answer.await.ok()?.body.first()?.as_int()?;
     let read = move || std::fs::read_to_string(format!("/proc/{process}/comm"));
     let name = spawn_blocking(read).await.ok()?.ok()?;

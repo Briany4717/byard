@@ -1,7 +1,7 @@
 [package]
 name = "byard-desktop"
 version.workspace = true
-description = "Desktop services for Byard: the clock, files, programs, sockets and commands of a shell written in Byld"
+description = "Desktop services for Byard: sound, the clock, files, programs, sockets and commands of a shell written in Byld"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -13,6 +13,7 @@ rust-version.workspace = true
 # One feature per service (RFC-0083 §2), so a program carries the ones it uses.
 default = [
     "apps",
+    "audio",
     "clock",
     "commands",
     "files",
@@ -22,6 +23,7 @@ default = [
 ]
 apps = ["byard-core/wayland", "icons", "dep:byard-dbus"]
 icons = ["dep:bytes", "dep:resvg", "dep:sha2", "dep:image"]
+audio = ["dep:pulseaudio"]
 clock = []
 commands = ["dep:byard-shared", "dep:serde"]
 files = []
@@ -58,6 +60,11 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# The messages of the PulseAudio protocol, which PipeWire speaks too (RFC-0083
+# Q3). Only those: its client has a thread, and ours is a task.
+pulseaudio = { version = "0.3.2", optional = true }
 
 # macOS and Windows have their own way to tell that a file changed. Already in
 # the tree (the dev runner watches its sources with it).

@@ -159,27 +159,33 @@ impl<T: Send + Sync + 'static> Reader<T> {
         })
     }
 
-    /// As [`each`](Self::each), for the part of the value that `pick` takes: a
-    /// change of the rest is not told.
-    #[cfg(all(feature = "notifications", target_os = "linux"))]
-    pub fn part<P: PartialEq + Send + 'static, U: Send + 'static>(
+    /// As [`each`](Self::each), for one part of a value that has many: what
+    /// `part` picks, from when there is any, and again only when it is another.
+    pub fn part<P, U>(
         self,
-        pick: impl Fn(&T) -> P + Send + 'static,
+        part: impl Fn(&T) -> Option<&Arc<P>> + Send + 'static,
         show: impl Fn(&P) -> U + Send + 'static,
-    ) -> impl Stream<Item = U> + Send {
+    ) -> impl Stream<Item = U> + Send
+    where
+        P: PartialEq + Send + Sync + ?Sized + 'static,
+        U: Send + 'static,
+    {
         feed(move |tx| async move {
             let mut said = self.0;
-            let mut last = None;
+            let mut last: Option<Arc<P>> = None;
             loop {
-                let part = said.borrow_and_update().as_ref().map(&pick);
-                if part != last {
-                    let item = part.as_ref().map(&show);
-                    last = part;
-                    if let Some(item) = item
-                        && tx.send(item).await.is_err()
-                    {
+                let next = said.borrow_and_update().as_ref().and_then(|value| {
+                    let next = part(value)?;
+                    let told = last
+                        .as_ref()
+                        .is_some_and(|last| Arc::ptr_eq(last, next) || last == next);
+                    (!told).then(|| Arc::clone(next))
+                });
+                if let Some(next) = next {
+                    if tx.send(show(&next)).await.is_err() {
                         return;
                     }
+                    last = Some(next);
                 }
                 if said.changed().await.is_err() {
                     return;
@@ -229,23 +235,23 @@ mod tests {
         assert_eq!(sources.running(), 0);
     }
 
-    #[cfg(all(feature = "notifications", target_os = "linux"))]
     #[tokio::test(start_paused = true)]
-    async fn a_reader_of_a_part_is_not_told_of_the_rest() {
-        let sources = Sources::<u8, (u32, u32)>::default();
+    async fn a_part_is_said_when_it_is_another_and_not_when_the_rest_is() {
+        type Pair = (Option<Arc<u32>>, u32);
+        let sources = Sources::<u8, Pair>::default();
         let mut reader = Box::pin(
             sources
                 .follow(1, |say| async move {
-                    for value in [(1, 1), (2, 1), (3, 1), (4, 2)] {
-                        say.tell(value);
+                    for (part, rest) in [(None, 1), (Some(5), 1), (Some(5), 2), (Some(6), 2)] {
+                        say.tell((part.map(Arc::new), rest));
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                     std::future::pending::<()>().await;
                 })
-                .part(|both| both.1, |part| *part),
+                .part(|pair: &Pair| pair.0.as_ref(), |n| *n),
         );
-        assert_eq!(next_item(&mut reader).await, Some(1));
-        assert_eq!(next_item(&mut reader).await, Some(2));
+        assert_eq!(next_item(&mut reader).await, Some(5));
+        assert_eq!(next_item(&mut reader).await, Some(6));
     }
 
     #[tokio::test(start_paused = true)]

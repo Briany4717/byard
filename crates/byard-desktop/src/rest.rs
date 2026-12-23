@@ -11,6 +11,7 @@ use byard_dbus::testing::PrivateBus;
 use byard_project::desktop::DesktopConfig;
 use tokio::net::UnixListener;
 
+use crate::audio::tests::{audio, fake::Fake};
 use crate::paths::tests::Scratch;
 use crate::testing::{Items, alone, field, open, soon, text};
 use crate::{Clock, Commands, Files, Notifications, Processes, Sockets};
@@ -43,6 +44,7 @@ async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateB
         sockets: vec!["*.sock".into()],
         ..DesktopConfig::default()
     };
+    let audio = audio(project);
     let files = Files::new(&config, project);
     let processes = Processes::new(&config, project);
     let sockets = Sockets::new(&config, project);
@@ -58,6 +60,8 @@ async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateB
             "list",
             Vec::new(),
         ),
+        open(&audio, "outputs", Vec::new()),
+        open(&audio, "playing", Vec::new()),
         open(&Clock::default(), "day", Vec::new()),
         open(&files, "text", vec![text("note")]),
         open(&files, "json", vec![text("bar.json")]),
@@ -132,7 +136,8 @@ fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
     let memory = private_memory();
     let _everything = runtime.block_on(async {
         let daemon = UnixListener::bind(project.join("d.sock")).unwrap();
-        everything(&project, &daemon, bus.as_ref()).await
+        let sound = Fake::two_outputs(&project.join("native"));
+        (everything(&project, &daemon, bus.as_ref()).await, sound)
     });
     let memory = private_memory().saturating_sub(memory);
     let most = ceiling("services_private_bytes");

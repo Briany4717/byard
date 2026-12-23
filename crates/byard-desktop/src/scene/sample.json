@@ -26,6 +26,39 @@
       ]
     }
   },
+  "Audio": {
+    "output": {
+      "id": "output:analog", "name": "Speakers", "kind": "speakers",
+      "volume": 0.42, "muted": false, "default": true
+    },
+    "input": {
+      "id": "input:analog", "name": "Microphone", "kind": "microphone",
+      "volume": 0.8, "muted": false, "default": true
+    },
+    "outputs": [
+      {
+        "id": "output:analog", "name": "Speakers", "kind": "speakers",
+        "volume": 0.42, "muted": false, "default": true
+      },
+      {
+        "id": "output:hdmi", "name": "Studio Display", "kind": "screen",
+        "volume": 1.0, "muted": false, "default": false
+      }
+    ],
+    "inputs": [
+      {
+        "id": "input:analog", "name": "Microphone", "kind": "microphone",
+        "volume": 0.8, "muted": false, "default": true
+      }
+    ],
+    "playing": [
+      {
+        "id": "playing:41", "app": "Music", "title": "Weightless", "icon": "",
+        "volume": 1.0, "muted": false, "paused": false, "device": "output:analog"
+      }
+    ],
+    "recording": []
+  },
   "Clock": {
     "second": "2026-12-22T09:41:26",
     "minute": "2026-12-22T09:41:00",

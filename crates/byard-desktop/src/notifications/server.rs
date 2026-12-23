@@ -21,8 +21,8 @@ use tokio::task::{JoinSet, spawn_blocking};
 use super::looks::{Looked, Looks};
 use super::shelf::{Card, Closed, Reason, Row, Shelf};
 use super::{Notification, message, text};
-use crate::files::watch::{Watch, Watcher};
 use crate::shared::{Say, Sources};
+use crate::watch::{Watch, Watcher};
 use crate::{ServiceError, ServiceState, ServiceStatus, paths};
 
 /// The name on the bus and the interface, which are the same.
@@ -173,15 +173,13 @@ impl Server {
     }
 
     pub fn status(self: &Arc<Self>) -> impl Stream<Item = ServiceStatus> + use<> {
-        self.follow().part(
-            |said| Arc::clone(&said.status),
-            |status| ServiceStatus::clone(status),
-        )
+        self.follow()
+            .part(|said| Some(&said.status), ServiceStatus::clone)
     }
 
     pub fn list(self: &Arc<Self>) -> impl Stream<Item = Vec<Notification>> + use<> {
         self.follow().part(
-            |said| Arc::clone(&said.list),
+            |said| Some(&said.list),
             |rows| rows.iter().map(Row::shown).collect(),
         )
     }

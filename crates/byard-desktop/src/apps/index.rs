@@ -2,8 +2,8 @@
 //! override immediately reveals the system copy.
 use super::App;
 use super::entry::{self, Entry, Settings};
-use crate::files::watch::{Watch, Watcher};
 use crate::shared::{Reader, Say, Sources};
+use crate::watch::{Watch, Watcher};
 use crate::{ServiceError, paths, xdg};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

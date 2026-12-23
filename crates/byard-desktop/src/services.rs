@@ -33,6 +33,8 @@ pub fn link() {
 const OFFERED: &[&Descriptor] = &[
     #[cfg(feature = "apps")]
     crate::Apps::DESCRIPTOR,
+    #[cfg(feature = "audio")]
+    crate::Audio::DESCRIPTOR,
     #[cfg(feature = "clock")]
     crate::Clock::DESCRIPTOR,
     #[cfg(feature = "commands")]
@@ -65,6 +67,8 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
     Some(match name {
         #[cfg(feature = "apps")]
         "Apps" => Arc::new(crate::Apps::new(setup.app_id)),
+        #[cfg(feature = "audio")]
+        "Audio" => Arc::new(crate::Audio::default()),
         #[cfg(feature = "clock")]
         "Clock" => Arc::new(crate::Clock::default()),
         #[cfg(feature = "commands")]

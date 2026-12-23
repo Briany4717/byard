@@ -11,12 +11,11 @@ use byard_project::desktop::DesktopConfig;
 use crate::ServiceError;
 use crate::paths::{Allowed, open};
 use crate::shared::{Say, Sources};
+use crate::watch::Watcher;
 
 mod read;
-pub(crate) mod watch;
 
 use read::Seen;
-use watch::Watcher;
 
 /// Changes that come this close together are one.
 const TOGETHER: Duration = Duration::from_millis(50);

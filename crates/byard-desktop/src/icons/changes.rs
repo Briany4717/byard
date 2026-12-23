@@ -1,7 +1,7 @@
 //! Only watch a theme after an image worker has actually used it. No service
 //! retains the index on behalf of an old generation.
 use super::theme::Theme;
-use crate::files::watch::{Watch, Watcher};
+use crate::watch::{Watch, Watcher};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Weak};
 use tokio::sync::watch;

@@ -18,6 +18,7 @@
 #![cfg_attr(
     not(all(
         feature = "apps",
+        feature = "audio",
         feature = "clock",
         feature = "commands",
         feature = "files",
@@ -36,6 +37,7 @@ mod error;
 #[cfg(all(
     test,
     target_os = "linux",
+    feature = "audio",
     feature = "clock",
     feature = "commands",
     feature = "files",
@@ -59,21 +61,30 @@ mod ending;
 #[cfg(any(feature = "apps", feature = "processes", feature = "sockets"))]
 mod lines;
 #[cfg(any(
+    feature = "audio",
     feature = "icons",
     feature = "files",
     feature = "processes",
     feature = "sockets"
 ))]
 mod paths;
+/// The watcher of `Files`, which other services wait for a server, a bus or a
+/// directory with.
+#[cfg(any(
+    feature = "audio",
+    feature = "files",
+    all(feature = "icons", target_os = "linux")
+))]
+#[path = "files/watch.rs"]
+mod watch;
 
+#[cfg(feature = "audio")]
+mod audio;
 #[cfg(feature = "clock")]
 mod clock;
 #[cfg(feature = "commands")]
 mod commands;
-#[cfg(any(
-    feature = "files",
-    all(any(feature = "apps", feature = "notifications"), target_os = "linux")
-))]
+#[cfg(feature = "files")]
 mod files;
 #[cfg(feature = "notifications")]
 mod notifications;
@@ -82,6 +93,8 @@ mod processes;
 #[cfg(feature = "sockets")]
 mod sockets;
 
+#[cfg(feature = "audio")]
+pub use audio::{Audio, AudioDevice, AudioStream};
 #[cfg(feature = "clock")]
 pub use clock::Clock;
 #[cfg(feature = "commands")]

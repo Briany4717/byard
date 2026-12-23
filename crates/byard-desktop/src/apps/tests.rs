@@ -210,7 +210,7 @@ printf '%s\n' "$XDG_ACTIVATION_TOKEN" "$@" > "$BYARD_TEST_LAUNCH_DIR/started"
     let dir = std::path::PathBuf::from(dir);
     let apps = || Apps::private(vec![dir.join(".")]);
     let first = apps();
-    let mut observed = crate::files::watch::Watcher::watch();
+    let mut observed = crate::watch::Watcher::watch();
     observed.inside(&dir).unwrap();
     let error = first
         .launch("b.desktop".into(), Some("other".into()))

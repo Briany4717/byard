@@ -427,7 +427,6 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
 #[allow(clippy::too_many_lines, reason = "the whole start of the backend")]
 fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
     let (ping, ping_source) = make_ping().map_err(platform_error)?;
-    let main_ping = ping.clone();
     let waker: FrameWaker = Arc::new(move || ping.ping());
     // Before the compositor and the graphics are spoken to, which takes longer
     // than the desktop needs to answer.
@@ -454,7 +453,8 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
 
     let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new().map_err(platform_error)?;
     let loop_handle = event_loop.handle();
-    let dispatcher = crate::main_thread::Dispatcher::make(move || main_ping.ping());
+    let main_waker = Arc::clone(&waker);
+    let dispatcher = crate::main_thread::Dispatcher::make(move || main_waker());
     let _main_guard = crate::main_thread::install(dispatcher);
 
     #[cfg(feature = "a11y")]

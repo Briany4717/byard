@@ -433,6 +433,16 @@ impl<T: IntoHostValue> IntoHostValue for Vec<T> {
     }
 }
 
+/// A controller that says what it offers without being made (RFC-0080 §2).
+///
+/// `#[byard_controller]` writes it, and [`Controller::descriptor`] gives the
+/// same. A program that checks calls and runs none, as an editor does, names
+/// this constant and links nothing of what the methods do.
+pub trait Described {
+    /// What it offers.
+    const DESCRIPTOR: &'static Descriptor;
+}
+
 /// A Rust struct exposed to `byld` as an ambient, async-dispatchable service
 /// (RFC-0028 §2). `#[byard_controller]` generates the implementation; apps may
 /// also implement it by hand. Object-safe so the registry can hold

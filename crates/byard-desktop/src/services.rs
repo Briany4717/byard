@@ -1,10 +1,9 @@
 //! The services as an app takes them (RFC-0083 §2).
 
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use byard_core::bridge::Controller;
 use byard_core::bridge::contract::Descriptor;
+use byard_core::bridge::{Controller, Described as _};
 use byard_project::desktop::{self, DesktopConfig};
 use byard_project::extension::{Extension, Setup, StandsIn};
 
@@ -20,26 +19,35 @@ pub fn services() -> Desktop {
 
 /// Tells this process which services it links, which is what a project's
 /// manifest and views are checked against.
+///
+/// Compiled into its caller, so that a program that only checks projects takes
+/// this crate's descriptors and none of its object files: a linker keeps the
+/// unwind tables of every function in the ones it reads.
+#[inline]
 pub fn link() {
     desktop::link(offered());
 }
 
-/// Every service there is, in the order they are listed.
-const SERVICES: [&str; 5] = ["Clock", "Commands", "Files", "Processes", "Sockets"];
+/// What each service offers, by name. None is made to say it, so a program that
+/// checks projects and runs none, as an editor does, links no service.
+const OFFERED: &[&Descriptor] = &[
+    #[cfg(feature = "clock")]
+    crate::Clock::DESCRIPTOR,
+    #[cfg(feature = "commands")]
+    crate::Commands::DESCRIPTOR,
+    #[cfg(feature = "files")]
+    crate::Files::DESCRIPTOR,
+    #[cfg(feature = "processes")]
+    crate::Processes::DESCRIPTOR,
+    #[cfg(feature = "sockets")]
+    crate::Sockets::DESCRIPTOR,
+];
 
 /// What each service this crate was built with offers.
 #[must_use]
-pub fn offered() -> &'static [&'static Descriptor] {
-    static OFFERED: OnceLock<Vec<&'static Descriptor>> = OnceLock::new();
-
-    OFFERED.get_or_init(|| {
-        let nothing = DesktopConfig::default();
-        let nowhere = Setup::new("", Path::new(""), None);
-        SERVICES
-            .iter()
-            .filter_map(|name| make(name, &nothing, &nowhere)?.descriptor())
-            .collect()
-    })
+#[inline]
+pub const fn offered() -> &'static [&'static Descriptor] {
+    OFFERED
 }
 
 /// The service `name` for the app of `setup`, unless this crate was built
@@ -172,6 +180,8 @@ fn keep(instance: Option<crate::Instance>) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]

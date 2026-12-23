@@ -615,6 +615,16 @@ fn expand_impl(
         #[allow(clippy::unused_async_trait_impl)]
         #input
 
+        impl ::byard::bridge::Described for #self_ty {
+            const DESCRIPTOR: &'static ::byard::bridge::contract::Descriptor =
+                &::byard::bridge::contract::Descriptor {
+                    name: #type_name,
+                    version: #version,
+                    needs: &[#(::byard::bridge::contract::Need::#needs),*],
+                    methods: &[#(#described),*],
+                };
+        }
+
         impl ::byard::bridge::Controller for #self_ty {
             fn type_name(&self) -> &'static str {
                 #type_name
@@ -623,14 +633,7 @@ fn expand_impl(
             fn descriptor(
                 &self,
             ) -> ::core::option::Option<&'static ::byard::bridge::contract::Descriptor> {
-                ::core::option::Option::Some(const {
-                    &::byard::bridge::contract::Descriptor {
-                        name: #type_name,
-                        version: #version,
-                        needs: &[#(::byard::bridge::contract::Need::#needs),*],
-                        methods: &[#(#described),*],
-                    }
-                })
+                ::core::option::Option::Some(<Self as ::byard::bridge::Described>::DESCRIPTOR)
             }
 
             #stream_methods

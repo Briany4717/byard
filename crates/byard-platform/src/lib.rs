@@ -499,6 +499,13 @@ impl WinitHost {
             }
         });
 
+        // winit knows no appearance on X11, so the desktop is asked, before
+        // the graphics are started, which takes longer.
+        #[cfg(target_os = "linux")]
+        let mut host = host;
+        #[cfg(target_os = "linux")]
+        let scheme = system_scheme::SystemScheme::follow(&mut host, std::sync::Arc::clone(&waker));
+
         // RFC-0069 §1: the main thread's queue for controllers that ask for a
         // window. The proxy only wakes the loop; the jobs wait in the
         // dispatcher until `user_event` drains them.
@@ -540,6 +547,8 @@ impl WinitHost {
             access_proxy,
             access: access::Bridges::new(),
             menus: menus::Menus::new(),
+            #[cfg(target_os = "linux")]
+            scheme,
             #[cfg(target_os = "linux")]
             x11_backend,
             #[cfg(target_os = "linux")]
@@ -943,6 +952,9 @@ struct WinitApp<H: PlatformHost> {
     access: access::Bridges,
     /// The native menus of the program (RFC-0071 §3).
     menus: menus::Menus,
+    /// What the desktop says of light or dark (RFC-0071 §5).
+    #[cfg(target_os = "linux")]
+    scheme: system_scheme::SystemScheme,
     /// Whether the event loop runs on X11, asked of winit once at startup:
     /// only there does a file event arrive without its position (RFC-0073
     /// §2, see `x11_dnd`).
@@ -1500,6 +1512,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 self.host
                     .on_system_scheme(theme == winit::window::Theme::Dark);
             }
+            #[cfg(target_os = "linux")]
+            self.scheme.tell(&mut self.host);
             if let Err(e) = self.host.on_start(self.waker.clone()) {
                 self.fail(event_loop, e);
             }
@@ -1556,6 +1570,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             self.host
                 .on_system_scheme(theme == winit::window::Theme::Dark);
         }
+
+        #[cfg(target_os = "linux")]
+        self.scheme.tell(&mut self.host);
 
         if let Err(e) = self
             .host
@@ -2037,7 +2054,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         self.sync_menus();
         match event {
-            UserEvent::FramePublished => {}
+            UserEvent::FramePublished => {
+                #[cfg(target_os = "linux")]
+                self.scheme.tell(&mut self.host);
+            }
             UserEvent::MemoryPressure(level) => {
                 self.host.on_memory_pressure(level);
                 return;

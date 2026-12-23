@@ -386,6 +386,9 @@ unsupported native property: `drag_out`
 unsupported native property: `drop_accept`
     docs/guide/src/events-and-actions.md#drag-and-drop
 
+unsupported native property: `fuse`
+    docs/guide/src/styling.md#joined-backgrounds
+
 unsupported native property: `gradient`
     docs/guide/src/styling.md#gradients
 

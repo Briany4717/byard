@@ -12,6 +12,8 @@ use byard_project::desktop::NotificationsConfig;
 
 use crate::{ServiceError, ServiceStatus};
 
+#[cfg(all(test, target_os = "linux"))]
+mod burst;
 #[cfg(target_os = "linux")]
 mod looks;
 #[cfg(target_os = "linux")]

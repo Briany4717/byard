@@ -1,4 +1,4 @@
-# Desktop applications and images
+# Desktop applications, images and notifications
 
 Declare `services = ["Apps"]` under `[desktop]` in `byard.toml` and use `inject Apps as apps`.
 The controller provides these methods.
@@ -20,3 +20,24 @@ available on Linux and can be played from a scene on any system.
 A themed source starts with `icon:`. The `color` property supplies the tint for a name ending
 in `-symbolic`. A `picture:` source identifies pixels owned by the service. Treat these
 sources as temporary and save the application id instead.
+
+## Notifications
+
+Declare `services = ["Notifications"]` and use `inject Notifications as server`. The program is then the
+one that shows the notifications of the session, on Linux.
+
+| Expression | Answer |
+| --- | --- |
+| `server.status()` | state stream of `ServiceStatus`, `taken` with an `owner` while another program shows them |
+| `server.list()` | state stream of `List<Notification>`, the newest first |
+| `server.dismiss(id)` | unit |
+| `server.dismissAll()` | unit |
+| `server.invoke(id, action)` | unit, with `"default"` for a click on the card |
+| `server.reply(id, text)` | unit |
+| `server.hold(id, on)` | unit |
+
+A notification has text fields `id`, `app`, `icon`, `summary`, `body`, `category` and `at`, optional texts
+`app_id`, `image` and `reply`, a `fresh` boolean, an optional float `progress` from 0 to 1, an `urgency`
+that is `low`, `normal` or `critical`, and a list of records in `actions` with `id`, `label` and an
+optional `icon`. `icon` and `image` are sources for `Image`, as temporary as those above.
+`System.notify` sends a notification and does not need this service.

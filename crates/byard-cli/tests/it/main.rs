@@ -58,6 +58,7 @@ mod motion_tokens_check;
 mod native_view_accessibility;
 mod native_views_declared;
 mod navigation_example;
+mod notifications_example;
 mod number_input_example;
 mod on_change_example;
 mod organic_fusion_example;

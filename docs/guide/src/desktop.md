@@ -36,6 +36,7 @@ with Byard, in the `byard-desktop` crate, and that a project turns on by naming 
 | [`Processes`](#processes) | Programs, and what they write |
 | [`Sockets`](#sockets) | The answers of a daemon that listens on a socket |
 | [`Commands`](#commands) | What other programs ask of yours |
+| [`Notifications`](#notifications) | What every program tells the person, on Linux |
 
 The methods of a service are called as any [controller's](data-and-io.md) are. One that says how
 something *is* works the same way in all of them: it is a stream whose first value is how the thing is
@@ -328,6 +329,132 @@ not replied to is over when the block that took it ends, and prints nothing. The
 there is no such command, 2 when the program is not running and 3 when it took too long. Only programs of
 your own user can call, which the system is asked about and the caller is not.
 
+## Notifications
+
+```byld
+type Note = { id: Str, app: Str, icon: Str, image: Str?, summary: Str, body: Str, fresh: Bool }
+
+View Main() {
+    inject Notifications as server
+    var notes: List<Note> = []
+    on mount => server.list() each all => notes = all
+    let fresh = notes.filter(n => n.fresh)
+    when fresh.len > 0 {
+        Panel #[anchor: (top, right), layer: overlay, width: 360, namespace: "toasts"] {
+            Column #[gap: 8] {
+                for n in fresh.take(4) key n.id { Card(note: n) }
+            }
+        }
+    }
+}
+
+View Card(note: Note) {
+    inject Notifications as server
+    on unmount => server.hold(note.id, false)
+    Row #[
+        p: 12,
+        gap: 12,
+        a11y_role: button,
+        a11y_label: note.summary,
+        tap => server.invoke(note.id, "default"),
+        pointer_enter => server.hold(note.id, true),
+        pointer_exit => server.hold(note.id, false),
+    ] {
+        Image(note.image ?? note.icon) #[width: 40, height: 40]
+        Column {
+            Text(note.summary)
+            Text(note.body) #[max_lines: 4]
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Notifications"]
+```
+
+`Notifications` makes your shell the program that *receives* them, as `dunst` and `mako` are. Sending one
+is [`System.notify`](data-and-io.md#system), which has nothing to do with this: a shell can use both, and then
+what it sends arrives in its own list. The
+[`notifications` example](https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/notifications)
+has the pop-ups, a centre and an answer to a message.
+
+`list()` has every notification that has not been put away, the newest first. They come only while
+somebody reads it, so open it in `Main` and keep it: a centre that opens it by itself gets none of what
+was said before.
+
+| Field | |
+|-------|-|
+| `id` | Its number, for `key` and for the calls. One that replaces another keeps the number and the place |
+| `app`, `app_id` | What its sender calls itself, and its desktop file without `.desktop` if it says one |
+| `icon`, `image` | The program's icon and the message's own picture, for `Image`. `icon` is `""` when there is none, and `image` is `none` |
+| `summary`, `body` | One line, and several, as plain text |
+| `urgency` | `low`, `normal` or `critical` |
+| `category` | What kind it is, as `email.arrived` |
+| `actions` | Its buttons, each with an `id`, a `label` and maybe an `icon` |
+| `at` | When it came, as `now()` writes it |
+| `fresh` | Whether it is new enough to pop up |
+| `progress` | From 0 to 1, for a download or the volume |
+| `reply` | What a field for an answer says while it is empty, when it takes one |
+
+The service counts the time, so a view has no timer. One stops being `fresh` after the time its sender
+asked for, or `timeout` when it left that to you, and then it stays in the list. Its sender still has it
+open, so its buttons work an hour later. Two are different: a `critical` one is fresh until it is put
+away, and one its sender calls transient goes when its time ends. `hold(id, true)` stops the count while
+the pointer is on it. Let go of it `on unmount` too, since a card that goes does not hear the pointer
+leave.
+
+| Call | |
+|------|-|
+| `dismiss(id)`, `dismissAll()` | Puts one away, or all |
+| `invoke(id, action)` | Runs one of its actions. `"default"` is a click on the card, and does nothing when there is none |
+| `reply(id, text)` | Answers a message where it is |
+| `hold(id, on)` | Keeps one fresh |
+
+An action goes back to the program that sent the notification, and nothing runs in yours. On Wayland the
+program is given the token of the press, so its window comes to the front. After it the notification is
+put away, unless its sender asks for it to stay. `gone` means that the notification or its program is no
+longer there.
+
+### When another program shows them
+
+Only one program of a session can. If another has them already, `status()` says `taken` with its name in
+`owner`, and your shell waits in line: when the other ends, the notifications come to yours and it says
+`ready`. `missing` is a session with no bus, and it is waited for too.
+
+```toml
+[desktop.notifications]
+timeout = "5s"
+keep = 100
+replace = false
+```
+
+These are what it does when you do not write them. `keep` is from 1 to 100, the newest, and at most 20 of
+one program. With `replace = true` it takes the place of the other program instead of waiting, if that one
+allows it.
+
+They are not kept when the shell ends. The programs that sent them are told that they are closed.
+
+### What they say is not proof
+
+Any program of the session can send one, a web page in your browser too, and call itself what it likes.
+`app` and `app_id` are its words. A shell that writes "your bank says" over a body because `app` is the
+name of your bank says more than it knows. Show the name as a name.
+
+The text is made safe to show and that is all: markup goes, with a link's words kept, and so do control
+characters and those that reverse the order of the letters after them. A summary has at most 512
+characters and a body 4,096, there are at most 16 buttons, and a picture has at most 1,024 pixels a side.
+A picture named by a path is opened only when it is a file with a PNG, a JPEG or an SVG in it.
+
+A [package](packages.md) gets this service only when its own line names it, whatever the project has, since
+with it a package reads all a person is told:
+
+```toml
+[dependencies]
+toasts = { path = "../toasts", services = ["Notifications"] }
+```
+
 ## What a program may reach
 
 `services` is the list a view can `inject` from. Any other service is an error of the check, which gives
@@ -460,6 +587,7 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `Apps` | Yes | Scenes only | Scenes only |
 | `Clock` | Hears that the clock was set and that the computer woke | Late after either, by what was left to wait | As macOS |
 | `Files`, `Processes` | Yes | Yes | Yes |
+| `Notifications` | Yes | `unsupported`: the system shows them itself | As macOS |
 | `Sockets` | Yes | Yes | `unsupported` |
 | `Commands`, `byard call` | Yes | Yes | Yes |
 | `byard run --replace` | Yes | Yes | No |

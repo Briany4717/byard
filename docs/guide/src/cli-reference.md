@@ -753,6 +753,7 @@ an error that suggests the closest one.
 | `[assets.fonts]` | Typefaces | [Theming](theming.md) |
 | `[assets.vectors]` | Icons to bake that no literal names | `byard build` above |
 | `[desktop]`, `[desktop.files]`, `[desktop.processes]`, `[desktop.sockets]` | The services of the desktop the project uses, and what they may reach | [Desktop services](desktop.md) |
+| `[desktop.notifications]` | `timeout`, `keep` and `replace`, for a shell that shows the notifications | [Desktop services](desktop.md#notifications) |
 | `[http]`, `[http.hosts]` | Where requests go | [Data and I/O](data-and-io.md) |
 | `[native_views.Name]` | Elements the Rust half draws | [Native views](rust-native-views.md) |
 | `[platform_views.Name]` | OS views the app hosts | [Platform views](rust-platform-views.md) |

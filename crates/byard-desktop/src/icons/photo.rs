@@ -134,10 +134,8 @@ mod tests {
         let scratch = Scratch::new("photo-source");
         let svg = scratch.file("a.svg", "\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
         let first = source(&svg).unwrap();
-        assert_eq!(
-            source(&scratch.link("b.png", &svg)).unwrap().len(),
-            first.len()
-        );
+        let again = source(&scratch.link("b.png", &svg)).unwrap();
+        assert_eq!(again, first, "one texture for the same file");
         scratch.file("a.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
         assert_ne!(source(&svg).unwrap(), first, "it was written again");
 

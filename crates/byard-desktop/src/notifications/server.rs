@@ -540,9 +540,13 @@ impl Drop for Open<'_> {
 }
 
 fn missing(why: &Error) -> ServiceStatus {
+    let message = match why {
+        Error::NoBus(why) => format!("there is no session bus: {why}"),
+        why => format!("the session bus is not there: {why}"),
+    };
     ServiceStatus {
         state: ServiceState::Missing,
-        message: format!("the session bus is not there: {why}"),
+        message,
         owner: None,
     }
 }

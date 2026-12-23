@@ -1,0 +1,73 @@
+# The desktop played from the scene that comes with Byard: one that is fresh, a
+# copy on its way and an older one.
+desktop = "sample"
+screens = "DP-1:1280x720"
+
+[[test]]
+name = "the fresh ones pop up and the centre has them all"
+steps = [
+  { expect = ['Panel "toasts"', "Chat: Ana. Lunch at two?"], not = ["Copying photos", 'Panel "centre"'] },
+  { tap = "Open the notifications" },
+]
+expect = ['Panel "centre"', "Lunch at two?", "Copying photos", "Planning at ten"]
+not = 'Panel "toasts"'
+
+[[test]]
+name = "a card and its buttons do what they say"
+steps = [
+  { expect = "Lunch at two?" },
+  { tap = "Later" },
+  { expect_calls = ['Notifications.invoke("3", "later")'] },
+  { desktop = { Notifications = { list = [{ id = "4", app = "Files", summary = "Copied", body = "200 photos", at = "2026-12-22T09:42:00", fresh = true }] } } },
+  { wait = 2000 },
+  { tap = "Files: Copied. 200 photos" },
+  { expect_calls = ['Notifications.invoke("4", "default")'] },
+  { tap = "Dismiss" },
+  { expect_calls = ['Notifications.dismiss("4")'] },
+]
+
+[[test]]
+name = "a message is answered where it is"
+steps = [
+  { expect = "Answer Ana" },
+  { tap = "Answer Ana" },
+  { type = "See you there" },
+  { key = "Enter" },
+  { expect_calls = ['Notifications.reply("3", "See you there")'] },
+]
+
+[[test]]
+name = "one that goes takes its pop-up with it, and lets go of the count"
+steps = [
+  { expect = 'Panel "toasts"' },
+  { desktop = { Notifications = { list = [] } } },
+  { wait = 2000 },
+  { expect_calls = ['Notifications.hold("3", false)'] },
+]
+expect = 'Panel "bell"'
+not = 'Panel "toasts"'
+
+[[test]]
+name = "all are put away at once"
+steps = [
+  { tap = "Open the notifications" },
+  { tap = "Clear all" },
+  { expect_calls = ['Notifications.dismissAll()'] },
+  { desktop = { Notifications = { list = [] } } },
+  { wait = 2000 },
+]
+expect = "Nothing new"
+
+[[test]]
+name = "the bell says who shows them instead"
+steps = [
+  { desktop = { Notifications = { status = { state = "taken", owner = "dunst" }, list = [] } } },
+]
+expect = "dunst shows the notifications"
+
+[[test]]
+name = "on a system that shows them itself there is an empty centre"
+steps = [
+  { desktop = { Notifications = { status = { state = "unsupported", message = "this system shows them itself" }, list = [] } } },
+]
+expect = "this system shows them itself"

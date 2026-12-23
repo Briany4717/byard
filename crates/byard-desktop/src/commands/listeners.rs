@@ -144,6 +144,12 @@ impl Listeners {
         let reply = lock(&self.waiting).get_mut(id).and_then(|w| w.reply.take());
         reply.is_some_and(|reply| reply.send(text).is_ok())
     }
+
+    /// How many calls have no answer yet.
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        lock(&self.waiting).len()
+    }
 }
 
 /// Forgets a call when it is over, or when whoever asked is gone.

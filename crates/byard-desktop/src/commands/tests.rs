@@ -105,6 +105,14 @@ async fn a_view_that_is_never_done_is_waited_for_two_seconds() {
     assert!(answer.2.contains("did not answer"), "{}", answer.2);
     assert!(began.elapsed() >= wire::WAIT);
     drop(held);
+    // The app gives it up by its own clock, which began a little later than its
+    // caller's.
+    soon("its end", async {
+        while commands.shared.listeners.waiting() > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await;
     // It answers too late.
     let id = HostValue::clone(field(&item, "id"));
     let gone = invoke(&commands, "reply", vec![id, text("done")]).await;

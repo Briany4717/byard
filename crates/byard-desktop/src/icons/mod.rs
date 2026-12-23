@@ -101,13 +101,31 @@ fn raster(path: &Path, side: u32, tint: Option<u32>) -> Option<DecodedImage> {
                 image::ImageFormat::Png,
             );
             let (w, h) = reader.into_dimensions().ok()?;
-            if w > 4096 || h > 4096 {
+            if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
                 return None;
             }
             let decoded = imaging::decode_blocking(&data).ok()?;
+            if w == side && h == side && tint.is_none() {
+                return Some(decoded);
+            }
             let raw = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, decoded.pixels)?;
-            image::imageops::resize(&raw, side, side, image::imageops::FilterType::Triangle)
-                .into_raw()
+            let longest = w.max(h);
+            let fit = |n: u32| ((n * side + longest / 2) / longest).max(1);
+            let (width, height) = (fit(w), fit(h));
+            let scaled =
+                image::imageops::resize(&raw, width, height, image::imageops::FilterType::Triangle);
+            if width == height {
+                scaled.into_raw()
+            } else {
+                let mut canvas = image::RgbaImage::new(side, side);
+                image::imageops::replace(
+                    &mut canvas,
+                    &scaled,
+                    i64::from((side - width) / 2),
+                    i64::from((side - height) / 2),
+                );
+                canvas.into_raw()
+            }
         }
         "svg" => svg(&data, side)?,
         _ => return None,

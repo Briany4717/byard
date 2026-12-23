@@ -132,12 +132,18 @@ pub fn parse(id: String, path: &Path, text: &str, settings: &Settings) -> Option
     if get("Type") != "Application" || get("NoDisplay") == "true" || get("Hidden") == "true" {
         return None;
     }
-    let matches = |key| {
-        get(key)
-            .split(';')
-            .any(|d| settings.desktops.iter().any(|s| s == d))
-    };
-    if (main.contains_key("OnlyShowIn") && !matches("OnlyShowIn")) || matches("NotShowIn") {
+    // The first desktop with an explicit rule decides visibility.
+    let visible = settings.desktops.iter().find_map(|desktop| {
+        let listed = |key| get(key).split(';').any(|name| name == desktop);
+        if listed("OnlyShowIn") {
+            Some(true)
+        } else if listed("NotShowIn") {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    if !visible.unwrap_or_else(|| !main.contains_key("OnlyShowIn")) {
         return None;
     }
     if !get("TryExec").is_empty() && !executable(&unescape(get("TryExec"))) {

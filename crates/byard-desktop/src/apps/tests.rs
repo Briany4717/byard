@@ -50,6 +50,24 @@ fn fields_are_localised_and_arguments_are_never_reparsed() {
     assert!(e.app.name.starts_with("abc") && e.app.name.ends_with('…'));
 }
 
+#[test]
+fn the_first_matching_desktop_decides_visibility() {
+    let data = format!("{APP}OnlyShowIn=KDE;\nNotShowIn=GNOME;");
+    let visible = |desktops| {
+        entry::parse(
+            "test.desktop".into(),
+            std::path::Path::new("/test.desktop"),
+            &data,
+            &entry::Settings::new("C", desktops),
+        )
+        .is_some()
+    };
+    assert!(visible("Other:KDE:GNOME"));
+    assert!(!visible("Other:GNOME:KDE"));
+    assert!(!visible("Other"));
+    assert!(!visible(""));
+}
+
 #[tokio::test]
 async fn overrides_follow_installs_and_removals_including_missing_roots() {
     let scratch = Scratch::new("installed");

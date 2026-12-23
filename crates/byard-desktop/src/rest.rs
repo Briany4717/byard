@@ -50,7 +50,7 @@ async fn everything(project: &Path, daemon: &UnixListener) -> Vec<Items> {
     let mut all = vec![
         #[cfg(feature = "apps")]
         open(
-            &crate::Apps::private(vec![scratch.0.join("data")]),
+            &crate::Apps::private(vec![project.join("data")]),
             "list",
             Vec::new(),
         ),

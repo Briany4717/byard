@@ -85,6 +85,23 @@ fn a_file_requires_its_service_key_and_svg_is_local_only() {
 }
 
 #[test]
+fn rectangular_pngs_keep_their_proportions_and_are_centred() {
+    let dir = Scratch::new("rectangular");
+    let png = dir.0.join("image.png");
+    for (w, h) in [(8, 4), (4, 8), (32, 16), (16, 32)] {
+        image::RgbaImage::from_pixel(w, h, image::Rgba([0, 1, 2, 255]))
+            .save(&png)
+            .unwrap();
+        let icon = raster(&png, 8, None).unwrap();
+        assert_eq!(icon.pixels.len(), 8 * 8 * 4);
+        for (i, pixel) in icon.pixels.chunks_exact(4).enumerate() {
+            let short_axis = if w > h { i / 8 } else { i % 8 };
+            assert_eq!(pixel[3], if (2..6).contains(&short_axis) { 255 } else { 0 });
+        }
+    }
+}
+
+#[test]
 fn messages_are_bounded_and_live_with_the_last_record() {
     for (w, h, stride) in [
         (0, 1, 4),

@@ -1,0 +1,9 @@
+{
+  "Clock": { "minute": "2026-12-22T09:41:00" },
+  "Files": {
+    "json": {
+      "bar.json": { "value": { "height": 44, "clock": "ddd D MMM, HH:mm", "greeting": "Good morning" } }
+    }
+  },
+  "Processes": { "run": { "git branch --show-current": { "stdout": "main\n" } } }
+}

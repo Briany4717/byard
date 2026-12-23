@@ -1,0 +1,114 @@
+// RFC-0083: a bar with no Rust in it. The time, a program, a file of its own and
+// the commands of other programs come from services the project declares in
+// `byard.toml`.
+//
+// On a Wayland desktop, from the repo root:
+//   cargo run -p byard --bin byard -- run crates/byard-cli/examples/desk_bar
+//
+// Anywhere, with the desktop played from a file:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/desk_bar \
+//       --desktop crates/byard-cli/examples/desk_bar/scenes/day.json -o bar.png
+//   cargo run -p byard-cli -- test crates/byard-cli/examples/desk_bar
+//
+// What to look for:
+//   1. Save `bar.json` with another height, or another `clock`: the bar follows.
+//   2. Save it with a comma missing: the bar stays as it was and says why.
+//   3. From a terminal, `byard call desk_bar say "back in five"` puts it on the
+//      bar and prints who had the word before. `byard call desk_bar` lists the
+//      commands.
+//   4. The button at the end makes the bar taller, and the bar is as it was left
+//      the next time it runs: it keeps that in `state.json`, and hears of it as
+//      of a change anybody else makes.
+use kit as k
+
+// What `bar.json` can say, and what the bar does without it.
+type Config = { height: Int?, clock: Str?, greeting: Str? }
+
+// What the bar keeps from one run to the next.
+type State = { tall: Bool? }
+
+// What the services say, heard once and drawn by every screen's bar.
+store Desk {
+    time: Str = ""
+    height: Int = 44
+    format: Str = "HH:mm"
+    said: Str = ""
+    problem: Str? = none
+    tall: Bool = false
+    branch: Str? = none
+}
+
+View Main() {
+    inject Desk as desk
+    inject Clock as clock
+    inject Commands as commands
+    inject Files as files
+    inject Processes as processes
+    on mount => {
+        clock.minute() each t => desk.time = t
+        files.json("bar.json") each file => {
+            desk.problem = file.problem
+            if let config = file.value as Config? {
+                desk.height = config.height ?? 44
+                desk.format = config.clock ?? "HH:mm"
+                desk.said = config.greeting ?? ""
+            }
+        }
+        files.json("state.json") each file => {
+            if let state = file.value as State? { desk.tall = state.tall ?? false }
+        }
+        commands.on("say") each c => {
+            commands.reply(c.id, desk.said)
+            desk.said = c.args.join(" ")
+        }
+        processes.run(["git", "branch", "--show-current"])
+            ok out => { desk.branch = out.stdout.trim() }
+            err e => { desk.branch = none }
+    }
+    for s in screens key s.name {
+        Bar(s: s)
+    }
+}
+
+View Bar(s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    let height = desk.tall ? desk.height + 20 : desk.height
+    Panel #[screen: s, edge: top, height: height, namespace: "bar"] as bar {
+        Row #[bg: t.paper000, p: (0, 16), gap: 12, align: center, grow: 1] {
+            Box #[a11y_hidden: true] {
+                k.Mark(size: 20.0)
+            }
+            when let problem = desk.problem {
+                Text("bar.json: {problem}") #[typo: t.labelLg, color: t.signal500, max_lines: 1]
+            } else {
+                Text(desk.said) #[typo: t.labelLg, color: t.ink100, max_lines: 1]
+            }
+            Spacer
+            when let branch = desk.branch {
+                Text(branch) #[typo: t.monoSm, color: t.ink200]
+            }
+            Text(desk.time.formatDate(desk.format)) #[typo: t.labelLg, color: t.ink100]
+            Resize()
+        }
+    }
+}
+
+// Makes the bar taller, or as it was.
+View Resize() {
+    inject Theme as t
+    inject Desk as desk
+    inject Files as files
+    Row #[
+        height: 32,
+        p: (0, 8),
+        radius: t.radius1,
+        align: center,
+        a11y_role: button,
+        a11y_label: desk.tall ? "Make the bar shorter" : "Make the bar taller",
+        tap => files.write("state.json", "\{ \"tall\": {!desk.tall} \}"),
+    ] {
+        on hover { overlay: t.ink100.alpha(0.06) }
+        Text(desk.tall ? "-" : "+") #[typo: t.labelLg, color: t.ink200]
+    }
+}

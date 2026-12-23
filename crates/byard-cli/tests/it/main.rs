@@ -27,6 +27,7 @@ mod controllers;
 mod corner_smoothing_example;
 mod custom_titlebar_example;
 mod data_ops_example;
+mod desk_bar_example;
 mod desktop;
 mod diagnostics_shape;
 mod drag_step;

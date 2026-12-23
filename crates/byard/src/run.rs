@@ -36,7 +36,6 @@ pub fn project(run: Run) -> Result<(), String> {
         Some(scene) => app.with(services.playing(scene)),
         None => app.with(services),
     };
-    app.checked = true;
     app.system = Some(Parts::ALL);
     app.runs_as = Some(name);
     app.run().map_err(|e| e.to_string())

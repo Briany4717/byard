@@ -117,9 +117,6 @@ pub struct App {
     /// Whether the running app follows its project's files: see
     /// [`hot_reload`](App::hot_reload).
     hot_reload: bool,
-    /// Whether a program that `byard check` refuses is not run: for one whose
-    /// sources nobody checked when it was built, since nobody builds it.
-    pub(crate) checked: bool,
     /// Whether a tool may attach to the running app: see
     /// [`inspect`](App::inspect).
     #[cfg(feature = "inspect")]
@@ -133,8 +130,9 @@ pub struct App {
     pub(crate) on_memory_pressure: Option<MemoryPressureHook>,
     /// The native half of `System`, for the apps that have it.
     pub(crate) system: Option<crate::system::Parts>,
-    /// The name its windows go by when no bundle gives them an id: the
-    /// executable's, except for `byard run`, whose executable runs any app.
+    /// The project's name under `byard run`, whose executable runs any app: its
+    /// windows go by it where another app's go by the executable's. Nobody
+    /// built such a project, so one that `byard check` refuses is not run.
     pub(crate) runs_as: Option<String>,
     /// The views this app tells about its windows (RFC-0069 §1).
     views: WindowViews,
@@ -186,14 +184,13 @@ impl App {
             duplicate_views: Vec::new(),
             shared: byard_core::render::Shared::new(),
             hot_reload: false,
-            checked: false,
             #[cfg(feature = "inspect")]
             inspect: false,
             trace: None,
             on_fault: None,
             on_memory_pressure: None,
             system: crate::system::OF_AN_APP,
-            runs_as: executable_name(),
+            runs_as: None,
             views: WindowViews::new(),
             platform: None,
         }
@@ -605,9 +602,10 @@ impl App {
         if crate::controllers::maybe_describe(&self.provided)? {
             return Ok(());
         }
-        let program = load_program_and_previews(&self.entry, Some(&self.provided), self.checked)
-            .map(|(program, _)| program)
-            .map_err(announced)?;
+        let program =
+            load_program_and_previews(&self.entry, Some(&self.provided), self.runs_as.is_some())
+                .map(|(program, _)| program)
+                .map_err(announced)?;
         self.extend(&program.assets, program.desktop.as_deref())?;
         self.run_program(program, None)
     }
@@ -634,7 +632,9 @@ impl App {
             #[cfg(feature = "inspect")]
             place,
         } = program;
-        let window_id = window_id(bundle_id.as_deref(), self.runs_as.as_deref());
+        let executable = executable_name();
+        let name = self.runs_as.as_deref().or(executable.as_deref());
+        let window_id = window_id(bundle_id.as_deref(), name);
         // Only with `system`: an app that did not ask for it forwards nothing,
         // and a second launch simply starts a second window.
         let lock = match self.system.filter(|_| single_instance) {
@@ -727,7 +727,7 @@ impl App {
         let (assets, _ignored) = crossbeam_channel::unbounded();
         let mut project = byard_project::live::Reader::new(Some(&self.entry))
             .since(&manifest)
-            .checked(self.checked);
+            .checked(self.runs_as.is_some());
         let mut files = manifest.watch_files;
         if let Some(one) = &self.stands_in {
             project = project.beside(one.file.as_deref(), &one.read_again);

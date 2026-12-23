@@ -190,7 +190,7 @@ mod tests {
         // A project that cannot be read names no files, so all of them are
         // followed as they were.
         std::fs::write(dir.join("byard.toml"), "[project").unwrap();
-        assert!(reader.read().watch_files.is_empty());
+        assert_eq!(reader.read().watch_files.len(), 0);
         assert_eq!(times.load(Ordering::Relaxed), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

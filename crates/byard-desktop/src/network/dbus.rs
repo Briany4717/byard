@@ -455,7 +455,7 @@ async fn scan_loop(inner: Arc<Inner>) {
 
 fn update_scan_hint(inner: &Inner, live: bool, state: &NmState) {
     let mut hint = lock(&inner.scan_hint);
-    let was_ready = hint.live && hint.radio_on;
+    let was_ready = hint.live && hint.radio_on && !hint.wireless.is_empty();
     hint.live = live;
     hint.radio_on = live && state.wireless_enabled && state.wireless_hw_enabled;
     hint.wireless = if live {
@@ -463,7 +463,7 @@ fn update_scan_hint(inner: &Inner, live: bool, state: &NmState) {
     } else {
         Vec::new()
     };
-    let is_ready = hint.live && hint.radio_on;
+    let is_ready = hint.live && hint.radio_on && !hint.wireless.is_empty();
     drop(hint);
     if is_ready && !was_ready {
         inner.scan_wake.notify_one();

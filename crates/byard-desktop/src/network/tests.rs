@@ -241,8 +241,7 @@ mod dbus_tests {
         NM_CONNECTIVITY_PORTAL, Security, build_wifi_settings, with_updated_password,
     };
     use super::fake::{FakeNm, FakeState, emit_props, lock};
-    use crate::shared::LINGER;
-    use crate::testing::{call, field, kind, open, text};
+    use crate::testing::{call, field, kind, open, soon, text};
 
     #[test]
     fn build_and_update_wifi_settings() {
@@ -413,6 +412,34 @@ mod dbus_tests {
     }
 
     #[tokio::test]
+    async fn hotplug_wifi_device_wakes_open_scanner() {
+        let Some(private) = PrivateBus::start() else {
+            return;
+        };
+        let mut nm = FakeNm::start(&private.address(), FakeState::new_ethernet_only()).await;
+        let network = Network::on_address(private.address(), Duration::from_secs(30));
+
+        let mut status = open(&network, "status", Vec::new());
+        let mut radio = open(&network, "radio", Vec::new());
+        let mut wifi = open(&network, "wifi", Vec::new());
+        status.until(|v| field(v, "state") == &text("ready")).await;
+        radio.until(|v| v == &HostValue::Unit).await;
+        wifi.until(|v| matches!(v, HostValue::List(items) if items.is_empty()))
+            .await;
+        assert_eq!(nm.scans.load(Ordering::SeqCst), 0);
+
+        nm.add_wifi_device("/org/freedesktop/NetworkManager/Devices/2");
+        radio.until(|v| v == &HostValue::Bool(true)).await;
+        soon("hot-plugged Wi-Fi scan", async {
+            while nm.scans.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(nm.scans.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test]
     async fn ten_connection_readers_share_one_source() {
         let Some(private) = PrivateBus::start() else {
             return;
@@ -427,7 +454,11 @@ mod dbus_tests {
         }
         assert_eq!(network.backend.running_sources(), 1);
         drop(readers);
-        tokio::time::sleep(LINGER + Duration::from_millis(200)).await;
-        assert_eq!(network.backend.running_sources(), 0);
+        soon("shared source stops after linger", async {
+            while network.backend.running_sources() != 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
     }
 }

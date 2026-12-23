@@ -480,6 +480,9 @@ impl Syncer {
   The limit covers the whole stream. On expiry the call fails with `timed_out`.
   A `complete` write keeps running and holds its place in the queue. Its late reply
   is ignored. Other calls are cancelled. A synchronous poll cannot be interrupted.
+- `#[byard(secret)]` on a parameter marks it as sensitive (such as a password or token). The
+  descriptor records `"secret": true`, the inspector call log and recorded scene calls leave the
+  argument out, and invalid-argument errors do not echo the value.
 
 ### Generating and checking descriptors
 

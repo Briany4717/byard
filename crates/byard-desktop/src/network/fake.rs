@@ -137,13 +137,49 @@ impl FakeState {
             next_ac_id: 10,
         }
     }
+
+    pub(super) fn new_ethernet_only() -> Self {
+        let mut devices = BTreeMap::new();
+        devices.insert(
+            "/org/freedesktop/NetworkManager/Devices/1".into(),
+            (NM_DEVICE_TYPE_ETHERNET, "/".into(), Vec::new()),
+        );
+        let mut active = BTreeMap::new();
+        active.insert(
+            "/org/freedesktop/NetworkManager/ActiveConnection/1".into(),
+            FakeActive {
+                id: "Wired".into(),
+                uuid: "u-wired".into(),
+                conn_type: "802-3-ethernet".into(),
+                state: NM_ACTIVE_CONNECTION_STATE_ACTIVATED,
+                vpn: false,
+                conn_path: "/org/freedesktop/NetworkManager/Settings/1".into(),
+                devices: vec!["/org/freedesktop/NetworkManager/Devices/1".into()],
+            },
+        );
+        Self {
+            state: NM_STATE_CONNECTED_GLOBAL,
+            connectivity: NM_CONNECTIVITY_FULL,
+            primary: "/org/freedesktop/NetworkManager/ActiveConnection/1".into(),
+            wireless_enabled: true,
+            wireless_hw_enabled: true,
+            devices,
+            aps: BTreeMap::new(),
+            active,
+            saved: BTreeMap::new(),
+            last_psk: None,
+            updated_count: 0,
+            expected_psk: None,
+            next_ac_id: 10,
+        }
+    }
 }
 
 pub(super) struct FakeNm {
     pub(super) bus: Arc<Bus>,
     pub(super) state: Arc<Mutex<FakeState>>,
     pub(super) scans: Arc<AtomicUsize>,
-    _served: Vec<Served>,
+    served: Vec<Served>,
     _name: OwnedName,
 }
 
@@ -188,9 +224,25 @@ impl FakeNm {
             bus,
             state,
             scans,
-            _served: served,
+            served,
             _name: name,
         }
+    }
+
+    pub(super) fn add_wifi_device(&mut self, dev_path: &str) {
+        lock(&self.state).devices.insert(
+            dev_path.into(),
+            (NM_DEVICE_TYPE_WIFI, "/".into(), Vec::new()),
+        );
+        serve_one_device(
+            &self.bus,
+            &self.state,
+            &self.scans,
+            dev_path,
+            &mut self.served,
+        );
+        let sig = Message::signal(NM_PATH, NM, "DeviceAdded").arg(Value::Path(dev_path.into()));
+        let _ = self.bus.send(sig);
     }
 }
 
@@ -337,48 +389,58 @@ fn serve_devices(
         .map(|p| p.as_str().into())
         .collect();
     for dev_path in dev_keys {
+        serve_one_device(bus, state, scans, &dev_path, served);
+    }
+}
+
+fn serve_one_device(
+    bus: &Arc<Bus>,
+    state: &Arc<Mutex<FakeState>>,
+    scans: &Arc<AtomicUsize>,
+    dev_path: &str,
+    served: &mut Vec<Served>,
+) {
+    let st = Arc::clone(state);
+    let p: String = dev_path.into();
+    served.push(
+        bus.serve(dev_path, NM_DEVICE_IFACE, "", move |req| {
+            let s = lock(&st);
+            let Some((ty, _, _)) = s.devices.get(&p) else {
+                return Err(Fault::unknown());
+            };
+            match req.ask {
+                Ask::GetAll => Ok(vec![Value::record([("DeviceType", Value::Uint32(*ty))])]),
+                Ask::Get("DeviceType") => Ok(vec![Value::Uint32(*ty).into_variant()]),
+                _ => Err(Fault::unknown()),
+            }
+        })
+        .unwrap(),
+    );
+    if lock(state).devices.get(dev_path).map(|d| d.0) == Some(NM_DEVICE_TYPE_WIFI) {
         let st = Arc::clone(state);
-        let p: String = dev_path.as_str().into();
+        let sc = Arc::clone(scans);
+        let p: String = dev_path.into();
         served.push(
-            bus.serve(&dev_path, NM_DEVICE_IFACE, "", move |req| {
-                let s = lock(&st);
-                let Some((ty, _, _)) = s.devices.get(&p) else {
-                    return Err(Fault::unknown());
-                };
-                match req.ask {
-                    Ask::GetAll => Ok(vec![Value::record([("DeviceType", Value::Uint32(*ty))])]),
-                    Ask::Get("DeviceType") => Ok(vec![Value::Uint32(*ty).into_variant()]),
-                    _ => Err(Fault::unknown()),
+            bus.serve(dev_path, NM_WIRELESS_IFACE, "", move |req| match req.ask {
+                Ask::GetAll => {
+                    let s = lock(&st);
+                    let Some((_, active_ap, aps)) = s.devices.get(&p) else {
+                        return Err(Fault::unknown());
+                    };
+                    let ap_vals = aps.iter().map(|a| Value::Path(a.as_str().into())).collect();
+                    Ok(vec![Value::record([
+                        ("ActiveAccessPoint", Value::Path(active_ap.as_str().into())),
+                        ("AccessPoints", Value::array("o", ap_vals)),
+                    ])])
                 }
+                Ask::Method("RequestScan", _) => {
+                    sc.fetch_add(1, Ordering::SeqCst);
+                    Ok(Vec::new())
+                }
+                _ => Err(Fault::unknown()),
             })
             .unwrap(),
         );
-        if lock(state).devices.get(&dev_path).map(|d| d.0) == Some(NM_DEVICE_TYPE_WIFI) {
-            let st = Arc::clone(state);
-            let sc = Arc::clone(scans);
-            let p: String = dev_path.as_str().into();
-            served.push(
-                bus.serve(&dev_path, NM_WIRELESS_IFACE, "", move |req| match req.ask {
-                    Ask::GetAll => {
-                        let s = lock(&st);
-                        let Some((_, active_ap, aps)) = s.devices.get(&p) else {
-                            return Err(Fault::unknown());
-                        };
-                        let ap_vals = aps.iter().map(|a| Value::Path(a.as_str().into())).collect();
-                        Ok(vec![Value::record([
-                            ("ActiveAccessPoint", Value::Path(active_ap.as_str().into())),
-                            ("AccessPoints", Value::array("o", ap_vals)),
-                        ])])
-                    }
-                    Ask::Method("RequestScan", _) => {
-                        sc.fetch_add(1, Ordering::SeqCst);
-                        Ok(Vec::new())
-                    }
-                    _ => Err(Fault::unknown()),
-                })
-                .unwrap(),
-            );
-        }
     }
 }
 

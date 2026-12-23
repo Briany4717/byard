@@ -1,0 +1,118 @@
+//! What the services cost while nothing changes: no wake, and no thread
+//! (RFC-0083 §11).
+
+use std::time::Duration;
+
+use byard_project::desktop::DesktopConfig;
+use tokio::net::UnixListener;
+
+use crate::paths::tests::Scratch;
+use crate::testing::{Items, alone, field, open, soon, text};
+use crate::{Clock, Commands, Files, Processes, Sockets};
+
+/// How often a thread of this process has gone to sleep by itself, which is how
+/// often one has been woken, and how many there are.
+fn threads() -> (u64, usize) {
+    let mut slept = 0;
+    let mut count = 0;
+    for thread in std::fs::read_dir("/proc/self/task").unwrap() {
+        let status = std::fs::read_to_string(thread.unwrap().path().join("status")).unwrap();
+        let times = status
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
+        slept += times.unwrap().trim().parse::<u64>().unwrap();
+        count += 1;
+    }
+    (slept, count)
+}
+
+/// Every way to follow something, each with its first value read.
+async fn everything(scratch: &Scratch, daemon: &UnixListener) -> Vec<Items> {
+    let config = DesktopConfig {
+        programs: vec!["sh".into()],
+        read: vec!["*".into()],
+        sockets: vec!["*.sock".into()],
+        ..DesktopConfig::default()
+    };
+    let files = Files::new(&config, &scratch.0);
+    let processes = Processes::new(&config, &scratch.0);
+    let sockets = Sockets::new(&config, &scratch.0);
+    let commands = Commands::new(&format!("byard-rest-{}", std::process::id()));
+    let command = |script| {
+        let words = ["sh", "-c", script].map(text);
+        vec![byard_core::bridge::HostValue::List(words.into())]
+    };
+    let mut all = vec![
+        open(&Clock::default(), "day", Vec::new()),
+        open(&files, "text", vec![text("note")]),
+        open(&files, "json", vec![text("bar.json")]),
+        open(&files, "dir", vec![text(".")]),
+        open(&commands, "status", Vec::new()),
+        open(&processes, "lines", command("echo one; exec sleep 1000")),
+        open(&processes, "lastLine", command("echo one; exec sleep 1000")),
+        open(&sockets, "lines", vec![text("d.sock")]),
+    ];
+    let serving = async {
+        let (mut caller, _) = daemon.accept().await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut caller, b"one\n")
+            .await
+            .unwrap();
+        // Kept open for as long as the test runs.
+        std::mem::forget(caller);
+    };
+    let reading = async {
+        for items in &mut all {
+            items.next().await.unwrap().unwrap();
+        }
+    };
+    soon("the daemon", async { tokio::join!(serving, reading) }).await;
+    let mut on = open(&commands, "on", vec![text("x")]);
+    assert!(on.is_quiet().await);
+    let ready = open(&commands, "status", Vec::new()).next().await;
+    assert_eq!(*field(&ready.unwrap().unwrap(), "state"), text("ready"));
+    all.push(on);
+    all
+}
+
+#[test]
+fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
+    const WORKERS: usize = 2;
+
+    if !alone("rest::nothing_wakes_while_nothing_changes_and_no_service_has_a_thread") {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(WORKERS)
+        // Files are looked at on threads that end when there is nothing to
+        // look at, which is long in a test.
+        .thread_keep_alive(Duration::from_millis(10))
+        .enable_all()
+        .build()
+        .unwrap();
+    let scratch = Scratch::new("rest");
+    scratch.file("note", "one");
+    scratch.file("bar.json", "1");
+    let _everything = runtime.block_on(async {
+        let daemon = UnixListener::bind(scratch.0.join("d.sock")).unwrap();
+        everything(&scratch, &daemon).await
+    });
+    // The harness has one thread and this test another.
+    let limit = std::time::Instant::now() + crate::testing::LIMIT;
+    let mut before = threads();
+    loop {
+        // What is measured is this pause: a wake a second would show in it.
+        std::thread::sleep(Duration::from_secs(3));
+        let after = threads();
+        // The pause itself is one.
+        if after.1 == WORKERS + 2 && after.0 == before.0 + 1 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < limit,
+            "{} wakes in 3 s, {} threads",
+            after.0 - before.0 - 1,
+            after.1
+        );
+        before = after;
+    }
+}

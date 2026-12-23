@@ -13,7 +13,7 @@ rust-version.workspace = true
 # One feature per service (RFC-0083 §2), so a program carries the ones it uses.
 default = ["clock", "commands", "files", "processes", "sockets"]
 clock = []
-commands = []
+commands = ["dep:byard-compiler", "dep:byard-shared", "dep:serde"]
 files = []
 processes = []
 sockets = []
@@ -26,8 +26,14 @@ byard-core.workspace = true
 byard-macro.workspace = true
 # `[desktop]` as `byard.toml` writes it, and what `App::with` takes.
 byard-project.workspace = true
+# The nearest name, for a command that is not there.
+byard-compiler = { workspace = true, optional = true }
+# The directory only this user can enter, and who is at the other end of a
+# socket.
+byard-shared = { workspace = true, optional = true }
 # The local time, as `now()` gives it. Already in the tree (byard-compiler).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
 # On Unix without `process`, `signal` and `fs`: they start a signal driver with
 # the runtime of every program that links this crate.

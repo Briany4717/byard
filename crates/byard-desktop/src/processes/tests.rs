@@ -3,7 +3,7 @@ use rustix::process::{Pid, test_kill_process};
 
 use super::*;
 use crate::paths::tests::Scratch;
-use crate::testing::{Items, LIMIT, alone, call, kind, open, text};
+use crate::testing::{Items, LIMIT, alone, call, field, kind, open, text};
 
 fn processes(allow: &[&str]) -> Processes {
     let config = DesktopConfig {
@@ -28,10 +28,6 @@ fn with(script: &str, options: Vec<(&str, HostValue)>) -> Vec<HostValue> {
         words(&["sh", "-c", script]),
         HostValue::Record(options.collect()),
     ]
-}
-
-fn field<'a>(value: &'a HostValue, name: &str) -> &'a HostValue {
-    value.field(name).unwrap_or(&HostValue::Unit)
 }
 
 async fn line(items: &mut Items) -> String {

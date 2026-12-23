@@ -57,6 +57,17 @@ impl Items {
             }
         }
     }
+
+    /// Has the stream begin, and whether it has nothing to say yet.
+    pub async fn is_quiet(&mut self) -> bool {
+        let look = tokio::time::timeout(Duration::from_millis(1), next_item(&mut self.0));
+        look.await.is_err()
+    }
+}
+
+/// The field `name` of `value`, or nothing.
+pub(crate) fn field<'a>(value: &'a HostValue, name: &str) -> &'a HostValue {
+    value.field(name).unwrap_or(&HostValue::Unit)
 }
 
 /// The `kind` of an error.

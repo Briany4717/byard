@@ -720,12 +720,15 @@ dependencies = [
 name = "byard-desktop"
 version = "0.2.0-beta.1"
 dependencies = [
+ "byard-compiler",
  "byard-core",
  "byard-macro",
  "byard-project",
+ "byard-shared",
  "chrono",
  "notify",
  "rustix 1.1.4",
+ "serde",
  "serde_json",
  "tokio",
  "windows",

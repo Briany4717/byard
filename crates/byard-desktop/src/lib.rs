@@ -18,6 +18,16 @@
 extern crate byard_core as byard;
 
 mod error;
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "clock",
+    feature = "commands",
+    feature = "files",
+    feature = "processes",
+    feature = "sockets"
+))]
+mod rest;
 mod shared;
 mod status;
 #[cfg(test)]
@@ -32,6 +42,8 @@ mod paths;
 
 #[cfg(feature = "clock")]
 mod clock;
+#[cfg(feature = "commands")]
+mod commands;
 #[cfg(feature = "files")]
 mod files;
 #[cfg(feature = "processes")]
@@ -41,6 +53,8 @@ mod sockets;
 
 #[cfg(feature = "clock")]
 pub use clock::Clock;
+#[cfg(feature = "commands")]
+pub use commands::{Command, Commands, Instance, call};
 pub use error::ServiceError;
 #[cfg(feature = "files")]
 pub use files::{Entry, Files, JsonFile};

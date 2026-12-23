@@ -267,3 +267,28 @@ fn is_the_main_process_of_a_unit() -> bool {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_is_run_and_only_when_it_is_allowed() {
+    use crate::testing::{call, field, kind, text};
+    use byard_core::bridge::HostValue;
+
+    let config = DesktopConfig {
+        programs: vec!["cmd".into()],
+        ..DesktopConfig::default()
+    };
+    let processes = Processes::new(&config, std::path::Path::new("C:\\"));
+    let command = |words: &[&str]| vec![HostValue::List(words.iter().map(|w| text(w)).collect())];
+    let output = call(
+        &processes,
+        "run",
+        command(&["cmd", "/C", "echo hi& exit 3"]),
+    )
+    .await;
+    let output = output.unwrap();
+    assert_eq!(*field(&output, "code"), HostValue::Int(3));
+    assert_eq!(*field(&output, "stdout"), text("hi\r\n"));
+    let denied = call(&processes, "run", command(&["whoami"])).await;
+    assert_eq!(kind(&denied.unwrap_err()), "denied");
+}

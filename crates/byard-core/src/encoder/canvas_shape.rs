@@ -592,4 +592,67 @@ mod tests {
         let li = CanvasShapeInstance::new(&l, 0.25);
         assert!(li.rect[0] <= 8.0 && li.rect[0] + li.rect[2] >= 92.0);
     }
+
+    /// RFC-0084: the pipeline's source, as the device is given it, parses and
+    /// validates. A WGSL mistake otherwise surfaces only when a pipeline is
+    /// built on a real adapter, which a headless test run never does.
+    #[test]
+    fn the_canvas_shader_validates() {
+        let source = format!(
+            "{}\n{}\n{}",
+            super::super::clip_block(),
+            include_str!("gradient.wgsl"),
+            include_str!("canvas_shape.wgsl")
+        );
+        let module = match naga::front::wgsl::parse_str(&source) {
+            Ok(m) => m,
+            Err(e) => panic!("{}", e.emit_to_string(&source)),
+        };
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        if let Err(e) = validator.validate(&module) {
+            panic!("{}", e.emit_to_string(&source));
+        }
+    }
+
+    /// CPU twin of the WGSL `smin_circular` (RFC-0084 §3).
+    fn smin_circular(a: f32, b: f32, k: f32) -> f32 {
+        let reach_a = (k - a).max(0.0);
+        let reach_b = (k - b).max(0.0);
+        a.min(b).max(k) - reach_a.hypot(reach_b)
+    }
+
+    /// RFC-0084 §3: two members further than `k` from each other's surface
+    /// keep their own edges; where both are near, the union is filled in by
+    /// an arc of radius `k`.
+    #[test]
+    fn the_circular_union_is_exact_away_from_the_crease() {
+        let k = 12.0;
+        for (a, b) in [(-5.0, 20.0), (15.0, 3.0), (30.0, 40.0), (0.0, 12.0)] {
+            assert!(
+                (smin_circular(a, b, k) - f32::min(a, b)).abs() < 1e-5,
+                "({a}, {b}) is not near both surfaces and keeps the plain union"
+            );
+        }
+        // Two perpendicular half-planes meeting at a corner: on the corner's
+        // diagonal, at distance `k` from both, the arc's centre sits, so the
+        // union's surface passes `k` from there, at `(√2 − 1) k` from the
+        // sharp corner.
+        let d = k * (std::f32::consts::SQRT_2 - 1.0);
+        let along = d / std::f32::consts::SQRT_2;
+        assert!(smin_circular(along, along, k).abs() < 1e-3);
+        // The union never pulls a surface inward, and a point inside two
+        // members is inside their union.
+        for (a, b) in [
+            (1.0, 2.0),
+            (4.0, 9.0),
+            (0.5, 0.5),
+            (-20.0, -3.0),
+            (0.0, -6.0),
+        ] {
+            assert!(smin_circular(a, b, k) <= f32::min(a, b) + 1e-6);
+        }
+    }
 }

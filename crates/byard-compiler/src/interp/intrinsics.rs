@@ -936,6 +936,11 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
         }
         props.insert("focused", pnt(PropType::Bool));
         props.insert("disabled", pnt(PropType::Bool));
+        // RFC-0084: the fillet radius this container joins its children's
+        // backgrounds with. Paint-class, like `radius`: the children are laid
+        // out exactly as they would be unfused, and a `fuse` that animates
+        // never marks the layout tree.
+        props.insert("fuse", pnt(PropType::Float));
         // RFC-0017: a child of an `Overlay` may carry an `anchor` placing it
         // within the viewport. Harmless outside an overlay (no-op in normal
         // flow), so it lives on every container rather than a special case.

@@ -20,6 +20,7 @@ mod font_family_readback;
 mod frame_budget;
 mod frame_texture_readback;
 mod fringe_readback;
+mod fused_elements_readback;
 mod gradient_kinds_readback;
 mod group_opacity_example_readback;
 mod group_opacity_readback;

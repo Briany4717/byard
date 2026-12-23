@@ -101,13 +101,17 @@ const KIND_CIRCLE: u32 = 1u;
 const KIND_LINE: u32 = 2u;
 const KIND_RECT: u32 = 3u;
 const KIND_NGON: u32 = 4u;
+const KIND_BOX: u32 = 5u;
 
 const GROUP_NONE: u32 = 0u;
 const GROUP_FUSE: u32 = 1u;
 const GROUP_MORPH: u32 = 2u;
+const GROUP_FUSE_ALIKE: u32 = 3u;
 // RFC-0031 §S5: a literal bound, so the loop unrolls and the per-fragment cost
 // is provable rather than data-dependent.
 const MAX_GROUP_MEMBERS: u32 = 8u;
+// RFC-0084 §4: the fused-element cap, also a literal so the loops unroll.
+const MAX_FUSED_ELEMENTS: u32 = 16u;
 
 const CAP_BUTT: u32 = 0u;
 const CAP_ROUND: u32 = 1u;
@@ -210,6 +214,35 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: f32, n: f32) -> f32 {
     // the corner arc and leaves the straight edges untouched.
     let lp = lp_norm(corner, n);
     return (inner + lp.x - rc) / lp.y;
+}
+
+/// The rounded-box field with four corner radii `[top_left, top_right,
+/// bottom_right, bottom_left]`, the same field the box pipelines draw an
+/// element's background with (RFC-0084 §2: a fused element keeps the corners
+/// it would have had unfused). Each radius is clamped to half the box, as
+/// there, because past that the field folds in on itself.
+fn sd_rounded_box4(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, n: f32) -> f32 {
+    var rc = r.x;
+    if (p.x > 0.0 && p.y < 0.0) { rc = r.y; }
+    if (p.x > 0.0 && p.y > 0.0) { rc = r.z; }
+    if (p.x < 0.0 && p.y > 0.0) { rc = r.w; }
+    rc = clamp(rc, 0.0, min(b.x, b.y));
+    let q = abs(p) - b + vec2<f32>(rc);
+    let corner = max(q, vec2<f32>(0.0));
+    let inner = min(max(q.x, q.y), 0.0);
+    if (n == 2.0) {
+        return inner + length(corner) - rc;
+    }
+    let lp = lp_norm(corner, n);
+    return (inner + lp.x - rc) / lp.y;
+}
+
+/// A box shape (`KIND_BOX`): `params0 = (x, y, w, h)`, `params1` the four
+/// radii, at corner exponent `n`.
+fn sd_box_shape(p: vec2<f32>, params0: vec4<f32>, params1: vec4<f32>, n: f32) -> f32 {
+    let half_size = max(params0.zw * 0.5, vec2<f32>(0.0));
+    let center = params0.xy + half_size;
+    return sd_rounded_box4(p - center, half_size, params1, n);
 }
 
 // Per-fragment shape evaluation: signed stroke distance (< 0 inside the
@@ -360,6 +393,16 @@ fn eval_shape(p: vec2<f32>, kind: u32, cap: u32, half_w: f32,
         out.fill = sd_ngon;
         // Dashes along an ngon perimeter are not defined in v1, as for rects:
         // `t` stays 0 and the dash mask reads that as a solid stroke.
+        return out;
+    }
+
+    if (kind == KIND_BOX) {
+        // RFC-0084 §2. The corner profile lives in a record's `misc`, which
+        // this function does not see, so a box evaluated here is circular;
+        // the fused-element path reads the profile itself.
+        let sd = sd_box_shape(p, params0, params1, 2.0);
+        out.stroke = abs(sd) - half_w;
+        out.fill = sd;
         return out;
     }
 
@@ -564,6 +607,86 @@ fn resolve(in: VertexOutput, kind: u32, cap: u32, half_w: f32) -> Resolved {
     return out;
 }
 
+/// Circular smooth minimum (RFC-0084 §3): where both fields are within `k`
+/// of zero, the union's boundary is an arc of radius exactly `k`, tangent to
+/// both surfaces, and elsewhere it is the plain minimum. That makes `fuse: 24`
+/// a measurement, the radius of the crease, rather than a strength, and it
+/// leaves every edge further than `k` from another member exactly where its
+/// box puts it.
+fn smin_circular(a: f32, b: f32, k: f32) -> f32 {
+    return max(k, min(a, b)) - length(max(vec2<f32>(k) - vec2<f32>(a, b), vec2<f32>(0.0)));
+}
+
+/// Whether two members have the same fill, and so fuse (RFC-0084 §3). Exact
+/// up to rounding, because a colour that is nearly another is a different
+/// colour on purpose or an animation between two, and neither should merge.
+fn same_fill(a: vec4<f32>, b: vec4<f32>) -> bool {
+    return all(abs(a - b) < vec4<f32>(1e-4));
+}
+
+/// One fused member's field at `p`, with its own corner profile.
+fn fused_member(rec: ShapeRecord, p: vec2<f32>) -> f32 {
+    let n = 2.0 + clamp(rec.misc.w, 0.0, 1.0) * 4.0;
+    return sd_box_shape(p, rec.params0, rec.params1, n);
+}
+
+/// The colour of a group of fused elements at this fragment, straight alpha
+/// (RFC-0084 §3).
+///
+/// Each colour's members are one body: the circular union of their boxes.
+/// Bodies of different colours never blend; they are composited over one
+/// another in the order of each colour's first member, so the first panel
+/// written is the one the others sit on. A body's outline is the border its
+/// first member carries, drawn inside the body's edge as an element's border
+/// is drawn inside its box, so a fused panel and an unfused one of the same
+/// border look the same where they are not joined.
+fn fuse_alike(in: VertexOutput, aa: f32) -> vec4<f32> {
+    let first = u32(in.group.z + 0.5);
+    let count = min(u32(in.group.w + 0.5), MAX_FUSED_ELEMENTS);
+    let k = max(in.group.y, 1e-4);
+    var d: array<f32, 16>;
+    for (var i = 0u; i < MAX_FUSED_ELEMENTS; i = i + 1u) {
+        if (i >= count) { break; }
+        d[i] = fused_member(shape_records[first + i], in.world_pos);
+    }
+    var acc = vec4<f32>(0.0);
+    for (var i = 0u; i < MAX_FUSED_ELEMENTS; i = i + 1u) {
+        if (i >= count) { break; }
+        let lead = shape_records[first + i];
+        var leads = true;
+        for (var j = 0u; j < MAX_FUSED_ELEMENTS; j = j + 1u) {
+            if (j >= i) { break; }
+            if (same_fill(shape_records[first + j].fill_color, lead.fill_color)) {
+                leads = false;
+                break;
+            }
+        }
+        if (!leads) { continue; }
+        var body = d[i];
+        for (var j = 0u; j < MAX_FUSED_ELEMENTS; j = j + 1u) {
+            if (j >= count) { break; }
+            if (j > i && same_fill(shape_records[first + j].fill_color, lead.fill_color)) {
+                body = smin_circular(body, d[j], k);
+            }
+        }
+        let fill_cov = 1.0 - smoothstep(0.0, aa, body);
+        if (fill_cov <= 0.0) { continue; }
+        let bw = max(lead.misc.z, 0.0);
+        var rgb = lead.fill_color.rgb;
+        if (bw > 0.0 && lead.stroke_color.a > 0.0) {
+            let ring = abs(body + bw * 0.5) - bw * 0.5;
+            let ring_cov = (1.0 - smoothstep(0.0, aa, ring)) * lead.stroke_color.a;
+            rgb = mix(rgb, lead.stroke_color.rgb, ring_cov);
+        }
+        let a = fill_cov * max(lead.fill_color.a, select(0.0, lead.stroke_color.a, bw > 0.0));
+        acc = vec4<f32>(rgb * a, a) + acc * (1.0 - a);
+    }
+    if (acc.a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(acc.rgb / acc.a, acc.a);
+}
+
 /// The ramp parameter for a **conic gradient on an `arc`**: the fragment's
 /// angle measured within the arc's *own* sweep, so `t = 0` at the arc's first
 /// end and `t = 1` at its last (RFC-0035 §"Canvas arc strokes").
@@ -654,6 +777,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let half_w = stroke_width * 0.5;
     let half_w_eff = max(half_w, aa);
     let thin_alpha = clamp(half_w / half_w_eff, 0.0, 1.0);
+
+    // RFC-0084: a group of fused elements paints its bodies itself, each
+    // with its own colour and outline, so it takes none of the single-shape
+    // composite below.
+    if (u32(in.group.x + 0.5) == GROUP_FUSE_ALIKE) {
+        let fused = fuse_alike(in, aa);
+        if (fused.a <= 0.001) {
+            discard;
+        }
+        return byard_out(vec4<f32>(fused.rgb, fused.a * opacity * clip_coverage(in.position.xy)));
+    }
 
     let d = resolve(in, kind, cap, half_w_eff);
     // RFC-0035 §"Canvas arc strokes": the stroke's colour, from a gradient if

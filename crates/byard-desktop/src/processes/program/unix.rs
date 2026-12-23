@@ -15,6 +15,7 @@ use tokio::runtime::Handle;
 
 use super::guard::Guard;
 use super::{GRACE, Program, Start};
+use crate::shared::spawn;
 
 pub(in crate::processes) type Read = pipe::Receiver;
 pub(in crate::processes) type Write = pipe::Sender;
@@ -95,7 +96,7 @@ pub(in crate::processes) fn launch(start: Start<'_>) -> io::Result<()> {
     let mut leader = Leader::new(child)?;
     // Somebody has to take note of its end for as long as the shell runs. After
     // that the system does.
-    tokio::spawn(async move {
+    spawn(async move {
         if let Some((mut to, text)) = stdin {
             let _ = to.write_all(text.as_bytes()).await;
         }

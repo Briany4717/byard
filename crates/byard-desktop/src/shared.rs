@@ -7,14 +7,23 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use byard_core::bridge::{Stream, feed};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 /// How long a source goes on after its last reader.
 pub(crate) const LINGER: Duration = Duration::from_secs(5);
+
+/// Runs `work` on the pool. In a box, because a program carries all that a task
+/// is made of again for each kind of task it starts, and each source is a kind.
+pub(crate) fn spawn(work: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
+    let work: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(work);
+    tokio::spawn(work)
+}
 
 /// The sources that run, by what they tell of.
 type Live<K, T> = Mutex<HashMap<Arc<K>, Arc<watch::Sender<Option<T>>>>>;
@@ -60,7 +69,7 @@ where
         live.insert(Arc::clone(&key), Arc::clone(&said));
         let work = work(Say(Arc::clone(&said)));
         let all = Arc::clone(&self.live);
-        tokio::spawn(async move {
+        spawn(async move {
             let unread = unread(&all, &key, &said);
             let mut unread = std::pin::pin!(unread);
             tokio::select! {

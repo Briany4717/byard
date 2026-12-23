@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use rustix::process::Pid;
 
 use super::GRACE;
-use crate::shared::LINGER;
+use crate::shared::{LINGER, spawn};
 
 /// Reads `+group` and `-group`, and at the end of its input asks the groups it
 /// has to end, waits, and makes them. A shell script, because every system has
@@ -83,7 +83,7 @@ impl Guard {
         // The next one comes soon when a view asks for it on a timer.
         let turn = state.turn;
         let guard = Arc::clone(self);
-        tokio::spawn(async move {
+        spawn(async move {
             tokio::time::sleep(LINGER).await;
             let post = {
                 let mut state = guard.lock();

@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 
 use super::{Names, Readers, forget, lock, note, tell};
+use crate::shared::spawn;
 
 /// What happens to a name in a directory: it is made, goes, or is written by
 /// another way than the file that was there. A file written in place is told
@@ -48,7 +49,7 @@ impl System {
             places: HashMap::new(),
             reader: None,
         }));
-        let reader = tokio::spawn(read(inotify, Arc::downgrade(&system)));
+        let reader = spawn(read(inotify, Arc::downgrade(&system)));
         lock(&system).reader = Some(reader.abort_handle());
         Ok(system)
     }

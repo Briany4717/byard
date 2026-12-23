@@ -24,10 +24,7 @@ mod contracts;
 pub mod http;
 #[cfg(feature = "json")]
 pub mod json;
-#[cfg(any(
-    all(unix, not(target_os = "macos"), feature = "notifications"),
-    all(test, unix, feature = "notifications")
-))]
+#[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 mod linux_portal;
 #[cfg(feature = "storage")]
 pub mod store;

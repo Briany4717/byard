@@ -170,6 +170,7 @@ version = "0.2.0-beta.1"
 dependencies = [
  "arc-swap",
  "bumpalo",
+ "byard-dbus",
  "byard-shared",
  "bytemuck",
  "bytes",

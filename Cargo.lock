@@ -683,6 +683,7 @@ dependencies = [
  "arc-swap",
  "ash",
  "bumpalo",
+ "byard-dbus",
  "byard-shared",
  "byard-test-gpu",
  "bytemuck",

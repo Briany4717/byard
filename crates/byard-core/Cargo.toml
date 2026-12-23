@@ -100,7 +100,7 @@ telemetry = []
 # `tokio::time::sleep` panics without a reactor), so this is default-on; a
 # headless or embedded build drops it and gets the original compute-only
 # runtime back with no networking or timer code compiled in.
-runtime-io = ["tokio/net", "tokio/time", "tokio/macros"]
+runtime-io = ["tokio/net", "tokio/time", "tokio/macros", "dep:byard-dbus"]
 # RFC-0029 O3: `Json`, and the `.json` field on an `Http` response.
 json = ["dep:serde_json"]
 # RFC-0029 O2: the first-party `Http` capability. Requires `runtime-io` (a
@@ -118,7 +118,7 @@ storage = ["dep:directories", "runtime-io", "json"]
 # feature, and `byard-cli` always does.
 dialogs = ["dep:rfd", "runtime-io"]
 # RFC-0073 §5: the XDG notification portal client of the `System` capability
-# (a small D-Bus client over the session bus, Linux and the BSDs). Opt-in, so
+# (over the program's session bus connection, Linux and the BSDs). Opt-in, so
 # an app that never posts a notification links none of it; off, `notify`
 # answers `err unsupported` unless a host hands the capability a bridge of its
 # own. Turned on by the `byard` facade's `system` feature and by `byard-cli`.
@@ -136,6 +136,15 @@ external-textures = [
     "dep:libc",
     "dep:windows",
 ]
+
+# RFC-0083 §10: the program's connection to the session bus. `System` shows a
+# file in the file manager and posts notifications over it. Empty on macOS and
+# Windows, so not asked for there.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+byard-dbus = { workspace = true, optional = true }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+byard-dbus = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.4", optional = true }

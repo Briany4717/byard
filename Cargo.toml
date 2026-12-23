@@ -142,17 +142,16 @@ missing_errors_doc      = "allow"
 [profile.dev.package."*"]
 opt-level = 2
 
-# Optimize the interpreter as one unit so LLVM can share code across the
-# expression and collection paths linked into each application.
-[profile.release.package.byard-compiler]
+# A program that ships is optimized as a whole: every crate is one unit, and the
+# linker sees all of them at once, drops what nothing reaches and inlines
+# across them. Aura Weather is 18% smaller for it, and takes a minute or two more
+# to build. One unit per crate is smaller than sixteen, and links faster too.
+[profile.release]
+lto = "fat"
 codegen-units = 1
 
-# On Linux it is in every app whose theme follows the system. As one unit it is
-# 22 KB smaller there; for size and not speed it would be 4 KB less.
-[profile.release.package.byard-dbus]
-codegen-units = 1
-
-# The services share what tasks, streams and errors are made of. As one unit that
-# is there once, and a shell with all of them is 355 KB smaller.
-[profile.release.package.byard-desktop]
-codegen-units = 1
+# A benchmark is compared with the same one at another commit, never with a
+# program that ships, so it does without: there are eight of them to link.
+[profile.bench]
+lto = false
+codegen-units = 16

@@ -8,6 +8,20 @@ with a copy of its project, so it runs where neither the sources nor the Byard t
 This is for an app with a Rust half, one that has a program of its own. See
 [the App](rust-app.md). A project that only runs under `byard dev` has no executable to ship.
 
+## A smaller program
+
+Put this in the app's `Cargo.toml`, or in the workspace's if it is part of one:
+
+```toml
+[profile.release]
+lto = "fat"
+codegen-units = 1
+```
+
+It has Rust optimize the program as a whole and leave out what nothing reaches. The Aura Weather
+example is 18% smaller for it, and a release build takes a minute or two more. `cargo run`
+and `byard dev` are as fast as before. `byard build --aot` already does it.
+
 ## Bundling
 
 Build the app, then bundle it:

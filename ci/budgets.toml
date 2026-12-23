@@ -81,12 +81,19 @@ first_frame_ms = 3000
 # reads it with is what every other service of the desktop is made on. As one
 # codegen unit the crate is 22 KB less than it was. The new ceiling is that
 # measured size plus 1%, rounded up.
-# Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 26_030_000
+# Read by the `size` job in .github/workflows/ci.yml.
+#
+# Lowered from 26_030_000 on 2026-12-23: a release program is optimized as a
+# whole now, with `lto = "fat"` and one unit per crate. 25_965_136 to 21_282_288
+# bytes locally. The new ceiling is that measured size plus 1%, rounded up.
+aura_weather_stripped_bytes = 21_500_000
 
 # Bytes of the stripped release `web-shell`: 25_388_432 bytes on 2026-12-15,
-# plus 10%, rounded up. Read by the `budgets` job in .github/workflows/ci.yml.
-web_shell_stripped_bytes = 28_000_000
+# plus 10%, rounded up. Read by the `size` job in .github/workflows/ci.yml.
+#
+# Lowered from 28_000_000 on 2026-12-23, for the reason given above:
+# 26_697_208 to 21_898_264 bytes locally, and 1% over that, rounded up.
+web_shell_stripped_bytes = 22_120_000
 
 # Bytes of the stripped release `glowjar` (G17): 27_853_184 bytes on Linux
 # on 2026-12-19, plus 5%, rounded up. Its views are read beside it, so this
@@ -101,21 +108,19 @@ web_shell_stripped_bytes = 28_000_000
 # at `aura_weather_stripped_bytes`: 29_558_560 to 29_697_216 bytes locally. It
 # is 138_656 more and not 199_072 because Glowjar already had the client that
 # posts notifications, whose own D-Bus reader and writer went away. The new
-# ceiling is that measured size plus 1%, rounded up. Read by the `budgets` job
+# ceiling is that measured size plus 1%, rounded up. Read by the `size` job
 # in .github/workflows/ci.yml.
 #
-# Raised from 30_000_000 on 2026-12-23. Glowjar takes only what the services
-# of the desktop offer, and none of their code. But the compiler lets it share
-# a generic function with that crate, so the linker reads its object file and
-# keeps the tables of all its functions: 29_876_944 to 30_105_192 bytes
-# locally as the services were added. The new ceiling is 1% over that.
-glowjar_stripped_bytes = 30_350_000
+# Lowered from 30_350_000 on 2026-12-23, for the reason given above:
+# 30_104_464 to 24_540_168 bytes locally. The new ceiling is that measured size
+# plus 1%, rounded up.
+glowjar_stripped_bytes = 24_790_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of
 # `byard-compiler --bench language` (lexing, parsing, checking, formatting and
 # running a program) may get against the baseline before CI warns. Read by the
-# `budgets` job in ci.yml.
+# `benchmarks` job in ci.yml.
 regression_percent = 10
 
 [inventory]
@@ -297,7 +302,7 @@ off_frame_allocations = 0
 steady_frame_allocations = 0
 # Symbols of `byard_inspect` (the server and its protocol) in the unstripped
 # release `aura-weather`, which is built without the `inspect` feature. Read
-# by the `Binary size` step of the `budgets` job in .github/workflows/ci.yml.
+# by the `Binary size` step of the `size` job in .github/workflows/ci.yml.
 binary_symbols = 0
 # Percent of the frame budget a frame pays for a tool that watches telemetry
 # (RFC-0077 section 6): the meter's work on the thread that presents frames,
@@ -360,17 +365,13 @@ icons_rgba_bytes = 1_843_200
 #
 # Bytes they add to a stripped release program:
 # `crates/byard/examples/desktop` as it is, minus the same built with
-# `BYARD_PLAIN` set, which takes none. Read by the `budgets` job in
-# .github/workflows/ci.yml. 3_249_088 bytes on Linux on 2026-12-23, plus 5%,
+# `BYARD_PLAIN` set, which takes none. Read by the `size` job in
+# .github/workflows/ci.yml. 3_225_216 bytes on Linux on 2026-12-23, plus 5%,
 # rounded up.
-services_stripped_bytes = 3_420_000
+services_stripped_bytes = 3_390_000
 # Symbols of `byard_desktop` in the unstripped release `aura-weather`, which
 # names the crate nowhere: an app that does not ask for it links nothing of it.
 # An invariant, not a ratchet. Read by the same step.
-#
-# It counts code. A linker that drops a function may keep its unwind table, for
-# each object file it read, so one use of a crate can cost its size in tables
-# and add no symbol: `aura_weather_stripped_bytes` is what shows that.
 binary_symbols = 0
 # Times a minute that a thread wakes with something of every service followed
 # and nothing changing, and the threads there are beyond those there were

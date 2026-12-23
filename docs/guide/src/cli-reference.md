@@ -288,7 +288,8 @@ From a CLI built in a Byard checkout, run
 byard build --aot -o ./counter examples/aot_counter
 ```
 
-The first build compiles the window host with Cargo in release mode. Build
+The first build compiles the window host with Cargo in release mode. Every build optimizes
+the program as a whole, which makes it smaller and takes a minute or two. Build
 artifacts are cached in the checkout's `target/` directory. Set `CARGO_TARGET_DIR`
 to choose another Cargo compilation cache. The checkout used to build the CLI must
 remain available during compilation. The resulting executable can run without

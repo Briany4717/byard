@@ -1492,6 +1492,12 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         if self.multi {
+            // Before the program lowers, as below. There is no window to ask
+            // yet, and its first one is asked again when it is made.
+            if let Some(theme) = event_loop.system_theme() {
+                self.host
+                    .on_system_scheme(theme == winit::window::Theme::Dark);
+            }
             if let Err(e) = self.host.on_start(self.waker.clone()) {
                 self.fail(event_loop, e);
             }
@@ -1541,19 +1547,20 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             .current_monitor()
             .and_then(|m| m.refresh_rate_millihertz());
 
+        // The appearance the window opens in, for an app whose theme follows
+        // it, before its first frame. A platform that cannot say reports
+        // nothing.
+        if let Some(theme) = window.theme() {
+            self.host
+                .on_system_scheme(theme == winit::window::Theme::Dark);
+        }
+
         if let Err(e) = self
             .host
             .on_resume(&instance, surface, size, self.waker.clone())
         {
             self.fail(event_loop, e);
             return;
-        }
-
-        // The appearance the window opens in, for an app whose theme
-        // follows it. A platform that cannot say reports nothing.
-        if let Some(theme) = window.theme() {
-            self.host
-                .on_system_scheme(theme == winit::window::Theme::Dark);
         }
 
         if !self.views.is_empty() {

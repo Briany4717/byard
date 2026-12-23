@@ -597,6 +597,19 @@ impl App {
         program: Program,
         root_name: Option<String>,
     ) -> Result<(), ByardError> {
+        match self.prepare(program, root_name)? {
+            Some((launch, host)) => launch.run(host),
+            None => Ok(()),
+        }
+    }
+
+    /// Everything before a window: how to open it, and what runs in it. `None`
+    /// when a running instance of the app took this launch.
+    fn prepare(
+        self,
+        program: Program,
+        root_name: Option<String>,
+    ) -> Result<Option<(Launch, Host)>, ByardError> {
         let Program {
             views,
             theme,
@@ -619,7 +632,7 @@ impl App {
         let single_instance_lock = if single_instance {
             let raw_args: Vec<String> = std::env::args().skip(1).collect();
             match byard_platform::single_instance::claim(&window_id, &raw_args) {
-                byard_platform::single_instance::Claim::Forwarded => return Ok(()),
+                byard_platform::single_instance::Claim::Forwarded => return Ok(None),
                 byard_platform::single_instance::Claim::Primary(lock) => Some(lock),
             }
         } else {
@@ -685,8 +698,9 @@ impl App {
             initial_open: opens,
             pending_notification_clicks: click.into_iter().collect(),
             platform: self.platform,
+            system_dark: None,
         };
-        Launch {
+        let launch = Launch {
             title: self.title.clone(),
             window_id,
             size: (width, height),
@@ -697,8 +711,8 @@ impl App {
             views: self.views,
             #[cfg(feature = "system")]
             single_instance_lock,
-        }
-        .run(host)
+        };
+        Ok(Some((launch, host)))
     }
 
     /// Starts watching the project, and returns where its re-read program
@@ -1092,6 +1106,9 @@ struct Host {
     /// The platform-view presenter, when the app registered a platform view
     /// (RFC-0069 §2).
     platform: Option<Box<dyn byard_core::render::PlatformPresenter>>,
+    /// Whether the system is dark, when it has said so: the first frame is
+    /// drawn in it.
+    system_dark: Option<bool>,
 }
 
 impl PlatformHost for Host {
@@ -1406,6 +1423,7 @@ impl PlatformHost for Host {
     }
 
     fn on_system_scheme(&mut self, dark: bool) {
+        self.system_dark = Some(dark);
         self.push(
             byard_core::EventKind::SystemScheme,
             (0.0, 0.0),
@@ -1754,6 +1772,7 @@ impl Host {
         let faults = std::mem::take(&mut self.faults);
         let on_memory_pressure = self.on_memory_pressure.take();
         let shared = std::mem::take(&mut self.shared);
+        let system_dark = self.system_dark;
 
         let platform_channels =
             has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
@@ -1788,6 +1807,9 @@ impl Host {
             // against the ambient chain at lower time.
             if let Some(theme) = theme {
                 interp.set_theme(theme);
+            }
+            if let Some(dark) = system_dark {
+                interp.set_system_dark(dark);
             }
             // RFC-0077 §2: before lowering, so every element lowered is noted.
             #[cfg(feature = "inspect")]
@@ -2415,6 +2437,44 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("src/main.byd"), body).unwrap();
         dir
+    }
+
+    /// The first frame is in the system's scheme when the platform says it
+    /// before the window opens, and later changes arrive too.
+    #[test]
+    fn the_first_frame_is_in_the_scheme_the_system_has() {
+        let view = "View Main() {\n    inject Theme as t\n    \
+                    Text(t.dark ? \"dark\" : \"light\")\n}";
+        let dir = hot_project("first-scheme", view);
+        for (dark, said) in [(true, "dark"), (false, "light")] {
+            let mut program = load_program(&dir).unwrap();
+            program.theme.follows_system = true;
+            let app = App::new(&dir);
+            let (_, mut host) = app.prepare(program, None).unwrap().unwrap();
+            let (published, frames) = std::sync::mpsc::channel();
+            let waker = Arc::new(move || {
+                let _ = published.send(());
+            });
+            host.on_system_scheme(dark);
+            host.begin(Engine::without_surface().unwrap(), waker, (200.0, 100.0))
+                .unwrap();
+            let next = |host: &Host| {
+                let limit = std::time::Duration::from_secs(20);
+                loop {
+                    let main = byard_core::SurfaceId::MAIN;
+                    let engine = host.engine.as_ref().unwrap();
+                    if let Some(frame) = engine.latest_frame_for(main) {
+                        if let Some(text) = frame.texts().first() {
+                            return String::from(&*text.text);
+                        }
+                    }
+                    frames.recv_timeout(limit).unwrap();
+                }
+            };
+            assert_eq!(next(&host), said);
+            host.on_exit();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The app's logic runtime over `dir`, as `run` builds it, following a

@@ -1092,12 +1092,8 @@ impl Interpreter {
                 }
                 CoreKind::SystemScheme => {
                     consumed[i] = true;
-                    if let (true, Some(InputPayload::Bool(dark))) =
-                        (self.theme.follows_system, ev.payload.as_ref())
-                    {
-                        if self.theme_is_dark() != *dark {
-                            self.set_theme_dark(*dark);
-                        }
+                    if let Some(InputPayload::Bool(dark)) = ev.payload {
+                        self.set_system_dark(dark);
                     }
                 }
                 CoreKind::Open => {

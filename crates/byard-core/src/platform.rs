@@ -1600,8 +1600,9 @@ pub trait PlatformHost {
     ) {
     }
 
-    /// Called with the system's appearance (`true` ⇒ dark) when the window
-    /// opens and whenever it changes.
+    /// Called with the system's appearance (`true` ⇒ dark), when it is known,
+    /// before [`on_resume`](Self::on_resume) or [`on_start`](Self::on_start),
+    /// so that the first frame can be drawn in it, and whenever it changes.
     ///
     /// Defaults to a no-op.
     fn on_system_scheme(&mut self, _dark: bool) {}

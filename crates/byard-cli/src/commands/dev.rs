@@ -133,15 +133,12 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // the logic thread, so it crosses as an atomic.
     let hud_visible = Arc::new(AtomicBool::new(manifest.dev.hud));
 
-    let mut host = WinitHost::new(&title, 1280, 720)
-        .with_poll()
-        .with_system_bridge();
-    // The project's icon, if it names one: `byard dev` is the app's window too.
-    if let Some(icon) = manifest.icon.as_ref().and_then(|p| image::open(p).ok()) {
-        let icon = icon.to_rgba8();
-        let (w, h) = icon.dimensions();
-        host = host.with_icon(icon.into_raw(), w, h);
-    }
+    let host = with_project_icon(
+        WinitHost::new(&title, 1280, 720)
+            .with_poll()
+            .with_system_bridge(),
+        manifest.icon.as_deref(),
+    );
     let app = App {
         engine: None,
         project: manifest.name.clone(),
@@ -180,12 +177,24 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         title: title.clone(),
         namespace: manifest.name.clone(),
         system_bridge: None,
+        system_dark: None,
         inspect_entry: Some(manifest.entry_from_root()),
         inspect_source_dir: manifest.source_dir(),
         inspect: None,
         tap: ToolTap::default(),
     };
     run_app(app, &title, panels, host)
+}
+
+/// The window with the project's icon, if it names one: `byard dev` is the
+/// app's window too.
+fn with_project_icon(host: WinitHost, icon: Option<&Path>) -> WinitHost {
+    let Some(icon) = icon.and_then(|path| image::open(path).ok()) else {
+        return host;
+    };
+    let icon = icon.to_rgba8();
+    let (w, h) = icon.dimensions();
+    host.with_icon(icon.into_raw(), w, h)
 }
 
 /// Runs the dev runner's `app` on the backend this display server gives a
@@ -1293,6 +1302,9 @@ struct App {
     /// panels, handed over by the window host before the program starts
     /// (RFC-0073 §5).
     system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
+    /// Whether the system is dark, when it has said so: the first frame is
+    /// drawn in it.
+    system_dark: Option<bool>,
     /// The entry from the project's directory (`src/main.byd`), for the
     /// inspect server (RFC-0077), until it starts with the engine.
     inspect_entry: Option<String>,
@@ -1445,6 +1457,7 @@ impl App {
         let inspect_channel = engine.inspect_channel();
         self.start_inspect(&inspect_channel);
         let inspect_source_dir = self.inspect_source_dir.clone();
+        let system_dark = self.system_dark;
 
         engine.start_logic_from_view(move |_arena| {
             let (mut interp, tree, current_views) = if initial_views.is_empty() {
@@ -1454,6 +1467,9 @@ impl App {
                 interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 interp.set_dispatcher(dispatcher);
                 interp.set_theme(initial_theme);
+                if let Some(dark) = system_dark {
+                    interp.set_system_dark(dark);
+                }
                 if multi {
                     interp.enable_surfaces();
                     interp.set_default_window_title(&title);
@@ -1473,6 +1489,9 @@ impl App {
                 // to the view that asked for it (RFC-0022, RFC-0028 §3).
                 interp.set_dispatcher(dispatcher);
                 interp.set_theme(initial_theme);
+                if let Some(dark) = system_dark {
+                    interp.set_system_dark(dark);
+                }
                 interp.load_views(&initial_views);
                 if multi {
                     interp.enable_surfaces();
@@ -2391,6 +2410,7 @@ impl PlatformHost for App {
     }
 
     fn on_system_scheme(&mut self, dark: bool) {
+        self.system_dark = Some(dark);
         if let Some(engine) = &self.engine {
             engine.push_input(byard_core::platform::InputEvent {
                 surface: byard_core::SurfaceId::MAIN,

@@ -151,6 +151,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/incremental
     crates/byard-cli/examples/interaction_styles
     crates/byard-cli/examples/keyboard_focus
+    crates/byard-cli/examples/launcher
     crates/byard-cli/examples/layout_and_text
     crates/byard-cli/examples/layout_motion
     crates/byard-cli/examples/list_animations

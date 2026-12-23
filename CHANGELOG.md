@@ -12,6 +12,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Applications and desktop images (RFC-0083).** `Apps` follows installed desktop entries on Linux, searches them and launches a selected id or action. `Image` accepts themed icons and bounded pictures from desktop services. The new launcher example runs against the desktop or a scene.
+
 - **Shells with no Rust (RFC-0083).** The new `byard-desktop` crate has services a view injects like any controller: `Clock` (the local time, when it turns), `Files` (a text, a JSON file or a directory, now and whenever it changes, and writing one whole), `Processes` (a program's output, whole or line by line), `Sockets` (a daemon's answers) and `Commands` (what other programs ask of yours). A project names those it uses under `[desktop] services` in `byard.toml`, and what they may read, write, open and run under `[desktop.files]`, `[desktop.sockets]` and `[desktop.processes]`; a call outside those lists ends with `denied` before anything starts. A dependency has the ones its line gives it with `services = […]`. `ServiceNotDeclared` and `ServiceNameTaken` say what to write, in `byard check` and in the editor. Nothing is polled and no service has a thread, and a program a view started ends with it. See the guide's *Desktop services* and the `desk_bar` example.
 
 - **`byard run` and `byard call`.** `byard run` runs a project that has no Rust as a finished app: it follows its files, keeps what runs when an edit does not check, and is the only instance of the project (`--replace` takes the place of another). `byard call desk volume 5` calls a command of an app that is running and prints its answer.

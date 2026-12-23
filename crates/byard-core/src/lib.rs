@@ -634,3 +634,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod activation;

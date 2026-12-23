@@ -627,6 +627,10 @@ impl Shell {
         event_loop: &calloop::EventLoop<'static, Shell>,
         qh: QueueHandle<Shell>,
     ) {
+        let mut extensions = extensions;
+        if byard_core::activation::enabled() {
+            extensions.push(LaunchTokens);
+        }
         if extensions.is_empty() {
             return;
         }
@@ -668,6 +672,20 @@ impl Shell {
                 }
             }
         }
+    }
+}
+
+/// Asks for an activation token at each press, for what a service starts next.
+struct LaunchTokens;
+impl WaylandExtension for LaunchTokens {
+    fn input(&mut self, cx: &mut WaylandContext<'_>, surface: &SurfaceHandle<'_>) {
+        let reply = cx.activation_token(surface);
+        byard_core::activation::press(move || {
+            // On a worker of the pool that may block, as `take` asks.
+            let pool = tokio::runtime::Handle::try_current().ok()?;
+            let soon = async { tokio::time::timeout(Duration::from_millis(200), reply).await };
+            pool.block_on(soon).ok()?.ok()
+        });
     }
 }
 

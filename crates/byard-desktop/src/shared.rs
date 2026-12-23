@@ -106,6 +106,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<T: PartialEq> Say<T> {
+    /// The picture sources in this value have changed underneath it.
+    #[cfg(all(feature = "apps", target_os = "linux"))]
+    pub fn refresh(&self) {
+        self.0.send_modify(|_| {});
+    }
+
     /// Says `value`, unless it is what was said last.
     pub fn tell(&self, value: T) {
         self.0.send_if_modified(|said| {
@@ -119,6 +125,18 @@ impl<T: PartialEq> Say<T> {
 }
 
 impl<T: Send + Sync + 'static> Reader<T> {
+    #[cfg(all(feature = "apps", target_os = "linux"))]
+    pub async fn current(mut self) -> Result<T, crate::ServiceError>
+    where
+        T: Clone,
+    {
+        self.0
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|v| v.as_ref().cloned())
+            .ok_or_else(|| crate::ServiceError::refused("the source ended"))
+    }
     /// The value now, as `show` gives it, and again whenever it changes.
     pub fn each<U: Send + 'static>(
         self,

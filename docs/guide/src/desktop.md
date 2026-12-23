@@ -26,10 +26,11 @@ View Main() {
 ```
 
 That is a bar with a clock, and there is no Rust in it. `Clock` is a *service*: a controller that comes
-with Byard, in the `byard-desktop` crate, and that a project turns on by naming it. There are five:
+with Byard, in the `byard-desktop` crate, and that a project turns on by naming it. These are the available services.
 
 | Service | Gives a view |
 |---------|--------------|
+| [`Apps`](#apps) | Installed applications, search and launch |
 | [`Clock`](#clock) | The local time, when it turns |
 | [`Files`](#files) | Files and directories, now and whenever they change |
 | [`Processes`](#processes) | Programs, and what they write |
@@ -109,6 +110,61 @@ View Bar(s: Screen) {
 When two views do ask for the same thing they share one source: ten views that follow a file read it once
 for each change. The source is let go 5 seconds after the last of them stops, so closing a popup and
 opening it again starts nothing.
+
+## Apps
+
+Add `"Apps"` to `[desktop] services` to build a launcher. This gives the project permission to
+start any visible application and its advertised actions. Give that permission only to packages
+you trust. The [launcher example](https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/launcher)
+shows the installed applications, filters them as you type and opens one on a tap.
+
+```sh
+byard run crates/byard-cli/examples/launcher
+byard test crates/byard-cli/examples/launcher
+```
+
+`apps.list()` gives the whole list by name, then a new list after an install, edit or removal.
+Keep rows by `app.id`, including the `.desktop` suffix. A file in the user's applications
+directory overrides the same id in any system directory, even when it hides that application.
+Byard reads `$XDG_DATA_HOME/applications` first and then `applications` under each entry of
+`XDG_DATA_DIRS`. It uses the message locale for labels and `XDG_CURRENT_DESKTOP` for visibility.
+
+Use `apps.search(query, 12)` on each edit. The first matches start with the query, then come
+word prefixes, letters in order, and generic names and keywords. Ties favour applications this
+shell has used recently and often. Its history lives in
+`$XDG_DATA_HOME/byard/<project>/launches.json`, with a half-life of 30 days. Use
+`apps.find(app_id)` to look up a window by id or startup class. The sender chooses that id.
+A matching name and icon do not prove who sent a message claiming to be from your bank.
+
+`apps.launch(app.id)` starts the app. Pass an action id as the second argument to start an
+action. A missing row or action gives `gone`. The service uses D-Bus activation where available
+and otherwise expands the installed entry's arguments. Terminal applications need
+`xdg-terminal-exec`. In a systemd session the launcher uses `systemd-run --user --scope`.
+A successful launch says the request was accepted. An application can still fail to open.
+The Wayland host passes a recent input token when the compositor supplies one.
+
+### Icons and pictures
+
+Pass the source on the record directly to `Image`. You can also write
+`Image("icon:network-wireless-symbolic") #[width: 24, height: 24, color: t.ink100]`.
+The size is in logical pixels. On a double-density screen this requests 48 pixels.
+The color tints the opaque parts of a symbolic icon. Byard looks up PNG and SVG files in
+the selected theme, its parents and `hicolor`, then loose icons. Set `BYARD_ICON_THEME`
+to override the KDE or GTK settings files.
+
+The first request indexes the theme directories. Later requests, including misses, need no
+directory scan. While Apps is active, changes in watched application and icon directories or
+to existing KDE and GTK settings files invalidate the index. For a new settings file or a
+change made while Apps was closed, restart the shell or call
+`byard_desktop::clear_icons()` from Rust before the next frame. Size, scale and tint each
+have their own texture. Idle textures share the normal image cache budget.
+
+For pixels received from another program, keep a `byard_desktop::Picture` with the record
+and give the view its `source()`. `Picture::new` takes width, height, row stride in bytes,
+channel order and the bytes. It accepts RGB, RGBA and ARGB, up to 1,024 pixels per side and
+16 MiB of live picture data across all records. A bad header or a full store gives `None`.
+The last record releases the name. An image already being uploaded keeps its bytes until
+the upload finishes.
 
 ## Clock
 
@@ -401,6 +457,7 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 
 | | Linux | macOS | Windows |
 |-|-------|-------|---------|
+| `Apps` | Yes | Scenes only | Scenes only |
 | `Clock` | Hears that the clock was set and that the computer woke | Late after either, by what was left to wait | As macOS |
 | `Files`, `Processes` | Yes | Yes | Yes |
 | `Sockets` | Yes | Yes | `unsupported` |
@@ -408,4 +465,4 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `byard run --replace` | Yes | Yes | No |
 
 The [`desk_bar` example](https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/desk_bar)
-is a bar that uses four of the five, with its scene and its tests.
+is a bar that uses four services, with its scene and its tests.

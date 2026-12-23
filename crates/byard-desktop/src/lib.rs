@@ -17,6 +17,7 @@
 // is only the others' is not a mistake.
 #![cfg_attr(
     not(all(
+        feature = "apps",
         feature = "clock",
         feature = "commands",
         feature = "files",
@@ -48,20 +49,28 @@ mod status;
 #[cfg(test)]
 mod testing;
 
-#[cfg(all(unix, any(feature = "processes", feature = "commands")))]
+#[cfg(all(
+    unix,
+    any(feature = "apps", feature = "processes", feature = "commands")
+))]
 mod ending;
-#[cfg(any(feature = "processes", feature = "sockets"))]
+#[cfg(any(feature = "apps", feature = "processes", feature = "sockets"))]
 mod lines;
-#[cfg(any(feature = "files", feature = "processes", feature = "sockets"))]
+#[cfg(any(
+    feature = "icons",
+    feature = "files",
+    feature = "processes",
+    feature = "sockets"
+))]
 mod paths;
 
 #[cfg(feature = "clock")]
 mod clock;
 #[cfg(feature = "commands")]
 mod commands;
-#[cfg(feature = "files")]
+#[cfg(any(feature = "files", all(feature = "apps", target_os = "linux")))]
 mod files;
-#[cfg(feature = "processes")]
+#[cfg(any(feature = "processes", all(feature = "apps", target_os = "linux")))]
 mod processes;
 #[cfg(feature = "sockets")]
 mod sockets;
@@ -80,3 +89,16 @@ pub use services::{Desktop, Played, link, offered, services};
 #[cfg(feature = "sockets")]
 pub use sockets::Sockets;
 pub use status::{ServiceState, ServiceStatus};
+
+#[cfg(feature = "apps")]
+mod apps;
+#[cfg(feature = "apps")]
+pub use apps::{App, AppAction, Apps};
+#[cfg(feature = "icons")]
+mod xdg;
+
+#[cfg(feature = "icons")]
+mod icons;
+
+#[cfg(feature = "icons")]
+pub use icons::{Channels, Picture, clear_icons};

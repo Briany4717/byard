@@ -1,0 +1,65 @@
+// Start with the installed list. While typing, accept only the current query.
+type RowData = { id: Str, name: Str, icon: Str }
+
+View Main() {
+    inject Theme as t
+    inject Apps as apps
+    var query = ""
+    var installed: List<RowData> = []
+    var matches: List<RowData> = []
+    var problem = ""
+
+    let search = (asked: Str) => {
+        if asked == "" {
+            matches = installed
+        } else {
+            apps.search(asked, 12) ok hits => {
+                if query == asked { matches = hits as List<RowData> }
+            }
+        }
+    }
+    on mount => {
+        apps.list() each rows => {
+            installed = rows as List<RowData>
+            search(query)
+        }
+    }
+    on change(query) => search(query)
+
+    Column #[bg: 0xF1F3F5, p: 20, gap: 12, grow: 1] {
+        TextField #[
+            bind: query,
+            placeholder: "Search applications",
+            height: 44,
+            bg: 0xFFFFFF,
+            p: 12,
+        ]
+        when problem != "" { Text(problem) #[color: t.signal500] }
+        ScrollView #[grow: 1] {
+            Column #[gap: 4] {
+                for app in matches key app.id {
+                    Row #[
+                        align: center,
+                        gap: 12,
+                        p: 8,
+                        radius: t.radius1,
+                        a11y_role: button,
+                        a11y_label: app.name,
+                        tap => {
+                            problem = ""
+                            apps.launch(app.id) err e => problem = e.message
+                        },
+                    ] {
+                        on hover { overlay: t.ink100.alpha(0.06) }
+                        when app.icon != "" { Image(app.icon) #[
+                            width: 36,
+                            height: 36,
+                            color: t.ink100,
+                        ] }
+                        Text(app.name) #[typo: t.labelLg, color: t.ink100]
+                    }
+                }
+            }
+        }
+    }
+}

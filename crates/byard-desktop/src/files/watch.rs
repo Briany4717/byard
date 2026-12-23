@@ -26,13 +26,12 @@ mod system;
 
 use system::System;
 
-/// The one watcher of a service: made for the first watch, and gone with the
-/// last.
-#[derive(Default)]
-pub(super) struct Watcher(Mutex<Weak<Mutex<System>>>);
+/// One watcher for every service on this runtime, until the last watch goes.
+pub(crate) struct Watcher;
+type Running = HashMap<tokio::runtime::Id, Weak<Mutex<System>>>;
 
 /// What tells one source that something changed.
-pub(super) struct Watch {
+pub(crate) struct Watch {
     system: io::Result<Arc<Mutex<System>>>,
     /// Told of each change.
     told: Arc<Notify>,
@@ -77,8 +76,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Watcher {
     /// A watch on nothing yet. Called on the pool, where it runs.
-    pub fn watch(&self) -> Watch {
-        let mut running = lock(&self.0);
+    pub fn watch() -> Watch {
+        Self::listening(Arc::default())
+    }
+
+    pub(crate) fn listening(told: Arc<Notify>) -> Watch {
+        static ALL: std::sync::LazyLock<Mutex<Running>> = std::sync::LazyLock::new(Mutex::default);
+        let mut all = lock(&ALL);
+        all.retain(|_, weak| weak.strong_count() > 0);
+        let running = all
+            .entry(tokio::runtime::Handle::current().id())
+            .or_default();
         let system = match running.upgrade() {
             Some(system) => Ok(system),
             None => System::start(),
@@ -88,7 +96,7 @@ impl Watcher {
         }
         Watch {
             system,
-            told: Arc::default(),
+            told,
             places: HashMap::new(),
         }
     }
@@ -155,6 +163,18 @@ impl Watch {
         Ok(())
     }
 
+    /// Add a nested directory. Its parent already observes replacement.
+    #[cfg(all(feature = "apps", target_os = "linux"))]
+    pub(crate) fn inside(&mut self, dir: &std::path::Path) -> io::Result<()> {
+        let system = self
+            .system
+            .as_ref()
+            .map_err(|e| io::Error::from(e.kind()))?;
+        lock(system).add(dir, &Names::All, &self.told)?;
+        self.places.insert(dir.into(), Names::All);
+        Ok(())
+    }
+
     /// Returns when something changed since the last time it did.
     pub async fn changed(&self) {
         self.told.notified().await;
@@ -165,6 +185,9 @@ impl Drop for Watch {
     fn drop(&mut self) {
         if let Ok(system) = &self.system {
             let mut system = lock(system);
+            #[cfg(target_os = "linux")]
+            system.remove_matching(&self.told, |place| self.places.contains_key(place));
+            #[cfg(not(target_os = "linux"))]
             for place in self.places.keys() {
                 system.remove(place, &self.told);
             }

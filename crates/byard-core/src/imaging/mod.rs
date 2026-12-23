@@ -115,3 +115,20 @@ pub fn trim_pool() {
         d.pool().trim_all();
     }
 }
+
+pub mod source;
+
+pub(crate) async fn picture(key: String) -> (String, Result<DecodedImage, DecodeError>) {
+    let Some(decoder) = decoder::global() else {
+        return (key, Err(DecodeError::Unsupported));
+    };
+    let key = std::sync::Arc::new(key);
+    let result = decoder
+        .submit(decoder::Input::Picture(std::sync::Arc::clone(&key)))
+        .await;
+    // The worker releases its reference before sending the reply.
+    let Ok(key) = std::sync::Arc::try_unwrap(key) else {
+        unreachable!("the decoder has returned the key")
+    };
+    (key, result)
+}

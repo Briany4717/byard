@@ -11,23 +11,9 @@ use crate::paths::tests::Scratch;
 use crate::testing::{Items, alone, field, open, soon, text};
 use crate::{Clock, Commands, Files, Processes, Sockets};
 
-/// A ceiling of `[desktop]` in `ci/budgets.toml`.
-fn ceiling(key: &str) -> u64 {
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/budgets.toml");
-    let budgets = std::fs::read_to_string(file).unwrap();
-    let budgets: toml::Table = budgets.parse().unwrap();
-    let value = budgets["desktop"][key].as_integer().unwrap();
-    value.try_into().unwrap()
-}
+use crate::testing::ceiling;
 
-/// The memory of this process that is nobody else's, in bytes.
-fn private_memory() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let private = status
-        .lines()
-        .find_map(|line| line.strip_prefix("RssAnon:")?.strip_suffix("kB"));
-    private.unwrap().trim().parse::<u64>().unwrap() * 1024
-}
+use crate::testing::private_memory;
 
 /// How often a thread of this process has gone to sleep by itself, which is how
 /// often one has been woken, and how many there are.
@@ -62,6 +48,12 @@ async fn everything(project: &Path, daemon: &UnixListener) -> Vec<Items> {
         vec![byard_core::bridge::HostValue::List(words.into())]
     };
     let mut all = vec![
+        #[cfg(feature = "apps")]
+        open(
+            &crate::Apps::private(vec![scratch.0.join("data")]),
+            "list",
+            Vec::new(),
+        ),
         open(&Clock::default(), "day", Vec::new()),
         open(&files, "text", vec![text("note")]),
         open(&files, "json", vec![text("bar.json")]),

@@ -238,6 +238,7 @@ fn stale(committed: &str, now: &str) -> Vec<String> {
 
 #[test]
 fn native_byld_matches_the_interpreter_or_refuses() {
+    byard_desktop::link();
     let mut entries = Vec::new();
     let root = guide::repo_root();
     examples_under(&root.join("examples"), &mut entries);

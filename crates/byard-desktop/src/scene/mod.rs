@@ -87,6 +87,8 @@ impl Scene {
         from: &Path,
         own: impl IntoIterator<Item = Interface>,
     ) -> Result<Self, String> {
+        #[cfg(feature = "icons")]
+        crate::icons::register();
         let services = crate::offered().iter().filter_map(|descriptor| {
             let interface = Interface::of(descriptor).ok()?;
             Some(Part {
@@ -273,7 +275,13 @@ impl Stage {
             ),
             None => (include_str!("sample.json").into(), SAMPLE.into()),
         };
-        let json = serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))?;
+        let mut json: Value = serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))?;
+        // A build with a subset of services plays its part of the built-in day.
+        if self.file.is_none()
+            && let Value::Object(entries) = &mut json
+        {
+            entries.retain(|service, _| self.parts.contains_key(service));
+        }
         script(&self.parts, &json).map_err(|wrong| {
             let lines: Vec<String> = wrong.iter().map(|w| format!("{name}: {w}")).collect();
             lines.join("\n")

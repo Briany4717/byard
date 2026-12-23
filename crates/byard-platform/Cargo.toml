@@ -181,7 +181,7 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # the tree through wgpu, so this names features rather than a new crate. Opt-in
 # with the rest of the notification backend (`system`).
 [features]
-wayland = ["byard-core/wayland", "tokio/sync"]
+wayland = ["byard-core/wayland", "tokio/rt", "tokio/sync"]
 external-textures = ["byard-core/external-textures", "dep:libc"]
 platform-textures = ["external-textures", "byard-core/platform-textures"]
 default = []

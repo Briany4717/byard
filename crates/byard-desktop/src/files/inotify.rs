@@ -73,9 +73,13 @@ impl System {
     }
 
     pub fn remove(&mut self, place: &Path, told: &Arc<Notify>) {
+        self.remove_matching(told, |at| at == place);
+    }
+
+    pub fn remove_matching(&mut self, told: &Arc<Notify>, matches: impl Fn(&Path) -> bool) {
         let inotify = &self.inotify;
         self.places.retain(|number, (at, readers)| {
-            let kept = at != place || forget(readers, told);
+            let kept = !matches(at) || forget(readers, told);
             if !kept {
                 // An error is a directory that is gone, and its watch with it.
                 let _ = inotify::remove_watch(&**inotify, *number);

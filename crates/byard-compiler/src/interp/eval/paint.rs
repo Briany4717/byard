@@ -1931,7 +1931,18 @@ impl Interpreter {
                     }
                     frame.push_texture(byard_core::frame::TextureSampler {
                         rect: [tl[0], tl[1], tw, th],
-                        src: self.asset_path(src_val),
+                        src: if byard_core::imaging::source::handles(&src_val) {
+                            if src_val.starts_with("icon:")
+                                && src_val.ends_with("-symbolic")
+                                && let Some(rgb) = self.eval_color_prop(attrs, "color")
+                            {
+                                format!("{src_val}#{:06x}", rgb & 0x00ff_ffff)
+                            } else {
+                                src_val
+                            }
+                        } else {
+                            self.asset_path(src_val)
+                        },
                         fit,
                         radii,
                         // RFC-0031 §S3: an image's rounded clip follows the same

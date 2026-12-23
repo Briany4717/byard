@@ -1850,6 +1850,7 @@ impl Gpu {
             ph,
             scale,
         );
+        pollster::block_on(enc.prepare_pictures(frame.textures()));
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("byard shot target"),
             size: wgpu::Extent3d {

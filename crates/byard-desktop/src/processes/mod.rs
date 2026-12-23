@@ -15,6 +15,25 @@ use crate::lines::Lines;
 mod allow;
 mod output;
 mod program;
+#[cfg(all(feature = "apps", target_os = "linux"))]
+pub(crate) fn detached(
+    words: &[String],
+    cwd: Option<PathBuf>,
+    env: BTreeMap<String, String>,
+) -> Result<(), ServiceError> {
+    let Some((name, args)) = words.split_first() else {
+        return Err(ServiceError::refused("missing Exec"));
+    };
+    program::launch(Start {
+        file: std::path::Path::new(name),
+        name,
+        args,
+        cwd,
+        env,
+        stdin: None,
+    })
+    .map_err(|e| not_started(name, &e))
+}
 
 use allow::Programs;
 use output::{Kept, Tail};

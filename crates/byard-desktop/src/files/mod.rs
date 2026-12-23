@@ -13,7 +13,7 @@ use crate::paths::{Allowed, open};
 use crate::shared::{Say, Sources};
 
 mod read;
-mod watch;
+pub(crate) mod watch;
 
 use read::Seen;
 use watch::Watcher;
@@ -58,7 +58,6 @@ struct Shared {
     texts: Sources<String, Seen<Arc<str>>>,
     values: Sources<String, Read>,
     listings: Sources<String, Seen<Arc<[Entry]>>>,
-    watcher: Watcher,
 }
 
 /// A JSON file as its source knows it.
@@ -142,7 +141,6 @@ impl Files {
                 texts: Sources::default(),
                 values: Sources::default(),
                 listings: Sources::default(),
-                watcher: Watcher::default(),
             }),
         }
     }
@@ -221,7 +219,7 @@ impl Source {
         look: fn(&std::path::Path) -> Seen<T>,
         mut found: impl FnMut(Seen<T>),
     ) {
-        let mut watch = self.shared.watcher.watch();
+        let mut watch = Watcher::watch();
         loop {
             let shared = Arc::clone(&self.shared);
             let path = Arc::clone(&self.path);

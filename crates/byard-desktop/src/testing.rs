@@ -98,3 +98,22 @@ pub(crate) fn alone(name: &str) -> bool {
     assert!(said.contains("1 passed"), "no test has the name `{name}`");
     false
 }
+
+/// A ceiling of `[desktop]` in `ci/budgets.toml`.
+pub(crate) fn ceiling(key: &str) -> u64 {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/budgets.toml");
+    let budgets = std::fs::read_to_string(file).unwrap();
+    let budgets: toml::Table = budgets.parse().unwrap();
+    let value = budgets["desktop"][key].as_integer().unwrap();
+    value.try_into().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+/// The memory of this process that is nobody else's, in bytes.
+pub(crate) fn private_memory() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let private = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:")?.strip_suffix("kB"));
+    private.unwrap().trim().parse::<u64>().unwrap() * 1024
+}

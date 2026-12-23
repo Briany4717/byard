@@ -11,7 +11,9 @@ rust-version.workspace = true
 
 [features]
 # One feature per service (RFC-0083 §2), so a program carries the ones it uses.
-default = ["clock", "commands", "files", "processes", "sockets"]
+default = ["apps", "clock", "commands", "files", "processes", "sockets"]
+apps = ["byard-core/wayland", "icons", "dep:byard-dbus"]
+icons = ["dep:bytes", "dep:resvg", "dep:sha2", "dep:image"]
 clock = []
 commands = ["dep:byard-shared", "dep:serde"]
 files = []
@@ -19,6 +21,11 @@ processes = []
 sockets = []
 
 [dependencies]
+bytes = { workspace = true, optional = true }
+byard-dbus = { workspace = true, optional = true }
+resvg = { version = "0.45", default-features = false, optional = true }
+sha2 = { workspace = true, optional = true }
+image = { workspace = true, features = ["png"], optional = true }
 # The controller boundary the services are written against, and not `byard`: the
 # `byard` command is a feature of that crate and links this one, and a package
 # cannot depend on itself through another.
@@ -61,6 +68,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+byard-dbus = {workspace = true, features = ["testing"]}
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # The ceilings of `ci/budgets.toml`.
 toml.workspace = true

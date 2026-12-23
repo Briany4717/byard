@@ -31,6 +31,8 @@ pub fn link() {
 /// What each service offers, by name. None is made to say it, so a program that
 /// checks projects and runs none, as an editor does, links no service.
 const OFFERED: &[&Descriptor] = &[
+    #[cfg(feature = "apps")]
+    crate::Apps::DESCRIPTOR,
     #[cfg(feature = "clock")]
     crate::Clock::DESCRIPTOR,
     #[cfg(feature = "commands")]
@@ -59,6 +61,8 @@ pub const fn offered() -> &'static [&'static Descriptor] {
 )]
 fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn Controller>> {
     Some(match name {
+        #[cfg(feature = "apps")]
+        "Apps" => Arc::new(crate::Apps::new(setup.app_id)),
         #[cfg(feature = "clock")]
         "Clock" => Arc::new(crate::Clock::default()),
         #[cfg(feature = "commands")]
@@ -117,6 +121,8 @@ impl Extension for Played {
     }
 
     fn extend(self: Box<Self>, setup: &mut Setup<'_>) -> Result<(), String> {
+        #[cfg(feature = "icons")]
+        crate::icons::register();
         #[cfg(feature = "commands")]
         keep(self.desktop.instance);
         let scene = self.scene;
@@ -141,6 +147,8 @@ impl Extension for Desktop {
     }
 
     fn extend(self: Box<Self>, setup: &mut Setup<'_>) -> Result<(), String> {
+        #[cfg(feature = "icons")]
+        crate::icons::register();
         #[cfg(feature = "commands")]
         let mut instance = self.instance;
         let Some(config) = setup.desktop else {
@@ -149,6 +157,10 @@ impl Extension for Desktop {
             return Ok(());
         };
         for name in &config.services {
+            #[cfg(all(feature = "apps", target_os = "linux"))]
+            if name == "Apps" {
+                byard_core::activation::enable();
+            }
             #[cfg(feature = "commands")]
             if name == "Commands"
                 && let Some(instance) = instance.take()

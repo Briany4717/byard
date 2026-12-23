@@ -36,7 +36,7 @@ jobs:
       # One target's panic must not stop the others from running.
       fail-fast: false
       matrix:
-        target: [parse, check, format, run, dbus]
+        target: [parse, check, format, run, dbus, picture]
 
     steps:
       - uses: actions/checkout@v5
@@ -70,7 +70,9 @@ jobs:
 
       - name: Write the seeds
         run: |
-          if [ "${{ matrix.target }}" = dbus ]; then
+          if [ "${{ matrix.target }}" = picture ]; then
+            mkdir -p fuzz/corpus && cp -r fuzz/seeds/picture fuzz/corpus/seeds
+          elif [ "${{ matrix.target }}" = dbus ]; then
             mkdir -p fuzz/corpus && cp -r fuzz/seeds/dbus fuzz/corpus/seeds
           else
             python3 ci/fuzz-seeds.py fuzz/corpus/seeds

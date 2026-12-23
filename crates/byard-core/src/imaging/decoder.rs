@@ -22,8 +22,13 @@ pub const QUEUE: usize = 64;
 /// The name of every decode thread.
 pub const THREAD_NAME: &str = "byard-decode";
 
+pub(super) enum Input {
+    Encoded(Bytes),
+    Picture(Arc<String>),
+}
+
 struct Request {
-    encoded: Bytes,
+    encoded: Input,
     reply: oneshot::Sender<Result<DecodedImage, DecodeError>>,
     /// Holds the request's queue slot until it is answered or skipped.
     _slot: OwnedSemaphorePermit,
@@ -142,6 +147,13 @@ impl Decoder {
         &self,
         encoded: Bytes,
     ) -> impl Future<Output = Result<DecodedImage, DecodeError>> + Send + 'static {
+        self.submit(Input::Encoded(encoded))
+    }
+
+    pub(super) fn submit(
+        &self,
+        encoded: Input,
+    ) -> impl Future<Output = Result<DecodedImage, DecodeError>> + Send + 'static {
         let slots = Arc::clone(&self.slots);
         let queue = Arc::clone(&self.queue);
         async move {
@@ -174,16 +186,19 @@ fn serve(queue: &Queue, pool: &BufferPool) {
         if req.reply.is_closed() {
             continue;
         }
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            decode_into(&req.encoded, pool)
-        }))
-        .unwrap_or_else(|_| Err(DecodeError::Corrupt("the decoder panicked".to_string())));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &req.encoded {
+                Input::Encoded(data) => decode_into(data, pool),
+                Input::Picture(key) => super::source::load(key),
+            }))
+            .unwrap_or_else(|_| Err(DecodeError::Corrupt("the decoder panicked".to_string())));
         #[cfg(test)]
         if let Ok(img) = &result {
             tests::note_thread(img.width);
         }
         // The waiter may have gone while this ran; the pixels then go back
         // to the pool as the result is dropped.
+        drop(req.encoded);
         let _ = req.reply.send(result);
     }
 }
@@ -303,7 +318,7 @@ mod tests {
                 answers.push(answer);
             }
             let queued = queue.push(Request {
-                encoded: png(side, side),
+                encoded: Input::Encoded(png(side, side)),
                 reply,
                 _slot: Arc::clone(&slots).try_acquire_owned().expect("a slot"),
             });

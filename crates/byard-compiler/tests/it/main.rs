@@ -107,6 +107,7 @@ mod shortcuts;
 mod span_edits;
 mod store_persist;
 mod store_persistence;
+mod stream_items;
 mod streams;
 mod system_scheme;
 mod text_editing;

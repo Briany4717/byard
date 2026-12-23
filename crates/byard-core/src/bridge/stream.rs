@@ -59,6 +59,13 @@ pub const STREAM_QUEUE: usize = 64;
 /// How many items a [`feed`] producer may run ahead of the pool.
 const FEED_QUEUE: usize = 64;
 
+/// Something a controller hands out with an item, to be told when the item is
+/// over: every copy is dropped once its `each` arm has run and every call the
+/// arm made, and the arms of those calls made, has answered or was cancelled.
+///
+/// A stream that the arm starts does not count, since it may have no end.
+pub type ItemGuard = std::sync::Arc<dyn Any + Send + Sync>;
+
 /// One stream item on its way from the pool to the logic thread.
 ///
 /// Sent over the relay's io-result channel as a `Box<dyn Any + Send>` and
@@ -70,6 +77,8 @@ pub struct StreamItem {
     pub continuation_id: u64,
     /// The item, already converted to the boundary type.
     pub item: HostValue,
+    /// What the controller holds until this item is over.
+    pub guard: Option<ItemGuard>,
     /// The queue slot this item occupies, released on drop.
     _permit: Option<OwnedSemaphorePermit>,
 }
@@ -82,6 +91,7 @@ impl StreamItem {
         Self {
             continuation_id,
             item,
+            guard: None,
             _permit: None,
         }
     }
@@ -91,11 +101,13 @@ impl StreamItem {
     pub(crate) fn with_permit(
         continuation_id: u64,
         item: HostValue,
+        guard: Option<ItemGuard>,
         permit: OwnedSemaphorePermit,
     ) -> Self {
         Self {
             continuation_id,
             item,
+            guard,
             _permit: Some(permit),
         }
     }

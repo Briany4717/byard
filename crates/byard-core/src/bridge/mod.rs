@@ -29,7 +29,7 @@ pub use arguments::{Arguments, HostValueError, failure, reply};
 use contract::{Descriptor, MethodRef, TypeRef};
 pub use inspect::{FieldsWriter, InspectFields, InspectValue, ValueWriter};
 pub use stream::{
-    BoxStream, Feed, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
+    BoxStream, Feed, ItemGuard, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
     StreamItem, feed, next_item,
 };
 #[doc(hidden)]
@@ -498,6 +498,14 @@ pub trait Controller: Send + Sync {
     /// (cancelled) when its subscription ends.
     fn invoke_stream(&self, method: &str, args: Vec<HostValue>) -> Option<BoxStream> {
         let _ = (method, args);
+        None
+    }
+
+    /// What to hold until `item`, which a stream of `method` has just given,
+    /// is over: see [`ItemGuard`]. Asked right after the item is made and
+    /// before the stream is polled again. `None`, the default, for a stream
+    /// that does not need to know.
+    fn follow_item(&self, _method: &str, _item: &HostValue) -> Option<ItemGuard> {
         None
     }
 
@@ -1116,6 +1124,7 @@ impl Dispatcher {
         };
         let limit = controller.deadline(&method);
         let subscription = subscription::Subscription {
+            controller: Arc::clone(&controller),
             newest_only: controller.latest_methods().contains(&method.as_str()),
             method,
             stream,

@@ -34,11 +34,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use byard_core::bridge::contract::MethodRef;
 use byard_core::bridge::{
-    CallHandle, ControllerId, ControllerReply, Dispatcher, HostValue, StreamEnd, StreamError,
-    StreamItem, TimedReply, TimerHandle, TimerTick,
+    CallHandle, ControllerId, ControllerReply, Dispatcher, HostValue, ItemGuard, StreamEnd,
+    StreamError, StreamItem, TimedReply, TimerHandle, TimerTick,
 };
 use byard_core::inspect::{CallPhase, Shown};
 use byard_core::relay::IoResult;
@@ -127,6 +128,8 @@ pub(super) struct PendingCall {
     /// What the parameters of the enclosing function were when the call was
     /// placed, for its arms to read.
     captured: Vec<(Symbol, Value)>,
+    /// What the item whose arm made this call has its controller hold.
+    guard: Option<ItemGuard>,
 }
 
 /// The logic-thread queue an action raises calls onto. `Rc`, so it is
@@ -164,6 +167,17 @@ struct Continuation {
     /// Aborts the pool task when dropped (RFC-0070 §2). Absent for timers,
     /// which own their own handle, and for calls detached from cancellation.
     call: Option<CallHandle>,
+    /// The guard of the item this call was made for, let go with the call.
+    /// Never a stream's, which may have no end.
+    guard: Option<ItemGuard>,
+}
+
+/// A call with no arms that is still running.
+struct Armless {
+    /// Where it was written, for the error nobody handled.
+    span: Span,
+    /// The guard of the item it was made for, let go with the call.
+    guard: Option<ItemGuard>,
 }
 
 /// What kind of structural effect a slot holds.
@@ -326,7 +340,7 @@ pub(super) struct Bridge {
     /// Not among `continuations`, because there is nothing to resume and
     /// nothing to cancel: such a call runs to its end whatever unmounts, and its
     /// reply takes it out of here.
-    armless: HashMap<u64, Span>,
+    armless: HashMap<u64, Armless>,
     /// How many of `continuations` belong to the engine's own timers (the
     /// caret's blink, RFC-0041 §6) rather than to a call or a view's effect.
     /// They are always armed while a field has focus, so a harness waiting for
@@ -359,6 +373,9 @@ pub(super) struct Bridge {
     /// whatever happened to be running when the tree was built, which is
     /// nothing.
     pub running_effect: Rc<std::cell::Cell<Option<usize>>>,
+    /// The guard of the stream item whose arm is running, or the arm of a call
+    /// it led to, so the calls that arm makes hold it too.
+    item_guard: Rc<RefCell<Option<ItemGuard>>>,
     /// How deep the current lowering is inside an action. Zero means a pure
     /// context, where a call is [`CompileError::EffectInPureContext`].
     pub action_depth: u32,
@@ -420,8 +437,19 @@ impl Bridge {
     /// A fresh id for a call with no arms, written at `span`.
     fn open_armless(&mut self, span: Span) -> u64 {
         let id = self.open_bare();
-        self.armless.insert(id, span);
+        self.armless.insert(id, Armless { span, guard: None });
         id
+    }
+
+    /// Has call `id` hold `guard` until it answers or is cancelled.
+    fn hold(&mut self, id: u64, guard: ItemGuard) {
+        if let Some(call) = self.continuations.get_mut(&id) {
+            if !call.stream {
+                call.guard = Some(guard);
+            }
+        } else if let Some(call) = self.armless.get_mut(&id) {
+            call.guard = Some(guard);
+        }
     }
 
     /// Registers `arms` under a fresh continuation id. `repeating` is `true`
@@ -450,6 +478,7 @@ impl Bridge {
                 latest: false,
                 captured,
                 call: None,
+                guard: None,
             },
         );
         id
@@ -749,6 +778,7 @@ impl Interpreter {
         let queue = Rc::clone(&self.bridge.queue);
         let diagnostics = Rc::clone(&self.bridge.diagnostics);
         let running_effect = Rc::clone(&self.bridge.running_effect);
+        let item_guard = Rc::clone(&self.bridge.item_guard);
         let inst = self.cur_inst;
         let for_slot = self.anim_slot.row;
         Some(Box::new(move |ctx| {
@@ -803,6 +833,7 @@ impl Interpreter {
                 call_latest,
                 span,
                 captured,
+                guard: item_guard.borrow().as_ref().map(Arc::clone),
             });
             Value::Unit
         }))
@@ -851,6 +882,7 @@ impl Interpreter {
             call_latest: false,
             span: Span::new(0, 0),
             captured: Vec::new(),
+            guard: None,
         });
     }
 
@@ -990,6 +1022,9 @@ impl Interpreter {
             };
             if call.call_latest {
                 self.bridge.latest_calls.insert(latest_key, continuation);
+            }
+            if let Some(guard) = call.guard {
+                self.bridge.hold(continuation, guard);
             }
             // RFC-0077 §5: one branch while no tool watches calls.
             if self.inspect.state.calls.is_some() {
@@ -1261,7 +1296,10 @@ impl Interpreter {
         };
         let value = crate::interp::bridge::answer_value(item.item, continuation.answer, true);
         let strict = continuation.answer.is_some();
-        if let Some((path, why)) = self.run_arm(arm, &captured, Some(&value)) {
+        self.bridge.item_guard.replace(item.guard);
+        let failure = self.run_arm(arm, &captured, Some(&value));
+        self.bridge.item_guard.take();
+        if let Some((path, why)) = failure {
             drop(arms);
             if strict {
                 let message = if path.is_empty() {
@@ -1375,7 +1413,7 @@ impl Interpreter {
     ) -> bool {
         // A call with no arms: there is nothing to run, and an error is one
         // nobody handled, as when only an `ok` arm was written.
-        if let Some(span) = self.bridge.armless.remove(&continuation_id) {
+        if let Some(Armless { span, .. }) = self.bridge.armless.remove(&continuation_id) {
             if let Err(error) = result {
                 self.report_unhandled_error(&host_to_value(&error), span);
             }
@@ -1423,6 +1461,7 @@ impl Interpreter {
             }
             return false;
         };
+        self.bridge.item_guard.replace(continuation.guard);
         let failure = self.run_arm(arm, &captured, Some(&value));
         // A `value as Type` in the arm met a reply of another shape: that is
         // an error of the call, told to its `err` arm as one of kind `shape`.
@@ -1445,6 +1484,7 @@ impl Interpreter {
                     .push(CompileError::ControllerCallFailed { span, message });
             }
         }
+        self.bridge.item_guard.take();
         true
     }
 

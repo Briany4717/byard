@@ -8,11 +8,12 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use super::contract::MethodRef;
-use super::{BoxStream, STREAM_QUEUE, StreamEnd, StreamError, StreamItem};
+use super::{BoxStream, Controller, STREAM_QUEUE, StreamEnd, StreamError, StreamItem};
 use super::{caught, order, strict};
 
 /// A stream a view reads, and where what it gives goes.
 pub(super) struct Subscription {
+    pub controller: Arc<dyn Controller>,
     pub method: String,
     pub stream: BoxStream,
     pub continuation_id: u64,
@@ -81,7 +82,9 @@ impl Subscription {
             }
             match next.map(|result| strict::answer(self.contract, result)) {
                 Some(Ok(item)) => {
-                    let message = StreamItem::with_permit(self.continuation_id, item, permit);
+                    let guard = self.controller.follow_item(&self.method, &item);
+                    let message =
+                        StreamItem::with_permit(self.continuation_id, item, guard, permit);
                     if self.tx.send(Box::new(message)).is_err() {
                         return true;
                     }

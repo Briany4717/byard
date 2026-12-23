@@ -97,6 +97,8 @@ impl Entry {
                 let mut manifest = byard_project::manifest::Manifest::discover(Some(path))
                     .unwrap_or_else(|e| panic!("{}: {e}", self.name));
                 manifest.edition = edition;
+                // The command that builds it links them.
+                byard_desktop::link();
                 let (program, _) = byard_project::deps::resolve_project(&manifest)
                     .unwrap_or_else(|e| panic!("{}: {e}", self.name));
                 (program, manifest.theme)

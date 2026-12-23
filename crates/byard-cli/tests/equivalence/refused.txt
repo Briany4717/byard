@@ -138,6 +138,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/context_and_optional
     crates/byard-cli/examples/corner_smoothing
     crates/byard-cli/examples/data_ops
+    crates/byard-cli/examples/desk_bar
     crates/byard-cli/examples/error_overlay
     crates/byard-cli/examples/font_families
     crates/byard-cli/examples/frosted_glass
@@ -202,6 +203,13 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/data-and-io.md#late-answers
     docs/guide/src/data-and-io.md#store
     docs/guide/src/data-and-io.md#system
+    docs/guide/src/desktop.md#commands
+    docs/guide/src/desktop.md#desktop-services
+    docs/guide/src/desktop.md#files
+    docs/guide/src/desktop.md#one-state-for-every-screen
+    docs/guide/src/desktop.md#processes
+    docs/guide/src/desktop.md#processes-2
+    docs/guide/src/desktop.md#sockets
     docs/guide/src/language-reference.md#previews
     docs/guide/src/language-reference.md#stores
     docs/guide/src/language-reference.md#stores-2

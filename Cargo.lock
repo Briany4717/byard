@@ -799,6 +799,7 @@ dependencies = [
  "byard-core",
  "byard-dbus",
  "byard-project",
+ "byard-shared",
  "byard-test-gpu",
  "chrono",
  "crossbeam-channel",

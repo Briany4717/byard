@@ -63,8 +63,14 @@ impl Interpreter {
             self.inspect_forget(&node);
             match node {
                 RenderNode::Box {
-                    children, measure, ..
+                    children,
+                    measure,
+                    bound_sig,
+                    ..
                 } => {
+                    if let Some(sig) = bound_sig {
+                        self.controlled.remove(&sig);
+                    }
                     self.retired.measures.extend(measure);
                     self.retire_nodes(children);
                 }

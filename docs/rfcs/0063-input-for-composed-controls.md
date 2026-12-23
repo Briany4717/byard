@@ -266,6 +266,9 @@ An event that carries no value takes none. `tap`, `click`, `double_tap`,
 
 ### 3. The built-in `Slider`
 
+Pointer down, drag and arrow keys call `change` with the clamped, stepped
+number before write-back. An assistive value change uses the same event.
+
 `render_slider` registered its own `PointerDown`, `PointerDrag`, `Change` and
 `KeyDown` handlers and never registered the ones the element wrote, so a user
 `pointer_down` or `key_down` on a `Slider` never ran, and neither did `tap`,

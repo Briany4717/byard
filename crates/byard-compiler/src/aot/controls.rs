@@ -308,6 +308,49 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    fn change_handlers(
+        &mut self,
+        el: &'a ElementNode,
+        env: &Bindings<'a>,
+        kind: Kind,
+    ) -> Result<String, Failure> {
+        let mut code = String::new();
+        for attr in &el.attrs {
+            if let AttrKind::Event { payload, action } = &attr.kind
+                && attr.name.as_str() == "change"
+            {
+                let mut local = env.child();
+                if let Some(name) = payload {
+                    local.writable.remove(name);
+                    local
+                        .values
+                        .insert(name, self.expressions.place(kind, "_payload"));
+                }
+                code.push_str(&self.action(action, &local, 0)?);
+            }
+        }
+        Ok(code)
+    }
+
+    fn control_value(
+        &mut self,
+        el: &ElementNode,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<(Place, Kind, bool), Failure> {
+        if el.controlled(self.program.views[0].editions.at(el.span)) {
+            let value = self
+                .expressions
+                .compile_in(prop(attr)?, &env.values, None)?;
+            if value.optional {
+                return Err((attr.span, "control value cannot be optional"));
+            }
+            Ok((Place::Slot(value), value.kind, true))
+        } else {
+            let (place, ty) = self.resolve_bind(attr, env)?;
+            Ok((place, ty.kind, false))
+        }
+    }
     fn lower_toggle(
         &mut self,
         el: &'a ElementNode,
@@ -322,6 +365,7 @@ impl<'a> Lower<'a> {
         for attr in &el.attrs {
             let name = attr.name.as_str();
             match (&attr.kind, name) {
+                (AttrKind::Event { .. }, "change") => {}
                 (AttrKind::Prop { .. }, "bind" | "value") => {
                     if bind_attr.is_some() {
                         return Err((attr.span, "duplicate bind/value attribute"));
@@ -373,8 +417,9 @@ impl<'a> Lower<'a> {
                 },
             ));
         };
-        let (place, ty) = self.resolve_bind(bind_attr, env)?;
-        if ty.kind != Kind::Bool {
+        let (place, kind, controlled) = self.control_value(el, bind_attr, env)?;
+        let handlers = self.change_handlers(el, env, kind)?;
+        if kind != Kind::Bool {
             return Err((
                 bind_attr.span,
                 if checkbox {
@@ -410,7 +455,10 @@ impl<'a> Lower<'a> {
         if let Some(d) = &disabled {
             let _ = writeln!(body, "if {d} {{ return None; }}");
         }
-        let _ = writeln!(body, "{target} = !{target};\nupdate.changed = true;");
+        let _ = writeln!(body, "let _payload = !({target});\n{handlers}");
+        if !controlled {
+            let _ = writeln!(body, "{target} = _payload;\nupdate.changed = true;");
+        }
 
         let (dynamic, code) = self.build_action_code(&body, env);
         self.model.controls.push(ControlCode {
@@ -434,6 +482,7 @@ impl<'a> Lower<'a> {
         for attr in &el.attrs {
             let name = attr.name.as_str();
             match (&attr.kind, name) {
+                (AttrKind::Event { .. }, "change") => {}
                 (AttrKind::Prop { .. }, "bind" | "value") => {
                     if bind_attr.is_some() {
                         return Err((attr.span, "duplicate bind/value attribute"));
@@ -471,8 +520,9 @@ impl<'a> Lower<'a> {
         let Some(bind_attr) = bind_attr else {
             return Err((el.span, "Slider requires a bind or value attribute"));
         };
-        let (place, ty) = self.resolve_bind(bind_attr, env)?;
-        let is_int = match ty.kind {
+        let (place, kind, controlled) = self.control_value(el, bind_attr, env)?;
+        let handlers = self.change_handlers(el, env, kind)?;
+        let is_int = match kind {
             Kind::Int => true,
             Kind::Float => false,
             _ => return Err((bind_attr.span, "Slider bind must have type Int or Float")),
@@ -494,7 +544,23 @@ impl<'a> Lower<'a> {
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
         let target = place_code(&place, &self.expressions);
-        if is_int {
+        if controlled {
+            if self.cur_scope != 0 {
+                return Err((
+                    el.span,
+                    "controlled sliders in dynamic scopes are not supported",
+                ));
+            }
+            self.model.controlled_sliders.push(id);
+            let _ = writeln!(self.scopes[0].visit_body,
+                "let _source = ({target}) as f64;
+                 let _shown = match self.slider_{id}.get() {{
+                    Some((old, shown)) if self.pressed_slider == Some({id}) || old == _source => shown,
+                    _ => _source,
+                 }};
+                 self.slider_{id}.set(Some((_source, _shown)));
+                 send(Node::Slider {{ value: _shown, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});");
+        } else if is_int {
             let _ = writeln!(
                 self.scopes[self.cur_scope].visit_body,
                 "send(Node::Slider {{ value: ({target}) as f64, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
@@ -512,17 +578,30 @@ impl<'a> Lower<'a> {
         }
         let _ = writeln!(
             body,
-            "let _next_f = byld_slider_value(_raw, {min_code}, {max_code}, {step_code});"
+            "let _min = {min_code}; let _max = {max_code};
+            let _next_f = if _exact {{ _raw.clamp(_min.min(_max), _min.max(_max)) }} else {{ byld_slider_value(_raw, _min, _max, {step_code}) }};"
         );
-        if is_int {
-            let _ = writeln!(
-                body,
-                "let _old = {target};\nlet _next = _next_f.round() as i64;\nif _old != _next {{ {target} = _next; update.changed = true; }}"
-            );
+        body.push_str(if is_int {
+            "let _payload = _next_f.round() as i64;\n"
         } else {
+            "let _payload = _next_f;\n"
+        });
+        if controlled {
             let _ = writeln!(
                 body,
-                "let _old = {target};\nif _old.to_bits() != _next_f.to_bits() {{ {target} = _next_f; update.changed = true; }}"
+                "self.slider_{id}.set(Some((({target}) as f64, _payload as f64))); update.changed = true;"
+            );
+        }
+        body.push_str(&handlers);
+        if !controlled {
+            let compare = if is_int {
+                "_old != _payload"
+            } else {
+                "_old.to_bits() != _payload.to_bits()"
+            };
+            let _ = writeln!(
+                body,
+                "let _old = {target};\nif {compare} {{ {target} = _payload; update.changed = true; }}"
             );
         }
 

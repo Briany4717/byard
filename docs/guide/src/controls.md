@@ -64,15 +64,22 @@ The type of the `var` has to match the control:
 | `TextField` | `Str` | Editable text |
 | `Toggle` | `Bool` | A switch |
 | `Checkbox` | `Bool` | A square, ticked when true |
-| `Slider` | `Float` | A thumb on a track |
+| `Slider` | `Int` or `Float` | A thumb on a track |
 | `RadioButton` | `Str` | One of a group |
 
-`value:` is the older name for `bind:` and does the same thing (RFC-0018). Both
-need a `var` of the view the control is in, or a parameter the view declares with
-`bind` (below). A `let`, a literal, a loop variable or a plain parameter cannot be
-written, so each is an error that says so: the control would draw its default and
-ignore every edit. A `change` handler runs an action
-when the user changes it.
+`bind:` needs a writable target, such as a `var` or a parameter declared
+with `bind`. On a field, switch, checkbox or slider, `value:` is an older
+spelling for the same binding, with one exception.
+
+From edition 2027, `Slider`, `Toggle` and `Checkbox` can show a value owned
+elsewhere. Pair `value:` with `change(v) => …` to display an expression
+without writing to it. The handler receives the proposed value. A slider
+follows the pointer during a drag and keeps its position until the source
+changes again. With `bind:`, the handler runs before the control writes
+the new value.
+
+For example, `Slider #[value: player.volume, change(v) => audio.setVolume(v)]`
+asks the player to set the volume. The player supplies the next reading.
 
 ### A field in a view of its own
 

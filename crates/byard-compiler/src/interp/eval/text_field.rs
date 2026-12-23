@@ -867,7 +867,11 @@ impl Interpreter {
             ];
             for (kind, action) in events {
                 if kind == Kind::KeyDown && only_editing {
-                    self.router.on_text_key(idx, hit_rect, action);
+                    if multiline {
+                        self.router.on_text_key(idx, hit_rect, action);
+                    } else {
+                        self.router.on_single_line_key(idx, hit_rect, action);
+                    }
                 } else {
                     self.router.on(idx, hit_rect, kind, action);
                 }
@@ -1006,6 +1010,8 @@ impl Interpreter {
                                 | "Delete"
                                 | "Enter"
                                 | "ArrowLeft"
+                                | "ArrowUp"
+                                | "ArrowDown"
                                 | "ArrowRight"
                                 | "Home"
                                 | "End"

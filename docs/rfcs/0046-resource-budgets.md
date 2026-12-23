@@ -60,6 +60,10 @@ the ceiling every run, so the margin is visible before it is gone.
 
 ### 1. Idle wakes
 
+The application budget counts every return from the logic thread’s park,
+including timeouts and returns that lead to no tick. Once settled, a view
+without a deadline waits indefinitely for a signal.
+
 A test drives `examples/aura_weather` (and the `todo` example) headlessly
 past its first frames and its first data, then counts logic-thread wakes over
 one real second with nothing animating and nothing focused. The ceiling is

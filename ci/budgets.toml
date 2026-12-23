@@ -8,6 +8,7 @@
 [idle]
 # Wakes of the logic thread per second for an app with nothing animating and
 # nothing in flight. A ratchet that does not move: an idle app sleeps.
+# crates/byard/src/app.rs counts each return from park, including timeouts.
 # Read by examples/aura_weather/tests/it/budgets.rs, and by
 # crates/glowjar/tests/it/idle.rs for Glowjar with nothing attached.
 logic_wakes_per_second = 0

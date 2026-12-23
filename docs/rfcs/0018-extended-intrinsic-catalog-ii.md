@@ -54,13 +54,20 @@ top." SwiftUI's `ZStack` and Flutter's `Stack` serve this role.
 
 ## Reference-level explanation
 
+From edition 2027, `Slider`, `Toggle` and `Checkbox` can show a value owned
+elsewhere. Pair `value:` with `change(v) => …` to display an expression
+without writing to it. The handler receives the proposed value. A slider
+follows the pointer during a drag and keeps its position until the source
+changes again. With `bind:`, the handler runs before the control writes
+the new value.
+
 ### 1. `Checkbox`, boolean selection with distinct visual
 
 - **Content:** none. **Children:** none.
 - **Props:** Layout + Decoration + `indeterminate: Bool` (default `false`).
-- **Reflected (two-way):** `value: Bool` (or `bind:`). `true` = checked.
+- **Reflected (two-way):** `bind:` to a `Bool`, also spelled `value:` without a payload handler. `true` = checked.
 - **States:** RFC-0024's `checked` pseudo-state is driven by `value`.
-- **Events:** `change(e: ChangeEvent<Bool>)`, all pointer + focus; **focusable by
+- **Events:** `change(v)` with a `Bool`, all pointer + focus; **focusable by
   default**. Space key toggles.
 - **Pipeline:** `DecoratedBox` (container square) + `VectorMSDF` or `TextGlyph`
   (the checkmark path). The checkmark is an engine-owned vector asset, **not** a

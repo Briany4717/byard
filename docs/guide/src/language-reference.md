@@ -1350,6 +1350,9 @@ shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
   PageUp, PageDown, Backspace, Delete, Enter), then to the focused element's
   `key_down` handlers, then to the shortcut table. A handler that runs stops
   the key.
+- A single-line field yields plain Up and Down to an enabled shortcut.
+  A multiline field or an active IME composition keeps both keys.
+
 - The innermost mounted, enabled shortcut for the chord runs. Two in one view
   are `DuplicateShortcut` (a warning); across views the innermost wins, which
   is how a dialog's `Escape` overrides the window's.
@@ -1442,6 +1445,13 @@ After a spread, an attribute written later wins. States are `hover`, `pressed`, 
 `with` anywhere but on an attribute's value, in a `var`, a `let` or a condition, is
 `NotAnimatable` too. See
 [motion](motion.md).
+
+From edition 2027, `Slider`, `Toggle` and `Checkbox` can show a value owned
+elsewhere. Pair `value:` with `change(v) => …` to display an expression
+without writing to it. The handler receives the proposed value. A slider
+follows the pointer during a drag and keeps its position until the source
+changes again. With `bind:`, the handler runs before the control writes
+the new value.
 
 ## Actions
 

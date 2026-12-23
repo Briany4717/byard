@@ -173,6 +173,10 @@ impl std::error::Error for StartError {
 /// How long a closing server gives its clients to read their `bye`.
 const BYE_GRACE: Duration = Duration::from_millis(250);
 
+/// How long a change waits for a frame to be presented. An app that is
+/// covered, or on another workspace, presents none and still changes.
+const UNSEEN_AFTER: Duration = Duration::from_millis(250);
+
 /// A running inspect server. Dropping it says `bye` to every client, stops
 /// its thread, and removes its endpoint and discovery file.
 #[derive(Debug)]
@@ -337,10 +341,27 @@ async fn serve(
     mut stop: oneshot::Receiver<()>,
 ) {
     let mut next_id = 0u64;
+    // When the change that waits is sent all the same.
+    let mut unseen: Option<tokio::time::Instant> = None;
     loop {
+        let late = async {
+            match unseen {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = &mut stop => break,
-            () = wake.notified() => session.hub.on_wake(),
+            () = wake.notified() => {
+                session.hub.on_wake();
+                unseen = session.hub.holds_frame().then(|| {
+                    unseen.unwrap_or_else(|| tokio::time::Instant::now() + UNSEEN_AFTER)
+                });
+            }
+            () = late => {
+                unseen = None;
+                session.hub.send_unseen();
+            }
             accepted = listener.accept() => match accepted {
                 Ok(connection) => {
                     next_id += 1;

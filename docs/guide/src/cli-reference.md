@@ -504,7 +504,7 @@ Native schema 8 accepts the following constructs.
   callback.
 - Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
   emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
-  `Node::Slider` and driven through `View::input(Input::...)`. Each control
+  `Node::Slider` and driven through `View::input(Input::...)`. By default a control
   requires a `bind` (or `value`) pointing to writable view state, component
   state inside a keyed `for` loop or `when` branch, a record field of writable
   state, or a component's `bind` parameter; any other target fails strictly with
@@ -517,6 +517,10 @@ Native schema 8 accepts the following constructs.
   and `color`. `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
   `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
   to `step` (or 3 decimal places without one), matching the interpreter.
+  `Toggle`, `Checkbox` and `Slider` accept `change(v)`. From edition 2027
+  this lets `value:` read an expression without writing it. A controlled
+  slider in a dynamic scope is rejected at build time.
+
   `CodeEditor`, `RadioButton` and any unsupported control attribute stop the
   build with an `error[aot]` diagnostic. The native window host reuses
   `byard_core::edit` for text field focus, typing, caret, selection, clipboard,

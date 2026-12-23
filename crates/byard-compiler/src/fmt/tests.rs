@@ -57,6 +57,22 @@ fn a_preview_is_printed_and_stable() {
 }
 
 #[test]
+fn long_answer_results_keep_their_single_expression() {
+    for result in ["items", "ok", "err"] {
+        let src = format!(
+            r#"View M() {{ Text("a") }}
+preview "p" {{
+    answer Feed.ticks() => {result}([{{ name: "a long label for a preview with several records", count: 123, enabled: true }}]) // keep
+    M()
+}}
+"#
+        );
+        let out = fmt_stable(&src);
+        assert_eq!(out.matches("// keep").count(), 1);
+    }
+}
+
+#[test]
 fn a_changed_preview_is_a_changed_program() {
     let before = parse(
         "View M() { Text(\"a\") }\npreview \"p\" {\n    answer Http.get(_) => ok(1)\n    M()\n}\n",

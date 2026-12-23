@@ -439,6 +439,16 @@ impl Hub {
         self.state.borrow_mut().on_wake();
     }
 
+    /// Whether a record waits for a frame to be presented.
+    pub(crate) fn holds_frame(&self) -> bool {
+        self.state.borrow().pending.is_some()
+    }
+
+    /// Sends the record that waits without a presented frame.
+    pub(crate) fn send_unseen(&self) {
+        self.state.borrow_mut().send_pending();
+    }
+
     /// The client's writer wrote everything it had. A client that fell
     /// behind is told how many frames it missed and sent the whole tree.
     pub(crate) fn drained(&self, id: u64) {
@@ -883,7 +893,14 @@ impl State {
 
     fn on_wake(&mut self) {
         self.take_answers();
-        if let Some(record) = self.channel.take()
+        self.take_frame(InspectChannel::take);
+    }
+
+    fn take_frame(&mut self, take: impl FnOnce(&InspectChannel) -> Option<FrameRecord>) {
+        // Read before the record is taken: a frame presented in between may
+        // be the next record's, which would then wait for another.
+        let presented = self.channel.presented();
+        if let Some(record) = take(&self.channel)
             && let Some(old) = self.pending.replace(record)
         {
             self.channel.give_back(old);
@@ -899,7 +916,6 @@ impl State {
         }
         // At most one frame of changes per frame that reached the screen; a
         // client owed its first tree is sent it at once.
-        let presented = self.channel.presented();
         let owed = self
             .clients
             .iter()
@@ -907,12 +923,17 @@ impl State {
         if !owed && self.tree.has_frame() && presented == self.last_presented {
             return;
         }
+        self.last_presented = presented;
+        self.send_pending();
+    }
+
+    /// Sends the changes of the record that waits, if one does.
+    fn send_pending(&mut self) {
         let Some(record) = self.pending.take() else {
             return;
         };
         self.tree.apply(&record);
         self.channel.give_back(record);
-        self.last_presented = presented;
         self.send_frame();
         // A reload gives elements new uids: the app is asked again by them.
         self.sync();
@@ -961,5 +982,45 @@ impl State {
         let was = self.keeps_tree();
         self.watchers = self.watchers.saturating_sub(1);
         self.tree_kept(was);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn publish(channel: &InspectChannel, frame: u64) {
+        let _spare = channel.publish(FrameRecord {
+            frame,
+            ..FrameRecord::default()
+        });
+    }
+
+    #[test]
+    fn a_record_waits_for_a_presented_frame_of_its_own() {
+        let channel = Arc::new(InspectChannel::detached());
+        let traces = Traces::new(std::path::Path::new("."), "test");
+        let hub = Hub::new(Arc::clone(&channel), 1, traces);
+        let mut state = hub.state.borrow_mut();
+        state.watchers = 1;
+        state.tree_kept(false);
+        publish(&channel, 1);
+        state.on_wake();
+        assert_eq!(state.tree.frame(), 1, "the first is sent at once");
+
+        publish(&channel, 2);
+        state.on_wake();
+        assert_eq!(state.tree.frame(), 1, "not presented yet");
+        channel.note_presented();
+        // The app publishes and presents the next while this one is taken.
+        state.take_frame(|records| {
+            let taken = records.take();
+            publish(records, 3);
+            records.note_presented();
+            taken
+        });
+        assert_eq!(state.tree.frame(), 2);
+        state.on_wake();
+        assert_eq!(state.tree.frame(), 3, "its frame was already presented");
     }
 }

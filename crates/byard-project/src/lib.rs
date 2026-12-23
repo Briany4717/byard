@@ -12,6 +12,7 @@ pub mod archive;
 pub mod check;
 pub mod controllers;
 pub mod deps;
+pub mod desktop;
 pub mod error;
 pub mod live;
 pub mod manifest;

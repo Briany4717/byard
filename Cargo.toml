@@ -23,6 +23,9 @@ members = [
     "crates/byard-project",
     "crates/byard-shared",
     "crates/byard-webview",
+    # RFC-0083: what a shell asks of the desktop, as controllers. Only the
+    # `byard` command and a program that names it link it.
+    "crates/byard-desktop",
     # RFC-0077: the inspect protocol, shared by the server and its clients,
     # and the server a running app inspects itself through.
     "crates/byard-inspect-protocol",
@@ -67,6 +70,7 @@ rust-version = "1.86"
 # workspace entry that leaves them on (an error up to cargo 1.98).
 byard-cli      = { path = "crates/byard-cli", version = "0.2.0-beta.1", default-features = false }
 byard-compiler = { path = "crates/byard-compiler", version = "0.2.0-beta.1" }
+byard-desktop  = { path = "crates/byard-desktop", version = "0.2.0-beta.1" }
 byard-core     = { path = "crates/byard-core", version = "0.2.0-beta.1" }
 byard-macro    = { path = "crates/byard-macro", version = "0.2.0-beta.1" }
 byard-platform = { path = "crates/byard-platform", version = "0.2.0-beta.1" }

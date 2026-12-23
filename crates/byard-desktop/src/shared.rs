@@ -1,0 +1,193 @@
+//! One source, however many readers (RFC-0083 §4).
+//!
+//! Ten rows that ask for the same thing read one value that one task keeps up
+//! to date. The first reader starts the task, and it stops a while after the
+//! last one goes, so a popup that is opened twice does not start it twice.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::hash::Hash;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use byard_core::bridge::{Stream, feed};
+use tokio::sync::watch;
+
+/// How long a source goes on after its last reader.
+pub(crate) const LINGER: Duration = Duration::from_secs(5);
+
+/// The sources that run, by what they tell of.
+type Live<K, T> = Mutex<HashMap<Arc<K>, Arc<watch::Sender<Option<T>>>>>;
+
+/// The sources of one method of a service.
+pub(crate) struct Sources<K, T> {
+    live: Arc<Live<K, T>>,
+}
+
+/// Where a source says its value.
+pub(crate) struct Say<T>(Arc<watch::Sender<Option<T>>>);
+
+/// One reader of a source.
+pub(crate) struct Reader<T>(watch::Receiver<Option<T>>);
+
+impl<K, T> Default for Sources<K, T> {
+    fn default() -> Self {
+        Self {
+            live: Arc::default(),
+        }
+    }
+}
+
+impl<K, T> Sources<K, T>
+where
+    K: Eq + Hash + Send + Sync + 'static,
+    T: Send + Sync + 'static,
+{
+    /// A reader of the source of `key`, which `work` starts when nobody reads
+    /// it yet. Called on the pool, where the source runs.
+    pub fn follow<W, F>(&self, key: K, work: W) -> Reader<T>
+    where
+        W: FnOnce(Say<T>) -> F,
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let mut live = lock(&self.live);
+        if let Some(said) = live.get(&key) {
+            return Reader(said.subscribe());
+        }
+        let key = Arc::new(key);
+        let said = Arc::new(watch::Sender::new(None));
+        let reader = Reader(said.subscribe());
+        live.insert(Arc::clone(&key), Arc::clone(&said));
+        let work = work(Say(Arc::clone(&said)));
+        let all = Arc::clone(&self.live);
+        tokio::spawn(async move {
+            let unread = unread(&all, &key, &said);
+            let mut unread = std::pin::pin!(unread);
+            tokio::select! {
+                () = work => unread.await,
+                () = &mut unread => {}
+            }
+        });
+        reader
+    }
+
+    /// How many sources run.
+    #[cfg(test)]
+    pub fn running(&self) -> usize {
+        lock(&self.live).len()
+    }
+}
+
+/// Returns once nobody has read `said` for a while, having forgotten it.
+async fn unread<K: Eq + Hash, T>(live: &Live<K, T>, key: &K, said: &watch::Sender<Option<T>>) {
+    loop {
+        said.closed().await;
+        tokio::time::sleep(LINGER).await;
+        // Under the lock that a new reader takes, so none comes in between.
+        let mut live = lock(live);
+        if said.receiver_count() == 0 {
+            live.remove(key);
+            return;
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<T: PartialEq> Say<T> {
+    /// Says `value`, unless it is what was said last.
+    pub fn tell(&self, value: T) {
+        self.0.send_if_modified(|said| {
+            let new = said.as_ref() != Some(&value);
+            if new {
+                *said = Some(value);
+            }
+            new
+        });
+    }
+}
+
+impl<T: Send + Sync + 'static> Reader<T> {
+    /// The value now, as `show` gives it, and again whenever it changes.
+    pub fn each<U: Send + 'static>(
+        self,
+        show: impl Fn(&T) -> U + Send + 'static,
+    ) -> impl Stream<Item = U> + Send {
+        feed(move |tx| async move {
+            let mut said = self.0;
+            loop {
+                let item = said.borrow_and_update().as_ref().map(&show);
+                if let Some(item) = item
+                    && tx.send(item).await.is_err()
+                {
+                    return;
+                }
+                if said.changed().await.is_err() {
+                    // Its source ends only when there are no readers.
+                    return;
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use byard_core::bridge::next_item;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn ten_readers_are_one_source_and_the_last_one_to_go_stops_it() {
+        let sources = Sources::<u8, u32>::default();
+        let started = Arc::new(AtomicUsize::new(0));
+        let mut readers = Vec::new();
+        for _ in 0..10 {
+            let started = Arc::clone(&started);
+            readers.push(Box::pin(
+                sources
+                    .follow(1, |say| async move {
+                        started.fetch_add(1, Ordering::SeqCst);
+                        say.tell(7);
+                        std::future::pending::<()>().await;
+                    })
+                    .each(|n| *n),
+            ));
+        }
+        for reader in &mut readers {
+            assert_eq!(next_item(reader).await, Some(7));
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+
+        drop(readers);
+        tokio::time::sleep(LINGER / 2).await;
+        assert_eq!(sources.running(), 1, "a popup may be opened again");
+        let mut again = Box::pin(sources.follow(1, |_| async {}).each(|n| *n));
+        assert_eq!(next_item(&mut again).await, Some(7));
+        drop(again);
+        tokio::time::sleep(LINGER * 2).await;
+        assert_eq!(sources.running(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_same_value_is_said_once() {
+        let sources = Sources::<u8, u32>::default();
+        let mut reader = Box::pin(
+            sources
+                .follow(1, |say| async move {
+                    for value in [1, 1, 1, 2] {
+                        say.tell(value);
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    std::future::pending::<()>().await;
+                })
+                .each(|n| *n),
+        );
+        assert_eq!(next_item(&mut reader).await, Some(1));
+        assert_eq!(next_item(&mut reader).await, Some(2));
+    }
+}

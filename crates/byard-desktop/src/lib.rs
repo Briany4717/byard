@@ -1,0 +1,39 @@
+//! What a shell asks of the desktop, as controllers a view injects (RFC-0083).
+//!
+//! A project says which services it uses in the `[desktop]` table of its
+//! `byard.toml`. `byard run`, `byard dev` and the rest of the command have them
+//! at hand; a program with a Rust half takes them with one call:
+//!
+//! ```rust,ignore
+//! byard::App::new("desk").with(byard_desktop::services()).run()
+//! ```
+//!
+//! An app that does not name this crate links none of it.
+//!
+//! No service has a thread. Each is tasks on the pool that runs every
+//! controller, and while nothing changes nothing wakes.
+
+// What the macros write names `::byard`, the crate an app depends on. This one
+// is below it, and what they need of it is all in `byard-core`.
+extern crate byard_core as byard;
+
+mod error;
+mod shared;
+mod status;
+#[cfg(test)]
+mod testing;
+
+#[cfg(any(feature = "files", feature = "processes", feature = "sockets"))]
+mod paths;
+
+#[cfg(feature = "clock")]
+mod clock;
+#[cfg(feature = "files")]
+mod files;
+
+#[cfg(feature = "clock")]
+pub use clock::Clock;
+pub use error::ServiceError;
+#[cfg(feature = "files")]
+pub use files::{Entry, Files, JsonFile};
+pub use status::{ServiceState, ServiceStatus};

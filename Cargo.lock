@@ -717,6 +717,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "byard-desktop"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard-core",
+ "byard-macro",
+ "byard-project",
+ "chrono",
+ "notify",
+ "rustix 1.1.4",
+ "serde_json",
+ "tokio",
+ "windows",
+]
+
+[[package]]
 name = "byard-inspect"
 version = "0.2.0-beta.1"
 dependencies = [
@@ -4685,6 +4700,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

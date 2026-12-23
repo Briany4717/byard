@@ -1,0 +1,60 @@
+[package]
+name = "byard-desktop"
+version.workspace = true
+description = "Desktop services for Byard: the clock, files, programs, sockets and commands of a shell written in Byld"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[features]
+# One feature per service (RFC-0083 §2), so a program carries the ones it uses.
+default = ["clock", "commands", "files", "processes", "sockets"]
+clock = []
+commands = []
+files = []
+processes = []
+sockets = []
+
+[dependencies]
+# The controller boundary the services are written against, and not `byard`: the
+# `byard` command is a feature of that crate and links this one, and a package
+# cannot depend on itself through another.
+byard-core.workspace = true
+byard-macro.workspace = true
+# `[desktop]` as `byard.toml` writes it, and what `App::with` takes.
+byard-project.workspace = true
+# The local time, as `now()` gives it. Already in the tree (byard-compiler).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde_json.workspace = true
+# On Unix without `process`, `signal` and `fs`: they start a signal driver with
+# the runtime of every program that links this crate.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
+
+# macOS and Windows have their own way to tell that a file changed. Already in
+# the tree (the dev runner watches its sources with it).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+notify.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Only here: on Unix this feature brings a signal driver.
+tokio = { workspace = true, features = ["process"] }
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

@@ -128,7 +128,6 @@ mod tests {
     use super::*;
 
     /// A clock on the wall that the test sets.
-    #[derive(Clone)]
     struct Set(Arc<(Mutex<DateTime<FixedOffset>>, Notify)>);
 
     impl Set {
@@ -167,7 +166,7 @@ mod tests {
     async fn a_label_changes_when_the_minute_does_and_when_the_clock_is_set() {
         let wall = Set::at("2026-12-22T09:41:26");
         let sources = Sources::<Unit, String>::default();
-        let told = Clone::clone(&wall);
+        let told = Set(Arc::clone(&wall.0));
         let reader = sources.follow(Unit::Minute, |say| tell(Unit::Minute, told, say));
         let mut times = Box::pin(reader.each(|time| String::from(time.as_str())));
         let mut next = async || next_item(&mut times).await.unwrap_or_default();

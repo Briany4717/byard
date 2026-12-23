@@ -45,6 +45,7 @@ const TAKE: MethodRef = MethodRef {
         name: "count",
         ty: TypeRef::Int { min: 0, max: 255 },
     }],
+    secret: &[],
     answer: AnswerRef::Once(TypeRef::Bool),
     err: Some(TypeRef::Str),
     mode: None,

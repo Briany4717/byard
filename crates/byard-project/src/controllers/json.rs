@@ -18,7 +18,7 @@ pub struct Node<'a> {
 #[derive(Debug)]
 pub enum Json<'a> {
     Null,
-    Bool,
+    Bool(bool),
     Number(Cow<'a, str>),
     Text(Cow<'a, str>),
     List(Vec<Node<'a>>),
@@ -40,6 +40,10 @@ impl<'a> From<Json<'a>> for Node<'a> {
 }
 
 impl<'a> Node<'a> {
+    pub fn bool(value: bool) -> Self {
+        Json::Bool(value).into()
+    }
+
     pub fn text(text: impl Into<Cow<'a, str>>) -> Self {
         Json::Text(text.into()).into()
     }
@@ -60,7 +64,7 @@ impl<'a> Node<'a> {
     pub fn kind(&self) -> &'static str {
         match self.json {
             Json::Null => "null",
-            Json::Bool => "a truth value",
+            Json::Bool(_) => "a truth value",
             Json::Number(_) => "a number",
             Json::Text(_) => "a text",
             Json::List(_) => "a list",
@@ -149,7 +153,8 @@ impl<'a> Reader<'a> {
             Some(b'"') => Json::Text(self.string()),
             _ => match self.word() {
                 "null" => Json::Null,
-                "true" | "false" => Json::Bool,
+                "true" => Json::Bool(true),
+                "false" => Json::Bool(false),
                 number => Json::Number(Cow::Borrowed(number)),
             },
         };
@@ -325,8 +330,7 @@ pub fn canonical(node: &Node<'_>, out: &mut String) {
 fn write_plain(node: &Node<'_>, out: &mut String) {
     match &node.json {
         Json::Null => out.push_str("null"),
-        // Never written.
-        Json::Bool => out.push_str("false"),
+        Json::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
         Json::Number(number) => out.push_str(number),
         Json::Text(text) => write_text(text, out),
         Json::List(_) => out.push_str("[]"),
@@ -376,7 +380,7 @@ mod tests {
             [("a\n", 2), ("c", place("\"c\"")), ("e", place("\"e\""))]
         );
         assert!(matches!(&members[1].value.json, Json::Text(t) if t == "d\\"));
-        assert!(matches!(members[2].value.json, Json::Bool));
+        assert!(matches!(members[2].value.json, Json::Bool(true)));
         let mut out = String::new();
         canonical(&members[0].value, &mut out);
         assert_eq!(out, "[1,-2.5e3,{\"b\":null}]");

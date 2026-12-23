@@ -35,12 +35,16 @@ const OFFERED: &[&Descriptor] = &[
     crate::Apps::DESCRIPTOR,
     #[cfg(feature = "audio")]
     crate::Audio::DESCRIPTOR,
+    #[cfg(feature = "bluetooth")]
+    crate::Bluetooth::DESCRIPTOR,
     #[cfg(feature = "clock")]
     crate::Clock::DESCRIPTOR,
     #[cfg(feature = "commands")]
     crate::Commands::DESCRIPTOR,
     #[cfg(feature = "files")]
     crate::Files::DESCRIPTOR,
+    #[cfg(feature = "network")]
+    crate::Network::DESCRIPTOR,
     #[cfg(feature = "notifications")]
     crate::Notifications::DESCRIPTOR,
     #[cfg(feature = "processes")]
@@ -69,12 +73,16 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
         "Apps" => Arc::new(crate::Apps::new(setup.app_id)),
         #[cfg(feature = "audio")]
         "Audio" => Arc::new(crate::Audio::default()),
+        #[cfg(feature = "bluetooth")]
+        "Bluetooth" => Arc::new(crate::Bluetooth::default()),
         #[cfg(feature = "clock")]
         "Clock" => Arc::new(crate::Clock::default()),
         #[cfg(feature = "commands")]
         "Commands" => Arc::new(crate::Commands::new(setup.app_id)),
         #[cfg(feature = "files")]
         "Files" => Arc::new(crate::Files::new(config, setup.project)),
+        #[cfg(feature = "network")]
+        "Network" => Arc::new(crate::Network::default()),
         #[cfg(feature = "notifications")]
         "Notifications" => Arc::new(crate::Notifications::new(
             config.notifications,

@@ -14,7 +14,7 @@ use tokio::net::UnixListener;
 use crate::audio::tests::{audio, fake::Fake};
 use crate::paths::tests::Scratch;
 use crate::testing::{Items, alone, field, open, soon, text};
-use crate::{Clock, Commands, Files, Notifications, Processes, Sockets};
+use crate::{Bluetooth, Clock, Commands, Files, Network, Notifications, Processes, Sockets};
 
 use crate::testing::ceiling;
 
@@ -65,12 +65,22 @@ async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateB
         open(&Clock::default(), "day", Vec::new()),
         open(&files, "text", vec![text("note")]),
         open(&files, "json", vec![text("bar.json")]),
-        open(&files, "dir", vec![text(".")]),
+        open(&files, "dir", vec![text("sub")]),
         open(&commands, "status", Vec::new()),
         open(&processes, "lines", command("echo one; exec sleep 1000")),
         open(&processes, "lastLine", command("echo one; exec sleep 1000")),
         open(&sockets, "lines", vec![text("d.sock")]),
     ];
+    if let Some(bus) = bus {
+        let network = Network::on_address(bus.address(), Duration::from_secs(30));
+        let bluetooth = Bluetooth::on_address(bus.address());
+        all.push(open(&network, "status", Vec::new()));
+        all.push(open(&network, "connection", Vec::new()));
+        all.push(open(&network, "radio", Vec::new()));
+        all.push(open(&bluetooth, "status", Vec::new()));
+        all.push(open(&bluetooth, "radio", Vec::new()));
+        all.push(open(&bluetooth, "devices", Vec::new()));
+    }
     let serving = async {
         let (mut caller, _) = daemon.accept().await.unwrap();
         tokio::io::AsyncWriteExt::write_all(&mut caller, b"one\n")
@@ -128,6 +138,7 @@ fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
     let project = scratch.0.join("desk");
     scratch.file("desk/note", "one");
     scratch.file("desk/bar.json", "1");
+    scratch.file("desk/sub/item", "1");
     // The threads of the runtime are there before any of it is counted.
     runtime
         .block_on(async { tokio::spawn(async {}).await })

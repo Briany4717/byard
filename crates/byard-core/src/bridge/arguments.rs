@@ -170,6 +170,21 @@ impl Arguments {
     /// The error to answer the call with, when the argument is missing and may
     /// not be, or does not fit `T`.
     pub fn take<T: FromHostValue>(&mut self) -> Result<T, HostValue> {
+        self.take_inner(false)
+    }
+
+    /// The next argument, marked `secret` (RFC-0083 §7): a conversion error
+    /// uses `"invalid value"` so no secret value is echoed in `bad_argument`.
+    ///
+    /// # Errors
+    ///
+    /// The error to answer the call with, when the argument is missing and may
+    /// not be, or does not fit `T`.
+    pub fn take_secret<T: FromHostValue>(&mut self) -> Result<T, HostValue> {
+        self.take_inner(true)
+    }
+
+    fn take_inner<T: FromHostValue>(&mut self, secret: bool) -> Result<T, HostValue> {
         let name = self.params.get(self.taken).copied().unwrap_or("argument");
         self.taken += 1;
         let Some(value) = self.values.next() else {
@@ -184,9 +199,14 @@ impl Arguments {
         };
         T::try_from_host(value).map_err(|error| {
             let error = error.in_field(name);
+            let reason = if secret {
+                "invalid value"
+            } else {
+                error.message.as_str()
+            };
             let message = format!(
                 "`{}` cannot take its argument `{}`: {}",
-                self.method, error.path, error.message
+                self.method, error.path, reason
             );
             refused(BAD_ARGUMENT, &message, &error.path)
         })
@@ -343,5 +363,31 @@ mod tests {
         let error = left.take::<String>();
         let path = error.as_ref().err().and_then(|e| e.field("path"));
         assert_eq!(path, Some(&HostValue::Str("name".into())));
+    }
+
+    #[test]
+    fn take_secret_does_not_echo_invalid_value() {
+        let Ok(mut args) = Arguments::new("login", &["pin"], vec![HostValue::Int(999_999)]) else {
+            panic!("one argument is not too many");
+        };
+        let Err(error) = args.take_secret::<u8>() else {
+            panic!("999999 is not a u8");
+        };
+        assert_eq!(
+            error.field("kind"),
+            Some(&HostValue::Str("bad_argument".into()))
+        );
+        assert_eq!(error.field("path"), Some(&HostValue::Str("pin".into())));
+        let Some(HostValue::Str(message)) = error.field("message") else {
+            panic!("missing message");
+        };
+        assert!(
+            !message.contains("999999"),
+            "secret value leaked in error message: {message}"
+        );
+        assert!(
+            message.contains("invalid value"),
+            "unexpected message: {message}"
+        );
     }
 }

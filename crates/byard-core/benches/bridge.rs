@@ -143,6 +143,7 @@ fn typed(bench: &Bench, rows: i64) {
             name: "rows",
             ty: TypeRef::List(&i64::HOST_TYPE),
         }],
+        secret: &[],
         answer: AnswerRef::Once(TypeRef::List(&i64::HOST_TYPE)),
         err: None,
         mode: None,

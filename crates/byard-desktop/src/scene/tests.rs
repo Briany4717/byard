@@ -223,3 +223,50 @@ fn a_scene_that_is_not_there_or_is_no_json_says_so() {
     assert!(said.contains("line 1 column 12"), "{said}");
     let _ = std::fs::remove_file(&file);
 }
+
+#[test]
+fn secret_arguments_are_redacted_in_recorded_calls() {
+    use byard_core::bridge::contract::{AnswerRef, FieldRef, TypeRef};
+
+    const AUTH_METHODS: &[MethodRef] = &[MethodRef {
+        name: "login",
+        doc: "",
+        params: &[
+            FieldRef {
+                name: "user",
+                ty: TypeRef::Str,
+            },
+            FieldRef {
+                name: "password",
+                ty: TypeRef::Str,
+            },
+        ],
+        secret: &[1],
+        answer: AnswerRef::Once(TypeRef::Nothing),
+        err: None,
+        mode: None,
+    }];
+    let auth = Interface::of(&Descriptor {
+        name: "Auth",
+        version: 1,
+        needs: &[],
+        methods: AUTH_METHODS,
+    })
+    .unwrap();
+    let scene = Scene::open(SAMPLE, Path::new("/"), [auth]).unwrap();
+    call(&scene, "Auth", "login", &[text("alice"), text("hunter2")]);
+
+    {
+        let stage = scene.stage();
+        let recorded = stage.calls.back().unwrap();
+        assert_eq!(recorded.args, [text("alice"), HostValue::Unit]);
+        assert_eq!(recorded.to_string(), "Auth.login(\"alice\", none)");
+    }
+    let missing = scene
+        .was_called(&[Expected::parse("Auth.login(\"alice\", \"hunter2\")").unwrap()])
+        .unwrap_err();
+    assert!(missing.contains("Auth.login(\"alice\", none)"), "{missing}");
+    scene
+        .was_called(&[Expected::parse("Auth.login(\"alice\", _)").unwrap()])
+        .unwrap();
+}

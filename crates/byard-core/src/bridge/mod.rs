@@ -1337,6 +1337,7 @@ mod tests {
             name: "nested",
             doc: "",
             params: &[],
+            secret: &[],
             answer: contract::AnswerRef::Each(TypeRef::Any),
             err: None,
             mode: None,

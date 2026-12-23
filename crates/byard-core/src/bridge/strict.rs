@@ -389,6 +389,7 @@ mod tests {
             name: "rows",
             ty: T::List(&ROW),
         }],
+        secret: &[],
         answer: AnswerRef::Once(T::List(&ROW)),
         err: Some(T::Str),
         mode: None,

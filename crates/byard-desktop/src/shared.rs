@@ -195,6 +195,47 @@ impl<T: Send + Sync + 'static> Reader<T> {
     }
 }
 
+impl<T: Send + Sync + 'static> Reader<Arc<T>> {
+    /// The value now, as `show` gives it, and again whenever `same` reports a
+    /// change from the last emitted snapshot.
+    pub fn each_distinct<U: Send + 'static>(
+        self,
+        same: impl Fn(&T, &T) -> bool + Send + 'static,
+        show: impl Fn(&T) -> U + Send + 'static,
+    ) -> impl Stream<Item = U> + Send {
+        feed(move |tx| async move {
+            let mut said = self.0;
+            let mut prev: Option<Arc<T>> = None;
+            loop {
+                let item = {
+                    let current = said.borrow_and_update();
+                    if let Some(snapshot) = current.as_ref() {
+                        let unchanged = prev.as_deref().is_some_and(|old| same(old, snapshot));
+                        if unchanged {
+                            None
+                        } else {
+                            let next = Arc::clone(snapshot);
+                            let shown = show(snapshot);
+                            prev = Some(next);
+                            Some(shown)
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some(item) = item
+                    && tx.send(item).await.is_err()
+                {
+                    return;
+                }
+                if said.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -38,6 +38,8 @@ with Byard, in the `byard-desktop` crate, and that a project turns on by naming 
 | [`Commands`](#commands) | What other programs ask of yours |
 | [`Notifications`](#notifications) | What every program tells the person, on Linux |
 | [`Audio`](#audio) | What plays, what records, and how loud each is |
+| [`Network`](#network) | The connection, Wi-Fi networks, and radio control |
+| [`Bluetooth`](#bluetooth) | The adapter radio, paired or nearby devices, and battery |
 
 The methods of a service are called as any [controller's](data-and-io.md) are. One that says how
 something *is* works the same way in all of them: it is a stream whose first value is how the thing is
@@ -523,6 +525,80 @@ it is not running `status()` says `missing`, the lists are empty and the calls e
 all of it comes back with the server. One on another computer, as `PULSE_SERVER` can name, is
 `unsupported`.
 
+## Network
+
+```byld
+type Connection = { kind: Str, name: Str, bars: Int, vpn: Bool }
+type WifiNetwork = { id: Str, name: Str, bars: Int, secure: Bool, known: Bool, active: Bool }
+
+View Main() {
+    inject Network as network
+    var current: Connection? = none
+    var networks: List<WifiNetwork> = []
+    on mount => {
+        network.connection() each c => current = c
+        network.wifi() each list => networks = list
+    }
+    Column {
+        Text(current?.name ?? "Offline")
+        for n in networks key n.id {
+            Button(n.name) => network.join(n.id)
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Network"]
+```
+
+| Method | Gives |
+|--------|-------|
+| `status()` | `ServiceStatus` stream (`starting`, `ready`, `missing`, `unsupported`, `denied`) |
+| `connection()` | `Connection?` (`{ kind, name, bars, reach, vpn }`), or `none` when offline |
+| `wifi()` | `List<WifiNetwork>` (`{ id, name, bars, secure, known, active }`); asks NetworkManager to scan when opened and every 30 s while open, stopping as soon as the last reader closes |
+| `join(id, password?)` | Nothing. Joins a network (25 s deadline; enterprise Wi-Fi is `unsupported`). `password` is marked `secret`, so the inspector and scene call log leave it out and errors never repeat it |
+| `leave(id)` | Nothing. Disconnects an active connection |
+| `radio()` | `Bool?`, or `none` without a Wi-Fi device |
+| `setRadio(on)` | Nothing. Turns the Wi-Fi radio on or off |
+
+`Network` speaks to NetworkManager on the system bus. When it is missing or stops, `status()` says
+`missing` and the streams give `none` or an empty list until it returns.
+
+## Bluetooth
+
+```byld
+type BluetoothDevice = { id: Str, name: Str, icon: Str, connected: Bool, paired: Bool, level: Float? }
+
+View Main() {
+    inject Bluetooth as bluetooth
+    var devices: List<BluetoothDevice> = []
+    on mount => bluetooth.devices() each d => devices = d
+    Column {
+        for d in devices key d.id {
+            Button(d.name) => bluetooth.connect(d.id)
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Bluetooth"]
+```
+
+| Method | Gives |
+|--------|-------|
+| `status()` | `ServiceStatus` stream (`starting`, `ready`, `missing`, `unsupported`, `denied`) |
+| `radio()` | `Bool?`, or `none` without an adapter |
+| `setRadio(on)` | Nothing. Turns the Bluetooth radio on or off |
+| `devices()` | `List<BluetoothDevice>` (`{ id, name, icon, connected, paired, level }`), ordered connected, then paired, then by name; `level` is `0.0..=1.0` when BlueZ reports `Battery1` |
+| `connect(id)` | Nothing. Connects a paired device (25 s deadline; pairing stays out, so an unpaired device is `refused`) |
+| `disconnect(id)` | Nothing. Disconnects a device |
+
+`Bluetooth` speaks to BlueZ on the system bus, and resets cleanly when BlueZ stops and returns.
+
 ## What a program may reach
 
 `services` is the list a view can `inject` from. Any other service is an error of the check, which gives
@@ -659,6 +735,8 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `Sockets` | Yes | Yes | `unsupported` |
 | `Commands`, `byard call` | Yes | Yes | Yes |
 | `Audio` | Yes | `unsupported` | `unsupported` |
+| `Network` | Yes | `unsupported` | `unsupported` |
+| `Bluetooth` | Yes | `unsupported` | `unsupported` |
 | `byard run --replace` | Yes | Yes | No |
 
 The [`desk_bar` example](https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/desk_bar)

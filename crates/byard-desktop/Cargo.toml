@@ -14,9 +14,11 @@ rust-version.workspace = true
 default = [
     "apps",
     "audio",
+    "bluetooth",
     "clock",
     "commands",
     "files",
+    "network",
     "notifications",
     "processes",
     "sockets",
@@ -28,6 +30,8 @@ clock = []
 commands = ["dep:byard-shared", "dep:serde"]
 files = []
 notifications = ["byard-core/wayland", "icons", "dep:byard-dbus"]
+bluetooth = ["dep:byard-dbus"]
+network = ["dep:byard-dbus"]
 processes = []
 sockets = []
 
@@ -84,7 +88,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-byard-dbus = {workspace = true, features = ["testing"]}
+byard-dbus = { workspace = true, features = ["testing"]}
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # The ceilings of `ci/budgets.toml`.
 toml.workspace = true

@@ -29,12 +29,22 @@ pub struct MethodRef {
     pub doc: &'static str,
     /// Its parameters, in order.
     pub params: &'static [FieldRef],
+    /// Indices of parameters marked `secret` (RFC-0083 §7, §18).
+    pub secret: &'static [usize],
     /// What it gives back.
     pub answer: AnswerRef,
     /// What it fails with, when it can fail.
     pub err: Option<TypeRef>,
     /// What it says about itself.
     pub mode: Option<Mode>,
+}
+
+impl MethodRef {
+    /// Whether the parameter at `index` is marked `secret`.
+    #[must_use]
+    pub fn is_secret(&self, index: usize) -> bool {
+        self.secret.contains(&index)
+    }
 }
 
 /// What a method gives back: one answer, or a stream of items.

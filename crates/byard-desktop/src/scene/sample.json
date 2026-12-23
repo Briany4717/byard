@@ -59,11 +59,54 @@
     ],
     "recording": []
   },
+  "Bluetooth": {
+    "status": { "state": "ready" },
+    "radio": true,
+    "devices": [
+      {
+        "id": "AA:BB:CC:DD:EE:FF",
+        "name": "Headphones",
+        "icon": "icon:audio-headphones",
+        "connected": true,
+        "paired": true,
+        "level": 0.8
+      }
+    ]
+  },
   "Clock": {
     "second": "2026-12-22T09:41:26",
     "minute": "2026-12-22T09:41:00",
     "hour": "2026-12-22T09:00:00",
     "day": "2026-12-22T00:00:00"
+  },
+  "Network": {
+    "status": { "state": "ready" },
+    "connection": {
+      "kind": "wifi",
+      "name": "Home",
+      "bars": 4,
+      "reach": "internet",
+      "vpn": false
+    },
+    "wifi": [
+      {
+        "id": "psk:Home",
+        "name": "Home",
+        "bars": 4,
+        "secure": true,
+        "known": true,
+        "active": true
+      },
+      {
+        "id": "open:Cafe",
+        "name": "Cafe",
+        "bars": 2,
+        "secure": false,
+        "known": false,
+        "active": false
+      }
+    ],
+    "radio": true
   },
   "Notifications": {
     "status": {

@@ -249,6 +249,8 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// unmounts; `read`, a call that changes nothing, which for now only its
 /// descriptor says; `latest`, a stream of which a view gets the newest item of
 /// each tick; `state`, a `latest` stream that sends its current value first.
+/// On a parameter, `#[byard(secret)]` marks an argument as secret so it is
+/// taken as a secret value and listed in the descriptor.
 ///
 /// `complete` cannot be used on a stream:
 ///
@@ -431,6 +433,9 @@ fn expand_impl(
                 if let Err(e) = attributes::no_method_attrs(f) {
                     refuse(&mut errors, e);
                 }
+                if let Err(e) = attributes::no_param_attrs(f) {
+                    refuse(&mut errors, e);
+                }
                 continue;
             }
             Err(e) => {
@@ -466,7 +471,13 @@ fn expand_impl(
         if let Some(ms) = attrs.deadline {
             deadlines.push(quote! { #name_str => Some(::std::time::Duration::from_millis(#ms)), });
         }
-        let params = parameters(f);
+        let params = match controller_parameters(f) {
+            Ok(params) => params,
+            Err(e) => {
+                refuse(&mut errors, e);
+                continue;
+            }
+        };
         let shape = match &f.sig.output {
             ReturnType::Type(_, ty) => stream_shape(ty),
             ReturnType::Default => None,
@@ -530,10 +541,15 @@ fn expand_impl(
         .collect();
     let read_names: Vec<&str> = read_indices.iter().map(|&i| taken[i].0.as_str()).collect();
 
-    // `#[byard(rename = "…")]` is ours; the impl that comes out is ordinary Rust.
+    // `#[byard(…)]` is ours; the impl that comes out is ordinary Rust.
     for item in &mut input.items {
         if let syn::ImplItem::Fn(f) = item {
             f.attrs.retain(|a| !a.path().is_ident("byard"));
+            for arg in &mut f.sig.inputs {
+                if let syn::FnArg::Typed(param) = arg {
+                    param.attrs.retain(|a| !a.path().is_ident("byard"));
+                }
+            }
         }
     }
     let self_ty = &input.self_ty;
@@ -693,9 +709,11 @@ pub(crate) struct Parameter<'a> {
     ty: &'a Type,
     /// What an error about its argument calls it: its name in Rust.
     name: String,
+    /// Whether the parameter is marked `#[byard(secret)]`.
+    secret: bool,
 }
 
-/// The parameters of `f`, besides `&self`.
+/// The parameters of `f`, besides `&self`, with no `#[byard(…)]` attributes read.
 fn parameters(f: &syn::ImplItemFn) -> Vec<Parameter<'_>> {
     f.sig
         .inputs
@@ -705,16 +723,30 @@ fn parameters(f: &syn::ImplItemFn) -> Vec<Parameter<'_>> {
             syn::FnArg::Receiver(_) => None,
         })
         .enumerate()
-        .map(|(i, param)| Parameter {
+        .map(|(i, input)| Parameter {
             var: quote::format_ident!("__arg{i}"),
-            ty: &param.ty,
-            name: match &*param.pat {
+            ty: &input.ty,
+            name: match &*input.pat {
                 syn::Pat::Ident(p) => p.ident.unraw().to_string(),
                 // `(x, y): (f32, f32)` has no name to call it by.
                 _ => format!("argument {}", i + 1),
             },
+            secret: false,
         })
         .collect()
+}
+
+/// The parameters of a controller method `f`, besides `&self`, with `#[byard(secret)]` parsed.
+fn controller_parameters(f: &syn::ImplItemFn) -> syn::Result<Vec<Parameter<'_>>> {
+    let mut params = parameters(f);
+    let attrs = f.sig.inputs.iter().filter_map(|input| match input {
+        syn::FnArg::Typed(param) => Some(&param.attrs),
+        syn::FnArg::Receiver(_) => None,
+    });
+    for (param, attrs) in params.iter_mut().zip(attrs) {
+        param.secret = attributes::param_secret(attrs)?;
+    }
+    Ok(params)
 }
 
 /// Takes each argument of a call to `method` from `__args` into its variable. A
@@ -734,14 +766,23 @@ pub(crate) fn take_arguments(
             }
         };
     }
-    let binds = params.iter().map(|Parameter { var, ty, .. }| {
-        quote! {
-            let #var: #ty = match __args.take() {
-                ::core::result::Result::Ok(__value) => __value,
-                ::core::result::Result::Err(__error) => return #refusal,
+    let binds = params.iter().map(
+        |Parameter {
+             var, ty, secret, ..
+         }| {
+            let take = if *secret {
+                quote! { __args.take_secret() }
+            } else {
+                quote! { __args.take() }
             };
-        }
-    });
+            quote! {
+                let #var: #ty = match #take {
+                    ::core::result::Result::Ok(__value) => __value,
+                    ::core::result::Result::Err(__error) => return #refusal,
+                };
+            }
+        },
+    );
     quote! {
         let mut __args = match #open {
             ::core::result::Result::Ok(__args) => __args,

@@ -19,9 +19,11 @@
     not(all(
         feature = "apps",
         feature = "audio",
+        feature = "bluetooth",
         feature = "clock",
         feature = "commands",
         feature = "files",
+        feature = "network",
         feature = "notifications",
         feature = "processes",
         feature = "sockets"
@@ -38,9 +40,11 @@ mod error;
     test,
     target_os = "linux",
     feature = "audio",
+    feature = "bluetooth",
     feature = "clock",
     feature = "commands",
     feature = "files",
+    feature = "network",
     feature = "notifications",
     feature = "processes",
     feature = "sockets"
@@ -53,6 +57,12 @@ mod status;
 #[cfg(test)]
 mod testing;
 
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    any(feature = "network", feature = "bluetooth")
+))]
+mod dbus;
 #[cfg(all(
     unix,
     any(feature = "apps", feature = "processes", feature = "commands")
@@ -80,12 +90,19 @@ mod watch;
 
 #[cfg(feature = "audio")]
 mod audio;
+#[cfg(any(feature = "network", feature = "bluetooth"))]
+mod text;
+
+#[cfg(feature = "bluetooth")]
+mod bluetooth;
 #[cfg(feature = "clock")]
 mod clock;
 #[cfg(feature = "commands")]
 mod commands;
 #[cfg(feature = "files")]
 mod files;
+#[cfg(feature = "network")]
+mod network;
 #[cfg(feature = "notifications")]
 mod notifications;
 #[cfg(any(feature = "processes", all(feature = "apps", target_os = "linux")))]
@@ -95,6 +112,8 @@ mod sockets;
 
 #[cfg(feature = "audio")]
 pub use audio::{Audio, AudioDevice, AudioStream};
+#[cfg(feature = "bluetooth")]
+pub use bluetooth::{Bluetooth, BluetoothDevice};
 #[cfg(feature = "clock")]
 pub use clock::Clock;
 #[cfg(feature = "commands")]
@@ -102,6 +121,8 @@ pub use commands::{Command, Commands, Instance, call};
 pub use error::ServiceError;
 #[cfg(feature = "files")]
 pub use files::{Entry, Files, JsonFile};
+#[cfg(feature = "network")]
+pub use network::{Connection, Network, Reach, WifiNetwork};
 #[cfg(feature = "notifications")]
 pub use notifications::{Notification, NotificationAction, Notifications, Urgency};
 #[cfg(feature = "processes")]

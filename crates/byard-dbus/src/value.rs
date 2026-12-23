@@ -294,7 +294,45 @@ impl Value {
     }
 }
 
+impl Array {
+    /// The type signature of each item in this array.
+    #[must_use]
+    pub fn element(&self) -> &str {
+        &self.element
+    }
+
+    /// The items of this array.
+    #[must_use]
+    pub fn items(&self) -> &[Value] {
+        &self.items
+    }
+
+    /// Takes the items out of this array.
+    #[must_use]
+    pub fn into_items(self) -> Vec<Value> {
+        self.items
+    }
+}
+
 impl Dict {
+    /// The key's type and the value's, one after the other: `sv`.
+    #[must_use]
+    pub fn entry_signature(&self) -> &str {
+        &self.entry
+    }
+
+    /// The entries of this dictionary.
+    #[must_use]
+    pub fn entries(&self) -> &[(Value, Value)] {
+        &self.entries
+    }
+
+    /// Takes the entries out of this dictionary.
+    #[must_use]
+    pub fn into_entries(self) -> Vec<(Value, Value)> {
+        self.entries
+    }
+
     /// The key's type and the value's.
     pub(crate) fn types(&self) -> Option<(&str, &str)> {
         signature::split(&self.entry)

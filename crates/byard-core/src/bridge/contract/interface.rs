@@ -36,12 +36,22 @@ pub struct Method {
     pub doc: Text,
     /// Its parameters, in order.
     pub params: Vec<Field>,
+    /// Indices of parameters marked `secret` (RFC-0083 §7, §18).
+    pub secret: Vec<usize>,
     /// What it gives back.
     pub answer: Answer,
     /// What it fails with, when it can fail.
     pub err: Option<Type>,
     /// What it says about itself.
     pub mode: Option<Mode>,
+}
+
+impl Method {
+    /// Whether the parameter at `index` is marked `secret`.
+    #[must_use]
+    pub fn is_secret(&self, index: usize) -> bool {
+        self.secret.contains(&index)
+    }
 }
 
 /// What a method gives back: one answer, or a stream of items.
@@ -279,6 +289,7 @@ impl Naming {
             name: Text::Borrowed(method.name),
             doc: Text::Borrowed(method.doc),
             params: self.fields(method.params)?,
+            secret: Vec::from(method.secret),
             answer: match &method.answer {
                 AnswerRef::Once(ty) => Answer::Once(self.answered(ty)?),
                 AnswerRef::Each(ty) => Answer::Each(self.answered(ty)?),

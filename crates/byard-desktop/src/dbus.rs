@@ -11,6 +11,11 @@ use tokio::task::spawn_blocking;
 use crate::watch::{Watch, Watcher};
 use crate::{ServiceError, paths};
 
+/// The name, the object and the interface of the bus itself.
+#[cfg(feature = "media")]
+pub(crate) const DBUS: &str = "org.freedesktop.DBus";
+#[cfg(feature = "media")]
+pub(crate) const DBUS_PATH: &str = "/org/freedesktop/DBus";
 pub(crate) const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 pub(crate) const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
@@ -117,6 +122,41 @@ fn only(answer: Message) -> Result<Value, Error> {
     first.ok_or(Error::Invalid("the answer has no value"))
 }
 
+/// Lists all names currently registered on the bus.
+#[cfg(feature = "media")]
+pub(crate) async fn list_names(bus: &Connection) -> Result<Vec<String>, Error> {
+    let reply = bus
+        .call(Message::call(DBUS, DBUS_PATH, DBUS, "ListNames"))
+        .await?;
+    let items = only(reply)?
+        .into_items()
+        .ok_or(Error::Invalid("`ListNames` did not return an array"))?;
+    Ok(items.into_iter().filter_map(Value::into_string).collect())
+}
+
+/// Returns the unique connection name owning `name`, or `Ok(None)` when no
+/// connection owns it.
+#[cfg(any(feature = "media", feature = "power"))]
+pub(crate) async fn get_name_owner(bus: &Connection, name: &str) -> Result<Option<String>, Error> {
+    let reply = match bus
+        .call(Message::call(DBUS, DBUS_PATH, DBUS, "GetNameOwner").arg(name))
+        .await
+    {
+        Ok(reply) => reply,
+        Err(Error::Refused { name: err_name, .. })
+            if err_name == "org.freedesktop.DBus.Error.NameHasNoOwner"
+                || err_name == "org.freedesktop.DBus.Error.ServiceUnknown" =>
+        {
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
+    let owner = only(reply)?
+        .into_string()
+        .ok_or(Error::Invalid("`GetNameOwner` did not return a string"))?;
+    Ok(Some(owner))
+}
+
 /// Reads every property on `iface` of the object at `path` owned by `dest`.
 pub(crate) async fn get_all(
     bus: &Connection,
@@ -147,6 +187,37 @@ pub(crate) async fn get_prop(
         )
         .await?;
     Ok(only(reply)?.into_plain())
+}
+
+/// Reads one property on `iface` of the object at `path` owned by `dest`,
+/// unwrapped from its variant, using [`byard_dbus::PATIENCE`] for controller
+/// action methods.
+#[cfg(feature = "media")]
+pub(crate) async fn get_prop_action(
+    bus: &Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    prop: &str,
+) -> Result<Value, Error> {
+    let reply = call_action(
+        bus,
+        Message::call(dest, path, PROPERTIES, "Get")
+            .arg(iface)
+            .arg(prop),
+    )
+    .await?;
+    Ok(only(reply)?.into_plain())
+}
+
+/// Sends a D-Bus call for a controller action with [`byard_dbus::PATIENCE`].
+///
+/// Controller action methods annotated with `#[byard(deadline = "2s")]` should
+/// time out via the controller harness (`timed_out` per RFC-0083 §12) rather
+/// than racing with [`byard_dbus::DEADLINE`] (2 s) into [`ServiceError::Refused`].
+#[cfg(any(feature = "media", feature = "power"))]
+pub(crate) async fn call_action(bus: &Connection, msg: Message) -> Result<Message, Error> {
+    bus.call_within(msg, byard_dbus::PATIENCE).await
 }
 
 /// Sets one property of the object at `path` of `dest`.

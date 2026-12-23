@@ -45,6 +45,37 @@ pub(crate) fn clean_name(raw: &str) -> String {
     clean_line(raw, MAX_TITLE)
 }
 
+/// Sanitizes an icon or desktop-entry name and prefixes it with `icon:`.
+///
+/// Strips a single trailing `.desktop` suffix if present, trims again, and
+/// returns an empty string if the result is empty, exceeds [`MAX_TITLE`]
+/// characters, or contains path or URI separators (`/`, `\`, `:`, `..`).
+pub(crate) fn clean_icon_name(raw: &str) -> String {
+    const SUFFIX: &str = ".desktop";
+    let trimmed = raw.trim_matches(|c: char| is_stripped(c) || c.is_whitespace());
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let limit = MAX_TITLE + SUFFIX.len();
+    let mut cleaned = String::with_capacity(trimmed.len().min(limit.saturating_mul(4)));
+    let mut chars = trimmed.chars().filter(|&c| !is_stripped(c));
+    for c in chars.by_ref().take(limit) {
+        cleaned.push(c);
+    }
+    if chars.next().is_some() {
+        return String::new();
+    }
+    let name = cleaned.strip_suffix(SUFFIX).unwrap_or(&cleaned).trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_TITLE
+        || name.contains(['/', '\\', ':'])
+        || name.contains("..")
+    {
+        return String::new();
+    }
+    format!("icon:{name}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +129,33 @@ mod tests {
         let cleaned = clean_line(&over, MAX_TITLE);
         assert_eq!(cleaned.chars().count(), MAX_TITLE);
         assert_eq!(cleaned, format!("{}…", "🎵".repeat(MAX_TITLE - 1)));
+    }
+
+    #[test]
+    fn clean_icon_name_accepts_valid_and_strips_desktop_suffix() {
+        assert_eq!(clean_icon_name("firefox"), "icon:firefox");
+        assert_eq!(
+            clean_icon_name("org.example.Player.desktop"),
+            "icon:org.example.Player"
+        );
+        assert_eq!(
+            clean_icon_name("  \u{202E}fire\x07fox\n.desktop\u{2066}  "),
+            "icon:firefox"
+        );
+
+        let exact = "a".repeat(MAX_TITLE);
+        assert_eq!(clean_icon_name(&exact), format!("icon:{exact}"));
+    }
+
+    #[test]
+    fn clean_icon_name_rejects_empty_invalid_and_overlong() {
+        for bad in [
+            "", "   ", ".desktop", "../a", "a/b", "a\\b", "file:foo", "..", "a..b",
+        ] {
+            assert_eq!(clean_icon_name(bad), "", "expected rejection for {bad:?}");
+        }
+
+        let over = "a".repeat(MAX_TITLE + 1);
+        assert_eq!(clean_icon_name(&over), "");
     }
 }

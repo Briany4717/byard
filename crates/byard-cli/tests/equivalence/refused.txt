@@ -210,9 +210,11 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/desktop.md#commands
     docs/guide/src/desktop.md#desktop-services
     docs/guide/src/desktop.md#files
+    docs/guide/src/desktop.md#media
     docs/guide/src/desktop.md#network
     docs/guide/src/desktop.md#notifications
     docs/guide/src/desktop.md#one-state-for-every-screen
+    docs/guide/src/desktop.md#power
     docs/guide/src/desktop.md#processes
     docs/guide/src/desktop.md#processes-2
     docs/guide/src/desktop.md#sockets

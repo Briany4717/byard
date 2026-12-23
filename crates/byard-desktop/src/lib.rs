@@ -25,6 +25,8 @@
         feature = "files",
         feature = "network",
         feature = "notifications",
+        feature = "media",
+        feature = "power",
         feature = "processes",
         feature = "sockets"
     )),
@@ -46,6 +48,8 @@ mod error;
     feature = "files",
     feature = "network",
     feature = "notifications",
+    feature = "media",
+    feature = "power",
     feature = "processes",
     feature = "sockets"
 ))]
@@ -59,7 +63,13 @@ mod testing;
 
 #[cfg(all(
     target_os = "linux",
-    any(feature = "bluetooth", feature = "network", feature = "notifications")
+    any(
+        feature = "bluetooth",
+        feature = "media",
+        feature = "network",
+        feature = "notifications",
+        feature = "power"
+    )
 ))]
 mod dbus;
 #[cfg(all(
@@ -74,7 +84,9 @@ mod lines;
     feature = "bluetooth",
     feature = "files",
     feature = "icons",
+    feature = "media",
     feature = "network",
+    feature = "power",
     feature = "processes",
     feature = "sockets"
 ))]
@@ -86,7 +98,13 @@ mod paths;
     feature = "files",
     all(
         target_os = "linux",
-        any(feature = "bluetooth", feature = "icons", feature = "network")
+        any(
+            feature = "bluetooth",
+            feature = "icons",
+            feature = "media",
+            feature = "network",
+            feature = "power"
+        )
     )
 ))]
 #[path = "files/watch.rs"]
@@ -97,7 +115,12 @@ mod audio;
 #[cfg(all(
     unix,
     not(target_os = "macos"),
-    any(feature = "bluetooth", feature = "network")
+    any(
+        feature = "bluetooth",
+        feature = "media",
+        feature = "network",
+        feature = "power"
+    )
 ))]
 mod text;
 
@@ -109,10 +132,14 @@ mod clock;
 mod commands;
 #[cfg(feature = "files")]
 mod files;
+#[cfg(feature = "media")]
+mod media;
 #[cfg(feature = "network")]
 mod network;
 #[cfg(feature = "notifications")]
 mod notifications;
+#[cfg(feature = "power")]
+mod power;
 #[cfg(any(feature = "processes", all(feature = "apps", target_os = "linux")))]
 mod processes;
 #[cfg(feature = "sockets")]
@@ -129,10 +156,14 @@ pub use commands::{Command, Commands, Instance, call};
 pub use error::ServiceError;
 #[cfg(feature = "files")]
 pub use files::{Entry, Files, JsonFile};
+#[cfg(feature = "media")]
+pub use media::{Media, Playback, Player};
 #[cfg(feature = "network")]
 pub use network::{Connection, Network, Reach, WifiNetwork};
 #[cfg(feature = "notifications")]
 pub use notifications::{Notification, NotificationAction, Notifications, Urgency};
+#[cfg(feature = "power")]
+pub use power::{Backlight, Battery, Charge, Power, Profiles};
 #[cfg(feature = "processes")]
 pub use processes::{Output, Processes, Run};
 pub use scene::Scene;

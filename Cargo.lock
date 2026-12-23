@@ -743,6 +743,7 @@ dependencies = [
  "image",
  "notify",
  "pulseaudio",
+ "reqwest",
  "resvg",
  "rustix 1.1.4",
  "serde",
@@ -750,6 +751,7 @@ dependencies = [
  "sha2",
  "tokio",
  "toml",
+ "url",
  "windows",
 ]
 

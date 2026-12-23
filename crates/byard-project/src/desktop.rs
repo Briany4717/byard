@@ -48,6 +48,8 @@ pub struct DesktopConfig {
     pub sockets: Vec<String>,
     /// `[desktop.notifications]`: how `Notifications` treats them.
     pub notifications: NotificationsConfig,
+    /// `[desktop.media] remote_art`: whether `Media` may fetch `https://` cover art.
+    pub media_remote_art: bool,
 }
 
 /// What services offer, one descriptor each.
@@ -105,7 +107,14 @@ pub(crate) fn parse(manifest: &toml::Table) -> Result<Option<DesktopConfig>, Str
     crate::manifest::reject_unknown_keys(
         table,
         "[desktop]",
-        &["services", "processes", "files", "sockets", "notifications"],
+        &[
+            "services",
+            "processes",
+            "files",
+            "sockets",
+            "notifications",
+            "media",
+        ],
     )?;
     let mut config = DesktopConfig {
         services: texts(table, "[desktop]", "services", "[\"Clock\", \"Files\"]")?,
@@ -132,6 +141,7 @@ pub(crate) fn parse(manifest: &toml::Table) -> Result<Option<DesktopConfig>, Str
     let files = narrow("files", "Files", &["read", "write"])?;
     let sockets = narrow("sockets", "Sockets", &["allow"])?;
     let notifications = narrow("notifications", "Notifications", &NotificationsConfig::KEYS)?;
+    let media = narrow("media", "Media", &["remote_art"])?;
     if let Some((table, section)) = processes {
         config.programs = texts(table, &section, "allow", "[\"checkupdates\"]")?;
     }
@@ -144,6 +154,16 @@ pub(crate) fn parse(manifest: &toml::Table) -> Result<Option<DesktopConfig>, Str
     }
     if let Some((table, _)) = notifications {
         config.notifications = NotificationsConfig::read(table)?;
+    }
+    if let Some((table, section)) = media
+        && let Some(value) = table.get("remote_art")
+    {
+        let Some(allow) = value.as_bool() else {
+            return Err(format!(
+                "byard.toml: {section}: `remote_art` is a boolean, as in `remote_art = true`"
+            ));
+        };
+        config.media_remote_art = allow;
     }
     Ok(Some(config))
 }

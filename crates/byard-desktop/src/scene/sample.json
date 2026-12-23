@@ -79,6 +79,41 @@
     "hour": "2026-12-22T09:00:00",
     "day": "2026-12-22T00:00:00"
   },
+  "Media": {
+    "player": {
+      "id": "org.mpris.MediaPlayer2.spotify",
+      "name": "Spotify",
+      "icon": "icon:spotify",
+      "playback": "playing",
+      "title": "Midnight City",
+      "artist": "M83",
+      "album": "Hurry Up, We're Dreaming",
+      "length": 243000,
+      "volume": 0.75,
+      "can_seek": true,
+      "can_next": true,
+      "can_previous": true
+    },
+    "players": [
+      {
+        "id": "org.mpris.MediaPlayer2.spotify",
+        "name": "Spotify",
+        "icon": "icon:spotify",
+        "playback": "playing",
+        "title": "Midnight City",
+        "artist": "M83",
+        "album": "Hurry Up, We're Dreaming",
+        "length": 243000,
+        "volume": 0.75,
+        "can_seek": true,
+        "can_next": true,
+        "can_previous": true
+      }
+    ],
+    "position": {
+      "org.mpris.MediaPlayer2.spotify": 64000
+    }
+  },
   "Network": {
     "status": { "state": "ready" },
     "connection": {
@@ -154,6 +189,36 @@
         "body": "Room 2, with Luis and Marta",
         "urgency": "normal",
         "at": "2026-12-22T09:30:00"
+      }
+    ]
+  },
+  "Power": {
+    "battery": {
+      "id": "/org/freedesktop/UPower/devices/DisplayDevice",
+      "name": "Battery",
+      "kind": "battery",
+      "level": 0.82,
+      "charge": "discharging",
+      "left": 14400000
+    },
+    "devices": [
+      {
+        "id": "/org/freedesktop/UPower/devices/mouse_hid",
+        "name": "Wireless Mouse",
+        "kind": "mouse",
+        "level": 0.65,
+        "charge": "discharging"
+      }
+    ],
+    "profiles": {
+      "active": "balanced",
+      "all": ["power-saver", "balanced", "performance"]
+    },
+    "backlights": [
+      {
+        "id": "intel_backlight",
+        "screen": "eDP-1",
+        "level": 0.6
       }
     ]
   }

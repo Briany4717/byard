@@ -43,10 +43,14 @@ const OFFERED: &[&Descriptor] = &[
     crate::Commands::DESCRIPTOR,
     #[cfg(feature = "files")]
     crate::Files::DESCRIPTOR,
+    #[cfg(feature = "media")]
+    crate::Media::DESCRIPTOR,
     #[cfg(feature = "network")]
     crate::Network::DESCRIPTOR,
     #[cfg(feature = "notifications")]
     crate::Notifications::DESCRIPTOR,
+    #[cfg(feature = "power")]
+    crate::Power::DESCRIPTOR,
     #[cfg(feature = "processes")]
     crate::Processes::DESCRIPTOR,
     #[cfg(feature = "sockets")]
@@ -88,6 +92,10 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
             config.notifications,
             setup.app_id,
         )),
+        #[cfg(feature = "media")]
+        "Media" => Arc::new(crate::Media::new(config)),
+        #[cfg(feature = "power")]
+        "Power" => Arc::new(crate::Power::new()),
         #[cfg(feature = "processes")]
         "Processes" => Arc::new(crate::Processes::new(config, setup.project)),
         #[cfg(feature = "sockets")]

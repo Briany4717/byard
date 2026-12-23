@@ -40,6 +40,8 @@ with Byard, in the `byard-desktop` crate, and that a project turns on by naming 
 | [`Audio`](#audio) | What plays, what records, and how loud each is |
 | [`Network`](#network) | The connection, Wi-Fi networks, and radio control |
 | [`Bluetooth`](#bluetooth) | The adapter radio, paired or nearby devices, and battery |
+| [`Media`](#media) | What is playing, where it is, and play, pause and skip |
+| [`Power`](#power) | Batteries, power profiles, screen brightness, and lock, sleep and shut down |
 
 The methods of a service are called as any [controller's](data-and-io.md) are. One that says how
 something *is* works the same way in all of them: it is a stream whose first value is how the thing is
@@ -599,6 +601,127 @@ services = ["Bluetooth"]
 
 `Bluetooth` speaks to BlueZ on the system bus, and resets cleanly when BlueZ stops and returns.
 
+## Media
+
+```byld
+type Track = { id: Str, title: Str, artist: Str }
+
+View Main() {
+    inject Media as media
+    var track: Track? = none
+    var pos = 0s
+    on mount => media.player() each p => {
+        if let p = p {
+            track = { id: p.id, title: p.title, artist: p.artist }
+            media.position(p.id) each t => pos = t
+        } else {
+            track = none
+            pos = 0s
+        }
+    }
+    when let p = track {
+        Row #[gap: 12, align: center] {
+            Button("Play / Pause") => media.toggle(p.id)
+            Text("{p.title} — {p.artist} ({pos})")
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Media"]
+
+[desktop.media]
+remote_art = true
+```
+
+| Method | Gives |
+|--------|-------|
+| `status()` | `{ state, message, owner }`: whether the session bus is ready, or why not |
+| `player()` | The active player (`{ id, name, icon, playback, title, artist, album, art, length, volume, can_seek, can_next, can_previous }`), or `none` while none is running |
+| `players()` | All running MPRIS players, in the same shape |
+| `position(id)` | Where player `id` is in the track, updated on whole seconds while it plays |
+| `toggle(id)` | Nothing. Plays or pauses player `id` |
+| `next(id)` | Nothing. Moves to the next track |
+| `previous(id)` | Nothing. Moves to the previous track |
+| `seek(id, to)` | Nothing. Jumps to `to` in the track |
+| `raise(id)` | Nothing. Asks the player to bring its window forward |
+
+`Media` follows MPRIS players on the session bus and ignores `playerctld`, which mirrors another player.
+`player()` picks the player that started playing most recently, or the one that played most recently, or
+the first one seen.
+
+`position(id)` tracks playback locally from monotonic time with no polling, waking only on whole seconds
+while the player is playing. It asks the player again on a seek, pause, track change, rate change, or wake
+from suspend.
+
+`art` follows the picture rules: `file://` URLs are accepted only for regular files, and remote cover art
+is off by default because fetching it tells a server what is being listened to. With `[desktop.media]
+remote_art = true`, only `https://` URLs are fetched, up to 1 MiB, never to local network addresses, and
+cached in a private directory.
+
+## Power
+
+```byld
+type Light = { id: Str, level: Float }
+
+View Main() {
+    inject Power as power
+    var level: Float? = none
+    var profile = ""
+    var light: Light? = none
+    on mount => {
+        power.battery() each b => level = b?.level
+        power.profiles() each p => profile = p?.active ?? ""
+        power.backlights() each bs => {
+            if bs.len > 0 {
+                light = { id: bs[0].id, level: bs[0].level }
+            } else {
+                light = none
+            }
+        }
+    }
+    Row #[gap: 12, align: center] {
+        when let l = level {
+            Text("{l * 100.0:.0}%")
+        }
+        when profile != "" {
+            Text(profile)
+        }
+        when let b = light {
+            Button("Dim") => power.setBacklight(b.id, b.level > 0.1 ? b.level - 0.1 : 0.0)
+        }
+    }
+}
+```
+
+| Method | Gives |
+|--------|-------|
+| `status()` | `{ state, message, owner }`: whether the system bus is ready, or why not |
+| `battery()` | The computer's battery (`{ id, name, kind, level, charge, left }`), or `none` |
+| `devices()` | Peripheral batteries such as mice and headsets, in the same shape |
+| `profiles()` | `{ active, all, held_back }` from `power-profiles-daemon`, or `none` |
+| `setProfile(name)` | Nothing. Switches the active power profile |
+| `backlights()` | Display backlights as `{ id, screen, level }`, with `level` from `0.0` to `1.0` |
+| `setBacklight(id, level)` | Nothing. Sets a backlight's brightness (`0.0` to `1.0`) |
+| `lock()` | Nothing. Sends the session lock signal |
+| `logOut()` | Nothing. Ends the current user session |
+| `suspend()` | Nothing. Suspends the computer |
+| `hibernate()` | Nothing. Hibernates the computer |
+| `restart()` | Nothing. Restarts the computer |
+| `powerOff()` | Nothing. Powers off the computer |
+
+Batteries come from UPower on the system bus: `battery()` is UPower's display device, which combines
+multiple system batteries when present, and `devices()` lists the rest while excluding AC adapters and the
+display device itself. Profiles come from `power-profiles-daemon` on `org.freedesktop.UPower.PowerProfiles`
+or the older `net.hadess.PowerProfiles`.
+
+Backlights are read from `/sys/class/backlight` without polling and written through logind's
+`SetBrightness`. Session and machine actions (`lock`, `logOut`, `suspend`, `hibernate`, `restart`,
+`powerOff`) go through logind. `lock()` sends the signal that lock screens listen to and cannot know
+whether one is running.
+
 ## What a program may reach
 
 `services` is the list a view can `inject` from. Any other service is an error of the check, which gives
@@ -737,6 +860,7 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `Audio` | Yes | `unsupported` | `unsupported` |
 | `Network` | Yes | `unsupported` | `unsupported` |
 | `Bluetooth` | Yes | `unsupported` | `unsupported` |
+| `Media`, `Power` | Yes | `unsupported` | `unsupported` |
 | `byard run --replace` | Yes | Yes | No |
 
 The [`desk_bar` example](https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/desk_bar)

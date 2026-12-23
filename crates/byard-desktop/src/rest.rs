@@ -12,13 +12,12 @@ use byard_project::desktop::DesktopConfig;
 use tokio::net::UnixListener;
 
 use crate::audio::tests::{audio, fake::Fake};
+use crate::dbus::Bus;
 use crate::paths::tests::Scratch;
-use crate::testing::{Items, alone, field, open, soon, text};
-use crate::{Bluetooth, Clock, Commands, Files, Network, Notifications, Processes, Sockets};
-
-use crate::testing::ceiling;
-
-use crate::testing::private_memory;
+use crate::testing::{Items, alone, ceiling, field, open, private_memory, soon, text};
+use crate::{
+    Bluetooth, Clock, Commands, Files, Media, Network, Notifications, Power, Processes, Sockets,
+};
 
 /// How often each thread of this process has gone to sleep by itself, which is
 /// how often it has been woken.
@@ -74,12 +73,19 @@ async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateB
     if let Some(bus) = bus {
         let network = Network::on_address(bus.address(), Duration::from_secs(30));
         let bluetooth = Bluetooth::on_address(bus.address());
+        let media = Media::with_bus(Bus::at(bus.address()), false);
+        let power = Power::with_bus(Bus::at(bus.address()), project.join("backlight"));
         all.push(open(&network, "status", Vec::new()));
         all.push(open(&network, "connection", Vec::new()));
         all.push(open(&network, "radio", Vec::new()));
         all.push(open(&bluetooth, "status", Vec::new()));
         all.push(open(&bluetooth, "radio", Vec::new()));
         all.push(open(&bluetooth, "devices", Vec::new()));
+        all.push(open(&media, "status", Vec::new()));
+        all.push(open(&media, "players", Vec::new()));
+        for method in ["status", "battery", "devices", "profiles", "backlights"] {
+            all.push(open(&power, method, Vec::new()));
+        }
     }
     let serving = async {
         let (mut caller, _) = daemon.accept().await.unwrap();
@@ -139,6 +145,7 @@ fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
     scratch.file("desk/note", "one");
     scratch.file("desk/bar.json", "1");
     scratch.file("desk/sub/item", "1");
+    std::fs::create_dir(project.join("backlight")).unwrap();
     // The threads of the runtime are there before any of it is counted.
     runtime
         .block_on(async { tokio::spawn(async {}).await })

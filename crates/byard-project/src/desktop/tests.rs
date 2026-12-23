@@ -13,7 +13,15 @@ macro_rules! services {
         &[$(&Descriptor { name: $name, version: 1, needs: &[], methods: &[] }),*]
     };
 }
-static SERVICES: Services = services!["Clock", "Files", "Notifications", "Processes", "Sockets"];
+static SERVICES: Services = services![
+    "Clock",
+    "Files",
+    "Media",
+    "Notifications",
+    "Power",
+    "Processes",
+    "Sockets"
+];
 
 /// A project on disk, gone with the test.
 struct Disk(PathBuf);
@@ -165,8 +173,9 @@ fn what_the_table_says_wrong_is_an_error_that_shows_the_right_one() {
 
 #[test]
 fn the_tables_are_read() {
-    let table = "[desktop]\nservices = [\"Files\", \"Processes\", \"Sockets\"]\n\
+    let table = "[desktop]\nservices = [\"Files\", \"Media\", \"Processes\", \"Sockets\"]\n\
                  [desktop.files]\nread = [\"a\"]\nwrite = [\"b\"]\n\
+                 [desktop.media]\nremote_art = true\n\
                  [desktop.processes]\nallow = [\"grim\"]\n\
                  [desktop.sockets]\nallow = [\"c.sock\"]\n";
     let disk = Disk::of("tables", table, "View Main() { Text(\"x\") }");
@@ -175,12 +184,13 @@ fn the_tables_are_read() {
     assert_eq!(
         *manifest.desktop.unwrap(),
         DesktopConfig {
-            services: list(&["Files", "Processes", "Sockets"]),
+            services: list(&["Files", "Media", "Processes", "Sockets"]),
             programs: list(&["grim"]),
             read: list(&["a"]),
             write: list(&["b"]),
             sockets: list(&["c.sock"]),
             notifications: NotificationsConfig::default(),
+            media_remote_art: true,
         }
     );
 }
@@ -224,6 +234,36 @@ fn how_notifications_are_treated_is_read_and_has_limits() {
         let said = read("notes-wrong", table).unwrap_err();
         assert!(said.contains("[desktop.notifications]"), "{table}: {said}");
         assert!(said.contains(expected), "{table}: {said}");
+    }
+}
+
+#[test]
+fn media_remote_art_defaults_false_and_validates() {
+    let disk = Disk::of(
+        "media-default",
+        "[desktop]\nservices = [\"Media\"]\n",
+        "View Main() { Text(\"x\") }",
+    );
+    let manifest = Manifest::discover(Some(&disk.0)).unwrap();
+    assert!(!manifest.desktop.unwrap().media_remote_art);
+
+    for (desktop, expected) in [
+        (
+            "[desktop.media]\nremote_art = true",
+            "add `\"Media\"` there",
+        ),
+        (
+            "services = [\"Media\"]\n[desktop.media]\nremote_art = \"yes\"",
+            "`remote_art` is a boolean, as in `remote_art = true`",
+        ),
+        (
+            "services = [\"Media\"]\n[desktop.media]\nallow = true",
+            "[desktop.media]: unknown key `allow`",
+        ),
+    ] {
+        let table = format!("[desktop]\n{desktop}\n");
+        let said = Disk::of("media-bad", &table, "View Main() { Text(\"x\") }").error();
+        assert!(said.contains(expected), "{desktop}: {said}");
     }
 }
 
@@ -325,4 +365,25 @@ fn a_package_never_gets_notifications_unless_its_line_names_it() {
     let named = ", services = [\"Notifications\"]";
     let one = packages("notes", has, named, "", inject).error();
     assert!(one.contains("the package `deep`"), "{one}");
+}
+
+#[test]
+fn a_package_never_gets_media_or_power_unless_its_line_names_it() {
+    for (service, label, inject) in [
+        ("Media", "media", "inject Media as m"),
+        ("Power", "power", "inject Power as p"),
+    ] {
+        let has = format!("\"Clock\", \"{service}\"");
+        let clock = ", services = [\"Clock\"]";
+        for line in ["", clock] {
+            let said = packages(label, &has, line, "", inject).errors();
+            assert_eq!(said.len(), 2, "{service} ({line}): {said:?}");
+            assert!(said[0].contains(&format!("`{service}`")), "{said:?}");
+        }
+        let named = format!(", services = [\"{service}\"]");
+        let one = packages(label, &has, &named, "", inject).error();
+        assert!(one.contains("the package `deep`"), "{service}: {one}");
+        let both = packages(label, &has, &named, &named, inject);
+        assert_eq!(both.errors(), [""; 0], "{service}");
+    }
 }

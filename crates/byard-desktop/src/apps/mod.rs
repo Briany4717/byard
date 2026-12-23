@@ -71,6 +71,14 @@ impl Apps {
     }
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        clippy::unused_async,
+        clippy::unused_self,
+        reason = "where there is no catalogue the calls have nothing to wait for"
+    )
+)]
 #[byard_controller(needs("files", "processes"))]
 impl Apps {
     /// Whether the desktop has an application catalogue.

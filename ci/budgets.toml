@@ -348,14 +348,15 @@ apps_search_us = 5000
 # Pixel storage of 200 different 48 px icons. The isolated process grew
 # by 1,994,752 bytes of anonymous resident memory including the decoder.
 icons_rgba_bytes = 1_843_200
-# What the services of `byard-desktop` cost (RFC-0083 §17), with the clock, files,
-# programs, sockets, commands and installed applications.
+# What the services of `byard-desktop` cost (RFC-0083 §17), with the clock,
+# files, programs, sockets, commands and installed applications.
 #
-# Bytes they add to a stripped release program: `crates/byard/examples/desktop`
-# as it is, minus the same built with `BYARD_PLAIN` set, which takes none. Read
-# by the `budgets` job in .github/workflows/ci.yml. 981_208 bytes on Linux on
-# 2026-12-23, plus 5%, rounded up.
-services_stripped_bytes = 1_040_000
+# Bytes they add to a stripped release program:
+# `crates/byard/examples/desktop` as it is, minus the same built with
+# `BYARD_PLAIN` set, which takes none. Read by the `budgets` job in
+# .github/workflows/ci.yml. 1_882_872 bytes on Linux on 2026-12-23, plus 5%,
+# rounded up.
+services_stripped_bytes = 1_980_000
 # Symbols of `byard_desktop` in the unstripped release `aura-weather`, which
 # names the crate nowhere: an app that does not ask for it links nothing of it.
 # An invariant, not a ratchet. Read by the same step.

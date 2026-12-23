@@ -62,6 +62,22 @@ A compositor starts it as it starts any program:
 exec-once = byard run ~/desk
 ```
 
+Nothing starts it again if it crashes. Where systemd runs the session, a unit of yours can, such as
+`~/.config/systemd/user/desk.service`:
+
+```ini
+[Unit]
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.cargo/bin/byard run %h/desk
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
+```
+
 A `Panel` needs a Wayland session (see [panels and screens](panels.md)). A service does not: a window
 on macOS or Windows can have them too, and [the last section](#on-each-system) says what differs.
 

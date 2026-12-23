@@ -266,6 +266,8 @@ impl ShellHost {
 struct Surf {
     #[cfg(feature = "wayland")]
     press: Option<wayland::Press>,
+    #[cfg(feature = "wayland")]
+    placement: wayland::Placement,
     spec: SurfaceSpec,
     /// What was last sent to a layer surface (nothing for a window).
     wire: Option<layer::Wire>,
@@ -1025,6 +1027,13 @@ impl Shell {
                 scale,
             ),
         );
+        #[cfg(feature = "wayland")]
+        if self.door.is_some()
+            && let Some(output) = output
+            && let Some(surf) = self.surfs.get_mut(id)
+        {
+            surf.placement = wayland::Placement::Requested(output.id());
+        }
         self.initial_commit(id);
         self.attach_views(id);
         Ok(())
@@ -1639,6 +1648,8 @@ impl Surf {
         Self {
             #[cfg(feature = "wayland")]
             press: None,
+            #[cfg(feature = "wayland")]
+            placement: wayland::Placement::Entered(Vec::new()),
             spec,
             wire,
             role,
@@ -1811,6 +1822,7 @@ impl Shell {
             host,
             views,
             conn,
+            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
             #[cfg(feature = "wayland")]
             wayland::Extensions::default(),
         )
@@ -1819,6 +1831,7 @@ impl Shell {
         host: Box<dyn PlatformHost>,
         views: WindowViews,
         conn: Connection,
+        descriptor: wgpu::InstanceDescriptor,
         #[cfg(feature = "wayland")] extensions: wayland::Extensions,
     ) -> Option<TestShell> {
         let (globals, mut queue) = registry_queue_init::<Shell>(&conn).ok()?;
@@ -1829,8 +1842,7 @@ impl Shell {
         let loop_handle = event_loop.handle();
         #[cfg(feature = "a11y")]
         let (a11y_tx, _a11y_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = wgpu::Instance::new(descriptor);
 
         let mut shell = Shell {
             #[cfg(feature = "wayland")]

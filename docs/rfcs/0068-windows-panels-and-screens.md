@@ -621,17 +621,23 @@ byard::App::new("shell/main.byd").wayland(Blur { manager: None, queue: None }).r
   Byard's own). Two queues on one connection is how `wayland-client` keeps one
   library's `Dispatch` state from another's, so an extension never touches
   Byard's state type, and Byard never needs to know the extension's protocols.
+  Each extension receives only its own objects' events even when two bind
+  the same protocol.
 - **`SurfaceHandle`** is one of Byard's surfaces: `id()`, `name()` (the `as`
   name, else the `namespace`, else the title), `screen()`, `size()`, `scale()`,
   `wl_surface()`, and `kind()`, which is `SurfaceKind::Layer(&sctk::shell::wlr_layer::LayerSurface)`,
   `Window(&sctk::shell::xdg::window::Window)` or `Popup(&sctk::shell::xdg::popup::Popup)`.
-  Anything those types offer can be called on them.
+  Anything those types offer can be called on them. For every role, `screen()`
+  uses the name in `screens` of the last output entered that has neither been
+  left nor unplugged. With no such output it returns `None`. A panel's requested
+  output counts only until the first enter and only while connected.
 - **The hooks** are `connected`, `surface_created` (before the first commit,
   for state that must be set before it, like a `wp_fractional_scale` or an
   alpha modifier), `surface_configured`, `before_commit` (each frame that is about
   to be committed, only for surfaces that draw one), `surface_destroyed`,
   and `screens_changed`. All of them run on the main thread, between frames, and
-  have empty default bodies.
+  have empty default bodies. A panic in a hook or queue disables its extension.
+  Byard catches further panics dropping that extension and each queue state.
 - **Who owns what.** Byard owns the roles it created (`xdg_toplevel`, the layer
   surface, `xdg_popup`) and the commits that carry its buffers. An extension may
   call requests on them and attach its own objects to a `wl_surface`, and asks for
@@ -643,7 +649,10 @@ byard::App::new("shell/main.byd").wayland(Blur { manager: None, queue: None }).r
   an `Arc`. Values that arrive on their own, such as a compositor event, reach
   the view through a `state` stream (RFC-0070, RFC-0080).
 - **Activation.** `cx.activation_token(surface)` requests an `xdg_activation_v1`
-  token for the last input on that surface. The answer arrives asynchronously.
+  token for the last press on that surface. It returns `ActivationToken`, a
+  runtime-independent `Send` future that wakes its task once with
+  `Result<String, ActivationError>`. Dropping the future cancels the request.
+  A dropped request or shell shutdown resolves it with `ActivationError::Closed`.
   `Apps.launch`, `Notifications.invoke` and `Media.raise` can pass the token on.
 - **On winit** there is no Wayland connection to share, and `App::wayland` is a
   startup error that says the program has no `Panel` and so runs on winit. Raw

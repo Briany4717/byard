@@ -8,7 +8,7 @@ pub use sctk::reexports::{calloop, protocols_wlr as wayland_protocols_wlr};
 pub use smithay_client_toolkit as sctk;
 pub use {wayland_client, wayland_protocols};
 
-use super::{Role, Shell, Surf};
+use super::{Role, Shell, Surf, outputs};
 
 use calloop::LoopHandle;
 use sctk::shell::{
@@ -17,14 +17,17 @@ use sctk::shell::{
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, mpsc},
-    task::{Context, Wake, Waker},
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
+use tokio::sync::oneshot;
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    backend::ObjectId,
     globals::{BindError, GlobalList},
-    protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
+    protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
 };
 use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
@@ -90,6 +93,7 @@ impl BorrowedSurface<'_> {
 pub struct SurfaceHandle<'a> {
     id: SurfaceId,
     surf: &'a Surf,
+    screen: Option<&'a str>,
     wl: BorrowedSurface<'a>,
 }
 impl SurfaceHandle<'_> {
@@ -107,10 +111,11 @@ impl SurfaceHandle<'_> {
             .find(|s| !s.is_empty())
             .map(String::as_str)
     }
-    /// The named screen requested by a panel, if any.
+    /// The most recently entered screen still occupied, named as in `screens`.
+    /// Before the first enter, only a panel with a live requested output has one.
     #[must_use]
     pub fn screen(&self) -> Option<&str> {
-        self.surf.spec.layer.as_ref()?.screen.as_deref()
+        self.screen
     }
     /// Logical pixels, zero until the first configure.
     #[must_use]
@@ -214,6 +219,8 @@ impl WaylandContext<'_> {
         &self.shared.handle
     }
     /// Reuse the live registry. Creating a queue never requires a round trip.
+    /// Bind through this queue's handle to isolate events from other extensions
+    /// using the same protocol.
     #[must_use]
     pub fn own_queue<S: 'static>(&self) -> (QueueGlobals<'_>, EventQueue<S>) {
         (
@@ -241,13 +248,10 @@ impl WaylandContext<'_> {
         }
     }
 
-    /// Request a token for this surface's last press. Receive off the main
-    /// thread, or use `try_recv`. A nonempty token does not guarantee focus.
-    pub fn activation_token(
-        &mut self,
-        surface: &SurfaceHandle<'_>,
-    ) -> mpsc::Receiver<Result<String, ActivationError>> {
-        let (tx, rx) = mpsc::channel();
+    /// Request a token for this surface's last press. Await it off the main
+    /// loop. A nonempty token does not guarantee focus.
+    pub fn activation_token(&mut self, surface: &SurfaceHandle<'_>) -> ActivationToken {
+        let (mut tx, rx) = oneshot::channel();
         let qh = &self.shared.qh;
         match self.globals().bind::<XdgActivationV1, _, _>(qh, 1..=1, ()) {
             Err(_) => {
@@ -264,6 +268,8 @@ impl WaylandContext<'_> {
                     token.set_serial(serial, &seat);
                     token.set_surface(surface.wl_surface());
                     token.commit();
+                    // Register once so dropping the future also wakes a sleeping shell.
+                    let _ = tx.poll_closed(&mut Context::from_waker(&self.shared.waker));
                     self.shared.activations.push(Activation {
                         token,
                         tx,
@@ -275,13 +281,28 @@ impl WaylandContext<'_> {
                 manager.destroy();
             }
         }
-        rx
+        ActivationToken { rx }
     }
 }
 
 pub(super) type Press = (wayland_client::Weak<WlSeat>, u32);
-/// The compositor lacks activation, no live seat pressed this surface, or
-/// the compositor returned an empty token.
+/// A runtime-independent activation reply. Dropping it cancels the request.
+#[must_use = "dropping the future cancels activation"]
+pub struct ActivationToken {
+    rx: oneshot::Receiver<Result<String, ActivationError>>,
+}
+
+impl Future for ActivationToken {
+    type Output = Result<String, ActivationError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.rx)
+            .poll(cx)
+            .map(|reply| reply.unwrap_or(Err(ActivationError::Closed)))
+    }
+}
+
+/// Why the shell could not supply an activation token.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ActivationError {
     /// The activation global is unavailable.
@@ -292,10 +313,12 @@ pub enum ActivationError {
     Refused,
     /// The compositor did not reply within five seconds.
     TimedOut,
+    /// The shell closed or dropped the pending request.
+    Closed,
 }
 struct Activation {
     token: XdgActivationTokenV1,
-    tx: mpsc::Sender<Result<String, ActivationError>>,
+    tx: oneshot::Sender<Result<String, ActivationError>>,
     deadline: Instant,
 }
 
@@ -345,7 +368,38 @@ struct Entry {
     bound: std::cell::RefCell<Vec<u32>>,
     queues: Vec<Pending>,
 }
+
+fn guarded<T>(name: &str, hook: &str, f: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(value) => Some(value),
+        Err(payload) => {
+            eprintln!("Wayland extension {name} panicked in {hook}, disabling it");
+            // A custom panic payload can itself panic on drop.
+            if let Err(nested) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+                std::mem::forget(nested);
+            }
+            None
+        }
+    }
+}
+
 impl Extensions {
+    fn retain(&mut self, mut keep: impl FnMut(&mut Entry) -> bool) {
+        let mut index = 0;
+        while index < self.0.len() {
+            if keep(&mut self.0[index]) {
+                index += 1;
+                continue;
+            }
+            let entry = self.0.remove(index);
+            // Dropping the whole entry at once could unwind through a second panic.
+            guarded(entry.name, "extension teardown", || drop(entry.extension));
+            for queue in entry.queues {
+                guarded(entry.name, "queue teardown", || drop(queue));
+            }
+        }
+    }
+
     pub fn push<E: WaylandExtension>(&mut self, extension: E) {
         self.0.push(Entry {
             name: std::any::type_name::<E>(),
@@ -367,11 +421,43 @@ struct Shared {
     qh: QueueHandle<Shell>,
     commits: Vec<SurfaceId>,
     activations: Vec<Activation>,
+    waker: Waker,
 }
+/// A requested output is only a hint until the compositor places the surface.
+pub(super) enum Placement {
+    Requested(ObjectId),
+    Entered(Vec<ObjectId>),
+}
+
+impl Placement {
+    pub(super) fn enter(&mut self, output: ObjectId) {
+        match self {
+            Self::Requested(_) => *self = Self::Entered(vec![output]),
+            Self::Entered(outputs) if !outputs.contains(&output) => outputs.push(output),
+            Self::Entered(_) => {}
+        }
+    }
+
+    pub(super) fn leave(&mut self, output: &ObjectId) {
+        match self {
+            Self::Requested(id) if id == output => *self = Self::Entered(Vec::new()),
+            Self::Entered(outputs) => outputs.retain(|id| id != output),
+            Self::Requested(_) => {}
+        }
+    }
+
+    fn current(&self) -> Option<&ObjectId> {
+        match self {
+            Self::Requested(id) => Some(id),
+            Self::Entered(outputs) => outputs.last(),
+        }
+    }
+}
+
 pub(super) struct Door {
+    names: Vec<(ObjectId, String)>,
     shared: Shared,
     extensions: Extensions,
-    waker: Waker,
 }
 struct QueueWake(calloop::LoopSignal);
 impl Wake for QueueWake {
@@ -388,35 +474,37 @@ pub(super) enum Hook {
     Destroyed,
     Input,
 }
-impl Door {
+impl Extensions {
     fn notify(
         &mut self,
+        shared: &mut Shared,
         hook: &str,
         mut f: impl FnMut(&mut dyn WaylandExtension, &mut WaylandContext<'_>),
     ) {
-        self.extensions.0.retain_mut(|entry| {
+        self.retain(|entry| {
             let mut cx = WaylandContext {
-                shared: &mut self.shared,
+                shared,
                 owner: entry.name,
                 bound: &entry.bound,
                 queues: &mut entry.queues,
             };
-            if catch_unwind(AssertUnwindSafe(|| f(entry.extension.as_mut(), &mut cx))).is_err() {
-                eprintln!(
-                    "Wayland extension {} panicked in {hook}, disabling it",
-                    entry.name
-                );
-                return false;
-            }
-            true
+            guarded(entry.name, hook, || f(entry.extension.as_mut(), &mut cx)).is_some()
         });
     }
+}
 
+impl Door {
     pub(super) fn surface(&mut self, id: SurfaceId, surf: &Surf, hook: Hook) {
         let surface = &SurfaceHandle {
             id,
             surf,
             wl: BorrowedSurface(&surf.wl),
+            screen: surf.placement.current().and_then(|id| {
+                self.names
+                    .iter()
+                    .find(|(key, _)| key == id)
+                    .map(|(_, name)| name.as_str())
+            }),
         };
         let label = match hook {
             Hook::Created => "surface_created",
@@ -425,24 +513,26 @@ impl Door {
             Hook::Destroyed => "surface_destroyed",
             Hook::Input => "input",
         };
-        self.notify(label, |ext, cx| match hook {
-            Hook::Created => ext.surface_created(cx, surface),
-            Hook::Configured => ext.surface_configured(cx, surface),
-            Hook::BeforeCommit => {
-                ext.before_commit(cx, surface);
-                debug_assert!(surf.wl.is_alive(), "extension destroyed Byard's surface");
-            }
-            Hook::Destroyed => ext.surface_destroyed(cx, surface),
-            Hook::Input => ext.input(cx, surface),
-        });
+        self.extensions
+            .notify(&mut self.shared, label, |ext, cx| match hook {
+                Hook::Created => ext.surface_created(cx, surface),
+                Hook::Configured => ext.surface_configured(cx, surface),
+                Hook::BeforeCommit => {
+                    ext.before_commit(cx, surface);
+                    debug_assert!(surf.wl.is_alive(), "extension destroyed Byard's surface");
+                }
+                Hook::Destroyed => ext.surface_destroyed(cx, surface),
+                Hook::Input => ext.input(cx, surface),
+            });
         if matches!(hook, Hook::Created | Hook::BeforeCommit | Hook::Destroyed) {
             self.shared.commits.retain(|v| *v != id);
         }
     }
     pub(super) fn screens(&mut self, screens: &[ScreenInfo]) {
-        self.notify("screens_changed", |ext, cx| {
-            ext.screens_changed(cx, screens);
-        });
+        self.extensions
+            .notify(&mut self.shared, "screens_changed", |ext, cx| {
+                ext.screens_changed(cx, screens);
+            });
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -454,24 +544,23 @@ impl Door {
             let now = Instant::now();
             let requests = &mut self.shared.activations;
             for index in (0..requests.len()).rev() {
-                if requests[index].deadline <= now {
+                if requests[index].tx.is_closed() {
+                    requests.swap_remove(index).token.destroy();
+                } else if requests[index].deadline <= now {
                     requests
                         .swap_remove(index)
                         .finish(Err(ActivationError::TimedOut));
                 }
             }
         }
-        let mut cx = Context::from_waker(&self.waker);
-        self.extensions.0.retain_mut(|entry| {
-            match catch_unwind(AssertUnwindSafe(|| {
+        let mut cx = Context::from_waker(&self.shared.waker);
+        self.extensions.retain(|entry| {
+            match guarded(entry.name, "queue dispatch", || {
                 entry.queues.iter_mut().try_for_each(|poll| poll(&mut cx))
-            })) {
-                Ok(Ok(())) => return true,
-                Ok(Err(e)) => eprintln!("Wayland extension {} queue failed: {e}", entry.name),
-                Err(_) => eprintln!(
-                    "Wayland extension {} panicked in queue dispatch",
-                    entry.name
-                ),
+            }) {
+                Some(Ok(())) => return true,
+                Some(Err(e)) => eprintln!("Wayland extension {} queue failed: {e}", entry.name),
+                None => {}
             }
             false
         });
@@ -492,22 +581,45 @@ impl sctk::registry::RegistryHandler<Shell> for Door {
                     request.finish(Err(ActivationError::Missing));
                 }
             }
-            door.notify("global_removed", |ext, cx| {
-                let mut bound = cx.bound.borrow_mut();
-                if let Some(index) = bound.iter().position(|n| *n == name) {
-                    bound.swap_remove(index);
-                    eprintln!(
-                        "Wayland extension {}: compositor withdrew {interface} (global {name})",
-                        cx.owner
-                    );
-                }
-                drop(bound);
-                ext.global_removed(cx, name, interface);
-            });
+            door.extensions
+                .notify(&mut door.shared, "global_removed", |ext, cx| {
+                    let mut bound = cx.bound.borrow_mut();
+                    if let Some(index) = bound.iter().position(|n| *n == name) {
+                        bound.swap_remove(index);
+                        eprintln!(
+                            "Wayland extension {}: compositor withdrew {interface} (global {name})",
+                            cx.owner
+                        );
+                    }
+                    drop(bound);
+                    ext.global_removed(cx, name, interface);
+                });
         }
     }
 }
 impl Shell {
+    // SCTK calls output_destroyed before removing the output from its list.
+    pub(super) fn refresh_output_names(&mut self, removed: Option<&WlOutput>) {
+        let Some(door) = &mut self.door else { return };
+        if let Some(output) = removed {
+            let id = output.id();
+            for (_, surf) in self.surfs.iter_mut() {
+                surf.placement.leave(&id);
+            }
+        }
+        door.names.clear();
+        for output in self.outputs.outputs().filter(|o| Some(o) != removed) {
+            if let Some(info) = self.outputs.info(&output) {
+                let facts = outputs::OutputFacts {
+                    name: info.name,
+                    ..Default::default()
+                };
+                door.names
+                    .push((output.id(), outputs::name_of(door.names.len(), &facts)));
+            }
+        }
+    }
+
     pub(super) fn connect_extensions(
         &mut self,
         extensions: Extensions,
@@ -519,6 +631,7 @@ impl Shell {
             return;
         }
         let mut door = Door {
+            names: Vec::new(),
             shared: Shared {
                 globals,
                 conn: Connection::from_backend(self.conn.backend()),
@@ -526,12 +639,14 @@ impl Shell {
                 qh,
                 commits: Vec::new(),
                 activations: Vec::new(),
+                waker: Waker::from(Arc::new(QueueWake(event_loop.get_signal()))),
             },
             extensions,
-            waker: Waker::from(Arc::new(QueueWake(event_loop.get_signal()))),
         };
-        door.notify("connected", WaylandExtension::connected);
+        door.extensions
+            .notify(&mut door.shared, "connected", WaylandExtension::connected);
         self.door = Some(door);
+        self.refresh_output_names(None);
     }
     pub(super) fn record_press(&mut self, id: SurfaceId) {
         if let Some(door) = &mut self.door

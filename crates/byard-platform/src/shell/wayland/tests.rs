@@ -8,6 +8,10 @@ use std::{
     io::{Read, Write},
     os::fd::OwnedFd,
     os::unix::net::UnixStream,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 use wayland_protocols::wp::presentation_time::client::wp_presentation::{self, WpPresentation};
@@ -69,10 +73,32 @@ enum Seen {
     Surface,
     Removed,
 }
-fn serve(mut socket: File, events: &mpsc::Sender<Seen>) {
+fn advertise_globals(socket: &mut File, registry: u32) {
+    for (name, interface, version) in [
+        (1, "wl_compositor", 5),
+        (2, "wl_shm", 1),
+        (3, "xdg_wm_base", 3),
+        (4, "wl_seat", 6),
+        (5, "wp_presentation", 1),
+        (6, "xdg_activation_v1", 1),
+    ] {
+        advertise(socket, registry, name, interface, version);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Scenario {
+    Hotplug,
+    Shutdown,
+}
+
+fn serve(mut socket: File, events: &mpsc::Sender<Seen>, scenario: Scenario) {
     let (mut registry, mut compositor, mut surface, mut seat, mut manager, mut token) =
         (0, 0, 0, 0, 0, 0);
     let mut touch = 0;
+    let mut clock = 10;
+    let mut outputs = [0; 2];
+    let mut committed = None;
     let mut replies = ["accepted", ""].into_iter();
     let mut round = 0;
     let mut header = [0; 8];
@@ -89,26 +115,35 @@ fn serve(mut socket: File, events: &mpsc::Sender<Seen>) {
         match (id, opcode) {
             (1, 1) => {
                 registry = args[0];
-                for (name, interface, version) in [
-                    (1, "wl_compositor", 5),
-                    (2, "wl_shm", 1),
-                    (3, "xdg_wm_base", 3),
-                    (4, "wl_seat", 6),
-                    (5, "wp_presentation", 1),
-                    (6, "xdg_activation_v1", 1),
-                ] {
-                    advertise(&mut socket, registry, name, interface, version);
-                }
+                advertise_globals(&mut socket, registry);
             }
             (1, 0) => {
                 round += 1;
+                // A client can flush requests before its roundtrip finishes.
+                // Hold replies until the next explicit sync.
+                if let Some(id) = committed.take() {
+                    send(&mut socket, id, 0, &string(replies.next().unwrap()));
+                }
                 match round {
-                    4 => advertise(&mut socket, registry, 7, "wl_output", 4),
+                    4 if matches!(scenario, Scenario::Hotplug) => {
+                        for name in [7, 8] {
+                            advertise(&mut socket, registry, name, "wl_output", 4);
+                        }
+                    }
+                    5 => {
+                        send(&mut socket, outputs[1], 4, &string("DP-2"));
+                        for output in outputs {
+                            send(&mut socket, output, 1, &[1, 800, 600, 60000]);
+                            send(&mut socket, output, 2, &[]);
+                            send(&mut socket, surface, 0, &[output]);
+                        }
+                    }
                     6 => {
-                        for name in [7, 5, 6] {
+                        for name in [8, 5, 6] {
                             send(&mut socket, registry, 1, &[name]);
                         }
                     }
+                    7 => send(&mut socket, surface, 1, &[outputs[0]]),
                     _ => {}
                 }
                 if (4..=6).contains(&round) {
@@ -127,11 +162,13 @@ fn serve(mut socket: File, events: &mpsc::Sender<Seen>) {
                         seat = object;
                         send(&mut socket, seat, 0, &[4]);
                     }
-                    5 => send(&mut socket, object, 0, &[11]),
+                    5 => {
+                        clock += 1;
+                        send(&mut socket, object, 0, &[clock]);
+                    }
                     6 => manager = object,
-                    7 => {
-                        send(&mut socket, object, 1, &[1, 800, 600, 60000]);
-                        send(&mut socket, object, 2, &[]);
+                    7 | 8 => {
+                        outputs[usize::try_from(args[0] - 7).unwrap()] = object;
                     }
                     _ => {}
                 }
@@ -149,7 +186,7 @@ fn serve(mut socket: File, events: &mpsc::Sender<Seen>) {
                 assert_eq!(args[0], surface);
                 events.send(Seen::Surface).unwrap();
             }
-            (i, 3) if i == token => send(&mut socket, token, 0, &string(replies.next().unwrap())),
+            (i, 3) if i == token => committed = Some(token),
             _ => {}
         }
     }
@@ -174,7 +211,7 @@ struct Probe {
     events: mpsc::Sender<Seen>,
     clock: Option<Clock>,
     handles: mpsc::Sender<QueueHandle<Clock>>,
-    tokens: mpsc::Sender<mpsc::Receiver<Result<String, ActivationError>>>,
+    tokens: mpsc::Sender<ActivationToken>,
 }
 impl WaylandExtension for Probe {
     fn connected(&mut self, cx: &mut WaylandContext<'_>) {
@@ -190,14 +227,23 @@ impl WaylandExtension for Probe {
     fn surface_created(&mut self, cx: &mut WaylandContext<'_>, s: &SurfaceHandle<'_>) {
         assert!(matches!(s.kind(), SurfaceKind::Window(_)));
         assert_eq!(s.name(), Some("test"));
+        assert_eq!(s.screen(), None);
         s.wl_surface().set_buffer_scale(1);
         self.events.send(Seen::Created).unwrap();
         self.tokens.send(cx.activation_token(s)).unwrap();
     }
-    fn surface_destroyed(&mut self, _: &mut WaylandContext<'_>, _: &SurfaceHandle<'_>) {
+    fn surface_destroyed(&mut self, _: &mut WaylandContext<'_>, s: &SurfaceHandle<'_>) {
+        assert_eq!(s.screen(), None);
         self.events.send(Seen::Destroyed).unwrap();
     }
     fn input(&mut self, cx: &mut WaylandContext<'_>, s: &SurfaceHandle<'_>) {
+        let expected = match s.surf.press.as_ref().unwrap().1 {
+            23 => None,
+            24 => Some("DP-2"),
+            25 => Some("screen-1"),
+            _ => unreachable!(),
+        };
+        assert_eq!(s.screen(), expected);
         self.tokens.send(cx.activation_token(s)).unwrap();
     }
     fn screens_changed(&mut self, cx: &mut WaylandContext<'_>, screens: &[ScreenInfo]) {
@@ -213,11 +259,79 @@ impl WaylandExtension for Probe {
         }
     }
 }
+struct SecondClock(Option<Clock>);
+impl WaylandExtension for SecondClock {
+    fn connected(&mut self, cx: &mut WaylandContext<'_>) {
+        let (globals, q) = cx.own_queue::<Clock>();
+        let _: WpPresentation = globals.bind(&q.handle(), 1..=1, ()).unwrap();
+        cx.insert_queue(q, self.0.take().unwrap());
+    }
+}
+
 struct Broken;
+struct BrokenState;
+impl Drop for BrokenState {
+    fn drop(&mut self) {
+        panic!("queue state teardown");
+    }
+}
+impl Drop for Broken {
+    fn drop(&mut self) {
+        panic!("extension teardown");
+    }
+}
 impl WaylandExtension for Broken {
-    fn connected(&mut self, _: &mut WaylandContext<'_>) {
+    fn connected(&mut self, cx: &mut WaylandContext<'_>) {
+        let (_, q) = cx.own_queue::<BrokenState>();
+        cx.insert_queue(q, BrokenState);
         panic!("broken extension");
     }
+}
+
+#[derive(Default)]
+struct Count(AtomicUsize);
+impl Wake for Count {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn ready(mut token: ActivationToken) -> Result<String, ActivationError> {
+    let Poll::Ready(result) = Pin::new(&mut token).poll(&mut Context::from_waker(Waker::noop()))
+    else {
+        panic!("activation still pending");
+    };
+    result
+}
+
+#[test]
+fn dropped_request_wakes_the_task_and_closes_the_future() {
+    fn require_send(_: &impl Send) {}
+    let (tx, rx) = oneshot::channel();
+    let mut token = ActivationToken { rx };
+    require_send(&token);
+    let count = Arc::new(Count::default());
+    let waker = Waker::from(Arc::clone(&count));
+    let mut cx = Context::from_waker(&waker);
+    assert!(Pin::new(&mut token).poll(&mut cx).is_pending());
+    assert_eq!(count.0.load(Ordering::Relaxed), 0);
+    drop(tx);
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    assert_eq!(ready(token), Err(ActivationError::Closed));
+}
+
+fn private_shell(client: UnixStream, extensions: Extensions) -> TestShell {
+    // The wire peer never presents a buffer. Keep the host's GPU drivers out.
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::empty();
+    Shell::test_connection(
+        Box::new(Host),
+        WindowViews::new(),
+        Connection::from_socket(client).unwrap(),
+        descriptor,
+        extensions,
+    )
+    .unwrap()
 }
 
 fn round(test: &mut TestShell) {
@@ -232,7 +346,8 @@ fn independent_queue_surface_hotplug_and_activation() {
     let (peer, wire) = mpsc::channel();
     let (clock, clocks) = mpsc::channel();
     let (handles, receiver) = mpsc::channel();
-    let worker = thread::spawn(move || serve(File::from(OwnedFd::from(server)), &peer));
+    let worker =
+        thread::spawn(move || serve(File::from(OwnedFd::from(server)), &peer, Scenario::Hotplug));
     let mut extensions = Extensions::default();
     extensions.push(Broken);
     extensions.push(Probe {
@@ -241,21 +356,18 @@ fn independent_queue_surface_hotplug_and_activation() {
         events: tx,
         tokens,
     });
-    let mut test = Shell::test_connection(
-        Box::new(Host),
-        WindowViews::new(),
-        Connection::from_socket(client).unwrap(),
-        extensions,
-    )
-    .unwrap();
+    let (second_clock, other) = mpsc::channel();
+    extensions.push(SecondClock(Some(Clock(second_clock))));
+    let mut test = private_shell(client, extensions);
     assert_eq!(
-        answers.try_recv().unwrap().try_recv().unwrap(),
+        ready(answers.try_recv().unwrap()),
         Err(ActivationError::NoInput)
     );
     let handle = receiver.try_recv().unwrap();
     let freeze = handle.freeze();
     test.shell.dispatch_extensions();
     assert!(clocks.try_recv().is_err());
+    assert_eq!(other.try_iter().collect::<Vec<_>>(), [Seen::Clock(12)]);
     drop(freeze);
     test.shell.dispatch_extensions();
     assert_eq!(events.try_iter().collect::<Vec<_>>(), [Seen::Created]);
@@ -263,26 +375,35 @@ fn independent_queue_surface_hotplug_and_activation() {
     assert_eq!(wire.try_recv().unwrap(), Seen::Commit);
     assert_eq!(clocks.try_recv().unwrap(), Seen::Clock(11));
     let id = SurfaceId::MAIN;
-    let first = answers.try_recv().unwrap();
-    assert!(matches!(first.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let mut first = answers.try_recv().unwrap();
+    let count = Arc::new(Count::default());
+    let waker = Waker::from(Arc::clone(&count));
+    let mut cx = Context::from_waker(&waker);
+    assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+    test.shell.dispatch_extensions();
+    assert_eq!(count.0.load(Ordering::Relaxed), 0);
     round(&mut test);
-    assert_eq!(first.try_recv().unwrap(), Ok("accepted".into()));
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    assert_eq!(ready(first), Ok("accepted".into()));
     let second = answers.try_recv().unwrap();
     round(&mut test);
-    assert_eq!(second.try_recv().unwrap(), Err(ActivationError::Refused));
+    assert_eq!(ready(second), Err(ActivationError::Refused));
     assert_eq!(
-        answers.try_recv().unwrap().try_recv().unwrap(),
+        ready(answers.try_recv().unwrap()),
         Err(ActivationError::Missing)
     );
     assert_eq!(test.shell.door.as_ref().unwrap().deadline(), None);
+    round(&mut test);
+    assert!(other.try_recv().is_err());
+    assert!(clocks.try_recv().is_err());
     test.shell.destroy_surface(id);
     round(&mut test);
     assert_eq!(
         events.try_iter().collect::<Vec<_>>(),
         [
-            Seen::Screens(1),
+            Seen::Screens(2),
             Seen::Removed,
-            Seen::Screens(0),
+            Seen::Screens(1),
             Seen::Destroyed
         ]
     );
@@ -293,10 +414,69 @@ fn independent_queue_surface_hotplug_and_activation() {
             Seen::Surface,
             Seen::Serial(24),
             Seen::Surface,
+            Seen::Commit,
             Seen::Commit
         ]
     );
     drop(handle);
     drop(test);
     worker.join().unwrap();
+}
+
+struct Requests(mpsc::Sender<ActivationToken>);
+
+impl WaylandExtension for Requests {
+    fn before_commit(&mut self, cx: &mut WaylandContext<'_>, s: &SurfaceHandle<'_>) {
+        for _ in 0..3 {
+            self.0.send(cx.activation_token(s)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn cancellation_timeout_and_shutdown_release_outstanding_requests() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let (tokens, answers) = mpsc::channel();
+    let (peer, _wire) = mpsc::channel();
+    let worker =
+        thread::spawn(move || serve(File::from(OwnedFd::from(server)), &peer, Scenario::Shutdown));
+    let mut extensions = Extensions::default();
+    extensions.push(Requests(tokens));
+    let mut test = private_shell(client, extensions);
+    let door = test.shell.door.as_mut().unwrap();
+    let count = Arc::new(Count::default());
+    // Observe the cancellation wake without running a timed loop.
+    door.shared.waker = Waker::from(Arc::clone(&count));
+    let surf = test.shell.surfs.get(SurfaceId::MAIN).unwrap();
+    door.surface(SurfaceId::MAIN, surf, Hook::BeforeCommit);
+    let mut replies = answers.try_iter();
+    let cancelled = replies.next().unwrap();
+    let expired = replies.next().unwrap();
+    let pending = replies.next().unwrap();
+    assert_eq!(count.0.load(Ordering::Relaxed), 0);
+    drop(cancelled);
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    door.shared.activations[1].deadline = Instant::now();
+    door.dispatch();
+    assert_eq!(door.shared.activations.len(), 1);
+    assert_eq!(ready(expired), Err(ActivationError::TimedOut));
+    drop(test);
+    assert_eq!(ready(pending), Err(ActivationError::Closed));
+    worker.join().unwrap();
+}
+
+#[test]
+fn requested_screen_is_only_used_until_first_enter_or_removal() {
+    let (client, _server) = UnixStream::pair().unwrap();
+    let conn = Connection::from_socket(client).unwrap();
+    let requested = conn.display().id();
+    let mut placement = Placement::Requested(conn.display().id());
+    assert_eq!(placement.current(), Some(&requested));
+    placement.leave(&requested);
+    assert_eq!(placement.current(), None);
+    let mut placement = Placement::Requested(conn.display().id());
+    placement.enter(ObjectId::null());
+    assert_eq!(placement.current(), Some(&ObjectId::null()));
+    placement.leave(&ObjectId::null());
+    assert_eq!(placement.current(), None);
 }

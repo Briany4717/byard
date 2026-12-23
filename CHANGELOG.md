@@ -12,7 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- On Linux, enable `byard`'s `wayland` feature to register a Rust extension with `App::wayland`. Bind protocols on your own queues, follow surfaces and screens, and request activation tokens for the last press on a surface.
+- On Linux, enable `byard`'s `wayland` feature to register a Rust extension with `App::wayland`. Extensions can bind the same protocol on separate queues without sharing events. A panic disables the failing extension even if its teardown also panics. `screen()` follows the most recently entered output still occupied by a window, popup or panel, using a connected panel target only before the first enter. Await the last press's `ActivationToken` on any executor. Dropping the future cancels it, and a dropped request or app shutdown returns `ActivationError::Closed`.
 
 - Mark a controller method `#[byard(read)]` when it changes nothing. Quitting drops the read without waiting for it.
 

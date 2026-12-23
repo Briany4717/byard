@@ -289,6 +289,9 @@ come and go, you can also request your own registry on `cx.connection().display(
 with your queue handle and dispatch its events yourself.
 
 The shell reads the connection and dispatches your queues on the main thread.
+Two extensions can bind the same protocol. Each queue receives only events for
+its own objects. If a hook or dispatch panics, Byard disables that extension
+and catches panics while dropping it and each queue's state.
 Keep hooks, queue callbacks and sources registered with `cx.loop_handle()`
 short. Never wait for input or make a round trip there. Share an `Arc` with
 a controller registered through `App::provide` and send incoming values to
@@ -297,15 +300,22 @@ Byld through a `state` stream.
 - `surface_created` runs before the first commit. Use `name()` to find a surface
   by its `as` name, namespace or title. Keep extension objects by `id()` and
   release them in `surface_destroyed`.
-- `surface_configured` gives the logical size. `screen()` is the requested panel
-  output, if specified. `screens_changed` supplies the full list of screens.
+- `surface_configured` gives the logical size. For windows, popups and panels,
+  `screen()` gives the name from `screens` of the most recently entered output
+  the surface still occupies. Leaving or unplugging it reveals the previous
+  output, or `None` if none remain. Before the first enter, only a panel with
+  a connected, explicitly requested screen has a name. `screens_changed` gives
+  the full list of screens.
 - `before_commit` runs for a rendered frame. Use `cx.request_commit(surface.id())`
   for changes that have no frame coming. Byard owns its roles and buffers.
   Never destroy those objects, attach a buffer or commit the surface yourself.
   A debug assertion catches direct `surface.wl_surface().attach(...)` calls.
   Raw proxies reached through the role bypass this check.
 - In `input` or a later surface hook, `cx.activation_token(surface)` returns a
-  receiver. Pass it to a worker for a launch or use `try_recv()`. The request
+  `Send` future named `ActivationToken`. Pass it to an async task and await it
+  on any executor. The task wakes once with `Result<String, ActivationError>`.
+  Dropping the future cancels the request. Closing the app or dropping the
+  pending request gives `Err(ActivationError::Closed)`. The request
   uses the seat and serial of the last key press, button press or touch down
   on that surface. `Missing` means the protocol is unavailable, `NoInput` means
   there is no usable press, and `Refused` means an empty token. `TimedOut` means no reply in five seconds. A compositor

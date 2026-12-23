@@ -26,6 +26,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`ArmWithoutController`.** An `err` or `ok` after a method of a value, as in `ok r => text = r.body.trim()` with an `err` on the next line, is told as what it is and with the braces that fix it.
 
+- **`byard-dbus` (RFC-0083 §10).** A crate of its own for speaking D-Bus on Linux, on one task and tokio's socket: calls that end by a deadline, signals and who sends them in one stream, names owned and followed, interfaces served by a function, and one connection to each bus for the whole program (`byard_dbus::session()`, `system()`). It is empty on macOS and Windows.
 - Mark a controller method `#[byard(read)]` when it changes nothing. Quitting drops the read without waiting for it.
 
 - **Checked controller calls in edition 2027.** A call written in a file of edition 2027 to a controller with a descriptor, or to a built-in capability, checks its arguments before the method runs and the answer before the view reads it. A value of the wrong type, a missing field or a number out of range reaches `err` as `bad_argument` or `bad_reply` with the `path` of the field, where earlier editions put `0`, `""` or an empty list. Every error has `kind` and `message`; a method that fails with text gives `failed`, and `byard fix` rewrites `"{e}"` to `"{e.message}"`. A message holds up to 16 MiB and 32 levels, and a controller runs up to 1,024 calls at once. Files of edition 2026 keep their conversions.
@@ -140,6 +141,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`RenderCtx::upload_texture` and `TextureHandle`**, the one-frame texture path; use `RenderCtx::texture` for anything shown more than once (RFC-0069 §10a).
 ### Changed
 
+- **Following the desktop's light or dark setting on Linux takes no process.** On Wayland an app started `dbus-send`, and then kept `dbus-monitor` running with a thread to read it for as long as it lived. It now asks the settings portal over its own connection to the session bus, on a task that sleeps until the portal speaks, so neither program has to be installed, and an app whose theme has a scheme of its own asks nobody. A `PlatformHost` of one's own runs the work that the new `follow_system_scheme` gives it, and is told as before through `on_system_scheme`, which now comes before `on_resume` or `on_start` when the setting is known.
 - In every edition, `#[byard(complete)]` writes to one controller run one at a time in call order. Unmounting, `latest` and reloading leave queued writes in place. Other methods and controllers can still run.
 
 - **Smaller programs.** What runs a controller's stream is compiled once and not again for each stream method. The five services of `byard-desktop` take 60 KB less for it.
@@ -162,6 +164,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A failed call about something that is gone is not reported.** An error of kind `gone` with no `err` arm is what the view wanted.
 
+- **`scheme = "system"` is right from the first frame, and on every Linux desktop.** On Wayland the setting was read before there was an app to tell, so a dark desktop got a light app until the setting changed; a change back to light was not seen on desktops that have a value for light (GNOME, KDE); a portal that started after the app was never asked; and on X11 no app followed the setting. On macOS and Windows the first frame could be drawn in the other scheme.
+- **`system.reveal` opens the folder when no file manager answers on Linux.** It asked with `dbus-send` and did not look at the answer, so without a file manager on the bus nothing happened. `dbus-send` is no longer needed.
+- **`system.openUrl` leaves no ended process behind.** On Linux and macOS each URL opened left a process in the system's table until the app closed.
+- **Notifications on Linux go on after the session bus restarts,** and only the desktop's portal can say that one was clicked: any program of the session could before.
 - **A name bound inside a lambda or a handler hides the parameter of that name.** In `loads.map(it => match it { .failed(it) => it, … })` the arm read the whole case and not the field it had just bound, and a handler's `let text = text.trim()` or `for text in …` went on reading the event's payload. A `let`, a `match` binding and a `for` variable are now what the code after them reads, as a nested lambda's parameter already was.
 - **An app at rest costs nothing.** The logic thread evaluated and laid out the whole view every 6 ms with nothing on screen changing, so an app with a large view kept a core busy while idle. It now sleeps until input, a result, a wake, a resize or a saved file, and a motion or a press that starts after a rest is timed from when it starts. A runtime of one's own says when it rests with `LogicRuntime::at_rest`; one that does not is ticked as before.
 - **Icons with overlapping shapes are whole.** In a `VectorIcon` whose shapes overlap, as a magnifier's handle does its ring, the generator could take one of them for a hole and fill the corner around it instead. Shapes of one nonzero fill are now told from holes by what is filled on each side of their outline; an icon of several colours still reads the part on top as cut out. Fields cached on disk are made again.

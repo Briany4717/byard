@@ -302,7 +302,7 @@ impl App {
         let mut lost = Vec::new();
 
         if let Some(dark) = plan.system_dark {
-            announce_scheme(&mut interp, dark);
+            interp.set_system_dark(dark);
         }
         let mut trace = plan
             .trace
@@ -488,20 +488,6 @@ struct Mounted {
     faults: FaultLog,
     /// The size to draw at: the app's, or the preview's.
     size: (u32, u32),
-}
-
-/// Tells the app the system's scheme, as a window would at its start.
-fn announce_scheme(interp: &mut Interpreter, dark: bool) {
-    interp.dispatch_events(&[InputEvent {
-        surface: byard_core::SurfaceId::MAIN,
-        kind: EventKind::SystemScheme,
-        pos: (0.0, 0.0),
-        delta: (0.0, 0.0),
-        payload: Some(byard_core::platform::InputPayload::Bool(dark)),
-        time_ms: 0,
-        mods: byard_core::KeyModifiers::default(),
-        ..byard_core::InputEvent::default()
-    }]);
 }
 
 /// Whether another frame could draw something this one did not: something

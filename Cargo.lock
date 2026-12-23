@@ -686,6 +686,7 @@ dependencies = [
  "arc-swap",
  "ash",
  "bumpalo",
+ "byard-dbus",
  "byard-shared",
  "byard-test-gpu",
  "bytemuck",
@@ -717,6 +718,14 @@ dependencies = [
  "unicode-segmentation",
  "wgpu",
  "windows",
+]
+
+[[package]]
+name = "byard-dbus"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard-dbus",
+ "tokio",
 ]
 
 [[package]]
@@ -788,6 +797,7 @@ dependencies = [
  "block2 0.5.1",
  "byard-compiler",
  "byard-core",
+ "byard-dbus",
  "byard-project",
  "byard-test-gpu",
  "chrono",
@@ -805,6 +815,7 @@ dependencies = [
  "pollster 0.4.0",
  "raw-window-handle",
  "smithay-client-toolkit",
+ "tokio",
  "toml",
  "wayland-backend",
  "wayland-client",

@@ -619,6 +619,19 @@ impl App {
         program: Program,
         root_name: Option<String>,
     ) -> Result<(), ByardError> {
+        match self.prepare(program, root_name)? {
+            Some((launch, host)) => launch.run(host),
+            None => Ok(()),
+        }
+    }
+
+    /// Everything before a window: how to open it, and what runs in it. `None`
+    /// when a running instance of the app took this launch.
+    fn prepare(
+        self,
+        program: Program,
+        root_name: Option<String>,
+    ) -> Result<Option<(Launch, Host)>, ByardError> {
         let Program {
             views,
             theme,
@@ -643,7 +656,7 @@ impl App {
         // and a second launch simply starts a second window.
         let lock = match self.system.filter(|_| single_instance) {
             Some(parts) => match parts.claim(&window_id) {
-                None => return Ok(()),
+                None => return Ok(None),
                 lock => lock,
             },
             None => None,
@@ -702,8 +715,10 @@ impl App {
             initial_open: opens,
             pending_notification_clicks: click.into_iter().collect(),
             platform: self.platform,
+            system_dark: None,
+            early: None,
         };
-        Launch {
+        let launch = Launch {
             title: self.title.clone(),
             window_id,
             size: (width, height),
@@ -714,8 +729,8 @@ impl App {
             views: self.views,
             system: self.system,
             lock,
-        }
-        .run(host)
+        };
+        Ok(Some((launch, host)))
     }
 
     /// Starts watching the project, and returns where its re-read program
@@ -1118,6 +1133,11 @@ struct Host {
     /// The platform-view presenter, when the app registered a platform view
     /// (RFC-0069 §2).
     platform: Option<Box<dyn byard_core::render::PlatformPresenter>>,
+    /// Whether the system is dark, when it has said so: the first frame is
+    /// drawn in it.
+    system_dark: Option<bool>,
+    /// The engine, from when its pool was first needed until it begins.
+    early: Option<Engine>,
 }
 
 impl PlatformHost for Host {
@@ -1128,6 +1148,7 @@ impl PlatformHost for Host {
             self.inspect = None;
         }
         self.engine = None;
+        self.early = None;
     }
 
     fn is_multi_surface(&self) -> bool {
@@ -1141,12 +1162,13 @@ impl PlatformHost for Host {
         size: WindowSize,
         waker: byard_core::relay::FrameWaker,
     ) -> Result<(), ByardError> {
-        let engine = pollster::block_on(Engine::init(
+        let mut engine = self.make_engine()?;
+        pollster::block_on(engine.attach_first_surface(
             instance,
+            byard_core::SurfaceId::MAIN,
             surface,
-            size.width,
-            size.height,
-            size.scale_factor,
+            (size.width, size.height, size.scale_factor),
+            false,
         ))?;
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         let logical = (
@@ -1158,7 +1180,7 @@ impl PlatformHost for Host {
     }
 
     fn on_start(&mut self, waker: byard_core::relay::FrameWaker) -> Result<(), ByardError> {
-        let engine = Engine::without_surface()?;
+        let engine = self.make_engine()?;
         self.begin(engine, waker, (0.0, 0.0))?;
         Ok(())
     }
@@ -1430,7 +1452,26 @@ impl PlatformHost for Host {
         self.push_notification_click(&id);
     }
 
+    fn follow_system_scheme(&mut self, work: byard_core::bridge::BoxFuture<'static, ()>) {
+        // A theme with a scheme of its own has nothing to ask, unless an edit
+        // of the project can give the app another.
+        let follows = self
+            .theme
+            .as_ref()
+            .is_some_and(|theme| theme.follows_system);
+        if !follows && self.reloads.is_none() {
+            return;
+        }
+        // The engine's pool, before there is a window for the engine to draw
+        // in. When it cannot be made, making the engine again says why.
+        if let Ok(engine) = Engine::without_surface() {
+            engine.io_handle().spawn(work);
+            self.early = Some(engine);
+        }
+    }
+
     fn on_system_scheme(&mut self, dark: bool) {
+        self.system_dark = Some(dark);
         self.push(
             byard_core::EventKind::SystemScheme,
             (0.0, 0.0),
@@ -1741,6 +1782,12 @@ impl PlatformHost for Host {
 }
 
 impl Host {
+    /// The engine, with no surface yet: the one whose pool is at work already,
+    /// or a new one.
+    fn make_engine(&mut self) -> Result<Engine, ByardError> {
+        self.early.take().map_or_else(Engine::without_surface, Ok)
+    }
+
     /// Everything that follows making the engine: the waker, the controllers,
     /// the logic thread. The same for a program of one window, which has its
     /// surface already, and for one of several, which has none yet.
@@ -1780,6 +1827,7 @@ impl Host {
         let faults = std::mem::take(&mut self.faults);
         let on_memory_pressure = self.on_memory_pressure.take();
         let shared = std::mem::take(&mut self.shared);
+        let system_dark = self.system_dark;
 
         let platform_channels =
             has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
@@ -1817,6 +1865,9 @@ impl Host {
             // against the ambient chain at lower time.
             if let Some(theme) = theme {
                 interp.set_theme(theme);
+            }
+            if let Some(dark) = system_dark {
+                interp.set_system_dark(dark);
             }
             // RFC-0077 §2: before lowering, so every element lowered is noted.
             #[cfg(feature = "inspect")]
@@ -2446,6 +2497,67 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("src/main.byd"), body).unwrap();
         dir
+    }
+
+    /// The first frame is in the system's scheme when the platform says it
+    /// before the window opens, and later changes arrive too.
+    #[test]
+    fn the_first_frame_is_in_the_scheme_the_system_has() {
+        let view = "View Main() {\n    inject Theme as t\n    \
+                    Text(t.dark ? \"dark\" : \"light\")\n}";
+        let dir = hot_project("first-scheme", view);
+        for (dark, said) in [(true, "dark"), (false, "light")] {
+            let mut program = load_program(&dir).unwrap();
+            program.theme.follows_system = true;
+            let app = App::new(&dir);
+            let (_, mut host) = app.prepare(program, None).unwrap().unwrap();
+            let (published, frames) = std::sync::mpsc::channel();
+            let waker = Arc::new(move || {
+                let _ = published.send(());
+            });
+            host.on_system_scheme(dark);
+            host.begin(Engine::without_surface().unwrap(), waker, (200.0, 100.0))
+                .unwrap();
+            let next = |host: &Host| {
+                let limit = std::time::Duration::from_secs(20);
+                loop {
+                    let main = byard_core::SurfaceId::MAIN;
+                    let engine = host.engine.as_ref().unwrap();
+                    if let Some(frame) = engine.latest_frame_for(main) {
+                        if let Some(text) = frame.texts().first() {
+                            return String::from(&*text.text);
+                        }
+                    }
+                    frames.recv_timeout(limit).unwrap();
+                }
+            };
+            assert_eq!(next(&host), said);
+            host.on_exit();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app whose theme follows the system runs the work of following it, on
+    /// the pool of the engine it then starts with. One whose theme has a scheme
+    /// of its own drops that work, so nothing is asked.
+    #[test]
+    fn only_an_app_that_follows_the_system_asks_for_its_scheme() {
+        let dir = hot_project("asks-scheme", "View Main() {\n    Text(\"a\")\n}");
+        for follows in [true, false] {
+            let mut program = load_program(&dir).unwrap();
+            program.theme.follows_system = follows;
+            let app = App::new(&dir);
+            let (_, mut host) = app.prepare(program, None).unwrap().unwrap();
+            let (ran, heard) = std::sync::mpsc::channel();
+            host.follow_system_scheme(Box::pin(async move { ran.send(()).unwrap() }));
+            // The sender goes with the work, so a dropped one ends the wait.
+            assert_eq!(heard.recv().is_ok(), follows);
+            assert_eq!(host.early.is_some(), follows);
+            host.on_start(Arc::new(|| {})).unwrap();
+            assert!(host.early.is_none());
+            host.on_exit();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The app's logic runtime over `dir`, as `run` builds it, following a

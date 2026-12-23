@@ -576,6 +576,16 @@ impl Interpreter {
         }
     }
 
+    /// Takes the system's appearance: a theme that follows the system
+    /// (`scheme = "system"`) changes to it, and one with a scheme of its own
+    /// stays as it is. Taken before the program is lowered, it is what the
+    /// first frame is drawn in.
+    pub fn set_system_dark(&mut self, dark: bool) {
+        if self.theme.follows_system && self.theme_is_dark() != dark {
+            self.set_theme_dark(dark);
+        }
+    }
+
     /// Whether the active theme scheme is currently dark (RFC-0022 §1).
     #[must_use]
     pub fn theme_is_dark(&self) -> bool {

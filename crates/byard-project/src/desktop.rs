@@ -11,6 +11,10 @@ use byard_core::bridge::contract::{Descriptor, Interface};
 use crate::deps::FsProvider;
 use crate::manifest::Dependency;
 
+mod notifications;
+
+pub use notifications::NotificationsConfig;
+
 /// The `[desktop]` table.
 ///
 /// ```toml
@@ -26,6 +30,9 @@ use crate::manifest::Dependency;
 ///
 /// [desktop.sockets]
 /// allow = ["$XDG_RUNTIME_DIR/my-daemon.sock"]
+///
+/// [desktop.notifications]
+/// timeout = "5s"
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DesktopConfig {
@@ -39,6 +46,8 @@ pub struct DesktopConfig {
     pub write: Vec<String>,
     /// `[desktop.sockets] allow`: the sockets `Sockets` may open.
     pub sockets: Vec<String>,
+    /// `[desktop.notifications]`: how `Notifications` treats them.
+    pub notifications: NotificationsConfig,
 }
 
 /// What services offer, one descriptor each.
@@ -96,7 +105,7 @@ pub(crate) fn parse(manifest: &toml::Table) -> Result<Option<DesktopConfig>, Str
     crate::manifest::reject_unknown_keys(
         table,
         "[desktop]",
-        &["services", "processes", "files", "sockets"],
+        &["services", "processes", "files", "sockets", "notifications"],
     )?;
     let mut config = DesktopConfig {
         services: texts(table, "[desktop]", "services", "[\"Clock\", \"Files\"]")?,
@@ -113,8 +122,8 @@ pub(crate) fn parse(manifest: &toml::Table) -> Result<Option<DesktopConfig>, Str
         crate::manifest::reject_unknown_keys(narrowed, &section, keys)?;
         if !config.services.iter().any(|named| named == service) {
             return Err(format!(
-                "byard.toml: {section} says what `{service}` may reach, and `[desktop] services` \
-                 does not name it: add `\"{service}\"` there, or take the table out"
+                "byard.toml: {section} is about `{service}`, and `[desktop] services` does not \
+                 name it: add `\"{service}\"` there, or take the table out"
             ));
         }
         Ok(Some((narrowed, section)))
@@ -122,6 +131,7 @@ pub(crate) fn parse(manifest: &toml::Table) -> Result<Option<DesktopConfig>, Str
     let processes = narrow("processes", "Processes", &["allow"])?;
     let files = narrow("files", "Files", &["read", "write"])?;
     let sockets = narrow("sockets", "Sockets", &["allow"])?;
+    let notifications = narrow("notifications", "Notifications", &NotificationsConfig::KEYS)?;
     if let Some((table, section)) = processes {
         config.programs = texts(table, &section, "allow", "[\"checkupdates\"]")?;
     }
@@ -131,6 +141,9 @@ pub(crate) fn parse(manifest: &toml::Table) -> Result<Option<DesktopConfig>, Str
     }
     if let Some((table, section)) = sockets {
         config.sockets = texts(table, &section, "allow", "[\"$XDG_RUNTIME_DIR/a.sock\"]")?;
+    }
+    if let Some((table, _)) = notifications {
+        config.notifications = NotificationsConfig::read(table)?;
     }
     Ok(Some(config))
 }

@@ -1,8 +1,8 @@
 //! `[desktop]` read from manifests on disk, over services that stand for the
-//! real ones: what each offers does not matter here, and one of them,
-//! `Notifications`, has yet to be written.
+//! real ones: what each offers does not matter here.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use super::*;
 use crate::deps::resolve_project;
@@ -152,6 +152,10 @@ fn what_the_table_says_wrong_is_an_error_that_shows_the_right_one() {
             "services = [\"Processes\"]\n[desktop.processes]\nallow = [\"\"]",
             "`allow` is a list of texts",
         ),
+        (
+            "[desktop.notifications]\nkeep = 5",
+            "add `\"Notifications\"` there",
+        ),
     ] {
         let table = format!("[desktop]\n{desktop}\n");
         let said = Disk::of("wrong", &table, "View Main() { Text(\"x\") }").error();
@@ -176,8 +180,51 @@ fn the_tables_are_read() {
             read: list(&["a"]),
             write: list(&["b"]),
             sockets: list(&["c.sock"]),
+            notifications: NotificationsConfig::default(),
         }
     );
+}
+
+#[test]
+fn how_notifications_are_treated_is_read_and_has_limits() {
+    let read = |name: &str, table: &str| {
+        let table = format!(
+            "[desktop]\nservices = [\"Notifications\"]\n[desktop.notifications]\n{table}\n"
+        );
+        let disk = Disk::of(name, &table, "View Main() { Text(\"x\") }");
+        Manifest::discover(Some(&disk.0))
+            .map(|manifest| manifest.desktop.unwrap().notifications)
+            .map_err(|e| e.to_string())
+    };
+    let all = "timeout = \"1.5s\"\nkeep = 20\nreplace = true";
+    assert_eq!(
+        read("notes-all", all),
+        Ok(NotificationsConfig {
+            timeout: Duration::from_millis(1_500),
+            keep: 20,
+            replace: true,
+        })
+    );
+    let none = NotificationsConfig {
+        timeout: Duration::from_secs(5),
+        keep: 100,
+        replace: false,
+    };
+    assert_eq!(read("notes-none", ""), Ok(none));
+    for (table, expected) in [
+        ("timeout = 5", "as in `timeout = \"5s\"`"),
+        ("timeout = \"0s\"", "as in `timeout = \"5s\"`"),
+        ("timeout = \"100000s\"", "from a millisecond to a day"),
+        ("keep = 0", "from 1 to 100"),
+        ("keep = 101", "from 1 to 100"),
+        ("keep = \"all\"", "from 1 to 100"),
+        ("replace = \"yes\"", "`true` or `false`"),
+        ("allow = [\"*\"]", "unknown key `allow`"),
+    ] {
+        let said = read("notes-wrong", table).unwrap_err();
+        assert!(said.contains("[desktop.notifications]"), "{table}: {said}");
+        assert!(said.contains(expected), "{table}: {said}");
+    }
 }
 
 /// A project that uses `weather`, which uses `deep`: each view injects what is

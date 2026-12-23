@@ -1427,7 +1427,7 @@ fn parse_dev(table: &toml::Table) -> Result<DevConfig, String> {
 /// A hand-rolled parser rather than a duration crate, for the same reason
 /// `style.rs` has no colour crate: this is one function over four suffixes, and
 /// the dependency budget is better spent elsewhere.
-fn parse_duration_ns(s: &str) -> Option<u64> {
+pub(crate) fn parse_duration_ns(s: &str) -> Option<u64> {
     let s = s.trim();
     // Longest suffix first: `ms` and `ns` both end in `s`, so a bare `s` arm
     // that ran earlier would parse `"8ms"` as `8m` seconds.

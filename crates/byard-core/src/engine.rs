@@ -2047,6 +2047,24 @@ impl Engine {
     /// [`ByardError::RenderSurface`] if an id has no surface, and as
     /// [`render_latest`](Self::render_latest).
     pub fn render_surfaces(&mut self, ids: &[SurfaceId]) -> Result<(), ByardError> {
+        self.render_round(ids, |_| {})
+    }
+
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[doc(hidden)]
+    pub fn render_with_hook(
+        &mut self,
+        ids: &[SurfaceId],
+        hook: &mut dyn FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
+        self.render_round(ids, hook)
+    }
+
+    fn render_round(
+        &mut self,
+        ids: &[SurfaceId],
+        mut hook: impl FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
         let Some(r) = self.render.as_mut() else {
             return Ok(());
         };
@@ -2054,7 +2072,7 @@ impl Engine {
         self.presented.clear();
         let mut first_error = None;
         for &id in ids {
-            let result = self.render_one(id);
+            let result = self.render_one(id, &mut hook);
             if let Err(e) = result {
                 first_error.get_or_insert(e);
             }
@@ -2065,7 +2083,11 @@ impl Engine {
         first_error.map_or(Ok(()), Err)
     }
 
-    fn render_one(&mut self, id: SurfaceId) -> Result<(), ByardError> {
+    fn render_one(
+        &mut self,
+        id: SurfaceId,
+        hook: &mut impl FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
         let Self {
             render,
             relay,
@@ -2144,6 +2166,7 @@ impl Engine {
         upload_pending_images(gpu, relay, image_reload_rx);
 
         gpu.render_target(target.key, &frame.texture, &relay_frame)?;
+        hook(id);
         // *This* frame reached the GPU: its dirty bits have been acted on, so
         // the publish that replaces it need not carry them forward (RFC-0032
         // §R3 step 6). Named by version, because the logic thread has very

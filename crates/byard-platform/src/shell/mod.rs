@@ -56,6 +56,8 @@ mod outputs;
 mod popup;
 mod region;
 mod seat;
+#[cfg(feature = "wayland")]
+pub mod wayland;
 mod xkb;
 
 use std::sync::Arc;
@@ -104,6 +106,8 @@ use crate::windows::{Backend, Windows};
 /// ShellHost::new("My shell", "dev.example.shell").run(host)?;
 /// ```
 pub struct ShellHost {
+    #[cfg(feature = "wayland")]
+    extensions: wayland::Extensions,
     title: String,
     app_id: String,
     /// Whether the program writes no `Panel`: it then ends with its last
@@ -125,6 +129,14 @@ pub struct ShellHost {
 }
 
 impl ShellHost {
+    #[cfg(feature = "wayland")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: wayland::Extensions) -> Self {
+        self.extensions = extensions;
+        self
+    }
+
     /// A host whose windows are titled `title` unless they say otherwise, and
     /// whose windows carry `app_id` (the id a desktop matches `.desktop` files
     /// and window rules to).
@@ -139,6 +151,8 @@ impl ShellHost {
             byard_core::SurfaceSpec::DEFAULT_SIZE.1 as u32,
         );
         Self {
+            #[cfg(feature = "wayland")]
+            extensions: wayland::Extensions::default(),
             title: title.into(),
             app_id: app_id.into(),
             windows_only: false,
@@ -250,6 +264,10 @@ impl ShellHost {
     reason = "one switch per stage of a surface's life"
 )]
 struct Surf {
+    #[cfg(feature = "wayland")]
+    press: Option<wayland::Press>,
+    #[cfg(feature = "wayland")]
+    placement: wayland::Placement,
     spec: SurfaceSpec,
     /// What was last sent to a layer surface (nothing for a window).
     wire: Option<layer::Wire>,
@@ -316,7 +334,7 @@ struct Waiting {
 }
 
 /// The whole state of the backend, which is also the toolkit's handler state.
-pub(crate) struct Shell {
+pub struct Shell {
     // The host is first so that it drops first: its wgpu surfaces borrow
     // Wayland objects that must still be alive when they go. `views` is next
     // so platform-view backends that borrow the foreign `wl_display` drop
@@ -324,6 +342,8 @@ pub(crate) struct Shell {
     host: Box<dyn PlatformHost>,
     /// The views to tell about each surface (RFC-0069 §1).
     views: WindowViews,
+    #[cfg(feature = "wayland")]
+    door: Option<wayland::Door>,
     conn: Connection,
     qh: QueueHandle<Shell>,
     loop_handle: LoopHandle<'static, Shell>,
@@ -463,6 +483,8 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
 
     let mut shell = Shell {
+        #[cfg(feature = "wayland")]
+        door: None,
         host,
         conn: conn.clone(),
         qh: qh.clone(),
@@ -519,6 +541,8 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
     queue.roundtrip(&mut shell).map_err(platform_error)?;
     queue.roundtrip(&mut shell).map_err(platform_error)?;
 
+    #[cfg(feature = "wayland")]
+    shell.connect_extensions(cfg.extensions, globals, &event_loop, queue.handle());
     WaylandSource::new(conn, queue)
         .insert(loop_handle.clone())
         .map_err(|e| platform_error(e.error))?;
@@ -615,6 +639,8 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
     }
     shell.tell_screens();
 
+    #[cfg(feature = "wayland")]
+    shell.dispatch_extensions();
     while !shell.done && shell.fatal.is_none() {
         let now = Instant::now();
         for (id, vis) in shell.visibility.check_wayland_stalls(now) {
@@ -628,6 +654,8 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
                 shell.visibility.next_stall_deadline(),
                 shell.host.next_visibility_deadline(),
                 shell.host.next_wake_deadline(),
+                #[cfg(feature = "wayland")]
+                shell.door.as_ref().and_then(wayland::Door::deadline),
             ]
             .into_iter()
             .flatten()
@@ -649,6 +677,12 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
 
 impl Drop for Shell {
     fn drop(&mut self) {
+        #[cfg(feature = "wayland")]
+        if let Some(door) = &mut self.door {
+            for (id, surf) in self.surfs.iter() {
+                door.surface(id, surf, wayland::Hook::Destroyed);
+            }
+        }
         if self.views.is_empty() {
             return;
         }
@@ -731,6 +765,8 @@ impl Shell {
             self.make_waiting();
         }
         self.flush_round();
+        #[cfg(feature = "wayland")]
+        self.dispatch_extensions();
     }
 
     /// Tells the program the list of screens, when it changed.
@@ -740,6 +776,10 @@ impl Shell {
         let list = outputs::screens(&facts, self.fractional_manager.is_some());
         if list != self.screens_told || self.screens_told.is_empty() {
             self.screens_told.clone_from(&list);
+            #[cfg(feature = "wayland")]
+            if let Some(door) = &mut self.door {
+                door.screens(&list);
+            }
             self.host.on_screens(list);
         }
     }
@@ -882,6 +922,18 @@ impl Shell {
         }
     }
 
+    // The initial commit carries no buffer and asks for the first configure.
+    fn initial_commit(&mut self, id: SurfaceId) {
+        if let Some(surf) = self.surfs.get(id) {
+            #[cfg(feature = "wayland")]
+            if let Some(door) = &mut self.door {
+                door.surface(id, surf, wayland::Hook::Created);
+            }
+            surf.role.commit();
+        }
+        self.visibility.register(id);
+    }
+
     /// The `wl_surface` of a new surface, with the scaling objects it uses.
     fn new_wl_surface(
         &self,
@@ -945,9 +997,6 @@ impl Shell {
         if changes.keyboard {
             layer_surface.set_keyboard_interactivity(wire.keyboard);
         }
-        // The initial commit, with no buffer: it is what asks the compositor
-        // for the first `configure`.
-        layer_surface.commit();
         #[cfg(feature = "a11y")]
         self.a11y.attach(id, &self.a11y_tx);
         self.surfs.insert(
@@ -962,7 +1011,14 @@ impl Shell {
                 scale,
             ),
         );
-        self.visibility.register(id);
+        #[cfg(feature = "wayland")]
+        if self.door.is_some()
+            && let Some(output) = output
+            && let Some(surf) = self.surfs.get_mut(id)
+        {
+            surf.placement = wayland::Placement::Requested(output.id());
+        }
+        self.initial_commit(id);
         self.attach_views(id);
         Ok(())
     }
@@ -990,7 +1046,6 @@ impl Shell {
         });
         window.set_app_id(self.app_id.clone());
         apply_window_bounds(&window, spec);
-        window.commit();
         #[cfg(feature = "a11y")]
         self.a11y.attach(id, &self.a11y_tx);
         self.surfs.insert(
@@ -1005,7 +1060,7 @@ impl Shell {
                 scale,
             ),
         );
-        self.visibility.register(id);
+        self.initial_commit(id);
         self.host.on_safe_insets(id, byard_core::SafeInsets::ZERO);
         self.attach_views(id);
         Ok(())
@@ -1053,8 +1108,6 @@ impl Shell {
                 made.xdg_popup().grab(seat, serial);
             }
         }
-        // The initial commit, with no buffer: it asks for the first `configure`.
-        wl.commit();
         #[cfg(feature = "a11y")]
         self.a11y.attach(id, &self.a11y_tx);
         self.surfs.insert(
@@ -1069,7 +1122,7 @@ impl Shell {
                 scale,
             ),
         );
-        self.visibility.register(id);
+        self.initial_commit(id);
         self.attach_views(id);
         Ok(())
     }
@@ -1182,6 +1235,10 @@ impl Shell {
         let Some(surf) = self.surfs.remove(id) else {
             return;
         };
+        #[cfg(feature = "wayland")]
+        if let Some(door) = &mut self.door {
+            door.surface(id, &surf, wayland::Hook::Destroyed);
+        }
         if !self.views.is_empty()
             && let Some(target) = handle::WaylandTarget::new(&self.conn, &surf.wl)
         {
@@ -1219,6 +1276,10 @@ impl Shell {
         let changed = surf.logical != logical;
         surf.logical = logical;
         surf.configured = true;
+        #[cfg(feature = "wayland")]
+        if let Some(door) = &mut self.door {
+            door.surface(id, surf, wayland::Hook::Configured);
+        }
         self.apply_scale(id);
         if first {
             if let Err(e) = self.make_drawable(id) {
@@ -1422,7 +1483,19 @@ impl Shell {
                 s.wl.frame(&self.qh, s.wl.clone());
             }
         }
-        if let Err(e) = self.host.on_redraw_round(&ids) {
+        #[cfg(feature = "wayland")]
+        let result = if let Some(door) = &mut self.door {
+            self.host.redraw_with_hook(&ids, &mut |id| {
+                if let Some(s) = self.surfs.get(id) {
+                    door.surface(id, s, wayland::Hook::BeforeCommit);
+                }
+            })
+        } else {
+            self.host.on_redraw_round(&ids)
+        };
+        #[cfg(not(feature = "wayland"))]
+        let result = self.host.on_redraw_round(&ids);
+        if let Err(e) = result {
             self.fail(e);
             return;
         }
@@ -1558,6 +1631,10 @@ impl Surf {
         scale: f64,
     ) -> Self {
         Self {
+            #[cfg(feature = "wayland")]
+            press: None,
+            #[cfg(feature = "wayland")]
+            placement: wayland::Placement::Entered(Vec::new()),
             spec,
             wire,
             role,
@@ -1728,6 +1805,22 @@ impl Shell {
         let waker: FrameWaker = Arc::new(|| {});
         let scheme = SystemScheme::follow(&mut *host, Arc::clone(&waker));
         let conn = Connection::connect_to_env().ok()?;
+        Self::test_connection(
+            host,
+            views,
+            conn,
+            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+            #[cfg(feature = "wayland")]
+            wayland::Extensions::default(),
+        )
+    }
+    fn test_connection(
+        host: Box<dyn PlatformHost>,
+        views: WindowViews,
+        conn: Connection,
+        descriptor: wgpu::InstanceDescriptor,
+        #[cfg(feature = "wayland")] extensions: wayland::Extensions,
+    ) -> Option<TestShell> {
         let (globals, mut queue) = registry_queue_init::<Shell>(&conn).ok()?;
         let qh = queue.handle();
         let compositor = CompositorState::bind(&globals, &qh).ok()?;
@@ -1736,10 +1829,11 @@ impl Shell {
         let loop_handle = event_loop.handle();
         #[cfg(feature = "a11y")]
         let (a11y_tx, _a11y_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = wgpu::Instance::new(descriptor);
 
         let mut shell = Shell {
+            #[cfg(feature = "wayland")]
+            door: None,
             host,
             conn,
             qh: qh.clone(),
@@ -1783,6 +1877,8 @@ impl Shell {
         };
         queue.roundtrip(&mut shell).ok()?;
         queue.roundtrip(&mut shell).ok()?;
+        #[cfg(feature = "wayland")]
+        shell.connect_extensions(extensions, globals, &event_loop, queue.handle());
         shell
             .make_toplevel(SurfaceId::MAIN, &SurfaceSpec::window("test"))
             .ok()?;

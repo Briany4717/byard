@@ -143,3 +143,6 @@ pub use byard_compiler::code;
 /// bytes into RGBA8 on Byard's decode threads, off the IO pool, in a pooled
 /// buffer that a view can hand straight to `write_layer`.
 pub use byard_core::imaging as image;
+
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use byard_platform::wayland;

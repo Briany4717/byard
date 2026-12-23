@@ -26,6 +26,7 @@ pub mod http;
 pub mod json;
 #[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 mod linux_portal;
+mod open;
 #[cfg(feature = "storage")]
 pub mod store;
 pub mod system;

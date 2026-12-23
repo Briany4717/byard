@@ -2,11 +2,18 @@
 //!
 //! Runs the measurement inside an isolated child process (`--exact ... --nocapture`)
 //! so parallel tests in `it` cannot perturb `resident_bytes()` or GPU counters.
+//!
+//! A leak is looked for in two places. The program's own heap is counted byte
+//! by byte ([`live_heap`]), and after a tour it holds exactly what it held
+//! before. Resident memory also has what the driver's own code allocates, and
+//! is what the budgets are about, but the system moves it too: huge pages are
+//! turned off, the driver's device files are left out, and the baseline is
+//! taken once the heap has reached its size.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::common;
+use crate::{common, live_heap};
 use byard_core::encoder::EncoderSubsystem;
 use common::{App, Server};
 
@@ -18,6 +25,11 @@ const TRENDS: &str = include_str!("../fixtures/trends.json");
 const CHILD_ENV: &str = "AURA_MEMORY_CHILD";
 const REPORT_PREFIX: &str = "aura-memory:";
 const TOURS: usize = 50;
+/// Tours before the leak baseline, the first one included. The heap gives back
+/// every byte from the second on, but it takes the allocator about ten to find
+/// a place for what each screen asks for: 200 to 400 KiB of its arenas are
+/// touched for the first time in them, and less in the fifty after.
+const WARM_TOURS: usize = 10;
 
 const TABS: [&str; 5] = ["10 days", "Air", "Trends", "Map", "Now"];
 
@@ -33,7 +45,10 @@ type GpuContext = (
 struct Measured {
     idle_rss: u64,
     after_tour_rss: u64,
+    warm_rss: u64,
     after_50_rss: u64,
+    warm_heap: u64,
+    after_50_heap: u64,
     idle_gpu: u64,
     after_tour_gpu: u64,
     after_50_gpu: u64,
@@ -122,7 +137,15 @@ fn run_tour(app: &mut App, gpu: &mut Option<GpuContext>, full_settle: bool) {
     }
 }
 
+/// Resident memory without the graphics driver's device files, which are in
+/// the system's memory or in the card's depending on the other programs.
+fn resident() -> u64 {
+    let all = byard_core::telemetry::resident_bytes().unwrap();
+    all.saturating_sub(byard_test_gpu::memory::device_bytes())
+}
+
 fn measure() -> Measured {
+    byard_test_gpu::memory::keep_small_pages();
     byard_core::render::register_shader::<aura_weather::map::MapTiles>();
     let srv = server();
     let mut app = App::start(&srv);
@@ -157,19 +180,27 @@ fn measure() -> Measured {
     app.step(&[]);
     render_to_gpu(&app, &mut gpu);
 
-    let idle_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let idle_rss = resident();
     let idle_gpu = byard_core::gpu::total_bytes();
 
     run_tour(&mut app, &mut gpu, true);
-    std::thread::sleep(Duration::from_millis(50));
-    let after_tour_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    live_heap::settled_bytes();
+    let after_tour_rss = resident();
     let after_tour_gpu = byard_core::gpu::total_bytes();
+
+    for _ in 1..WARM_TOURS {
+        run_tour(&mut app, &mut gpu, false);
+    }
+    srv.forget_requests();
+    let warm_heap = live_heap::settled_bytes();
+    let warm_rss = resident();
 
     for _ in 0..TOURS {
         run_tour(&mut app, &mut gpu, false);
     }
-    std::thread::sleep(Duration::from_millis(50));
-    let after_50_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    srv.forget_requests();
+    let after_50_heap = live_heap::settled_bytes();
+    let after_50_rss = resident();
     let after_50_gpu = byard_core::gpu::total_bytes();
     let has_gpu = gpu.is_some();
     drop(gpu);
@@ -177,7 +208,10 @@ fn measure() -> Measured {
     Measured {
         idle_rss,
         after_tour_rss,
+        warm_rss,
         after_50_rss,
+        warm_heap,
+        after_50_heap,
         idle_gpu,
         after_tour_gpu,
         after_50_gpu,
@@ -207,11 +241,14 @@ fn measure_in_child_process() -> Measured {
             return Measured {
                 idle_rss: nums[0],
                 after_tour_rss: nums[1],
-                after_50_rss: nums[2],
-                idle_gpu: nums[3],
-                after_tour_gpu: nums[4],
-                after_50_gpu: nums[5],
-                has_gpu: nums[6] != 0,
+                warm_rss: nums[2],
+                after_50_rss: nums[3],
+                warm_heap: nums[4],
+                after_50_heap: nums[5],
+                idle_gpu: nums[6],
+                after_tour_gpu: nums[7],
+                after_50_gpu: nums[8],
+                has_gpu: nums[9] != 0,
             };
         }
     }
@@ -240,7 +277,7 @@ fn check_leak_percent(baseline: u64, end: u64, max_percent: u64) -> Result<(), S
         #[allow(clippy::cast_precision_loss)]
         let pct = ((end as f64 - baseline as f64) / baseline.max(1) as f64) * 100.0;
         Err(format!(
-            "RSS after {TOURS} tours ended at {end} bytes vs first-tour {baseline} bytes \
+            "RSS after {TOURS} tours ended at {end} bytes vs {baseline} bytes before them \
              ({pct:.2}% growth, ceiling {max_percent}%)"
         ))
     }
@@ -283,15 +320,34 @@ fn check_rss_budgets(
     }
 
     #[allow(clippy::cast_precision_loss)]
-    let delta_pct = ((m.after_50_rss as f64 - m.after_tour_rss as f64)
-        / m.after_tour_rss.max(1) as f64)
-        * 100.0;
+    let delta_pct =
+        ((m.after_50_rss as f64 - m.warm_rss as f64) / m.warm_rss.max(1) as f64) * 100.0;
     eprintln!(
-        "Aura Weather after {TOURS} tours: first tour {} bytes, after {TOURS} {} bytes \
+        "Aura Weather RSS over {TOURS} tours: {} bytes before, {} bytes after \
          ({delta_pct:+.2}%), ceiling +{leak_pct}%",
-        m.after_tour_rss, m.after_50_rss
+        m.warm_rss, m.after_50_rss
     );
-    check_leak_percent(m.after_tour_rss, m.after_50_rss, leak_pct)
+    check_leak_percent(m.warm_rss, m.after_50_rss, leak_pct)
+}
+
+/// The program's own heap after the tours against before them. The count is
+/// exact, so it is held on every run and not on the best of five.
+fn check_heap_leak(m: Measured, ceiling: Option<u64>) -> Result<(), String> {
+    let grown = m.after_50_heap.saturating_sub(m.warm_heap);
+    let held = ceiling.map_or_else(
+        || "no ceiling set for this OS in ci/budgets.toml".to_owned(),
+        |c| format!("ceiling {c} bytes"),
+    );
+    eprintln!(
+        "Aura Weather heap over {TOURS} tours ({}): {} bytes before, {} bytes after, \
+         {grown} bytes more ({held})",
+        std::env::consts::OS,
+        m.warm_heap,
+        m.after_50_heap
+    );
+    ceiling.map_or(Ok(()), |c| {
+        check_ceiling("Aura Weather heap growth", grown, c)
+    })
 }
 
 fn check_gpu_budgets(m: Measured, idle_gpu_ceiling: u64, tour_gpu_ceiling: u64) {
@@ -327,10 +383,13 @@ fn aura_weather_memory_stays_within_budget() {
     if std::env::var_os(CHILD_ENV).is_some() {
         let m = measure();
         println!(
-            "{REPORT_PREFIX}{} {} {} {} {} {} {}",
+            "{REPORT_PREFIX}{} {} {} {} {} {} {} {} {} {}",
             m.idle_rss,
             m.after_tour_rss,
+            m.warm_rss,
             m.after_50_rss,
+            m.warm_heap,
+            m.after_50_heap,
             m.idle_gpu,
             m.after_tour_gpu,
             m.after_50_gpu,
@@ -342,12 +401,13 @@ fn aura_weather_memory_stays_within_budget() {
     let idle_rss_ceiling = common::os_ceiling("memory", "idle_rss_bytes");
     let tour_rss_ceiling = common::os_ceiling("memory", "after_tour_rss_bytes");
     let leak_pct = common::ceiling("memory", "leak_percent");
+    let leak_heap_ceiling = common::os_ceiling("memory", "leak_heap_bytes");
     let idle_gpu_ceiling = common::sub_ceiling("memory", "gpu_bytes", "idle");
     let tour_gpu_ceiling = common::sub_ceiling("memory", "gpu_bytes", "after_tour");
 
     // Take the best of up to five child-process runs for RSS so a transient
     // driver or allocator page spike under parallel test load does not flake,
-    // while GPU accounting must pass on every run.
+    // while GPU accounting and the heap's own count must pass on every run.
     let mut last_err = None;
     for attempt in 0..5 {
         if attempt > 0 {
@@ -355,6 +415,7 @@ fn aura_weather_memory_stays_within_budget() {
         }
         let m = measure_in_child_process();
         check_gpu_budgets(m, idle_gpu_ceiling, tour_gpu_ceiling);
+        check_heap_leak(m, leak_heap_ceiling).unwrap_or_else(|e| panic!("{e}"));
         match check_rss_budgets(m, idle_rss_ceiling, tour_rss_ceiling, leak_pct) {
             Ok(()) => return,
             Err(err) => {
@@ -375,6 +436,23 @@ fn leak_checks_reject_regressions_past_ceiling_and_percent() {
 
     assert!(check_leak_percent(1000, 1020, 2).is_ok());
     assert!(check_leak_percent(1000, 1021, 2).is_err());
+
+    let grown = |after_50_heap| Measured {
+        idle_rss: 0,
+        after_tour_rss: 0,
+        warm_rss: 0,
+        after_50_rss: 0,
+        warm_heap: 1000,
+        after_50_heap,
+        idle_gpu: 0,
+        after_tour_gpu: 0,
+        after_50_gpu: 0,
+        has_gpu: false,
+    };
+    assert!(check_heap_leak(grown(900), Some(0)).is_ok());
+    assert!(check_heap_leak(grown(1050), Some(50)).is_ok());
+    assert!(check_heap_leak(grown(1051), Some(50)).is_err());
+    assert!(check_heap_leak(grown(9000), None).is_ok());
 }
 
 const PRESSURE_CHILD_ENV: &str = "AURA_PRESSURE_CHILD";

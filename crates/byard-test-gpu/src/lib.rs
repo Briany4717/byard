@@ -37,6 +37,11 @@
 //!
 //! `_turn` keeps it; a bare `_` would drop it at the end of the statement and
 //! let the next test onto the GPU while this one is still drawing.
+//!
+//! [`memory`] is for the tests that hold a program to its resident memory:
+//! what the kernel and the graphics driver add to it, kept out.
+
+pub mod memory;
 
 use std::marker::PhantomData;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};

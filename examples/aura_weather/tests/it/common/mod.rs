@@ -107,6 +107,12 @@ impl Server {
     pub fn requests(&self) -> Vec<String> {
         self.seen.lock().unwrap().clone()
     }
+
+    /// Lets go of the request lines so far, for a test that counts memory:
+    /// they are the harness's, and there are more with every tour of the app.
+    pub fn forget_requests(&self) {
+        drop(std::mem::take(&mut *self.seen.lock().unwrap()));
+    }
 }
 
 /// One map tile, as the tile server would send it: a 256 by 256 PNG.

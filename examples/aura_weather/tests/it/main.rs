@@ -8,6 +8,7 @@
 mod budgets;
 mod common;
 mod forecast;
+mod live_heap;
 mod map;
 mod memory;
 mod outlook_and_air;

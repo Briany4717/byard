@@ -11,6 +11,7 @@
 //! app's whole input path runs, the platform layer included.
 
 use std::fmt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -129,8 +130,16 @@ impl Tool {
     ) -> Result<T, Error> {
         let start = Instant::now();
         while start.elapsed() < WAIT {
-            let Incoming::Message(message) = self.client.recv()? else {
-                continue;
+            let message = match self.client.recv() {
+                Ok(Incoming::Message(message)) => message,
+                Ok(Incoming::Unknown(_)) => continue,
+                // The app said nothing more: name what never came.
+                Err(ClientError::Io(e))
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    return Err(Error::TimedOut(what));
+                }
+                Err(e) => return Err(e.into()),
             };
             match message {
                 ServerMessage::Tree(tree) => self.mirror.set_tree(tree)?,

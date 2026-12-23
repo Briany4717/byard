@@ -24,6 +24,7 @@ doctest = false
 # compiler.
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 byard-core.workspace = true
+byard-shared.workspace = true
 # RFC-0049: local wall clock for compiled views (`byard_platform::aot::local_now`).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 pollster.workspace = true

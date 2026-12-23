@@ -336,7 +336,14 @@ pub struct SurfaceTarget {
     saved_size: (u32, u32),
     /// Estimated swapchain allocation tracked under [`crate::gpu::Kind::Swapchain`].
     swapchain: crate::gpu::Tracked<()>,
+    /// How many draws in a row found no texture to draw into.
+    missed: u8,
 }
+
+/// How many draws in a row may ask for another after finding no texture. The
+/// frame they missed can be the last one the app makes, and then nothing else
+/// asks. A surface that never gives one is not asked for ever.
+const MISSED_DRAWS: u8 = 3;
 
 impl SurfaceTarget {
     fn new(
@@ -363,7 +370,40 @@ impl SurfaceTarget {
             redraw_released: false,
             swapchain_shrunk: false,
             saved_size,
+            missed: 0,
         }
+    }
+
+    /// The texture to draw the next frame into. `None` when there is none now:
+    /// another draw is asked for, since nothing else may ask for one.
+    fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        relay: &Relay,
+    ) -> Result<Option<wgpu::SurfaceTexture>, ByardError> {
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                self.missed = 0;
+                return Ok(Some(f));
+            }
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                self.reconfigure(device);
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => {}
+            // Drawn when the window is uncovered.
+            wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err(ByardError::RenderSurface(
+                    "GPU validation error during surface texture acquire".to_string(),
+                ));
+            }
+        }
+        if self.missed < MISSED_DRAWS {
+            self.missed += 1;
+            relay.wake_renderer();
+        }
+        Ok(None)
     }
 
     /// Configures the surface with its current `config`, and counts the
@@ -2145,21 +2185,9 @@ impl Engine {
         // work it performs.
         let frame = {
             crate::profile_scope!("present.acquire");
-            match target.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    target.reconfigure(gpu.encoder.device());
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    return Err(ByardError::RenderSurface(
-                        "GPU validation error during surface texture acquire".to_string(),
-                    ));
-                }
+            match target.acquire(gpu.encoder.device(), relay)? {
+                Some(frame) => frame,
+                None => return Ok(()),
             }
         };
 

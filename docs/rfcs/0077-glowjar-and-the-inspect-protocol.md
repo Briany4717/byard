@@ -494,7 +494,9 @@ and refuses a batch that leaves an element under a parent it does not have.
 record: at once when another client keeps the tree current, otherwise with the record
 the first watch asks for. After that the server sends at most one frame of changes per
 frame that reached the screen: a record that arrives with no frame presented since the
-last one sent is held, the next record replaces it, and the next present sends it.
+last one sent is held, the next record replaces it, and the next present sends it. An app
+that is covered or on another workspace presents nothing, so a record is held for 250 ms
+at most.
 
 **Layout and resolved style.** Neither is in the record. Both are answered on request
 for one element at a time (`watch element`), which is what the inspector shows:

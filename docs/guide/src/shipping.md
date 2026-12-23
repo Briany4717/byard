@@ -218,6 +218,10 @@ Apps that declare URL schemes or file types are single-instance by default on Li
 launch forwards its arguments to the running instance over an abstract Unix socket keyed by the
 bundle id and exits, so the link or file reaches `on open` in the existing window. Set
 `single_instance = false` under `[bundle]` to opt out.
+Linux checks the effective user ID of both peers before sending or reading
+arguments. A failed check prevents forwarding. Windows starts another process
+and currently has no forwarding pipe.
+
 The forwarding is part of the opt-in `system` feature (`features = ["system"]` on `byard`); an app built
 without it starts a second window instead.
 

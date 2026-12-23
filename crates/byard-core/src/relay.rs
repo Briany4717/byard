@@ -204,6 +204,7 @@ const UNSEEN_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 /// lost-wakeup bug, and it is exactly the case a busy tick produces.
 #[derive(Debug, Default)]
 struct IdleGate {
+    returns: std::sync::atomic::AtomicU64,
     /// Set when work has been queued and not yet observed by the logic thread.
     pending: Mutex<bool>,
     /// Signalled on every [`IdleGate::signal`].
@@ -225,14 +226,19 @@ impl IdleGate {
     /// timed out) is returned.
     fn park(&self, timeout: std::time::Duration) -> bool {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut pending = if *pending {
-            pending
+        // `_while`: a condvar may wake with nobody having signalled it.
+        let mut pending = if timeout == std::time::Duration::MAX {
+            self.woken
+                .wait_while(pending, |pending| !*pending)
+                .unwrap_or_else(PoisonError::into_inner)
         } else {
             self.woken
-                .wait_timeout(pending, timeout)
+                .wait_timeout_while(pending, timeout, |pending| !*pending)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0
         };
+        self.returns
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let signalled = *pending;
         *pending = false;
         signalled
@@ -629,12 +635,17 @@ impl InputSender {
         sent
     }
 
-    /// Queues `event` for the next logic tick.
-    pub fn send(&self, event: InputEvent) {
-        let _ = self.tx.send(event);
+    /// Signals work published through a separate queue.
+    pub fn wake_logic(&self) {
         if let Some(idle) = &self.idle {
             idle.signal();
         }
+    }
+
+    /// Queues `event` for the next logic tick.
+    pub fn send(&self, event: InputEvent) {
+        let _ = self.tx.send(event);
+        self.wake_logic();
     }
 }
 
@@ -845,7 +856,7 @@ impl Relay {
     /// Fires the installed [`FrameWaker`], if any. The `Arc` is cloned out of
     /// the lock first so the (host-supplied) callback never runs while the
     /// mutex is held.
-    fn wake_renderer(&self) {
+    pub(crate) fn wake_renderer(&self) {
         let waker = self
             .frame_waker
             .lock()
@@ -1303,6 +1314,12 @@ impl Relay {
         self.shutdown.store(true, Ordering::Relaxed);
         self.wake_hub.close();
         self.idle.signal();
+    }
+
+    /// Counts every return from the logic thread's park, including timeouts.
+    #[must_use]
+    pub fn logic_wakes(&self) -> u64 {
+        self.idle.returns.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether anything waits in a queue the logic thread reads.
@@ -3203,8 +3220,15 @@ mod tests {
     /// tick every `UNSEEN_PACE` instead of spinning.
     #[test]
     fn an_animation_nobody_sees_ticks_slowly() {
+        let start = Instant::now();
         let (ticks, ..) = animation_ticks(Duration::from_millis(500), None);
-        assert!((3..=8).contains(&ticks), "{ticks} ticks in 500 ms unseen");
+        // A loaded machine can take longer than it was asked to.
+        let took = start.elapsed();
+        let at_most = took.as_millis() / UNSEEN_PACE.as_millis() + 3;
+        assert!(
+            ticks >= 3 && ticks as u128 <= at_most,
+            "{ticks} ticks in {took:?} unseen"
+        );
     }
 
     /// A display slower than the frame pace (here a frame every 25 ms) keeps

@@ -428,6 +428,9 @@ other element with a `key_down` handler keeps every key it is sent. Only a key
 nothing took reaches the shortcut table, where the innermost mounted shortcut
 for the chord runs, if it is enabled.
 
+A single-line field yields plain Up and Down to an enabled shortcut.
+A multiline field or an active IME composition keeps both keys.
+
 Two attributes tune one:
 
 ```byld,fragment

@@ -857,6 +857,9 @@ pub struct Interpreter {
     /// the router's own writes to it are the only ones. A control that binds
     /// `focused:` still gets its own `var`.
     focus_sink: Option<SignalId>,
+    // A controlled widget owns only its display signal. Remember the source
+    // sampled during a press so a late answer cannot pull the thumb back.
+    controlled: std::collections::HashMap<SignalId, Value>,
     /// Pool indices whose container went away with the screen it was in, reused
     /// before the pools grow. Without them, a route with a `when` in it adds a
     /// pool (and a copy of the branch's AST) every time it is visited.

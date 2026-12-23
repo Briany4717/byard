@@ -1744,6 +1744,8 @@ impl<V: View> Runtime<V> {
                             | "Delete"
                             | "Enter"
                             | "ArrowLeft"
+                            | "ArrowUp"
+                            | "ArrowDown"
                             | "ArrowRight"
                             | "Home"
                             | "End"

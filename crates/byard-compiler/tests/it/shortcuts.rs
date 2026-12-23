@@ -266,6 +266,39 @@ fn an_enabled_shortcut_is_read_on_every_press() {
 }
 
 #[test]
+fn only_a_single_line_yields_vertical_arrows_to_enabled_shortcuts() {
+    for lines in [1, 3] {
+        let mut app = App::start(&format!(
+            r#"View Main() {{
+            var hits = 0
+            var text = "hello"
+            var enabledNow = false
+            shortcut "Down" #[enabled: enabledNow] => hits = hits + 1
+            shortcut "Up" => hits = hits + 1
+            TextField #[bind: text, autofocus: true, lines: {lines}]
+        }}"#
+        ));
+        app.key("Down");
+        assert_eq!(app.var("hits"), Value::Int(0));
+        app.set("enabledNow", Value::Bool(true));
+        app.key("Down");
+        app.key("Up");
+        let expected = Value::Int(if lines == 1 { 2 } else { 0 });
+        assert_eq!(app.var("hits"), expected);
+        app.send(&[InputEvent {
+            kind: EventKind::Composition,
+            payload: Some(InputPayload::Preedit {
+                text: "x".into(),
+                cursor: None,
+            }),
+            ..InputEvent::default()
+        }]);
+        app.key("Down");
+        assert_eq!(app.var("hits"), expected);
+    }
+}
+
+#[test]
 fn a_focused_text_field_keeps_its_editing_keys() {
     let mut app = App::start(
         "View Main() {\n    var hits = 0\n    var text = \"hello\"\n    \

@@ -1350,6 +1350,9 @@ shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
   PageUp, PageDown, Backspace, Delete, Enter), then to the focused element's
   `key_down` handlers, then to the shortcut table. A handler that runs stops
   the key.
+- A single-line field yields plain Up and Down to an enabled shortcut.
+  A multiline field or an active IME composition keeps both keys.
+
 - The innermost mounted, enabled shortcut for the chord runs. Two in one view
   are `DuplicateShortcut` (a warning); across views the innermost wins, which
   is how a dialog's `Escape` overrides the window's.

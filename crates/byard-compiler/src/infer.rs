@@ -3540,7 +3540,10 @@ impl Checker<'_> {
                         owner: owner.to_string(),
                     });
                 }
-                if let Some(what) = Keymap::HERE.editing_key(&parsed.key, parsed.mods) {
+                if let Some(what) = Keymap::HERE.editing_key(&parsed.key, parsed.mods)
+                    && !(parsed.mods == byard_core::KeyModifiers::default()
+                        && matches!(parsed.key.as_str(), "ArrowUp" | "ArrowDown"))
+                {
                     self.errors
                         .push(CompileError::ShortcutShadowedByTextEditing {
                             span: chord_span,

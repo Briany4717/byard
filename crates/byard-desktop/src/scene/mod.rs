@@ -103,8 +103,13 @@ impl Scene {
             .chain(services)
             .map(|part| (String::from(&*part.interface.name), part))
             .collect();
+        // Whole, for a watcher to know it by when it is not there.
+        let file = (name != SAMPLE)
+            .then(|| std::path::absolute(from.join(name)))
+            .transpose()
+            .map_err(|e| format!("`{name}` is no file: {e}"))?;
         let mut stage = Stage {
-            file: (name != SAMPLE).then(|| from.join(name)),
+            file,
             parts,
             playing: Vec::new(),
             script: Script::new(),

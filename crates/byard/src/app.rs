@@ -2448,8 +2448,17 @@ mod tests {
     /// The app's logic runtime over `dir`, as `run` builds it, following a
     /// channel the test fills.
     fn runtime(dir: &Path, reloads: &Reloads) -> AppRuntime {
+        runtime_with(dir, reloads, |_| {})
+    }
+
+    fn runtime_with(
+        dir: &Path,
+        reloads: &Reloads,
+        prepare: impl FnOnce(&mut Interpreter),
+    ) -> AppRuntime {
         let Program { views, theme, .. } = load_program(dir).unwrap();
         let mut interp = Interpreter::new();
+        prepare(&mut interp);
         interp.set_theme(theme);
         interp.load_views(&views);
         let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
@@ -2532,6 +2541,54 @@ mod tests {
         assert_eq!(texts(&mut app), ["after"]);
         assert!(app.wants_another_frame(), "the reload asks for its frame");
         assert!(!app.wants_another_frame(), "once");
+    }
+
+    /// What stands in for controllers says something new when its file is read
+    /// again, though the program itself did not change.
+    #[test]
+    fn a_scene_that_is_saved_reaches_the_running_app() {
+        use byard_compiler::interp::eval::{Reader, Said, StandIn};
+        use byard_core::bridge::HostValue;
+        use byard_core::bridge::contract::MethodRef;
+
+        struct Station(Arc<std::sync::atomic::AtomicBool>);
+        impl StandIn for Station {
+            fn controllers(&self) -> Vec<&str> {
+                vec!["Station"]
+            }
+            fn call(&mut self, _: &str, _: &str, _: &[HostValue]) -> Said {
+                Said::Items(vec![HostValue::Str("before".into())])
+            }
+            fn described(&self, _: &str, _: &str) -> Option<&'static MethodRef> {
+                None
+            }
+            fn news(&mut self, readers: &[Reader]) -> Vec<(usize, HostValue)> {
+                let saved = self.0.load(Ordering::Relaxed);
+                let all = 0..readers.len();
+                all.filter(|_| saved)
+                    .map(|reader| (reader, HostValue::Str("after".into())))
+                    .collect()
+            }
+        }
+
+        let dir = hot_project(
+            "scene",
+            "View Main() {\n    inject Station as station\n    var song = \"-\"\n    \
+             on mount => station.song() each s => song = s\n    Text(song)\n}",
+        );
+        let reloads: Reloads = Arc::default();
+        let saved = Arc::default();
+        let mut app = runtime_with(&dir, &reloads, |interp| {
+            interp.use_virtual_timers();
+            interp.use_stand_in(Box::new(Station(Arc::clone(&saved))));
+        });
+        texts(&mut app);
+        assert_eq!(texts(&mut app), ["before"]);
+        saved.store(true, Ordering::Relaxed);
+        assert_eq!(texts(&mut app), ["before"], "nobody was told yet");
+        reloads.publish(byard_project::live::Reader::new(Some(&dir)).read());
+        texts(&mut app);
+        assert_eq!(texts(&mut app), ["after"]);
     }
 
     /// An edit that does not compile leaves the running program alone.

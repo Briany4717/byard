@@ -97,14 +97,6 @@ impl Reader {
         if let Some((_, read_again)) = &self.beside {
             read_again();
         }
-        let mut read = self.program_or_why_not();
-        if let Some((file, _)) = &self.beside {
-            read.watch_files.push(file.into());
-        }
-        read
-    }
-
-    fn program_or_why_not(&mut self) -> ParsedFile {
         match self.program() {
             Ok(file) => file,
             Err(message) => ParsedFile {
@@ -133,12 +125,14 @@ impl Reader {
         if self.checked {
             program.errors = errors(&program, &manifest);
         }
+        let mut watch_files = manifest.watch_files;
+        watch_files.extend(self.beside.as_ref().map(|(file, _)| file.into()));
         Ok(ParsedFile {
             views: program.views,
             errors: program.errors,
             source_map: program.source_map,
             theme: Some(manifest.theme),
-            watch_files: manifest.watch_files,
+            watch_files,
         })
     }
 }
@@ -154,6 +148,8 @@ pub fn errors(program: &ResolvedProgram, manifest: &Manifest) -> Vec<CompileErro
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -173,6 +169,29 @@ mod tests {
         let advice = "View Main() { inject Feed as feed  Text(\"a\") }";
         std::fs::write(dir.join("main.byd"), advice).unwrap();
         assert_eq!(read(true).len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_beside_the_project_is_read_with_it_and_stays_watched() {
+        let dir = std::env::temp_dir().join(format!("byard-live-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = "[project]\nname = \"p\"\nentry = \"main.byd\"\n";
+        std::fs::write(dir.join("byard.toml"), toml).unwrap();
+        std::fs::write(dir.join("main.byd"), "View Main() { Text(\"a\") }").unwrap();
+        let day = Path::new("/elsewhere/day.json");
+        let times = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&times);
+        let read_again: ReadAgain = Arc::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
+        let mut reader = Reader::new(Some(&dir)).beside(Some(day), &read_again);
+        assert!(reader.read().watch_files.iter().any(|file| file == day));
+        // A project that cannot be read names no files, so all of them are
+        // followed as they were.
+        std::fs::write(dir.join("byard.toml"), "[project").unwrap();
+        assert!(reader.read().watch_files.is_empty());
+        assert_eq!(times.load(Ordering::Relaxed), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

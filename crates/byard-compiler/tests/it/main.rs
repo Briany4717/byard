@@ -105,6 +105,7 @@ mod scroll_offset;
 mod shared_functions;
 mod shortcuts;
 mod span_edits;
+mod stand_ins;
 mod store_persist;
 mod store_persistence;
 mod stream_items;

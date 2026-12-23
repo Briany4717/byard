@@ -349,7 +349,7 @@ pub(super) struct Bridge {
     /// The timers a view wrote, when they follow the app clock the host sets
     /// with `set_now_ms` and not the real one (`byard shot` and `byard test`).
     /// `None` is the ordinary case: a Tokio task per timer.
-    virtual_timers: Option<Vec<VirtualTimer>>,
+    pub(super) virtual_timers: Option<Vec<VirtualTimer>>,
     /// Monotonic continuation id source.
     next_id: u64,
     /// Active `latest <call>` continuations keyed by `(inst, for_slot, span)`.
@@ -362,6 +362,11 @@ pub(super) struct Bridge {
     pub(super) declared_names: HashMap<u32, Symbol>,
     /// The stand-ins of a preview's controllers, while one runs (RFC-0077 §7).
     pub(super) preview: Option<Box<super::preview::PreviewState>>,
+    /// What answers for some controllers in their place (RFC-0083 §15).
+    pub(super) standing: Option<Box<super::stand_in::Standing>>,
+    /// The replies of what stands in for a controller that follow the app
+    /// clock.
+    pub(super) due: super::preview::OnTheirWay,
     /// The structural effects lowered so far.
     pub effects: Vec<EffectSlot>,
     /// The effect currently running, so a call it raises is owned by it.
@@ -422,6 +427,22 @@ impl Bridge {
         self.continuations
             .values()
             .any(|c| !c.repeating && !c.stream)
+    }
+
+    /// Whether call `id` still waits for an answer, or a stream for items.
+    pub(super) fn is_open(&self, id: u64) -> bool {
+        self.continuations.contains_key(&id)
+    }
+
+    /// Has the answers of call `id` read as `method` describes them.
+    pub(super) fn answered_as(
+        &mut self,
+        id: u64,
+        method: Option<&'static byard_core::bridge::contract::MethodRef>,
+    ) {
+        if let Some(call) = self.continuations.get_mut(&id) {
+            call.answer = method;
+        }
     }
 
     /// A fresh continuation id with nothing registered under it.
@@ -574,8 +595,10 @@ impl Interpreter {
     /// other caller did, the dispatcher would answer with the `unregistered`
     /// error reply rather than dispatching to a stranger.
     pub fn declare_controllers(&mut self, names: &[&str]) {
+        // After those that were declared before: each keeps its own.
+        let first = self.bridge.declared_names.len();
         for (index, name) in names.iter().enumerate() {
-            let sentinel = u32::MAX - 1 - u32::try_from(index).unwrap_or(0);
+            let sentinel = u32::MAX - 1 - u32::try_from(first + index).unwrap_or(0);
             // Only a capability's methods are known here: an app's own
             // controller, declared for a preview (RFC-0077 §7), says nothing
             // of which of its methods are streams.
@@ -930,8 +953,8 @@ impl Interpreter {
         // `RefCell` un-borrowed across the spawn either way.
         let pending: Vec<PendingCall> = std::mem::take(&mut *self.bridge.queue.borrow_mut());
         for call in pending {
-            if self.in_preview() {
-                self.place_in_preview(call);
+            if self.in_preview() || self.is_stood_in(call.controller) {
+                self.place_stood_in(call);
                 continue;
             }
             let Some(dispatcher) = self.bridge.dispatcher.clone() else {
@@ -1063,13 +1086,14 @@ impl Interpreter {
         self.drain_platform_commands();
     }
 
-    /// Places `call` in a preview (RFC-0077 §7): its continuation is opened
-    /// as the dispatcher would open it, and the preview answers it, or leaves
-    /// it waiting. Cold: an app never runs a preview, and this keeps the
-    /// dispatch loop it is called from small for the app.
+    /// Places `call` in a preview (RFC-0077 §7) or on what stands in for its
+    /// controller: its continuation is opened as the dispatcher would open it,
+    /// and the preview or the stand-in answers it, or leaves it waiting. Cold:
+    /// an app never runs a preview, and this keeps the dispatch loop it is
+    /// called from small for the app.
     #[cold]
     #[inline(never)]
-    fn place_in_preview(&mut self, call: PendingCall) {
+    fn place_stood_in(&mut self, call: PendingCall) {
         let origin = CallOrigin {
             owner: call.owner,
             inst: call.inst,
@@ -1090,10 +1114,16 @@ impl Interpreter {
             (None, Some(arms)) => self.bridge.open(arms, origin, false, call.captured),
             (None, None) => 0,
         };
+        if call.call_latest && continuation != 0 {
+            let site = (call.inst, call.for_slot, call.span);
+            if let Some(earlier) = self.bridge.latest_calls.insert(site, continuation) {
+                self.bridge.continuations.remove(&earlier);
+            }
+        }
         self.answer_in_preview(
             call.controller,
             call.method,
-            &call.args,
+            call.args,
             continuation,
             call.span,
         );
@@ -1808,7 +1838,7 @@ impl Interpreter {
     /// Whether a timer on the app clock is still waiting to fire.
     #[must_use]
     pub fn has_pending_virtual_timers(&self) -> bool {
-        self.next_preview_reply_ms().is_some()
+        self.next_due_ms().is_some()
             || self.bridge.virtual_timers.as_ref().is_some_and(|t| {
                 t.iter()
                     .any(|t| self.bridge.continuations.contains_key(&t.continuation))
@@ -1827,7 +1857,7 @@ impl Interpreter {
                 .min()
         });
         // A preview's reply follows the app clock too (RFC-0077 §7).
-        match (timer, self.next_preview_reply_ms()) {
+        match (timer, self.next_due_ms()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }

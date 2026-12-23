@@ -75,6 +75,7 @@ mod record;
 mod retire;
 mod scroll;
 mod shortcuts;
+mod stand_in;
 mod states;
 mod surfaces;
 mod text_field;
@@ -89,6 +90,7 @@ pub(super) type WheelHandler =
 
 pub use inspect_events::AppliedReload;
 pub use record::{Recorded, RecordedControl};
+pub use stand_in::{Reader, Said, StandIn};
 
 use animation::{AnimKey, AnimSlot, Instances, LoopClock};
 use canvas::{CachedMesh, MESH_CACHE_FRAMES};
@@ -1966,7 +1968,7 @@ impl Interpreter {
             self.set_surface_clocks(u64::from(ms));
         }
         self.fire_due_timers(u64::from(ms));
-        self.deliver_preview_replies(u64::from(ms));
+        self.deliver_due(u64::from(ms));
     }
 
     /// Fixes the wall clock `now()` and `nowUtc()` read at `iso` (an ISO date

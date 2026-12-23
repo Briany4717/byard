@@ -791,6 +791,14 @@ impl Dispatcher {
         self.tx.wake_hub()
     }
 
+    /// Hands the program an answer that no call of this one gives: a
+    /// [`ControllerReply`] or a [`StreamItem`] of whatever stands in for a
+    /// controller. It arrives as those of the pool do.
+    pub fn deliver(&self, answer: crate::relay::IoResult) {
+        // Nobody is left to hear it when the program is ending.
+        let _ = self.tx.send(answer);
+    }
+
     /// Arms a timer that delivers a [`TimerTick`] for `continuation_id`
     /// (RFC-0029 §5), repeating every `dur_ms` when `every`, or once after it.
     ///

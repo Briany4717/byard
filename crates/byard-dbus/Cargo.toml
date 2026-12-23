@@ -1,0 +1,27 @@
+[package]
+name = "byard-dbus"
+version.workspace = true
+description = "The D-Bus client Byard uses on Linux: messages, calls, signals, names and served interfaces on one tokio task"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[features]
+# `testing`: a private bus and a stand-in for the bus's side, for the tests of
+# this crate and of those that speak D-Bus through it.
+testing = []
+
+[dependencies]
+# The socket, the task that owns it, the deadlines, and nothing else: no
+# generated proxies, no macros of its own, no second runtime (RFC-0083 §10).
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+byard-dbus = { path = ".", features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

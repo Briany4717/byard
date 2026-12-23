@@ -717,6 +717,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "byard-dbus"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard-dbus",
+ "tokio",
+]
+
+[[package]]
 name = "byard-inspect"
 version = "0.2.0-beta.1"
 dependencies = [

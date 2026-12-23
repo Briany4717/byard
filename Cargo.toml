@@ -22,6 +22,8 @@ members = [
     "crates/byard-test-attach",
     "crates/byard-project",
     "crates/byard-shared",
+    # RFC-0083 §10: the D-Bus client, for Linux; empty elsewhere.
+    "crates/byard-dbus",
     "crates/byard-webview",
     # RFC-0077: the inspect protocol, shared by the server and its clients,
     # and the server a running app inspects itself through.
@@ -67,6 +69,7 @@ rust-version = "1.86"
 # workspace entry that leaves them on (an error up to cargo 1.98).
 byard-cli      = { path = "crates/byard-cli", version = "0.2.0-beta.1", default-features = false }
 byard-compiler = { path = "crates/byard-compiler", version = "0.2.0-beta.1" }
+byard-dbus     = { path = "crates/byard-dbus", version = "0.2.0-beta.1" }
 byard-core     = { path = "crates/byard-core", version = "0.2.0-beta.1" }
 byard-macro    = { path = "crates/byard-macro", version = "0.2.0-beta.1" }
 byard-platform = { path = "crates/byard-platform", version = "0.2.0-beta.1" }

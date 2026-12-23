@@ -1842,8 +1842,8 @@ View Bar(s: Screen) {
             for item in desk.tray.filter(i => !i.passive) key item.id {
                 TrayIcon(item: item, at: s.name)
             }
-            when let out = desk.output {
-                Volume(out: out, at: s.name)
+            when let now = desk.output {
+                for out in [now] key out.id { Volume(out: out, at: s.name) }
             }
             when let n = desk.network { Text("{n.name} {n.bars}/4") #[color: DIM, size: 13] }
             when let b = desk.battery { Text("{(b.level * 100).round()}%") #[color: INK, size: 13] }

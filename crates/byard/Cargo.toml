@@ -46,6 +46,7 @@ byard-cli = { workspace = true, optional = true }
 byard-desktop = { workspace = true, optional = true }
 
 [features]
+wayland = ["byard-platform/wayland"]
 # On by default so that `cargo install byard` gives the `byard` command. An app
 # that depends on `byard` does not link it either way; `default-features =
 # false` only saves compiling it.

@@ -1531,6 +1531,19 @@ pub trait PlatformHost {
         first.map_or(Ok(()), Err)
     }
 
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[doc(hidden)]
+    fn redraw_with_hook(
+        &mut self,
+        ids: &[crate::SurfaceId],
+        hook: &mut dyn FnMut(crate::SurfaceId),
+    ) -> Result<(), ByardError> {
+        for &id in ids {
+            hook(id);
+        }
+        self.on_redraw_round(ids)
+    }
+
     /// Whether the application still has frame-driven work, the render-thread
     /// side of the RFC-0010 active-animation set (extended by RFC-0025's
     /// repeating animations).

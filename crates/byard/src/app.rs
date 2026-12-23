@@ -136,6 +136,8 @@ pub struct App {
     pub(crate) runs_as: Option<String>,
     /// The views this app tells about its windows (RFC-0069 §1).
     views: WindowViews,
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    on_wayland: crate::wayland::Extensions,
     /// The platform-view presenter, once the app registers a platform view
     /// (RFC-0069 §2). `None` is every app that uses none, and costs nothing:
     /// `byard_platform::views` is only instantiated inside `platform_view`.
@@ -147,6 +149,15 @@ type Reloads =
     Arc<byard_compiler::interp::reload::LatestWins<byard_compiler::interp::reload::ParsedFile>>;
 
 impl App {
+    /// Register a main-thread Wayland extension (Linux, feature `wayland`).
+    /// Startup fails if the app would run on winit.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[must_use]
+    pub fn wayland(mut self, extension: impl crate::wayland::WaylandExtension) -> Self {
+        self.on_wayland.push(extension);
+        self
+    }
+
     /// Starts an app rooted at `entry`: a project (its directory or its
     /// `byard.toml`), or a lone `.byd` file.
     ///
@@ -192,6 +203,8 @@ impl App {
             system: crate::system::OF_AN_APP,
             runs_as: None,
             views: WindowViews::new(),
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
+            on_wayland: crate::wayland::Extensions::default(),
             platform: None,
         }
     }
@@ -723,6 +736,8 @@ impl App {
             // The views this app told about windows, so the host can hand the
             // window a view is drawn in when its window is made (RFC-0069 §1).
             views: self.views,
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
+            extensions: self.on_wayland,
             system: self.system,
             lock,
         };
@@ -777,6 +792,8 @@ struct Launch {
     has_panel: bool,
     icon: Option<(Vec<u8>, u32, u32)>,
     views: WindowViews,
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    extensions: crate::wayland::Extensions,
     /// The native half of `System`, and with it what a later launch of the app
     /// finds.
     system: Option<crate::system::Parts>,
@@ -800,6 +817,10 @@ impl Launch {
             let mut shell = byard_platform::ShellHost::new(self.title, self.window_id)
                 .with_size(width, height)
                 .with_window_views(self.views);
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
+            {
+                shell = shell.with_extensions(self.extensions);
+            }
             if windows_only {
                 shell = shell.windows_only();
             }
@@ -819,14 +840,22 @@ impl Launch {
             // missing the way it always has; elsewhere the build has no shell
             // backend at all.
             #[cfg(target_os = "linux")]
-            return byard_platform::ShellHost::new(self.title, self.window_id)
-                .with_window_views(self.views)
-                .run(host);
+            {
+                let shell = byard_platform::ShellHost::new(self.title, self.window_id)
+                    .with_window_views(self.views);
+                #[cfg(feature = "wayland")]
+                let shell = shell.with_extensions(self.extensions);
+                return shell.run(host);
+            }
             #[cfg(not(target_os = "linux"))]
             {
                 drop(host);
                 return Err(ByardError::Platform(byard_platform::panels_not_built()));
             }
+        }
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        if !self.extensions.is_empty() {
+            return Err(ByardError::Platform("App::wayland needs a Wayland session. This program has no Panel and would run on winit.".into()));
         }
         let mut window = byard_platform::WinitHost::new(self.title, width, height)
             .with_app_id(self.window_id)
@@ -1230,6 +1259,18 @@ impl PlatformHost for Host {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    fn redraw_with_hook(
+        &mut self,
+        ids: &[byard_core::SurfaceId],
+        hook: &mut dyn FnMut(byard_core::SurfaceId),
+    ) -> Result<(), ByardError> {
+        self.deliver_initial_events();
+        if let Some(engine) = self.engine.as_mut() {
+            engine.render_with_hook(ids, hook)?;
+        }
+        Ok(())
+    }
     fn on_screens(&mut self, screens: Vec<byard_core::ScreenInfo>) {
         self.push_on(
             byard_core::SurfaceId::MAIN,
@@ -1788,6 +1829,7 @@ impl Host {
     /// Everything that follows making the engine: the waker, the controllers,
     /// the logic thread. The same for a program of one window, which has its
     /// surface already, and for one of several, which has none yet.
+    #[allow(clippy::too_many_lines, reason = "one step after another of a start")]
     fn begin(
         &mut self,
         mut engine: Engine,
@@ -2599,7 +2641,7 @@ mod tests {
         let relay = Arc::new(Relay::new().unwrap());
         let reloads: Reloads = Arc::default();
         reloads.wake_on_change(relay.input_sender());
-        let next = byard_project::live::reresolve(Some(&dir));
+        let next = byard_project::live::Reader::new(Some(&dir)).read();
         let watched = Arc::clone(&reloads);
         let thread = Relay::spawn_logic_from_view(&relay, move |_| {
             let mut app = runtime(&dir, &watched);

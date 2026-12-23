@@ -50,6 +50,7 @@ pub mod testing;
 mod value;
 mod wire;
 
+pub use address::{session_socket, socket_file};
 pub use bus::{session, system};
 pub use connection::{Connection, DEADLINE, OwnedName, PATIENCE, RETRIES, Subscription};
 pub use error::{Error, Malformed};

@@ -229,6 +229,16 @@ impl Value {
         }
     }
 
+    /// As [`entries`](Self::entries), taking the value, since one of them may be
+    /// a picture.
+    #[must_use]
+    pub fn into_entries(self) -> Option<Vec<(Self, Self)>> {
+        match self.into_plain() {
+            Self::Dict(dict) => Some(dict.entries),
+            _ => None,
+        }
+    }
+
     /// The value a dictionary has for the text `key`, out of its variant.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Self> {
@@ -362,6 +372,11 @@ mod tests {
         assert_eq!(items[1].as_str(), Some("y"));
         assert_eq!(record.get("b"), None);
         assert_eq!(Value::from("x").get("a"), None);
+        assert_eq!(Value::from("x").into_entries(), None);
+        assert_eq!(
+            record.into_entries(),
+            Some(vec![("a".into(), Value::texts(["x", "y"]).into_variant())])
+        );
         assert_eq!(Value::from(vec![1, 2]).into_bytes(), Some(vec![1, 2]));
         assert_eq!(Value::from("x").into_string().as_deref(), Some("x"));
         let pair = Value::Struct(vec![true.into(), "x".into()]);

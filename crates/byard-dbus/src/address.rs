@@ -20,6 +20,23 @@ pub(crate) fn session() -> Result<String, String> {
     }
 }
 
+/// The file the session's bus listens on, for a program that waits for the bus
+/// to come back: it is made again when it does. `None` when there is no such
+/// file, as for a bus in Linux's abstract namespace.
+#[must_use]
+pub fn session_socket() -> Option<PathBuf> {
+    session().ok().as_deref().and_then(socket_file)
+}
+
+/// The file a bus at `address` listens on, the first when there are several.
+#[must_use]
+pub fn socket_file(address: &str) -> Option<PathBuf> {
+    address
+        .split(';')
+        .filter_map(|one| socket(one).ok())
+        .find(|path| path.is_absolute())
+}
+
 /// The address of the computer's bus.
 pub(crate) fn system() -> String {
     var("DBUS_SYSTEM_BUS_ADDRESS")
@@ -121,6 +138,17 @@ mod tests {
         ] {
             assert!(socket(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_file_of_a_bus_is_the_first_there_is() {
+        let several = "tcp:host=localhost;unix:abstract=/tmp/x;unix:path=/run/a%20bus;unix:path=/b";
+        assert_eq!(
+            socket_file(several).as_deref(),
+            Some(Path::new("/run/a bus"))
+        );
+        assert_eq!(socket_file("unix:abstract=/tmp/x"), None);
+        assert_eq!(socket_file(""), None);
     }
 
     #[cfg(target_os = "linux")]

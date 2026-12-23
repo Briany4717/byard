@@ -31,5 +31,54 @@
     "minute": "2026-12-22T09:41:00",
     "hour": "2026-12-22T09:00:00",
     "day": "2026-12-22T00:00:00"
+  },
+  "Notifications": {
+    "status": {
+      "state": "ready"
+    },
+    "list": [
+      {
+        "id": "3",
+        "app": "Chat",
+        "app_id": "org.example.Chat",
+        "icon": "icon:mail-message-new",
+        "image": "icon:avatar-default",
+        "summary": "Ana",
+        "body": "Lunch at two?",
+        "urgency": "normal",
+        "category": "im.received",
+        "actions": [
+          {
+            "id": "later",
+            "label": "Later"
+          }
+        ],
+        "at": "2026-12-22T09:41:02",
+        "fresh": true,
+        "reply": "Answer Ana"
+      },
+      {
+        "id": "2",
+        "app": "Files",
+        "app_id": "org.example.Files",
+        "icon": "icon:system-file-manager",
+        "summary": "Copying photos",
+        "body": "120 of 200",
+        "urgency": "low",
+        "category": "transfer",
+        "at": "2026-12-22T09:38:40",
+        "progress": 0.6
+      },
+      {
+        "id": "1",
+        "app": "Calendar",
+        "app_id": "org.example.Calendar",
+        "icon": "icon:x-office-calendar",
+        "summary": "Planning at ten",
+        "body": "Room 2, with Luis and Marta",
+        "urgency": "normal",
+        "at": "2026-12-22T09:30:00"
+      }
+    ]
   }
 }

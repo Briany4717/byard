@@ -158,6 +158,35 @@ impl<T: Send + Sync + 'static> Reader<T> {
             }
         })
     }
+
+    /// As [`each`](Self::each), for the part of the value that `pick` takes: a
+    /// change of the rest is not told.
+    #[cfg(all(feature = "notifications", target_os = "linux"))]
+    pub fn part<P: PartialEq + Send + 'static, U: Send + 'static>(
+        self,
+        pick: impl Fn(&T) -> P + Send + 'static,
+        show: impl Fn(&P) -> U + Send + 'static,
+    ) -> impl Stream<Item = U> + Send {
+        feed(move |tx| async move {
+            let mut said = self.0;
+            let mut last = None;
+            loop {
+                let part = said.borrow_and_update().as_ref().map(&pick);
+                if part != last {
+                    let item = part.as_ref().map(&show);
+                    last = part;
+                    if let Some(item) = item
+                        && tx.send(item).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                if said.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +227,25 @@ mod tests {
         drop(again);
         tokio::time::sleep(LINGER * 2).await;
         assert_eq!(sources.running(), 0);
+    }
+
+    #[cfg(all(feature = "notifications", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_of_a_part_is_not_told_of_the_rest() {
+        let sources = Sources::<u8, (u32, u32)>::default();
+        let mut reader = Box::pin(
+            sources
+                .follow(1, |say| async move {
+                    for value in [(1, 1), (2, 1), (3, 1), (4, 2)] {
+                        say.tell(value);
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    std::future::pending::<()>().await;
+                })
+                .part(|both| both.1, |part| *part),
+        );
+        assert_eq!(next_item(&mut reader).await, Some(1));
+        assert_eq!(next_item(&mut reader).await, Some(2));
     }
 
     #[tokio::test(start_paused = true)]

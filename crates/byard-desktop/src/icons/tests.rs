@@ -52,7 +52,7 @@ fn inheritance_sizes_scale_and_cached_misses() {
 fn a_file_requires_its_service_key_and_svg_is_local_only() {
     let dir = Scratch::new("raster");
     let path = dir.file("image.svg", SVG);
-    let source = file(&path);
+    let source = file(&path, 0);
     let key = DesktopPictures.key(&source, 24., 2.);
     let image = DesktopPictures.load(&key).unwrap();
     assert_eq!(image.width, 48);
@@ -103,6 +103,11 @@ fn rectangular_pngs_keep_their_proportions_and_are_centred() {
 
 #[test]
 fn messages_are_bounded_and_live_with_the_last_record() {
+    // It fills what every picture of the process shares.
+    #[cfg(unix)]
+    if !crate::testing::alone("icons::tests::messages_are_bounded_and_live_with_the_last_record") {
+        return;
+    }
     for (w, h, stride) in [
         (0, 1, 4),
         (1, u32::MAX, 4),

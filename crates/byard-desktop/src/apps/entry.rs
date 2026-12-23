@@ -93,7 +93,7 @@ fn icon(name: &str) -> String {
         return String::new();
     }
     if Path::new(name).is_absolute() {
-        return super::super::icons::file(Path::new(name));
+        return super::super::icons::file(Path::new(name), 0);
     }
     format!("icon:{name}")
 }

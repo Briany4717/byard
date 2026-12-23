@@ -11,12 +11,21 @@ rust-version.workspace = true
 
 [features]
 # One feature per service (RFC-0083 §2), so a program carries the ones it uses.
-default = ["apps", "clock", "commands", "files", "processes", "sockets"]
+default = [
+    "apps",
+    "clock",
+    "commands",
+    "files",
+    "notifications",
+    "processes",
+    "sockets",
+]
 apps = ["byard-core/wayland", "icons", "dep:byard-dbus"]
 icons = ["dep:bytes", "dep:resvg", "dep:sha2", "dep:image"]
 clock = []
 commands = ["dep:byard-shared", "dep:serde"]
 files = []
+notifications = ["byard-core/wayland", "icons", "dep:byard-dbus"]
 processes = []
 sockets = []
 

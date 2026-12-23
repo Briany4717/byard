@@ -4,12 +4,14 @@
 use std::path::Path;
 use std::time::Duration;
 
+use byard_core::bridge::HostValue;
+use byard_dbus::testing::PrivateBus;
 use byard_project::desktop::DesktopConfig;
 use tokio::net::UnixListener;
 
 use crate::paths::tests::Scratch;
 use crate::testing::{Items, alone, field, open, soon, text};
-use crate::{Clock, Commands, Files, Processes, Sockets};
+use crate::{Clock, Commands, Files, Notifications, Processes, Sockets};
 
 use crate::testing::ceiling;
 
@@ -32,7 +34,11 @@ fn threads() -> (u64, usize) {
 }
 
 /// Every way to follow something in `project`, each with its first value read.
-async fn everything(project: &Path, daemon: &UnixListener) -> Vec<Items> {
+async fn everything(
+    project: &Path,
+    daemon: &UnixListener,
+    bus: Option<&PrivateBus>,
+) -> Vec<Items> {
     let config = DesktopConfig {
         programs: vec!["sh".into()],
         read: vec!["*".into()],
@@ -45,7 +51,7 @@ async fn everything(project: &Path, daemon: &UnixListener) -> Vec<Items> {
     let commands = Commands::new(&format!("byard-rest-{}", std::process::id()));
     let command = |script| {
         let words = ["sh", "-c", script].map(text);
-        vec![byard_core::bridge::HostValue::List(words.into())]
+        vec![HostValue::List(words.into())]
     };
     let mut all = vec![
         #[cfg(feature = "apps")]
@@ -77,6 +83,19 @@ async fn everything(project: &Path, daemon: &UnixListener) -> Vec<Items> {
         }
     };
     soon("the daemon", async { tokio::join!(serving, reading) }).await;
+    if let Some(bus) = bus {
+        let config = config.notifications;
+        let notifications = Notifications::private(config, bus.address(), || None);
+        for method in ["status", "list"] {
+            let mut items = open(&notifications, method, Vec::new());
+            items.next().await.unwrap().unwrap();
+            all.push(items);
+        }
+        let mut status = open(&notifications, "status", Vec::new());
+        let ready = |now: &HostValue| *field(now, "state") == text("ready");
+        status.until(ready).await;
+        all.push(status);
+    }
     let mut on = open(&commands, "on", vec![text("x")]);
     assert!(on.is_quiet().await);
     let ready = open(&commands, "status", Vec::new()).next().await;
@@ -111,10 +130,11 @@ fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
     runtime
         .block_on(async { tokio::spawn(async {}).await })
         .unwrap();
+    let bus = PrivateBus::start();
     let memory = private_memory();
     let _everything = runtime.block_on(async {
         let daemon = UnixListener::bind(project.join("d.sock")).unwrap();
-        everything(&project, &daemon).await
+        everything(&project, &daemon, bus.as_ref()).await
     });
     let memory = private_memory().saturating_sub(memory);
     let most = ceiling("services_private_bytes");

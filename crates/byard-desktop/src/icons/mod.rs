@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-mod header;
+pub(crate) mod header;
+pub(crate) mod photo;
 mod picture;
 mod theme;
 pub use picture::{Channels, Picture};
@@ -23,9 +24,11 @@ pub fn clear_icons() {
 }
 
 // Only a service can mint a source for a path outside the icon directories.
-pub(crate) fn file(path: &Path) -> String {
+// Another stamp is another texture, for a file that is written over.
+pub(crate) fn file(path: &Path, stamp: u64) -> String {
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    format!("icon:file:{:016x}:{}", KEY.hash_one(path), path.display())
+    let key = KEY.hash_one((path, stamp));
+    format!("icon:file:{key:016x}:{stamp:x}:{}", path.display())
 }
 
 pub(crate) fn register() {
@@ -64,11 +67,13 @@ fn load(key: &str) -> Option<DecodedImage> {
     let uri = key.next()?;
     let name = uri.strip_prefix("icon:")?;
     if let Some(rest) = name.strip_prefix("file:") {
-        let path = PathBuf::from(rest.split_once(':')?.1);
-        if !path.is_absolute() || file(&path) != uri {
+        let mut parts = rest.splitn(3, ':').skip(1);
+        let stamp = u64::from_str_radix(parts.next()?, 16).ok()?;
+        let path = PathBuf::from(parts.next()?);
+        if !path.is_absolute() || file(&path, stamp) != uri || !(1..=1024).contains(&side) {
             return None;
         }
-        return raster(&path, side, None);
+        return photo::photo(&path, side);
     }
     let (name, tint) = match name.rsplit_once('#') {
         Some((name, hex)) if name.ends_with("-symbolic") => {

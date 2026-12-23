@@ -14,9 +14,10 @@ name: fuzz
 # What a failure means: some text makes the parser, the checker, the formatter
 # or the interpreter panic or hang, which the language promises never happens;
 # or, for `dbus`, some bytes do that to the reader of messages, or are read as
-# something that cannot be written back. Download the artifact, reduce it
-# (`cargo +nightly fuzz tmin <target> <file>`), fix the cause, and add the
-# reduced input to fuzz/regressions so the fix cannot come undone.
+# something that cannot be written back; or, for `markup`, a text of another
+# program keeps something a view must not be given. Download the artifact,
+# reduce it (`cargo +nightly fuzz tmin <target> <file>`), fix the cause, and add
+# the reduced input to fuzz/regressions so the fix cannot come undone.
 
 on:
   schedule:
@@ -36,7 +37,7 @@ jobs:
       # One target's panic must not stop the others from running.
       fail-fast: false
       matrix:
-        target: [parse, check, format, run, dbus, picture]
+        target: [parse, check, format, run, dbus, markup, picture]
 
     steps:
       - uses: actions/checkout@v5
@@ -70,10 +71,8 @@ jobs:
 
       - name: Write the seeds
         run: |
-          if [ "${{ matrix.target }}" = picture ]; then
-            mkdir -p fuzz/corpus && cp -r fuzz/seeds/picture fuzz/corpus/seeds
-          elif [ "${{ matrix.target }}" = dbus ]; then
-            mkdir -p fuzz/corpus && cp -r fuzz/seeds/dbus fuzz/corpus/seeds
+          if [ -d "fuzz/seeds/${{ matrix.target }}" ]; then
+            mkdir -p fuzz/corpus && cp -r "fuzz/seeds/${{ matrix.target }}" fuzz/corpus/seeds
           else
             python3 ci/fuzz-seeds.py fuzz/corpus/seeds
           fi

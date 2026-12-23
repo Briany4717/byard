@@ -39,6 +39,8 @@ const OFFERED: &[&Descriptor] = &[
     crate::Commands::DESCRIPTOR,
     #[cfg(feature = "files")]
     crate::Files::DESCRIPTOR,
+    #[cfg(feature = "notifications")]
+    crate::Notifications::DESCRIPTOR,
     #[cfg(feature = "processes")]
     crate::Processes::DESCRIPTOR,
     #[cfg(feature = "sockets")]
@@ -69,6 +71,11 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
         "Commands" => Arc::new(crate::Commands::new(setup.app_id)),
         #[cfg(feature = "files")]
         "Files" => Arc::new(crate::Files::new(config, setup.project)),
+        #[cfg(feature = "notifications")]
+        "Notifications" => Arc::new(crate::Notifications::new(
+            config.notifications,
+            setup.app_id,
+        )),
         #[cfg(feature = "processes")]
         "Processes" => Arc::new(crate::Processes::new(config, setup.project)),
         #[cfg(feature = "sockets")]
@@ -157,8 +164,9 @@ impl Extension for Desktop {
             return Ok(());
         };
         for name in &config.services {
-            #[cfg(all(feature = "apps", target_os = "linux"))]
-            if name == "Apps" {
+            // What they start or call comes to the front with one.
+            #[cfg(all(any(feature = "apps", feature = "notifications"), target_os = "linux"))]
+            if matches!(name.as_str(), "Apps" | "Notifications") {
                 byard_core::activation::enable();
             }
             #[cfg(feature = "commands")]

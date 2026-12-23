@@ -21,6 +21,7 @@
         feature = "clock",
         feature = "commands",
         feature = "files",
+        feature = "notifications",
         feature = "processes",
         feature = "sockets"
     )),
@@ -38,6 +39,7 @@ mod error;
     feature = "clock",
     feature = "commands",
     feature = "files",
+    feature = "notifications",
     feature = "processes",
     feature = "sockets"
 ))]
@@ -68,8 +70,13 @@ mod paths;
 mod clock;
 #[cfg(feature = "commands")]
 mod commands;
-#[cfg(any(feature = "files", all(feature = "apps", target_os = "linux")))]
+#[cfg(any(
+    feature = "files",
+    all(any(feature = "apps", feature = "notifications"), target_os = "linux")
+))]
 mod files;
+#[cfg(feature = "notifications")]
+mod notifications;
 #[cfg(any(feature = "processes", all(feature = "apps", target_os = "linux")))]
 mod processes;
 #[cfg(feature = "sockets")]
@@ -82,6 +89,8 @@ pub use commands::{Command, Commands, Instance, call};
 pub use error::ServiceError;
 #[cfg(feature = "files")]
 pub use files::{Entry, Files, JsonFile};
+#[cfg(feature = "notifications")]
+pub use notifications::{Notification, NotificationAction, Notifications, Urgency};
 #[cfg(feature = "processes")]
 pub use processes::{Output, Processes, Run};
 pub use scene::Scene;

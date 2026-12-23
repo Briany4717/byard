@@ -1,4 +1,4 @@
-# The fuzz targets of byld, and of the messages Byard reads over D-Bus, run by
+# The fuzz targets of byld, and of what other programs send Byard, run by
 # `cargo fuzz` on nightly (the `fuzz` workflow runs them every night). A
 # workspace of its own, so the main one never needs nightly or libFuzzer; its
 # tests run the same targets on stable over the seeds
@@ -55,6 +55,13 @@ bench = false
 [[bin]]
 name = "dbus"
 path = "fuzz_targets/dbus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markup"
+path = "fuzz_targets/markup.rs"
 test = false
 doc = false
 bench = false

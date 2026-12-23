@@ -22,6 +22,8 @@ pub struct ControllerArgs {
     /// The variants of `contract::Need` it names, in the order of `NEEDS`.
     pub needs: Vec<syn::Ident>,
     pub version: u32,
+    /// The function that gives what to hold until an item of a stream is over.
+    pub follow: Option<syn::Path>,
 }
 
 impl Default for ControllerArgs {
@@ -29,6 +31,7 @@ impl Default for ControllerArgs {
         Self {
             needs: Vec::new(),
             version: 1,
+            follow: None,
         }
     }
 }
@@ -37,6 +40,7 @@ impl Default for ControllerArgs {
 pub fn controller_args(attr: TokenStream) -> syn::Result<ControllerArgs> {
     let mut needs: Option<Vec<&str>> = None;
     let mut version = None;
+    let mut follow = None;
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("needs") {
             if needs.is_some() {
@@ -65,8 +69,16 @@ pub fn controller_args(attr: TokenStream) -> syn::Result<ControllerArgs> {
             version = Some(value);
             return Ok(());
         }
+        if meta.path.is_ident("follow") {
+            if follow.is_some() {
+                return Err(meta.error("`follow` is given twice"));
+            }
+            follow = Some(meta.value()?.parse::<syn::Path>()?);
+            return Ok(());
+        }
         Err(meta.error(
-            "unknown `byard_controller` option; the options are `needs(\"…\")` and `version = …`",
+            "unknown `byard_controller` option; the options are `needs(\"…\")`, `version = …` and \
+             `follow = …`",
         ))
     });
     parser.parse2(attr)?;
@@ -78,6 +90,7 @@ pub fn controller_args(attr: TokenStream) -> syn::Result<ControllerArgs> {
             .map(|(_, variant)| format_ident!("{variant}"))
             .collect(),
         version: version.unwrap_or(1),
+        follow,
     })
 }
 
@@ -289,6 +302,11 @@ mod tests {
             panic!("none are needed");
         };
         assert_eq!((args.version, args.needs.len()), (1, 0));
+        assert!(args.follow.is_none());
+        let Ok(args) = controller_args(quote!(follow = Feed::over)) else {
+            panic!("a function has a path");
+        };
+        assert!(args.follow.is_some_and(|f| f.segments.len() == 2));
     }
 
     #[test]
@@ -299,6 +317,8 @@ mod tests {
         assert!(refused(quote!(needs("files"), needs())).contains("given twice"));
         assert!(refused(quote!(version = 0)).contains("starts at 1"));
         assert!(refused(quote!(version = 1, version = 2)).contains("given twice"));
+        assert!(refused(quote!(follow = a, follow = b)).contains("given twice"));
+        refused(quote!(follow = "over"));
         refused(quote!(needs = "files"));
         refused(quote!(version = "1"));
         assert!(no_struct_args(&TokenStream::new()).is_ok());

@@ -231,7 +231,7 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// view sees; on an `impl` block it emits `impl Controller` dispatching the
 /// block's methods that take `&self`.
 ///
-/// On the `impl` block it takes two options (RFC-0080 §2):
+/// On the `impl` block it takes these options (RFC-0080 §2):
 ///
 /// - `needs("files", "network", "processes", "devices")`: what the controller
 ///   touches outside the app. It is written in its descriptor and stops
@@ -239,6 +239,10 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `version = 2`: raised when a method comes to mean something else and its
 ///   types stay the same, as a price that is now in cents. An app whose views
 ///   were written for another version does not start.
+/// - `follow = Feed::over`: a function `(&self, method: &str, item: &HostValue)
+///   -> Option<ItemGuard>`, asked for each item a stream gives. What it returns
+///   is dropped when the view is done with the item and with the calls it made
+///   for it, so a controller can answer somebody who waits for that.
 ///
 /// On a method, `#[byard(…)]` takes `rename = "…"`, the name a view calls it by,
 /// and one of these: `complete`, a call that runs to its end when its scope
@@ -585,7 +589,22 @@ fn expand_impl(
         }
     });
     let inspect_fields = inspect::controller_impl();
-    let attributes::ControllerArgs { needs, version } = args;
+    let attributes::ControllerArgs {
+        needs,
+        version,
+        follow,
+    } = args;
+    let follow_item = follow.as_ref().map(|follow| {
+        quote! {
+            fn follow_item(
+                &self,
+                method: &str,
+                item: &::byard::bridge::HostValue,
+            ) -> ::core::option::Option<::byard::bridge::ItemGuard> {
+                #follow(self, method, item)
+            }
+        }
+    });
     quote! {
         #errors
         // A controller method is `async` because the boundary is async, not
@@ -643,6 +662,7 @@ fn expand_impl(
             }
 
             #invoke_stream
+            #follow_item
             #inspect_fields
         }
     }

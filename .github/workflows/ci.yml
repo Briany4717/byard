@@ -591,6 +591,42 @@ jobs:
             exit 1
           fi
 
+  # The sound service against a real server of its own (RFC-0083 §19). Arch
+  # Linux packages WirePlumber 0.5, whose profiles leave the hardware out,
+  # whereas ubuntu-latest has 0.4: there these tests skip themselves.
+  audio:
+    name: Audio (Arch Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: archlinux:latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install PipeWire
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git pkgconf rustup pipewire pipewire-audio pipewire-pulse wireplumber
+          pacman -Q pipewire wireplumber
+
+      - name: Install the toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-all-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: audio
+
+      - name: Test the sound service
+        env:
+          # A test that finds no server fails here instead of skipping itself.
+          BYARD_AUDIO_REQUIRE_SERVER: "1"
+        run: |
+          cargo test --locked -p byard-desktop --lib audio:: -- --nocapture
+
   # One check that is green only when every job above is, for branch
   # protection to require. Requiring the jobs one by one means editing the
   # protection each time a job is added, split or renamed, and a job left off
@@ -598,7 +634,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [check, lint, budgets, vscode, webview]
+    needs: [check, lint, budgets, vscode, webview, audio]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

@@ -381,6 +381,8 @@ pub struct DragOut {
 
 struct DownState {
     elem: Option<u32>,
+    /// Whether the element it began on has gone while it was held.
+    gone: bool,
     pos: (f32, f32),
     time_ms: u64,
     /// True when the secondary (right) button initiated the press.
@@ -1744,10 +1746,13 @@ impl EventRouter {
 
     /// Moves the pointer's elements (the press, the drag, the hover, the last
     /// tap) to where their elements are after a relayout. An element that is
-    /// gone is let go of without an event.
+    /// gone is let go of without an event, and what it was held with drags
+    /// nothing else until it is pressed again.
     pub fn follow_pointer(&mut self, to: &impl Fn(u32) -> Option<u32>) {
         if let Some(d) = &mut self.down {
-            d.elem = d.elem.and_then(to);
+            let now = d.elem.and_then(to);
+            d.gone |= d.elem.is_some() && now.is_none();
+            d.elem = now;
         }
         self.dragging = self.dragging.and_then(to);
         self.hovered = self.hovered.and_then(to);
@@ -1906,6 +1911,7 @@ impl EventRouter {
                 let secondary = matches!(ev.value, Some(Value::Bool(true)));
                 self.down = Some(DownState {
                     elem,
+                    gone: false,
                     pos: ev.pos,
                     time_ms: ev.time_ms,
                     secondary,
@@ -2049,6 +2055,9 @@ impl EventRouter {
                                 ev.pos,
                                 None,
                             ),
+                            // What it was dragging went. The element that is in
+                            // its place now was not pressed.
+                            None if self.down.as_ref().is_some_and(|d| d.gone) => {}
                             None => {
                                 self.fire(ctx, atlas, EventKind::PointerDrag, ev.pos, None);
                             }

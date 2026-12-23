@@ -168,6 +168,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A stream marked `latest` or `state` queues one item.** Up to 64 values waited for a view that was behind, which then went through all of them; now only the newest waits.
 
+- **A finger that held a control which went away moves nothing else.** When the row of a held slider was replaced by another, the drag went on in the slider that took its place. It now ends with the element it began on, and the new one waits to be pressed.
+
 - **A failed call about something that is gone is not reported.** An error of kind `gone` with no `err` arm is what the view wanted.
 
 - **`scheme = "system"` is right from the first frame, and on every Linux desktop.** On Wayland the setting was read before there was an app to tell, so a dark desktop got a light app until the setting changed; a change back to light was not seen on desktops that have a value for light (GNOME, KDE); a portal that started after the app was never asked; and on X11 no app followed the setting. On macOS and Windows the first frame could be drawn in the other scheme.

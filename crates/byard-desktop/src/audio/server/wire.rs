@@ -414,3 +414,6 @@ fn what_it_is(kind: Kind, port: u32, form: &[u8], hardware: bool, flags: u32) ->
         _ => "speakers",
     }
 }
+
+#[cfg(test)]
+mod tests;

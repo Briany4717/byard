@@ -60,17 +60,16 @@ type Shared = Arc<Mutex<State>>;
 /// What is written to one connection.
 type Speaker = Arc<UnboundedSender<Arc<[u8]>>>;
 
-/// A volume as the server has it.
-pub(crate) fn volume(share: f64, channels: usize) -> ChannelVolume {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a test writes no other volumes"
-    )]
-    let raw = (share * 65_536.0).round() as u32;
+/// A volume as the server has it: each channel, 1.0 being all of it.
+pub(crate) fn volume(channels: &[f64]) -> ChannelVolume {
     let mut volume = ChannelVolume::empty();
-    for _ in 0..channels {
-        volume.push(Volume::from_u32_clamped(raw));
+    for channel in channels {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a test writes no other volumes"
+        )]
+        volume.push(Volume::from_u32_clamped((channel * 65_536.0).round() as u32));
     }
     volume
 }
@@ -92,7 +91,7 @@ pub(crate) fn sink(index: u32, called: &str, level: f64) -> SinkInfo {
         name: name(called),
         description: Some(name(&called.to_uppercase())),
         channel_map: ChannelMap::stereo(),
-        cvolume: volume(level, 2),
+        cvolume: volume(&[level, level]),
         monitor_source_index: Some(index),
         monitor_source_name: Some(name(&format!("{called}.monitor"))),
         props,
@@ -117,7 +116,7 @@ pub(crate) fn source(index: u32, called: &str) -> SourceInfo {
         name: name(called),
         description: Some(name(&called.to_uppercase())),
         channel_map: ChannelMap::stereo(),
-        cvolume: volume(1.0, 2),
+        cvolume: volume(&[1.0, 1.0]),
         props,
         ..SourceInfo::default()
     }
@@ -132,7 +131,7 @@ pub(crate) fn song(index: u32, sink: u32) -> SinkInputInfo {
         name: name("A song"),
         sink_index: sink,
         channel_map: ChannelMap::stereo(),
-        cvolume: volume(0.5, 2),
+        cvolume: volume(&[0.5, 0.5]),
         has_volume: true,
         volume_writable: true,
         props,
@@ -146,7 +145,7 @@ pub(crate) fn recorder(index: u32, source: u32) -> SourceOutputInfo {
         name: name("Take 1"),
         source_index: source,
         channel_map: ChannelMap::stereo(),
-        cvolume: volume(1.0, 2),
+        cvolume: volume(&[1.0, 1.0]),
         has_volume: true,
         volume_writable: true,
         ..SourceOutputInfo::default()

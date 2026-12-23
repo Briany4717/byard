@@ -1,6 +1,7 @@
 //! The connection with the audio server, and what happens without one.
 
 use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep, sleep_until};
 
 use super::{Ask, Heard, Shared};
+use crate::paths::Real;
 use crate::shared::Say;
 use crate::watch::{Watch, Watcher};
 use crate::{ServiceError, ServiceState, ServiceStatus};
@@ -104,47 +106,83 @@ pub(super) async fn serve(shared: &Shared, say: &Say<Heard>) {
         }
     };
     let mut watch = None;
-    // How many in a row came to nothing.
-    let mut failed = 0;
+    let mut tries = Tries::default();
     loop {
-        if failed > 0 {
+        let mut watched = false;
+        if tries.0 > 0 {
             // Before it is tried, so one that starts in between is not missed.
-            // It looks at a few names of a directory that is in memory. One that
-            // cannot be watched is tried again by the time alone.
+            // It looks at a few names of a directory that is in memory.
             let watch = watch.get_or_insert_with(Watcher::watch);
-            let _ = watch.settle(|| {
-                crate::paths::resolve(socket).map_err(|e| ServiceError::refused(e.to_string()))
-            });
+            watched = watch.settle(|| names_of(socket)).is_ok();
         }
         let mut known = None;
         let lost = match UnixStream::connect(socket).await {
-            Ok(server) => talk(server, &mut asks, say, &mut known).await,
+            Ok(server) => talk(server, &mut asks, say, &mut known, &mut watch).await,
             Err(e) => e.into(),
         };
         say.tell(lost.heard());
-        if known.is_some_and(|known: Instant| known.elapsed() >= STEADY) {
-            failed = 0;
-        }
-        failed += 1;
-        let again = match (&lost, &watch) {
-            // The first time what is left is to watch.
-            (_, None) => continue,
-            (Lost::Denied(_), _) => None,
-            _ => RETRIES.get(failed - 2),
-        };
-        if wait(watch.as_ref(), again, &mut asks).await {
-            failed = 1;
+        let lasted = known.map(|known| known.elapsed());
+        let again = tries.failed(&lost, lasted, watched && watch.is_some());
+        if again != Again::Now && wait(watch.as_ref(), again, &mut asks).await {
+            tries.told();
         }
     }
 }
 
+/// When the server is tried again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    Now,
+    After(Duration),
+    /// Something has to change where it listens.
+    Told,
+}
+
+/// How many times in a row there was no server.
+#[derive(Default)]
+struct Tries(usize);
+
+impl Tries {
+    /// It was `lost`, once it had `lasted` so long, or before it said anything.
+    /// Whether it is `watched` where it listens.
+    fn failed(&mut self, lost: &Lost, lasted: Option<Duration>, watched: bool) -> Again {
+        if lasted.is_some_and(|lasted| lasted >= STEADY) {
+            self.0 = 0;
+        }
+        self.0 += 1;
+        match (self.0, lost) {
+            // What is left is to watch, and it may be there by then.
+            (1, _) => Again::Now,
+            (_, Lost::Denied(_)) if watched => Again::Told,
+            (n, _) => match RETRIES.get(n - 2) {
+                Some(wait) => Again::After(*wait),
+                None if watched => Again::Told,
+                // With nobody to tell there is only the time.
+                None => Again::After(RETRIES[RETRIES.len() - 1]),
+            },
+        }
+    }
+
+    /// Something changed, so what was tried before says nothing.
+    fn told(&mut self) {
+        self.0 = 1;
+    }
+}
+
+/// Every name that decides what `socket` is, and nothing of what it is now: it
+/// may be another user's, whose changes are not told.
+fn names_of(socket: &Path) -> Result<Real, ServiceError> {
+    let real = crate::paths::resolve(socket);
+    let real = real.map_err(|e| ServiceError::refused(e.to_string()))?;
+    Ok(Real {
+        exists: false,
+        ..real
+    })
+}
+
 /// Waits until it is worth trying `again`, and says whether that is because
 /// something changed where the server listens.
-async fn wait(
-    watch: Option<&Watch>,
-    again: Option<&Duration>,
-    asks: &mut UnboundedReceiver<Ask>,
-) -> bool {
+async fn wait(watch: Option<&Watch>, again: Again, asks: &mut UnboundedReceiver<Ask>) -> bool {
     let changed = async {
         match watch {
             Some(watch) => watch.changed().await,
@@ -153,8 +191,9 @@ async fn wait(
     };
     let time = async {
         match again {
-            Some(again) => sleep(*again).await,
-            None => std::future::pending().await,
+            Again::Now => {}
+            Again::After(wait) => sleep(wait).await,
+            Again::Told => std::future::pending().await,
         }
     };
     let (mut changed, mut time) = (std::pin::pin!(changed), std::pin::pin!(time));
@@ -175,14 +214,15 @@ fn refuse(ask: Ask) {
 }
 
 /// Speaks with `server` until it goes, and says why it did. `known` is when it
-/// had said what there is.
+/// had said what there is, and from then on there is nothing to `watch` for.
 async fn talk(
     mut server: UnixStream,
     asks: &mut UnboundedReceiver<Ask>,
     say: &Say<Heard>,
     known: &mut Option<Instant>,
+    watch: &mut Option<Watch>,
 ) -> Lost {
-    match converse(&mut server, asks, say, known).await {
+    match converse(&mut server, asks, say, known, watch).await {
         Ok(never) => match never {},
         Err(lost) => lost,
     }
@@ -193,6 +233,7 @@ async fn converse(
     asks: &mut UnboundedReceiver<Ask>,
     say: &Say<Heard>,
     known: &mut Option<Instant>,
+    watch: &mut Option<Watch>,
 ) -> Result<std::convert::Infallible, Lost> {
     let mut mixer = Mixer::new(Instant::now())?;
     let mut incoming = Incoming::default();
@@ -248,8 +289,51 @@ async fn converse(
         let now = Instant::now();
         if let Some(heard) = mixer.heard(now) {
             known.get_or_insert(now);
+            *watch = None;
             say.tell(heard);
         }
         mixer.speak(now)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_is_tried_less_and_less_and_then_when_something_changes() {
+        let ended = || Lost::Ended("gone".into());
+        let after = |ms| Again::After(Duration::from_millis(ms));
+        let mut tries = Tries::default();
+        let mut all = Vec::new();
+        for _ in 0..6 {
+            all.push(tries.failed(&ended(), None, true));
+        }
+        let less = [Again::Now, after(250), after(1_000), after(4_000)];
+        assert_eq!(all[..4], less);
+        assert_eq!(all[4..], [Again::Told; 2]);
+        tries.told();
+        assert_eq!(tries.failed(&ended(), None, true), after(250));
+
+        // One that was there a while is looked for as at first, and one that
+        // was not goes on as it was.
+        assert_eq!(tries.failed(&ended(), Some(STEADY), true), Again::Now);
+        let short = Some(STEADY / 2);
+        assert_eq!(tries.failed(&ended(), short, true), after(250));
+        assert_eq!(tries.failed(&ended(), short, true), after(1_000));
+    }
+
+    #[test]
+    fn one_that_lets_nobody_in_is_not_tried_by_the_time_unless_there_is_only_that() {
+        let denied = Lost::Denied("no".into());
+        let mut tries = Tries::default();
+        assert_eq!(tries.failed(&denied, None, false), Again::Now);
+        assert_eq!(tries.failed(&denied, None, true), Again::Told);
+        for _ in 0..9 {
+            assert!(matches!(
+                tries.failed(&denied, None, false),
+                Again::After(_)
+            ));
+        }
     }
 }

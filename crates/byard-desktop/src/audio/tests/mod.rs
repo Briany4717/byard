@@ -19,6 +19,9 @@ use crate::shared::LINGER;
 use crate::testing::{Items, call, field, kind, open, soon, text};
 
 pub(crate) mod fake;
+mod held;
+mod pipewire;
+mod real;
 
 use fake::{Fake, State};
 
@@ -154,7 +157,7 @@ async fn drag(slow: Duration, late: Duration) {
     // It settled, and nothing older came. What is said next is another thing.
     tokio::time::sleep(super::system::SETTLE + late).await;
     fake.change(Facility::Sink, Event::Changed, 1, |state| {
-        state.sinks[0].cvolume = fake::volume(0.2, 2);
+        state.sinks[0].cvolume = fake::volume(&[0.2, 0.2]);
     });
     let next = volume(&item(&mut output).await);
     assert!((next - 0.2).abs() < 1e-9, "{next}");
@@ -458,7 +461,7 @@ async fn nothing_is_asked_while_nothing_changes_and_once_when_much_does() {
     // A burst: what is asked is what is so when it is over, not each step.
     for step in 1..=200_u32 {
         fake.change(Facility::Sink, Event::Changed, 2, |state| {
-            state.sinks[1].cvolume = fake::volume(f64::from(step) / 200.0, 2);
+            state.sinks[1].cvolume = fake::volume(&[f64::from(step) / 200.0]);
         });
     }
     outputs

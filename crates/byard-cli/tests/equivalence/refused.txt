@@ -205,6 +205,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/data-and-io.md#late-answers
     docs/guide/src/data-and-io.md#store
     docs/guide/src/data-and-io.md#system
+    docs/guide/src/desktop.md#audio
     docs/guide/src/desktop.md#commands
     docs/guide/src/desktop.md#desktop-services
     docs/guide/src/desktop.md#files

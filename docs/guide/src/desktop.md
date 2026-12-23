@@ -37,6 +37,7 @@ with Byard, in the `byard-desktop` crate, and that a project turns on by naming 
 | [`Sockets`](#sockets) | The answers of a daemon that listens on a socket |
 | [`Commands`](#commands) | What other programs ask of yours |
 | [`Notifications`](#notifications) | What every program tells the person, on Linux |
+| [`Audio`](#audio) | What plays, what records, and how loud each is |
 
 The methods of a service are called as any [controller's](data-and-io.md) are. One that says how
 something *is* works the same way in all of them: it is a stream whose first value is how the thing is
@@ -455,6 +456,73 @@ with it a package reads all a person is told:
 toasts = { path = "../toasts", services = ["Notifications"] }
 ```
 
+## Audio
+
+```byld,edition2027
+type AudioDevice = { id: Str, name: Str, volume: Float, muted: Bool }
+
+View Main() {
+    inject Audio as audio
+    var output: AudioDevice? = none
+    on mount => audio.output() each now => output = now
+    when let now = output {
+        for out in [now] key out.id { Volume(out: out) }
+    }
+}
+
+View Volume(out: AudioDevice) {
+    inject Audio as audio
+    Row #[gap: 8, align: center, wheel(e) => audio.changeVolume(out.id, -e.dy / 1000)] {
+        Button(out.muted ? "Unmute" : "Mute") => audio.setMuted(out.id, !out.muted)
+        Slider #[
+            value: out.volume,
+            change(v) => audio.setVolume(out.id, v),
+            width: 200,
+            height: 24,
+            a11y_label: "Volume of {out.name}",
+        ]
+        Text("{(out.volume * 100).round()}%")
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Audio"]
+```
+
+| Method | Gives |
+|--------|-------|
+| `output()`, `input()` | The device programs play to, and the one they record from, or `none` |
+| `outputs()`, `inputs()` | Every one there is |
+| `playing()`, `recording()` | The programs that play, and those that record |
+| `status()` | `{ state, message, owner }`: whether the sound can be reached, and if not, why |
+| `setVolume(id, volume)` | Nothing. 1.0 is the loudest without distortion, and 1.5 the most there is |
+| `changeVolume(id, by)` | Nothing. A step up or down from wherever it is, for a key or a wheel |
+| `setMuted(id, muted)` | Nothing |
+| `setDefault(id)` | Nothing. The device becomes the one programs use |
+| `route(stream, device)` | Nothing. What a program plays or records goes to another device |
+
+A device is `{ id, name, kind, volume, muted, default }`, and `kind` is `speakers`, `headphones`,
+`headset`, `microphone`, `camera`, `screen`, `line`, `digital`, `phone`, `car`, `network` or `virtual`. A
+program that plays or records is `{ id, app, title, icon, volume, muted, paused, device }`, where `device`
+is the `id` of the one it uses. Their volumes and mutes are set by their `id` too.
+
+A volume belongs to the system, where a key or another program changes it as well, so the slider is given
+a value and says what the finger asks for. Call `setVolume` as often as it moves. What was asked is shown
+at once, the server gets the newest as fast as it takes them, and nothing older is shown after it. When
+the server refuses, the call ends with `refused` and the volume goes back to what it is.
+
+`key out.id` makes the slider that of one device. When headphones are pulled out while a finger holds it,
+the slider goes with them, and the one that comes for the speakers waits to be pressed. Without the key it
+would be the same slider, and the finger would go on to set the speakers. A device that is plugged in
+again has the `id` it had, so a project can keep one as the person's choice.
+
+The sound is that of PipeWire, which has to run `pipewire-pulse` as desktops do, or of PulseAudio. While
+it is not running `status()` says `missing`, the lists are empty and the calls end with `unavailable`, and
+all of it comes back with the server. One on another computer, as `PULSE_SERVER` can name, is
+`unsupported`.
+
 ## What a program may reach
 
 `services` is the list a view can `inject` from. Any other service is an error of the check, which gives
@@ -590,6 +658,7 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `Notifications` | Yes | `unsupported`: the system shows them itself | As macOS |
 | `Sockets` | Yes | Yes | `unsupported` |
 | `Commands`, `byard call` | Yes | Yes | Yes |
+| `Audio` | Yes | `unsupported` | `unsupported` |
 | `byard run --replace` | Yes | Yes | No |
 
 The [`desk_bar` example](https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/desk_bar)

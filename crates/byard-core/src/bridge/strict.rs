@@ -188,6 +188,16 @@ impl Cross for V {
     }
 }
 
+/// Whether `value` crosses to a view as a field of an answer that says little
+/// besides, for a controller whose data came from outside the program.
+///
+/// # Errors
+/// Fails when it is larger or deeper than a controller message can be.
+pub fn fits(value: &mut V) -> Result<(), Error> {
+    const BESIDE: usize = 1024;
+    Message { used: BESIDE }.visit(value, T::Any, 1)
+}
+
 impl Message {
     fn visit(&mut self, value: &mut V, ty: T, depth: usize) -> Result<(), Error> {
         match value {
@@ -306,6 +316,16 @@ mod tests {
 
     fn check(value: V, ty: T) -> Result<V, Error> {
         value.cross(&mut Message::default(), ty, 0)
+    }
+
+    #[test]
+    fn what_fits_a_message_is_known_before_it_is_sent() {
+        let deep = |levels| (0..levels).fold(V::Unit, |v, _| V::List(vec![v]));
+        assert!(fits(&mut deep(31)).is_ok());
+        assert!(fits(&mut deep(32)).is_err());
+        assert!(fits(&mut V::Str("a".repeat(LIMIT - 2048))).is_ok());
+        assert!(fits(&mut V::Str("a".repeat(LIMIT))).is_err());
+        assert!(fits(&mut V::List(vec![V::Unit; LIMIT / 8])).is_err());
     }
 
     #[test]

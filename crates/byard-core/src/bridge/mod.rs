@@ -22,7 +22,7 @@ mod order;
 mod stream;
 mod strict;
 mod subscription;
-pub use strict::{Cross, Message};
+pub use strict::{Cross, Message, fits};
 mod values;
 
 pub use arguments::{Arguments, HostValueError, failure, reply};

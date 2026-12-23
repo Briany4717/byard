@@ -1,6 +1,7 @@
 //! What the services cost while nothing changes: no wake, and no thread
 //! (RFC-0083 §11).
 
+use std::path::Path;
 use std::time::Duration;
 
 use byard_project::desktop::DesktopConfig;
@@ -44,17 +45,17 @@ fn threads() -> (u64, usize) {
     (slept, count)
 }
 
-/// Every way to follow something, each with its first value read.
-async fn everything(scratch: &Scratch, daemon: &UnixListener) -> Vec<Items> {
+/// Every way to follow something in `project`, each with its first value read.
+async fn everything(project: &Path, daemon: &UnixListener) -> Vec<Items> {
     let config = DesktopConfig {
         programs: vec!["sh".into()],
         read: vec!["*".into()],
         sockets: vec!["*.sock".into()],
         ..DesktopConfig::default()
     };
-    let files = Files::new(&config, &scratch.0);
-    let processes = Processes::new(&config, &scratch.0);
-    let sockets = Sockets::new(&config, &scratch.0);
+    let files = Files::new(&config, project);
+    let processes = Processes::new(&config, project);
+    let sockets = Sockets::new(&config, project);
     let commands = Commands::new(&format!("byard-rest-{}", std::process::id()));
     let command = |script| {
         let words = ["sh", "-c", script].map(text);
@@ -109,16 +110,19 @@ fn nothing_wakes_while_nothing_changes_and_no_service_has_a_thread() {
         .build()
         .unwrap();
     let scratch = Scratch::new("rest");
-    scratch.file("note", "one");
-    scratch.file("bar.json", "1");
+    // Under a directory of the test's own: to follow one is to be told of what
+    // is made beside it, and every program makes files in the one for them.
+    let project = scratch.0.join("desk");
+    scratch.file("desk/note", "one");
+    scratch.file("desk/bar.json", "1");
     // The threads of the runtime are there before any of it is counted.
     runtime
         .block_on(async { tokio::spawn(async {}).await })
         .unwrap();
     let memory = private_memory();
     let _everything = runtime.block_on(async {
-        let daemon = UnixListener::bind(scratch.0.join("d.sock")).unwrap();
-        everything(&scratch, &daemon).await
+        let daemon = UnixListener::bind(project.join("d.sock")).unwrap();
+        everything(&project, &daemon).await
     });
     let memory = private_memory().saturating_sub(memory);
     let most = ceiling("services_private_bytes");

@@ -4,10 +4,12 @@ use super::*;
 use crate::shell::TestShell;
 use byard_core::{ByardError, PlatformHost, WindowSize, relay::FrameWaker, window::WindowViews};
 use std::{
+    cell::RefCell,
     fs::File,
     io::{Read, Write},
     os::fd::OwnedFd,
     os::unix::net::UnixStream,
+    rc::Rc,
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
@@ -268,22 +270,25 @@ impl WaylandExtension for SecondClock {
     }
 }
 
-struct Broken;
-struct BrokenState;
+type Drops = Rc<RefCell<Vec<&'static str>>>;
+struct Broken(Drops);
+struct BrokenState(Drops);
 impl Drop for BrokenState {
     fn drop(&mut self) {
+        self.0.borrow_mut().push("queue");
         panic!("queue state teardown");
     }
 }
 impl Drop for Broken {
     fn drop(&mut self) {
+        self.0.borrow_mut().push("extension");
         panic!("extension teardown");
     }
 }
 impl WaylandExtension for Broken {
     fn connected(&mut self, cx: &mut WaylandContext<'_>) {
         let (_, q) = cx.own_queue::<BrokenState>();
-        cx.insert_queue(q, BrokenState);
+        cx.insert_queue(q, BrokenState(Rc::clone(&self.0)));
         panic!("broken extension");
     }
 }
@@ -349,7 +354,8 @@ fn independent_queue_surface_hotplug_and_activation() {
     let worker =
         thread::spawn(move || serve(File::from(OwnedFd::from(server)), &peer, Scenario::Hotplug));
     let mut extensions = Extensions::default();
-    extensions.push(Broken);
+    let drops = Drops::default();
+    extensions.push(Broken(Rc::clone(&drops)));
     extensions.push(Probe {
         clock: Some(Clock(clock)),
         handles,
@@ -359,6 +365,7 @@ fn independent_queue_surface_hotplug_and_activation() {
     let (second_clock, other) = mpsc::channel();
     extensions.push(SecondClock(Some(Clock(second_clock))));
     let mut test = private_shell(client, extensions);
+    assert_eq!(drops.borrow().as_slice(), ["extension", "queue"]);
     assert_eq!(
         ready(answers.try_recv().unwrap()),
         Err(ActivationError::NoInput)

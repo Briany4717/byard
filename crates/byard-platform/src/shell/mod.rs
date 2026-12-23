@@ -55,7 +55,6 @@ mod layer;
 mod outputs;
 mod popup;
 mod region;
-mod scheme;
 mod seat;
 mod xkb;
 
@@ -95,6 +94,7 @@ use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
 use smithay_client_toolkit::shm::Shm;
 
+use crate::system_scheme::SystemScheme;
 use crate::unsupported;
 use crate::windows::{Backend, Windows};
 
@@ -364,10 +364,8 @@ pub(crate) struct Shell {
     /// The screens the program was last told.
     screens_told: Vec<ScreenInfo>,
     seat: seat::Devices,
-    /// The system's appearance last told to the program (RFC-0071 §5), and
-    /// the `dbus-monitor` child watching for it to change.
-    scheme: Option<bool>,
-    scheme_watch: Option<std::process::Child>,
+    /// What the desktop says of light or dark (RFC-0071 §5).
+    scheme: SystemScheme,
     /// The screen-reader adapter of each surface (RFC-0042).
     #[cfg(feature = "a11y")]
     a11y: a11y::Bridges,
@@ -427,7 +425,14 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
 }
 
 #[allow(clippy::too_many_lines, reason = "the whole start of the backend")]
-fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
+fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
+    let (ping, ping_source) = make_ping().map_err(platform_error)?;
+    let main_ping = ping.clone();
+    let waker: FrameWaker = Arc::new(move || ping.ping());
+    // Before the compositor and the graphics are spoken to, which takes longer
+    // than the desktop needs to answer.
+    let scheme = SystemScheme::follow(&mut *host, Arc::clone(&waker));
+
     let conn = resolve_connection(cfg.connection, Connection::connect_to_env)
         .map_err(|e| wayland_err(cfg.windows_only, &e.to_string()))?;
     let (globals, mut queue) = registry_queue_init::<Shell>(&conn).map_err(|e| {
@@ -449,11 +454,8 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
 
     let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new().map_err(platform_error)?;
     let loop_handle = event_loop.handle();
-    let (ping, ping_source) = make_ping().map_err(platform_error)?;
-    let main_ping = ping.clone();
     let dispatcher = crate::main_thread::Dispatcher::make(move || main_ping.ping());
     let _main_guard = crate::main_thread::install(dispatcher);
-    let waker: FrameWaker = Arc::new(move || ping.ping());
 
     #[cfg(feature = "a11y")]
     let (a11y_tx, a11y_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
@@ -494,8 +496,7 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
         screens_dirty: true,
         screens_told: Vec::new(),
         seat: seat::Devices::default(),
-        scheme: None,
-        scheme_watch: None,
+        scheme,
         #[cfg(feature = "a11y")]
         a11y: a11y::Bridges::default(),
         #[cfg(feature = "a11y")]
@@ -524,22 +525,6 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
     loop_handle
         .insert_source(ping_source, |(), _unit, shell: &mut Shell| shell.wake())
         .map_err(|e| platform_error(e.error))?;
-
-    // The system's light or dark setting, read from the XDG settings portal
-    // and watched for changes (RFC-0071 §5). winit reads none on Wayland, so
-    // this backend reads what its own CSD would have read.
-    shell.tell_scheme();
-    let (scheme_tx, scheme_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
-    if let Some(child) = scheme::watch_scheme(scheme_tx) {
-        shell.scheme_watch = Some(child);
-        loop_handle
-            .insert_source(scheme_rx, |event, (), shell: &mut Shell| {
-                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(s) = event {
-                    shell.scheme_changed(s);
-                }
-            })
-            .map_err(|e| platform_error(e.error))?;
-    }
 
     #[cfg(feature = "a11y")]
     loop_handle
@@ -602,6 +587,7 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
     if shell.host.is_multi_surface() {
         // A program of several surfaces opens no window until the logic
         // thread asks for one.
+        shell.scheme.tell(&mut *shell.host);
         shell.host.on_start(waker)?;
     } else {
         // A program of one window: the backend makes its window itself, as
@@ -654,9 +640,6 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
             .map_err(platform_error)?;
         shell.after_dispatch();
     }
-    if let Some(mut child) = shell.scheme_watch.take() {
-        let _ = child.kill();
-    }
     shell.host.on_exit();
     // No host is running after this, so `on_main` is closed before the
     // views are told the windows are going.
@@ -693,6 +676,7 @@ impl Shell {
     /// The frame waker fired: the logic thread published something. Applies
     /// what it queued about surfaces and finds the surfaces with a new frame.
     fn wake(&mut self) {
+        self.scheme.tell(&mut *self.host);
         let changes = self.host.take_surface_changes();
         if !changes.is_empty() {
             if let Err(e) = self.with_windows(|w, b| w.apply(&changes, b)) {
@@ -1280,6 +1264,7 @@ impl Shell {
         if id == SurfaceId::MAIN && !self.host.is_multi_surface() {
             // The one window of a single-window program: the host starts its
             // engine on it, as the winit host does at resume.
+            self.scheme.tell(&mut *self.host);
             self.host
                 .on_resume(&self.instance, wgpu_surface, size, self.waker.clone())?;
         } else {
@@ -1736,10 +1721,12 @@ impl Shell {
     /// unmapped `SurfaceId::MAIN` toplevel, and attaches `views`. Returns
     /// `None` when no Wayland compositor is reachable.
     pub(crate) fn connect_for_test(
-        host: Box<dyn PlatformHost>,
+        mut host: Box<dyn PlatformHost>,
         views: WindowViews,
     ) -> Option<TestShell> {
         std::env::var_os("WAYLAND_DISPLAY")?;
+        let waker: FrameWaker = Arc::new(|| {});
+        let scheme = SystemScheme::follow(&mut *host, Arc::clone(&waker));
         let conn = Connection::connect_to_env().ok()?;
         let (globals, mut queue) = registry_queue_init::<Shell>(&conn).ok()?;
         let qh = queue.handle();
@@ -1782,8 +1769,7 @@ impl Shell {
             screens_dirty: false,
             screens_told: Vec::new(),
             seat: seat::Devices::default(),
-            scheme: None,
-            scheme_watch: None,
+            scheme,
             #[cfg(feature = "a11y")]
             a11y: a11y::Bridges::default(),
             #[cfg(feature = "a11y")]
@@ -1791,7 +1777,7 @@ impl Shell {
             app_id: "dev.byard.Test".to_string(),
             title: "test".to_string(),
             main_size: (400, 300),
-            waker: Arc::new(|| {}),
+            waker,
             done: false,
             fatal: None,
         };

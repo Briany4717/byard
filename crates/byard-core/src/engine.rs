@@ -1085,6 +1085,12 @@ impl Engine {
         self.relay.platform_sender()
     }
 
+    /// The pool the program's controllers run on, for work of the host's own.
+    #[must_use]
+    pub fn io_handle(&self) -> tokio::runtime::Handle {
+        self.relay.io_handle()
+    }
+
     /// The relay handle a platform view raises its events with (RFC-0069 §2).
     #[must_use]
     pub fn input_sender(&self) -> crate::relay::InputSender {

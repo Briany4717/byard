@@ -141,3 +141,8 @@ opt-level = 2
 # expression and collection paths linked into each application.
 [profile.release.package.byard-compiler]
 codegen-units = 1
+
+# On Linux it is in every app whose theme follows the system. As one unit it is
+# 22 KB smaller there; for size and not speed it would be 4 KB less.
+[profile.release.package.byard-dbus]
+codegen-units = 1

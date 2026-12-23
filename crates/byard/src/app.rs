@@ -699,6 +699,7 @@ impl App {
             pending_notification_clicks: click.into_iter().collect(),
             platform: self.platform,
             system_dark: None,
+            early: None,
         };
         let launch = Launch {
             title: self.title.clone(),
@@ -1109,6 +1110,8 @@ struct Host {
     /// Whether the system is dark, when it has said so: the first frame is
     /// drawn in it.
     system_dark: Option<bool>,
+    /// The engine, from when its pool was first needed until it begins.
+    early: Option<Engine>,
 }
 
 impl PlatformHost for Host {
@@ -1119,6 +1122,7 @@ impl PlatformHost for Host {
             self.inspect = None;
         }
         self.engine = None;
+        self.early = None;
     }
 
     fn is_multi_surface(&self) -> bool {
@@ -1132,12 +1136,13 @@ impl PlatformHost for Host {
         size: WindowSize,
         waker: byard_core::relay::FrameWaker,
     ) -> Result<(), ByardError> {
-        let engine = pollster::block_on(Engine::init(
+        let mut engine = self.make_engine()?;
+        pollster::block_on(engine.attach_first_surface(
             instance,
+            byard_core::SurfaceId::MAIN,
             surface,
-            size.width,
-            size.height,
-            size.scale_factor,
+            (size.width, size.height, size.scale_factor),
+            false,
         ))?;
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         let logical = (
@@ -1149,7 +1154,7 @@ impl PlatformHost for Host {
     }
 
     fn on_start(&mut self, waker: byard_core::relay::FrameWaker) -> Result<(), ByardError> {
-        let engine = Engine::without_surface()?;
+        let engine = self.make_engine()?;
         self.begin(engine, waker, (0.0, 0.0))?;
         Ok(())
     }
@@ -1420,6 +1425,24 @@ impl PlatformHost for Host {
             return;
         }
         self.push_notification_click(&id);
+    }
+
+    fn follow_system_scheme(&mut self, work: byard_core::bridge::BoxFuture<'static, ()>) {
+        // A theme with a scheme of its own has nothing to ask, unless an edit
+        // of the project can give the app another.
+        let follows = self
+            .theme
+            .as_ref()
+            .is_some_and(|theme| theme.follows_system);
+        if !follows && self.reloads.is_none() {
+            return;
+        }
+        // The engine's pool, before there is a window for the engine to draw
+        // in. When it cannot be made, making the engine again says why.
+        if let Ok(engine) = Engine::without_surface() {
+            engine.io_handle().spawn(work);
+            self.early = Some(engine);
+        }
     }
 
     fn on_system_scheme(&mut self, dark: bool) {
@@ -1734,6 +1757,12 @@ impl PlatformHost for Host {
 }
 
 impl Host {
+    /// The engine, with no surface yet: the one whose pool is at work already,
+    /// or a new one.
+    fn make_engine(&mut self) -> Result<Engine, ByardError> {
+        self.early.take().map_or_else(Engine::without_surface, Ok)
+    }
+
     /// Everything that follows making the engine: the waker, the controllers,
     /// the logic thread. The same for a program of one window, which has its
     /// surface already, and for one of several, which has none yet.
@@ -2472,6 +2501,29 @@ mod tests {
                 }
             };
             assert_eq!(next(&host), said);
+            host.on_exit();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app whose theme follows the system runs the work of following it, on
+    /// the pool of the engine it then starts with. One whose theme has a scheme
+    /// of its own drops that work, so nothing is asked.
+    #[test]
+    fn only_an_app_that_follows_the_system_asks_for_its_scheme() {
+        let dir = hot_project("asks-scheme", "View Main() {\n    Text(\"a\")\n}");
+        for follows in [true, false] {
+            let mut program = load_program(&dir).unwrap();
+            program.theme.follows_system = follows;
+            let app = App::new(&dir);
+            let (_, mut host) = app.prepare(program, None).unwrap().unwrap();
+            let (ran, heard) = std::sync::mpsc::channel();
+            host.follow_system_scheme(Box::pin(async move { ran.send(()).unwrap() }));
+            // The sender goes with the work, so a dropped one ends the wait.
+            assert_eq!(heard.recv().is_ok(), follows);
+            assert_eq!(host.early.is_some(), follows);
+            host.on_start(Arc::new(|| {})).unwrap();
+            assert!(host.early.is_none());
             host.on_exit();
         }
         let _ = std::fs::remove_dir_all(&dir);

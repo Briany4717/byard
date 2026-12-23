@@ -72,8 +72,16 @@ first_frame_ms = 3000
 # release build makes it too, since views and program may be updated apart. The
 # rest is spread over the conversions of the values that cross. The new ceiling
 # is that measured size plus 1%, rounded up.
+#
+# Raised from 25_660_000 on 2026-12-22 for the D-Bus core (RFC-0083 §10): the
+# stripped binary goes from 25_568_216 to 25_767_288 bytes locally, 199_072
+# more. An app whose theme follows the system now reads the setting itself, in
+# place of keeping `dbus-monitor` running with a thread to read it, and what it
+# reads it with is what every other service of the desktop is made on. As one
+# codegen unit the crate is 22 KB less than it was. The new ceiling is that
+# measured size plus 1%, rounded up.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 25_660_000
+aura_weather_stripped_bytes = 26_030_000
 
 # Bytes of the stripped release `web-shell`: 25_388_432 bytes on 2026-12-15,
 # plus 10%, rounded up. Read by the `budgets` job in .github/workflows/ci.yml.

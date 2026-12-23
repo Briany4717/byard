@@ -31,6 +31,8 @@ mod notify;
 pub mod pressure;
 #[cfg(feature = "system")]
 pub mod single_instance;
+#[cfg(target_os = "linux")]
+mod system_scheme;
 mod titlebar;
 mod unsupported;
 mod views;

@@ -1604,8 +1604,24 @@ pub trait PlatformHost {
     /// before [`on_resume`](Self::on_resume) or [`on_start`](Self::on_start),
     /// so that the first frame can be drawn in it, and whenever it changes.
     ///
+    /// On Linux another program has it, and it is told only to a host that
+    /// runs the work [`follow_system_scheme`](Self::follow_system_scheme)
+    /// gives it.
+    ///
     /// Defaults to a no-op.
     fn on_system_scheme(&mut self, _dark: bool) {}
+
+    /// Gives the host the work of following the system's appearance, on a
+    /// platform where another program has to be asked for it (Linux, over
+    /// D-Bus): a future to spawn on the pool the program's controllers run on
+    /// ([`Engine::io_handle`](crate::engine::Engine::io_handle)), at once, so
+    /// that the answer comes while the graphics start. What it learns comes
+    /// back through [`on_system_scheme`](Self::on_system_scheme).
+    ///
+    /// Called once, before anything else. Defaults to dropping it, which is
+    /// what a host does whose program has a scheme of its own: nothing is
+    /// asked then, and nothing is connected to.
+    fn follow_system_scheme(&mut self, _work: crate::bridge::BoxFuture<'static, ()>) {}
 
     /// Called with where the platform's window buttons are over `surface`
     /// (RFC-0073 §1), in logical pixels from each edge, when the window opens,

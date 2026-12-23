@@ -178,6 +178,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         namespace: manifest.name.clone(),
         system_bridge: None,
         system_dark: None,
+        early: None,
         inspect_entry: Some(manifest.entry_from_root()),
         inspect_source_dir: manifest.source_dir(),
         inspect: None,
@@ -1305,6 +1306,8 @@ struct App {
     /// Whether the system is dark, when it has said so: the first frame is
     /// drawn in it.
     system_dark: Option<bool>,
+    /// The engine, from when its pool was first needed until it begins.
+    early: Option<Engine>,
     /// The entry from the project's directory (`src/main.byd`), for the
     /// inspect server (RFC-0077), until it starts with the engine.
     inspect_entry: Option<String>,
@@ -1384,6 +1387,12 @@ impl App {
         // a structure-incompatible reload.
         std::mem::forget(watcher);
         Ok((reload_channel, asset_rx))
+    }
+
+    /// The engine, with no surface yet: the one whose pool is at work already,
+    /// or a new one.
+    fn make_engine(&mut self) -> Result<Engine, ByardError> {
+        self.early.take().map_or_else(Engine::without_surface, Ok)
     }
 
     /// Everything that follows making the engine except the startup header:
@@ -1958,6 +1967,7 @@ impl App {
 impl PlatformHost for App {
     fn on_exit(&mut self) {
         self.engine = None;
+        self.early = None;
     }
 
     fn is_multi_surface(&self) -> bool {
@@ -1971,12 +1981,13 @@ impl PlatformHost for App {
         size: WindowSize,
         waker: byard_core::relay::FrameWaker,
     ) -> Result<(), ByardError> {
-        let engine = pollster::block_on(Engine::init(
+        let mut engine = self.make_engine()?;
+        pollster::block_on(engine.attach_first_surface(
             instance,
+            byard_core::SurfaceId::MAIN,
             surface,
-            size.width,
-            size.height,
-            size.scale_factor,
+            (size.width, size.height, size.scale_factor),
+            false,
         ))?;
         self.begin(engine, waker, logical_size(size))?;
         self.finish(size.refresh_rate_mhz);
@@ -1984,7 +1995,7 @@ impl PlatformHost for App {
     }
 
     fn on_start(&mut self, waker: byard_core::relay::FrameWaker) -> Result<(), ByardError> {
-        let engine = Engine::without_surface()?;
+        let engine = self.make_engine()?;
         self.begin(engine, waker, (0.0, 0.0))
     }
 
@@ -2406,6 +2417,15 @@ impl PlatformHost for App {
                 mods: byard_core::KeyModifiers::default(),
                 ..byard_core::platform::InputEvent::default()
             });
+        }
+    }
+
+    fn follow_system_scheme(&mut self, work: byard_core::bridge::BoxFuture<'static, ()>) {
+        // Whatever the theme says now: an edit can have it follow the system.
+        // When the pool cannot be made, making the engine again says why.
+        if let Ok(engine) = Engine::without_surface() {
+            engine.io_handle().spawn(work);
+            self.early = Some(engine);
         }
     }
 

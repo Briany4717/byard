@@ -23,6 +23,10 @@ mod status;
 #[cfg(test)]
 mod testing;
 
+#[cfg(all(unix, any(feature = "processes", feature = "commands")))]
+mod ending;
+#[cfg(any(feature = "processes", feature = "sockets"))]
+mod lines;
 #[cfg(any(feature = "files", feature = "processes", feature = "sockets"))]
 mod paths;
 
@@ -30,10 +34,14 @@ mod paths;
 mod clock;
 #[cfg(feature = "files")]
 mod files;
+#[cfg(feature = "processes")]
+mod processes;
 
 #[cfg(feature = "clock")]
 pub use clock::Clock;
 pub use error::ServiceError;
 #[cfg(feature = "files")]
 pub use files::{Entry, Files, JsonFile};
+#[cfg(feature = "processes")]
+pub use processes::{Output, Processes, Run};
 pub use status::{ServiceState, ServiceStatus};

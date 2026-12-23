@@ -6,7 +6,8 @@ compiled, and on any other machine that path is not there. `byard bundle` packag
 with a copy of its project, so it runs where neither the sources nor the Byard tools are.
 
 This is for an app with a Rust half, one that has a program of its own. See
-[the App](rust-app.md). A project that only runs under `byard dev` has no executable to ship.
+[the App](rust-app.md). A project that only runs under `byard dev` has no executable to ship, but
+it can be [a page](web.md).
 
 ## A smaller program
 

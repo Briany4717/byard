@@ -263,6 +263,7 @@ own, and is fixed where it is. A project already on the newest edition says so a
 
 ```text
 byard build [--emit-rust | --emit-window | --aot] [--source-map PATH] [-o EXE] [FILE]
+byard build --web [--engine DIR] [-o DIR] [FILE]
 ```
 
 By default, bakes the project's vector icon atlas: it finds every `VectorIcon` the app uses, turns each into a
@@ -277,7 +278,9 @@ worked out at run time is invisible to this, so list it under `[assets.vectors] 
 | `--emit-rust` | Write an experimental native view module to stdout and skip atlas generation. |
 | `--emit-window` | Write a Rust program with a native window to stdout and skip atlas generation. |
 | `--aot` | Compile a standalone native window executable using the local Byard checkout. |
-| `-o, --output EXE` | Destination for `--aot`. Defaults to `.byard/bin/<project-name>` with the platform executable suffix. |
+| `--web` | Write the program as a directory for a static host. See [the web](web.md). |
+| `--engine DIR` | With `--web`, take the module from `DIR` instead of downloading it, or building it in a checkout of Byard. |
+| `-o, --output EXE` | With `--web`, the directory to write, `.byard/web` by default. Destination for `--aot`. Defaults to `.byard/bin/<project-name>` with the platform executable suffix. |
 | `--source-map PATH` | Write source locations for native output. Available with all three native modes. |
 
 ### Build a standalone executable

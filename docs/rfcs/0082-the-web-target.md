@@ -1,29 +1,30 @@
-# RFC-0074: The web target, a byld program in the browser
+# RFC-0082: The web target, a byld program in the browser
 
 - **Status:** Draft
 - **Author(s):** Briany4717
 - **Created:** 2026-12-14
-- **Last updated:** 2026-12-14
+- **Last updated:** 2026-12-23
 - **Depends on:** RFC-0001 (threads and the Relay), RFC-0002 (the resolver), RFC-0009 (the AOT
   vector atlas), RFC-0028 (controllers), RFC-0029 (capabilities), RFC-0034 (fonts),
-  RFC-0040 (IME), RFC-0042 (the accessibility tree), RFC-0046 (budgets).
+  RFC-0040 (IME), RFC-0042 (the accessibility tree), RFC-0046 (budgets), RFC-0072 (hidden
+  surfaces).
 
-> **Placement:** `docs/rfcs/0074-the-web-target.md`
+> **Placement:** `docs/rfcs/0082-the-web-target.md`
 
 ---
 
 ## Summary
 
-A Byard app runs in a browser tab: the same `.byd` views, the same interpreter, the same
-encoder, drawn on a `<canvas>` through WebGPU, or WebGL2 where WebGPU is missing.
+A byld program runs in a browser tab: the same views, the same interpreter, the same encoder,
+drawn on a `<canvas>` through WebGPU, or WebGL2 where there is no WebGPU.
 
-1. **One thread.** On `wasm32` the logic tick and the frame run one after the other on the
-   page's main thread, once per `requestAnimationFrame`, as `App::shot` already does.
+1. **One thread.** On `wasm32` a step of the logic and a frame run one after the other on the
+   page's main thread, and only when there is something to do.
 2. **A host crate, `byard-web`.** It owns the canvas, turns DOM events into `InputEvent`s and
-   gives the encoder its surface. `byard-platform` stays a desktop crate.
-3. **A web bundle.** `byard build --web` resolves the project on the developer's machine and
-   writes one archive with the program, the theme, its fonts, its assets and the baked vector
-   atlas. The page fetches it and runs it.
+   gives the engine its surface. `byard-platform` stays a desktop crate.
+3. **A web bundle.** `byard build --web` checks the project on the developer's machine and
+   writes the checked program, its theme, its fonts and its icons as one file. The page reads it
+   and runs it; there is no lexer, parser or checker in the module.
 4. **The engine made portable.** Threads, clocks, files and the network go through one seam
    per concern, with a native and a web side.
 
@@ -65,34 +66,46 @@ What fails is at run time, and it is the subject of this RFC:
 ### Building
 
 ```sh
-byard build --web            # writes dist/web/
-python3 -m http.server -d dist/web
+byard build --web            # writes .byard/web/
+python3 -m http.server -d .byard/web
 ```
 
-`dist/web/` holds `index.html`, `byard.js`, `byard_bg.wasm` and `app.byweb`. Any static host
-serves it; it needs no special headers.
+The directory has everything the page needs:
 
-A project written only in byld uses the prebuilt module for the CLI's own version, which
-`byard build --web` takes from the release (see Q7). It needs no Rust toolchain.
+```text
+index.html                 the page
+byard.js                   loads the module and runs the program
+byard_web.js               the module, for WebGPU
+byard_web_bg.wasm
+byard_web_gl.js            the module, for WebGL2
+byard_web_gl_bg.wasm
+app.byweb                  the program
+art/…                      its pictures, where the program names them
+```
 
-An app with a Rust controller is already a Rust crate whose `main` calls `App` (RFC-0028 §2).
-For the web it calls `byard_web::run` from a `#[wasm_bindgen(start)]` function instead, is
-built with `cargo build --target wasm32-unknown-unknown` and `wasm-bindgen`, and uses
-`byard build --web --bundle-only` for `app.byweb`.
+Any static host serves it, from any path; it needs no special headers. A visitor downloads one
+of the two modules.
+
+The project is written in byld only. It uses the module of the release `byard` is from, which
+`byard build --web` downloads once (Q7), so it needs no Rust toolchain.
 
 ### Embedding
 
 ```html
-<canvas id="app"></canvas>
-<script type="module">
-  import { run } from "./byard.js";
-  run({ canvas: "app", bundle: "./app.byweb" });
-</script>
+<canvas data-byard="app.byweb"></canvas>
+<script type="module" src="byard.js"></script>
 ```
 
-The canvas takes the size the page gives it; the app sees that size as its window and the
-device pixel ratio as its scale factor. A program with more than one surface (RFC-0068) runs
-its main surface only, and `byard build --web` says so as a warning.
+or, from a script:
+
+```js
+import { run } from "./byard.js";
+const app = await run(document.querySelector("canvas"), "app.byweb");
+app.stop();
+```
+
+The canvas takes the size the page gives it. The program sees that size as its window's and the
+device pixel ratio as its scale. A page can hold several, which share the module.
 
 ### What a byld program sees
 
@@ -103,171 +116,165 @@ clipboard and focus behave as they do on the desktop, with the differences liste
 
 ### 1. One thread
 
-The body of the loop in `Relay::spawn_logic_from_view`, from `take_wakes` to `publish`, moves
-into a `LogicLoop` with one method:
+The body of the native loop, from its wakes to publishing a frame, is `LogicLoop::step`, which
+returns a `Pace`. On native targets the logic thread calls it and parks as before; the thread and
+every pacing rule stay where they were. In a page, `byard-web` calls `step` and then
+`Engine::render_latest` from one `requestAnimationFrame` callback.
 
-```rust
-impl<'a> LogicLoop<'a> {
-    /// One tick: wakes, async results, input, evaluate, publish.
-    /// Returns what the native loop uses to decide how long to park.
-    pub fn step(&mut self) -> Pace;
-}
-```
-
-On native targets the logic thread calls `step` and parks as it does now; the thread, the
-`IdleGate` and every pacing rule stay where they are. On `wasm32`, `byard-web` calls `step` and
-then `Engine::render_latest` from one `requestAnimationFrame` callback. The Relay's frame slot,
-recycle pool and channels are unchanged: they are correct on one thread, and keeping them means
-the encoder reads frames the same way on both.
-
-When `step` reports that nothing moves (`Pace::Idle`), `byard-web` stops asking for animation
-frames and resumes on the next DOM event, timer or I/O result. An idle tab costs nothing, which
-is what `idle.logic_wakes_per_second = 0` in `ci/budgets.toml` asks of the desktop.
+The page asks for a callback only when something is due: an event arrived, a timer or an answer
+woke the logic, a frame was published, or the program says it still moves. A program at rest asks
+for none and has no timer, which is what `idle.logic_wakes_per_second = 0` in `ci/budgets.toml`
+asks of the desktop. A hidden tab gets no animation frames, so there the logic turns on a timeout
+and nothing is drawn.
 
 `Signal<T>` stays `!Send`. Nothing about the reactive model changes; the thread it lives on is
-simply the only one.
+the only one.
 
 ### 2. Background work
 
+`byard_core::task` is the seam: spawning, sleeping, deadlines and `yield_now`. On native targets
+it is Tokio. In a page a task is a promise and every timer there is shares one `setTimeout`.
+
 | Work | Native | Web |
 |---|---|---|
-| I/O pool, timers | Tokio multi-thread | `wasm-bindgen-futures::spawn_local`, `setTimeout` |
-| Image decode | Tokio blocking pool, `image` | `createImageBitmap`, then a texture copy |
-| MSDF generation (JIT) | `thread::spawn` | none: the bundle carries the baked atlas |
-| Store | one JSON file | one `localStorage` item, the same JSON |
-| Http | `reqwest`, rustls | `fetch` |
+| I/O, timers | Tokio's pool | `spawn_local`, one `setTimeout` |
+| Image decode | decode threads, `image` | `createImageBitmap`, then a texture copy |
+| Icon fields | a thread of their own | none: the bundle carries them |
+| `Store` | a JSON file | the same JSON, one `localStorage` item |
+| `Http` | `reqwest`, rustls | `fetch` |
 
-`byard-core` gains a `spawn` seam in `bridge`: `Dispatcher` holds a `Spawner` instead of a
-`tokio::runtime::Handle`. The native `Spawner` wraps the handle; the web one calls
-`spawn_local`. Results still reach the logic side through the Relay's `io_result` channel, so
-tick step 0 (RFC-0028 §6) is unchanged.
+Results reach the logic through the Relay's channel on both, so the order inside a tick
+(RFC-0028 §6) is unchanged. `Store` reads its document again for each operation, because another
+tab may have written it.
 
-`vector::jit` keeps its thread on native. On `wasm32` it does not exist: `byard build --web`
-bakes every icon the program can reach (RFC-0009 §4) and a handle that is not in the atlas is
-the same diagnostic `byard build` gives today. A non-literal icon handle that `byard build`
-would guard is an error in a web build.
+### 3. Time and size
 
-### 3. Time
+The clocks are named in `byard_core::time`. On native targets they are `std`'s types themselves;
+in a page they are `web-time`'s, which read `performance.now()` and `Date`.
 
-`std::time::Instant` and `SystemTime` are replaced with `web_time::Instant` and
-`web_time::SystemTime` in `byard-core` and `byard-compiler`. On native targets `web-time`
-re-exports `std`, so native code compiles to what it is now. `chrono` gets its `wasmbind`
-feature on `wasm32`, which makes `Local::now` read the browser's `Date`.
+The module is built with a profile of its own, `web`: the release profile, optimized for size,
+except `byard-core` and `taffy`, which run in every frame. Measured on 2026-12-23 against
+everything at `opt-level = 3`, the module is 16% smaller to download and a frame of
+`examples/plan` takes 6.1 ms of the page's thread instead of 5.7.
 
-### 4. Fonts
+### 4. Fonts and pictures
 
-`text::system_fonts` returns an empty database on `wasm32`; it does not scan. A web bundle
-always carries at least one face:
+A browser does not let a page read the system's fonts, so the program's are all there are: the
+faces its theme declares (RFC-0034), and Manrope for body text when it declares none, which
+`byard build --web` then puts in the bundle. A character no face has is not drawn, and
+`byard build --web` lists the ones the program writes.
 
-- the fonts the theme declares (RFC-0034), as on the desktop;
-- when the theme declares none, the default face, Manrope (165 KB, variable), which
-  `byard build --web` adds to the bundle and registers as the sans-serif family.
-
-The face is in the bundle, not in the `.wasm`, so an app with its own fonts does not download
-Manrope. There is no fallback for scripts or emoji the declared faces do not cover; see §6.
+Pictures are served beside the bundle under the paths the program names. The browser decodes
+them, off the page's thread.
 
 ### 5. GPU
 
-`byard-web` asks wgpu for `BROWSER_WEBGPU | GL` and takes the first adapter that is compatible
-with the canvas. `device_limits` is unchanged; it already reads the adapter's limits.
+There are two modules, because WebGL2 needs a shader translator and a second graphics layer that
+a visitor with WebGPU would download for nothing. `byard.js` asks for a WebGPU adapter and loads
+the module for WebGPU if there is one that is a graphics card. An adapter that draws on the
+processor (`isFallbackAdapter`, what Chrome offers on many Linux machines) is passed over: WebGL2
+there often has the card.
 
-The surface format is the canvas's preferred `Unorm` format. Byard already draws into `Unorm`
-targets and blends in sRGB (RFC-0060), so no shader changes.
+WebGL2 differs in five places:
 
-On GL the shape-record pool of `canvas_shape.wgsl` is uploaded to an `Rgba32Float` texture,
-five texels per `ShapeRecord`, and read with `textureLoad`. The WGSL is generated from one
-source with the record access behind a function, so the two variants cannot drift. Every other
-pipeline uses uniforms, vertex attributes and textures only, and runs on GL as written.
+- It has no storage buffers. The shape records of `canvas_shape.wgsl` go to an `Rgba32Float`
+  texture, five texels to a record. The shader is one source with the read behind a function.
+- A buffer holds indices or vertices, not both, so the instance arena keeps its indices in a
+  second buffer.
+- A surface cannot be copied to, so the finished picture is drawn on it. Only its colour: the
+  canvas is opaque, as WebGPU makes it.
+- A uniform is a multiple of 16 bytes, so the viewport's is a `vec4`, on every target.
+- A draw cannot add to its indices, so a clip mask's are written with the sum done, on every
+  target.
 
-`TIMESTAMP_QUERY` is asked for where the adapter has it, as now; browsers rarely expose it, and
-the GPU lanes in a trace read as unavailable.
+A browser may take the graphics device back. The program then ends and starts again, from its
+beginning and what it stored. With WebGL2 it waits for the browser to return the context. If a
+device is lost within ten seconds of starting, the page says so instead of trying for ever.
 
 ### 6. The host, `byard-web`
 
-A new crate, `wasm32` only, depending on `byard-core`, `byard-compiler`, `wasm-bindgen`,
-`web-sys` and `wgpu`. It is to the web what `byard-platform` is to the desktop, and implements
-`PlatformHost` the same way.
-
 | Concern | Web |
 |---|---|
-| Size and scale | `ResizeObserver` on the canvas, `devicePixelRatio`, `matchMedia` for its changes |
+| Size and scale | `ResizeObserver`, in the screen's own pixels where the browser tells them |
 | Pointer | Pointer Events, captured on press so a drag that leaves the canvas still ends |
-| Wheel | `wheel`, with `deltaMode` converted to pixels |
-| Keys | `keydown` and `keyup` on a hidden `<textarea>` that holds focus while the app does |
-| IME and mobile keyboards | `compositionstart`, `compositionupdate`, `compositionend` and `beforeinput` on the same `<textarea>`, which is moved under the caret so candidate windows open in the right place (RFC-0040) |
-| Clipboard | `navigator.clipboard`, asynchronous; a paste arrives on the next tick |
+| Wheel | `wheel`; it scrolls the page when nothing under it in the program can move |
+| Keys | `keydown` and `keyup` on whatever stands for the focused element |
+| Text, IME and phone keyboards | a `<textarea>` over the caret while a field has the focus (RFC-0040) |
+| Clipboard | the `copy`, `cut` and `paste` events |
 | Scheme | `prefers-color-scheme` |
-| Visibility | `visibilitychange`, mapped to RFC-0072's hidden surface |
+| Visibility | `visibilitychange`, as RFC-0072's hidden surface |
 | Cursor | the canvas's CSS `cursor` (RFC-0073 §4) |
-| Accessibility | a DOM mirror of the accessibility tree, see below |
 
-**Accessibility.** A canvas is opaque to screen readers. When an assistive technology may be
-listening, `byard-web` keeps a tree of positioned, transparent DOM elements with ARIA roles,
-names and states, built from the `AccessTree` each frame carries (RFC-0042), and updated by the
-same content hash the desktop uses to decide whether anything changed. Focus moves between
-those elements and the app in both directions. Browsers do not say whether a screen reader is
-running, so the mirror is always on; its cost is one diff of the tree per changed frame.
+**What is shared with the browser.** A window's keys are all the program's; a page's are not. The
+host asks the interpreter whether a key was used and leaves to the browser what was not, so
+`F5` and the browser's own shortcuts work. Tab leaves the canvas after the last thing in it and
+comes back at the first.
 
-Not supported on the web, and reported by `byard build --web`:
+**Accessibility.** A canvas is opaque to a screen reader. `byard-web` lays elements nobody sees
+over it, one for each node of the `AccessTree` (RFC-0042), with its role, name, state and place,
+and what is done to them is done in the program. No page can ask whether a screen reader is
+there, so they always are. They follow the tree when the program is at rest or has moved for a
+while, so an animation does not pay for them.
 
-- more than one surface, and panels (RFC-0068): only the main surface runs;
-- dragging out to other apps and dropping files (RFC-0073 §2): dropping files works through
-  the DOM `drop` event, dragging out does not;
-- native views and foreign content (RFC-0039, RFC-0069);
-- polyglot controllers (RFC-0015): a controller is Rust compiled into the module;
-- the window and title-bar attributes, which have no meaning inside a page.
+**Refused by `byard build --web`**, with the place in the program that asks for it:
+
+- a program that writes its own `Window`s or `Panel`s (RFC-0068): a page is one surface;
+- native and platform views (RFC-0039, RFC-0069), which are drawn in Rust;
+- the app's own controllers and the desktop services (RFC-0083), which run beside a program.
+
+**Warned about:** the calls of `System` that a browser keeps to itself, which answer
+`unsupported`, and characters no face has.
+
+**Not there:** dropping files on the program and dragging out of it (RFC-0073 §2). Dragging
+inside the program works.
 
 ### 7. The web bundle
 
-`app.byweb` is the ustar-and-gzip archive `byard-project::archive` already writes, with the
-same determinism, holding:
+`app.byweb` holds the program after it was checked: the views as the checker left them, the theme
+with its faces, the icons as distance fields, the `[http]` and `[system]` tables, and where each
+line of the sources starts, so an error at run time names its file and line. The sources
+themselves are not in it.
 
-```text
-manifest.toml         name, entry, edition, theme, http, bundle id, Byard version
-src/**/*.byd          the project's sources
-packages/<name>/...   every resolved package's sources, pinned by the lockfile
-fonts/...             the declared faces, or Manrope
-assets/...            images the program names
-vector_atlas.bin      the baked atlas and its table
-```
+The format (`byard_compiler::wire`) is the values in the order the types declare them, with no
+names. The structs and enums are listed field by field and the Rust compiler refuses a list that
+is not complete, so a new field cannot be forgotten. It is private to one version of Byard: the
+file begins with the version and the format's number, and a page refuses any other, naming both.
+Reading trusts nothing: lengths, tags and depth are checked, and bytes that are no program are an
+error, not a panic.
 
-In the page, an in-memory `PackageProvider` serves `packages/`, `resolve_program_in` runs as it
-does in `byard check`, and the interpreter loads the result. The browser never fetches a
-package; `byard-project`'s network code is not compiled for `wasm32`. A bundle built by one
-Byard version is refused by another, with both versions named.
+### 8. The site
 
-### 8. Size
-
-`ci/budgets.toml` gains `[web] gzipped_bytes`, measured on the web build of `aura_weather`
-after `wasm-opt -Oz`, in the same `budgets` job. The ceiling is set by the PR that adds the
-job, from what it measures, plus 5%, as the native ceiling was.
+`byard build --web` writes the files listed above. Each is asked for with the build's hash, so a
+browser that kept one of another build asks again. `index.html` paints the theme's background
+until the program draws, has a Content Security Policy that lets only the scripts beside it run,
+and takes its title, description and icon from `byard.toml`.
 
 ### 9. CI
 
-- `cargo check --target wasm32-unknown-unknown -p byard-core -p byard-compiler -p byard-web`
-  on every pull request, so the portability seams cannot rot.
-- A headless Chromium job draws `examples/` counter-style programs with `--use-angle=swiftshader`
-  through the GL path and compares them with `byard shot` of the same program, within the
-  tolerance the readback tests use.
+The `Web` job, on every pull request:
+
+- runs clippy for `wasm32-unknown-unknown`, with and without `webgl`;
+- measures what a visit downloads against `[web]` in `ci/budgets.toml`, for each module;
+- drives a program in headless Chrome through the DevTools protocol, once with WebGPU and once
+  with WebGL2: that nothing runs at rest, input, text with an IME, focus, the accessibility
+  elements, `Http`, `Store`, resizing, a hidden tab and a lost device, and that both draw the
+  same picture.
 
 ## Cost
 
-- Native builds: nothing at run time. `web-time` is a re-export of `std` there; the `Spawner`
-  is one indirection on spawn, not per frame.
-- Web: one thread does logic and drawing, so a heavy tick delays its own frame. The desktop
+- Native builds: nothing at run time. The clocks are `std`'s and `task` is Tokio's.
+- Web: one thread does logic and drawing, so a heavy step delays its own frame. The desktop
   hides that cost on a second core.
-- The download: about 1.7 MB gzipped before `wasm-opt` for the engine and interpreter, plus the
-  bundle.
+- The download, gzipped: 1.81 MB for the module with WebGPU and 2.53 MB with WebGL2, the same
+  for every program, plus the program. Manrope is 67 KB of the smallest one.
 
 ## Drawbacks
 
 - A third host to keep working, and a CI job that needs a browser.
-- WebGPU is not yet available on Linux in Chrome or Firefox, or on many Android devices. Those
-  readers get the GL path, which is slower for blur and backdrop effects.
-- The accessibility mirror is a second rendering of the UI, in the DOM, that has to stay in
-  step with the first.
-- Without system fonts, text in a script the declared faces do not cover shows nothing. Apps
-  that need that coverage have to declare a face for it.
+- Two modules to build and to test, for one visitor's choice.
+- The accessibility elements are a second rendering of the interface that has to stay in step
+  with the first.
+- Without system fonts, text in a script the declared faces do not cover shows nothing.
 
 ## Rationale and alternatives
 
@@ -303,66 +310,67 @@ with shared memory. (c) The logic in a worker, frames sent by `postMessage`.
 
 **Resolution: (a).** (b) needs cross-origin isolation, which static hosts like GitHub Pages
 cannot provide, and a nightly toolchain. (c) copies every frame across, which is the cost the
-Relay's `Arc<RenderFrame>` swap exists to avoid. (a) works on any host with a stable toolchain,
-and the split between logic and drawing stays in the code as `step` and `render_latest`, so (b)
-can be added later without touching the engine.
+Relay's `Arc<RenderFrame>` swap exists to avoid. The split between logic and drawing stays in the
+code as `step` and `render_latest`, so (b) can be added later.
 
 ### Q2, a new crate or a winit backend
 
-**Resolution: a new crate, `byard-web`.** See Rationale. The trait it implements,
-`PlatformHost`, is the one RFC-0001 §6 made for exactly this.
+**Resolution: a new crate, `byard-web`.** See Rationale.
 
 ### Q3, is WebGL2 supported
 
-**Options.** (a) WebGPU only. (b) WebGPU, and WebGL2 where it is missing.
+**Options.** (a) WebGPU only. (b) One module with both. (c) A module for each.
 
-**Resolution: (b).** WebGPU is missing on Linux desktops and many Android phones, which is a
-large share of the people a link reaches. Only one pipeline reads a storage buffer, and §5 gives
-it a texture on GL. The cost is about 0.4 MB gzipped, measured.
+**Resolution: (c).** WebGPU is missing or draws on the processor on many Linux desktops and
+Android phones, a large share of the people a link reaches, so (a) loses them. (b) makes every
+visitor with WebGPU download 0.7 MB more, measured.
 
 ### Q4, where the default face comes from
 
 **Options.** (a) No default: a web app must declare a font. (b) A face in the `.wasm`. (c) A face
 in the bundle, only when the theme declares none.
 
-**Resolution: (c).** (a) would make every example and every playground snippet show no text.
-(b) charges every app for a face many of them replace. Manrope is the body face of Byard's own
-identity and is under the OFL, so it can ship in any bundle.
+**Resolution: (c).** (a) would make every example show no text. (b) charges every app for a face
+many of them replace. Manrope is under the OFL, so it can ship in any bundle.
 
 ### Q5, how `Store` persists
 
 **Options.** (a) `localStorage`. (b) IndexedDB. (c) The Origin Private File System.
 
-**Resolution: (a).** RFC-0029 O5 chose one JSON document on purpose; `localStorage` holds one
-string per key, under the bundle id, and is the same model. Its synchronous write is the size of
-a settings file. (b) and (c) are asynchronous APIs for datasets, which `Store` is not; a
-`storage-sqlite` style feature for the web would use one of them.
+**Resolution: (a).** RFC-0029 O5 chose one JSON document on purpose; `localStorage` holds it
+under the bundle's id, and is the same model. Its synchronous write is the size of a settings
+file. (b) and (c) are asynchronous APIs for datasets, which `Store` is not.
 
 ### Q6, which programs a web build refuses
 
-**Resolution: none for using a desktop-only feature.** A program with panels, native views or
-window attributes builds, with a warning for each, and runs its main surface. A program that a
-web build cannot run correctly (a non-literal icon handle with no baked field, a polyglot
-controller) is an error. A warning for what is absent and an error for what would be wrong is
-the line `byard check` already draws between lints and errors.
+**Resolution: one that would not be itself in a page.** A window, a view drawn in Rust or a
+controller of the app's that is left out leaves a hole in the program, so each is an error with
+its place. What answers `err` and lets the program go on is a warning.
 
-### Q7, where a byld-only project's module comes from
+### Q7, where the module comes from
 
-**Options.** (a) Built on the developer's machine from crates.io. (b) Embedded in the `byard`
-binary. (c) A release asset, fetched once per version.
+**Options.** (a) Built on the developer's machine. (b) Embedded in the `byard` binary. (c) A
+release asset, fetched once per version.
 
 **Resolution: (c).** (a) makes a Rust toolchain with the `wasm32` target a requirement for a
-project with no Rust in it. (b) adds about 5 MB to every `byard` install, used by few of them.
-The release workflow already publishes assets; it adds `byard-web-<version>.tar.gz` (module and
-JS), the CLI records its SHA-256 when it is built, and `byard build --web` downloads it into
-the same cache `byard get` uses and refuses a file whose hash differs. Offline, a cached copy
-is used; with none, the error says which file is missing and where it comes from.
+project with no Rust in it. (b) adds 4 MB to every `byard`, used by few of them. The release
+workflow builds `byard-web-<version>.tar.gz` before the programs and compiles its SHA-256 into
+`byard`, which downloads that archive into the cache `byard get` uses and refuses any other. The
+hash is checked again each time the cached copy is used. A `byard` built in a checkout builds the
+module from it, and one from anywhere else takes it with `--engine DIR`.
+
+### Q8, sources or a checked program in the bundle
+
+**Options.** (a) The sources, resolved and checked in the page. (b) The checked program.
+
+**Resolution: (b).** What runs is what was checked, it starts sooner, the page's module has no
+use for the front of the compiler, and the sources are not published by accident. A playground,
+which needs (a), is a module of its own.
 
 ## Future possibilities
 
-- A playground on the site: the editor, the resolver and the interpreter in the page, a view
-  redrawn on every keystroke.
-- `byard dev --web`: hot reload over a WebSocket, the same reload the desktop does from
-  `notify`.
+- A playground on the site: the editor, the resolver and the interpreter in the page.
+- `byard dev --web`: hot reload over a WebSocket.
+- The app's own controllers in a page, compiled into a module of the app's.
+- Dropping files on the program.
 - Running the logic in a worker once cross-origin isolation is common on static hosts.
-- Mobile browsers as a way to try an app before a native mobile host exists.

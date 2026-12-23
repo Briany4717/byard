@@ -529,15 +529,18 @@ mod tests {
         // `each` and `done` attach to a call, and a call to something that is
         // not an injected controller is refused rather than silently losing
         // the arm.
-        for arm in ["each v => { x = v }", "done => { x = x + 1 }"] {
+        for (word, arm) in [("each", "v => { x = v }"), ("done", "=> { x = x + 1 }")] {
             let errs = check_source(&format!(
                 "View Main() {{ var x = 0  let f = () => 1
-                    Button(\"b\") => {{ f() {arm} }} }}"
+                    Button(\"b\") => {{ f() {word} {arm} }} }}"
             ));
             assert!(
-                errs.iter()
-                    .any(|e| matches!(e, CompileError::UnknownControllerMethod { .. })),
-                "`{arm}`: {errs:?}"
+                errs.iter().any(|e| matches!(
+                    e,
+                    CompileError::ArmWithoutController { arm, method, .. }
+                        if arm == word && method == "f"
+                )),
+                "`{word}`: {errs:?}"
             );
         }
         // An arm word that is not one of the four is not an arm at all.

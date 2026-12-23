@@ -1038,6 +1038,7 @@ impl Interpreter {
                             arm: written.map_or("ok", |(word, _)| word).into(),
                             method: match callee.as_ref() {
                                 Expr::Member { field, .. } => field.to_string(),
+                                Expr::Ident(name, _) => name.to_string(),
                                 _ => "this".into(),
                             },
                         });

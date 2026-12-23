@@ -6,6 +6,7 @@
 mod broken;
 mod bus;
 mod codec;
+mod fuzzed;
 mod names;
 mod served;
 mod stand_in;

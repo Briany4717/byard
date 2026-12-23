@@ -150,7 +150,8 @@ error that names it and suggests the closest one, not something quietly ignored.
 - **`extends`** is `"byard-base"`, or the name of a dependency whose theme this one
   builds on. See [packages](packages.md).
 - **`scheme`** is the scheme the app starts in: `"light"`, `"dark"`, or `"system"`.
-  `"system"` follows the operating system's appearance, now and when it changes.
+  `"system"` follows the operating system's appearance, from the first frame and when it
+  changes. On Linux it is what the desktop's settings portal says.
 - **`transition`** is how many milliseconds a scheme flip takes to cross-fade every
   colour token, in a colour space where the middle of the fade does not turn grey.
   Without it the flip is a cut.

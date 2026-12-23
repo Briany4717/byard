@@ -36,6 +36,8 @@ mod clock;
 mod files;
 #[cfg(feature = "processes")]
 mod processes;
+#[cfg(feature = "sockets")]
+mod sockets;
 
 #[cfg(feature = "clock")]
 pub use clock::Clock;
@@ -44,4 +46,6 @@ pub use error::ServiceError;
 pub use files::{Entry, Files, JsonFile};
 #[cfg(feature = "processes")]
 pub use processes::{Output, Processes, Run};
+#[cfg(feature = "sockets")]
+pub use sockets::Sockets;
 pub use status::{ServiceState, ServiceStatus};

@@ -301,12 +301,17 @@ mod tests {
         }
     }
 
+    /// Runs a test, which has to end by itself long before this gives up.
     fn block_on(test: impl Future<Output = ()>) {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(test);
+            .block_on(async {
+                let limit = std::time::Duration::from_secs(60);
+                let ended = tokio::time::timeout(limit, test).await;
+                assert!(ended.is_ok(), "the test still waits after {limit:?}");
+            });
     }
 
     #[test]

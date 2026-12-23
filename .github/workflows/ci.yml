@@ -405,7 +405,8 @@ jobs:
           # RFC-0083 §2, §17: an app that does not name `byard-desktop` links
           # nothing of it and does not even compile it without the `byard`
           # command, and one that does pays this much.
-          if cargo tree --locked -p byard --no-default-features -e normal | grep byard-desktop; then
+          tree="$(cargo tree --locked -p byard --no-default-features -e normal --prefix none)"
+          if grep '^byard-desktop ' <<< "$tree"; then
             echo "::error title=Desktop services::\`byard\` reaches byard-desktop without its \`cli\` feature."
             failed=1
           fi

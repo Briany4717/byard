@@ -604,10 +604,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # And a font: two of the tests draw the slider, and the image has none.
       - name: Install PipeWire
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel git pkgconf rustup pipewire pipewire-audio pipewire-pulse wireplumber
+            base-devel git pkgconf rustup pipewire pipewire-audio pipewire-pulse wireplumber \
+            fontconfig ttf-dejavu
           pacman -Q pipewire wireplumber
 
       - name: Install the toolchain

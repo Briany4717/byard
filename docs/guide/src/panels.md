@@ -247,9 +247,10 @@ What it does for you:
   version 3 or later; on an older one it stays where it opened.
 - A text field in a panel or a `Window` takes an input method through `zwp_text_input_v3`:
   the candidate window follows the caret, and preedit and committed text reach the field.
-- The app's appearance follows the desktop's light or dark setting, read from the
-  freedesktop portal at startup and watched for changes over D-Bus, so `scheme = "system"`
-  tracks it live.
+- The app's appearance follows the desktop's light or dark setting, so `scheme = "system"`
+  tracks it live. The desktop's settings portal has it (`xdg-desktop-portal`, with the part
+  for your desktop or `xdg-desktop-portal-gtk`), and it can start after the app. Without one
+  the app stays in its theme's default, which is light.
 - With the `a11y` feature, each panel and window is a window under the program's AT-SPI
   root.
 

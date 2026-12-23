@@ -159,6 +159,7 @@ Unchanged parts of a frame are not laid out or redrawn again.
 | `byard-platform` | The window and input host (winit on X11, macOS and Windows; Wayland shell backend on Linux) |
 | `byard-cli` | The `byard` command |
 | `byard-macro` | The macros for controllers and native views |
+| `byard-dbus` | The D-Bus client for the desktop's services on Linux |
 | `byld-lsp` | Editor support (early) |
 
 The design documents are in [`docs/rfcs`](docs/rfcs).

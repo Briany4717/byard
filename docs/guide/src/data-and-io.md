@@ -524,7 +524,8 @@ View Main() {
 
   That is what keeps a page or a message the app shows from making it open `file:` or a
   custom scheme the app never agreed to.
-- `system.reveal(path)` selects the file in the file manager.
+- `system.reveal(path)` selects the file in the file manager. On Linux, where none answers,
+  it opens the folder the file is in.
 - `system.openFile(opts)` answers with a `List<Str>`, empty when the panel was cancelled.
 - `system.saveFile(opts)` and `system.pickFolder(opts)` answer with a `Str?`, none when
   cancelled.

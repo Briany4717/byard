@@ -170,6 +170,7 @@ version = "0.2.0-beta.1"
 dependencies = [
  "arc-swap",
  "bumpalo",
+ "byard-dbus",
  "byard-shared",
  "bytemuck",
  "bytes",
@@ -188,7 +189,15 @@ dependencies = [
  "taffy",
  "tokio",
  "ttf-parser",
+ "unicode-segmentation",
  "wgpu",
+]
+
+[[package]]
+name = "byard-dbus"
+version = "0.2.0-beta.1"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]
@@ -202,6 +211,7 @@ dependencies = [
  "pubgrub",
  "reqwest",
  "semver",
+ "serde_json",
  "sha2",
  "toml",
 ]
@@ -223,6 +233,7 @@ version = "0.0.0"
 dependencies = [
  "byard-compiler",
  "byard-core",
+ "byard-dbus",
  "byard-project",
  "libfuzzer-sys",
 ]

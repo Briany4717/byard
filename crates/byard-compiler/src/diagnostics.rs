@@ -1545,6 +1545,29 @@ pub enum CompileError {
         /// The type that could not be resolved here.
         name: String,
     },
+    /// An `inject` names a desktop service the manifest does not give the
+    /// package it is in (RFC-0083 §3).
+    ServiceNotDeclared {
+        /// Source range of the `inject` statement.
+        span: Span,
+        /// The service.
+        name: String,
+        /// The package it was not given to, or `None` for the project itself.
+        package: Option<String>,
+        /// What to write, and where.
+        help: String,
+    },
+    /// `[desktop] services` names a service that the project, or a package it
+    /// uses, has a controller of its own by the name of. Told once, at the
+    /// manifest.
+    ServiceNameTaken {
+        /// No place in a view: the start of the program.
+        span: Span,
+        /// The name both have.
+        name: String,
+        /// Where the controller is.
+        by: String,
+    },
     /// A control's `bind:` (or `value:`) names something that cannot be
     /// written: a view parameter, a `let`, a loop variable or a literal. The
     /// control would draw its default and never write, silently.
@@ -2081,6 +2104,8 @@ impl CompileError {
             | Self::ClockOutsideAction { span, .. }
             | Self::DiscardedControllerReply { span }
             | Self::UncheckableInject { span, .. }
+            | Self::ServiceNotDeclared { span, .. }
+            | Self::ServiceNameTaken { span, .. }
             | Self::ReservedControllerName { span, .. }
             | Self::NotAssignable { span }
             | Self::UnknownThemeToken { span, .. }
@@ -2278,6 +2303,8 @@ impl CompileError {
             | Self::ClockOutsideAction { span, .. }
             | Self::DiscardedControllerReply { span }
             | Self::UncheckableInject { span, .. }
+            | Self::ServiceNotDeclared { span, .. }
+            | Self::ServiceNameTaken { span, .. }
             | Self::ReservedControllerName { span, .. }
             | Self::NotAssignable { span }
             | Self::UnknownThemeToken { span, .. }
@@ -2486,6 +2513,8 @@ impl CompileError {
             Self::ClockOutsideAction { .. } => "ClockOutsideAction",
             Self::DiscardedControllerReply { .. } => "DiscardedControllerReply",
             Self::UncheckableInject { .. } => "UncheckableInject",
+            Self::ServiceNotDeclared { .. } => "ServiceNotDeclared",
+            Self::ServiceNameTaken { .. } => "ServiceNameTaken",
             Self::ReservedControllerName { .. } => "ReservedControllerName",
             Self::NotAssignable { .. } => "NotAssignable",
             Self::UnknownThemeToken { .. } => "UnknownThemeToken",
@@ -2805,6 +2834,23 @@ impl CompileError {
                 "`{name}` is not an ambient value here; it must be a controller the Rust \
                  half registers with `App::provide`, which this check cannot see until \
                  `byard controllers` describes it"
+            ),
+            Self::ServiceNotDeclared {
+                name,
+                package: None,
+                help,
+                ..
+            } => format!("`{name}` is a desktop service this project does not declare: {help}"),
+            Self::ServiceNotDeclared {
+                name,
+                package: Some(package),
+                help,
+                ..
+            } => format!("the package `{package}` was not given the service `{name}`: {help}"),
+            Self::ServiceNameTaken { name, by, .. } => format!(
+                "byard.toml: `[desktop] services` names `{name}`, and so does {by}: a view that \
+                 injects `{name}` could mean either. Rename the controller, or take the service \
+                 out of the list"
             ),
             Self::DiscardedControllerReply { .. } => {
                 "a controller reply arrived after its view was gone, and was discarded".to_string()

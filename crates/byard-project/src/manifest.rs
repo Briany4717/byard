@@ -9,7 +9,9 @@
 use byard_compiler::edition::Edition;
 use byard_compiler::interp::theme::{DeclaredFont, FontWeight, Theme, TypoToken};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use crate::desktop::DesktopConfig;
 use crate::error::ProjectError;
 
 /// How a dependency is acquired (RFC-0008 D-H: git + path first; a hosted
@@ -97,6 +99,9 @@ pub struct Dependency {
     pub name: String,
     /// Where it comes from.
     pub source: DepSource,
+    /// The desktop services its views may inject, out of those whoever wrote
+    /// the entry has (RFC-0083 §3). None by default.
+    pub services: Vec<String>,
 }
 
 /// The `[dev]` table (RFC-0030 §V2), dev-runner surface only.
@@ -172,6 +177,9 @@ pub struct Manifest {
     /// The `[system]` table (RFC-0073 §5): the URL schemes the `System`
     /// capability may hand to the platform besides `http` and `https`.
     pub system: SystemConfig,
+    /// The `[desktop]` table (RFC-0083 §3): the services the project uses and
+    /// what each may reach. `None` for a project without one.
+    pub desktop: Option<Arc<DesktopConfig>>,
     /// The files outside the source tree the project is built from: the
     /// manifest itself and a `[theme] seed = { image = "…" }` picture. What a
     /// dev runner watches besides the sources, so editing either applies
@@ -486,6 +494,7 @@ impl Manifest {
                 dev: DevConfig::default(),
                 http: HttpConfig::default(),
                 system: SystemConfig::default(),
+                desktop: None,
                 watch_files: Vec::new(),
                 native_views: Vec::new(),
                 platform_views: Vec::new(),
@@ -521,6 +530,7 @@ impl Manifest {
             dev: DevConfig::default(),
             http: HttpConfig::default(),
             system: SystemConfig::default(),
+            desktop: None,
             watch_files: Vec::new(),
             native_views: Vec::new(),
             platform_views: Vec::new(),
@@ -614,6 +624,9 @@ impl Manifest {
         let dev = parse_dev(&table).map_err(in_manifest)?;
         let http = parse_http(&table).map_err(in_manifest)?;
         let system = parse_system(&table).map_err(in_manifest)?;
+        let desktop = crate::desktop::parse(&table)
+            .map_err(in_manifest)?
+            .map(Arc::new);
         let native_views = parse_native_views(&table).map_err(in_manifest)?;
         let platform_views = parse_platform_views(&table).map_err(in_manifest)?;
         let icon = parse_icon(project, &project_root).map_err(in_manifest)?;
@@ -633,6 +646,7 @@ impl Manifest {
             dev,
             http,
             system,
+            desktop,
             watch_files,
             native_views,
             platform_views,
@@ -760,6 +774,7 @@ fn reject_unknown_manifest_keys(table: &toml::Table) -> Result<(), String> {
             "dev",
             "http",
             "system",
+            "desktop",
             "native_views",
             "platform_views",
             "bundle",
@@ -788,7 +803,11 @@ fn reject_unknown_manifest_keys(table: &toml::Table) -> Result<(), String> {
 /// Errors on the first key of `table` that is not in `known`, naming the key
 /// and the closest known one. `section` is how the table is written in the
 /// manifest (`[package]`), or empty for the top level.
-fn reject_unknown_keys(table: &toml::Table, section: &str, known: &[&str]) -> Result<(), String> {
+pub(crate) fn reject_unknown_keys(
+    table: &toml::Table,
+    section: &str,
+    known: &[&str],
+) -> Result<(), String> {
     let Some(key) = table.keys().find(|k| !known.contains(&k.as_str())) else {
         return Ok(());
     };
@@ -2147,6 +2166,7 @@ fn parse_registry_dependency(
     name: &str,
     registry: &toml::Value,
     spec: &toml::Table,
+    services: Vec<String>,
 ) -> Result<Dependency, String> {
     let err = |msg: &str| format!("byard.toml: dependency `{name}`: {msg}");
     if ["path", "git", "rev", "tag"]
@@ -2181,6 +2201,7 @@ fn parse_registry_dependency(
             registry: RegistryLocation::parse(registry),
             version: version.to_string(),
         },
+        services,
     })
 }
 
@@ -2201,14 +2222,15 @@ fn parse_dependency(name: &str, value: &toml::Value) -> Result<Dependency, Strin
     for key in spec.keys() {
         if !matches!(
             key.as_str(),
-            "path" | "git" | "rev" | "tag" | "registry" | "version"
+            "path" | "git" | "rev" | "tag" | "registry" | "version" | "services"
         ) {
             return Err(err(&format!("unknown key `{key}`")));
         }
     }
+    let services = crate::desktop::granted_by_line(spec, name)?;
 
     if let Some(registry) = spec.get("registry") {
-        return parse_registry_dependency(name, registry, spec);
+        return parse_registry_dependency(name, registry, spec, services);
     }
     if spec.contains_key("version") {
         return Err(err("`version` only applies to `registry` sources"));
@@ -2234,6 +2256,7 @@ fn parse_dependency(name: &str, value: &toml::Value) -> Result<Dependency, Strin
             Ok(Dependency {
                 name: name.to_string(),
                 source: DepSource::Path(path?),
+                services,
             })
         }
         (None, Some(url)) => {
@@ -2264,6 +2287,7 @@ fn parse_dependency(name: &str, value: &toml::Value) -> Result<Dependency, Strin
                     url: url?,
                     reference,
                 },
+                services,
             })
         }
         (None, None) => Err(err("needs a `path`, a `git` or a `registry` source")),

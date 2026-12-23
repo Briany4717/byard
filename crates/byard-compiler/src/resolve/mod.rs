@@ -100,6 +100,17 @@ pub struct SourceFile {
 /// Controller descriptions supplied by a package, indexed by injection name.
 pub type Controllers = std::collections::BTreeMap<String, byard_core::bridge::contract::Interface>;
 
+/// An `inject` of a view, as [`PackageProvider::check_services`] is given it.
+#[derive(Clone, Copy, Debug)]
+pub struct Injected<'a> {
+    /// The package it is written in.
+    pub package: &'a str,
+    /// The name it asks for.
+    pub name: &'a str,
+    /// Where it is.
+    pub span: Span,
+}
+
 /// Supplies package sources to the resolver. Implemented by the CLI (manifest,
 /// lockfile, and cache) and the LSP; tests use an in-memory map. The resolver
 /// itself never touches the filesystem, acquisition policy lives one layer up
@@ -108,6 +119,13 @@ pub trait PackageProvider {
     /// Reads this package's controller interfaces once per resolution.
     fn controllers(&mut self, _package: &str) -> Result<Controllers, String> {
         Ok(Controllers::new())
+    }
+
+    /// What is wrong with the desktop services of the program (RFC-0083 §3),
+    /// given every `inject` in it that names no context and no store. Asked
+    /// once per resolution, after the controllers of every package.
+    fn check_services(&mut self, _injected: &[Injected<'_>]) -> Vec<CompileError> {
+        Vec::new()
     }
 
     /// Views declared by the root manifest.
@@ -720,6 +738,17 @@ fn resolve_root(
             }
         }
     }
+    let injected: Vec<Injected> = previews::injected(&views, &records)
+        .into_iter()
+        .filter_map(|(name, span)| {
+            Some(Injected {
+                package: &r.map.locate(span)?.0.package,
+                name: name.as_str(),
+                span,
+            })
+        })
+        .collect();
+    r.errors.extend(r.provider.check_services(&injected));
     // What an `answer` may name, from the views as they were written.
     let controllers = previews::controllers(&views, &records);
     // From here on the carriers of the previews go through every pass with

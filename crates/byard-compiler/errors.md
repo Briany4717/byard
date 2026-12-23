@@ -1852,6 +1852,31 @@ View Main() { Text("x") }
 error[ReservedTypeName]: `MemoryPressure` is a built-in type name and cannot be declared
 ```
 
+## ServiceNameTaken
+
+`[desktop] services` in `byard.toml` names a service, and the project (or a package it uses) has a controller of its own by the same name. A view that injects that name could mean either, so neither is chosen. It is told once, at the manifest, and not at each `inject`. Rename the controller, or take the service out of the list.
+
+## ServiceNotDeclared
+
+A view injects a desktop service (`Files`, `Processes`, …) that `byard.toml` does not give it. The services of `byard-desktop` are not part of every program: a project names the ones it uses, which is also what tells a reader of the manifest what the program can touch.
+
+```toml
+[desktop]
+services = ["Files"]
+
+[desktop.files]
+read = ["~/.config/desk/**"]
+```
+
+A package gets none of them by itself. Its line in `[dependencies]` says which ones its views may inject, out of those the project has:
+
+```toml
+[dependencies]
+weather = { path = "../weather", services = ["Clock"] }
+```
+
+A controller of your own that happens to have the name of a service is told apart by its description: run `byard controllers`.
+
 ## ShapeMismatch
 
 A value written into a `var` of a record type does not have that type's shape: a reply the server sent without a field the type requires. Raised at runtime, where the value arrives, once per assignment.

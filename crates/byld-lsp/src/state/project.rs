@@ -105,6 +105,13 @@ impl PackageProvider for MemoPackages {
         self.inner.controllers(package)
     }
 
+    fn check_services(
+        &mut self,
+        injected: &[byard_compiler::resolve::Injected<'_>],
+    ) -> Vec<byard_compiler::CompileError> {
+        self.inner.check_services(injected)
+    }
+
     fn declarations(&self) -> &[ViewDeclaration] {
         self.inner.declarations()
     }

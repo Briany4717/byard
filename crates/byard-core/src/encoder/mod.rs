@@ -2232,7 +2232,15 @@ impl EncoderSubsystem {
         // Always a full, unscissored copy, every frame, regardless of
         // `should_draw`, see `persistent_color`'s doc comment for why the
         // swapchain's own previous contents can never be assumed valid.
-        if let Some(presenter) = &self.presenter {
+        //
+        // Drawn only where it cannot be copied. A texture a view's frame is kept
+        // in can be, on every backend, and has to be: it holds the same bytes
+        // under the sRGB twin of the format they were drawn in.
+        let presenter = self
+            .presenter
+            .as_ref()
+            .filter(|_| !target.usage().contains(wgpu::TextureUsages::COPY_DST));
+        if let Some(presenter) = presenter {
             presenter.draw(&self.device, &mut encoder, &persistent.view, target);
         } else {
             encoder.copy_texture_to_texture(

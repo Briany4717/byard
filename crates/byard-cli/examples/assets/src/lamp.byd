@@ -8,4 +8,5 @@ context Lamp {
     tone: Color = #162C42
     text: Color = #5CB2FF
     pure: Color = #0A84FF
+    main: Color = #0E4E8E
 }

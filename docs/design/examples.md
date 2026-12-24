@@ -11,10 +11,21 @@ and what an example may keep of its own.
 
 The approved design of the examples is in [`reference`](reference), with six of
 them drawn: the template, a control, a whole app, a style, a dialog and shapes.
-The programs have not moved to it yet, because the engine cannot draw all of it:
-[components.md](components.md#what-the-engine-needs) says what is missing. The
-rest of this page describes the kit as it is today. When the kit moves, these
-change:
+Those six (`my_example`, `checkbox`, `todo`, `shadows`, `modal_dialog` and
+`shape_morph`) are programs already, and the engine draws them as the reference
+does. They are made of the new parts of the kit:
+
+| Part | What it is |
+|------|------------|
+| `k.Example` | The window: its title, a sentence, one of the five lights, a stage and a foot |
+| `k.Lamp` | The light of the window, in every tone a piece needs. A piece reads it with `inject` |
+| `k.Action` | The button: `lit`, `main`, `quiet`, `tone`, `plain`, `line` or `bare` |
+| `k.CheckRow` | A row that is on or off |
+| `k.Selector` | One of a few, whose light travels to the chosen one |
+| `k.Icon` | The icons, by name |
+
+The other examples still use the first kit, which the rest of this page
+describes. As they move, these change:
 
 - **The masthead is the mark and the scheme button.** The title says what the
   example shows, and the folder's name is not on screen.

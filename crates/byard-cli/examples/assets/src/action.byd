@@ -1,11 +1,13 @@
 // A button. `lit` is the main action, one per screen: a surface that holds the
-// window's light. `tone` is tinted, `plain` opaque, `line` an outline and `bare`
-// only its words. Press it and light enters where the finger is and runs round
+// window's light. `main` is the same in clear glass and `quiet` that glass with
+// nothing in it, for the two answers of a dialog. `tone` is tinted, `plain` opaque,
+// `line` an outline and `bare` only its words. Press it and light enters where the finger is and runs round
 // the edge.
 View Action(
     label: Str,
     look: Str = "plain",
     large: Bool = false,
+    wide: Bool = false,
     icon: Slot = none,
     on_tap: Fn() = {},
 ) {
@@ -13,6 +15,7 @@ View Action(
     inject Lamp as l
 
     let lit = look == "lit"
+    let glass = look == "main" || look == "quiet"
     Row #[
         height: large ? 56 : 44,
         p: large ? (0, 26, 0, 22) : (0, 20),
@@ -22,6 +25,10 @@ View Action(
         radius: large ? 28 : 22,
         bg: lit
             ? l.lit
+            : look == "main"
+            ? l.main
+            : look == "quiet"
+            ? t.paper000.alpha(0.86)
             : look == "tone"
             ? l.tone
             : look == "plain"
@@ -29,15 +36,19 @@ View Action(
             : t.paper200.alpha(0.0),
         border: look == "line" ? t.line200 : t.line200.alpha(0.0),
         border_width: 1.25,
-        light: l.own.alpha(lit ? 1.0 : 0.0),
+        light: glass ? l.pure : l.own.alpha(lit ? 1.0 : 0.0),
         light_halo: l.halo,
+        light_look: glass ? clear : lit,
+        light_rest: look == "main" ? 0.55 : 0.0,
         hand_light: true,
         shrink: 0,
+        grow: wide ? 1 : 0,
+        basis: wide ? 0 : none,
         a11y_role: button,
         a11y_label: label,
         tap => on_tap(),
     ] {
-        on hover { bg: lit ? l.lit : look == "tone" ? l.lit : t.surface3 }
+        on hover { bg: lit ? l.lit : look == "main" ? l.main : look == "tone" ? l.lit : t.surface3 }
         on pressed { scale: 0.965 with t.springForm }
         when icon != none { icon }
         Text(label) #[

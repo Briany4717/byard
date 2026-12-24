@@ -18,8 +18,12 @@ use kit as k
 View Main() {
     inject Theme as t
 
+    // A shadow shows less on a dark ground, so it is written stronger there.
+    let soft = (0x0E1217).alpha(0.22)
+    let ink = 0x000000
+
     let card = style {
-        grow: 1, basis: 0, height: 150, radius: 22, p: 18, justify: end, bg: t.paper200
+        grow: 1, basis: 0, height: 150, radius: 22, p: 18, justify: end, bg: t.card
         on hover { translate: (0, -6) with t.springForm }
     }
 
@@ -33,7 +37,12 @@ View Main() {
                 Column #[..card, shadow: "md"] { Words("Preset", note: "One word") }
                 Column #[
                     ..card,
-                    shadow: (y: 16, blur: 30, spread: -8, color: t.shadow.alpha(0.6)),
+                    shadow: (
+                        y: 16,
+                        blur: 30,
+                        spread: -8,
+                        color: t.dark ? ink.alpha(0.8) : soft.alpha(0.31),
+                    ),
                 ] {
                     Words("Offset", note: "Down, and soft")
                 }
@@ -41,8 +50,8 @@ View Main() {
             Row #[gap: 18] {
                 Column #[
                     ..card,
-                    shadow: [(y: 1, blur: 2, color: t.shadow.alpha(0.5)),
-                        (y: 20, blur: 40, spread: -8, color: t.shadow.alpha(0.6))],
+                    shadow: [(y: 1, blur: 2, color: t.dark ? ink.alpha(0.67) : soft),
+                        (y: 20, blur: 40, spread: -8, color: t.dark ? ink.alpha(0.8) : soft)],
                 ] {
                     Words("Layers", note: "Two together")
                 }
@@ -62,5 +71,5 @@ View Words(title: Str, note: Str) {
     inject Theme as t
 
     Text(title) #[typo: t.labelLg, color: t.ink100]
-    Text(note) #[typo: t.bodySm, color: t.ink200, mt: 4]
+    Text(note) #[typo: t.note, color: t.ink200, mt: 4]
 }

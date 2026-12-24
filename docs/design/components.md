@@ -126,8 +126,8 @@ Checked against the source, effect by effect.
 | Light on the edge near the pointer | Ready: `hand_light` | Every piece |
 | A press that runs round the edge | Ready: `hand_light` | Every action |
 | The aurora | Missing. A gradient has three colours, and a shader needs an app with Rust | Aurora |
-| The halo of an outline | Missing. A `Canvas` shape gives no light around it | Loader, ProgressRing |
-| A button that becomes a dialog | Missing. The size and position springs it needs are there | Dialog |
+| The halo of an outline | Ready: `halo` on a `Canvas` shape | Loader, ProgressRing |
+| A button that becomes a dialog | Ready: the `modal_dialog` example has it, on one spring | Dialog |
 | Reduced motion | Missing. The system's setting is not read | Everything that moves |
 | Five colours in one gradient | Partly. The conic kind and the ramp along a stroke have three | The edge, the loader |
 | Frosted glass | Partly. It does not follow a shape while it changes | Dialog |

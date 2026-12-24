@@ -52,6 +52,7 @@ View Main() {
                 TextField #[
                     bind: draft,
                     placeholder: "New task",
+                    placeholder_color: t.ink200,
                     grow: 1,
                     height: 44,
                     p: (horizontal: 16),

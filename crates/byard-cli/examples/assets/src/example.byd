@@ -10,6 +10,8 @@ View Example(title: Str, lead: Str, light: Int = 1, foot: Slot = none, content) 
     let own = [t.light1, t.light2, t.light3, t.light4, t.light5][light - 1]
     let halo = [t.halo1, t.halo2, t.halo3, t.halo4, t.halo5][light - 1]
     let pure = [t.pure1, t.pure2, t.pure3, t.pure4, t.pure5][light - 1]
+    let main = [t.main1, t.main2, t.main3, t.main4, t.main5][light - 1]
+    let wide = window.width >= 760
     provide Lamp(
         own: own,
         halo: halo,
@@ -17,6 +19,7 @@ View Example(title: Str, lead: Str, light: Int = 1, foot: Slot = none, content) 
         tone: [t.tone1, t.tone2, t.tone3, t.tone4, t.tone5][light - 1],
         text: [t.glowText1, t.glowText2, t.glowText3, t.glowText4, t.glowText5][light - 1],
         pure: pure,
+        main: main,
     )
 
     ZStack #[bg: t.paper100, grow: 1] {
@@ -28,12 +31,20 @@ View Example(title: Str, lead: Str, light: Int = 1, foot: Slot = none, content) 
             gradient: (kind: radial, center: (0.12, 0.0), radius: 1.17, from: halo.alpha(0.3),
                 mid: halo.alpha(0.09), mid_pos: 0.48, to: halo.alpha(0.0)),
         ]
-        Column #[grow: 1, p: 24, gap: 20] {
+        Grid #[
+            grow: 1,
+            align_self: stretch,
+            p: 24,
+            row_gap: 20,
+            col_gap: 32,
+            columns: wide ? "264 1fr" : "1fr",
+            rows: wide ? "auto 1fr auto" : "auto auto 1fr",
+        ] {
             Row #[height: 36, align: center, justify: between] {
-                Box #[a11y_hidden: true, ml: -3] { Mark(size: 32.0) }
+                Box #[a11y_hidden: true, ml: -1] { Mark(size: 28.0) }
                 SchemeButton()
             }
-            Column #[gap: 6] {
+            Column #[gap: 6, row: wide ? 3 : 2] {
                 Text(title) #[
                     typo: t.titleLg,
                     color: t.ink100,
@@ -43,7 +54,9 @@ View Example(title: Str, lead: Str, light: Int = 1, foot: Slot = none, content) 
                 Text(lead) #[typo: t.lead, color: t.ink200]
             }
             Column #[
-                grow: 1,
+                col: wide ? 2 : 1,
+                row: wide ? 1 : 3,
+                row_span: wide ? 3 : 1,
                 radius: 30,
                 smooth: 0.125,
                 bg: t.paper000.alpha(0.86),

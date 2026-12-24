@@ -406,7 +406,7 @@ pub fn list(dir: &Path) -> Vec<Found> {
 }
 
 /// The app with process id `pid` in `dir`, if it lists itself there: what
-/// `glowjar --attach <pid>` looks for.
+/// `iris --attach <pid>` looks for.
 #[must_use]
 pub fn find(dir: &Path, pid: u32) -> Option<Found> {
     list(dir).into_iter().find(|f| f.discovery.pid == pid)

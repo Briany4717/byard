@@ -159,7 +159,7 @@ def main():
     for name in ("byld.js", "live.js", "live.css"):
         shutil.copy(ROOT / "docs" / "guide" / name, out / name)
     shutil.copytree(ROOT / "assets" / "brand", out / "brand", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
-    shutil.copytree(ROOT / "assets" / "icons", out / "icons", ignore=shutil.ignore_patterns("*.py"))
+    shutil.copytree(ROOT / "assets" / "icons", out / "icons", ignore=shutil.ignore_patterns("*.swift", "*.txt", "drops"))
     for icon in ("favicon.svg", "favicon.png"):
         shutil.copy(ROOT / "docs" / "guide" / "theme" / icon, out / icon)
     (out / ".nojekyll").write_text("")

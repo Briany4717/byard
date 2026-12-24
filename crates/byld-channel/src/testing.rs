@@ -130,12 +130,12 @@ impl FakeServer {
         let left = deadline.saturating_duration_since(Instant::now());
         match self.heard.recv_timeout(left) {
             Ok(heard) => heard,
-            Err(RecvTimeoutError::Timeout) => panic!("Glowjar said nothing within {PATIENCE:?}"),
+            Err(RecvTimeoutError::Timeout) => panic!("Iris said nothing within {PATIENCE:?}"),
             Err(RecvTimeoutError::Disconnected) => panic!("the stand-in stopped"),
         }
     }
 
-    /// Waits for Glowjar's hello, which was answered already.
+    /// Waits for Iris's hello, which was answered already.
     ///
     /// # Panics
     ///
@@ -150,7 +150,7 @@ impl FakeServer {
         }
     }
 
-    /// The next request of `method` from Glowjar: its id and params.
+    /// The next request of `method` from Iris: its id and params.
     ///
     /// # Panics
     ///
@@ -174,7 +174,7 @@ impl FakeServer {
         }
     }
 
-    /// The params of the next notification of `method` from Glowjar.
+    /// The params of the next notification of `method` from Iris.
     ///
     /// # Panics
     ///
@@ -198,7 +198,7 @@ impl FakeServer {
         }
     }
 
-    /// Whether Glowjar sent a request of `method` within `wait`.
+    /// Whether Iris sent a request of `method` within `wait`.
     pub fn asked_within(&mut self, method: &str, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;
         loop {
@@ -226,7 +226,7 @@ impl FakeServer {
             .send(Message::Response(Response::new_ok(id, result)));
     }
 
-    /// Sends Glowjar the notification `method` with `params`.
+    /// Sends Iris the notification `method` with `params`.
     pub fn notify(&self, method: &str, params: impl Serialize) {
         let params = serde_json::to_value(params).unwrap_or(Value::Null);
         let _ = self.outgoing.send(Message::Notification(Notification::new(

@@ -1,0 +1,985 @@
+//! The controller Iris's views reach with `inject Iris as iris`: the one
+//! place that touches the file system, the running apps and other programs.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::buffers::{Buffers, DocInfo};
+use crate::editor::{CommandEditor, Editor};
+use crate::editor_link::view::LinkView;
+use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
+use crate::layout::{Layout, Recent, Settings, Shelf};
+use crate::live::{Live, Sessions};
+use crate::problems::{self, Problem};
+use crate::programs;
+use crate::running::{AppSource, DiscoverySource, Listing};
+use crate::runs::{Ended, Runs};
+use crate::source::{self, Source};
+use crate::tree::{self, TreeRow};
+use crate::watch::Changed;
+
+/// What a failed call tells the view: what kind of failure, and a line a
+/// person can read.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Failure {
+    /// `not_found`, `not_text`, `io`, `changed`, `editor`, `check`, `run` or
+    /// `stop`.
+    pub kind: String,
+    /// What went wrong, in a sentence.
+    pub message: String,
+}
+
+impl Failure {
+    pub(crate) fn new(kind: &str, message: impl Into<String>) -> Self {
+        Self {
+            kind: kind.to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+/// What Iris was started with, and what it needs before its first
+/// screen.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Launch {
+    /// The project to open, or the empty text for the start screen.
+    pub project: String,
+    /// The process to attach to, or 0.
+    pub attach: i64,
+    /// Iris's version.
+    pub version: String,
+    /// The inspect protocol it speaks, `1.0`.
+    pub protocol: String,
+    /// The user's settings.
+    pub settings: Settings,
+    /// The projects opened before, newest first.
+    pub recent: Vec<Recent>,
+    /// Whether shortcuts are written as on a Mac.
+    pub apple: bool,
+    /// Whether the window keeps the platform's title bar. On Linux its buttons
+    /// go with it.
+    pub framed: bool,
+}
+
+/// An open project.
+#[derive(Debug, Clone, PartialEq, byard::IntoHostValue)]
+pub struct Project {
+    /// Its name: `[project] name`, or its folder's.
+    pub name: String,
+    /// Its folder.
+    pub root: String,
+    /// Its entry file, as a tree id (`src/main.byd`), or the empty text.
+    pub entry: String,
+    /// The branch its repository has checked out, or the empty text.
+    pub branch: String,
+    /// Its files, in the order the project's tree shows them.
+    pub rows: Vec<TreeRow>,
+    /// Whether the tree was cut short at [`tree::MAX_ROWS`].
+    pub truncated: bool,
+    /// What is wrong with its `byard.toml`, or the empty text.
+    pub problem: String,
+    /// How its window was arranged when it was last open.
+    pub layout: Layout,
+}
+
+/// A run Iris started.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Started {
+    /// Its process id.
+    pub pid: i64,
+    /// The command that was run.
+    pub command: String,
+    /// The trace file it writes, or the empty text.
+    pub trace: String,
+}
+
+/// What Iris is asked to do when it starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Start {
+    /// The project to open, or the start screen.
+    pub project: Option<PathBuf>,
+    /// The process to attach to.
+    pub attach: Option<u32>,
+}
+
+/// What the controller was made with.
+struct Parts {
+    shelf: Shelf,
+    apps: Arc<dyn AppSource>,
+    /// The session with the attached app, which the calls that send to it
+    /// share with the stream that reads it.
+    sessions: Arc<Sessions>,
+    /// Where "Open in editor" goes.
+    editor: Arc<dyn Editor>,
+    start: Start,
+    /// The user's editor, through the project's language server (G16).
+    link: Option<Arc<EditorLink>>,
+    /// The attached app following the editor's cursor.
+    _following: Option<Subscription>,
+    /// The files open in Code mode (RFC-0079 §7).
+    buffers: Arc<Buffers>,
+    /// The runs Iris started.
+    runs: Arc<Runs>,
+}
+
+/// Iris's controller. Cloned for every call, so what it holds is shared.
+#[byard::byard_controller]
+#[derive(Clone)]
+pub struct Iris {
+    parts: Arc<Parts>,
+}
+
+impl Iris {
+    /// The controller for this user: its data in `data_dir`, the running
+    /// apps from the discovery directory, starting as `start` says.
+    #[must_use]
+    pub fn new(data_dir: impl Into<PathBuf>, start: Start) -> Self {
+        Self::with_source(data_dir, Arc::new(DiscoverySource::for_user()), start)
+    }
+
+    /// The controller with its data in `data_dir` and the running apps from
+    /// `apps`, starting as `start` says.
+    #[must_use]
+    pub fn with_source(
+        data_dir: impl Into<PathBuf>,
+        apps: Arc<dyn AppSource>,
+        start: Start,
+    ) -> Self {
+        Self::with_source_and_link(data_dir, apps, start, None)
+    }
+
+    /// [`with_source`](Self::with_source), in step with the user's editor
+    /// through `link` when there is one: "Open in editor" goes to it, the
+    /// project opened is the one it follows, and its cursor outlines the
+    /// element under it in the attached app.
+    #[must_use]
+    pub fn with_source_and_link(
+        data_dir: impl Into<PathBuf>,
+        apps: Arc<dyn AppSource>,
+        start: Start,
+        link: Option<Arc<EditorLink>>,
+    ) -> Self {
+        let data_dir: PathBuf = data_dir.into();
+        let command = CommandEditor::new(Shelf::at(&data_dir));
+        let sessions = Arc::new(Sessions::new());
+        let (editor, following): (Arc<dyn Editor>, _) = match &link {
+            Some(link) => {
+                sessions.keep_written();
+                let following = follow_cursor(link, &sessions);
+                (
+                    Arc::new(LinkedEditor::new(Arc::clone(link), command)),
+                    Some(following),
+                )
+            }
+            None => (Arc::new(command), None),
+        };
+        let buffers = Arc::new(Buffers::new(link.as_ref().map(Arc::clone)));
+        Self {
+            parts: Arc::new(Parts {
+                editor,
+                shelf: Shelf::at(data_dir),
+                apps,
+                sessions,
+                start,
+                link,
+                _following: following,
+                buffers,
+                runs: Arc::new(Runs::default()),
+            }),
+        }
+    }
+
+    /// The files open in Code mode, whose documents the app shares with its
+    /// `CodeEditor` and the canvas edits in place.
+    #[must_use]
+    pub fn buffers(&self) -> Arc<Buffers> {
+        Arc::clone(&self.parts.buffers)
+    }
+}
+
+#[byard::byard_controller]
+impl Iris {
+    /// What Iris was started with, its settings and its recent projects.
+    fn launch(&self) -> Launch {
+        let p = &self.parts;
+        Launch {
+            project: p
+                .start
+                .project
+                .as_deref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            attach: p.start.attach.map_or(0, i64::from),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol: byard_inspect_protocol::PROTOCOL.to_string(),
+            settings: p.shelf.settings(),
+            recent: p.shelf.recent(),
+            apple: cfg!(target_os = "macos"),
+            framed: cfg!(target_os = "linux"),
+        }
+    }
+
+    /// Opens the project at `path`: a project folder, its `byard.toml`, a
+    /// `.byd` file, or any folder. Remembers it among the recent projects.
+    // The controller macro converts only owned arguments.
+    #[allow(clippy::needless_pass_by_value)]
+    fn open_project(&self, path: String) -> Result<Project, Failure> {
+        let given = PathBuf::from(&path);
+        let path = given.canonicalize().map_err(|e| {
+            Failure::new("not_found", format!("cannot open {}: {e}", given.display()))
+        })?;
+        let (root, name, entry, problem) = describe(&path);
+        let entry_rel = entry
+            .as_deref()
+            .and_then(|e| e.strip_prefix(&root).ok())
+            .map(Path::to_path_buf);
+        let (rows, truncated) = tree::walk(&root, &name, entry_rel.as_deref())
+            .map_err(|e| Failure::new("not_found", e.to_string()))?;
+        // A project that cannot be added to the recent list still opens.
+        let _ = self.parts.shelf.remember(&name, &root);
+        if let Some(link) = &self.parts.link {
+            link.follow(&root);
+        }
+        let entry = entry_rel
+            .map(|e| {
+                e.components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_default();
+        Ok(Project {
+            layout: self.parts.shelf.layout(&root),
+            branch: branch(&root),
+            name,
+            root: root.to_string_lossy().into_owned(),
+            entry,
+            rows,
+            truncated,
+            problem,
+        })
+    }
+
+    /// The file `id` of the project at `root`, read for the editor.
+    // A controller method takes `&self` whether it needs it or not: it is how
+    // byld calls it.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    fn source(&self, root: String, id: String) -> Result<Source, Failure> {
+        let path = inside(Path::new(&root), &id)?;
+        source::read(&path).map_err(|e| match e {
+            source::SourceError::NotText | source::SourceError::TooLarge(_) => {
+                Failure::new("not_text", e.to_string())
+            }
+            source::SourceError::Unreadable(_) => Failure::new("io", e.to_string()),
+        })
+    }
+
+    /// Keeps `layout` for the project at `root`.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn save_layout(&self, root: String, layout: Layout) -> Result<(), Failure> {
+        self.parts
+            .shelf
+            .save_layout(Path::new(&root), &layout)
+            .map_err(|e| Failure::new("io", format!("cannot keep the layout: {e}")))
+    }
+
+    /// Keeps the user's settings.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn save_settings(&self, settings: Settings) -> Result<(), Failure> {
+        self.parts
+            .shelf
+            .save_settings(&settings)
+            .map_err(|e| Failure::new("io", format!("cannot keep the settings: {e}")))
+    }
+
+    /// Takes the project at `path` off the recent projects, and gives the
+    /// list that is left.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn forget_recent(&self, path: String) -> Result<Vec<Recent>, Failure> {
+        self.parts
+            .shelf
+            .forget(&path)
+            .map_err(|e| Failure::new("io", format!("cannot change the recent projects: {e}")))?;
+        Ok(self.parts.shelf.recent())
+    }
+
+    /// Opens file `id` of the project at `root` in Code mode, with the caret
+    /// at `line` and `column` (from 1): a file open already shows what was
+    /// typed in it.
+    #[allow(clippy::needless_pass_by_value)]
+    fn open_document(
+        &self,
+        root: String,
+        id: String,
+        line: i64,
+        column: i64,
+    ) -> Result<DocInfo, Failure> {
+        self.parts.buffers.open(&root, &id, line, column)
+    }
+
+    /// What the views show beside a document's text, each time a document
+    /// is read again after a change.
+    fn document_info(&self) -> impl byard::Stream<Item = DocInfo> {
+        let mut info = self.parts.buffers.info();
+        byard::feed(move |tx| async move {
+            while info.changed().await.is_ok() {
+                let now = DocInfo::clone(&info.borrow_and_update());
+                if tx.send(now).await.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Puts the caret of document `key` at `line` and `column` (from 1).
+    #[allow(clippy::needless_pass_by_value)]
+    fn reveal_in_document(&self, key: String, line: i64, column: i64) {
+        self.parts.buffers.reveal(&key, line, column);
+    }
+
+    /// Marks the matches of `query` in document `key`, and selects the one
+    /// at or after the selection.
+    #[allow(clippy::needless_pass_by_value)]
+    fn find_in(
+        &self,
+        key: String,
+        query: String,
+        case: bool,
+        words: bool,
+    ) -> crate::buffers::find::Matches {
+        let query = crate::buffers::find::Query {
+            text: &query,
+            case,
+            words,
+        };
+        self.parts.buffers.find(&key, query)
+    }
+
+    /// Selects the next match in document `key`, or the previous one.
+    #[allow(clippy::needless_pass_by_value)]
+    fn find_step(&self, key: String, forward: bool) -> crate::buffers::find::Matches {
+        self.parts.buffers.find_step(&key, forward)
+    }
+
+    /// Replaces the current match of `query` in document `key` with `with`.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn replace_match(
+        &self,
+        key: String,
+        query: String,
+        with: String,
+        case: bool,
+        words: bool,
+    ) -> crate::buffers::find::Matches {
+        let query = crate::buffers::find::Query {
+            text: &query,
+            case,
+            words,
+        };
+        self.parts.buffers.replace(&key, query, &with)
+    }
+
+    /// Replaces every match of `query` in document `key` with `with`, and
+    /// gives how many.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn replace_every(
+        &self,
+        key: String,
+        query: String,
+        with: String,
+        case: bool,
+        words: bool,
+    ) -> i64 {
+        let query = crate::buffers::find::Query {
+            text: &query,
+            case,
+            words,
+        };
+        self.parts.buffers.replace_all(&key, query, &with)
+    }
+
+    /// Takes the marks of the matches off document `key`.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn end_find(&self, key: String) {
+        self.parts.buffers.end_find(&key);
+    }
+
+    /// The selected text of document `key`, when it is on one line.
+    #[allow(clippy::needless_pass_by_value)]
+    fn selected_text(&self, key: String) -> String {
+        self.parts.buffers.selected_line_text(&key)
+    }
+
+    /// Whether the language features of the code are there: a language
+    /// server answers them.
+    fn has_language(&self) -> bool {
+        self.parts.buffers.has_language()
+    }
+
+    /// The completions at the caret of document `key`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn completions(&self, key: String) -> crate::buffers::language::Completions {
+        crate::buffers::language::Completions {
+            items: self.parts.buffers.completions(&key),
+        }
+    }
+
+    /// Puts `insert` in document `key` in place of the word before its
+    /// caret.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn complete(&self, key: String, insert: String) {
+        self.parts.buffers.complete(&key, &insert);
+    }
+
+    /// What the language server says of the code at `line` and `column`
+    /// (from 1) of document `key`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn hover_at(&self, key: String, line: i64, column: i64) -> String {
+        self.parts.buffers.hover(&key, line, column)
+    }
+
+    /// Where the name at `line` and `column` (from 1) of document `key` is
+    /// declared.
+    #[allow(clippy::needless_pass_by_value)]
+    fn definition_at(
+        &self,
+        key: String,
+        line: i64,
+        column: i64,
+    ) -> crate::buffers::language::CodePlace {
+        self.parts.buffers.definition(&key, line, column)
+    }
+
+    /// The signature of the call the caret of document `key` is in.
+    #[allow(clippy::needless_pass_by_value)]
+    fn signature_at(&self, key: String) -> crate::buffers::language::Signature {
+        self.parts.buffers.signature(&key)
+    }
+
+    /// Formats document `key`. False when nothing changed or no language
+    /// server answers.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn format_document(&self, key: String) -> bool {
+        self.parts.buffers.format(&key)
+    }
+
+    /// Writes document `key` to its file. False when the user's editor owns
+    /// it and saves it there.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn save_document(&self, key: String) -> Result<bool, Failure> {
+        self.parts.buffers.save(&key)
+    }
+
+    /// Writes document `key` over what its file says, whatever that is.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn overwrite_document(&self, key: String) -> Result<bool, Failure> {
+        self.parts.buffers.overwrite(&key)
+    }
+
+    /// Puts what its file says in document `key`, as a step undo takes back.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn reload_document(&self, key: String) -> Result<(), Failure> {
+        self.parts.buffers.reload(&key)
+    }
+
+    /// What changes in the project at `root` behind Iris.
+    fn project_changes(&self, root: String) -> impl byard::Stream<Item = Changed> {
+        crate::watch::changes(PathBuf::from(root), Arc::clone(&self.parts.buffers))
+    }
+
+    /// Writes every modified document of the project at `root`, and gives
+    /// how many were written.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn save_documents(&self, root: String) -> Result<i64, Failure> {
+        self.parts
+            .buffers
+            .save_all(&root)
+            .map(|n| i64::try_from(n).unwrap_or(i64::MAX))
+    }
+
+    /// Closes the document of file `id` of the project at `root`, saved
+    /// first when it is modified.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn close_document(&self, root: String, id: String) -> Result<(), Failure> {
+        let key = Buffers::key_in(&root, &id)?;
+        self.parts.buffers.close(&key)
+    }
+
+    /// Closes every document of the project at `root`, those modified saved.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn close_documents(&self, root: String) -> Result<(), Failure> {
+        self.parts.buffers.close_all(&root)
+    }
+
+    /// The running apps, now and each time they change.
+    fn running_apps(&self) -> impl byard::Stream<Item = Listing> {
+        crate::running::listings(Arc::clone(&self.parts.apps))
+    }
+
+    /// Attaches to the running app `key` and streams what the Live tool
+    /// window shows of it: its window, version and element tree, each time
+    /// they change. Detaching is dropping the stream (the view that reads it
+    /// goes away), which ends the session.
+    #[byard(latest)]
+    fn attach_app(&self, key: String) -> impl byard::Stream<Item = Live> {
+        crate::live::stream(
+            Arc::clone(&self.parts.apps),
+            Arc::clone(&self.parts.sessions),
+            key,
+        )
+    }
+
+    /// Inspects the element `handle` of the attached app `key`: its layout
+    /// and style come in the session's stream, and the app outlines it, its
+    /// padding and gaps tinted when `layout`. Handle 0 stops inspecting.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn inspect_element(&self, key: String, handle: i64, layout: bool) -> Result<(), Failure> {
+        let handle = u32::try_from(handle)
+            .map_err(|_| Failure::new("inspect", format!("{handle} is not an element")))?;
+        self.parts
+            .sessions
+            .inspect(&key, handle, layout)
+            .map_err(|e| Failure::new("inspect", e))?;
+        // The element is shown in the connected editor, which keeps the
+        // focus where it is.
+        if let (Some(link), Some((file, start, end))) =
+            (&self.parts.link, self.parts.sessions.written_of(handle))
+        {
+            if let Some(root) = link.project() {
+                let _ = link.reveal(&root.join(file), start, end, false, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// The user's editor as the window shows it, and what it asks of the
+    /// window, each time either changes.
+    fn editor_link(&self) -> impl byard::Stream<Item = LinkView> {
+        crate::editor_link::view::stream(self.parts.link.as_ref().map(Arc::clone))
+    }
+
+    /// Turns picking in the attached app's window on or off.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn pick(&self, key: String, on: bool) -> Result<(), Failure> {
+        self.parts
+            .sessions
+            .send(&key, |id| byard_inspect_protocol::ClientMessage::Pick {
+                id,
+                on,
+            })
+            .map(|_| ())
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Watches the state of view instance `inst` of the attached app `key`:
+    /// it comes in the session's stream.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn watch_state(&self, key: String, inst: i64) -> Result<(), Failure> {
+        let inst = u32::try_from(inst)
+            .map_err(|_| Failure::new("inspect", format!("{inst} is not a view instance")))?;
+        self.parts
+            .sessions
+            .watch_state(&key, inst)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Writes `text` to the `var` `name` of view instance `inst` of the
+    /// attached app `key`: as JSON when it reads as JSON (`5`, `true`,
+    /// `"text"`, `[1, 2]`), else as the text itself. Whether the app took it
+    /// comes in the session's stream.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn write_var(&self, key: String, inst: i64, name: String, text: String) -> Result<(), Failure> {
+        let instance = u32::try_from(inst)
+            .map_err(|_| Failure::new("inspect", format!("{inst} is not a view instance")))?;
+        let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
+        self.parts
+            .sessions
+            .send(&key, |id| byard_inspect_protocol::ClientMessage::WriteVar {
+                id,
+                instance,
+                name,
+                value,
+            })
+            .map(|_| ())
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Turns the attached app `key`'s call log on or off.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn watch_calls(&self, key: String, on: bool) -> Result<(), Failure> {
+        let what = byard_inspect_protocol::Watch::Calls;
+        self.parts
+            .sessions
+            .send(&key, |id| {
+                if on {
+                    byard_inspect_protocol::ClientMessage::Watch {
+                        id,
+                        what,
+                        key: None,
+                    }
+                } else {
+                    byard_inspect_protocol::ClientMessage::Unwatch {
+                        id,
+                        what,
+                        key: None,
+                    }
+                }
+            })
+            .map(|_| ())
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Turns the attached app `key`'s telemetry on or off: its frames,
+    /// reloads, faults and memory pressure come in the session's stream.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn watch_telemetry(&self, key: String, on: bool) -> Result<(), Failure> {
+        crate::live::telemetry::watch(&self.parts.sessions, &key, on)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Starts or stops the attached app `key`'s trace; the file it writes
+    /// comes in the session's stream.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn trace(&self, key: String, on: bool) -> Result<(), Failure> {
+        crate::live::telemetry::trace(&self.parts.sessions, &key, on)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// The attached app `key`'s Frames pane with its chart ending `back`
+    /// seconds before now.
+    #[allow(clippy::needless_pass_by_value)]
+    fn telemetry_at(
+        &self,
+        key: String,
+        back: i64,
+    ) -> Result<crate::live::telemetry::LiveTelemetry, Failure> {
+        crate::live::telemetry::view_at(&self.parts.sessions, &key, back)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Opens the attached app `key`'s trace at `path` with the system's
+    /// handler for it, and says what it ran.
+    #[allow(clippy::needless_pass_by_value)]
+    fn open_trace(&self, key: String, path: String) -> Result<String, Failure> {
+        crate::live::telemetry::open(&self.parts.sessions, &key, &path)
+            .map_err(|e| Failure::new("open", e))
+    }
+
+    /// Opens byte `start` of the file `path` of the project at `root` (or of
+    /// one of its packages, when not `editable`) in the user's editor, and
+    /// says what it ran.
+    #[allow(clippy::needless_pass_by_value)]
+    fn reveal(
+        &self,
+        root: String,
+        path: String,
+        editable: bool,
+        start: i64,
+    ) -> Result<String, Failure> {
+        let mut sources = crate::live::sources::Sources::new(Path::new(&root));
+        let file = sources
+            .locate(&path, editable)
+            .ok_or_else(|| Failure::new("not_found", format!("cannot find {path}")))?;
+        let at = u32::try_from(start).unwrap_or(0);
+        let (line, column) = sources.position(&path, editable, at).unwrap_or((1, 1));
+        self.parts
+            .editor
+            .reveal(&file, line, column)
+            .map_err(|e| Failure::new("editor", e))
+    }
+
+    /// What `byard check` says about the project at `root`.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    fn problems(&self, root: String) -> Result<Vec<Problem>, Failure> {
+        problems::check(Path::new(&root)).map_err(|e| Failure::new("check", e))
+    }
+
+    /// Starts the project at `root` with `byard dev`, and gives its process
+    /// id. With `trace`, the run writes a trace of every frame to a file in
+    /// Iris's data folder, and the answer says where.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn run_app(&self, root: String, trace: bool) -> Result<Started, Failure> {
+        let root = PathBuf::from(&root);
+        let trace_file = trace.then(|| self.parts.shelf.trace_file(&root));
+        if let Some(parent) = trace_file.as_deref().and_then(Path::parent) {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                Failure::new("run", format!("cannot make {}: {e}", parent.display()))
+            })?;
+        }
+        let argv = dev_argv(&root, trace_file.as_deref());
+        // What is shown is the command as a person would write it.
+        let program = programs::find("byard").ok_or_else(|| {
+            Failure::new(
+                "run",
+                "`byard` is not installed: `cargo install byard` gets it",
+            )
+        })?;
+        let child = self
+            .parts
+            .runs
+            .start(&program, &argv[1..], &root)
+            .map_err(|e| Failure::new("run", e))?;
+        Ok(Started {
+            pid: i64::from(child),
+            command: argv.join(" "),
+            trace: trace_file
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Waits for the run `pid`, which Iris started, to end, and says how it
+    /// did: a program that does not compile ends before it is an app.
+    #[byard(read)]
+    async fn run_ended(&self, pid: i64) -> Ended {
+        match u32::try_from(pid) {
+            Ok(pid) => self.parts.runs.ended(pid).await,
+            Err(_) => Ended::default(),
+        }
+    }
+
+    /// Asks the running app `pid` to stop. Only an app that is listed as
+    /// running, or a run of Iris's that is going, is asked, so a stale id
+    /// never reaches another process.
+    #[byard(complete)]
+    fn stop_app(&self, pid: i64) -> Result<(), Failure> {
+        let listed = self.parts.apps.list();
+        let pid = u32::try_from(pid)
+            .ok()
+            .filter(|pid| {
+                self.parts.runs.is_going(*pid)
+                    || listed.apps.iter().any(|a| a.pid == i64::from(*pid))
+            })
+            .ok_or_else(|| Failure::new("stop", format!("no running app has process {pid}")))?;
+        terminate(pid).map_err(|e| Failure::new("stop", e))
+    }
+
+    /// Opens the file `id` of the project at `root` in the user's editor, at
+    /// `line` and `column` (from 1), and says what it ran.
+    #[allow(clippy::needless_pass_by_value)]
+    fn open_in_editor(
+        &self,
+        root: String,
+        id: String,
+        line: i64,
+        column: i64,
+    ) -> Result<String, Failure> {
+        let path = inside(Path::new(&root), &id)?;
+        let at = |n: i64| u32::try_from(n.max(1)).unwrap_or(u32::MAX);
+        self.parts
+            .editor
+            .reveal(&path, at(line), at(column))
+            .map_err(|e| Failure::new("editor", e))
+    }
+}
+
+/// Has the editor's cursor outline the element written under it in the
+/// attached app.
+fn follow_cursor(link: &Arc<EditorLink>, sessions: &Arc<Sessions>) -> Subscription {
+    let weak_link = Arc::downgrade(link);
+    let sessions = Arc::downgrade(sessions);
+    link.subscribe(Arc::new(move |heard| {
+        let Heard::Cursor { path, offset, .. } = heard else {
+            return;
+        };
+        let (Some(link), Some(sessions)) = (weak_link.upgrade(), sessions.upgrade()) else {
+            return;
+        };
+        let file = link
+            .project()
+            .and_then(|root| crate::editor_link::canvas::id_in(&root, path));
+        if let Some(file) = file {
+            sessions.outline_written_at(&file, *offset);
+        }
+    }))
+}
+
+/// `byard dev` for the project at `root`, writing a trace to `trace` when
+/// there is one.
+#[must_use]
+pub fn dev_argv(root: &Path, trace: Option<&Path>) -> Vec<String> {
+    let mut argv = vec!["byard".to_string(), "dev".to_string()];
+    if let Some(trace) = trace {
+        argv.push("--trace".to_string());
+        argv.push(trace.to_string_lossy().into_owned());
+    }
+    argv.push(root.to_string_lossy().into_owned());
+    argv
+}
+
+/// Starts `argv` with no shell and nothing on its standard streams, and
+/// gives its process id. The child is waited for on a thread of its own, so
+/// one that ends leaves no zombie and keeps nothing waiting.
+pub(crate) fn spawn(argv: &[String]) -> Result<u32, String> {
+    let Some((program, rest)) = argv.split_first() else {
+        return Err("there is no command to run".to_string());
+    };
+    let mut child = std::process::Command::new(program)
+        .args(rest)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
+/// Asks process `pid` to end, as closing its window would.
+#[cfg(unix)]
+fn terminate(pid: u32) -> Result<(), String> {
+    let id = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| format!("{pid} is not a process id"))?;
+    rustix::process::kill_process(id, rustix::process::Signal::TERM)
+        .map_err(|e| format!("cannot stop process {pid}: {e}"))
+}
+
+/// Without signals, Iris cannot ask another process to end.
+#[cfg(not(unix))]
+fn terminate(pid: u32) -> Result<(), String> {
+    Err(format!(
+        "stopping process {pid} from Iris needs signals, which this system does not have"
+    ))
+}
+
+/// The folder, name, entry file and manifest problem of the project at
+/// `path`. A folder without a `byard.toml` opens as a plain folder.
+pub(crate) fn describe(path: &Path) -> (PathBuf, String, Option<PathBuf>, String) {
+    let folder_name = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project")
+            .to_string()
+    };
+    match byard_project::manifest::Manifest::discover(Some(path)) {
+        Ok(m) => (m.project_root, m.name, Some(m.entry), String::new()),
+        Err(e) => {
+            let root = if path.is_dir() {
+                path.to_path_buf()
+            } else {
+                path.parent()
+                    .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
+            };
+            let problem = match e {
+                byard_project::ProjectError::NoManifest { .. } => String::new(),
+                other => other.to_string(),
+            };
+            let name = folder_name(&root);
+            (root, name, None, problem)
+        }
+    }
+}
+
+/// The path of tree id `id` under `root`, refusing an id that would leave
+/// it (`..`, an absolute path): the view names files by id, and an id is
+/// never a way out of the project.
+pub(crate) fn inside(root: &Path, id: &str) -> Result<PathBuf, Failure> {
+    let file = id.split('#').next().unwrap_or(id);
+    let mut path = root.to_path_buf();
+    for part in file.split('/') {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains('\\')
+            || part.contains(':')
+        {
+            return Err(Failure::new(
+                "not_found",
+                format!("`{id}` is not a file of the project"),
+            ));
+        }
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// The command that opens `file` at `line` and `column`: `template` with
+/// `{file}`, `{line}` and `{column}` filled in, split at spaces and run
+/// without a shell, or the system's opener when the template is empty.
+#[must_use]
+pub fn editor_argv(template: &str, file: &Path, line: i64, column: i64) -> Vec<String> {
+    let file = file.to_string_lossy();
+    if template.trim().is_empty() {
+        let opener: &[&str] = if cfg!(target_os = "macos") {
+            &["open"]
+        } else if cfg!(windows) {
+            &["explorer"]
+        } else {
+            &["xdg-open"]
+        };
+        return opener
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(std::iter::once(file.into_owned()))
+            .collect();
+    }
+    template
+        .split_whitespace()
+        .map(|word| {
+            word.replace("{file}", &file)
+                .replace("{line}", &line.to_string())
+                .replace("{column}", &column.to_string())
+        })
+        .collect()
+}
+
+/// The folder of the repository holding `root`, where its `HEAD` is.
+pub(crate) fn git_folder(root: &Path) -> Option<PathBuf> {
+    let git = root
+        .ancestors()
+        .map(|d| d.join(".git"))
+        .find(|g| g.exists())?;
+    if !git.is_file() {
+        return Some(git);
+    }
+    // A worktree's `.git` is a file naming the real directory.
+    let text = std::fs::read_to_string(&git).ok()?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    Some(git.parent()?.join(target))
+}
+
+/// The branch the repository holding `root` has checked out: its name, the
+/// first seven characters of the commit when none is, or the empty text
+/// outside a repository. Read from `HEAD`, without running `git`.
+#[must_use]
+pub fn branch(root: &Path) -> String {
+    let Some(dir) = git_folder(root) else {
+        return String::new();
+    };
+    let Ok(head) = std::fs::read_to_string(dir.join("HEAD")) else {
+        return String::new();
+    };
+    let head = head.trim();
+    head.strip_prefix("ref: refs/heads/")
+        .map_or_else(|| head.chars().take(7).collect(), str::to_string)
+}
+
+#[cfg(test)]
+mod tests;

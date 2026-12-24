@@ -9,7 +9,7 @@ homepage.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
-# The server (`byard-inspect`) and every client (Glowjar, tests, scripts)
+# The server (`byard-inspect`) and every client (Iris, tests, scripts)
 # depend on this crate, so a client never links the server.
 [dependencies]
 serde      = { workspace = true }

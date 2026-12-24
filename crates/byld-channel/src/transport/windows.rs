@@ -31,7 +31,7 @@ use super::{failed, sddl};
 
 /// A connection the server accepted.
 pub type ServerStream = NamedPipeServer;
-/// A connection Glowjar opened.
+/// A connection Iris opened.
 pub type ClientStream = NamedPipeClient;
 
 /// A security descriptor made from SDDL, freed when dropped, and the

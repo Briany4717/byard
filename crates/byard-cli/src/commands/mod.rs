@@ -11,7 +11,7 @@ pub mod explain;
 pub mod fix;
 pub mod fmt;
 pub mod get;
-pub mod jar;
+pub mod iris;
 pub mod new;
 pub mod publish;
 pub mod run;

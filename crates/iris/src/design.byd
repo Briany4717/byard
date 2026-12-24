@@ -1,0 +1,632 @@
+// The canvas (RFC-0077 §7, RFC-0078): the previews of the file in focus, by
+// view, each in the variants the canvas is set to, drawn by Iris's preview
+// thread into the `PreviewCanvas` elements. What adds to them and what looks
+// at them float at its foot.
+
+View DesignCanvas() {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    var width: Float = 0.0
+
+    // The width a preview has, inside the margins.
+    let room = width - 56.0
+    let pinned = board.cells.filter(c => c.group == "pinned")
+    let drawn = board.cells.filter(c => c.group != "pinned")
+    let views = drawn.map(c => c.view).unique()
+    let any = board.cells.len > 0
+
+    let ask = () => {
+        if desk.root != "" && desk.active != "" {
+            designer.show(
+                desk.root,
+                desk.active,
+                board.sizes,
+                board.schemes,
+                board.matrix,
+                board.pinned,
+            )
+                err e => { act.notify(e.message, "error") }
+        }
+    }
+
+    on mount => {
+        ask()
+        designer.canvas()
+        each reply => {
+            let s = reply as CanvasState
+            board.cells = s.cells
+            board.file = s.file
+            board.problem = s.problem
+            board.problemLine = s.problemLine
+        }
+        designer.inspector()
+        each reply => {
+            let s = reply as Inspected
+            // The caret follows the selection, so the tree, the status line
+            // and the code beside the canvas show where it is written; a
+            // selection the editor's cursor made leaves it at the cursor.
+            if s.selected
+                && !s.byEditor
+                && s.version != (board.inspected?.version ?? -1)
+                && s.file == desk.active {
+                    desk.caretLine = s.line
+                    desk.caretColumn = s.column
+                }
+            // A double click enters the view the element is drawn in: its
+            // file opens on the canvas, and the trail leads back.
+            if s.entered > board.entered {
+                board.entered = s.entered
+                if s.enter != "" && s.enterFile != "" {
+                    board.trail = board.trail.push({
+                        file: desk.active,
+                        view: baseName(desk.active),
+                        cell: s.cell,
+                        key: s.key,
+                    })
+                    act.openAt(s.enterFile, 1, 1)
+                }
+            }
+            board.inspected = s
+        }
+    }
+    on change(desk.active, board.sizes, board.schemes, board.matrix, board.pinned) => ask()
+
+    // The file's members with no visual form, read again with each change.
+    let readCode = () => {
+        if desk.root != "" && desk.active != "" && desk.language == "byld" {
+            designer.code(desk.root, desk.active)
+                ok lines => { board.code = lines }
+                err e => { board.code = [] }
+        } else {
+            board.code = []
+        }
+    }
+    on mount => readCode()
+    on change(desk.active, board.cells) => readCode()
+
+    shortcut "escape" => {
+        if board.live != "" {
+            board.live = ""
+        } else if (board.inspected?.placing ?? "") != "" {
+            designer.pick("", "")
+                err e => { act.notify(e.message, "error") }
+        } else {
+            designer.clearSelection()
+                err e => { act.notify(e.message, "error") }
+        }
+    }
+
+    // Duplicate on its key, as a design tool has it. Delete, copy and paste
+    // are the keys a focused text field takes, so the element's menu does
+    // those. A preview in use takes its own keys, so this waits while one is.
+    let selection = () => board.live == "" && (board.inspected?.selected ?? false)
+    shortcut "mod+d" => {
+        if selection() {
+            designer.duplicate(desk.root)
+                err e => { act.notify(e.message, "error") }
+        }
+    }
+
+    Clip #[a11y_role: group, a11y_label: "Design canvas"] {
+        on measure => { width = it.w }
+
+        // Each layer holds what floats at one place over the canvas.
+        ZStack #[grow: 1, align_self: stretch, alignment: bottom] {
+            ZStack #[grow: 1, align_self: stretch, alignment: bottom_end] {
+                ZStack #[grow: 1, align_self: stretch, alignment: bottom_start] {
+                    ZStack #[grow: 1, align_self: stretch, alignment: top_start] {
+                        when views.len == 0 && pinned.len == 0 {
+                            Nothing(
+                                title: board.problem == ""
+                                    ? "This file has no view"
+                                    : "The previews are not drawn",
+                                detail: board.problem == ""
+                                    ? "What a view draws is shown here, and one with no preview is drawn with values made up for it."
+                                    : "They are as soon as what is said above is put right.",
+                            ) #[grow: 1, align_self: stretch]
+                        } else {
+                            ScrollView #[axis: both, grow: 1, align_self: stretch] {
+                                Column #[
+                                    p: (top: (board.trail.len > 0 || board.problem != "") ? 52 : 4,
+                                        horizontal: 28, bottom: 96),
+                                    gap: 28,
+                                ] {
+                                    when pinned.len > 0 {
+                                        PreviewGroup(title: "Pinned", cells: pinned, room: room)
+                                    }
+                                    for view in views key view {
+                                        PreviewGroup(
+                                            title: view,
+                                            cells: drawn.filter(c => c.view == view),
+                                            room: room,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        when board.problem != "" {
+                            DrawProblem(kept: views.len > 0) #[
+                                m: (top: 4, left: 16),
+                                max_width: width - 32,
+                            ]
+                        } else when board.trail.len > 0 {
+                            Trail() #[m: (top: 4, left: 16)]
+                        }
+                    }
+                    when any { AddBar(small: width < 770) #[m: 16] }
+                }
+                when any { LookBar(small: width < 520) #[m: 16] }
+            }
+            when let state = board.inspected {
+                Placing(state: state) #[mb: 72, max_width: (width - 32).min(640)]
+            }
+        }
+    }
+}
+
+// Why the file cannot be drawn as it is now. The previews drawn before are
+// `kept`, if there are any.
+View DrawProblem(kept: Bool) {
+    inject Theme as t
+    inject Board as board
+
+    Row #[
+        a11y_role: alert,
+        min_height: 40,
+        p: (horizontal: 14, vertical: 8),
+        gap: 10,
+        radius: 20,
+        align: center,
+        bg: t.surface3,
+    ] {
+        VectorIcon(icon("problems")) #[size: 18, color: t.bad, shrink: 0, a11y_hidden: true]
+        Column #[shrink: 1, min_width: 0, gap: 2] {
+            Text(board.problem) #[typo: t.ui, color: t.ink]
+            when kept {
+                Text("The previews show the last version that worked.") #[
+                    typo: t.note,
+                    color: t.ink3,
+                ]
+            }
+        }
+    }
+}
+
+fn percent(zoom: Float) -> Str => "{(zoom * 100.0).round()}%"
+
+fn sizeLabel(preset: Str) -> Str => match preset {
+    "own" => "Its own size",
+    "compact" => "Compact, three quarters wide",
+    "wide" => "Wide, half as wide again",
+    "phone" => "Phone, 390 by 844",
+    "tablet" => "Tablet, 820 by 1180",
+    "desktop" => "Desktop, 1280 by 800",
+    else => preset,
+}
+
+// How wide the widest variant of preview `address` is.
+fn widest(cells: List<PreviewCell>, address: Str) -> Float =>
+    cells.filter(c => c.address == address).reduce(1, (w, c) => w.max(c.width)).toFloat()
+
+// The previews of one view, side by side while they fit. The variants of a
+// preview are drawn at one scale, so that their sizes can be compared.
+View PreviewGroup(title: Str, cells: List<PreviewCell>, room: Float) {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    let first = cells.get(0)
+    let madeUp = cells.all(c => c.madeUp)
+
+    Column #[gap: 10, a11y_role: group, a11y_label: title] {
+        Row #[height: 28, gap: 8, align: center] {
+            Text(title) #[typo: t.leadStrong, color: t.ink, wrap: false]
+            when madeUp {
+                Text("drawn with values made up for it") #[
+                    typo: t.note,
+                    color: t.ink3,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                when (first?.madeUpSource ?? "") != "" {
+                    Action(
+                        label: "Write preview",
+                        look: "bare",
+                        height: 28,
+                        on_tap: {
+                            designer.writePreview(desk.root, desk.active, title)
+                                ok written => {
+                                    act.notify(
+                                        "A preview of {title} was written to {baseName(desk.active)}.",
+                                        "info",
+                                    )
+                                }
+                                err e => { act.notify(e.message, "error") }
+                        },
+                    )
+                }
+            }
+        }
+        Row #[wrap: true, gap: 24, row_gap: 20, align: start] {
+            for cell in cells key cell.id {
+                PreviewCellView(
+                    cell: cell,
+                    fit: board.fitted
+                        ? (room / widest(cells, cell.address)).max(0.25).min(1.0)
+                        : 1.0,
+                )
+            }
+        }
+    }
+}
+
+// How much of a preview was not run, and how much does not fit in it.
+View CellFaults(cell: PreviewCell) {
+    inject Theme as t
+
+    when cell.notRun.len > 0 {
+        Text("{cell.notRun.len} not run") #[typo: t.note, color: t.care, wrap: false]
+    }
+    when cell.overflows.len > 0 {
+        Row #[
+            gap: 4,
+            align: center,
+            a11y_role: group,
+            a11y_label: cell.overflows.map(o => o.note).join(". "),
+        ] {
+            VectorIcon(icon("warning")) #[size: 14, color: t.care, a11y_hidden: true]
+            Text(cell.overflows.len == 1 ? "Does not fit" : "{cell.overflows.len} do not fit") #[
+                typo: t.note,
+                color: t.care,
+                wrap: false,
+            ]
+        }
+    }
+}
+
+// One preview at one variant: its name and size, what is wrong with it, and,
+// for the hand that is over it, what can be done with it.
+View PreviewCellView(cell: PreviewCell, fit: Float) {
+    inject Theme as t
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    let live = board.live == cell.id
+    let zoom = board.zoom * fit
+    let w = cell.width.toFloat() * zoom
+    let h = cell.height.toFloat() * zoom
+    let broken = cell.fault != "" || cell.stopped != ""
+    let pinned = board.pinned.contains(cell.address)
+    let matrix = board.matrix == cell.address
+    let faults = cell.notRun.len > 0 || cell.overflows.len > 0
+    let roomy = w >= 260.0
+    // What can be done with it is seen by the hand, or the keys, that are at
+    // it; what is on is always seen.
+    var near = false
+    let quiet = near ? none : t.ink2.alpha(0.0)
+
+    Column #[
+        gap: 6,
+        a11y_role: group,
+        a11y_label: "{cell.address}, {cell.label}",
+        pointer_enter => near = true,
+        pointer_exit => near = false,
+        focus_in => near = true,
+        focus_out => near = false,
+    ] {
+        Row #[height: 24, gap: 8, align: center, width: w.max(176)] {
+            Text(cell.name) #[
+                typo: t.noteStrong,
+                color: t.ink2,
+                shrink: 1,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+            when roomy {
+                Text(cell.label) #[
+                    typo: t.note,
+                    color: t.ink3,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                when fit < 1.0 {
+                    Text("at {percent(zoom)}") #[typo: t.note, color: t.ink3, wrap: false]
+                }
+                CellFaults(cell: cell)
+            }
+            Spacer
+            Row #[gap: 0, align: center, shrink: 0] {
+                when !cell.madeUp {
+                    IconButton(
+                        name: "matrix",
+                        label: matrix ? "Show the canvas's variants" : "Show every variant",
+                        size: 24,
+                        glyph: 16,
+                        on: matrix,
+                        tint: matrix ? none : quiet,
+                        on_tap: { board.matrix = matrix ? "" : cell.address },
+                    )
+                    IconButton(
+                        name: "pin",
+                        label: pinned ? "Unpin" : "Pin",
+                        size: 24,
+                        glyph: 16,
+                        on: pinned,
+                        tint: pinned ? none : quiet,
+                        on_tap: {
+                            board.pinned = pinned
+                                ? board.pinned.filter(a => a != cell.address)
+                                : board.pinned.push(cell.address)
+                        },
+                    )
+                }
+                IconButton(
+                    name: live ? "stop" : "play",
+                    label: live ? "Stop using the preview" : "Use the preview",
+                    size: 24,
+                    glyph: 16,
+                    on: live,
+                    tint: live ? none : quiet,
+                    enabled: !broken,
+                    on_tap: { board.live = live ? "" : cell.id },
+                )
+            }
+        }
+        when !roomy && faults {
+            Row #[gap: 8] { CellFaults(cell: cell) }
+        }
+        ZStack #[
+            width: w,
+            height: h,
+            radius: 8,
+            bg: cell.dark ? 0x1C1B1F : 0xFFFFFF,
+            alignment: top_start,
+        ] {
+            PreviewCanvas #[
+                cell: cell.id,
+                zoom: zoom,
+                live: live,
+                focusable: live,
+                width: w,
+                height: h,
+                opacity: board.problem != "" ? 0.45 : 1.0,
+            ]
+            // A preview is drawn square: what is outside its round corners is
+            // covered with the sheet.
+            Box #[
+                width: w + 12,
+                height: h + 12,
+                translate: (-6, -6),
+                radius: 14,
+                border: t.sheet,
+                border_width: 6,
+                interactive: false,
+            ] {}
+            Box #[
+                width: w,
+                height: h,
+                radius: 8,
+                border: live ? t.azure : t.line,
+                border_width: live ? 2 : 1,
+                interactive: false,
+            ] {}
+            when board.overflowMarks && cell.overflows.len > 0 {
+                OverflowLayer(cell: cell, zoom: zoom)
+            }
+            when let inspected = board.inspected {
+                when inspected.cell == cell.id && !live {
+                    SelectionLayer(state: inspected, zoom: zoom)
+                }
+                when inspected.aimCell == cell.id && !live {
+                    AimLayer(state: inspected, zoom: zoom)
+                }
+                when inspected.branchCell == cell.id && !live {
+                    WhenLayer(state: inspected, zoom: zoom)
+                }
+            }
+            when broken {
+                Column #[
+                    width: w,
+                    height: h,
+                    p: 14,
+                    gap: 6,
+                    radius: 8,
+                    bg: t.sheet.alpha(0.94),
+                    justify: center,
+                ] {
+                    Text(
+                        cell.stopped != ""
+                            ? "This preview stopped"
+                            : (cell.madeUp
+                                    ? "No values could be made up"
+                                    : "This preview has a fault"),
+                    ) #[typo: t.heading, color: t.bad]
+                    Text(cell.stopped != "" ? cell.stopped : cell.fault) #[
+                        typo: t.note,
+                        color: t.ink2,
+                    ]
+                    when cell.stopped != "" {
+                        Action(
+                            label: "Start it again",
+                            name: "refresh",
+                            height: 30,
+                            on_tap: {
+                                designer.restart(cell.id)
+                                    err e => { act.notify(e.message, "error") }
+                            },
+                        ) #[mt: 6]
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A bar that floats over the canvas, of glass.
+View FloatBar(label: Str, content) {
+    inject Theme as t
+
+    Row #[
+        height: 44,
+        p: (horizontal: 6),
+        gap: 2,
+        radius: 22,
+        align: center,
+        shrink: 0,
+        blur: 18,
+        backdrop_tint: t.surface2.alpha(0.82),
+        border: t.over.alpha(0.16),
+        border_width: 1,
+        shadow: (y: 10, blur: 28, spread: -12, color: t.shade.alpha(t.dark ? 0.6 : 0.25)),
+        a11y_role: toolbar,
+        a11y_label: label,
+    ] {
+        content
+    }
+}
+
+// A button of a floating bar: words, and an icon before or after them.
+View FloatButton(
+    label: Str,
+    says: Str = "",
+    name: Str = "",
+    after: Str = "",
+    on: Bool = false,
+    on_tap: Fn() = {},
+) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: button,
+        a11y_label: says == "" ? label : says,
+        a11y_selected: on,
+        height: 32,
+        p: (horizontal: 10),
+        gap: 6,
+        radius: 16,
+        align: center,
+        bg: on ? t.over.alpha(0.24) : t.over.alpha(0.0),
+        cursor: pointer,
+        tap => on_tap(),
+    ] as button {
+        on hover { bg: t.over.alpha(on ? 0.28 : 0.14) }
+        when name != "" {
+            Icon(name: name, color: on ? t.ink : t.ink2, size: 16, lit: on)
+        }
+        when label != "" {
+            Text(label) #[typo: t.uiStrong, color: on ? t.ink : t.ink2, wrap: false] {
+                on button.hover { color: t.ink }
+            }
+        }
+        when after != "" {
+            VectorIcon(icon(after)) #[size: 14, color: t.ink3, a11y_hidden: true]
+        }
+    }
+}
+
+View FloatLine() {
+    inject Theme as t
+
+    Box #[width: 1, height: 20, mx: 4, bg: t.over.alpha(0.22)] {}
+}
+
+// How the previews are looked at: the schemes and sizes they are drawn in,
+// what does not fit, and the zoom.
+View LookBar(small: Bool) {
+    inject Theme as t
+    inject Board as board
+
+    var sizes = false
+    let light = board.schemes == "light" || board.schemes == "both"
+    let dark = board.schemes == "dark" || board.schemes == "both"
+    let flip = (light: Bool, dark: Bool) => {
+        board.schemes = light && dark ? "both" : (light ? "light" : (dark ? "dark" : "own"))
+    }
+    let setZoom = (z: Float) => { board.zoom = z.max(0.25).min(4.0) }
+
+    FloatBar(label: "Previews") {
+        FloatButton(
+            label: "Light",
+            says: "Draw them light",
+            on: light,
+            on_tap: { flip(!light, dark) },
+        )
+        FloatButton(label: "Dark", says: "Draw them dark", on: dark, on_tap: { flip(light, !dark) })
+        IconButton(
+            name: "device",
+            label: "Sizes",
+            on: (sizes || board.sizes != "own"),
+            on_tap: { sizes = !sizes },
+        ) as sizesButton
+        when !small {
+            IconButton(
+                name: "problems",
+                label: board.overflowMarks ? "Hide what does not fit" : "Mark what does not fit",
+                on: board.overflowMarks,
+                on_tap: { board.overflowMarks = !board.overflowMarks },
+            )
+            FloatLine()
+            IconButton(
+                name: "zoom-out",
+                label: "Zoom out",
+                on_tap: { setZoom(board.zoom / 1.25) },
+            )
+            Box #[
+                a11y_role: button,
+                a11y_label: board.fitted && board.zoom == 1.0 ? "Actual size" : "Zoom to fit",
+                width: 48,
+                height: 32,
+                radius: 16,
+                align: center,
+                justify: center,
+                bg: t.over.alpha(0.0),
+                cursor: pointer,
+                tap => {
+                    board.fitted = !(board.fitted && board.zoom == 1.0)
+                    board.zoom = 1.0
+                },
+            ] {
+                on hover { bg: t.over.alpha(0.14) }
+                Text(board.fitted && board.zoom == 1.0 ? "Fit" : percent(board.zoom)) #[
+                    typo: t.uiStrong,
+                    color: t.ink2,
+                    wrap: false,
+                ]
+            }
+            IconButton(name: "zoom-in", label: "Zoom in", on_tap: { setZoom(board.zoom * 1.25) })
+        }
+
+        when sizes {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: sizesButton,
+                    anchor_edge: above,
+                    anchor_align: end,
+                    anchor_gap: 12,
+                    dismiss => sizes = false,
+                ] {
+                    Sheet(width: 268, label: "Sizes") {
+                        MenuTitle(title: "Draw every preview at")
+                        for preset in ["own", "compact", "wide", "phone", "tablet", "desktop"]
+                        key preset {
+                            MenuRow(
+                                label: sizeLabel(preset),
+                                on: hasSize(board.sizes, preset),
+                                on_tap: { board.sizes = toggleSize(board.sizes, preset) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

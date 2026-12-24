@@ -215,10 +215,9 @@ enum Command {
     },
     /// Fetch dependencies and write byard.lock (the only lock writer).
     Get,
-    /// Start Glowjar, the design and inspection tool, on the project
+    /// Start Iris, the design and inspection tool, on the project
     /// (RFC-0077 §10). Says the command that installs it when it is missing.
-    #[command(alias = "glowjar")]
-    Jar {
+    Iris {
         /// The project directory, `byard.toml` or a `.byd` file of it.
         /// Defaults to the start screen.
         path: Option<PathBuf>,
@@ -772,7 +771,7 @@ pub fn main(runner: Runner) {
             commands::controllers::run(path.as_deref(), bin.as_deref(), check)
         }
         Command::Clean { file } => commands::clean::run(file.as_deref()),
-        Command::Jar { path, attach } => commands::jar::run(&commands::jar::JarArgs {
+        Command::Iris { path, attach } => commands::iris::run(&commands::iris::IrisArgs {
             path: path.as_deref(),
             attach,
         }),

@@ -263,7 +263,9 @@ icon = "assets/icon.png"
 `icon` is a square PNG. On Windows and Linux the window shows it in the title bar and the taskbar.
 macOS takes an app's icon from its bundle, so `byard bundle` makes an `.icns` from it, with the
 picture at every size up to its own; an app that runs outside a bundle, as with `cargo run`, has it in
-the Dock. A path that is not there is a manifest error, and a picture that is not square is a bundle
+the Dock. A picture that fills its square is given the shape and the margin the system's own icons
+have there, so it stands level with them; one drawn with a transparent edge is taken as it is. A
+path that is not there is a manifest error, and a picture that is not square is a bundle
 error.
 
 Until you name one, your app has Byard's.

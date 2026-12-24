@@ -14,8 +14,8 @@
 
 /// LSP Capabilities implementation.
 pub mod capabilities;
-/// The second channel, Glowjar's, and what it relays (RFC-0077 §8).
-pub mod glowjar;
+/// The second channel, Iris's, and what it relays (RFC-0077 §8).
+pub mod iris;
 /// Semantic symbol index and resolution.
 pub mod semantic;
 /// Concurrent document state store.
@@ -42,9 +42,9 @@ use lsp_types::{
     ServerCapabilities, SignatureHelpOptions, TextDocumentSyncCapability, TextDocumentSyncKind,
 };
 
-use glowjar::Bridge;
-use glowjar::channel::Event;
-use glowjar::setup::Setup;
+use iris::Bridge;
+use iris::channel::Event;
+use iris::setup::Setup;
 use state::document::DocumentStore;
 use state::project::ProjectCache;
 
@@ -104,7 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 resolve_provider: None,
                 work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
             })),
-            // "Open in Glowjar" above each view and preview, and the command
+            // "Open in Iris" above each view and preview, and the command
             // it runs, which the server serves (RFC-0077 §8).
             code_lens_provider: Some(CodeLensOptions {
                 resolve_provider: Some(false),
@@ -158,18 +158,18 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if client_watches_files {
         watch_project_files(&connection);
     }
-    // Glowjar's channel. The editor is served whether or not it opens.
-    let (events, glowjar_events) = crossbeam_channel::unbounded();
+    // Iris's channel. The editor is served whether or not it opens.
+    let (events, iris_events) = crossbeam_channel::unbounded();
     let mut bridge = Bridge::new(setup);
     match bridge.open(events) {
         Ok(()) => {
             if let Some(endpoint) = bridge.endpoint() {
-                eprintln!("[byld-lsp] Glowjar can connect at {endpoint}");
+                eprintln!("[byld-lsp] Iris can connect at {endpoint}");
             }
         }
-        Err(why) => eprintln!("[byld-lsp] Glowjar's channel is closed: {why}"),
+        Err(why) => eprintln!("[byld-lsp] Iris's channel is closed: {why}"),
     }
-    main_loop(connection, bridge, glowjar_events)?;
+    main_loop(connection, bridge, iris_events)?;
 
     io_threads.join()?;
     eprintln!("[byld-lsp] Server shut down cleanly.");
@@ -236,7 +236,7 @@ impl Owed {
     }
 
     /// Gives the diagnostics owed: to the editor, except for the documents
-    /// Glowjar edits itself, and to every Glowjar.
+    /// Iris edits itself, and to every Iris.
     fn pay(
         &mut self,
         connection: &Connection,
@@ -250,7 +250,7 @@ impl Owed {
                     &doc, projects, documents,
                 );
                 bridge.diagnostics(&params);
-                if !bridge.is_glowjars(&uri) {
+                if !bridge.is_iris_own(&uri) {
                     publish(connection, params);
                 }
             }
@@ -259,14 +259,14 @@ impl Owed {
 }
 
 /// What the main loop takes next: a message from the editor or an event of
-/// Glowjar's channel.
+/// Iris's channel.
 enum Next {
     Editor(Message),
-    Glowjar(Event),
-    /// Glowjar's channel will send nothing more: it was never opened, the
+    Iris(Event),
+    /// Iris's channel will send nothing more: it was never opened, the
     /// editor asked for it closed, or its thread stopped. The editor is
     /// still served.
-    GlowjarGone,
+    IrisGone,
     /// The editor's connection closed.
     Done,
 }
@@ -275,19 +275,19 @@ enum Next {
 /// the moment the owed diagnostics are given.
 fn next(
     connection: &Connection,
-    glowjar: &crossbeam_channel::Receiver<Event>,
+    iris: &crossbeam_channel::Receiver<Event>,
     paying: impl FnOnce(),
 ) -> Next {
     if let Ok(msg) = connection.receiver.try_recv() {
         return Next::Editor(msg);
     }
-    if let Ok(event) = glowjar.try_recv() {
-        return Next::Glowjar(event);
+    if let Ok(event) = iris.try_recv() {
+        return Next::Iris(event);
     }
     paying();
     crossbeam_channel::select! {
         recv(connection.receiver) -> msg => msg.map_or(Next::Done, Next::Editor),
-        recv(glowjar) -> event => event.map_or(Next::GlowjarGone, Next::Glowjar),
+        recv(iris) -> event => event.map_or(Next::IrisGone, Next::Iris),
     }
 }
 
@@ -295,28 +295,28 @@ fn next(
 fn main_loop(
     connection: Connection,
     mut bridge: Bridge,
-    mut glowjar: crossbeam_channel::Receiver<Event>,
+    mut iris: crossbeam_channel::Receiver<Event>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let document_store = DocumentStore::new();
     let projects = ProjectCache::new();
     let mut owed = Owed::default();
 
     loop {
-        let msg = match next(&connection, &glowjar, || {
+        let msg = match next(&connection, &iris, || {
             owed.pay(&connection, &document_store, &projects, &bridge);
         }) {
             Next::Editor(msg) => msg,
-            Next::Glowjar(event) => {
+            Next::Iris(event) => {
                 for uri in bridge.on_event(event, &connection.sender, &document_store, &projects) {
                     owed.add(&uri);
                 }
                 continue;
             }
-            Next::GlowjarGone => {
+            Next::IrisGone => {
                 // A closed receiver is always ready, so waiting on it again
                 // would spin; one that never delivers leaves the editor's
                 // messages as the only thing to wait for.
-                glowjar = crossbeam_channel::never();
+                iris = crossbeam_channel::never();
                 continue;
             }
             Next::Done => break,
@@ -711,7 +711,7 @@ fn dispatch_request(
     }
 }
 
-/// Runs a command the server offers: only `byld.glowjar.show`.
+/// Runs a command the server offers: only `byld.iris.show`.
 fn execute_command(
     bridge: &mut Bridge,
     id: lsp_server::RequestId,

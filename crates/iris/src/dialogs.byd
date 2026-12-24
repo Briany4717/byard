@@ -1,0 +1,177 @@
+// The settings, and what the files of the project are called.
+
+// The file a tree id names: the id itself, or for a view the part before
+// its `#`.
+fn fileOf(id: Str) -> Str => id.split("#")[0] ?? id
+
+// The folder a file is in, as the tree names it, or the empty text at the
+// top of the project.
+fn folderOf(id: Str) -> Str =>
+    id.split("/").filter(p => p != "").slice(
+        0,
+        (id.split("/").filter(p => p != "").len - 1).max(0),
+    ).join(
+        "/",
+    )
+
+let codeSizes = [13, 14, 15, 17]
+
+// The scheme, how tall the rows are, the size of the code and the command
+// that opens a file in the user's editor. Each change is kept at once.
+View SettingsDialog(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    var command = desk.editorCommand
+
+    // The command is kept when the panel closes, not at every key.
+    let close = () => {
+        if command != desk.editorCommand {
+            desk.editorCommand = command
+            act.saveSettings()
+        }
+        on_close()
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => close()] {
+        Column #[
+            anchor: center,
+            width: 460,
+            p: (left: 24, right: 24, top: 16, bottom: 24),
+            gap: 14,
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "Settings",
+        ] {
+            Row #[align: center, mr: -10] {
+                Text("Settings") #[typo: t.title, color: t.ink, grow: 1]
+                IconButton(
+                    name: "close",
+                    label: "Close the settings",
+                    glyph: 16,
+                    on_tap: { close() },
+                )
+            }
+            SettingRow(title: "Theme") {
+                Segment(
+                    names: ["Light", "Dark"],
+                    picked: t.dark ? 1 : 0,
+                    label: "Theme",
+                    on_pick: {|i| t.dark = i == 1 act.saveSettings() },
+                ) #[grow: 1, basis: 0]
+            }
+            SettingRow(title: "Rows") {
+                Segment(
+                    names: ["Comfortable", "Compact"],
+                    picked: desk.density == "compact" ? 1 : 0,
+                    label: "Rows",
+                    on_pick: {|i|
+                        desk.density = i == 1 ? "compact" : "default"
+                        act.saveSettings()
+                    },
+                ) #[grow: 1, basis: 0]
+            }
+            SettingRow(title: "Size of the code") {
+                Segment(
+                    names: codeSizes.map(s => "{s}"),
+                    picked: codeSizes.indexOf(desk.codeSize),
+                    label: "Size of the code",
+                    on_pick: {|i|
+                        desk.codeSize = codeSizes[i] ?? 14
+                        act.saveSettings()
+                    },
+                ) #[grow: 1, basis: 0]
+            }
+            Column #[gap: 8, mt: 4] {
+                Text("Your editor") #[typo: t.ui, color: t.ink]
+                FieldBox(height: 36) {
+                    TextField #[
+                        bind: command,
+                        placeholder: "code --goto \{file\}:\{line\}:\{column\}",
+                        placeholder_color: t.ink3,
+                        indicator: none,
+                        grow: 1,
+                        height: 34,
+                        p: 0,
+                        typo: t.codeSmall,
+                        color: t.ink,
+                        a11y_label: "Editor command",
+                        submit => close(),
+                    ]
+                }
+                Text("What Open in editor runs, with \{file\}, \{line\} and \{column\} filled in. With nothing here, the system opens the file.")
+                    #[typo: t.note, color: t.ink3]
+            }
+        }
+    }
+}
+
+View SettingRow(title: Str, content) {
+    inject Theme as t
+
+    Row #[gap: 16, align: center, min_height: 36] {
+        Text(title) #[typo: t.ui, color: t.ink, width: 130, shrink: 0]
+        content
+    }
+}
+
+// Asked when a document with changes is saved and its file is not what it was
+// when it was opened: one of the two texts is kept.
+View ClashDialog() {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+
+    let name = baseName(desk.clash)
+    let close = () => { desk.clash = "" }
+    let settled = () => {
+        close()
+        act.check()
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => close()] {
+        Column #[
+            anchor: center,
+            width: 440,
+            p: 22,
+            gap: 12,
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "{name} changed on disk",
+        ] {
+            Text("{name} changed on disk") #[typo: t.name, color: t.ink]
+            Text("Something else wrote this file after you opened it. Keep the text you have here, or take the one on disk: undo brings yours back.")
+                #[typo: t.ui, color: t.ink2]
+            Row #[gap: 6, justify: end, mt: 4] {
+                Action(label: "Cancel", look: "bare", on_tap: { close() })
+                Action(
+                    label: "Take the one on disk",
+                    on_tap: {
+                        iris.reloadDocument(desk.clash)
+                            err e => { act.notify(e.message, "error") }
+                        settled()
+                    },
+                )
+                Action(
+                    label: "Keep mine",
+                    look: "lit",
+                    on_tap: {
+                        iris.overwriteDocument(desk.clash)
+                            err e => { act.notify(e.message, "error") }
+                        settled()
+                    },
+                )
+            }
+        }
+    }
+}

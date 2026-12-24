@@ -59,7 +59,7 @@ it by; without one, its title is the name.
 
 | Attribute | Type | Default | |
 |-----------|------|---------|-|
-| `titlebar` | `.visible` or `.hidden` | `.visible` | `.hidden` draws the content under where the title bar was and keeps the platform's window buttons over it. |
+| `titlebar` | `.visible` or `.hidden` | `.visible` | `.hidden` draws the content under where the title bar was and keeps the platform's window buttons over it. It may be a condition, `framed ? visible : hidden`, and follows it. |
 | `titlebar_buttons_offset` | pair | `(0, 0)` | Moves the platform's buttons from their default place. On macOS it moves the traffic lights, to centre them in a taller bar; positive `y` moves them down. |
 
 `drag_region: true` on any element marks it as part of the window's title bar: a press
@@ -119,6 +119,10 @@ A window whose `when` becomes false is closed, and one that opens again is a new
 with its content as new: the views inside it start from their first values, as any view
 under a `when` does. What has to outlive the window goes in a `var` of the view that opens
 it, or in a [store](state.md).
+
+A window can give way to another: with one in each branch of a `when`, the one that opens is up
+before the other goes, so the program does not end between them. A small window to choose a
+project in, and a large one for the project, are written so.
 
 ## `window` is the window's own
 

@@ -1165,10 +1165,11 @@ unused, and `[lints]` in `byard.toml` switches a lint off, by its name:
 
 ```text
 [lints]
-unused-variable  = "allow"
-unused-parameter = "allow"
-unused-view      = "allow"
-untyped-reply    = "allow"
+unused-variable   = "allow"
+unused-parameter  = "allow"
+unused-view       = "allow"
+untyped-reply     = "allow"
+shadowed-shortcut = "allow"
 ```
 
 ### Functions in a view
@@ -1194,7 +1195,8 @@ An element is one of the engine's, a view of yours, or `package.View`. An unknow
 - `#[ … ]` holds attributes, separated by commas; a comma may follow the last. An unknown
   one is `UnknownAttribute`, a value of the wrong kind `AttributeTypeMismatch`.
   `translate.y: 2` sets one part of an attribute that has several.
-- `as name` names the element, for another element's `anchor_to` or `on name.hover`.
+- `as name` names the element, for another element's `anchor_to` or `on name.hover`. On a view of
+  yours it names the element at that view's root.
 - Braces hold children, and the element's `on state { … }` blocks. An element that takes no
   children is `UnexpectedChildren`.
 - `=> action` after an element that has a press of its own, such as `Button`, is its `tap`.

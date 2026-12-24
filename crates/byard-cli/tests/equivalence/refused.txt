@@ -329,7 +329,7 @@ unsupported native controller type `Str?` in `Sockets.lines`: `sockets`
 
 unsupported native expression
     docs/guide/src/expressions.md#text-methods
-    docs/guide/src/glowjar.md#designing-and-inspecting-with-glowjar
+    docs/guide/src/iris.md#designing-and-inspecting-with-iris
     docs/guide/src/language-reference.md#text-3
     docs/guide/src/packages.md#what-a-package-shares-and-what-it-keeps
     docs/guide/src/styling.md#shadows-2

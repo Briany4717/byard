@@ -168,7 +168,7 @@ pub struct ServerHello {
 pub struct ClientHello {
     /// The protocol version the client speaks.
     pub protocol: Version,
-    /// The client's name (`glowjar`, a test's name).
+    /// The client's name (`iris`, a test's name).
     pub client: String,
     /// The client's own version.
     pub version: String,

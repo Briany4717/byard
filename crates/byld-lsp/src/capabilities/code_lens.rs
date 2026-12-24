@@ -1,5 +1,5 @@
-//! Code lenses: "Open in Glowjar" above each `View` and each `preview`
-//! (RFC-0077 §8). Each runs `byld.glowjar.show`, which the server serves
+//! Code lenses: "Open in Iris" above each `View` and each `preview`
+//! (RFC-0077 §8). Each runs `byld.iris.show`, which the server serves
 //! itself, so an editor with no Byard plugin runs it too.
 
 use byld_channel::methods::{SHOW_COMMAND, Show};
@@ -8,7 +8,7 @@ use lsp_types::{CodeLens, Command, Range};
 use crate::state::document::Document;
 
 /// The lens's title.
-pub const TITLE: &str = "Open in Glowjar";
+pub const TITLE: &str = "Open in Iris";
 
 fn lens(range: Range, show: &Show) -> Option<CodeLens> {
     let argument = serde_json::to_value(show).ok()?;

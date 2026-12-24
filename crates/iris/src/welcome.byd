@@ -1,0 +1,169 @@
+// The start screen: a folder to open, the projects opened before, and the
+// apps that run already, to attach to.
+
+View Welcome() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Iris as iris
+
+    var query = ""
+    let q = query.trim().toLower()
+    let recent = desk.recent.filter(
+        r => q == "" || r.name.toLower().contains(q) || r.shown.toLower().contains(q),
+    )
+
+    Row #[grow: 1, bg: t.ground] {
+        // What Iris is and the one thing to do. There is no bar here, so a press
+        // anywhere on this half moves the window.
+        Column #[
+            drag_region: true,
+            width: 286,
+            shrink: 0,
+            align: start,
+            p: (left: 36, right: 24, top: 84, bottom: 28),
+        ] {
+            Mark(size: 76, rest: 0.62, label: "Iris")
+            Text("Iris") #[typo: t.display, color: t.ink, mt: 28]
+            Text("See your views while you write them, and your app while it runs.") #[
+                typo: t.ui,
+                color: t.ink2,
+                mt: 6,
+            ]
+            Spacer()
+            Action(
+                label: "Open a folder",
+                name: "folder",
+                look: "lit",
+                height: 40,
+                on_tap: { act.openFolder() },
+            )
+        }
+        ScrollView #[grow: 1, basis: 0, m: (top: 8, right: 8, bottom: 8), radius: 14, bg: t.sheet] {
+            Column #[gap: 4, p: (horizontal: 10, vertical: 12)] {
+                when desk.notice != "" {
+                    Row #[
+                        a11y_role: alert,
+                        min_height: 40,
+                        p: (left: 14, right: 6, vertical: 6),
+                        mb: 8,
+                        gap: 10,
+                        radius: 14,
+                        align: center,
+                        bg: t.surface2,
+                    ] {
+                        VectorIcon(icon("info")) #[size: 18, color: t.link, a11y_hidden: true]
+                        Text(desk.notice) #[typo: t.ui, color: t.ink, grow: 1, shrink: 1, basis: 0]
+                        IconButton(
+                            name: "close",
+                            label: "Dismiss",
+                            size: 28,
+                            glyph: 16,
+                            on_tap: { desk.notice = "" },
+                        )
+                    }
+                }
+                Column #[gap: 2, a11y_role: group, a11y_label: "Recent projects"] {
+                    Row #[height: 32, p: (left: 14, right: 4), gap: 10, align: center] {
+                        Text("Recent projects") #[
+                            typo: t.heading,
+                            color: t.ink,
+                            grow: 1,
+                            wrap: false,
+                        ]
+                        // A few are found by eye.
+                        when desk.recent.len > 5 {
+                            FieldBox(lead: "search") #[width: 160] {
+                                TextField #[
+                                    bind: query,
+                                    placeholder: "Filter",
+                                    placeholder_color: t.ink3,
+                                    indicator: none,
+                                    grow: 1,
+                                    height: 28,
+                                    p: 0,
+                                    typo: t.ui,
+                                    color: t.ink,
+                                    a11y_label: "Filter the projects",
+                                ]
+                            }
+                        }
+                    }
+                    when recent.len == 0 {
+                        Text(
+                            q == ""
+                                ? "The projects you open are kept here."
+                                : "No project matches that.",
+                        ) #[typo: t.ui, color: t.ink2, p: (horizontal: 14, vertical: 6)]
+                    }
+                    for r in recent.slice(0, 8) key r.path {
+                        RecentRow(project: r, on_open: { act.openProject(r.path) }, on_forget: {
+                            iris.forgetRecent(r.path)
+                                ok left => { desk.recent = left }
+                                err e => { act.notify(e.message, "error") }
+                        })
+                    }
+                }
+                Column #[gap: 2, mt: 14, a11y_role: group, a11y_label: "Running now"] {
+                    Row #[height: 32, p: (horizontal: 14), align: center] {
+                        Text("Running now") #[typo: t.heading, color: t.ink, wrap: false]
+                    }
+                    when desk.apps.len == 0 {
+                        Text("No app is running. One started with byard dev shows up here by itself.")
+                            #[typo: t.ui, color: t.ink2, p: (horizontal: 14, vertical: 6)]
+                    }
+                    for a in desk.apps key a.key {
+                        RunningRow(app: a, on_attach: { act.attach(a.key) })
+                    }
+                    for p in desk.appProblems {
+                        Text(p) #[typo: t.note, color: t.care, p: (horizontal: 14, vertical: 4)]
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A project opened before. The cross takes it off the list, not the project
+// away.
+View RecentRow(project: Recent, on_open: Fn() = {}, on_forget: Fn() = {}) {
+    inject Theme as t
+
+    var near = false
+    Row #[
+        a11y_role: button,
+        a11y_label: "Open {project.name}",
+        pointer_enter => near = true,
+        pointer_exit => near = false,
+        focus_in => near = true,
+        focus_out => near = false,
+        min_height: 52,
+        p: (left: 14, right: 8, vertical: 6),
+        gap: 12,
+        radius: 14,
+        align: center,
+        bg: t.over.alpha(0.0),
+        cursor: pointer,
+        tap => on_open(),
+    ] as row {
+        on hover { bg: t.over.alpha(0.1) }
+        ZStack #[width: 20, height: 20, shrink: 0, alignment: center, a11y_hidden: true] {
+            VectorIcon(icon("project")) #[size: 20, color: t.ink2]
+            VectorIcon(drop("project")) #[size: 20, color: t.azure.alpha(0.0)] {
+                on row.hover { color: t.azure }
+            }
+        }
+        Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+            Text(project.name) #[typo: t.uiStrong, color: t.ink, max_lines: 1, overflow: ellipsis]
+            Text(project.shown) #[typo: t.note, color: t.ink3, max_lines: 1, overflow: ellipsis]
+        }
+        IconButton(
+            name: "close",
+            label: "Remove {project.name} from the list",
+            size: 28,
+            glyph: 16,
+            tint: near ? none : t.ink2.alpha(0.0),
+            on_tap: { on_forget() },
+        )
+    }
+}

@@ -2,7 +2,7 @@
 //! (RFC-0077 §3).
 //!
 //! Every client that shows the tree needs one, and each would otherwise
-//! write it again: Glowjar, a test, a script. [`Mirror`] applies the
+//! write it again: Iris, a test, a script. [`Mirror`] applies the
 //! messages exactly as [`Op`] says a client must, and refuses a batch that
 //! leaves the tree inconsistent (an element under a parent it does not have,
 //! an `order` that is not a reordering), which is also what lets the server's

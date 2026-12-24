@@ -91,7 +91,7 @@ impl ServerConfig {
     }
 
     /// Listens in `dir` instead of where clients look: for a test, which
-    /// should not show its apps to a Glowjar that is running.
+    /// should not show its apps to an Iris that is running.
     #[must_use]
     pub fn in_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.dir = Some(dir.into());

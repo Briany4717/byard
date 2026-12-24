@@ -155,18 +155,18 @@ jobs:
             exit 1
           fi
 
-      # `[glowjar] idle_rss_bytes.linux` (G17): the `glowjar` program in a
+      # `[iris] idle_rss_bytes.linux` (G17): the `iris` program in a
       # window, measured against its ceiling. On a virtual display, like the
       # step above, and with its output shown.
-      - name: Glowjar's idle memory (against a window)
+      - name: Iris's idle memory (against a window)
         if: runner.os == 'Linux'
         run: |
           set -o pipefail
           xvfb-run -a cargo test --locked --workspace -- --ignored --nocapture --exact \
-            budgets::glowjar_idle_memory_stays_within_budget 2>&1 | tee glowjar-memory.log
-          ran="$(grep -oE 'test result: ok\. [0-9]+ passed' glowjar-memory.log | awk '{s += $4} END {print s + 0}')"
+            budgets::iris_idle_memory_stays_within_budget 2>&1 | tee iris-memory.log
+          ran="$(grep -oE 'test result: ok\. [0-9]+ passed' iris-memory.log | awk '{s += $4} END {print s + 0}')"
           if [ "$ran" -ne 1 ]; then
-            echo "::error title=Glowjar memory::ran $ran of the 1 test named; it was renamed or moved, so name it again here"
+            echo "::error title=Iris memory::ran $ran of the 1 test named; it was renamed or moved, so name it again here"
             exit 1
           fi
 
@@ -345,7 +345,7 @@ jobs:
           changed="$(git diff --name-only "$BASE_SHA" HEAD)"
           printf 'Files this pull request changes:\n%s\n' "$changed"
           # What goes into the binaries: the manifests, the toolchain, every
-          # crate (Glowjar's among them), the vendored crates, the apps
+          # crate (Iris's among them), the vendored crates, the apps
           # themselves, and the budgets.
           if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/|third_party/|examples/aura_weather/|examples/web_shell/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -386,8 +386,8 @@ jobs:
             cargo build --release --locked -p web-shell
             cp target/release/web-shell web-shell.built
           else
-            cargo build --release --locked -p glowjar
-            cp target/release/glowjar glowjar.built
+            cargo build --release --locked -p iris
+            cp target/release/iris iris.built
             # The same app twice: with the services of the desktop, and with none.
             cargo build --release --locked -p byard --example desktop
             cp target/release/examples/desktop desktop.built
@@ -449,7 +449,7 @@ jobs:
               failed=1
             fi
           else
-            check_binary glowjar glowjar_stripped_bytes || failed=1
+            check_binary iris iris_stripped_bytes || failed=1
             strip desktop.built plain.built
             size="$(( $(stat -c %s desktop.built) - $(stat -c %s plain.built) ))"
             ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['desktop']['services_stripped_bytes'])")"
@@ -595,7 +595,7 @@ jobs:
       - name: Type check
         run: npm run compile
 
-      # The parts with no editor behind them: finding Glowjar, the options
+      # The parts with no editor behind them: finding Iris, the options
       # the server is started with, the cursor's throttle.
       - name: Unit tests
         run: npm run test:unit

@@ -1,0 +1,115 @@
+// The running app's calls to Rust (RFC-0077 §5), newest first: what was
+// called and with what, what it answered or how it failed, and how long it
+// took. The app logs them only while they are shown here.
+
+View CallsPane() {
+    inject Theme as t
+    inject Inspector as ins
+
+    var filter = ""
+    let q = filter.trim().toLower()
+    let shown = ins.calls.filter(c => q == "" || c.name.toLower().contains(q)).reverse()
+    let longest = ins.calls.reduce(1, (top, c) => top.max(c.ms))
+
+    Column #[a11y_role: group, a11y_label: "Calls to Rust"] {
+        Row #[p: (horizontal: 12, vertical: 4)] {
+            FieldBox(lead: "search", on_ground: true) #[grow: 1] {
+                TextField #[
+                    bind: filter,
+                    placeholder: "Controller or method",
+                    placeholder_color: t.ink3,
+                    indicator: none,
+                    grow: 1,
+                    height: 28,
+                    p: 0,
+                    typo: t.ui,
+                    color: t.ink,
+                    a11y_label: "Filter the calls",
+                ]
+                Text("{ins.calls.len}") #[
+                    typo: t.note,
+                    color: t.ink3,
+                    wrap: false,
+                    a11y_label: counted(ins.calls.len, "call", "calls"),
+                ]
+            }
+        }
+        when shown.len == 0 {
+            Text(
+                ins.calls.len == 0
+                    ? "No calls yet. The ones the app makes from now on are listed here."
+                    : "No call matches that.",
+            ) #[typo: t.ui, color: t.ink2, p: (horizontal: 16, vertical: 8)]
+        } else {
+            ScrollView #[grow: 1, basis: 0] {
+                Column #[p: (horizontal: 16, top: 2, bottom: 12)] {
+                    for c in shown key c.call {
+                        CallLine(call: c, longest: longest)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One call: its name and arguments with its time, over what it answered and
+// a line as long as its time is against the longest call's.
+View CallLine(call: LiveCall, longest: Int) {
+    inject Theme as t
+
+    let failed = call.status == "failed"
+    let waiting = call.status == "pending"
+    let answer = call.items > 0
+        ? "{counted(call.items, "item", "items")}, last {call.result}"
+        : call.result
+
+    var room = 0.0
+
+    Column #[
+        p: (vertical: 6),
+        gap: 3,
+        a11y_role: list_item,
+        a11y_label: "{call.name} {call.status} {call.ms} ms",
+    ] {
+        on measure => { room = it.w }
+        Row #[gap: 10, align: center] {
+            Text("{call.name}({call.args})") #[
+                typo: t.ui,
+                color: t.ink,
+                grow: 1,
+                shrink: 1,
+                basis: 0,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+            Text(waiting ? "waiting" : "{call.ms} ms") #[
+                typo: t.note,
+                color: waiting ? t.care : t.ink3,
+                wrap: false,
+            ]
+        }
+        when answer != "" {
+            Text(answer) #[
+                typo: t.note,
+                color: failed ? t.bad : t.ink3,
+                max_lines: failed ? 3 : 1,
+                overflow: ellipsis,
+            ]
+        }
+        when call.ran >= 0 {
+            Text("Waited {call.waited} ms for its turn, ran {call.ran} ms") #[
+                typo: t.note,
+                color: t.ink3,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+        }
+        Box #[
+            height: 2,
+            radius: 1,
+            mt: 2,
+            width: waiting ? 12 : (call.ms * room / longest).max(2),
+            bg: failed ? t.bad : (waiting ? t.care : t.bar),
+        ] {}
+    }
+}

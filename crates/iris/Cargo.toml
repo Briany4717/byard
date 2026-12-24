@@ -1,0 +1,68 @@
+[package]
+name = "iris"
+description = "Byard's design and inspection tool: a project's files, views and running apps in one window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# `system` for the folder picker; the `byard` command is not linked.
+byard          = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["system", "code-editor"] }
+# The lexer, the parser and the highlighting the editor colours with, and
+# the code editor's documents (RFC-0079).
+byard-compiler = { workspace = true, features = ["code-editor"] }
+# Reading a project's `byard.toml`.
+byard-project  = { workspace = true }
+# What the desktop's services offer, to check a project that declares some.
+byard-desktop  = { workspace = true }
+# Discovery files, the connection to a running app and its element tree
+# (RFC-0077 §1 to §3): the protocol's own client, so nothing of it is
+# written twice.
+byard-inspect-protocol = { workspace = true }
+# The files Iris keeps between runs.
+serde_json     = { workspace = true }
+serde          = { workspace = true }
+# The channel to the project's language server (RFC-0077 §8): its methods,
+# framing, discovery files and endpoint, and the editor's types.
+byld-channel   = { workspace = true }
+lsp-server     = { workspace = true }
+lsp-types      = { workspace = true }
+# The channel a watch wakes the running-apps stream through, and its recheck;
+# the canvas's inspector stream waits on three channels at once (`select!`).
+# The editor link (G16) runs on a current-thread runtime of its own thread,
+# reading and writing the language server's channel.
+tokio          = { workspace = true, features = ["sync", "time", "macros", "rt", "net", "io-util"] }
+# Watching the discovery directory (RFC-0077 §1) and the project's files.
+notify         = { workspace = true }
+# The engine's frames, records and events the canvas hands its previews.
+byard-core     = { workspace = true }
+# The orders the canvas's planning thread sends its lanes.
+crossbeam-channel = { workspace = true }
+# The places a frame record's element is drawn from, kept on the stack.
+smallvec = { workspace = true }
+# The system clipboard the canvas's Copy and Paste use (the one a text
+# field uses), already linked through `byard`.
+byard-platform = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# The user id the discovery directory is checked against.
+rustix = { workspace = true, features = ["process"] }
+
+# The tests read Iris as its runtime does (the project, then the program)
+# and drive it through the interpreter, with no window.
+[dev-dependencies]
+# A stand-in for the language server's side of the editor link (G16).
+byld-channel = { workspace = true, features = ["testing"] }
+# A real inspect server for Iris to attach to, fed records by the test.
+byard-inspect = { workspace = true }
+# The budget test reads its ceilings from ci/budgets.toml.
+toml       = { workspace = true }
+# The shot test reads the picture it took.
+image      = { workspace = true, features = ["png"] }
+
+[lints]
+workspace = true

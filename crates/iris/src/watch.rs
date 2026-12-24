@@ -1,0 +1,188 @@
+//! What changes in an open project's folder behind Iris: a branch checked
+//! out, a formatter run, another editor, a build.
+//!
+//! The system's events are gathered until they pause. Then the documents Iris
+//! has open take what their files say now ([`Buffers::follow_disk`]), the tree
+//! and the branch are read again, and the views are told what is new. What
+//! Iris writes itself comes back as events too, and changes nothing.
+//!
+//! Between changes nothing runs. A project the system cannot watch is shown as
+//! it was opened, and saving still sees a file that changed
+//! ([`Buffers::save`]).
+
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+use crate::buffers::{Buffers, Followed};
+use crate::controller::{branch, describe, git_folder};
+use crate::tree::{self, TreeRow};
+
+/// How long a folder is quiet before what changed in it is read: a file is
+/// written in several steps, and a checkout writes many.
+const SETTLE: Duration = Duration::from_millis(90);
+
+/// What is new in a project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Changed {
+    /// Whether the tree is another: `rows` and `truncated` are the new one.
+    pub listed: bool,
+    /// The tree's rows, when it is another.
+    pub rows: Vec<TreeRow>,
+    /// Whether the tree was cut short.
+    pub truncated: bool,
+    /// The branch that is checked out.
+    pub branch: String,
+    /// Whether a file the project is checked from changed.
+    pub sources: bool,
+    /// The files (by id) that changed under a document with changes not
+    /// saved, which keeps them.
+    pub kept: Vec<String>,
+}
+
+/// The changes of the project at `root`, whose open files are in `buffers`.
+pub fn changes(root: PathBuf, buffers: Arc<Buffers>) -> impl byard::Stream<Item = Changed> {
+    byard::feed(move |tx| async move {
+        let (heard, mut events) = unbounded_channel();
+        let watcher = notify::recommended_watcher(move |event| {
+            if let Some(paths) = written(event) {
+                let _ = heard.send(paths);
+            }
+        });
+        let Ok(watcher) = watcher else {
+            return;
+        };
+        let mut watch = Watch {
+            watcher,
+            folders: HashSet::new(),
+        };
+        // Watched before it is read, so what changes in between is seen.
+        watch.start(&root);
+        let (rows, _) = list(&root);
+        watch.follow(&root, &rows);
+        let mut seen = digest(&rows);
+        let mut on = branch(&root);
+        while let Some(paths) = gathered(&mut events).await {
+            let mut changed = Changed::default();
+            for path in &paths {
+                read(&root, path, &buffers, &mut changed);
+            }
+            let (rows, truncated) = list(&root);
+            let now = digest(&rows);
+            changed.listed = now != seen;
+            changed.branch = branch(&root);
+            if changed.listed {
+                watch.follow(&root, &rows);
+                (changed.rows, changed.truncated, seen) = (rows, truncated, now);
+            } else if changed.branch == on && !changed.sources && changed.kept.is_empty() {
+                continue;
+            }
+            on.clone_from(&changed.branch);
+            if tx.send(changed).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+/// The project's folders, watched. On Linux each folder is one the system
+/// counts, so those of the tree are watched and a build's thousands are not;
+/// elsewhere a folder is watched with all in it.
+struct Watch {
+    watcher: RecommendedWatcher,
+    /// Those watched one by one.
+    folders: HashSet<PathBuf>,
+}
+
+impl Watch {
+    const EACH: bool = cfg!(target_os = "linux");
+
+    fn start(&mut self, root: &Path) {
+        let mode = if Self::EACH {
+            RecursiveMode::NonRecursive
+        } else {
+            RecursiveMode::Recursive
+        };
+        let _ = self.watcher.watch(root, mode);
+        // The branch, which may be kept outside of the project.
+        if let Some(git) = git_folder(root).filter(|g| Self::EACH || !g.starts_with(root)) {
+            let _ = self.watcher.watch(&git, RecursiveMode::NonRecursive);
+        }
+    }
+
+    /// Watches the folders of the tree `rows` that are not yet.
+    fn follow(&mut self, root: &Path, rows: &[TreeRow]) {
+        if !Self::EACH {
+            return;
+        }
+        // One that is gone took its watch with it.
+        self.folders.retain(|f| f.is_dir());
+        for row in rows.iter().filter(|r| r.kind == "folder") {
+            let folder = root.join(&row.id);
+            if !self.folders.contains(&folder)
+                && self
+                    .watcher
+                    .watch(&folder, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                self.folders.insert(folder);
+            }
+        }
+    }
+}
+
+/// The paths `event` says were written, made, renamed or removed.
+fn written(event: notify::Result<notify::Event>) -> Option<Vec<PathBuf>> {
+    use notify::event::{AccessKind, AccessMode};
+    let event = event.ok()?;
+    let closed = EventKind::Access(AccessKind::Close(AccessMode::Write));
+    let mut paths = event.paths;
+    if event.kind.is_access() && event.kind != closed {
+        return None;
+    }
+    paths.retain(|p| !tree::is_made(p));
+    (!paths.is_empty()).then_some(paths)
+}
+
+/// The paths heard of until there was a pause, or `None` once there is nobody
+/// to hear of more.
+async fn gathered(events: &mut UnboundedReceiver<Vec<PathBuf>>) -> Option<HashSet<PathBuf>> {
+    let mut paths: HashSet<PathBuf> = events.recv().await?.into_iter().collect();
+    while let Ok(Some(more)) = tokio::time::timeout(SETTLE, events.recv()).await {
+        paths.extend(more);
+    }
+    Some(paths)
+}
+
+/// Reads the file at `path` for its document, if it has one, and notes in
+/// `changed` what came of it.
+fn read(root: &Path, path: &Path, buffers: &Buffers, changed: &mut Changed) {
+    let source = path.extension().is_some_and(|x| x == "byd")
+        || path.file_name().is_some_and(|n| n == "byard.toml");
+    match buffers.follow_disk(path) {
+        Followed::Same => {}
+        Followed::Taken | Followed::NotOpen => changed.sources |= source,
+        Followed::Kept => {
+            if let Ok(id) = path.strip_prefix(root) {
+                changed.kept.push(tree::slashed(id));
+            }
+        }
+    }
+}
+
+fn list(root: &Path) -> (Vec<TreeRow>, bool) {
+    let (root, name, entry, _) = describe(root);
+    let entry = entry.as_deref().and_then(|e| e.strip_prefix(&root).ok());
+    tree::walk(&root, &name, entry).unwrap_or_default()
+}
+
+fn digest(rows: &[TreeRow]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    rows.hash(&mut hasher);
+    hasher.finish()
+}

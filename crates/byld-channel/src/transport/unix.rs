@@ -10,7 +10,7 @@ use super::failed;
 
 /// A connection the server accepted.
 pub type ServerStream = tokio::net::UnixStream;
-/// A connection Glowjar opened.
+/// A connection Iris opened.
 pub type ClientStream = tokio::net::UnixStream;
 
 /// The listening socket. Removed when dropped.

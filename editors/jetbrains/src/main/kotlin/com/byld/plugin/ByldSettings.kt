@@ -13,7 +13,7 @@ import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
 
 /**
- * The plugin's settings, kept for the user: where `byld-lsp` and Glowjar are.
+ * The plugin's settings, kept for the user: where `byld-lsp` and Iris are.
  * Empty means "look for it" (see [Executables]).
  */
 @Service(Service.Level.APP)
@@ -24,8 +24,8 @@ class ByldSettings : PersistentStateComponent<ByldSettings.Paths> {
         /** `byld.lsp.serverPath`: the language server's executable. */
         var serverPath: String = ""
 
-        /** `byld.glowjar.path`: Glowjar's executable. */
-        var glowjarPath: String = ""
+        /** `byld.iris.path`: Iris's executable. */
+        var irisPath: String = ""
     }
 
     private var paths = Paths()
@@ -56,12 +56,12 @@ class ByldConfigurable : BoundConfigurable("Byld") {
                     .align(AlignX.FILL)
                     .comment("Empty: on PATH, then in ~/.cargo/bin, then in the project's target folder. Restart the server after a change.")
             }
-            row("Glowjar:") {
+            row("Iris:") {
                 textFieldWithBrowseButton(
-                    "The Glowjar Executable",
+                    "The Iris Executable",
                     null,
                     FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor(),
-                ).bindText(paths::glowjarPath)
+                ).bindText(paths::irisPath)
                     .align(AlignX.FILL)
                     .comment("Empty: next to byld-lsp, on PATH, then in ~/.cargo/bin.")
             }

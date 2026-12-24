@@ -1,0 +1,761 @@
+// The file in Code mode, edited in place (RFC-0079): a `CodeEditor` on the
+// file's document, coloured by the compiler's own highlighting, with its
+// sticky lines and a run marker beside each `preview`. Open in editor still
+// takes the file, at the caret, to the user's editor.
+
+View CodeView() {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Metrics as m
+    inject Do as act
+
+    // Where the editor is scrolled, the first line it shows and how wide its
+    // gutter is, for the run markers drawn over the gutter.
+    var scrollY = 0.0
+    var gutter = 0.0
+    var height: Float = 0.0
+    // The caret the editor last reported. A caret moved anywhere else (the
+    // tree, Back, a problem, the user's editor) is shown in it.
+    var toldLine = 0
+    var toldColumn = 0
+    // Where the caret is drawn, and the word it ends, for the popups.
+    var caretX = 0.0
+    var caretY = 0.0
+    // The room the code has, which a popup stays in.
+    var wide = 0.0
+    var tall = 0.0
+    var word = ""
+    var typed = ""
+    var edited = false
+    // The completion popup: open, its entries and the one picked.
+    var popup = false
+    // How many lists were asked for, the last of them shown or closed, and
+    // whether the edit coming is an entry put in place, which asks for none.
+    var asked = 0
+    var settled = 0
+    var accepted = false
+    var items: List<Completion> = []
+    var picked = 0
+    var listed = 0.0
+    // It goes over the line, and over the signature there, where it has no
+    // room under it.
+    let popupTall = (items.len * 28 + 10).toFloat().min(240)
+    let popupTop = caretY + 2 + popupTall <= tall
+        ? caretY + 2
+        : (caretY - m.line * (signature == "" ? 1 : 2) - (signature == "" ? 4 : 12) - popupTall).max(
+            0
+        )
+    // The tip under the pointer: a problem's message, then what the
+    // language server says of the code there.
+    var tip = ""
+    var tipX = 0.0
+    var tipY = 0.0
+    var tipWide = 0.0
+    var tipTall = 0.0
+    var tipLine = 0
+    var tipColumn = 0
+    // The signature of the call being typed.
+    var signature = ""
+    var parameter = ""
+    // The find bar, and its replace row: what is looked for, what goes in
+    // its place, and the matches.
+    var finding = false
+    var replacing = false
+    var query = ""
+    var replacement = ""
+    var matchCase = false
+    var wholeWords = false
+    var matches: Matches = { count: 0, current: 0 }
+    var findFocused = false
+    var codeFocused = false
+    // Go to line: the line (and column) typed.
+    var goingTo = false
+    var lineTyped = ""
+    var lineFocused = false
+
+    let find = () => {
+        iris.findIn(desk.docKey, query, matchCase, wholeWords)
+            ok reply => { matches = reply as Matches }
+    }
+    let openFind = (replace: Bool) => {
+        iris.selectedText(desk.docKey)
+            ok reply => {
+                let picked = reply as Str
+                if picked != "" {
+                    query = picked
+                }
+                finding = true
+                replacing = replace
+                codeFocused = false
+                findFocused = true
+                find()
+            }
+    }
+    let closeFind = () => {
+        finding = false
+        replacing = false
+        findFocused = false
+        iris.endFind(desk.docKey)
+        codeFocused = true
+    }
+    let step = (forward: Bool) => {
+        iris.findStep(desk.docKey, forward)
+            ok reply => { matches = reply as Matches }
+    }
+    let goToLine = () => {
+        let parts = lineTyped.split(":")
+        let line = (parts.get(0) ?? "").trim().toInt() ?? 0
+        let column = (parts.get(1) ?? "1").trim().toInt() ?? 1
+        goingTo = false
+        lineFocused = false
+        if line > 0 {
+            desk.caretLine = line
+            desk.caretColumn = column.max(1)
+            codeFocused = true
+        }
+    }
+    on change(query, matchCase, wholeWords) => {
+        if finding {
+            find()
+        }
+    }
+
+    // A list that comes after a newer one, or after the popup was closed, is
+    // not shown.
+    let ask = (turn: Int) => {
+        iris.completions(desk.docKey)
+            ok reply => {
+                if turn > settled {
+                    settled = turn
+                    items = (reply as Completions).items
+                    picked = 0
+                    listed = 0.0
+                    popup = items.len > 0
+                }
+            }
+    }
+    let complete = () => {
+        asked++
+        ask(asked)
+    }
+    let closePopup = () => {
+        settled = asked
+        popup = false
+    }
+    // The entry picked is in sight, wherever the keys take it.
+    let pick = (i: Int) => {
+        picked = i.max(0).min(items.len - 1)
+        let at = (picked * 28).toFloat()
+        listed = listed.max(at + 38 - popupTall).min(at)
+    }
+    let accept = (i: Int) => {
+        closePopup()
+        let item = items.get(i)
+        if item != none {
+            accepted = (item?.insert ?? "") != word
+            iris.complete(desk.docKey, item?.insert ?? "")
+        }
+    }
+    // What is said of the code at a place, if the pointer is still there.
+    let explain = (line: Int, column: Int) => {
+        iris.hoverAt(desk.docKey, line, column)
+            ok reply => {
+                if line == tipLine && column == tipColumn {
+                    tip = reply as Str
+                }
+            }
+    }
+    let goTo = (line: Int, column: Int) => {
+        iris.definitionAt(desk.docKey, line, column)
+            ok reply => {
+                let place = reply as CodePlace
+                if place.id != "" {
+                    act.openAt(place.id, place.line, place.column)
+                }
+            }
+    }
+    let help = () => {
+        iris.signatureAt(desk.docKey)
+            ok reply => {
+                let s = reply as Signature
+                signature = s.label
+                parameter = s.parameter
+            }
+    }
+
+    // The shortcuts of the language features. Reformat the code is in the
+    // project's menu: Ctrl+Alt+L types on layouts with AltGr.
+    shortcut "ctrl+space" #[enabled: desk.docKey != ""] => complete()
+    shortcut "escape" #[enabled: (signature != "" && !popup) || finding || goingTo] => {
+        signature = ""
+        goingTo = false
+        if finding {
+            closeFind()
+        }
+    }
+    shortcut "mod+f" #[enabled: desk.docKey != ""] => openFind(false)
+    shortcut "mod+r" #[enabled: desk.docKey != ""] => openFind(true)
+    shortcut "f3" #[enabled: finding, repeat: true] => step(true)
+    shortcut "shift+f3" #[enabled: finding, repeat: true] => step(false)
+    shortcut "ctrl+g" #[enabled: desk.docKey != ""] => {
+        lineTyped = ""
+        goingTo = true
+        codeFocused = false
+        lineFocused = true
+    }
+    shortcut "mod+b" #[enabled: desk.docKey != ""] => goTo(desk.caretLine, desk.caretColumn)
+    shortcut "mod+p" #[enabled: desk.docKey != ""] => help()
+
+    on change(desk.caretLine, desk.caretColumn, desk.docKey) => {
+        if desk.docKey != "" && (desk.caretLine != toldLine || desk.caretColumn != toldColumn) {
+            toldLine = desk.caretLine
+            toldColumn = desk.caretColumn
+            iris.revealInDocument(desk.docKey, desk.caretLine, desk.caretColumn)
+        }
+    }
+
+    // The previews whose lines are in view, with their run markers.
+    let first = (scrollY / m.line).floor() ?? 0
+    let shown = desk.previews.filter(
+        p => p.line > first && (p.line - 1).toFloat() * m.line < scrollY + height,
+    )
+
+    Column #[a11y_role: group, a11y_label: baseName(desk.active)] {
+        on measure => { height = it.h }
+        when desk.sourceProblem != "" {
+            Column #[p: (horizontal: 24, vertical: 12), gap: 6] {
+                Text("{baseName(desk.active)} cannot be shown") #[typo: t.name, color: t.ink]
+                Text(desk.sourceProblem) #[typo: t.ui, color: t.ink2]
+            }
+        }
+        when finding && desk.docKey != "" {
+            FindBar(
+                query: query,
+                replacement: replacement,
+                replacing: replacing,
+                matchCase: matchCase,
+                wholeWords: wholeWords,
+                matches: matches,
+                focused: findFocused,
+                on_query: {|q| query = q },
+                on_with: {|w| replacement = w },
+                on_case: { matchCase = !matchCase },
+                on_words: { wholeWords = !wholeWords },
+                on_step: {|forward| step(forward) },
+                on_replace: {
+                    iris.replaceMatch(desk.docKey, query, replacement, matchCase, wholeWords)
+                        ok reply => { matches = reply as Matches }
+                },
+                on_replace_all: {
+                    iris.replaceEvery(desk.docKey, query, replacement, matchCase, wholeWords)
+                        ok n => {
+                            act.notify(
+                                counted(n as Int, "match replaced", "matches replaced"),
+                                "info",
+                            )
+                            find()
+                        }
+                },
+                on_toggle_replace: { replacing = !replacing },
+                on_close: { closeFind() },
+            )
+        }
+        ZStack #[grow: 1, alignment: top_start] {
+            on measure => {
+                wide = it.w
+                tall = it.h
+            }
+            when desk.docKey != "" {
+                CodeEditor #[
+                    document: desk.docKey,
+                    align_self: stretch,
+                    grow: 1,
+                    typo: t.code,
+                    line_height: m.line,
+                    // A smaller or a larger size of the theme's own face.
+                    size: desk.codeSize,
+                    bg: t.sheet,
+                    color: t.read,
+                    syntax: (
+                        keyword: t.synKey,
+                        type: t.synName,
+                        function: t.synName,
+                        variable: t.read,
+                        property: t.synProp,
+                        string: t.synString,
+                        number: t.synNumber,
+                        operator: t.synDim,
+                        comment: t.synDim,
+                        class: t.synName,
+                        event: t.synProp,
+                    ),
+                    gutter: t.gutter,
+                    gutter_active: t.ink,
+                    gutter_space: 24,
+                    current_line: t.surface2.alpha(t.dark ? 0.7 : 0.6),
+                    selection: t.selection,
+                    caret_color: t.azure,
+                    found: t.found,
+                    found_current: t.foundNow,
+                    error_color: t.bad,
+                    warning_color: t.care,
+                    sticky_lines: 5,
+                    sticky_bg: t.sheet,
+                    completing: popup,
+                    focused: codeFocused,
+                    a11y_label: "{baseName(desk.active)}, code",
+                    caret(c) => {
+                        caretX = c.x
+                        caretY = c.y + c.height
+                        word = c.word
+                        typed = c.before
+                        if edited {
+                            // What was typed opens, keeps or closes the
+                            // popups.
+                            edited = false
+                            if word != "" && !accepted {
+                                complete()
+                            } else {
+                                closePopup()
+                            }
+                            accepted = false
+                            if typed == "(" || typed == "," || signature != "" {
+                                help()
+                            }
+                        } else if c.line != desk.caretLine {
+                            closePopup()
+                            signature = ""
+                        } else if c.column != desk.caretColumn && signature != "" {
+                            // Out of the call, it has none.
+                            help()
+                        }
+                        toldLine = c.line
+                        toldColumn = c.column
+                        desk.caretLine = c.line
+                        desk.caretColumn = c.column
+                    },
+                    change(c) => {
+                        edited = true
+                        let was = desk.modified.contains(desk.active)
+                        if c.modified && !was {
+                            desk.modified = desk.modified.push(desk.active)
+                        } else if !c.modified && was {
+                            desk.modified = desk.modified.filter(id => id != desk.active)
+                        }
+                    },
+                    scroll(s) => {
+                        scrollY = s.y
+                        gutter = s.gutter
+                        popup = false
+                        tip = ""
+                    },
+                    hover_at(h) => {
+                        tipLine = h.line
+                        tipColumn = h.column
+                        tipX = h.x
+                        tipY = h.y + m.line
+                        tip = h.message
+                        if tipLine > 0 && h.message == "" {
+                            explain(tipLine, tipColumn)
+                        }
+                    },
+                    // The keys of the completion popup, which the editor
+                    // hands here while it is open.
+                    key_down(k) => {
+                        if popup {
+                            if k == "ArrowDown" {
+                                pick(picked + 1)
+                            } else if k == "ArrowUp" {
+                                pick(picked - 1)
+                            } else if k == "PageDown" {
+                                pick(picked + 8)
+                            } else if k == "PageUp" {
+                                pick(picked - 8)
+                            } else if k == "Enter" || k == "Tab" {
+                                accept(picked)
+                            } else if k == "Escape" {
+                                closePopup()
+                            }
+                        }
+                    },
+                    navigate(n) => {
+                        tipLine = n.line
+                        tipColumn = n.column
+                        goTo(tipLine, tipColumn)
+                    },
+                ]
+            }
+            // Go to line: a line, or line:column, then Enter.
+            when goingTo {
+                Row #[
+                    ml: 40,
+                    mt: 8,
+                    width: 300,
+                    p: (horizontal: 10, vertical: 8),
+                    gap: 8,
+                    align: center,
+                    bg: t.surface2,
+                    radius: 14,
+                    border: t.over.alpha(0.14),
+                    border_width: 1,
+                    shadow: (
+                        y: 14,
+                        blur: 36,
+                        spread: -12,
+                        color: t.shade.alpha(t.dark ? 0.6 : 0.28),
+                    ),
+                    a11y_role: dialog,
+                    a11y_label: "Go to line",
+                ] {
+                    Text("Line") #[typo: t.uiStrong, color: t.ink2]
+                    TextField #[
+                        bind: lineTyped,
+                        focused: lineFocused,
+                        placeholder: "{desk.caretLine}:{desk.caretColumn}",
+                        grow: 1,
+                        placeholder_color: t.ink3,
+                        indicator: none,
+                        height: 28,
+                        p: 0,
+                        typo: t.ui,
+                        color: t.ink,
+                        a11y_label: "Line and column",
+                        key_down(k) => {
+                            if k == "Enter" {
+                                goToLine()
+                            } else if k == "Escape" {
+                                goingTo = false
+                                codeFocused = true
+                            }
+                        },
+                    ]
+                }
+            }
+            // What the language server says under the pointer.
+            when tip != "" && !popup {
+                Column #[
+                    ml: tipX.min(wide - tipWide - 8).max(0),
+                    mt: tipY + tipTall <= tall ? tipY : (tipY - m.line - tipTall - 4).max(0),
+                ] {
+                    Column #[
+                        max_width: 520,
+                        p: (horizontal: 10, vertical: 6),
+                        bg: t.surface2,
+                        radius: 14,
+                        border: t.over.alpha(0.14),
+                        border_width: 1,
+                        shadow: (
+                            y: 14,
+                            blur: 36,
+                            spread: -12,
+                            color: t.shade.alpha(t.dark ? 0.6 : 0.28),
+                        ),
+                        a11y_role: group,
+                        a11y_label: tip,
+                    ] {
+                        on measure => {
+                            tipWide = it.w
+                            tipTall = it.h
+                        }
+                        Text(tip) #[typo: t.ui, color: t.read]
+                    }
+                }
+            }
+            // The signature of the call being typed, above the caret.
+            when signature != "" {
+                Row #[
+                    ml: caretX.max(0),
+                    mt: (caretY - m.line * 2 - 8).max(0),
+                    p: (horizontal: 8, vertical: 4),
+                    bg: t.surface2,
+                    radius: 12,
+                    border: t.over.alpha(0.14),
+                    border_width: 1,
+                    a11y_role: group,
+                    a11y_label: "Parameters: {signature}",
+                ] {
+                    Text(signature) #[typo: t.codeSmall, color: t.ink2]
+                    when parameter != "" {
+                        Text("  {parameter}") #[typo: t.codeSmall, color: t.link]
+                    }
+                }
+            }
+            // The completion popup under the caret.
+            when popup {
+                Column #[
+                    ml: caretX.min(wide - 428).max(0),
+                    mt: popupTop,
+                    width: 420,
+                    max_width: wide,
+                    bg: t.surface2,
+                    radius: 14,
+                    border: t.over.alpha(0.14),
+                    border_width: 1,
+                    shadow: (
+                        y: 14,
+                        blur: 36,
+                        spread: -12,
+                        color: t.shade.alpha(t.dark ? 0.6 : 0.28),
+                    ),
+                    a11y_role: list,
+                    a11y_label: "Completions",
+                ] {
+                    ScrollView #[max_height: 240, offset: (0, listed)] {
+                        Column #[p: 5] {
+                            for i, item in items key "{item.label}:{item.insert}" {
+                                Row #[
+                                    height: 28,
+                                    p: (horizontal: 10),
+                                    gap: 10,
+                                    radius: 9,
+                                    align: center,
+                                    bg: i == picked ? t.tone : t.over.alpha(0.0),
+                                    a11y_role: list_item,
+                                    a11y_label: item.label,
+                                    a11y_selected: i == picked,
+                                    cursor: pointer,
+                                    tap => accept(i),
+                                ] {
+                                    Text(item.label) #[typo: t.codeSmall, color: t.ink, wrap: false]
+                                    Spacer
+                                    Text(item.detail) #[
+                                        typo: t.note,
+                                        color: t.ink3,
+                                        max_lines: 1,
+                                        overflow: ellipsis,
+                                        max_width: 200,
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // A run marker beside each `preview`, over the gutter: a press
+            // shows the preview.
+            for p in shown key p.line {
+                Box #[
+                    a11y_role: button,
+                    a11y_label: "Show preview {p.name}",
+                    width: 20,
+                    height: 20,
+                    radius: 7,
+                    ml: (gutter - 22).max(0),
+                    mt: (p.line - 1).toFloat() * m.line - scrollY + (m.line - 20) / 2,
+                    align: center,
+                    justify: center,
+                    cursor: pointer,
+                    tap => {
+                        if desk.mode == "code" {
+                            desk.mode = "split"
+                            act.saveLayout()
+                        }
+                    },
+                ] {
+                    on hover { bg: t.over.alpha(0.16) }
+                    VectorIcon(icon("play")) #[size: 14, color: t.ink3, a11y_hidden: true]
+                }
+            }
+        }
+    }
+}
+
+// What `byard check` found in this file, at the top right of the code: how
+// many errors and warnings, and arrows to the one before and the one after.
+// With nothing wrong there is nothing here.
+View FileProblems() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    let here = desk.problems.filter(p => p.inProject && p.file == desk.active && p.line > 0)
+    let errors = here.filter(p => p.severity == "error").len
+    let warnings = here.len - errors
+    let before = here.filter(p => p.line < desk.caretLine)
+    let after = here.filter(p => p.line > desk.caretLine)
+    // Past the last, the next is the first again.
+    let previous = before.get(before.len - 1) ?? here.get(here.len - 1)
+    let next = after.get(0) ?? here.get(0)
+
+    when here.len > 0 {
+        Row #[
+            height: 32,
+            p: (left: 12, right: 3),
+            gap: 4,
+            radius: 16,
+            align: center,
+            bg: t.surface2,
+            a11y_role: group,
+            a11y_label: "{problemCount(errors, warnings)} in this file",
+        ] {
+            when errors > 0 {
+                VectorIcon(icon("problems")) #[size: 16, color: t.bad, a11y_hidden: true]
+                Text("{errors}") #[typo: t.noteStrong, color: t.ink, mr: 6]
+            }
+            when warnings > 0 {
+                VectorIcon(icon("warning")) #[size: 16, color: t.care, a11y_hidden: true]
+                Text("{warnings}") #[typo: t.noteStrong, color: t.ink, mr: 6]
+            }
+            IconButton(
+                name: "chevron-up",
+                label: "Previous problem",
+                size: 26,
+                glyph: 16,
+                on_tap: { act.openAt(desk.active, previous?.line ?? 1, previous?.column ?? 1) },
+            )
+            IconButton(
+                name: "chevron-down",
+                label: "Next problem",
+                size: 26,
+                glyph: 16,
+                on_tap: { act.openAt(desk.active, next?.line ?? 1, next?.column ?? 1) },
+            )
+        }
+    }
+}
+
+// The find bar above the code: the text looked for, how many matches and
+// which one is shown, the arrows and the two toggles, and the row that
+// replaces under it.
+View FindBar(
+    query: Str,
+    replacement: Str,
+    replacing: Bool,
+    matchCase: Bool,
+    wholeWords: Bool,
+    matches: Matches,
+    focused: Bool,
+    on_query: Fn(Str) = {|_| },
+    on_with: Fn(Str) = {|_| },
+    on_case: Fn() = {},
+    on_words: Fn() = {},
+    on_step: Fn(Bool) = {|_| },
+    on_replace: Fn() = {},
+    on_replace_all: Fn() = {},
+    on_toggle_replace: Fn() = {},
+    on_close: Fn() = {},
+) {
+    inject Theme as t
+
+    var typed = query
+    var replaced = replacement
+    var typing = focused
+    on change(typed) => on_query(typed)
+    on change(replaced) => on_with(replaced)
+    on change(query) => {
+        if query != typed {
+            typed = query
+        }
+    }
+
+    let said = query == ""
+        ? ""
+        : (matches.count == 0 ? "0 results" : "{matches.current}/{matches.count}")
+
+    Column #[a11y_role: group, a11y_label: "Find", p: (left: 8, right: 14, bottom: 8), gap: 6] {
+        Row #[gap: 4, align: center] {
+            IconButton(
+                name: replacing ? "chevron-down" : "chevron-right",
+                label: replacing ? "Hide replace" : "Show replace",
+                size: 30,
+                glyph: 16,
+                on_tap: { on_toggle_replace() },
+            )
+            FieldBox(height: 34, lead: "search") #[grow: 1, basis: 0] {
+                TextField #[
+                    bind: typed,
+                    focused: typing,
+                    grow: 1,
+                    height: 32,
+                    p: 0,
+                    indicator: none,
+                    typo: t.ui,
+                    color: t.ink,
+                    placeholder: "Find",
+                    placeholder_color: t.ink3,
+                    a11y_label: "Find",
+                    // A handler of its own takes every key the field gets, so
+                    // the bar's keys are read here.
+                    key_down(k) => {
+                        if k == "Enter" || k == "F3" {
+                            on_step(true)
+                        } else if k == "Escape" {
+                            on_close()
+                        }
+                    },
+                ]
+                Text(said) #[
+                    typo: t.note,
+                    color: matches.count == 0 && query != "" ? t.bad : t.ink3,
+                    wrap: false,
+                    a11y_label: said,
+                ]
+                FindToggle(text: "Aa", label: "Match case", on: matchCase, on_tap: { on_case() })
+                FindToggle(text: "Word", label: "Words", on: wholeWords, on_tap: { on_words() })
+            }
+            IconButton(
+                name: "chevron-up",
+                label: "Previous match",
+                size: 30,
+                glyph: 16,
+                on_tap: { on_step(false) },
+            )
+            IconButton(
+                name: "chevron-down",
+                label: "Next match",
+                size: 30,
+                glyph: 16,
+                on_tap: { on_step(true) },
+            )
+            IconButton(
+                name: "close",
+                label: "Close find",
+                size: 30,
+                glyph: 16,
+                on_tap: { on_close() },
+            )
+        }
+        when replacing {
+            Row #[p: (left: 34), gap: 6, align: center] {
+                FieldBox(height: 34) #[grow: 1, basis: 0] {
+                    TextField #[
+                        bind: replaced,
+                        grow: 1,
+                        height: 32,
+                        p: 0,
+                        indicator: none,
+                        typo: t.ui,
+                        color: t.ink,
+                        placeholder: "Replace with",
+                        placeholder_color: t.ink3,
+                        a11y_label: "Replace with",
+                    ]
+                }
+                Action(label: "Replace", height: 30, on_tap: { on_replace() })
+                Action(label: "Replace All", height: 30, on_tap: { on_replace_all() })
+            }
+        }
+    }
+}
+
+View FindToggle(text: Str, label: Str, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        height: 24,
+        p: (horizontal: 8),
+        radius: 8,
+        align: center,
+        justify: center,
+        bg: on ? t.tone : t.over.alpha(0.0),
+        cursor: pointer,
+        a11y_role: toggle_button,
+        a11y_label: label,
+        a11y_checked: on,
+        tap => on_tap(),
+    ] {
+        on hover { bg: on ? t.tone : t.over.alpha(0.16) }
+        Text(text) #[typo: t.noteStrong, color: on ? t.link : t.ink3, wrap: false]
+    }
+}

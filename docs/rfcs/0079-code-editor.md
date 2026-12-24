@@ -7,7 +7,7 @@
 - **Depends on:** RFC-0005 (the intrinsic catalogue), RFC-0040 and RFC-0041 (text
   input, IME and the editing keys), RFC-0046 (resource budgets), RFC-0063 (an
   element's handlers), RFC-0069 (native and platform views), RFC-0071 (shortcuts),
-  RFC-0077 (Glowjar, its channel to `byld-lsp`), RFC-0078 (canvas edits).
+  RFC-0077 (Iris, its channel to `byld-lsp`), RFC-0078 (canvas edits).
 
 > **Placement:** `docs/rfcs/0079-code-editor.md`
 
@@ -21,14 +21,14 @@ sticky lines, marks under the code, find matches, a blinking caret and the editi
 IDE user expects (pairs, smart indentation, word and line motion, multi-line
 selection, undo in sensible steps, the system clipboard, IME). The document lives in
 Rust (`byard_compiler::code`), so the app's controllers read it, edit it and save it
-while the view only draws it. Glowjar's Code mode is built on it: files are edited in
+while the view only draws it. Iris's Code mode is built on it: files are edited in
 place, saved with Ctrl+S, shown as modified in their tabs, and given completion,
 hover, diagnostics, go to declaration, signature help and formatting from `byld-lsp`
 over the channel of RFC-0077.
 
 ## Motivation
 
-Glowjar showed code read-only, as a list of `Text` lines: every change went through
+Iris showed code read-only, as a list of `Text` lines: every change went through
 the user's editor, and the IDE the owner wanted was not there. A `TextField` cannot
 grow into a code editor: its value is a `var` string, rewritten whole on each key, so
 a 20,000-line file would be copied on every keystroke; it has no gutter, no colours,
@@ -149,21 +149,21 @@ Windows and Linux layouts, as for `TextField`.
 
 ### §6 Language features over the channel
 
-Channel 1.1 (RFC-0077 §8) adds `byld/glowjarOpen`, `byld/glowjarChange` and
-`byld/glowjarClose` (Glowjar to the server: the whole text of a document Glowjar
+Channel 1.1 (RFC-0077 §8) adds `byld/irisOpen`, `byld/irisChange` and
+`byld/irisClose` (Iris to the server: the whole text of a document Iris
 edits itself, the ones the editor does not have open) and `byld/diagnostics` (the
-server to Glowjar: `PublishDiagnosticsParams` of any document it knows), and lets
-Glowjar send `textDocument/completion`, `hover`, `definition`, `signatureHelp` and
+server to Iris: `PublishDiagnosticsParams` of any document it knows), and lets
+Iris send `textDocument/completion`, `hover`, `definition`, `signatureHelp` and
 `formatting`, answered by the server's own handlers. A document the editor opens is
-the editor's: its text replaces Glowjar's and is never shown as the editor's to
-another Glowjar.
+the editor's: its text replaces Iris's and is never shown as the editor's to
+another Iris.
 
-When no editor runs `byld-lsp` for the project, Glowjar starts one (beside its own
+When no editor runs `byld-lsp` for the project, Iris starts one (beside its own
 program, else on the `PATH`), playing its editor over its standard streams with
-`Glowjar` as the client's name; the link knows it as its own and the status bar says
-so. An editor's server that comes later is preferred, and Glowjar's stops.
+`Iris` as the client's name; the link knows it as its own and the status bar says
+so. An editor's server that comes later is preferred, and Iris's stops.
 
-### §7 Glowjar's buffers
+### §7 Iris's buffers
 
 Each file open in Code mode is a document. The buffers' thread waits for changes,
 lets the typing pause (120 ms), then sends the text to the server, analyses it
@@ -188,7 +188,7 @@ size. Measured on 2026-12-19 in the debug build: 0.73 ms, 10.1 ms, 17.
 - The model keeps lines as separate `String`s. A rope would make a change in a very
   long line cheaper; lines of code are short, and a line vector keeps the per-line
   metadata trivially aligned.
-- Language features need a `byld-lsp` program. Without one Glowjar edits and colours
+- Language features need a `byld-lsp` program. Without one Iris edits and colours
   code, and says nothing more.
 
 ## Rationale and alternatives
@@ -198,7 +198,7 @@ size. Measured on 2026-12-19 in the debug build: 0.73 ms, 10.1 ms, 17.
   for `TextField`; an element reuses them, takes part in focus and the shortcut table,
   and is testable headless with the interpreter's own harness.
 - A `TextField` with more attributes: rejected in §Motivation.
-- The language features in process (making `byld-lsp` a library Glowjar links): the
+- The language features in process (making `byld-lsp` a library Iris links): the
   editor's buffers would then have two analysers that can disagree, and the channel
   already carries the editor's text; one server answers both.
 
@@ -232,15 +232,15 @@ work, and a 20,000-line string cannot be copied per keystroke.
 
 ### Q3, who owns a file's buffer when an editor is linked?
 
-**Question.** Glowjar and the user's editor may both have the file open.
+**Question.** Iris and the user's editor may both have the file open.
 
-**Options.** (a) Glowjar always; (b) the editor always; (c) the editor when it has
-the file open, Glowjar otherwise.
+**Options.** (a) Iris always; (b) the editor always; (c) the editor when it has
+the file open, Iris otherwise.
 
 **Resolution: (c).** A file the editor has open opens from the editor's text; what
-is typed in Glowjar goes to the editor as a workspace edit and lands in its buffer
+is typed in Iris goes to the editor as a workspace edit and lands in its buffer
 and undo; the editor's changes come back as outside edits; saving is the editor's
-(Ctrl+S in Glowjar says so). Glowjar owns everything else. Two owners of one buffer
+(Ctrl+S in Iris says so). Iris owns everything else. Two owners of one buffer
 would lose edits.
 
 ### Q4, how is undo grouped?
@@ -262,13 +262,13 @@ and a mistaken undo loses one word, not a line.
 **Resolution: (b).** A program means the same everywhere; only what a build can draw
 differs, and the run-time error names the feature.
 
-### Q6, what does Glowjar do without an editor?
+### Q6, what does Iris do without an editor?
 
 **Question.** Language features came from the editor's server only.
 
-**Options.** (a) none without an editor; (b) Glowjar starts `byld-lsp` itself.
+**Options.** (a) none without an editor; (b) Iris starts `byld-lsp` itself.
 
-**Resolution: (b).** The owner opens Glowjar alone. The server started is the same
+**Resolution: (b).** The owner opens Iris alone. The server started is the same
 program, on the same channel, so there is one path to test.
 
 ## Future possibilities

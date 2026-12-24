@@ -1,19 +1,19 @@
-//! The channel between `byld-lsp` and Glowjar (RFC-0077 §8).
+//! The channel between `byld-lsp` and Iris (RFC-0077 §8).
 //!
 //! The editor starts `byld-lsp` over its standard streams, as it always has.
 //! After `initialize`, the server also listens on a local endpoint of its
 //! own, in the directory the inspect protocol uses (RFC-0077 §1) and with the
 //! same rules about who may open it, and writes a discovery file beside it.
-//! Glowjar connects to the server whose workspace holds its project, and the
+//! Iris connects to the server whose workspace holds its project, and the
 //! two speak the language server's base protocol (headers, then JSON-RPC)
 //! with the methods in [`methods`]:
 //!
-//! - the server sends Glowjar the editor's open documents and every change to
+//! - the server sends Iris the editor's open documents and every change to
 //!   them, so previews draw the text being typed, not the last save;
-//! - Glowjar sends its edits as a `WorkspaceEdit`, which the server hands to
+//! - Iris sends its edits as a `WorkspaceEdit`, which the server hands to
 //!   the editor as `workspace/applyEdit`, so they land in its buffer and its
 //!   undo;
-//! - the editor's cursor comes to Glowjar, and Glowjar's selection goes to
+//! - the editor's cursor comes to Iris, and Iris's selection goes to
 //!   the editor as `window/showDocument`.
 //!
 //! This crate is what both sides share:

@@ -35,7 +35,7 @@ object Executables {
         return (onPath + File(File(cargoHome, "bin"), file)).firstOrNull(isFile)
     }
 
-    /** The one command that installs the Glowjar of byld-lsp's `version`. */
-    fun installGlowjar(version: String?): String =
-        if (version.isNullOrBlank()) "cargo install glowjar" else "cargo install glowjar --version $version"
+    /** The one command that installs the Iris of byld-lsp's `version`. */
+    fun installIris(version: String?): String =
+        if (version.isNullOrBlank()) "cargo install iris" else "cargo install iris --version $version"
 }

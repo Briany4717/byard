@@ -15,10 +15,12 @@ pub mod document;
 pub mod highlight;
 pub mod history;
 pub mod motion;
+pub mod rows;
 pub mod text;
 
 pub use crate::interp::edit::Keymap;
-pub use buffer::{Buffer, Indent, Mark, Outcome, Selection, Settings, Severity};
+pub use buffer::{Buffer, Indent, Mark, NewLine, Outcome, Selection, Settings, Severity};
 pub use document::{Document, Documents, Snapshot};
 pub use highlight::{Byld, Highlighter, Span, Style};
+pub use rows::{Hang, RowMap, Wrapping};
 pub use text::{Change, LineEnding, Pos, Text};

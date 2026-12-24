@@ -88,9 +88,11 @@ mod typography;
 mod wiring;
 
 /// What a wheel over an element that scrolls its own content does: scrolls
-/// it by `(dx, dy)` and says whether it moved (RFC-0079).
-pub(super) type WheelHandler =
-    std::rc::Rc<dyn Fn(&mut crate::interp::reactive::ReactiveCtx, (f32, f32)) -> bool>;
+/// it by `(dx, dy)`, with the keys held, and says whether it took the turn
+/// (RFC-0079).
+pub(super) type WheelHandler = std::rc::Rc<
+    dyn Fn(&mut crate::interp::reactive::ReactiveCtx, (f32, f32), byard_core::KeyModifiers) -> bool,
+>;
 
 pub use inspect_events::AppliedReload;
 pub use record::{Recorded, RecordedControl};
@@ -1473,6 +1475,10 @@ pub struct Interpreter {
     /// The signal behind `window.system_dark`, `None` until a program reads
     /// it.
     system_dark_signal: Option<SignalId>,
+    /// Whether the host said that no window of the program has the keyboard.
+    window_away: bool,
+    /// The signal behind `window.focused`, `None` until a program reads it.
+    window_focused_signal: Option<SignalId>,
     /// Where each `Window` is written, by source span: its view and its place
     /// among that view's windows (RFC-0068 §2, identity). Rebuilt by
     /// `load_views`, so a reload reads the new program's.

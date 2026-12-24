@@ -195,6 +195,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/events-and-actions.md#events-of-a-view
     docs/guide/src/events-and-actions.md#memory-pressure
     docs/guide/src/layout.md#knowing-your-own-size
+    docs/guide/src/windows.md#in-front-or-behind
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `shortcut`
     docs/guide/src/events-and-actions.md#shortcuts

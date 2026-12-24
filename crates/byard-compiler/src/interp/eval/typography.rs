@@ -580,6 +580,28 @@ impl Interpreter {
         }
     }
 
+    /// Takes from `events` whether a window of the program has the keyboard,
+    /// which a program reads as `window.focused`. One that gets it as another
+    /// gives it up says so in either order.
+    pub(super) fn follow_window_focus(&mut self, events: &[byard_core::InputEvent]) {
+        use byard_core::{EventKind, InputPayload};
+        let mut said = events
+            .iter()
+            .filter(|ev| ev.kind == EventKind::WindowFocus)
+            .map(|ev| matches!(ev.payload, Some(InputPayload::Bool(true))));
+        let Some(first) = said.next() else {
+            return;
+        };
+        let focused = first || said.any(|focused| focused);
+        if self.window_away != focused {
+            return;
+        }
+        self.window_away = !focused;
+        if let Some(signal) = self.window_focused_signal {
+            self.ctx.write_signal(signal, Value::Bool(focused));
+        }
+    }
+
     /// Whether things travel: there is a clock to do it by, and the person did
     /// not ask for less.
     pub(super) fn moves(&self) -> bool {

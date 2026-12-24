@@ -12,12 +12,14 @@ use std::sync::Arc;
 
 use byard_core::{Clipboard, KeyModifiers};
 
-use super::highlight::{Highlighter, Span, Style, runs};
+use super::highlight::{Highlighter, Span, Style, runs, style_of};
 use super::history::{History, StepKind};
 use super::motion::{
     self, col_at_visual, indentation, is_word_char, next_grapheme, prev_grapheme, visual_col,
 };
+use super::rows::{RowMap, Rows, Wrapping};
 use super::text::{Change, LineEnding, Pos, Text, map_pos, order};
+use crate::highlight::Kind;
 use crate::interp::edit::Keymap;
 
 /// The selection: where it started (`anchor`) and where the caret is
@@ -118,7 +120,22 @@ impl Indent {
     }
 }
 
+/// How far in Enter begins the new line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NewLine {
+    /// As far as the line it came from, and one level more after a bracket
+    /// that opens.
+    #[default]
+    Code,
+    /// As far as the line it came from.
+    Same,
+    /// At the start.
+    Flat,
+}
+
 /// How the editor treats what is typed.
+// Each is one thing a person chooses, and none needs another.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// How many columns a tab character takes.
@@ -127,6 +144,17 @@ pub struct Settings {
     pub indent: Indent,
     /// Whether an opening bracket or a quote types its closing one too.
     pub pairs: bool,
+    /// Whether one typed over a selection goes round it.
+    pub surround: bool,
+    /// Whether a closing one typed before the same one steps over it.
+    pub step_over: bool,
+    /// How far in Enter begins the new line.
+    pub new_line: NewLine,
+    /// Whether lines pasted go as far in as where they are put.
+    pub fit_paste: bool,
+    /// What begins a comment that ends with its line, for Enter in one to go
+    /// on with it, or `None` for a new line to be code.
+    pub comment: Option<&'static str>,
 }
 
 impl Default for Settings {
@@ -135,6 +163,11 @@ impl Default for Settings {
             tab_width: 4,
             indent: Indent::Spaces(4),
             pairs: true,
+            surround: true,
+            step_over: true,
+            new_line: NewLine::Code,
+            fit_paste: true,
+            comment: None,
         }
     }
 }
@@ -277,6 +310,8 @@ pub struct Buffer {
     marks: Vec<Mark>,
     /// Whether the caret should be scrolled into view at the next paint.
     reveal: bool,
+    /// Whether it should be in the middle of it then.
+    middle: bool,
     /// Where the view of it was scrolled, kept while another document is in
     /// front.
     scroll: (f32, f32),
@@ -285,6 +320,11 @@ pub struct Buffer {
     /// the current one.
     found: Vec<(Pos, Pos)>,
     found_current: Option<usize>,
+    /// The rows its lines are cut in, when its editor cuts them.
+    rows: Option<Rows>,
+    /// How many brackets are open where each line begins, for the lines worked
+    /// out so far.
+    opened: Vec<u32>,
     /// The length in bytes of the longest line, once worked out.
     widest: std::cell::Cell<Option<usize>>,
     /// The line copied with no selection, so its paste goes above the caret's
@@ -326,10 +366,13 @@ impl Buffer {
             log: VecDeque::new(),
             marks: Vec::new(),
             reveal: false,
+            middle: false,
             scroll: (0.0, 0.0),
             drag: None,
             found: Vec::new(),
             found_current: None,
+            rows: None,
+            opened: Vec::new(),
             widest: std::cell::Cell::new(None),
             line_copy: None,
         }
@@ -374,8 +417,11 @@ impl Buffer {
     }
 
     /// Changes how it treats what is typed.
-    pub const fn set_settings(&mut self, settings: Settings) {
-        self.settings = settings;
+    pub fn set_settings(&mut self, settings: Settings) {
+        let tab = std::mem::replace(&mut self.settings, settings).tab_width;
+        if let Some(rows) = self.rows.as_mut().filter(|_| tab != settings.tab_width) {
+            *rows = Rows::new(&self.text, rows.wrapping, settings.tab_width);
+        }
     }
 
     /// How its lines end when it is saved.
@@ -423,6 +469,79 @@ impl Buffer {
         w
     }
 
+    /// Cuts the lines that are too long for `wrapping`, or none of them.
+    pub fn set_wrapping(&mut self, wrapping: Option<Wrapping>) {
+        if self.wrapping() != wrapping {
+            let tab = self.settings.tab_width;
+            self.rows = wrapping.map(|w| Rows::new(&self.text, w, tab));
+        }
+    }
+
+    /// Where its lines are cut, if they are.
+    #[must_use]
+    pub fn wrapping(&self) -> Option<Wrapping> {
+        self.rows.as_ref().map(|r| r.wrapping)
+    }
+
+    /// Whether its lines are cut.
+    #[must_use]
+    pub const fn wrapped(&self) -> bool {
+        self.rows.is_some()
+    }
+
+    /// The rows its lines are drawn in.
+    #[must_use]
+    pub const fn rows(&self) -> RowMap<'_> {
+        RowMap {
+            rows: self.rows.as_ref(),
+            text: &self.text,
+            tab: self.settings.tab_width,
+        }
+    }
+
+    /// The brackets of line `i`, each where it is and how many are open round
+    /// it, onto `out`. Those of a text or a comment are not brackets.
+    pub fn brackets_on(&mut self, i: usize, out: &mut Vec<(usize, u32)>) {
+        self.lex_upto(i + 1);
+        for line in self.opened.len()..=i {
+            let open = if line == 0 {
+                0
+            } else {
+                out.clear();
+                self.brackets_of(line - 1, self.opened[line - 1], out)
+            };
+            self.opened.push(open);
+        }
+        out.clear();
+        self.brackets_of(i, self.opened[i], out);
+    }
+
+    /// The brackets of line `i`, with `open` before it, and how many are open
+    /// after it.
+    fn brackets_of(&self, i: usize, mut open: u32, out: &mut Vec<(usize, u32)>) -> u32 {
+        let spans = self.meta[i]
+            .lexed
+            .as_ref()
+            .map_or(&[][..], |l| &l.spans[..]);
+        let written = |at: usize| {
+            let after = spans.partition_point(|s| (s.end as usize) <= at);
+            spans.get(after).is_some_and(|s| {
+                s.start as usize <= at
+                    && [style_of(Kind::String), style_of(Kind::Comment)].contains(&s.style)
+            })
+        };
+        for (at, c) in self.text.line(i).char_indices() {
+            if closer_of(c).is_some() && !written(at) {
+                out.push((at, open));
+                open += 1;
+            } else if opener_of(c).is_some() && !written(at) {
+                open = open.saturating_sub(1);
+                out.push((at, open));
+            }
+        }
+        open
+    }
+
     /// The matches a search drew, and which is the current one.
     #[must_use]
     pub fn found(&self) -> &[(Pos, Pos)] {
@@ -457,6 +576,17 @@ impl Buffer {
     /// Asks the view to scroll the caret into view.
     pub const fn reveal(&mut self) {
         self.reveal = true;
+    }
+
+    /// Asks the view to scroll the caret to its middle.
+    pub const fn reveal_in_the_middle(&mut self) {
+        self.reveal = true;
+        self.middle = true;
+    }
+
+    /// Takes whether the caret should be in the middle of the view.
+    pub(crate) fn take_middle(&mut self) -> bool {
+        std::mem::take(&mut self.middle)
     }
 
     /// Where the view was scrolled.
@@ -708,6 +838,11 @@ impl Buffer {
             });
             shift_headers(self.meta.iter_mut().map(|m| &mut m.sticky), &logged);
         }
+        if let Some(rows) = &mut self.rows {
+            let (from, was, to) = (c.start.line, c.old_end.line, c.new_end.line);
+            rows.changed(&self.text, from, was, to, self.settings.tab_width);
+        }
+        self.opened.truncate(c.start.line + 1);
         for m in &mut self.marks {
             m.start = c.map(m.start);
             m.end = c.map(m.end);
@@ -865,7 +1000,7 @@ impl Buffer {
             (Some(c), None) => Some(c),
             _ => None,
         };
-        if let Some(c) = single.filter(|_| self.settings.pairs) {
+        if let Some(c) = single {
             if let Some(outcome) = self.type_paired(c, now) {
                 return outcome;
             }
@@ -887,7 +1022,7 @@ impl Buffer {
         let (lo, hi) = self.sel.range();
         // A selection is wrapped.
         if lo != hi {
-            let close = closer?;
+            let close = closer.filter(|_| self.settings.surround)?;
             let before = self.sel;
             let c2 = self.change(hi, hi, &close.to_string());
             let c1 = self.change(lo, lo, &c.to_string());
@@ -905,13 +1040,13 @@ impl Buffer {
         let next = self.char_after(hi);
         let prev = self.char_before(hi);
         // A closer typed before the same closer steps over it.
-        if (opener_of(c).is_some() || quote) && next == Some(c) {
+        if self.settings.step_over && (opener_of(c).is_some() || quote) && next == Some(c) {
             self.sel = Selection::caret(Pos::new(hi.line, hi.col + c.len_utf8()));
             self.history.seal();
             self.reveal = true;
             return Some(Outcome::Moved);
         }
-        let close = closer?;
+        let close = closer.filter(|_| self.settings.pairs)?;
         let free_after =
             next.is_none_or(|n| n.is_whitespace() || opener_of(n).is_some() || ",;:".contains(n));
         let pair = if quote {
@@ -999,14 +1134,21 @@ impl Buffer {
     /// after the caret put on a line of its own.
     pub fn newline(&mut self, now: u64) -> Outcome {
         let (lo, hi) = self.sel.range();
+        if let Some(outcome) = self.newline_in_comment(now) {
+            return outcome;
+        }
         let line = self.text.line(lo.line);
         let kept = line[..lo.col].trim_end_matches([' ', '\t']);
-        let lead = indentation(line);
+        let lead = match self.settings.new_line {
+            NewLine::Flat => "",
+            NewLine::Code | NewLine::Same => indentation(line),
+        };
         let indent = lead[..lead.len().min(lo.col)].to_string();
         let after_line = self.text.line(hi.line);
         let after = &after_line[hi.col..];
         let skip = after.len() - after.trim_start_matches([' ', '\t']).len();
         let opens = kept.chars().next_back().and_then(closer_of);
+        let opens = opens.filter(|_| self.settings.new_line == NewLine::Code);
         let closes = after.trim_start().chars().next();
         let unit = self.unit();
         let (text, caret_line, caret_col) = match opens {
@@ -1031,6 +1173,30 @@ impl Buffer {
         self.history
             .record(vec![c], before_sel, self.sel, StepKind::Other, now, true);
         Outcome::Edited
+    }
+
+    /// Enter in a comment that ends with its line: the new line begins as one
+    /// too. In one with nothing in it, the comment is over, and its mark goes.
+    fn newline_in_comment(&mut self, now: u64) -> Option<Outcome> {
+        let mark = self.settings.comment?;
+        let (lo, hi) = self.sel.range();
+        let line = self.text.line(lo.line);
+        let lead = indentation(line);
+        let rest = line[lead.len()..].strip_prefix(mark)?;
+        // `///` and `//!` say what a comment is for, and go on as they are.
+        let more = rest.len() - rest.trim_start_matches(['/', '!']).len();
+        let gap = usize::from(rest[more..].starts_with(' '));
+        let begins = lead.len() + mark.len() + more + gap;
+        if lo.col < begins {
+            return None;
+        }
+        if lo == hi && line[begins..].trim().is_empty() {
+            let len = line.len();
+            self.sel = Selection::new(Pos::new(lo.line, lead.len()), Pos::new(lo.line, len));
+            return Some(self.put("", StepKind::Other, now, true));
+        }
+        let text = format!("\n{}", &line[..begins]);
+        Some(self.put(&text, StepKind::Other, now, true))
     }
 
     /// The lines a selection touches: a selection that ends at the start of a
@@ -1304,7 +1470,70 @@ impl Buffer {
                 .record(vec![c], before, self.sel, StepKind::Other, now, true);
             return Outcome::Edited;
         }
+        let text = self.fitted(&text).unwrap_or(text);
         self.put(&text, StepKind::Other, now, true)
+    }
+
+    /// `text`, of several lines, as far in as where it is pasted, or `None`
+    /// when it is to go in as it is.
+    fn fitted(&self, text: &str) -> Option<String> {
+        if !self.settings.fit_paste || !text.contains('\n') {
+            return None;
+        }
+        let at = self.sel.range().0;
+        let line = self.text.line(at.line);
+        let lead = indentation(line);
+        let lead = &lead[..lead.len().min(at.col)];
+        let (first, rest) = text.split_once('\n')?;
+        let blank = |line: &&str| !line.trim().is_empty();
+        // What was copied from the middle of its first line says how far in it
+        // was by its other lines.
+        let from = if first.starts_with([' ', '\t']) {
+            indentation(first).len()
+        } else {
+            rest.split('\n')
+                .filter(blank)
+                .map(|l| indentation(l).len())
+                .min()?
+        };
+        let mut out = String::with_capacity(text.len());
+        // On a line with code before it, the first goes on from there.
+        out.push_str(&first[from.min(indentation(first).len())..]);
+        for line in rest.split('\n') {
+            out.push('\n');
+            if blank(&line) {
+                out.push_str(lead);
+                out.push_str(&line[from.min(indentation(line).len())..]);
+            }
+        }
+        Some(out)
+    }
+
+    /// Takes the selected text to `to`, or a copy of it with `copy`, and leaves
+    /// it selected there. Nothing happens inside of the selection.
+    pub fn move_selected(&mut self, to: Pos, copy: bool, now: u64) -> Outcome {
+        let (lo, hi) = self.sel.range();
+        let to = self.text.clamp(to);
+        if lo == hi || (lo <= to && to <= hi) {
+            return Outcome::None;
+        }
+        let before = self.sel;
+        let text = self.text.slice(lo, hi);
+        let put = self.change(to, to, &text);
+        let mut there = (put.start, put.new_end);
+        let mut changes = vec![put];
+        if !copy {
+            let (lo, hi) = (changes[0].map(lo), changes[0].map(hi));
+            let cut = self.change(lo, hi, "");
+            there = (cut.map(there.0), cut.map(there.1));
+            changes.push(cut);
+        }
+        self.sel = Selection::new(there.0, there.1);
+        self.goal = None;
+        self.reveal = true;
+        self.history
+            .record(changes, before, self.sel, StepKind::Other, now, true);
+        Outcome::Edited
     }
 
     // ── Moving ──────────────────────────────────────────────────────────
@@ -1366,6 +1595,9 @@ impl Buffer {
 
     /// The caret `lines` lines down (up when negative), at the goal column.
     fn vertical(&mut self, lines: isize, extend: bool) -> Outcome {
+        if self.rows.is_some() {
+            return self.vertical_in_rows(lines, extend);
+        }
         let head = self.sel.head;
         let tab = self.settings.tab_width;
         let goal = *self
@@ -1383,6 +1615,37 @@ impl Buffer {
         let goal = self.goal;
         let outcome = self.go(to, extend);
         self.goal = goal;
+        outcome
+    }
+
+    /// [`vertical`](Self::vertical) where lines are cut: a row is what is above
+    /// and below.
+    fn vertical_in_rows(&mut self, by: isize, extend: bool) -> Outcome {
+        let head = self.sel.head;
+        let tab = self.settings.tab_width;
+        let map = self.rows();
+        let row = map.row_of(head);
+        let sub = row - map.first_of(head.line);
+        let start = map.span(head.line, sub).0;
+        let line = self.text.line(head.line);
+        let goal = self.goal.unwrap_or_else(|| {
+            map.hang(head.line, sub) + visual_col(line, head.col, tab)
+                - visual_col(line, start, tab)
+        });
+        let last = map.len() - 1;
+        let to = if by < 0 && row == 0 {
+            Pos::new(0, 0)
+        } else if by > 0 && row == last {
+            self.text.end()
+        } else {
+            let (at, sub) = map.line_at(row.saturating_add_signed(by).min(last));
+            let line = self.text.line(at);
+            let start = visual_col(line, map.span(at, sub).0, tab);
+            let col = col_at_visual(line, start + goal.saturating_sub(map.hang(at, sub)), tab);
+            Pos::new(at, map.within(at, sub, col))
+        };
+        let outcome = self.go(to, extend);
+        self.goal = Some(goal);
         outcome
     }
 

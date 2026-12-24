@@ -1408,6 +1408,10 @@ impl Interpreter {
                     let dark = self.system_dark_signal();
                     return Box::new(move |ctx| ctx.read_signal(dark));
                 }
+                if self.is_window_field(expr, "focused", payload_name) {
+                    let focused = self.window_focused_signal();
+                    return Box::new(move |ctx| ctx.read_signal(focused));
+                }
                 if self.is_window_field(expr, "safe_insets", payload_name) {
                     let [top, left, bottom, right] = self.safe_inset_signals();
                     return Box::new(move |ctx| {
@@ -1579,6 +1583,16 @@ impl Interpreter {
         }
         let signal = self.ctx.create_signal(Value::Bool(self.system_dark));
         self.system_dark_signal = Some(signal);
+        signal
+    }
+
+    /// The signal `window.focused` reads, made on the first read.
+    fn window_focused_signal(&mut self) -> SignalId {
+        if let Some(signal) = self.window_focused_signal {
+            return signal;
+        }
+        let signal = self.ctx.create_signal(Value::Bool(!self.window_away));
+        self.window_focused_signal = Some(signal);
         signal
     }
 

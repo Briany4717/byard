@@ -454,6 +454,61 @@ const POINTER_EVENTS: &[&str] = &[
 ];
 const KEY_EVENTS: &[&str] = &["key_down", "key_up"];
 
+/// The words of a `CodeEditor`'s `caret_shape`.
+pub(crate) const CARET_SHAPES: &[&str] = &["bar", "block", "underline", "hollow"];
+/// The words of its `whitespace`.
+pub(crate) const WHITESPACE: &[&str] = &["none", "selection", "trailing", "boundary", "all"];
+/// The words of its `scroll_past`.
+pub(crate) const SCROLL_PAST: &[&str] = &["none", "margin", "page"];
+/// The words of its `scrollbar_shown`.
+pub(crate) const SCROLLBAR_SHOWN: &[&str] = &["always", "auto", "never"];
+/// The words of its `wrap_lines`.
+pub(crate) const WRAP_LINES: &[&str] = &["none", "edge", "column", "bounded"];
+/// The words of its `wrap_indent`.
+pub(crate) const WRAP_INDENT: &[&str] = &["none", "same", "more"];
+/// The words of its `marks`.
+pub(crate) const MARKS: &[&str] = &["none", "error", "warning", "info"];
+
+/// What a person chooses of a `CodeEditor` (RFC-0087): how it looks and how it
+/// scrolls, none of which changes the document.
+const CODE_CHOICES: &[(&str, PropType)] = &[
+    ("relative_numbers", PropType::Bool),
+    ("number_digits", PropType::Int),
+    ("gutter_line", PropType::Color),
+    ("caret_shape", PropType::Enum(CARET_SHAPES)),
+    ("caret_blink", PropType::Bool),
+    ("caret_glide", PropType::Bool),
+    ("guides", PropType::Color),
+    ("guide_active", PropType::Color),
+    ("guide_width", PropType::Float),
+    ("guide_active_width", PropType::Float),
+    ("guide_colors", PropType::List),
+    ("bracket_colors", PropType::List),
+    ("whitespace", PropType::Enum(WHITESPACE)),
+    ("whitespace_color", PropType::Color),
+    ("space_mark", PropType::Str),
+    ("tab_mark", PropType::Str),
+    ("rulers", PropType::List),
+    ("ruler_color", PropType::Color),
+    ("selection_radius", PropType::Float),
+    ("same", PropType::Color),
+    ("scroll_past", PropType::Enum(SCROLL_PAST)),
+    ("margin_lines", PropType::Int),
+    ("margin_columns", PropType::Int),
+    ("scroll_speed", PropType::Float),
+    ("scroll_speed_alt", PropType::Float),
+    ("scrollbar_shown", PropType::Enum(SCROLLBAR_SHOWN)),
+    ("scrollbar_marks", PropType::List),
+    ("wrap_lines", PropType::Enum(WRAP_LINES)),
+    ("wrap_column", PropType::Int),
+    ("wrap_indent", PropType::Enum(WRAP_INDENT)),
+    ("minimap", PropType::Int),
+    ("marks", PropType::Enum(MARKS)),
+    ("mark_text", PropType::Bool),
+    ("drag_text", PropType::Bool),
+    ("place_lines", PropType::List),
+];
+
 /// The names a `CodeEditor`'s `syntax:` gives colours to: the kinds of
 /// [`crate::highlight::Kind`], in its order (RFC-0079).
 pub const SYNTAX_KINDS: &[&str] = &[
@@ -1161,6 +1216,8 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             props.insert("completing", pnt(PropType::Bool));
             props.insert("focused", pnt(PropType::Bool));
             props.insert("disabled", pnt(PropType::Bool));
+            // RFC-0087: what a person chooses of an editor.
+            props.extend(CODE_CHOICES.iter().map(|(name, ty)| (*name, pnt(*ty))));
             Intrinsic {
                 arity: 0,
                 content: None,
@@ -1176,6 +1233,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
                         "scroll",
                         "hover_at",
                         "navigate",
+                        "zoom",
                         "text_input",
                     ],
                 ),

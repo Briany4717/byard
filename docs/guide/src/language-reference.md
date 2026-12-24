@@ -1635,6 +1635,8 @@ evaluates nothing and draws nothing.
 | Name | Is |
 |------|----|
 | `window.width`, `window.height` | The window's size, in logical pixels |
+| `window.focused` | Whether a window of the program has the keyboard. See [windows](windows.md#in-front-or-behind). |
+| `window.system_dark`, `window.reduced_motion` | What the person asked the system for. See [theming](theming.md) and [motion](motion.md). |
 | `screens` | The connected screens. See [panels](panels.md). |
 | `anim` | The curves `with` takes. See [motion](motion.md). |
 | `route` | The parameters of the screen a navigation case draws. See [navigation](navigation.md). |

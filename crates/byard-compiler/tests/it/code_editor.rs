@@ -560,6 +560,408 @@ fn the_lines_of_the_blocks_above_stay_at_the_top_and_take_a_press() {
     assert_eq!(app.selection().head, Pos::new(1, 4));
 }
 
+// ── What a person chooses (RFC-0087) ────────────────────────────────────────
+
+const RED: [f32; 3] = [1.0, 0.0, 0.0];
+const GREEN: [f32; 3] = [0.0, 1.0, 0.0];
+const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+
+impl App {
+    /// An editor with `attrs` besides its own.
+    fn choosing(attrs: &str, text: &str) -> Self {
+        let src = SRC.replace(
+            "sticky_lines: 3,",
+            &format!("sticky_lines: 3,\n            {attrs}"),
+        );
+        Self::with_source(&src, text)
+    }
+
+    /// The boxes drawn in `color`, each `[x, y, width, height]`.
+    fn boxes(&self, color: [f32; 3]) -> Vec<[f32; 4]> {
+        let of = |b: &byard_core::BoxInstance| (b.rect, b.color);
+        let plain = self.frame.instances().iter().map(of);
+        let seen_through = self.frame.decorated().iter().map(|d| of(&d.base));
+        plain
+            .chain(seen_through)
+            .filter(|(_, c)| (0..3).all(|i| (c[i] - color[i]).abs() < 0.02) && c[3] > 0.0)
+            .map(|(rect, _)| rect)
+            .collect()
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.drawn().into_iter().map(|(text, ..)| text).collect()
+    }
+
+    fn select(&mut self, a: (usize, usize), b: (usize, usize)) {
+        let sel = Selection::new(Pos::new(a.0, a.1), Pos::new(b.0, b.1));
+        let doc = self.docs.get("main.byd").unwrap();
+        doc.update(|b| b.set_selection(sel));
+        self.send(&[]);
+    }
+
+    fn scrolled(&self) -> f32 {
+        let doc = self.docs.get("main.byd").unwrap();
+        doc.read(byard_compiler::code::Buffer::scroll).1
+    }
+
+    /// Presses at `from`, goes to `to` and lets go there.
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32), mods: KeyModifiers) {
+        self.t += 1000;
+        let down = self.event(EventKind::PointerDown, from, None, mods);
+        self.send(&[down]);
+        let way = self.event(EventKind::PointerMove, to, None, mods);
+        self.send(&[way]);
+        let up = self.event(EventKind::PointerUp, to, None, mods);
+        self.send(&[up]);
+    }
+}
+
+#[test]
+fn the_numbers_count_from_the_caret_and_keep_their_room() {
+    let mut app = App::choosing("relative_numbers: true, number_digits: 4,", "a\nb\nc\nd");
+    app.select((2, 0), (2, 0));
+    let numbers: Vec<String> = app
+        .texts()
+        .into_iter()
+        .filter(|t| t.parse::<u32>().is_ok())
+        .collect();
+    assert_eq!(numbers, ["2", "1", "3", "1"]);
+    let narrow = App::choosing("number_digits: 2,", "a").at_text("a").0;
+    assert!(app.at_text("a").0 > narrow + 10.0);
+}
+
+#[test]
+fn a_line_too_long_goes_on_in_the_next_row_and_is_edited_there() {
+    let text = "    alpha beta gamma delta epsilon zeta eta theta\nend";
+    let mut app = App::choosing(
+        "wrap_lines: column, wrap_column: 24, place_lines: [2], scroll(s) => saved = (s.tops[0] ?? 0.0).round() ?? 0,",
+        text,
+    );
+    // Its row begins as far in as the line.
+    let (first, second) = (
+        app.at_text("alpha beta gamma"),
+        app.at_text("delta epsilon zeta"),
+    );
+    assert!((first.0 - second.0).abs() < 0.5, "{first:?} {second:?}");
+    assert!((second.1 - first.1 - 22.0).abs() < 0.5);
+    let end = app.at_text("end");
+    assert!(end.1 > second.1 + 30.0);
+    // What is under a press is what is drawn there.
+    app.click((second.0 + 1.0, second.1));
+    let head = app.selection().head;
+    assert_eq!(head, Pos::new(0, text.find("delta").unwrap()));
+    app.type_text("X");
+    assert!(app.text().contains("gamma Xdelta"));
+    app.key("ArrowUp", none());
+    assert_eq!(app.selection().head, Pos::new(0, 5));
+    // One number for the line, and one for the last.
+    let numbers = app
+        .texts()
+        .iter()
+        .filter(|t| *t == "1" || *t == "2")
+        .count();
+    assert_eq!(numbers, 2);
+    // The app is told where a line it asks for is.
+    let told = i16::try_from(app.int("saved")).unwrap();
+    assert!(
+        (app.at_text("end").1 - f32::from(told)).abs() < 22.0,
+        "{told}"
+    );
+    assert_eq!(told % 22, 0);
+}
+
+#[test]
+fn a_word_may_be_a_value() {
+    let src = SRC
+        .replace(
+            "sticky_lines: 3,",
+            "sticky_lines: 3, wrap_lines: typed.trim(),",
+        )
+        .replace("var typed: Str = \"\"", "var typed: Str = \"edge\"");
+    let long = "word ".repeat(60);
+    let app = App::with_source(&src, &long);
+    let rows: std::collections::BTreeSet<u32> = app
+        .drawn()
+        .iter()
+        .filter(|(t, ..)| t.starts_with("word"))
+        .map(|(_, _, y)| y.to_bits())
+        .collect();
+    assert!(rows.len() > 3, "{rows:?}");
+}
+
+#[test]
+fn spaces_guides_and_rulers_are_drawn_where_asked() {
+    let text = "a {\n    b {\n        c \n    }\n}";
+    let app = App::choosing(
+        "whitespace: trailing, whitespace_color: 0xFF0000, guides: 0x00FF00, rulers: [10], ruler_color: 0x0000FF,",
+        text,
+    );
+    // The one space after `c`, and no other.
+    assert_eq!(app.boxes(RED).len(), 1);
+    // One down three lines, and one more down the innermost.
+    assert_eq!(app.boxes(GREEN).len(), 4);
+    assert_eq!(app.boxes(BLUE).len(), 1);
+    let marks = |app: &mut App, sel: ((usize, usize), (usize, usize))| {
+        app.select(sel.0, sel.1);
+        app.boxes(RED).len()
+    };
+    let mut app = App::choosing("whitespace: selection, whitespace_color: 0xFF0000,", text);
+    assert_eq!(marks(&mut app, ((0, 0), (0, 0))), 0);
+    assert_eq!(marks(&mut app, ((1, 0), (1, 6))), 5);
+    let app = App::choosing("whitespace: all, tab_mark: \"T\",", "\ta");
+    assert!(app.texts().contains(&"T".to_string()));
+}
+
+#[test]
+fn the_block_the_caret_is_in_has_its_own_guide() {
+    let text = "a {\n    b {\n        c\n\n        d\n    }\n    e\n}";
+    let mut app = App::choosing("guides: 0x00FF00, guide_active: 0xFF0000,", text);
+    app.select((2, 8), (2, 8));
+    // The three lines inside of `b`, one with nothing on it.
+    let lit = app.boxes(RED);
+    assert_eq!(lit.len(), 3, "{lit:?}");
+    app.select((6, 4), (6, 4));
+    assert_eq!(app.boxes(RED).len(), 6);
+}
+
+#[test]
+fn brackets_take_a_colour_for_how_deep_they_are() {
+    let app = App::choosing("bracket_colors: [0xFF0000, 0x00FF00],", "a(b[c(d)])");
+    let of = |color: [f32; 3]| -> Vec<&str> {
+        app.frame
+            .texts()
+            .iter()
+            .filter(|t| (0..3).all(|i| (t.color[i] - color[i]).abs() < 0.02))
+            .map(|t| &*t.text)
+            .collect()
+    };
+    assert_eq!(of(RED), ["(", "(", ")", ")"]);
+    assert_eq!(of(GREEN), ["[", "]"]);
+}
+
+#[test]
+fn what_is_selected_is_marked_wherever_else_it_is() {
+    let mut app = App::choosing("same: 0xFF0000,", "row a row\nrow");
+    app.select((0, 0), (0, 3));
+    assert_eq!(app.boxes(RED).len(), 2);
+    app.select((0, 0), (0, 0));
+    assert_eq!(app.boxes(RED).len(), 0);
+}
+
+#[test]
+fn the_wheel_goes_as_fast_as_asked_and_zooms_with_the_shortcut() {
+    let attrs = "scroll_speed: 2.0, scroll_speed_alt: 5.0, zoom(n) => saved = saved + n,";
+    let mut app = App::choosing(attrs, &lines(200));
+    let at = (300.0, 150.0);
+    app.wheel(at, (0.0, -10.0), none());
+    assert!((app.scrolled() - 20.0).abs() < 0.01);
+    let alt = KeyModifiers {
+        alt: true,
+        ..KeyModifiers::default()
+    };
+    app.wheel(at, (0.0, -10.0), alt);
+    assert!((app.scrolled() - 70.0).abs() < 0.01);
+    app.wheel(at, (0.0, 30.0), modk());
+    app.wheel(at, (0.0, 20.0), modk());
+    app.wheel(at, (0.0, -100.0), modk());
+    assert_eq!(app.int("saved"), 1 + 1 - 4);
+    assert!(
+        (app.scrolled() - 70.0).abs() < 0.01,
+        "a zoom scrolls nothing"
+    );
+}
+
+#[test]
+fn it_goes_past_the_last_line_as_far_as_asked() {
+    let furthest = |past: &str| {
+        let mut app = App::choosing(past, &lines(100));
+        app.wheel((300.0, 150.0), (0.0, -100_000.0), none());
+        app.scrolled()
+    };
+    let end = 101.0 * 22.0 - 300.0;
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.1, "{a} {b}");
+    near(furthest("scroll_past: none,"), end);
+    near(
+        furthest("scroll_past: margin, margin_lines: 4,"),
+        end + 88.0,
+    );
+    near(furthest("scroll_past: page,"), 100.0 * 22.0);
+    near(furthest(""), end + 100.0);
+}
+
+#[test]
+fn as_many_lines_as_asked_are_kept_round_the_caret() {
+    let mut app = App::choosing("margin_lines: 5,", &lines(200));
+    app.select((50, 0), (50, 0));
+    // The last line in view is five under it.
+    assert!((app.scrolled() + 300.0 - 56.0 * 22.0).abs() < 0.1);
+    app.select((40, 0), (40, 0));
+    assert!((app.scrolled() - 35.0 * 22.0).abs() < 0.1);
+    let doc = app.docs.get("main.byd").unwrap();
+    doc.update(|b| {
+        b.set_selection(Selection::caret(Pos::new(100, 0)));
+        b.reveal_in_the_middle();
+    });
+    app.send(&[]);
+    assert!((app.scrolled() + 139.0 - 100.0 * 22.0).abs() < 0.1);
+}
+
+#[test]
+fn what_is_selected_is_dragged_to_another_place() {
+    let mut app = App::choosing("drag_text: true,", "one two three");
+    let at = app.at_text("one two three");
+    let letter = |i: u8| (at.0 + 13.0 * 0.6 * f32::from(i), at.1);
+    app.select((0, 0), (0, 4));
+    let (from, to) = (letter(1), letter(40));
+    app.drag(from, to, none());
+    assert_eq!(app.text(), "two threeone ");
+    app.key("z", modk());
+    let alt = KeyModifiers {
+        alt: true,
+        ..KeyModifiers::default()
+    };
+    app.select((0, 0), (0, 4));
+    app.drag(from, to, alt);
+    assert_eq!(app.text(), "one two threeone ");
+    // A press that goes nowhere puts the caret there.
+    app.click(from);
+    assert!(app.selection().is_empty());
+}
+
+#[test]
+fn the_caret_has_the_shape_asked_and_need_not_blink() {
+    let caret = |shape: &str| {
+        let attrs = format!("caret_shape: {shape}, caret_color: 0xFF0000, caret_blink: false,");
+        let mut app = App::choosing(&attrs, "abc");
+        let at = app.at_text("abc");
+        app.click(at);
+        app.boxes(RED)
+    };
+    let bar = caret("bar");
+    assert_eq!((bar.len(), bar[0][2]), (1, 2.0));
+    assert!(caret("block")[0][2] > 5.0);
+    let under = caret("underline");
+    assert!(under[0][2] > 5.0 && under[0][3] < 2.1);
+    assert_eq!(caret("hollow").len(), 4);
+}
+
+#[test]
+fn a_gliding_caret_is_on_its_way_for_a_moment() {
+    let mut app = App::choosing(
+        "caret_glide: true, caret_color: 0xFF0000,",
+        "abcdefghijklmnopqrst",
+    );
+    let at = app.at_text("abcdefghijklmnopqrst");
+    app.interp.set_now_ms(1_000);
+    app.click(at);
+    app.interp.set_now_ms(2_000);
+    app.key("End", none());
+    app.interp.set_now_ms(2_030);
+    app.send(&[]);
+    let on_its_way = app.boxes(RED)[0][0];
+    app.interp.set_now_ms(2_200);
+    app.send(&[]);
+    let there = app.boxes(RED)[0][0];
+    assert!(
+        on_its_way > at.0 + 1.0 && on_its_way < there - 1.0,
+        "{on_its_way} {there}"
+    );
+}
+
+#[test]
+fn a_mark_says_what_it_is_after_its_line() {
+    let marked = |attrs: &str| {
+        let mut app = App::choosing(attrs, "let a = 1\n");
+        let doc = app.docs.get("main.byd").unwrap();
+        doc.update(|b| {
+            let mark = byard_compiler::code::Mark {
+                start: Pos::new(0, 4),
+                end: Pos::new(0, 5),
+                severity: byard_compiler::code::Severity::Warning,
+                message: "never read\nmore of it".to_string(),
+            };
+            b.set_marks(b.version(), vec![mark])
+        });
+        app.send(&[]);
+        let says = app.texts().contains(&"never read".to_string());
+        (says, app.boxes(RED).len())
+    };
+    let red = "warning_color: 0xFF0000,";
+    let (says, waves) = marked(red);
+    assert!(!says && waves > 0);
+    assert!(marked(&format!("{red} mark_text: true,")).0);
+    assert_eq!(
+        marked(&format!("{red} marks: error, mark_text: true,")),
+        (false, 0)
+    );
+}
+
+#[test]
+fn the_bars_are_there_when_asked_with_their_marks() {
+    let red = "scrollbar: 0xFF0000,";
+    let shown = |attrs: &str| App::choosing(&format!("{red} {attrs}"), &lines(200));
+    assert_eq!(shown("").boxes(RED).len(), 1);
+    assert_eq!(shown("scrollbar_shown: never,").boxes(RED).len(), 0);
+    let mut app = shown("scrollbar_shown: auto,");
+    assert_eq!(app.boxes(RED).len(), 0);
+    let over = app.event(EventKind::PointerMove, (300.0, 150.0), None, none());
+    app.send(&[over]);
+    assert_eq!(app.boxes(RED).len(), 1);
+    let away = app.event(EventKind::PointerMove, (300.0, 500.0), None, none());
+    app.send(&[away]);
+    app.send(&[]);
+    assert_eq!(app.boxes(RED).len(), 0);
+
+    let mut app = shown("scrollbar_marks: [\"caret\"], caret_color: 0x0000FF,");
+    app.select((100, 0), (100, 0));
+    let mark = app.boxes(BLUE);
+    assert_eq!(mark.len(), 1);
+    assert!((mark[0][1] - 146.0).abs() < 1.0, "{mark:?}");
+}
+
+#[test]
+fn the_picture_of_the_code_takes_a_press_to_its_place() {
+    let mut app = App::choosing("minimap: 80,", &lines(1_000));
+    let narrower = App::new(&lines(1_000));
+    let bar = |app: &App| app.frame.instances().len() + app.frame.decorated().len();
+    assert!(bar(&app) > bar(&narrower) + 100);
+    app.click((560.0, 290.0));
+    let down = app.scrolled();
+    assert!(down > 1_000.0, "{down}");
+    // At its middle is the middle of the text.
+    app.docs
+        .get("main.byd")
+        .unwrap()
+        .update(|b| b.set_scroll((0.0, 0.0)));
+    app.drag((560.0, 10.0), (560.0, 298.0), none());
+    assert!(app.scrolled() > 1_000.0);
+}
+
+#[test]
+fn a_selection_is_one_shape_with_its_corners_round() {
+    let mut app = App::choosing(
+        "selection: 0xFF0000, selection_radius: 4.0,",
+        "abcdefgh\nabcdefgh\nabc",
+    );
+    app.select((0, 2), (2, 2));
+    let radii: Vec<[f32; 4]> = app
+        .frame
+        .instances()
+        .iter()
+        .filter(|b| b.color[0] > 0.9 && b.color[1] < 0.1)
+        .map(|b| b.radii)
+        .collect();
+    // Top left, top right, bottom right, bottom left.
+    assert_eq!(
+        radii,
+        [
+            [4.0, 4.0, 0.0, 0.0],
+            [4.0, 0.0, 4.0, 0.0],
+            [0.0, 0.0, 4.0, 4.0]
+        ]
+    );
+}
+
 // ── Budgets (RFC-0079 §8) ────────────────────────────────────────────────
 
 /// Counts the allocations made on the thread that asked, so the other

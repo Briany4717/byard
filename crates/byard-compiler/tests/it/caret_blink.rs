@@ -48,7 +48,11 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        let parsed = parse(SRC);
+        Self::of(SRC)
+    }
+
+    fn of(source: &str) -> Self {
+        let parsed = parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let relay = Relay::new().expect("relay");
         let dispatcher = Dispatcher::new(
@@ -320,4 +324,36 @@ fn the_blink_is_not_an_outstanding_reply() {
     app.tap(FIRST);
     assert!(app.interp.caret_is_blinking());
     assert_eq!(app.interp.outstanding_continuations(), 0);
+}
+
+#[test]
+fn a_program_knows_whether_its_window_has_the_keyboard() {
+    let mut app = App::of(
+        "View Main() {
+            var left = 0
+            on change(window.focused) => { if !window.focused { left++ } }
+            when window.focused { Box #[width: 10, height: 10, bg: 0xFF0000] {} }
+            Text(\"{left}\")
+        }",
+    );
+    let boxes = |app: &App| {
+        let boxes = app.frame.instances().iter();
+        boxes.filter(|b| (b.rect[2] - 10.0).abs() < 0.01).count()
+    };
+    assert_eq!(boxes(&app), 1, "it has it until the host says otherwise");
+    app.window_focus(false);
+    app.send(&[]);
+    assert_eq!(boxes(&app), 0);
+    // Another window of the program gets it as this one gives it up.
+    app.window_focus(true);
+    let [gone, here] = [false, true].map(|focused| {
+        app.event(
+            EventKind::WindowFocus,
+            (0.0, 0.0),
+            Some(InputPayload::Bool(focused)),
+        )
+    });
+    app.send(&[here, gone]);
+    app.send(&[]);
+    assert_eq!(boxes(&app), 1);
 }

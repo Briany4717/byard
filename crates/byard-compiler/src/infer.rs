@@ -366,6 +366,7 @@ fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
             "safe_insets",
             "reduced_motion",
             "system_dark",
+            "focused",
         ]),
         "Insets" => Some(&["top", "left", "bottom", "right"]),
         // RFC-0068 §4: a screen of `screens`. `name` and `description` are
@@ -4955,11 +4956,10 @@ impl Checker<'_> {
                     return match (record.as_str(), field.as_str()) {
                         ("Screen", "name" | "description") => Ty::Str,
                         // Whether the person asked the system for less motion or for
-                        // the dark, and RFC-0073 §2: whether a drag came from another
-                        // app.
-                        ("Window", "reduced_motion" | "system_dark") | ("DragEvent", "outside") => {
-                            Ty::Bool
-                        }
+                        // the dark, whether a window of the program has the keyboard, and
+                        // RFC-0073 §2: whether a drag came from another app.
+                        ("Window", "reduced_motion" | "system_dark" | "focused")
+                        | ("DragEvent", "outside") => Ty::Bool,
                         ("DragEvent", "screen") | ("DropEvent", "at") => {
                             Ty::Named(Symbol::intern("Point"))
                         }

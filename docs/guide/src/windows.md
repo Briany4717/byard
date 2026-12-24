@@ -108,6 +108,29 @@ What the platform does with `.hidden`:
   area as a placeholder on every platform, and the Windows caption buttons, so a
   layout can be checked headless.
 
+## In front or behind
+
+`window.focused` is whether a window of the program has the keyboard. It turns `false` when the
+person goes to another app, for one that saves then or that pales while it is behind:
+
+```byld
+View Main() {
+    var draft = ""
+    var kept = ""
+
+    on change(window.focused) => {
+        if !window.focused { kept = draft }
+    }
+
+    Column #[p: 24, gap: 12, opacity: window.focused ? 1.0 : 0.6 with anim.ease(150ms)] {
+        TextField #[bind: draft, placeholder: "Write something"]
+        Text("Kept: {kept}")
+    }
+}
+```
+
+It is `true` in `byard shot` and in a test, where there is no window to lose it.
+
 ## Closing
 
 The platform's close request runs the window's `close =>`, which usually sets the

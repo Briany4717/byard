@@ -1016,6 +1016,7 @@ impl Interpreter {
         // RFC-0077 §4: while a tool picks, the pointer is the tool's.
         let filtered = self.inspect_filter_input(events);
         let events: &[byard_core::InputEvent] = &filtered;
+        self.follow_window_focus(events);
         if self.surfaces.is_some() {
             self.dispatch_to_surfaces(events);
             return;
@@ -1423,7 +1424,7 @@ impl Interpreter {
                 if ev.mods.shift && dx == 0.0 {
                     (dx, dy) = (dy, 0.0);
                 }
-                if code(&mut self.ctx, (dx, dy)) {
+                if code(&mut self.ctx, (dx, dy), ev.mods) {
                     continue;
                 }
             }

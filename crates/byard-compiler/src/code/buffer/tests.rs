@@ -1,6 +1,7 @@
 use byard_core::{KeyModifiers, MemoryClipboard};
 
 use super::*;
+use crate::code::Hang;
 
 const LINUX: Keymap = Keymap { mac: false };
 const MAC: Keymap = Keymap { mac: true };
@@ -552,4 +553,152 @@ fn replacing_the_whole_text_keeps_the_caret_and_the_lines_that_are_the_same() {
     }
     let mut same = Buffer::new("a\nb", None);
     assert_eq!(same.replace_all("a\nb"), Outcome::None);
+}
+
+// ── what a person chooses of typing ─────────────────────────────────────
+
+fn with(b: &mut Buffer, change: impl FnOnce(&mut Settings)) {
+    let mut settings = b.settings();
+    change(&mut settings);
+    b.set_settings(settings);
+}
+
+#[test]
+fn pairs_are_closed_put_round_and_stepped_over_each_by_its_own_setting() {
+    let typed = |text: &str, sel: (usize, usize), key: &str, set: fn(&mut Settings)| {
+        let mut b = Buffer::new(text, None);
+        with(&mut b, set);
+        b.set_selection(Selection::new(Pos::new(0, sel.0), Pos::new(0, sel.1)));
+        b.type_text(key, 0);
+        b.to_text()
+    };
+    assert_eq!(typed("", (0, 0), "(", |_| {}), "()");
+    assert_eq!(typed("", (0, 0), "(", |s| s.pairs = false), "(");
+    assert_eq!(typed("ab", (0, 2), "(", |s| s.pairs = false), "(ab)");
+    assert_eq!(typed("ab", (0, 2), "(", |s| s.surround = false), "(");
+    assert_eq!(typed("()", (1, 1), ")", |s| s.pairs = false), "()");
+    assert_eq!(typed("()", (1, 1), ")", |s| s.step_over = false), "())");
+}
+
+#[test]
+fn a_new_line_is_as_far_in_as_it_is_told() {
+    let entered = |new_line: NewLine| {
+        let mut b = Buffer::new("  a {", None);
+        with(&mut b, |s| s.new_line = new_line);
+        b.set_selection(Selection::caret(Pos::new(0, 5)));
+        b.newline(0);
+        b.to_text()
+    };
+    assert_eq!(entered(NewLine::Code), "  a {\n    ");
+    assert_eq!(entered(NewLine::Same), "  a {\n  ");
+    assert_eq!(entered(NewLine::Flat), "  a {\n");
+}
+
+#[test]
+fn enter_goes_on_with_a_comment_and_ends_an_empty_one() {
+    let entered = |text: &str, col: usize| {
+        let mut b = Buffer::new(text, None);
+        with(&mut b, |s| s.comment = Some("//"));
+        b.set_selection(Selection::caret(Pos::new(0, col)));
+        b.newline(0);
+        b.to_text()
+    };
+    assert_eq!(entered("  // so", 7), "  // so\n  // ");
+    assert_eq!(entered("/// what it is", 8), "/// what\n///  it is");
+    assert_eq!(entered("  // ", 5), "  ");
+    assert_eq!(entered("  // so", 2), "\n  // so");
+    assert_eq!(entered("a // so", 7), "a // so\n");
+}
+
+#[test]
+fn lines_pasted_go_as_far_in_as_where_they_are_put() {
+    let pasted = |line: &str, text: &str, fit: bool| {
+        let mut b = Buffer::new(line, None);
+        with(&mut b, |s| s.fit_paste = fit);
+        b.set_selection(Selection::caret(Pos::new(0, line.len())));
+        b.paste(text, 0);
+        b.to_text()
+    };
+    let block = "    if a {\n        b\n\n    }";
+    assert_eq!(pasted("  ", block, true), "  if a {\n      b\n\n  }");
+    assert_eq!(pasted("  ", block, false), format!("  {block}"));
+    // Copied from where its first line has code before it.
+    assert_eq!(
+        pasted("  x = ", "f {\n        b\n    }", true),
+        "  x = f {\n      b\n  }"
+    );
+}
+
+#[test]
+fn what_is_selected_is_taken_elsewhere_in_one_step() {
+    let moved = |from: (usize, usize), to: usize, copy: bool| {
+        let mut b = Buffer::new("one two three", None);
+        b.set_selection(Selection::new(Pos::new(0, from.0), Pos::new(0, from.1)));
+        let outcome = b.move_selected(Pos::new(0, to), copy, 0);
+        let (text, selected) = (b.to_text(), b.selected_text());
+        if outcome == Outcome::Edited {
+            b.undo();
+            assert_eq!(b.to_text(), "one two three");
+        }
+        (text, selected)
+    };
+    let both = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(moved((0, 4), 8, false), both("two one three", "one "));
+    assert_eq!(moved((8, 13), 0, false), both("threeone two ", "three"));
+    assert_eq!(moved((0, 4), 8, true), both("one two one three", "one "));
+    assert_eq!(moved((0, 4), 2, false), both("one two three", "one "));
+}
+
+// ── rows ────────────────────────────────────────────────────────────────
+
+#[test]
+fn up_and_down_go_by_rows_where_lines_are_cut() {
+    let mut b = Buffer::new("  aa bb cc dd ee\nend", None);
+    b.set_wrapping(Some(Wrapping {
+        columns: 10,
+        hang: Hang::Same,
+    }));
+    // "  aa bb cc " / "  dd ee" / "end"
+    assert_eq!(b.rows().len(), 3);
+    b.set_selection(Selection::caret(Pos::new(0, 6)));
+    let mut clip = byard_core::MemoryClipboard::new();
+    let mut at = |b: &mut Buffer, key: &str| {
+        b.key(
+            key,
+            KeyModifiers::default(),
+            Keymap::here(),
+            &mut clip,
+            0,
+            1,
+        );
+        let head = b.selection().head;
+        (head.line, head.col)
+    };
+    assert_eq!(at(&mut b, "ArrowDown"), (0, 15));
+    assert_eq!(at(&mut b, "ArrowDown"), (1, 3));
+    // The column it had is kept past a short line.
+    assert_eq!(at(&mut b, "ArrowUp"), (0, 15));
+    assert_eq!(at(&mut b, "ArrowUp"), (0, 6));
+    assert_eq!(at(&mut b, "ArrowUp"), (0, 0));
+    b.type_text("0123456789 ", 0);
+    assert_eq!(b.rows().len(), 4);
+    b.set_wrapping(None);
+    assert_eq!(b.rows().len(), 2);
+}
+
+#[test]
+fn brackets_are_counted_from_the_top_and_not_in_a_text() {
+    let mut b = Buffer::new(
+        "a {\n b(\"(\", [1]) // {\n}\n",
+        Some(std::sync::Arc::new(crate::code::Byld)),
+    );
+    let on = |b: &mut Buffer, i: usize| {
+        let mut out = Vec::new();
+        b.brackets_on(i, &mut out);
+        out
+    };
+    assert_eq!(on(&mut b, 2), [(0, 0)]);
+    assert_eq!(on(&mut b, 1), [(2, 1), (8, 2), (10, 2), (11, 1)]);
+    b.edit(&[(Pos::new(0, 2), Pos::new(0, 3), "")], None);
+    assert_eq!(on(&mut b, 1), [(2, 0), (8, 1), (10, 1), (11, 0)]);
 }

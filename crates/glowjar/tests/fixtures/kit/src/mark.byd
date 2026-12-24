@@ -1,0 +1,8 @@
+// The sign in the app's bar.
+View Mark(size: Float = 28.0) {
+    inject Theme as t
+
+    Canvas #[width: size, height: size, a11y_role: image, a11y_label: "Byard"] {
+        circle(cx: size / 2.0, cy: size / 2.0, r: size / 2.0, fill: t.signal500)
+    }
+}

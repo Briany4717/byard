@@ -97,7 +97,9 @@ View Editor() {
                         on_move: {|d| desk.split = (from + d / width.max(1)).max(0.2).min(0.8) },
                         on_end: { act.saveLayout() },
                     )
-                    DesignCanvas() #[grow: 1, basis: 0]
+                    // Its previews are as wide as it lets them be, so it takes
+                    // no width from the code for them.
+                    DesignCanvas() #[grow: 1, basis: 0, min_width: 0]
                 }
             } else {
                 CodeView() #[grow: 1, width: width]

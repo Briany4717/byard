@@ -1,0 +1,27 @@
+// The button: a pill 44 px tall that turns into a cell and gives azure light
+// while it is held (components.md). The primary one is solid ink; the other
+// sits on the second surface. At rest neither has any colour.
+View Button(label: Str, primary: Bool = false, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[
+        height: 44,
+        p: (0, 20),
+        align: center,
+        justify: center,
+        radius: 22 with t.springSettle,
+        bg: primary ? t.ink100 : t.paper200,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] {
+        on hover { shadow: (blur: 20, color: t.signal500.alpha(0.3)) }
+        on pressed {
+            radius: 14
+            scale: 0.96 with t.springPress
+            shadow: (blur: 24, color: t.signal500.alpha(0.6))
+        }
+        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 3 }
+        Text(label) #[typo: t.labelLg, color: primary ? t.paper100 : t.ink100]
+    }
+}

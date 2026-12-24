@@ -30,12 +30,12 @@ pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The inventory example, the project most tests open.
+/// The inventory, the project most tests open.
 pub fn inventory() -> PathBuf {
     repo()
-        .join("examples/inventory")
+        .join("crates/glowjar/tests/fixtures/stockroom")
         .canonicalize()
-        .unwrap_or_else(|e| panic!("examples/inventory: {e}"))
+        .unwrap_or_else(|e| panic!("the inventory: {e}"))
 }
 
 /// A fresh folder of the test's own, empty, named after `name`.
@@ -692,7 +692,8 @@ impl Glow {
             let gradient = d.gradient.as_ref().map(|g| {
                 json!({
                     "kind": g.kind as u32, "angle": g.angle, "center": g.center,
-                    "radius": g.radius, "from": srgb(g.from), "to": srgb(g.to),
+                    "radius": g.radius, "from": srgb(g.stops.color(0)),
+                    "to": srgb(g.stops.color(byard_core::frame::MAX_STOPS - 1)),
                 })
             });
             items.push(json!({

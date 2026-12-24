@@ -1,0 +1,144 @@
+# The look of `stockroom`: a theme of its own, and two views.
+[package]
+name = "kit"
+version = "0.1.0"
+
+[theme]
+name = "kit"
+extends = "byard-base"
+scheme = "system"
+transition = 260
+
+# The names of the steps are older than their values: `paper` is the ground and
+# the surfaces, `signal` is azure, the light of action, and `cobalt` is focus.
+#
+# The identity's own names first, then the roles of byard-base mapped onto
+# them, so the built-in controls (a Toggle, a TextField) follow too.
+[theme.color.light]
+paper_000 = "#F6F7F8"
+paper_100 = "#FFFFFF"
+paper_200 = "#ECEEF1"
+ink_100 = "#0E1217"
+ink_200 = "#454E5A"
+ink_300 = "#5F6875"
+line_100 = "#DDE1E6"
+line_200 = "#7B8592"
+signal_100 = "#DCEBFF"
+signal_500 = "#2E8BFF"
+signal_600 = "#0B5CC4"
+on_signal = "#0E1217"
+cobalt_500 = "#0B5CC4"
+on_cobalt = "#FFFFFF"
+success_500 = "#0B6E42"
+warning_500 = "#855000"
+danger_500 = "#B32A1B"
+primary = "#0E1217"
+on_primary = "#FFFFFF"
+primary_container = "#DCEBFF"
+on_primary_container = "#0E1217"
+secondary = "#454E5A"
+on_secondary = "#FFFFFF"
+tertiary = "#0B5CC4"
+on_tertiary = "#FFFFFF"
+error = "#B32A1B"
+on_error = "#FFFFFF"
+background = "#FFFFFF"
+on_background = "#0E1217"
+surface = "#FFFFFF"
+on_surface = "#0E1217"
+on_surface_variant = "#454E5A"
+surface_container_lowest = "#FFFFFF"
+surface_container_low = "#F6F7F8"
+surface_container = "#F6F7F8"
+surface_container_high = "#ECEEF1"
+surface_container_highest = "#DFE3E8"
+outline = "#7B8592"
+outline_variant = "#DDE1E6"
+
+[theme.color.dark]
+paper_000 = "#11151B"
+paper_100 = "#0B0E13"
+paper_200 = "#191E26"
+ink_100 = "#EEF2F7"
+ink_200 = "#AAB4C2"
+ink_300 = "#8893A1"
+line_100 = "#252D38"
+line_200 = "#707C8C"
+signal_100 = "#12294A"
+signal_500 = "#5CB2FF"
+signal_600 = "#5CB2FF"
+on_signal = "#0B0E13"
+cobalt_500 = "#5CB2FF"
+on_cobalt = "#0B0E13"
+success_500 = "#4BE38A"
+warning_500 = "#FFC45C"
+danger_500 = "#FF8A7D"
+primary = "#EEF2F7"
+on_primary = "#0B0E13"
+primary_container = "#12294A"
+on_primary_container = "#EEF2F7"
+secondary = "#AAB4C2"
+on_secondary = "#0B0E13"
+tertiary = "#5CB2FF"
+on_tertiary = "#0B0E13"
+error = "#FF8A7D"
+on_error = "#0B0E13"
+background = "#0B0E13"
+on_background = "#EEF2F7"
+surface = "#0B0E13"
+on_surface = "#EEF2F7"
+on_surface_variant = "#AAB4C2"
+surface_container_lowest = "#0B0E13"
+surface_container_low = "#11151B"
+surface_container = "#11151B"
+surface_container_high = "#191E26"
+surface_container_highest = "#242B36"
+outline = "#707C8C"
+outline_variant = "#252D38"
+
+# Mona Sans for everything that is read, Geist Mono for code and figures.
+# Tracking is in pixels: the display sizes close up, about -0.03em, and small text
+# is never tracked. No style is set in capitals.
+[theme.typography]
+display_xl = { size = 96, line_height = 88, family = "display", weight = "semibold", tracking = -3.6 }
+display_lg = { size = 64, line_height = 60, family = "display", weight = "semibold", tracking = -2 }
+display_md = { size = 48, line_height = 48, family = "display", weight = "semibold", tracking = -1.4 }
+headline_lg = { size = 32, line_height = 36, family = "display", weight = "semibold", tracking = -0.7 }
+headline_md = { size = 24, line_height = 30, family = "display", weight = "semibold", tracking = -0.4 }
+headline_sm = { size = 20, line_height = 26, family = "display", weight = "semibold" }
+body_lg = { size = 18, line_height = 28, family = "ui" }
+body_md = { size = 15, line_height = 24, family = "ui" }
+body_sm = { size = 13, line_height = 20, family = "ui" }
+label_lg = { size = 15, line_height = 20, family = "ui", weight = "medium" }
+label_md = { size = 13, line_height = 16, family = "ui", weight = "medium" }
+label_sm = { size = 11, line_height = 14, family = "ui", weight = "medium" }
+mono_md = { size = 14, line_height = 22, family = "mono" }
+mono_sm = { size = 12, line_height = 18, family = "mono" }
+mono_label = { size = 11, line_height = 14, family = "mono" }
+mono_numeral = { size = 32, line_height = 36, family = "mono", tracking = -0.6 }
+
+# Round corners by size: a control is a pill or a small cell, a card is larger.
+# `shape_stem` and `shape_body` keep the names of the first button's parts.
+[theme.shape]
+radius_0 = 14
+radius_1 = 8
+radius_2 = 14
+radius_3 = 22
+radius_full = 9999
+shape_stem = [8, 4, 4, 8]
+shape_body = [4, 14, 14, 4]
+shape_d_start = [9999, 0, 0, 9999]
+shape_d_end = [0, 9999, 9999, 0]
+
+# Springs, not durations, for what moves: `press` is the skin, colour and light,
+# and never overshoots; `settle` is for bodies that travel. The durations are for
+# keyframes.
+[theme.motion]
+press = { stiffness = 1600, damping_ratio = 1.0 }
+settle = { stiffness = 260, damping_ratio = 0.74 }
+snap = 90
+quick = 160
+base = 260
+slow = 420
+ambient = 900
+dry = 1600

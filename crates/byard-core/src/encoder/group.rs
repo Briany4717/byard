@@ -115,7 +115,7 @@ impl GroupCompositor {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ByardCore - Group WGSL Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(super::wgsl::wgsl!(
                 "group.wgsl"
             ))),
         });

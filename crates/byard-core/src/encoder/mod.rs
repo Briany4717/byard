@@ -99,6 +99,7 @@ pub mod texture_quad;
 pub mod texture_sampler;
 pub mod variation_glyphs;
 pub mod vector_msdf;
+mod wgsl;
 
 pub use gpu_timer::GpuTimer;
 
@@ -4868,7 +4869,7 @@ pub(crate) fn clip_block() -> String {
     format!(
         "{}\n{}",
         crate::color::wgsl_transfer(),
-        include_str!("clip.wgsl")
+        wgsl::wgsl!("clip.wgsl")
     )
 }
 
@@ -4984,7 +4985,7 @@ async fn build_solid_box_pipeline(
             "{}
 {}",
             clip_block(),
-            include_str!("solid_box.wgsl")
+            wgsl::wgsl!("solid_box.wgsl")
         ))),
     });
 

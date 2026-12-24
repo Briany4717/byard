@@ -162,9 +162,9 @@ impl FillInstance {
 /// pipeline's shader and `decorated_box`'s (RFC-0037 resolved question: share
 /// the descriptor *and* the fragment block, so a path gradient and a box
 /// gradient cannot drift).
-const GRADIENT_WGSL: &str = include_str!("gradient.wgsl");
+const GRADIENT_WGSL: &str = super::wgsl::wgsl!("gradient.wgsl");
 
-const SHAPE_WGSL: &str = include_str!("canvas_fill.wgsl");
+const SHAPE_WGSL: &str = super::wgsl::wgsl!("canvas_fill.wgsl");
 
 /// Compiles the shader and assembles the `CanvasFill` pipeline.
 ///

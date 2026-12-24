@@ -103,18 +103,19 @@ pub fn smoothed(points: &[[f32; 2]], triangles: &[u32]) -> (Vec<FillVertex>, Vec
 
 /// The vertex each point is, and the vertices: one for each place there is a point at.
 fn welded(points: &[[f32; 2]]) -> (Vec<u32>, Vec<FillVertex>) {
-    let count = u32::try_from(points.len()).unwrap_or(u32::MAX);
     // Added to zero, a negative one is the other.
-    let at = |i: u32| points[i as usize].map(|v| (v + 0.0).to_bits());
-    let mut order: Vec<u32> = (0..count).collect();
-    order.sort_unstable_by_key(|&i| at(i));
+    let at = points
+        .iter()
+        .map(|point| point.map(|v| (v + 0.0).to_bits()));
+    let mut order: Vec<([u32; 2], u32)> = at.zip(0..).collect();
+    order.sort_unstable();
 
     let mut place = vec![0; points.len()];
     let mut vertices: Vec<FillVertex> = Vec::with_capacity(points.len());
     let mut last = None;
-    for i in order {
-        if last != Some(at(i)) {
-            last = Some(at(i));
+    for (at, i) in order {
+        if last != Some(at) {
+            last = Some(at);
             vertices.push(FillVertex::new(points[i as usize], [0.0; 2], true));
         }
         place[i as usize] = u32::try_from(vertices.len() - 1).unwrap_or(u32::MAX);

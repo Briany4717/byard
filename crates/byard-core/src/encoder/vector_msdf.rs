@@ -556,7 +556,7 @@ pub(crate) async fn build_pipeline_with_cache(
             "{}
 {}",
             super::clip_block(),
-            include_str!("vector_msdf.wgsl")
+            super::wgsl::wgsl!("vector_msdf.wgsl")
         ))),
     });
 

@@ -198,9 +198,9 @@ pub(crate) async fn build_pipeline_with_cache(
     let source = format!(
         "{}\n{}\n{}\n{}",
         super::clip_block(),
-        include_str!("gradient.wgsl"),
-        include_str!("shadow.wgsl"),
-        include_str!("decorated_box.wgsl")
+        super::wgsl::wgsl!("gradient.wgsl"),
+        super::wgsl::wgsl!("shadow.wgsl"),
+        super::wgsl::wgsl!("decorated_box.wgsl")
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - DecoratedBox WGSL Shader"),

@@ -151,8 +151,8 @@ pub(crate) async fn build_pipeline_with_cache(
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(format!(
             "{}\n{}\n{}",
             super::clip_block(),
-            include_str!("shadow.wgsl"),
-            include_str!("light.wgsl")
+            super::wgsl::wgsl!("shadow.wgsl"),
+            super::wgsl::wgsl!("light.wgsl")
         ))),
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

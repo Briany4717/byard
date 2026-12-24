@@ -284,7 +284,9 @@ fn blur_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - Blur WGSL Shader"),
-        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!("blur.wgsl"))),
+        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(super::wgsl::wgsl!(
+            "blur.wgsl"
+        ))),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - Blur Pipeline Layout"),
@@ -334,7 +336,7 @@ fn composite_pipeline(
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(format!(
             "{}\n{}",
             crate::color::wgsl_transfer(),
-            include_str!("backdrop.wgsl")
+            super::wgsl::wgsl!("backdrop.wgsl")
         ))),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

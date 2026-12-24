@@ -207,10 +207,10 @@ pub(crate) async fn build_pipeline_with_cache(
 {}
 {}",
             super::clip_block(),
-            include_str!("gradient.wgsl"),
-            include_str!("shadow.wgsl"),
+            crate::encoder::wgsl::wgsl!("gradient.wgsl"),
+            crate::encoder::wgsl::wgsl!("shadow.wgsl"),
             super::canvas_records::shader(device),
-            include_str!("canvas_shape.wgsl")
+            crate::encoder::wgsl::wgsl!("canvas_shape.wgsl")
         ))),
     });
 
@@ -577,15 +577,15 @@ mod tests {
     #[test]
     fn the_canvas_shader_validates() {
         for records in [
-            include_str!("canvas_records_buffer.wgsl"),
-            include_str!("canvas_records_texture.wgsl"),
+            crate::encoder::wgsl::wgsl!("canvas_records_buffer.wgsl"),
+            crate::encoder::wgsl::wgsl!("canvas_records_texture.wgsl"),
         ] {
             let source = format!(
                 "{}\n{}\n{}\n{records}\n{}",
                 super::super::clip_block(),
-                include_str!("gradient.wgsl"),
-                include_str!("shadow.wgsl"),
-                include_str!("canvas_shape.wgsl")
+                crate::encoder::wgsl::wgsl!("gradient.wgsl"),
+                crate::encoder::wgsl::wgsl!("shadow.wgsl"),
+                crate::encoder::wgsl::wgsl!("canvas_shape.wgsl")
             );
             let module = match naga::front::wgsl::parse_str(&source) {
                 Ok(m) => m,

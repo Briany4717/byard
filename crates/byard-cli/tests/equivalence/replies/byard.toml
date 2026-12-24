@@ -1,0 +1,4 @@
+[project]
+name = "replies"
+entry = "main.byd"
+edition = "2027"

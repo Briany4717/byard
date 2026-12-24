@@ -1,0 +1,741 @@
+//! Typed orders and continuations for the standalone host.
+use super::controller_values::error_fields;
+use super::expr::{RecordFieldInfo, ValType};
+use super::{
+    Bindings, Edition, EffectKind, EffectMeta, Expr, Failure, Kind, Lower, ResolvedProgram, Span,
+    Symbol, root_view,
+};
+use crate::resolve::{ControllerCallSite, controller_calls};
+use byard_core::bridge::contract::{Answer, Interface, Method, Mode, Range, Type};
+use std::fmt::Write as _;
+
+pub(super) struct Calls<'a> {
+    sites: Vec<ControllerCallSite>,
+    methods: Vec<(&'a Interface, &'a Method)>,
+    declarations: String,
+    contracts: String,
+    variants: String,
+    answers: String,
+    resumes: String,
+    captures: String,
+    count: usize,
+    pub first: Option<Span>,
+    pub reason: Option<String>,
+    pub unmount: bool,
+}
+
+impl<'a> Calls<'a> {
+    pub fn new(program: &ResolvedProgram) -> Self {
+        Self {
+            sites: controller_calls(program),
+            methods: Vec::new(),
+            declarations: String::new(),
+            contracts: String::new(),
+            variants: String::new(),
+            answers: String::new(),
+            resumes: String::new(),
+            captures: String::new(),
+            count: 0,
+            first: None,
+            reason: None,
+            unmount: false,
+        }
+    }
+
+    fn uses_data(&self) -> bool {
+        self.methods
+            .iter()
+            .any(|(_, m)| matches!(m.answer, Answer::Once(Type::Any)))
+    }
+
+    pub fn emit(&self, out: &mut String) {
+        if self.uses_data() {
+            out.push_str(include_str!("data.in"));
+        }
+        let _ = writeln!(
+            out,
+            "/// Required controller descriptors.\npub const CONTRACTS: &[Contract] = &[{}];\n/// Methods requested by this view.\npub enum Call {{ {} }}\n/// One reply for a started method.\npub enum Answer {{ {} /// Boundary failure for any method.\nFailed(Failure) }}",
+            self.contracts, self.variants, self.answers
+        );
+        let _ = writeln!(out, "enum Resume {{ {} }}", self.captures);
+        out.push_str(&self.declarations);
+        out.push_str(include_str!("orders.in"));
+    }
+
+    pub fn methods(&self, out: &mut String, clock: bool, effects: bool, dynamic: bool) {
+        out.push_str(
+            r"
+    /// Drain starts and cancellations in action order.
+    pub fn take_orders(&mut self) -> Vec<Order> { std::mem::take(&mut self.bridge.orders) }
+    /// Apply one frame of replies before retiring any scopes.
+    pub fn answer(&mut self, answers: Vec<(u64, Answer)>) -> Option<Update> {
+        self.apply_answers(answers, |_,_,_| {})
+    }
+    #[allow(unused_variables, unused_mut, unused_assignments, unused_parens, unreachable_patterns, clippy::used_underscore_binding, clippy::redundant_closure_call)]
+    fn apply_answers(&mut self, answers: Vec<(u64, Answer)>, mut report:impl FnMut(std::ops::Range<u32>,&str,&str)) -> Option<Update> {
+        let mut update = Update {changed:false, overflow:None, unhandled:None};
+        let mut applied = false;
+",
+        );
+        let latest: Vec<_> = self
+            .methods
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, m))| matches!(m.mode, Some(Mode::Latest | Mode::State)))
+            .map(|(i, _)| format!("Answer::M{i}(Step::Item(_))"))
+            .collect();
+        if latest.is_empty() {
+            out.push_str("for (id, answer) in answers {");
+        } else {
+            let _ = write!(out, "let newest: std::collections::HashMap<_, _> = answers.iter().enumerate().filter_map(|(i,(id,a))| matches!(a, {}).then_some((*id,i))).collect();
+            for (i,(id,answer)) in answers.into_iter().enumerate() {{
+                if newest.get(&id).is_some_and(|last| i < *last) {{ continue; }}", latest.join(" | "));
+        }
+        out.push_str(r"
+            let Ok(index) = self.bridge.waiting.binary_search_by_key(&id, |w| w.id) else { continue };
+            let waiting = &self.bridge.waiting[index];
+            let _token = waiting.owner.unwrap_or(0);
+");
+        if clock {
+            out.push_str("let _clock = self.clock; let _now_ms = self.now_ms;");
+        }
+        if self.uses_data() {
+            out.push_str("let mut answer=answer; loop {");
+        }
+        out.push_str("match (&waiting.site, answer) {");
+        out.push_str(&self.resumes);
+        if self.uses_data() {
+            out.push_str("_=>break, } applied=true;break; }");
+        } else {
+            out.push_str("_=>continue, } applied=true;");
+        }
+        out.push_str("} if !applied {return None;}");
+        if effects {
+            out.push_str("self.settle(&mut update);");
+        } else if dynamic {
+            out.push_str("self.sync_rows();");
+        }
+        out.push_str("Some(update) }\n");
+    }
+}
+
+pub(super) fn scalar(ty: &Type) -> Option<(Kind, &'static str)> {
+    match ty {
+        Type::Int(_) => Some((Kind::Int, "i64")),
+        Type::Bool => Some((Kind::Bool, "bool")),
+        Type::Float => Some((Kind::Float, "f64")),
+        Type::Str => Some((Kind::Str, "String")),
+        Type::Nothing => Some((Kind::None, "()")),
+        _ => None,
+    }
+}
+
+impl<'a> Lower<'a> {
+    pub(super) fn check_controller(&mut self, name: &Symbol, span: Span) -> Result<(), Failure> {
+        if !self
+            .program
+            .source_map
+            .controllers_at(span)
+            .is_some_and(|table| table.contains_key(name.as_str()))
+        {
+            self.calls.reason = Some(format!(
+                "`{name}` has no descriptor: run `byard controllers`"
+            ));
+            return Err((span, "missing controller descriptor"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn controller_action(
+        &mut self,
+        expr: &'a Expr,
+        env: &Bindings<'a>,
+    ) -> Result<Option<String>, Failure> {
+        let (call, each, done, ok, err, latest) = match expr {
+            Expr::ControllerCall {
+                call,
+                each,
+                done,
+                ok,
+                err,
+                latest,
+                ..
+            } => (
+                &**call,
+                each.as_ref(),
+                done.as_ref(),
+                ok.as_ref(),
+                err.as_ref(),
+                *latest,
+            ),
+            Expr::Call { .. } => (expr, None, None, None, None, false),
+            _ => return Ok(None),
+        };
+        let Expr::Call { args, span, .. } = call else {
+            return Ok(None);
+        };
+        let Some(site) = self.calls.sites.iter().find(|s| s.span == *span) else {
+            return Ok(None);
+        };
+        if root_view(&self.program.views).is_none_or(|v| v.editions.at(*span) == Edition::E2026) {
+            return Err((*span, "native controller calls require edition 2027"));
+        }
+        let api = self
+            .program
+            .source_map
+            .controllers_at(*span)
+            .and_then(|table| table.get(&site.controller))
+            .ok_or((*span, "missing controller descriptor"))?;
+        let method = api
+            .methods
+            .iter()
+            .find(|m| m.name == site.method)
+            .ok_or((*span, "unknown controller method"))?;
+        let armed = each.or(done).or(ok).or(err).is_some();
+        if self.calls.unmount && (latest || armed || matches!(method.answer, Answer::Each(_))) {
+            return Err((*span, "unsupported controller call scope"));
+        }
+        let (item, stream) = match &method.answer {
+            Answer::Once(t) => (t, false),
+            Answer::Each(t) => (t, true),
+        };
+        if args.len() != method.params.len()
+            || (stream && ok.is_some())
+            || (!stream && each.or(done).is_some())
+        {
+            return Err((*span, "controller call does not match its descriptor"));
+        }
+        let unsupported = |ty: &Type| {
+            format!(
+                "unsupported native controller type `{}` in `{}.{}`",
+                api.text(ty),
+                api.name,
+                method.name
+            )
+        };
+        if let Some(ty) = method
+            .params
+            .iter()
+            .map(|p| &p.ty)
+            .find(|ty| scalar(ty).is_none())
+            .or_else(|| {
+                (*item != Type::Any && !super::controller_values::supported(api, item))
+                    .then_some(item)
+            })
+            .or_else(|| {
+                method
+                    .err
+                    .as_ref()
+                    .filter(|ty| **ty != Type::Str && (stream || error_fields(api, ty).is_none()))
+            })
+        {
+            self.calls.reason = Some(unsupported(ty));
+            return Err((*span, "unsupported controller type"));
+        }
+        let mid = self
+            .calls
+            .methods
+            .iter()
+            .position(|&(a, m)| a == api && m == method)
+            .unwrap_or(self.calls.methods.len());
+        let (payload, checked) = if *item == Type::Any {
+            let Some((payload, cast)) = ok.and_then(|arm| self.checked_reply(arm)) else {
+                self.calls.reason = Some(unsupported(item));
+                return Err((*span, "Any requires a checked cast"));
+            };
+            (payload, Some(cast))
+        } else {
+            (
+                self.payload(api, item, mid, *span)
+                    .inspect_err(|_| self.calls.reason = Some(unsupported(item)))?,
+                None,
+            )
+        };
+        let rust = &payload.rust;
+        let extra = method
+            .err
+            .as_ref()
+            .and_then(|t| error_fields(api, t))
+            .unwrap_or_default();
+        let mut fields = String::new();
+        let mut values = String::new();
+        for (i, (arg, param)) in args.iter().zip(&method.params).enumerate() {
+            let (wanted, ty) = scalar(&param.ty).ok_or((*span, "unsupported argument"))?;
+            if arg.name.is_some() || arg.bind || wanted == Kind::None {
+                return Err((arg.value.span(), "unsupported controller argument"));
+            }
+            if let Type::Int(range) = param.ty
+                && range != Range::FULL
+                && !matches!(arg.value,Expr::IntLit(n,_) if (range.min..=range.max).contains(&n))
+            {
+                return Err((
+                    arg.value.span(),
+                    "a bounded controller parameter requires an in-range integer literal",
+                ));
+            }
+            let value = self.expressions.compile_in(
+                &arg.value,
+                &env.values,
+                Some(ValType::plain(wanted)),
+            )?;
+            if value.optional || value.kind != wanted {
+                return Err((
+                    arg.value.span(),
+                    "unsupported controller argument conversion",
+                ));
+            }
+            let suffix = if wanted == Kind::Str {
+                ".into_owned()"
+            } else {
+                ""
+            };
+            let _ = writeln!(fields, "/// {:?}\np{i}: {ty},", param.name);
+            let _ = write!(values, "p{i}: ({}){suffix},", self.expressions.owned(value));
+        }
+        if !self.calls.methods.iter().any(|(a, _)| *a == api) {
+            if self.calls.methods.iter().any(|(a, _)| a.name == api.name) {
+                return Err((*span, "conflicting controller descriptors"));
+            }
+            let writer = self
+                .program
+                .source_map
+                .contract_writer
+                .ok_or((*span, "package cannot serialize controller descriptors"))?;
+            let (digest, text) = writer(api);
+            let _ = write!(
+                self.calls.contracts,
+                "Contract {{ name: {:?}, digest: {digest:?}, text: {text:?} }},",
+                api.name
+            );
+        }
+        if mid == self.calls.methods.len() {
+            let i = mid;
+            self.calls.declarations.push_str(&payload.declaration);
+            self.calls.methods.push((api, method));
+            let _ = write!(
+                self.calls.variants,
+                "/// {}.{}\nM{i} {{ {fields} }},\n",
+                api.name, method.name
+            );
+            let _ = writeln!(self.calls.answers, "/// {}.{}", api.name, method.name);
+            let _ = if stream {
+                write!(self.calls.answers, "M{i}(Step<{rust}>),")
+            } else if extra.is_empty() {
+                write!(self.calls.answers, "M{i}(Result<{rust}, Failure>),")
+            } else {
+                let decl = &mut self.calls.declarations;
+                let _ = write!(
+                    decl,
+                    "/// Application error fields.\n#[derive(Default)] pub struct Error{i} {{ /// Error kind.\npub kind:String,/// Explanation.\npub message:String,"
+                );
+                for (j, f) in extra.iter().enumerate() {
+                    let (_, ty) = scalar(&f.ty).ok_or((*span, "unsupported error field"))?;
+                    let _ = writeln!(decl, "/// {:?}\npub f{j}:Option<{ty}>,", f.name);
+                }
+                decl.push_str("}\n");
+                write!(self.calls.answers, "M{i}(Result<{rust},Error{i}>),")
+            };
+        }
+        let id = self.calls.count;
+        self.calls.count += 1;
+        self.calls.first.get_or_insert(*span);
+        let owner = if !armed && !latest && !stream {
+            "None"
+        } else if self.cur_scope == 0 {
+            "Some(0)"
+        } else {
+            let eid = self.model.effects.len();
+            self.model.effects.push(EffectMeta {
+                kind: EffectKind::Unmount,
+                action_code: "self.bridge.retire(_token);".into(),
+                dur_setup: String::new(),
+                set_timer_code: String::new(),
+            });
+            self.scopes[self.cur_scope].effects.push(eid);
+            "Some(_token)"
+        };
+        let complete = method.mode == Some(Mode::Complete);
+        let mut held = env.child();
+        let mut fields = String::new();
+        let mut init = String::new();
+        let mut bindings = String::new();
+        let mut restore = String::new();
+        if armed {
+            for (i, (name, value)) in env.values.stack_values().enumerate() {
+                if value.kind == Kind::None {
+                    continue;
+                }
+                let ty = self.expressions.rust_value_type(value.kind, value.optional);
+                let _ = write!(fields, "f{i}: {ty},");
+                let _ = write!(init, "f{i}: {},", self.expressions.owned(value));
+                let _ = write!(bindings, "f{i}: _f{i},");
+                let read = self.expressions.stand_in(value, format!("(*_f{i})"));
+                let _ = write!(restore, "let _c{i} = {};", self.expressions.owned(read));
+                let captured = self.expressions.stand_in(value, format!("_c{i}"));
+                held.values.push_local(name, captured);
+            }
+        }
+        let _ = write!(self.calls.captures, "C{id} {{ {fields} }},");
+        let site = format!("Resume::C{id} {{ {bindings} }}");
+        let code = format!(
+            "{{ let call = Call::M{mid} {{ {values} }}; self.bridge.start(Resume::C{id} {{ {init} }}, {owner}, {latest}, {complete}, call); }}\n"
+        );
+        let success = if stream { "Step::Item" } else { "Ok" };
+        let failure = if stream {
+            String::new()
+        } else {
+            format!("Answer::M{mid}(Err(_value)) | ")
+        };
+        let failed_pattern = if extra.is_empty() {
+            format!("({site}, {failure}Answer::Failed(_value))")
+        } else {
+            format!("({site}, _answer @ (Answer::M{mid}(Err(_)) | Answer::Failed(_)))")
+        };
+        let mut resumes = String::new();
+        for (which, arm, pattern) in [
+            (
+                0,
+                ok.or(each),
+                format!("({site}, Answer::M{mid}({success}(_value)))"),
+            ),
+            (1, done, format!("({site}, Answer::M{mid}(Step::Done))")),
+            (2, err, failed_pattern),
+        ] {
+            if which == 1 && !stream {
+                continue;
+            }
+            let _ = write!(resumes, "{pattern} => {{");
+            if which == 2 && !extra.is_empty() {
+                let _ = write!(
+                    resumes,
+                    "let _value=match _answer {{ Answer::M{mid}(Err(e))=>e, Answer::Failed(e)=>Error{mid}{{kind:e.kind,message:e.message,..Default::default()}},_=>unreachable!() }};"
+                );
+            }
+            if checked.is_some() && which == 0 {
+                let _ = write!(
+                    resumes,
+                    "let _payload=match {} {{Ok(v)=>v,Err(e)=>{{answer=Answer::Failed(e);continue;}}}};",
+                    payload.projection
+                );
+            }
+            resumes.push_str(&restore);
+            if which != 0 || !stream {
+                resumes.push_str("self.bridge.waiting.remove(index);");
+            }
+            if let Some(arm) = arm {
+                let mut local = held.child();
+                let payload = match which {
+                    2 => {
+                        let mut fields: Vec<_> = ["kind", "message"]
+                            .into_iter()
+                            .map(|name| RecordFieldInfo {
+                                name,
+                                kind: Kind::Str,
+                                optional: false,
+                            })
+                            .collect();
+                        let mut init = String::new();
+                        for (j, f) in extra.iter().enumerate() {
+                            let (kind, _) =
+                                scalar(&f.ty).ok_or((*span, "unsupported error field"))?;
+                            let convert = if kind == Kind::Str {
+                                ".map(Str::Owned)"
+                            } else {
+                                ""
+                            };
+                            let _ = write!(init, "f{}:_value.f{j}{convert},", fields.len());
+                            fields.push(RecordFieldInfo {
+                                name: &f.name,
+                                kind,
+                                optional: true,
+                            });
+                        }
+                        let rec = self.expressions.add_synthetic_record(fields);
+                        let _ = write!(
+                            resumes,
+                            "let _payload = ByldRec{rec} {{ f0: Str::Owned(_value.kind), f1: Str::Owned(_value.message),{init} }};"
+                        );
+                        Kind::Record(rec)
+                    }
+                    0 if checked.is_some() => payload.kind,
+                    0 => {
+                        let _ = write!(resumes, "let _payload = {};", payload.projection);
+                        payload.kind
+                    }
+                    _ => Kind::None,
+                };
+                local.writable.remove(&arm.binding);
+                let place = self.expressions.place(payload, "_payload");
+                let old = self.expressions.checked_reply.take();
+                if let Some(cast) = checked
+                    && which == 0
+                {
+                    if local.values.contains_key(&arm.binding) {
+                        return Err((cast, "a checked reply cannot shadow another binding"));
+                    }
+                    self.expressions.checked_reply = Some((cast, place));
+                } else {
+                    local.values.push_local(&arm.binding, place);
+                }
+                let before = std::mem::take(&mut self.flow);
+                let body = self.handler(&arm.action, &local)?;
+                self.expressions.checked_reply = old;
+                self.flow = before;
+                let (_, resume) = self.build_action_code(&body, &local);
+                let nav = if self.has_nav {
+                    "let _rns=&mut self.nav_shared;"
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    resumes,
+                    "let _ = (|| -> Option<()> {{ {nav} {resume} Some(()) }})();"
+                );
+            } else if which == 2 {
+                let _ = write!(
+                    resumes,
+                    "let span={}..{}; report(span.start..span.end,&_value.kind,&_value.message);update.unhandled.get_or_insert(span);",
+                    expr.span().start,
+                    expr.span().end
+                );
+            }
+            resumes.push_str("}\n");
+        }
+        self.calls.resumes.push_str(&resumes);
+        Ok(Some(code))
+    }
+}
+
+// The window adapter only names types admitted by scalar().
+pub(super) fn host_kind(ty: &Type) -> &'static str {
+    match ty {
+        Type::Nothing => "Unit",
+        Type::Str => "Str",
+        Type::Int(_) => "Int",
+        Type::Bool => "Bool",
+        Type::Float => "Float",
+        _ => unreachable!("checked controller method"),
+    }
+}
+
+fn contract_type(ty: &Type) -> String {
+    match ty {
+        Type::Optional(inner) => {
+            return format!("Type::Optional(Box::new({}))", contract_type(inner));
+        }
+        Type::List(inner) => return format!("Type::List(Box::new({}))", contract_type(inner)),
+        Type::Named(i) => return format!("Type::Named({i})"),
+        Type::Any => "Type::Any",
+        Type::Nothing => "Type::Nothing",
+        Type::Str => "Type::Str",
+        Type::Int(Range { min, max }) => return format!("Type::Int(Range{{min:{min},max:{max}}})"),
+        Type::Bool => "Type::Bool",
+        Type::Float => "Type::Float",
+        _ => unreachable!("checked controller method"),
+    }
+    .into()
+}
+
+impl Calls<'_> {
+    pub fn window(&self, out: &mut String) {
+        out.push_str("#[allow(clippy::wildcard_imports,clippy::unreadable_literal)]\nfn contracts(&self) -> Vec<byard_platform::aot::contract::Interface> { use byard_platform::aot::contract::*; vec![");
+        for (i, &(api, _)) in self.methods.iter().enumerate() {
+            if self.methods[..i].iter().any(|&(a, _)| a == api) {
+                continue;
+            }
+            let _ = write!(
+                out,
+                "Interface {{name:{:?}.into(), version:{}, types:vec![",
+                api.name, api.version
+            );
+            for (idx, (name, shape)) in api.types.iter().enumerate() {
+                if let byard_core::bridge::contract::Shape::Error(cases) = shape
+                    && self
+                        .methods
+                        .iter()
+                        .any(|(a, m)| *a == api && m.err == Some(Type::Named(idx)))
+                {
+                    let _ = write!(out, "({name:?}.into(),Shape::Error(vec![");
+                    for case in cases {
+                        let _ = write!(out, "Case{{name:{:?}.into(),fields:vec![", case.name);
+                        for field in &case.fields {
+                            let _ = write!(
+                                out,
+                                "Field{{name:{:?}.into(),ty:{}}},",
+                                field.name,
+                                contract_type(&field.ty)
+                            );
+                        }
+                        out.push_str("]},");
+                    }
+                    out.push_str("])),");
+                    continue;
+                }
+                let _ = write!(out, "({name:?}.into(),Shape::Record(vec![");
+                if let byard_core::bridge::contract::Shape::Record(fields) = shape
+                    && self.methods.iter().any(|(a, m)| {
+                        let (Answer::Each(t) | Answer::Once(t)) = &m.answer;
+                        *a == api && super::controller_values::element(t) == &Type::Named(idx)
+                    })
+                {
+                    for f in fields {
+                        let _ = write!(
+                            out,
+                            "Field{{name:{:?}.into(),ty:{}}},",
+                            f.name,
+                            contract_type(&f.ty)
+                        );
+                    }
+                }
+                out.push_str("])),");
+            }
+            out.push_str("],needs:vec![");
+            for need in &api.needs {
+                let _ = write!(out, "Need::{need:?},");
+            }
+            out.push_str("],methods:vec![");
+            for &(_, m) in self.methods.iter().filter(|(a, _)| *a == api) {
+                let _ = write!(
+                    out,
+                    "Method {{name:{:?}.into(),doc:std::borrow::Cow::default(),params:vec![",
+                    m.name
+                );
+                for p in &m.params {
+                    let _ = write!(
+                        out,
+                        "Field {{name:{:?}.into(),ty:{}}},",
+                        p.name,
+                        contract_type(&p.ty)
+                    );
+                }
+                let (variant, ty) = match &m.answer {
+                    Answer::Once(t) => ("Once", t),
+                    Answer::Each(t) => ("Each", t),
+                };
+                let err = m
+                    .err
+                    .as_ref()
+                    .map_or_else(|| "None".into(), |t| format!("Some({})", contract_type(t)));
+                let _ = write!(
+                    out,
+                    "],answer:Answer::{variant}({}),err:{err},secret:vec!{:?},mode:",
+                    contract_type(ty),
+                    m.secret
+                );
+                if let Some(mode) = m.mode {
+                    let _ = write!(out, "Some(Mode::{mode:?})");
+                } else {
+                    out.push_str("None");
+                }
+                out.push_str("},");
+            }
+            out.push_str("]},");
+        }
+        out.push_str(
+            r"] }
+        fn take_orders(&mut self) -> Vec<byard_platform::aot::Order> {
+            use byard_platform::aot as host;
+            View::take_orders(self).into_iter().map(|order| match order {
+                Order::Cancel{id} => host::Order::Cancel(id),
+",
+        );
+        for (i, (api, m)) in self.methods.iter().enumerate() {
+            let _ = write!(out, "Order::Start{{id,call:Call::M{i}{{");
+            for j in 0..m.params.len() {
+                let _ = write!(out, "p{j},");
+            }
+            let _ = write!(
+                out,
+                "}}}} => host::Order::Start{{id, slot:{i},controller:{:?},method:{:?},stream:{},args:vec![",
+                api.name,
+                m.name,
+                matches!(m.answer, Answer::Each(_))
+            );
+            for (j, p) in m.params.iter().enumerate() {
+                let _ = write!(out, "host::HostValue::{}(p{j}),", host_kind(&p.ty));
+            }
+            out.push_str("]},");
+        }
+        out.push_str(r"}).collect() }
+        fn answer(&mut self, batch: Vec<byard_platform::aot::Delivery>) -> Option<byard_platform::aot::Update> {
+            use byard_platform::aot::{Reply,HostValue};
+");
+        if self.uses_data() {
+            out.push_str(r"fn data(value:HostValue)->Data {
+                match value {
+                    HostValue::Unit|HostValue::Bytes(_)=>Data::Unit,
+                    HostValue::Bool(b)=>Data::Bool(b),
+                    HostValue::Int(n)=>Data::Int(n),
+                    HostValue::Float(f)=>Data::Float(f),
+                    HostValue::Str(s)=>Data::Str(s),
+                    HostValue::List(v)=>Data::List(v.into_iter().map(data).collect()),
+                    HostValue::Record(v)=>Data::Record(v.into_iter().map(|(k,v)|(k,data(v))).collect()),
+                }
+            }");
+        }
+        out.push_str(
+            r"let answers=batch.into_iter().map(|(id,slot,reply)| (id,match (slot,reply) {
+",
+        );
+        for (i, (api, m)) in self.methods.iter().enumerate() {
+            let Some(extra) = m.err.as_ref().and_then(|t| error_fields(api, t)) else {
+                continue;
+            };
+            if extra.is_empty() {
+                continue;
+            }
+            let _ = write!(
+                out,
+                r#"({i},Reply::Failed(HostValue::Record(fields)))=>{{
+                let mut e=Error{i}::default();
+                for (k,v) in fields {{ match (k.as_str(),v) {{
+                    ("kind",HostValue::Str(v))=>e.kind=v,
+                    ("message",HostValue::Str(v))=>e.message=v,"#
+            );
+            for (j, f) in extra.iter().enumerate() {
+                let _ = write!(
+                    out,
+                    "({:?},HostValue::{}(v))=>e.f{j}=Some(v),",
+                    f.name,
+                    host_kind(&f.ty)
+                );
+            }
+            let _ = write!(out, "_=>{{}} }} }} Answer::M{i}(Err(e)) }},");
+        }
+        out.push_str(r#"                (_,Reply::Failed(error)) => {
+                    let mut failure = Failure {kind:"failed".into(),message:String::new()};
+                    match error {
+                        HostValue::Str(text) => failure.message=text,
+                        HostValue::Record(fields) => for (key,value) in fields {
+                            if let HostValue::Str(text)=value {
+                                match key.as_str() {"kind"=>failure.kind=text,"message"=>failure.message=text,_=>{}}
+                            }
+                        },
+                        _=>{}
+                    }
+                    Answer::Failed(failure)
+                }
+"#);
+        for (i, (api, m)) in self.methods.iter().enumerate() {
+            let (variant, t) = match &m.answer {
+                Answer::Once(t) => ("Ok", t),
+                Answer::Each(t) => {
+                    let _ = write!(out, "({i},Reply::Done)=>Answer::M{i}(Step::Done),");
+                    ("Step::Item", t)
+                }
+            };
+            let _ = write!(out, "({i},Reply::Value(v))=> (|| {{");
+            super::controller_values::decode(api, t, i, out);
+            let _ = write!(
+                out,
+                r#"Some(Answer::M{i}({variant}(v))) }})().unwrap_or_else(|| Answer::Failed(Failure{{kind:"shape".into(),message:"unexpected controller answer".into()}})),"#
+            );
+        }
+        out.push_str(r#"_=>Answer::Failed(Failure{kind:"shape".into(),message:"unexpected controller answer".into()})
+            })).collect();
+            let update=self.apply_answers(answers,|span,kind,message|eprintln!("Unhandled controller failure at {span:?}: {kind}: {message}"))?;
+            Some(byard_platform::aot::Update{changed:update.changed,overflow:update.overflow})
+        }
+"#);
+    }
+}

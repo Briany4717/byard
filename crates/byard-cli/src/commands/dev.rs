@@ -2804,6 +2804,12 @@ fn perf_warning_text(warning: &byard_compiler::interp::eval::PerfWarning) -> Str
              OS view covers it; only an `Overlay` is drawn above a platform view \
              (RFC-0069 §6)"
         ),
+        // RFC-0084 §4: past the cap, a child's background is drawn on its own,
+        // which shows as a seam where a join was meant to be.
+        PerfWarning::TooManyFusedElements { found, max } => format!(
+            "a `fuse` container has {found} children with a background to fuse and \
+             fuses {max}; the rest are drawn apart (RFC-0084)"
+        ),
     }
 }
 

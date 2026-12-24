@@ -68,7 +68,7 @@ impl<'a> Lower<'a> {
                 let _ = writeln!(code, "let {name_code} = {back_code};");
                 let local_val = self.expressions.place(Kind::Bool, name_code);
                 local.writable.remove(name);
-                local.values.insert(name, local_val);
+                local.values.push_local(name, local_val);
                 continue;
             }
             let (read, value) = self.kept_value(value, local, depth, expected)?;
@@ -85,7 +85,7 @@ impl<'a> Lower<'a> {
                 self.expressions.place(value.kind, name_code)
             };
             local.writable.remove(name);
-            local.values.insert(name, local_val);
+            local.values.push_local(name, local_val);
         }
         Ok(())
     }
@@ -151,6 +151,9 @@ impl<'a> Lower<'a> {
             return Err((expr.span(), "recursive or excessively nested action"));
         }
         self.model.sites.push(("action", expr.span()));
+        if let Some(code) = self.controller_action(expr, env)? {
+            return self.write_statement(code, None, env, expr.span());
+        }
         match expr {
             // The braces of a handler. Those of a statement are a block already.
             Expr::Lambda { params, body, .. } if params.is_empty() && depth == 0 => {
@@ -238,7 +241,7 @@ impl<'a> Lower<'a> {
                     let mut local = env.child();
                     local
                         .values
-                        .insert(name, self.expressions.place(value.kind, code));
+                        .push_local(name, self.expressions.place(value.kind, code));
                     narrowed = Some((value, local, binding));
                 }
                 let inner = narrowed.as_ref().map_or(env, |(_, local, _)| local);

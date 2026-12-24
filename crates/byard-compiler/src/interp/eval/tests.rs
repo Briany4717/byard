@@ -6,6 +6,7 @@ mod animation;
 mod canvas;
 mod colour_motion;
 mod controls;
+mod fusion;
 mod instance;
 mod layout;
 mod lowering;

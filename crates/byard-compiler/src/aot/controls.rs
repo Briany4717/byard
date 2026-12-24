@@ -167,7 +167,7 @@ impl<'a> Lower<'a> {
         let val = self.expressions.place(Kind::Str, "_payload");
         if let Some(name) = payload {
             local.writable.remove(name);
-            local.values.insert(name, val);
+            local.values.push_local(name, val);
         } else {
             // Explicit payload name is required to reference the payload value.
         }

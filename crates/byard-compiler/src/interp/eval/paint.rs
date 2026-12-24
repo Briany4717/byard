@@ -9,6 +9,7 @@
 //! box with its layered shadows are emitted from here too.
 
 use super::canvas::{ShapeGroupSink, attr_span, transformed_rrect_outline};
+use super::fusion::FusionMember;
 use super::layout::{Concrete, Pools};
 use super::navigation::NavKind;
 use super::props::ShadowSpec;
@@ -196,6 +197,9 @@ impl Interpreter {
             None
         };
         let around = self.scroll_parent;
+        // RFC-0084 §5: a fusing container fuses its own children only, and the
+        // walk's depth is how a child knows it is one.
+        self.paint_level = self.paint_level.saturating_add(1);
         self.render_node_with_atlas_inner(
             node,
             atlas_node,
@@ -210,6 +214,7 @@ impl Interpreter {
             window,
             pools,
         );
+        self.paint_level = self.paint_level.saturating_sub(1);
         self.scroll_parent = around;
         if let Some(saved) = recorded {
             self.inspect_leave(saved);
@@ -642,6 +647,10 @@ impl Interpreter {
                 // Whether this box is `interactive: false` (RFC-0066 §5), so the
                 // pointer goes through what it registers, to the way out.
                 let mut through_open = false;
+                // RFC-0084: the fillet radius this box fuses its children's
+                // backgrounds with, read with its other paint properties and
+                // acted on just before its children are walked.
+                let mut fuse_k: Option<f32> = None;
                 // Likewise the composed paint transform children inherit (RFC-0011
                 // group transforms): this box's own transform ∘ its ancestors',
                 // set once the rect is known, else passed through unchanged.
@@ -853,7 +862,30 @@ impl Interpreter {
                     // transparent base).
                     // A `border` is a surface too: a box with a border and no fill
                     // strokes it over a transparent interior.
-                    if !owns_visuals
+                    // RFC-0084 §2: a plain opaque background of a fusing
+                    // container's child is not drawn here but becomes a member
+                    // of the container's group, which draws it joined to its
+                    // siblings of the same colour.
+                    let fused = !owns_visuals
+                        && bg.is_some()
+                        && !translucent
+                        && !grouped
+                        && gradient.is_none()
+                        && shadows.is_empty()
+                        && transform.rotate.abs() <= f32::EPSILON
+                        && !paint_attrs.iter().any(|a| a.name.as_str() == "blur")
+                        && self.take_fusion_member(FusionMember {
+                            rect: [rect.x, rect.y, rect.width, rect.height],
+                            radii,
+                            smooth,
+                            transform,
+                            fill: bg_rgba,
+                            border: border_color
+                                .map_or([0.0; 4], super::intrinsics::color_rgba_auto),
+                            border_width,
+                        });
+                    if !fused
+                        && !owns_visuals
                         && (bg.is_some() || gradient.is_some() || border_color.is_some())
                     {
                         let base = byard_core::BoxInstance {
@@ -956,6 +988,15 @@ impl Interpreter {
                         scroll_shift,
                         frame,
                     );
+
+                    // RFC-0084: read only when written, so a box that fuses
+                    // nothing pays one scan of its attribute names.
+                    if !children.is_empty() && attrs.iter().any(|a| a.name.as_str() == "fuse") {
+                        fuse_k = self
+                            .eval_float_prop(paint_attrs, "fuse")
+                            .map(|v| v as f32)
+                            .filter(|k| k.is_finite() && *k >= 0.0);
+                    }
 
                     let element_name = name.as_str();
                     // Inflate to the 44×44 slop, then move the target to where
@@ -1553,6 +1594,10 @@ impl Interpreter {
                 } else {
                     None
                 };
+                // RFC-0084 §5: the group takes its place in the frame now, after
+                // this box's own background and clips and before anything its
+                // children draw, and is given its members once they have been.
+                let fusion = fuse_k.map(|k| self.open_fusion(k, frame));
                 let render_child = |this: &mut Self,
                                     child: Concrete<'_>,
                                     left_out: bool,
@@ -1696,6 +1741,9 @@ impl Interpreter {
                         frame.end_clip();
                     }
                     frame.end_clip();
+                }
+                if let Some(open) = fusion {
+                    self.close_fusion(open, frame);
                 }
                 // After the clips it contains, so the group's picture includes
                 // everything its box drew, clipped the way it was drawn.

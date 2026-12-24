@@ -1,11 +1,15 @@
 View Main() {
+    inject History as history
     var count = 0
     var regions = ["North", "South"]
     Column #[p: 20, gap: 8] {
         Heading(count)
         Row #[gap: 12] {
             Button("Add one") => count += 1
-            Button("Reset") => count = 0
+            Button("Reset") => {
+                history.reset(count)
+                count = 0
+            }
         }
         for item in regions key item {
             Text("{item}: {count}")

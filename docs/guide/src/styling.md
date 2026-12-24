@@ -634,3 +634,29 @@ View Main() {
 
 `rrect: (28, 28, 0, 0)` rounds only the top corners. A `Clip` can also take a
 path as its mask. [Drawing](drawing.md) shows that.
+
+### Joined backgrounds
+
+`fuse` on a container draws its children's backgrounds as one surface. Children
+with the same `bg` join where they come close, and the corner between them is an
+arc whose radius is the number you write. Children with different colours never
+join; the one written later is drawn over the other.
+
+```byld
+View Main() {
+    Column #[fuse: 24, gap: 6] {
+        Box #[bg: 0xF3F1EC, border: 0xCFCABD, border_width: 1, p: (10, 16)] {
+            Text("Now playing")
+        }
+        Box #[bg: 0xF3F1EC, width: 220, height: 80] {}
+        Box #[bg: 0xE8A300, width: 44, height: 44, radius: 22] {}
+    }
+}
+```
+
+The first two boxes are one shape, outlined by the first one's border. The amber
+circle is drawn on its own. Only the container's own children take part, so a
+child's children keep their own backgrounds. A child whose background is
+translucent, a gradient, has a shadow or a backdrop blur, or is rotated, draws it
+on its own as if the container did not fuse. A container fuses up to sixteen
+children, and `byard dev` says when there are more.

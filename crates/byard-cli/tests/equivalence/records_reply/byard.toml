@@ -1,0 +1,4 @@
+[project]
+name = "catalog"
+entry = "main.byd"
+edition = "2027"

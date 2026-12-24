@@ -1,0 +1,15 @@
+View Main() {
+    inject Feed as feed
+    var ids = [1, 2]
+    var total = 0
+    Column {
+        Text("{total}")
+        Button("Remove") => ids = [2]
+        for n in ids key n {
+            Button("Read {n}") => {
+                let captured = n + 1
+                latest feed.read(n) ok v => { total += captured + v }
+            }
+        }
+    }
+}

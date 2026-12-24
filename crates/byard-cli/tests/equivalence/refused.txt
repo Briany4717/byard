@@ -13,6 +13,24 @@
 Checkbox requires a bind or value attribute: `Checkbox`
     docs/guide/src/controls.md#checkbox
 
+`Http` has no descriptor: run `byard controllers`: `inject`
+    crates/byard-cli/examples/weather
+    docs/guide/src/data-and-io.md#asking-and-being-answered
+    docs/guide/src/data-and-io.md#data-and-io
+    docs/guide/src/data-and-io.md#http
+    docs/guide/src/data-and-io.md#late-answers
+    docs/guide/src/language-reference.md#previews
+    docs/guide/src/learn/principles.md#a-view-never-waits
+
+`Json` has no descriptor: run `byard controllers`: `inject`
+    docs/guide/src/data-and-io.md#json
+
+`Store` has no descriptor: run `byard controllers`: `inject`
+    docs/guide/src/data-and-io.md#store
+
+`System` has no descriptor: run `byard controllers`: `inject`
+    docs/guide/src/data-and-io.md#system
+
 a NavStack slides unless it says otherwise, and native views switch screens at once; write `transition: none`: `NavStack`
     docs/guide/src/navigation.md#navstack
 
@@ -22,6 +40,9 @@ animated properties are not supported: `radius`
 
 animated properties are not supported: `width`
     docs/guide/src/motion.md#where-with-goes
+
+controller call does not match its descriptor: `processes`
+    docs/guide/src/desktop.md#processes (2027)
 
 expected a control without content arguments, children, action or anchor: `TextField`
     docs/guide/src/layout.md#anchored-to-an-element
@@ -195,35 +216,13 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/two_windows
     crates/byard-cli/examples/typography
     crates/byard-cli/examples/view_animations
-    crates/byard-cli/examples/weather
     crates/byard-cli/examples/window_and_roles
     crates/byard-cli/examples/zstack
-    docs/guide/src/data-and-io.md#asking-and-being-answered
-    docs/guide/src/data-and-io.md#data-and-io
-    docs/guide/src/data-and-io.md#http
-    docs/guide/src/data-and-io.md#json
-    docs/guide/src/data-and-io.md#late-answers
-    docs/guide/src/data-and-io.md#store
-    docs/guide/src/data-and-io.md#system
-    docs/guide/src/desktop.md#audio
-    docs/guide/src/desktop.md#bluetooth
-    docs/guide/src/desktop.md#commands
-    docs/guide/src/desktop.md#desktop-services
-    docs/guide/src/desktop.md#files
-    docs/guide/src/desktop.md#media
-    docs/guide/src/desktop.md#network
-    docs/guide/src/desktop.md#notifications
     docs/guide/src/desktop.md#one-state-for-every-screen
-    docs/guide/src/desktop.md#power
-    docs/guide/src/desktop.md#processes
-    docs/guide/src/desktop.md#processes-2
-    docs/guide/src/desktop.md#sockets
-    docs/guide/src/language-reference.md#previews
     docs/guide/src/language-reference.md#stores
     docs/guide/src/language-reference.md#stores-2
     docs/guide/src/learn/building.md#exercise-4-a-primary-action
     docs/guide/src/learn/building.md#name-your-looks
-    docs/guide/src/learn/principles.md#a-view-never-waits
     docs/guide/src/motion.md#named-motion
     docs/guide/src/state.md#sharing-state-between-views
     docs/guide/src/theming.md#theming
@@ -273,11 +272,51 @@ missing component argument: `label`
 multiline TextField is not supported in native views: `lines`
     docs/guide/src/controls.md#more-than-one-line
 
+native controller calls require edition 2027: `bluetooth`
+    docs/guide/src/desktop.md#bluetooth (2026)
+
+native controller calls require edition 2027: `clock`
+    docs/guide/src/desktop.md#desktop-services (2026)
+
+native controller calls require edition 2027: `commands`
+    docs/guide/src/desktop.md#commands (2026)
+
+native controller calls require edition 2027: `files`
+    docs/guide/src/desktop.md#files (2026)
+
+native controller calls require edition 2027: `history`
+    examples/aot_counter (2026)
+
+native controller calls require edition 2027: `media`
+    docs/guide/src/desktop.md#media (2026)
+
+native controller calls require edition 2027: `network`
+    docs/guide/src/desktop.md#network (2026)
+
+native controller calls require edition 2027: `power`
+    docs/guide/src/desktop.md#power (2026)
+
+native controller calls require edition 2027: `processes`
+    docs/guide/src/desktop.md#processes (2026)
+    docs/guide/src/desktop.md#processes-2 (2026)
+
+native controller calls require edition 2027: `server`
+    docs/guide/src/desktop.md#notifications (2026)
+
+native controller calls require edition 2027: `sockets`
+    docs/guide/src/desktop.md#sockets (2026)
+
 native views switch screens at once; write `transition: none`: `transition`
     docs/guide/src/navigation.md#navigation
 
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
+
+package cannot serialize controller descriptors: `bluetooth`
+    docs/guide/src/desktop.md#bluetooth (2027)
+
+package cannot serialize controller descriptors: `clock`
+    docs/guide/src/desktop.md#desktop-services (2027)
 
 record literal does not match expected type
     docs/guide/src/expressions.md#record-types
@@ -297,9 +336,6 @@ unknown native binding: `window`
 unsupported helper signature: `total`
     docs/guide/src/language-reference.md#shared-functions-3
 
-unsupported method call through `?.`: `query`
-    docs/guide/src/language-reference.md#optional-values
-
 unsupported native TextField attribute: `bg`
     docs/guide/src/controls.md#controls
     docs/guide/src/controls.md#disabled-focused-invalid
@@ -312,7 +348,35 @@ unsupported native TextField attribute: `grow`
 unsupported native TextField attribute: `typo`
     docs/guide/src/controls.md#textfield-2
 
+unsupported native controller type `AudioDevice?` in `Audio.output`: `audio`
+    docs/guide/src/desktop.md#audio
+
+unsupported native controller type `Battery?` in `Power.battery`: `power`
+    docs/guide/src/desktop.md#power (2027)
+
+unsupported native controller type `Command` in `Commands.on`: `commands`
+    docs/guide/src/desktop.md#commands (2027)
+
+unsupported native controller type `Connection?` in `Network.connection`: `network`
+    docs/guide/src/desktop.md#network (2027)
+
+unsupported native controller type `JsonFile` in `Files.json`: `files`
+    docs/guide/src/desktop.md#files (2027)
+
+unsupported native controller type `List<Notification>` in `Notifications.list`: `server`
+    docs/guide/src/desktop.md#notifications (2027)
+
+unsupported native controller type `List<Str>` in `Processes.run`: `processes`
+    docs/guide/src/desktop.md#processes-2 (2027)
+
+unsupported native controller type `Player?` in `Media.player`: `media`
+    docs/guide/src/desktop.md#media (2027)
+
+unsupported native controller type `Str?` in `Sockets.lines`: `sockets`
+    docs/guide/src/desktop.md#sockets (2027)
+
 unsupported native expression
+    docs/guide/src/expressions.md#text-methods
     docs/guide/src/glowjar.md#designing-and-inspecting-with-glowjar
     docs/guide/src/language-reference.md#text-3
     docs/guide/src/packages.md#what-a-package-shares-and-what-it-keeps
@@ -332,9 +396,6 @@ unsupported native expression: `moment`
 unsupported native expression: `name`
     docs/guide/src/learn/principles.md#the-screen-follows-the-state
     docs/guide/src/learn/principles.md#try-it-one-more-reader
-
-unsupported native expression: `query`
-    docs/guide/src/expressions.md#text-methods
 
 unsupported native expression: `style`
     docs/guide/src/controls.md#a-control-you-build-from-a-box
@@ -401,6 +462,9 @@ unsupported native property: `drag_out`
 
 unsupported native property: `drop_accept`
     docs/guide/src/events-and-actions.md#drag-and-drop
+
+unsupported native property: `fuse`
+    docs/guide/src/styling.md#joined-backgrounds
 
 unsupported native property: `gradient`
     docs/guide/src/styling.md#gradients

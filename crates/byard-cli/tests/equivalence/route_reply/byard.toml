@@ -1,0 +1,4 @@
+[project]
+name = "route"
+entry = "main.byd"
+edition = "2027"

@@ -17,6 +17,9 @@ use byard_core::{
     LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState, SurfaceId,
     WindowSize,
 };
+mod controllers;
+pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
+pub use controllers::{Delivery, Order, Reply};
 mod scene;
 pub use scene::{Align, Column, Justify, Style};
 use scene::{BUTTON_INSET, FIELD_INSET, GLYPH, Kind, Scene};
@@ -70,6 +73,19 @@ pub fn local_now() -> String {
 
 /// Implemented by the Rust module emitted by `byard build --emit-window`.
 pub trait View: Send + 'static {
+    /// Required controller methods, checked before starting the window.
+    fn contracts(&self) -> Vec<contract::Interface> {
+        Vec::new()
+    }
+    /// Drain the orders made by the last action.
+    fn take_orders(&mut self) -> Vec<Order> {
+        Vec::new()
+    }
+    /// Apply replies from this tick in arrival order.
+    fn answer(&mut self, _batch: Vec<Delivery>) -> Option<Update> {
+        None
+    }
+
     /// Stream the view tree in source order. Action and control IDs stay stable for the view's lifetime.
     fn draw(&self, column: &mut Column<'_>);
     /// Keep a controlled thumb under the pointer while its owner replies.
@@ -1081,6 +1097,7 @@ impl Painter<'_> {
 /// Logic-thread state for a compiled view. Use [`LogicRuntime::evaluate_tick`]
 /// directly to drive the same model and frame builder without a window.
 pub struct Runtime<V> {
+    controllers: Option<controllers::Controllers>,
     view: V,
     size: (f32, f32),
     items: Vec<FocusItem>,
@@ -1104,6 +1121,7 @@ impl<V: View> Runtime<V> {
     /// Set the initial viewport in logical pixels.
     pub fn new(view: V, size: (f32, f32)) -> Self {
         Self {
+            controllers: None,
             view,
             size,
             items: Vec::new(),
@@ -1836,6 +1854,12 @@ impl<V: View> Runtime<V> {
 }
 
 impl<V: View> Runtime<V> {
+    fn dispatch(&mut self) {
+        if let Some(c) = &mut self.controllers {
+            c.dispatch(self.view.take_orders());
+        }
+    }
+
     fn evaluate_tick_inner(&mut self, frame: &mut RenderFrame, events: &[InputEvent]) {
         let mut saw_access = false;
         for event in events {
@@ -1843,6 +1867,7 @@ impl<V: View> Runtime<V> {
                 saw_access = true;
             }
             self.input_event(event);
+            self.dispatch();
         }
         let needs_draw = self.dirty || saw_access || frame.instances().is_empty();
         if !needs_draw {
@@ -1889,13 +1914,29 @@ impl<V: View> Runtime<V> {
 }
 
 impl<V: View> LogicRuntime for Runtime<V> {
+    fn apply_io_results(&mut self, results: Vec<byard_core::relay::IoResult>) -> bool {
+        let Some(c) = &mut self.controllers else {
+            return false;
+        };
+        let replies = c.replies(results);
+        let Some(update) = self.view.answer(replies) else {
+            return false;
+        };
+        self.dispatch();
+        Self::report_overflow(update.overflow);
+        self.dirty |= update.changed;
+        update.changed
+    }
+
     fn next_wake(&self) -> Option<std::time::Instant> {
         self.deadline()
     }
 
     fn advance_timers(&mut self, now: std::time::Instant) -> bool {
         let ms = self.elapsed_ms(now);
-        let Some(update) = self.view.advance(ms) else {
+        let update = self.view.advance(ms);
+        self.dispatch();
+        let Some(update) = update else {
             return false;
         };
         Self::report_overflow(update.overflow);
@@ -1932,16 +1973,25 @@ impl<V: View> LogicRuntime for Runtime<V> {
 ///
 /// # Errors
 /// Returns platform, GPU initialization or event loop failures.
-pub fn run(title: &str, width: u32, height: u32, view: impl View) -> Result<(), ByardError> {
+pub fn run(
+    title: &str,
+    width: u32,
+    height: u32,
+    view: impl View,
+    registry: ControllerRegistry,
+) -> Result<(), ByardError> {
+    controllers::check(&view, &registry)?;
     byard_core::telemetry::limit_heap_arenas();
     WinitHost::new(title, width, height).run(Host {
         engine: None,
         view: Some(view),
+        registry,
         mods: KeyModifiers::default(),
     })
 }
 
 struct Host<V> {
+    registry: ControllerRegistry,
     engine: Option<Engine>,
     view: Option<V>,
     mods: KeyModifiers,
@@ -2055,8 +2105,12 @@ impl<V: View> PlatformHost for Host<V> {
             size.scale_factor,
         ))?;
         engine.set_frame_waker(waker);
+        let dispatcher = (!self.registry.is_empty())
+            .then(|| engine.dispatcher(std::mem::take(&mut self.registry)));
         engine.start_logic_from_view(move |_| {
             let mut runtime = Runtime::new(view, logical(size));
+            runtime.controllers = dispatcher.map(controllers::Controllers::new);
+            runtime.dispatch();
             runtime.set_clipboard(Box::new(SystemClipboard::new()));
             Box::new(runtime)
         })?;
@@ -2635,6 +2689,7 @@ mod tests {
     #[test]
     fn host_stays_idle_without_timers_and_sets_no_deadline() {
         let host = Host::<TimerView> {
+            registry: ControllerRegistry::new(),
             engine: None,
             view: None,
             mods: KeyModifiers::default(),

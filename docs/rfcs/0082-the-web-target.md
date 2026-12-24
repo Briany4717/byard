@@ -1,6 +1,6 @@
 # RFC-0082: The web target, a byld program in the browser
 
-- **Status:** Draft
+- **Status:** Accepted
 - **Author(s):** Briany4717
 - **Created:** 2026-12-14
 - **Last updated:** 2026-12-23
@@ -255,10 +255,37 @@ The `Web` job, on every pull request:
 
 - runs clippy for `wasm32-unknown-unknown`, with and without `webgl`;
 - measures what a visit downloads against `[web]` in `ci/budgets.toml`, for each module;
+- measures the playground's modules the same way, and runs the guide's *Learn* examples in them;
 - drives a program in headless Chrome through the DevTools protocol, once with WebGPU and once
   with WebGL2: that nothing runs at rest, input, text with an IME, focus, the accessibility
   elements, `Http`, `Store`, resizing, a hidden tab and a lost device, and that both draw the
   same picture.
+
+### 10. The playground
+
+A page can also check and run sources written in it. That needs the resolver, the checker and a
+font in the module, 0.3 MB more gzipped, so it is a module of its own: `byard-web` with its
+`playground` feature, which `byard build --web` never writes. `ci/playground.py OUT` builds it for
+WebGPU and for WebGL2 and puts `byard.js` and `playground.js` beside them.
+
+```js
+import { check, run } from "./playground.js";
+
+const { program, said } = await check(source);
+const app = program && (await run(canvas, program));
+```
+
+- `check` takes the whole of a `main.byd` in the newest edition through the steps of
+  `byard check`, which moved to `byard_compiler::check` for it, and answers with what the command
+  would print. `program` is the bundle `byard build --web` would write, so there is one way to run
+  a program. It is missing when there is an error.
+- `app.replace(program)` goes on with another version as `byard dev` does after a save: a view
+  whose variables are the same keeps what they hold. A source with a mistake gives no program, so
+  the last one goes on running.
+- A source has no `byard.toml`: no packages, no theme or fonts of its own, no pictures but those
+  beside the page, and text in Manrope. A program that writes its own windows is refused.
+
+The editor and its look belong to the page that has them. The guide does not use it yet.
 
 ## Cost
 
@@ -365,11 +392,11 @@ module from it, and one from anywhere else takes it with `--engine DIR`.
 
 **Resolution: (b).** What runs is what was checked, it starts sooner, the page's module has no
 use for the front of the compiler, and the sources are not published by accident. A playground,
-which needs (a), is a module of its own.
+which needs (a), is a module of its own (§10).
 
 ## Future possibilities
 
-- A playground on the site: the editor, the resolver and the interpreter in the page.
+- An editor in the guide and on the site, on top of §10.
 - `byard dev --web`: hot reload over a WebSocket.
 - The app's own controllers in a page, compiled into a module of the app's.
 - Dropping files on the program.

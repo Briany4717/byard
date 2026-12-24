@@ -31,7 +31,7 @@ async function webgpu() {
  * WebGPU, or the larger one that brings what WebGL2 lacks.
  */
 let engine;
-function load() {
+export function load() {
   engine ??= (async () => {
     const name = (await webgpu()) ? "byard_web" : "byard_web_gl";
     // Asked for before the script that reads it, so they arrive together.
@@ -55,19 +55,23 @@ async function bytes(url) {
 const LASTS = 10_000;
 
 /**
- * Runs the program at `bundle` on `canvas`, and answers with the running app:
- * `stop()` ends it. Its pictures are asked for beside the bundle.
+ * Runs the program at `bundle`, an address or the bytes there, on `canvas`, and
+ * answers with the running app: `stop()` ends it. Its pictures are asked for
+ * beside the bundle, or beside the page.
+ *
+ * In a playground, `replace(bytes)` goes on with another version of it.
  *
  * A browser may take the graphics device back, after a driver crashed, say.
  * The program is then started again, from its beginning and what it stored.
  */
 export async function run(canvas, bundle) {
-  const url = new URL(bundle, document.baseURI);
+  let held = bundle instanceof Uint8Array ? bundle : undefined;
+  const url = new URL(held ? "." : bundle, document.baseURI);
   const assets = new URL(".", url).href;
   let app;
   let stopped = false;
   const start = async () => {
-    const [module, program] = await Promise.all([load(), bytes(url)]);
+    const [module, program] = await Promise.all([load(), held ?? bytes(url)]);
     if (stopped) return;
     const began = performance.now();
     app = await module.start(canvas, program, assets, () => {
@@ -79,9 +83,15 @@ export async function run(canvas, bundle) {
       again.catch((error) => tell(canvas, error));
     });
     if (stopped) app?.stop();
+    // Another version may have come while this one was starting.
+    else if (held && held !== program) app?.replace(held);
   };
   await start();
   return {
+    replace(bytes) {
+      held = bytes;
+      app?.replace(bytes);
+    },
     stop() {
       stopped = true;
       app?.stop();

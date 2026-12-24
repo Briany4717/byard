@@ -401,3 +401,7 @@ pending_volume_writes = 1
 # Read by the `web` job in .github/workflows/ci.yml.
 webgpu_gzipped_bytes = 1_900_000
 webgl_gzipped_bytes = 2_660_000
+# The same of the playground's, which also check sources and carry a font.
+# 2_104_000 and 2_823_000 on 2026-12-23, plus 5%, rounded up.
+playground_webgpu_gzipped_bytes = 2_210_000
+playground_webgl_gzipped_bytes = 2_970_000

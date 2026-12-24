@@ -20,6 +20,10 @@ default = []
 # brings a shader compiler and a second graphics layer into the module; the
 # page picks between a module with it and one without.
 webgl = ["wgpu/webgl"]
+# Checks and runs sources written in the page, for the guide's playground. Off
+# by default because it brings the front of the compiler and a font into the
+# module. Built from a checkout only, by `ci/playground.py`.
+playground = []
 
 # The bundle is written on the developer's machine and read in the page, so
 # this much builds everywhere. The host itself is for `wasm32` only.

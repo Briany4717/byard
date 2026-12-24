@@ -86,6 +86,29 @@ impl App {
             page.end();
         }
     }
+
+    /// Goes on with the program in `bundle`, as `byard dev` does when a file
+    /// is saved: what the views keep stays where their variables did. The
+    /// theme and the fonts stay those it started with.
+    ///
+    /// # Errors
+    ///
+    /// When the bundle is not one this module can run.
+    #[cfg(feature = "playground")]
+    pub fn replace(&self, bundle: &[u8]) -> Result<(), JsError> {
+        let bundle = Bundle::from_bytes(bundle)?;
+        let Some(page) = page(self.id) else {
+            return Ok(());
+        };
+        if let Ok(mut running) = page.running.try_borrow_mut()
+            && let Some(running) = running.as_mut()
+        {
+            running.logic.runtime_mut().replace(bundle);
+        }
+        page.step_due.set(true);
+        page.ask();
+        Ok(())
+    }
 }
 
 /// Runs the program in `bundle` on `canvas`. `assets` is the address its
@@ -208,7 +231,7 @@ pub async fn start(
 
 /// Says what a panic said in the browser's console. In a page a panic ends
 /// the module, and without this all there is to read is `unreachable`.
-fn report_panics() {
+pub(crate) fn report_panics() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         std::panic::set_hook(Box::new(|info| {

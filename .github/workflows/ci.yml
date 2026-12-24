@@ -728,7 +728,7 @@ jobs:
 
       - name: clippy
         run: |
-          for features in "" "--features webgl"; do
+          for features in "" "--features webgl" "--features byard-web/playground"; do
             cargo clippy --locked --target wasm32-unknown-unknown -p byard-core -p byard-compiler -p byard-web $features -- -D warnings
           done
 
@@ -737,15 +737,26 @@ jobs:
           cargo build --locked -p byard-cli
           target/debug/byard-cli build --web -o "$RUNNER_TEMP/site" crates/byard-web/tests/browser/app
 
+      - name: Build the playground
+        run: |
+          cargo test --locked -p byard-web --features playground
+          python3 ci/playground.py "$RUNNER_TEMP/playground"
+
       - name: What a visit downloads
         run: |
-          python3 - "$RUNNER_TEMP/site" <<'EOF'
+          python3 - "$RUNNER_TEMP" <<'EOF'
           import gzip, os, pathlib, sys, tomllib
-          site = pathlib.Path(sys.argv[1])
+          built = pathlib.Path(sys.argv[1])
           budget = tomllib.load(open("ci/budgets.toml", "rb"))["web"]
           over = False
-          for name, key in [("byard_web", "webgpu_gzipped_bytes"), ("byard_web_gl", "webgl_gzipped_bytes")]:
-              size = sum(len(gzip.compress((site / f).read_bytes(), 9)) for f in [f"{name}.js", f"{name}_bg.wasm"])
+          modules = [
+              ("site/byard_web", "webgpu_gzipped_bytes"),
+              ("site/byard_web_gl", "webgl_gzipped_bytes"),
+              ("playground/byard_web", "playground_webgpu_gzipped_bytes"),
+              ("playground/byard_web_gl", "playground_webgl_gzipped_bytes"),
+          ]
+          for name, key in modules:
+              size = sum(len(gzip.compress((built / f).read_bytes(), 9)) for f in [f"{name}.js", f"{name}_bg.wasm"])
               line = f"{name}, gzipped: {size} bytes, ceiling {budget[key]} bytes ({budget[key] - size} to spare)"
               print(line)
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
@@ -759,7 +770,7 @@ jobs:
       - name: test (in Chrome)
         env:
           CHROME_FLAGS: --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader --use-angle=swiftshader --enable-unsafe-swiftshader
-        run: SITE="$RUNNER_TEMP/site" node --test crates/byard-web/tests/browser/
+        run: SITE="$RUNNER_TEMP/site" PLAYGROUND="$RUNNER_TEMP/playground" node --test crates/byard-web/tests/browser/
 
   ci:
     name: CI

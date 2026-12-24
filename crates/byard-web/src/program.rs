@@ -29,6 +29,12 @@ pub(crate) struct Program {
     /// The size the last frame was laid out at.
     laid_out: (f32, f32),
     sources: Sources,
+    /// The views that run, to tell what changed in the next.
+    #[cfg(feature = "playground")]
+    views: Vec<byard_compiler::parser::ast::ViewDecl>,
+    /// Whether they are new and were not drawn yet.
+    #[cfg(feature = "playground")]
+    replaced: bool,
     /// How many of the interpreter's errors have been told.
     told: usize,
 }
@@ -67,10 +73,30 @@ impl Program {
             laid_out: (0.0, 0.0),
             size,
             sources: bundle.sources,
+            #[cfg(feature = "playground")]
+            views,
+            #[cfg(feature = "playground")]
+            replaced: false,
             told: 0,
         };
         program.tell_news();
         program
+    }
+
+    /// Goes on with the views of `bundle` in place of these.
+    #[cfg(feature = "playground")]
+    pub(crate) fn replace(&mut self, bundle: Bundle) {
+        self.set_clock();
+        self.sources = bundle.sources;
+        let views = bundle.views.0;
+        if let Some(tree) =
+            byard_compiler::interp::reload::apply_program(&mut self.interp, &self.views, &views)
+        {
+            self.tree = tree;
+        }
+        self.views = views;
+        self.replaced = true;
+        self.told = self.told.min(self.interp.errors().len());
     }
 
     /// Whether the last key pressed was of use to the program.
@@ -130,6 +156,10 @@ impl LogicRuntime for Program {
         self.set_clock();
         self.interp.dispatch_events(inputs);
         self.interp.tick();
+        #[cfg(feature = "playground")]
+        {
+            self.replaced = false;
+        }
         self.laid_out = self.size.get();
         let (width, height) = self.laid_out;
         self.interp.render(&self.tree, frame, width, height);
@@ -151,10 +181,12 @@ impl LogicRuntime for Program {
 
     fn at_rest(&self) -> Option<Duration> {
         #[allow(clippy::float_cmp, reason = "the same number, not a close one")]
-        let resized = self.size.get() != self.laid_out;
+        let news = self.size.get() != self.laid_out;
+        #[cfg(feature = "playground")]
+        let news = news || self.replaced;
         // Whatever changes the program asks for a step by itself, so there is
         // nothing to look at in between.
-        (!resized && self.interp.is_at_rest()).then_some(Duration::MAX)
+        (!news && self.interp.is_at_rest()).then_some(Duration::MAX)
     }
 
     fn is_surface_hidden(&self) -> bool {

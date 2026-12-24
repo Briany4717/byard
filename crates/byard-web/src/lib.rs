@@ -6,6 +6,9 @@
 //! the engine's own, and calls the logic loop and the renderer in turn from
 //! one animation frame, asking for another only while there is something to
 //! do.
+//!
+//! With the `playground` feature the module also makes a bundle of a source
+//! written in the page.
 
 pub mod bundle;
 
@@ -21,6 +24,8 @@ mod listen;
 mod mirror;
 #[cfg(target_family = "wasm")]
 mod page;
+#[cfg(feature = "playground")]
+pub mod playground;
 #[cfg(target_family = "wasm")]
 mod program;
 #[cfg(not(target_family = "wasm"))]

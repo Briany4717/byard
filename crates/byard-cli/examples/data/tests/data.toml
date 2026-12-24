@@ -1,0 +1,60 @@
+# The data example.
+[[test]]
+name = "the total follows the list"
+view = "Basket"
+steps = [
+    { expect = ['Label "9.90"', "Most of it: Tea", "Bread and Tea"] },
+    { tap = 'Button "More Olives"' },
+    { tap = 'Button "More Olives"' },
+    { tap = 'ToggleButton "By count"' },
+]
+expect = ['Label "19.90"', "Most of it: Olives", "Bread and Olives and Tea"]
+
+[[test]]
+name = "with nothing in it there is no dearest"
+view = "Basket"
+steps = [
+    { tap = 'Button "Less Tea"' },
+    { tap = 'Button "Less Tea"' },
+    { tap = 'Button "Less Bread"' },
+]
+expect = ["Nothing yet", "nothing over 5", 'Button "Less Tea" [focusable disabled]']
+
+[[test]]
+name = "a count goes with its row"
+view = "Rows"
+steps = [
+    { tap = 'ToggleButton "Ada: 0"' },
+    { tap = 'ToggleButton "Ada: 1"' },
+    { tap = 'Button "Turn round"' },
+    { tap = 'Button "Add on top"' },
+    { tap = 'Button "Remove Linus"' },
+]
+expect = ['ToggleButton "Guest 1: 0"', 'ToggleButton "Ada: 2"']
+not = ["Linus"]
+
+[[test]]
+name = "a note is kept and forgotten"
+view = "Kept"
+steps = [
+    { tap = 'TextInput "Note"' },
+    { type = "Milk" },
+    { key = "Return" },
+    { expect = ['Label "Milk"', "1 kept"] },
+    { tap = 'Button "Forget them"' },
+]
+expect = ["0 kept"]
+
+[[test]]
+name = "the clock moves and the lap counter stops"
+view = "Clock"
+now = "2026-11-05T09:00:00"
+steps = [
+    { expect = ["09:00:00", "Just opened"] },
+    { wait = 3600 },
+    { expect = ["09:00:03", '"3 s"', "Here for a while", '"7"'] },
+    { tap = 'Button "Stop"' },
+    { tap = 'Button "Stamp"' },
+    { wait = 2000 },
+]
+expect = ["Thursday 5 November", '"5 s"', '"7"', "Stamped 2026-11-05T09:00:03"]

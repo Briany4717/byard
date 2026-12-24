@@ -1,7 +1,6 @@
 [project]
 name = "accessibility"
 entry = "src/main.byd"
-icon = "../../../../logo.png"
 
 # The text is set in the kit's declared fonts rather than whatever the machine
 # has, so the tree's bounds (which depend on how wide text is) come out the

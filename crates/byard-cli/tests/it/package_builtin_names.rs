@@ -24,7 +24,7 @@ fn text(out: &Output) -> String {
 
 fn example(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/builtin_names")
+        .join("examples/packages")
         .join(rel)
 }
 
@@ -70,14 +70,12 @@ const WRAPPER: &str = "View Button(label: Str) {\n    Button(label)\n}\n";
 /// The package wraps the built-in, checks clean alone, and an app uses both.
 #[test]
 fn a_package_declares_a_view_named_like_a_builtin() {
-    let out = byard(&example("ds"), &["check"]);
-    let said = text(&out);
-    assert!(out.status.success(), "{said}");
-    assert!(said.contains("0 errors"), "{said}");
-
-    let out = byard(&example("app"), &["check"]);
-    let said = text(&out);
-    assert!(out.status.success(), "{said}");
+    for part in ["ui", "app"] {
+        let out = byard(&example(part), &["check"]);
+        let said = text(&out);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("0 errors"), "{said}");
+    }
 }
 
 /// The qualified view is the package's and the bare one the built-in, in the

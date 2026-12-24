@@ -11,8 +11,8 @@
 //   3. A screen reader hears a checkbox, on or off (`a11y_role`,
 //      `a11y_checked` in the kit's `CheckRow`).
 //
-// The `Checkbox` element of the language, with its mixed state, is in
-// `examples/style_states`.
+// The `Checkbox` element of the language, with its mixed state, is in the
+// `controls` example.
 use kit as k
 
 View Main() {

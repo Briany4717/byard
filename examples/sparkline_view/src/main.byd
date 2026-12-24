@@ -1,5 +1,4 @@
-// RFC-0039, the native render extension ABI: an element the language does not
-// know how to draw, and cannot tell apart from one it does.
+// An element written in Rust, which the language cannot tell from its own.
 //
 // Run it (from the repo root):
 //   cargo run -p sparkline-view
@@ -10,12 +9,12 @@
 // type-checked with spans, and it sits inside a `Column` that lays it out.
 //
 // What to look for:
-//   1. Press Add a bar or Reset, and the widget follows the data.
+//   1. Press "Add one" or "Start again", and the widget follows the data.
 //   2. Hover the bars, and the one under the pointer turns to ink. That hit
 //      test happens inside the Rust view, in its own coordinates, and never
 //      becomes an event handler here.
-//   3. The dashed azure line is the mean, which a Rust controller works out.
-//      Add a bar and watch it catch up a moment later.
+//   3. The dashed line is the mean, which a Rust controller works out. Add a bar and
+//      watch it catch up a moment later.
 //   4. The light drifting behind the bars is a shader of the app's own
 //      (`GlowShader` in main.rs). Change its WGSL and run again.
 //   5. Change `gap:` to something silly like 40 and watch the bars thin out.
@@ -25,51 +24,41 @@ View Main() {
     inject Theme as t
     var series = [12.0, 30.0, 18.0, 44.0, 26.0, 51.0, 33.0]
     var next = 20.0
-    var peak = 0.0
 
-    k.Page(title: "A widget written in Rust", name: "sparkline_view") {
-        Column #[p: 32, gap: 24, grow: 1] {
-            Text("One element here, one batch on the GPU, no elements per bar")
-                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
-
-            // Two native views over the same data, stacked. `data` is
-            // re-evaluated every tick like any other prop, so pressing Add a
-            // bar below is all it takes to redraw the chart; the mean line
-            // asks Rust for its number and catches up a moment later.
-            Box #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0, p: 20] {
-                ZStack {
-                    // A third native view, and the only one that brings its
-                    // own shader: the bands of light behind the bars are drawn
-                    // by WGSL written in `main.rs`, not by any pipeline of the
-                    // engine's.
-                    Glow #[tint: t.cobalt500, width: 656, height: 220]
-                    Sparkline #[
-                        data: series,
-                        bar: t.ink300,
-                        highlight: t.ink100,
-                        gap: 6.0,
-                        width: 656,
-                        height: 220,
-                    ]
-                    MeanLine #[of: series, stroke: t.signal500, width: 656, height: 220]
-                }
+    k.Example(
+        title: "A widget in Rust",
+        lead: "One element here, one batch on the GPU.",
+        light: 1,
+    ) {
+        Column #[align_self: stretch, gap: 24] {
+            // Three native views over the same place. `data` is evaluated again
+            // on every tick, like any other property, so "Add one" below is all
+            // it takes to draw the chart again. The mean asks Rust for its
+            // number and catches up a moment later.
+            ZStack #[align_self: stretch, height: 240] {
+                // The only one with a shader of its own: the light behind the
+                // bars is WGSL written in `main.rs`, and no pipeline of the
+                // engine's.
+                Glow #[tint: t.light1]
+                Sparkline #[data: series, bar: t.ink300, highlight: t.ink100, gap: 6.0]
+                MeanLine #[of: series, stroke: t.light1]
             }
-
-            Row #[gap: 16, align: center] {
-                k.Button(label: "Add a bar", primary: true, on_tap: {
+            Row #[gap: 10, align: center] {
+                k.Action("Add one", look: "lit", on_tap: {
                     next = next * 1.21
                     series = series + [next]
                 })
-                k.Button(label: "Reset", on_tap: {
+                k.Action("Start again", on_tap: {
                     series = [12.0, 30.0, 18.0, 44.0, 26.0, 51.0, 33.0]
                     next = 20.0
                 })
-                Spacer()
-                // The readout keeps to the top of what holds it, so a box
-                // centres it in the row.
-                Box {
-                    k.Readout(value: "{series.len} bars")
-                }
+                Text("{series.len} bars") #[
+                    typo: t.lead,
+                    color: t.ink200,
+                    grow: 1,
+                    align: end,
+                    wrap: false,
+                ]
             }
         }
     }

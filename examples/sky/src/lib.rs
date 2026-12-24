@@ -14,7 +14,6 @@ pub mod stars;
 pub fn app() -> byard::App {
     byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Sky")
-        .size(1200, 760)
         .provide(Chart)
 }
 
@@ -22,7 +21,7 @@ pub fn app() -> byard::App {
 const LATITUDE: f64 = -22.91;
 const LONGITUDE: f64 = -68.20;
 /// The chart's radius in pixels, the horizon's distance from the zenith.
-const RADIUS: f64 = 290.0;
+const RADIUS: f64 = 262.0;
 
 /// One star as the chart draws it.
 #[derive(Clone, Debug, PartialEq, byard::IntoHostValue)]

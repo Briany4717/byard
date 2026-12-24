@@ -1,0 +1,34 @@
+// `aurora: true` runs the five lights round an element while something works. It
+// is drawn over the light the element has, and takes no layout of its own, so
+// turning it on moves nothing. Its colours are `aurora_1` to `aurora_5` of the
+// theme.
+//
+// `k.Loader` is for a place of its own. With reduced motion both hold still.
+use kit as k
+
+View Working() {
+    inject Theme as t
+    var busy = true
+
+    Column #[gap: 20, align: center, align_self: stretch] {
+        Column #[
+            align_self: stretch,
+            height: 168,
+            radius: 26,
+            bg: t.paper200,
+            aurora: busy,
+            align: center,
+            justify: center,
+            gap: 10,
+        ] {
+            when busy { k.Loader(size: 88.0, label: "Looking for the weather") } else {
+                Text("21°") #[typo: t.displayMd, color: t.ink100]
+            }
+            Text(busy ? "Looking for the weather" : "Clear, in Nairobi") #[
+                typo: t.note,
+                color: t.ink200,
+            ]
+        }
+        k.Action(busy ? "Found it" : "Look again", look: "tone", on_tap: { busy = !busy })
+    }
+}

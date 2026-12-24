@@ -1,0 +1,39 @@
+// Colour: the three kinds of gradient, gradients along a line, colours that
+// move, and the aurora of something that works.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/colour
+// or draw one part alone, part way through its motion:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/colour --view Moving \
+//       --size 392x420 --tap 196,390 --at 120 -o mid.png
+//
+// Each part is a view in a file of its own:
+//   gradients.byd  linear, radial and conic, with up to eight stops
+//   strokes.byd    a gradient spent along an arc, a path and a polygon
+//   moving.byd     a fill, an outline, a gradient and a shadow, each on its curve
+//   working.byd    `aurora`, and the kit's loader
+//
+// The colours of a whole app are in `examples/theme`.
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Colour",
+        parts: ["Gradients", "Strokes", "Moving", "Working"],
+        leads: ["Press the second one: its centre moves.",
+            "Drag the line: the colours keep their place.",
+            "Press the button, and again before it ends.",
+            "Five lights, while nobody knows how long it takes."],
+        bind part: part,
+        light: 4,
+    ) {
+        match part {
+            0 => { Gradients() }
+            1 => { Strokes() }
+            2 => { Moving() }
+            else => { Working() }
+        }
+    }
+}

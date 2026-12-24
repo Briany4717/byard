@@ -1,0 +1,52 @@
+// A `Text` wraps to the width its parent offers, with nothing written for it.
+//   - `max_lines` stops it, with a mark where the rest was left out,
+//   - `max_width` keeps a paragraph readable in a wide window,
+//   - `wrap: false` keeps it on one line, as wide as its words are. Here a `Clip`
+//     with no width of its own cuts it, or the window would have to be that wide.
+use kit as k
+
+View Lines() {
+    inject Theme as t
+    var open = false
+
+    Column #[gap: 14, align_self: stretch] {
+        Text("This paragraph has no width, and yet it fills the stage: text takes the room it is given and breaks where that ends.")
+            #[typo: t.lead, color: t.ink100, max_width: 460]
+        Row #[gap: 10, align: start] {
+            k.Piece(label: "Two lines") {
+                Text("The same words in half the room break twice as often, and stop at the second line.")
+                    #[typo: t.note, color: t.ink100, max_lines: 2]
+            }
+            k.Piece(label: "All of it") {
+                Text("The same words in half the room break twice as often.") #[
+                    typo: t.note,
+                    color: t.ink100,
+                ]
+            }
+        }
+        Column #[
+            gap: 6,
+            p: (16, 20),
+            radius: 18,
+            bg: t.paper200,
+            hand_light: true,
+            a11y_role: button,
+            a11y_label: "Read it all",
+            a11y_expanded: open,
+            tap => open = !open,
+        ] {
+            Text("Supporting words can run on for as long as whoever writes them likes, and the row still keeps its two lines until somebody asks for the rest of them.")
+                #[typo: t.lead, color: t.ink100, max_lines: open ? 12 : 2]
+            Text(open ? "Less" : "More") #[typo: t.action, color: t.glowText5]
+        }
+        Row {
+            Clip #[grow: 1, width: 0, height: 22] {
+                Text("This one does not wrap, so a clip has to cut it where the stage ends.") #[
+                    typo: t.lead,
+                    color: t.ink200,
+                    wrap: false,
+                ]
+            }
+        }
+    }
+}

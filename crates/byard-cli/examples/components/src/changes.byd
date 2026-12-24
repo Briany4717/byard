@@ -1,0 +1,39 @@
+// `on mount` runs once, when the view appears, and `on change(place)` each time the
+// value is another. A `let` with `=>` is an action with a name, so both can do the
+// same.
+//
+// Taking the card away forgets it, and bringing it back is a new one that loads
+// again.
+use kit as k
+
+View Changes() {
+    var city = 0
+    var shown = true
+
+    let cities = ["Tokyo", "Nairobi", "Santiago"]
+
+    Column #[gap: 18, align: center, align_self: stretch] {
+        Row #[gap: 8] {
+            for i, name in cities { k.Chip(name, on: city == i, on_tap: { city = i }) }
+        }
+        Box #[height: 120, align_self: stretch] { when shown { City(place: cities[city]) } }
+        k.Action(shown ? "Take it away" : "Bring it back", on_tap: { shown = !shown })
+    }
+}
+
+private View City(place: Str) {
+    inject Theme as t
+    var loaded = ""
+    var loads = 0
+    let load = () => {
+        loaded = place
+        loads += 1
+    }
+
+    on mount => load()
+    on change(place) => load()
+
+    k.Piece(label: loads == 1 ? "Loaded once" : "Loaded {loads} times") {
+        Text(loaded) #[typo: t.headlineLg, color: t.ink100]
+    }
+}

@@ -8,6 +8,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::example::{Scratch, picture};
+
 fn scratch() -> PathBuf {
     scratch_named("")
 }
@@ -57,6 +59,107 @@ fn theme_shadow_matches_the_same_literal_colour() {
     );
     assert_eq!(img.get_pixel(260, 125), literal);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A border of the colour of its box cannot be told from it, and a box with a ramp
+/// keeps it inside its border.
+#[test]
+fn a_border_has_no_seam_with_its_fill_and_leaves_a_ramp_alone() {
+    let dir = scratch_named("-border");
+    std::fs::write(
+        dir.join("byard.toml"),
+        "[project]\nname = \"border\"\nentry = \"main.byd\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.byd"),
+        "View Main() {
+    Row #[gap: 20] {
+        Box #[width: 60, height: 40, radius: 12, bg: 0xA8C7FF, border: 0xA8C7FF, border_width: 1.5]
+        Box #[width: 60, height: 40, bg: 0xFF0000, border: 0xFFFFFF, border_width: 4,
+            gradient: (from: 0x0000FF, to: 0x0000FF)]
+    }
+}
+",
+    )
+    .unwrap();
+    let png = dir.join("out.png");
+    let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .arg("shot")
+        .arg(&dir)
+        .arg("-o")
+        .arg(&png)
+        .args(["--size", "160x60", "--scale", "2", "--at", "0"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("no GPU adapter") {
+        return;
+    }
+    assert!(out.status.success(), "{stderr}");
+    let img = image::open(png).unwrap().to_rgb8();
+    let middle = *img.get_pixel(60, 40);
+    for x in 2..118 {
+        let here = img.get_pixel(x, 40);
+        let off = here
+            .0
+            .iter()
+            .zip(middle.0)
+            .map(|(a, b)| a.abs_diff(b))
+            .max();
+        assert!(off <= Some(1), "{x}: {here:?} beside {middle:?}");
+    }
+    let ramp = img.get_pixel(220, 40);
+    assert!(ramp[2] > 250 && ramp[0] < 5, "{ramp:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What is written later is over what is written before it, whatever each is made of:
+/// a circle over a filled path, a translucent box over a canvas and over an element it
+/// overlaps by its margin or its `translate`.
+#[test]
+fn what_blends_is_painted_in_the_order_it_is_written() {
+    let project = Scratch::project(
+        "View Main() {
+    Row {
+        Canvas #[width: 40, height: 40] {
+            path(fill: 0x0000FF) { move(0, 0) line(40, 0) line(40, 40) line(0, 40) close() }
+            circle(cx: 20, cy: 20, r: 12, fill: 0x00FF00)
+        }
+        ZStack #[width: 40, height: 40] {
+            Square()
+            Box #[width: 40, height: 40, bg: (0xFF0000).alpha(0.99)]
+        }
+        Square()
+        Box #[width: 40, height: 40, m: (left: -40), bg: (0xFF0000).alpha(0.99)]
+        Square()
+        Box #[width: 40, height: 40, translate: (-40, 0), bg: (0xFF0000).alpha(0.99)]
+    }
+}
+
+View Square() {
+    Canvas #[width: 40, height: 40] {
+        path(fill: 0x0000FF) { move(0, 0) line(40, 0) line(40, 40) line(0, 40) close() }
+    }
+}
+",
+    );
+    let Some(img) = picture(&project, &["--size", "200x40", "--scale", "1", "--at", "0"]) else {
+        return;
+    };
+    assert_eq!(
+        img.get_pixel(20, 20).0,
+        [0, 255, 0, 255],
+        "a circle, a path"
+    );
+    for (x, what) in [
+        (60, "in a ZStack"),
+        (100, "by a margin"),
+        (140, "by a translate"),
+    ] {
+        let [red, _, blue, _] = img.get_pixel(x, 20).0;
+        assert!(red > 240 && blue < 60, "{what}: {:?}", img.get_pixel(x, 20));
+    }
 }
 
 #[test]
@@ -234,37 +337,23 @@ fn a_program_check_rejects_is_not_drawn() {
     );
 }
 
-/// Runs `byard shot` on the ripple example with `extra` arguments and returns
-/// the picture, or `None` when the machine has no GPU adapter.
-fn ripple_shot(tag: &str, extra: &[&str]) -> Option<image::RgbImage> {
-    let dir = scratch_named(tag);
-    let png = dir.join("out.png");
-    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/ripple");
-    let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
-        .args([
-            "shot",
-            example.to_str().unwrap(),
-            "-o",
-            png.to_str().unwrap(),
-        ])
-        // The light scheme, which the colours below are of.
-        .args(["--size", "420x300", "--scale", "1", "--light"])
-        .args(extra)
-        .output()
-        .expect("run byard shot");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    if text.contains("no GPU adapter") {
-        eprintln!("no GPU adapter, skipping byard shot");
-        return None;
+/// The picture of one button with an `on hover` and a ripple after the `flags` of
+/// `byard shot`, or `None` when the machine has no GPU adapter.
+fn ripple_shot(flags: &[&str]) -> Option<image::RgbaImage> {
+    let project = Scratch::project(
+        r#"
+View Main() {
+    let ink = style {
+        width: 380, height: 80, radius: 16, bg: 0x0E1217, color: 0xFFFFFF, ripple: 0x66FFFFFF
+        on hover { bg: 0x454E5A }
+        on pressed { ripple_active: true }
     }
-    assert!(out.status.success(), "{text}");
-    let img = image::open(&png).expect("a PNG").to_rgb8();
-    let _ = std::fs::remove_dir_all(&dir);
-    Some(img)
+    Box #[p: 20] { Button("Ink") #[..ink] => {} }
+}
+"#,
+    );
+    let size = ["--size", "420x120", "--scale", "1"];
+    picture(&project, &[&size[..], flags].concat())
 }
 
 /// RFC-0056: `--hover` shows `on hover` and `--hold` keeps the press down, so
@@ -272,17 +361,17 @@ fn ripple_shot(tag: &str, extra: &[&str]) -> Option<image::RgbImage> {
 /// picture, and a shot is deterministic.
 #[test]
 fn a_hovered_and_a_held_button_look_unlike_the_plain_one() {
-    let Some(plain) = ripple_shot("plain", &["--at", "300"]) else {
+    let Some(plain) = ripple_shot(&["--at", "300"]) else {
         return;
     };
-    let hovered = ripple_shot("hover", &["--at", "300", "--hover", "200,112"]).unwrap();
-    let held = ripple_shot("hold", &["--at", "120", "--hold", "200,112"]).unwrap();
-    let held_again = ripple_shot("hold2", &["--at", "120", "--hold", "200,112"]).unwrap();
+    let hovered = ripple_shot(&["--at", "300", "--hover", "210,60"]).unwrap();
+    let held = ripple_shot(&["--at", "120", "--hold", "210,60"]).unwrap();
+    let held_again = ripple_shot(&["--at", "120", "--hold", "210,60"]).unwrap();
 
     // The button's colour away from its label and the ink's origin.
-    let corner = |img: &image::RgbImage| img.get_pixel(40, 95).0;
-    assert_eq!(corner(&plain), [0x0E, 0x12, 0x17], "the plain button");
-    assert_eq!(corner(&hovered), [0x45, 0x4E, 0x5A], "`on hover` shows");
+    let corner = |img: &image::RgbaImage| img.get_pixel(30, 60).0;
+    assert_eq!(corner(&plain), [0x0E, 0x12, 0x17, 255], "the plain button");
+    assert_eq!(corner(&hovered), [0x45, 0x4E, 0x5A, 255], "`on hover`");
     assert_ne!(plain.as_raw(), held.as_raw(), "a press shows");
     assert_ne!(hovered.as_raw(), held.as_raw());
     assert_eq!(held.as_raw(), held_again.as_raw(), "and is repeatable");
@@ -292,10 +381,10 @@ fn a_hovered_and_a_held_button_look_unlike_the_plain_one() {
 /// picture, so a later frame of ink is further along than an early one.
 #[test]
 fn a_longer_hold_has_spread_the_ripple_further() {
-    let Some(early) = ripple_shot("early", &["--at", "48", "--hold", "200,112"]) else {
+    let Some(early) = ripple_shot(&["--at", "48", "--hold", "210,60"]) else {
         return;
     };
-    let late = ripple_shot("late", &["--at", "240", "--hold", "200,112"]).unwrap();
+    let late = ripple_shot(&["--at", "240", "--hold", "210,60"]).unwrap();
     assert_ne!(early.as_raw(), late.as_raw());
 }
 
@@ -668,7 +757,7 @@ fn previews_writes_one_picture_per_preview_at_its_own_size() {
     let sale = image::open(out.join("Badge/sale.png")).unwrap();
     assert_eq!((sale.width(), sale.height()), (200, 100));
     let new = image::open(out.join("Badge/new.png")).unwrap();
-    assert_eq!((new.width(), new.height()), (440, 880), "the default size");
+    assert_eq!((new.width(), new.height()), (1280, 720), "the default size");
     // The call nothing answered is told, at the call.
     assert!(
         text.contains("main.byd:5:19: not run in preview `Badge/sale`: Http.get"),
@@ -748,7 +837,7 @@ fn the_inventory_example_draws_one_picture_per_preview() {
         }
     }
     assert_eq!(pictures.len(), declared, "{pictures:?}");
-    for view in ["Tile", "Pill", "Chip", "ProductList"] {
+    for view in ["Tile", "Pill", "ProductList"] {
         assert!(
             pictures.iter().any(|p| p.parent().unwrap().ends_with(view)),
             "no picture of {view}: {pictures:?}"

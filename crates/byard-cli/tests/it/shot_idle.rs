@@ -76,41 +76,41 @@ fn same_either_way(name: &str, args: &[&str]) {
 
 #[test]
 fn animated_examples_draw_the_same_picture() {
-    for name in [
-        "looping_animations",
-        "view_animations",
-        "list_animations",
-        "colour_motion",
-        "shape_morph",
-        "style_states",
+    for (name, view) in [
+        ("motion", "Loops"),
+        ("motion", "Springs"),
+        ("motion", "Rows"),
+        ("colour", "Moving"),
+        ("shape_morph", "Main"),
+        ("components", "States"),
     ] {
         for at in ["0", "250", "1500"] {
-            same_either_way(name, &["--at", at]);
+            same_either_way(name, &["--view", view, "--at", at]);
         }
     }
 }
 
 #[test]
 fn timers_clocks_and_late_work_draw_the_same_picture() {
-    for name in ["timers", "canvas_shapes", "clock", "seed_scheme", "theme"] {
-        if !example(name).exists() {
-            continue;
+    for (name, view) in [("data", "Clock"), ("drawing", "Shapes"), ("theme", "Main")] {
+        for at in ["1500", "3000"] {
+            same_either_way(name, &["--view", view, "--at", at]);
         }
-        same_either_way(name, &["--at", "1500"]);
-        same_either_way(name, &["--at", "3000"]);
     }
 }
 
 #[test]
 fn input_then_rest_draws_the_same_picture() {
     // A tap starts a ripple, which is in flight for a while and then not.
-    same_either_way("ripple", &["--at", "1500", "--tap", "100,100"]);
-    same_either_way("ripple", &["--at", "100", "--tap", "100,100"]);
-    same_either_way("scroll_snap", &["--at", "1500", "--hover", "100,200"]);
+    let ink = ["--view", "Ink", "--tap", "100,40", "--at"];
+    same_either_way("surfaces", &[&ink[..], &["1500"]].concat());
+    same_either_way("surfaces", &[&ink[..], &["100"]].concat());
     same_either_way(
-        "text_editing",
-        &["--at", "1500", "--tap", "100,100", "--type", "hi"],
+        "scrolling",
+        &["--view", "Pages", "--at", "1500", "--hover", "100,200"],
     );
+    let write = ["--view", "Writing", "--tap", "100,50", "--type", "hi"];
+    same_either_way("forms", &[&write[..], &["--at", "1500"]].concat());
 }
 
 #[test]
@@ -118,15 +118,16 @@ fn a_wait_between_inputs_draws_the_same_picture() {
     // The ripple is over before the wait ends, so the wait skips its rest, and
     // the second tap must land at the same time as when every frame is drawn.
     same_either_way(
-        "ripple",
+        "surfaces",
         &[
-            "--at", "1500", "--tap", "100,100", "--wait", "700", "--tap", "120,100",
+            "--view", "Ink", "--at", "1500", "--tap", "100,40", "--wait", "700", "--tap", "120,40",
         ],
     );
     same_either_way(
-        "text_editing",
+        "forms",
         &[
-            "--at", "1500", "--tap", "100,100", "--wait", "1000", "--type", "hi",
+            "--view", "Writing", "--at", "1500", "--tap", "100,50", "--wait", "1000", "--type",
+            "hi",
         ],
     );
 }

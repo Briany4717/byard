@@ -1,0 +1,73 @@
+// A block `on width >= md` in a style holds while the window is that wide. The
+// sizes are named in `byard.toml`, or are a number of your own. More than one can
+// hold, and the last one written wins.
+//
+// What is another view, and not another number, is chosen with `window.width`: here
+// the way round the app is a bar under a narrow window and a rail beside a wide one.
+use kit as k
+
+View Widths() {
+    var here = 0
+    let wide = window.width >= md
+
+    Column #[gap: 14, align_self: stretch, grow: 1, justify: center] {
+        Row #[gap: 14, align_self: stretch] {
+            when wide { Places(bind here: here, upright: true) }
+            Forecast()
+        }
+        when !wide { Places(bind here: here, upright: false) }
+    }
+}
+
+private View Forecast() {
+    inject Theme as t
+
+    let days = [
+        { name: "Morning", degrees: 11 },
+        { name: "Afternoon", degrees: 17 },
+        { name: "Evening", degrees: 14 },
+        { name: "Night", degrees: 9 },
+        { name: "Tomorrow", degrees: 16 },
+        { name: "Weekend", degrees: 19 },
+    ]
+    let cards = style {
+        columns: "1fr 1fr", gap: 10
+        on width >= lg { columns: "1fr 1fr 1fr", gap: 16 }
+    }
+    let card = style {
+        radius: 20, p: 14, gap: 2, bg: t.paper200
+        on width >= lg { p: 22, gap: 8, radius: 26 }
+        on hover { bg: t.surface3 }
+    }
+
+    Column #[grow: 1, basis: 0, gap: 12] {
+        Text("The window is {window.width} by {window.height}") #[typo: t.note, color: t.ink200]
+        Grid #[..cards] {
+            for day in days {
+                Column #[..card] {
+                    Text(day.name) #[typo: t.note, color: t.ink200]
+                    Text("{day.degrees}°") #[typo: t.headlineMd, color: t.ink100]
+                }
+            }
+        }
+    }
+}
+
+private View Places(bind here: Int, upright: Bool) {
+    inject Theme as t
+
+    Box #[
+        direction: upright ? column : row,
+        justify: upright ? start : around,
+        gap: 6,
+        p: 6,
+        radius: 24,
+        bg: t.paper200,
+        a11y_role: navigation,
+        a11y_label: "Places",
+    ] {
+        for i, name in ["Home", "Time", "Days"] {
+            k.Chip(name, on: here == i, on_tap: { here = i })
+        }
+    }
+}

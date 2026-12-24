@@ -12,7 +12,7 @@ use byard_core::platform::{EventKind, InputEvent, InputPayload};
 use byard_core::relay::Relay;
 use stockroom::Stockroom;
 
-pub const W: f32 = 1100.0;
+pub const W: f32 = 1280.0;
 pub const H: f32 = 720.0;
 /// What the clock says in every test.
 pub const NOW: &str = "2026-11-05T10:30:00";
@@ -269,6 +269,29 @@ impl App {
             .find(|t| t.text == label)
             .unwrap_or_else(|| panic!("a text {label:?}: {:?}", self.texts()));
         (line.x + 4.0, line.y + line.font_size * 0.5)
+    }
+
+    /// The middle of the element a reader calls `name`, for one with no words
+    /// of its own. A frame is drawn to look for it.
+    pub fn named(&mut self, name: &str) -> Option<(f32, f32)> {
+        self.frame.clear();
+        self.frame.set_access_wanted(true);
+        self.interp.render(&self.tree, &mut self.frame, W, H);
+        self.frame.set_access_wanted(false);
+        let nodes = &self.frame.access()?.nodes;
+        let at = nodes
+            .iter()
+            .find(|n| n.name.as_deref() == Some(name))?
+            .bounds;
+        Some((at.x + at.width / 2.0, at.y + at.height / 2.0))
+    }
+
+    /// Presses the element a reader calls `name`.
+    pub fn press(&mut self, name: &str) {
+        let pos = self
+            .named(name)
+            .unwrap_or_else(|| panic!("an element named {name:?}"));
+        self.tap_at(pos);
     }
 
     /// Taps the last text drawn as `label`, wherever the layout put it. A

@@ -20,7 +20,7 @@ View Main() {
         }
         Row #[pb: 6, m: 1, mb: 3, ml: 4, mr: 5, justify: around] {
             Box #[width: 20, height: 20, bg: 0x80112233, radius: 10] {}
-            Box #[grow: 1, basis: 30, my: 2, align: end, justify: center] { Text("in") }
+            Box #[grow: 1.5, basis: 30, my: 2, align: end, justify: center] { Text("in") }
         }
         Box #[direction: row, mx: 7, justify: evenly] {
             Text("x")

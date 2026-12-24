@@ -11,9 +11,8 @@ cargo run -p sky
 Drag along the clock on the right, or use the arrow keys, and the sky turns
 about the south celestial pole: Orion climbs and sets, and the Southern Cross
 comes up after midnight. Pick a figure on the left and its lines are drawn one
-after another in amber, which dries back to ink. Tap a star for what it is and
-how high it stands; Brightest here lists the four brightest of those up at the
-time shown.
+after another in light. Tap a star for what it is and how high it stands; under
+the figures are the four brightest of those up at the time shown.
 
 Or draw it to a PNG without opening a window, while Orion is being drawn:
 
@@ -36,7 +35,8 @@ cargo run -p sky -- --dev
 - `src/lib.rs`: the `Chart` controller the view calls with a minute of the
   night, and the window.
 - `src/main.byd`: the chart on one canvas, the figures drawn as dashes that
-  slide into place, a tap target for each star that is up, and the panels.
+  slide into place, a tap target for each star that is up, and the panels, with
+  the parts of the examples' `kit`.
 
 The places are good to about a degree, which is plenty for a chart
 this size, but it is a sample: precession, refraction and the Moon are left

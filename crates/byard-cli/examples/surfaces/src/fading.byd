@@ -1,0 +1,48 @@
+// `opacity` on a container fades what is in it as one picture. Written on each
+// piece instead, the pieces show through each other: there is a lens where the
+// circles cross, and the card shows behind both.
+//
+// At 1 there is no picture to keep, and nothing is spent on it.
+use kit as k
+
+View Fading() {
+    inject Theme as t
+    var faded = true
+
+    let level = faded ? 0.5 : 1.0
+    let disc = style { width: 84, height: 84, radius: 42 }
+
+    Column #[gap: 20, align_self: stretch] {
+        ZStack #[height: 164, alignment: start] {
+            // Something for them to be seen through to.
+            Box #[height: 22, grow: 1, radius: 11, bg: t.light1]
+            Grid #[columns: "1fr 1fr", gap: 16, align_self: stretch, grow: 1] {
+                Box #[radius: 22, bg: t.card, opacity: level with t.springSettle] {
+                    ZStack #[height: 164, alignment: start] {
+                        Box #[..disc, bg: t.light4, ml: 18]
+                        Box #[..disc, bg: t.light5, ml: 62]
+                    }
+                }
+                ZStack #[height: 164, alignment: start] {
+                    Box #[
+                        height: 164,
+                        align_self: stretch,
+                        grow: 1,
+                        radius: 22,
+                        bg: t.card,
+                        opacity: level with t.springSettle,
+                    ]
+                    Box #[..disc, bg: t.light4, ml: 18, opacity: level with t.springSettle]
+                    Box #[..disc, bg: t.light5, ml: 62, opacity: level with t.springSettle]
+                }
+            }
+        }
+        Row #[justify: between] {
+            Text("On the card") #[typo: t.note, color: t.ink200]
+            Text("On each piece") #[typo: t.note, color: t.ink200]
+        }
+        Row #[justify: center] {
+            k.Action(faded ? "Bring them back" : "Fade", look: "lit", on_tap: { faded = !faded })
+        }
+    }
+}

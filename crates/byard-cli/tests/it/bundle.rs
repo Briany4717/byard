@@ -167,6 +167,28 @@ fn a_mac_bundle_carries_the_binary_the_project_and_its_packages() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An app that names no icon has Byard's, the repository's `logo.png`.
+#[test]
+fn an_app_with_no_icon_has_byards() {
+    let logo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logo.png");
+    let same = std::fs::read(logo).unwrap() == byard_project::icon::BUNDLE;
+    assert!(same, "assets/icon-512.png is not a copy of logo.png");
+
+    let root = workspace("no-icon");
+    let manifest = root.join("app/byard.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let without: Vec<&str> = text.lines().filter(|l| !l.starts_with("icon")).collect();
+    assert_ne!(without.len(), text.lines().count());
+    std::fs::write(&manifest, without.join("\n")).unwrap();
+    let (ok, text) = bundle(&root, "app");
+    assert!(ok, "{text}");
+    let contents = root.join("out/Dials.app/Contents");
+    let icns = std::fs::read(contents.join("Resources/icon.icns")).unwrap();
+    let largest = icns.windows(4).any(|kind| kind == b"ic09");
+    assert!(largest, "up to its own 512 px");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_directory_bundle_puts_the_project_beside_the_binary() {
     let root = workspace("dir");
@@ -186,8 +208,7 @@ fn a_project_reaching_outside_itself_does_not_bundle() {
     let root = workspace("outside");
     std::fs::create_dir_all(root.join("shared")).unwrap();
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/aura_weather/fonts/Manrope-Variable.ttf"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/assets/fonts/Manrope-Variable.ttf"),
         root.join("shared/Display.ttf"),
     )
     .unwrap();
@@ -504,9 +525,9 @@ fn a_linux_bundle_with_no_bundle_table_falls_back_to_the_executable() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// An app with no icon has no `Icon` key and no icon files to point at.
+/// An app that names no icon has Byard's in the launcher, at every size up to its 512.
 #[test]
-fn a_linux_bundle_without_an_icon_writes_none() {
+fn a_linux_bundle_without_an_icon_has_byards() {
     let root = workspace("linux-noicon");
     let manifest = root.join("app/byard.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
@@ -515,8 +536,9 @@ fn a_linux_bundle_without_an_icon_writes_none() {
     assert!(ok, "{text}");
     let prefix = root.join("out/dials-bin");
     let keys = desktop_keys(&prefix.join("share/applications/com.example.dials.desktop"));
-    assert_eq!(key(&keys, "Icon"), None);
-    assert!(!prefix.join("share/icons").exists());
+    assert_eq!(key(&keys, "Icon"), Some("com.example.dials"));
+    let largest = "share/icons/hicolor/512x512/apps/com.example.dials.png";
+    assert!(prefix.join(largest).is_file());
     let _ = std::fs::remove_dir_all(&root);
 }
 

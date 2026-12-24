@@ -1,0 +1,39 @@
+// What a `Str` can do. None of it changes the text it is called on: each gives
+// back a new one. A letter is what a reader calls a letter, so "é" is one and
+// `"ß".toUpper()` is "SS".
+//
+// `%` is the remainder, with the sign of what is divided.
+use kit as k
+
+View Methods() {
+    inject Theme as t
+    var query = " ADA "
+    var names = ["Ada Lovelace", "Alan Turing", "Grace Hopper", "Édith Piaf"]
+
+    let wanted = query.trim().toLower()
+    let shown = names.filter(|n| n.toLower().contains(wanted))
+
+    Column #[gap: 16, align_self: stretch] {
+        k.Field(label: "Name", bind text: query, hint: "{shown.len} of {names.len}")
+        Text(shown.len == 0 ? "Nobody" : shown.join(", ")) #[typo: t.headlineSm, color: t.ink100]
+        k.Piece(gap: 8.0) {
+            Line(
+                what: "split, reverse, join",
+                is: "{"to be or not".split(" ").reverse().join(" ")}",
+            )
+            Line(what: "replace", is: "{"a-b-c".replace("-", "+")}")
+            Line(what: "toUpper", is: "{"ß".toUpper()}")
+            Line(what: "indexOf, len", is: "{"héllo".indexOf("l")} and {"héllo".split("").len}")
+            Line(what: "7 % 3, -7 % 3", is: "{7 % 3} and {-7 % 3}")
+        }
+    }
+}
+
+private View Line(what: Str, is: Str) {
+    inject Theme as t
+
+    Row #[justify: between, gap: 16] {
+        Text(what) #[typo: t.chip, color: t.ink200]
+        Text(is) #[typo: t.chip, color: t.ink100]
+    }
+}

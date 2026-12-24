@@ -1,0 +1,53 @@
+// `anim.stagger(curve, step, index)` starts each row a little after the one before.
+// `restart:` is a value, and whenever it changes the curve plays again.
+//
+// The animation is written once, for one row, and every row keeps its own: one that
+// is taken away and one that is added do not disturb the rest.
+use kit as k
+
+View Rows() {
+    inject Theme as t
+    var count = 5
+    var turn = 0
+    var shuffled = false
+
+    let rows = [
+        { name: "Inbox", tilt: -7deg, light: 0 },
+        { name: "Starred", tilt: 5deg, light: 1 },
+        { name: "Snoozed", tilt: -3deg, light: 2 },
+        { name: "Sent", tilt: 8deg, light: 3 },
+        { name: "Archive", tilt: -5deg, light: 4 },
+        { name: "Spam", tilt: 4deg, light: 0 },
+        { name: "Bin", tilt: -8deg, light: 1 },
+    ]
+    let lights = [t.light1, t.light2, t.light3, t.light4, t.light5]
+
+    Column #[gap: 14, align_self: stretch] {
+        Column #[gap: 8, align_self: stretch, height: 372] {
+            for i, row in rows.slice(0, count) {
+                Row #[
+                    align_self: stretch,
+                    height: 46,
+                    radius: 15,
+                    p: (0, 16),
+                    gap: 12,
+                    align: center,
+                    bg: t.paper200,
+                    opacity: 1.0 with anim.stagger(easeOut(260ms, from: 0.0), 70ms, i,
+                        restart: turn),
+                    translate: (0, 0) with anim.stagger(spring(from: (0, 26)), 70ms, i,
+                        restart: turn),
+                    rotate: shuffled ? row.tilt : 0deg with t.springForm,
+                ] {
+                    Box #[width: 10, height: 10, radius: 5, bg: lights[row.light]]
+                    Text(row.name) #[typo: t.action, color: t.ink100]
+                }
+            }
+        }
+        Row #[gap: 8, justify: center, align: center] {
+            k.Action("Again", look: "lit", on_tap: { turn += 1 })
+            k.Action("Shake", on_tap: { shuffled = !shuffled })
+            k.Stepper(bind value: count, label: "Rows", least: 0, most: 7)
+        }
+    }
+}

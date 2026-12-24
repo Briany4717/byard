@@ -1,0 +1,45 @@
+// The children of a `ZStack` share one box, and the last one is on top.
+// `alignment` is where the ones that are smaller go: nine places, `top_start` to
+// `bottom_end`. A child with `align_self` has a place of its own.
+//
+// Nothing is given a position by hand, so it stays right at any size.
+use kit as k
+
+enum Place { top_start, top, top_end, start, center, end, bottom_start, bottom, bottom_end }
+
+View Stack() {
+    inject Theme as t
+    var place = Place.center
+
+    let places = [Place.top_start, Place.top, Place.top_end, Place.start, Place.center, Place.end,
+        Place.bottom_start, Place.bottom, Place.bottom_end]
+    let names = ["Top start", "Top", "Top end", "Start", "Centre", "End", "Bottom start", "Bottom",
+        "Bottom end"]
+
+    Column #[gap: 18, align: center, align_self: stretch] {
+        ZStack #[
+            height: 210,
+            align_self: stretch,
+            radius: 26,
+            alignment: match place {
+                .top_start => top_start
+                .top => top
+                .top_end => top_end
+                .start => start
+                .center => center
+                .end => end
+                .bottom_start => bottom_start
+                .bottom => bottom
+                .bottom_end => bottom_end
+            },
+        ] {
+            Box #[grow: 1, align_self: stretch, radius: 26, bg: t.paper200]
+            Box #[width: 74, height: 74, m: 12, radius: 22, bg: t.light4]
+        }
+        Grid #[columns: "1fr 1fr 1fr", gap: 8, align_self: stretch] {
+            for i, name in names {
+                k.Chip(name, on: place == places[i], on_tap: { place = places[i] })
+            }
+        }
+    }
+}

@@ -1,0 +1,101 @@
+// `repeat: infinite` starts again and `reverse: true` comes back the way it went.
+// `from:` is where a value starts, since at the first frame there is no old one.
+// `repeat: 3` ends after three.
+//
+// `anim.keyframes` is for a road with more than two places in it. Each place has
+// the curve that leads to it.
+//
+// What repeats draws a frame only while it is on screen. Press Stop, and with the
+// last one gone nothing is drawn again.
+use kit as k
+
+View Loops() {
+    inject Theme as t
+    var on = true
+    var wide = 304.0
+
+    let bar = style {
+        height: 16, align_self: stretch, radius: 8, bg: t.paper200
+        gradient: (angle: 0deg, from: t.ink100.alpha(0.0), mid: t.ink100.alpha(0.05),
+            to: t.ink100.alpha(0.0))
+        gradient_offset: 1.0 with anim.linear(1400ms, from: 0.0, repeat: infinite)
+    }
+
+    Column #[gap: 16, align_self: stretch] {
+        Row #[height: 76, justify: around, align: center] {
+            when on {
+                // Turning, and growing and coming back.
+                Box #[
+                    width: 56,
+                    height: 56,
+                    rotate: 360deg with anim.linear(1100ms, from: 0deg, repeat: infinite),
+                ] {
+                    Canvas #[width: 56, height: 56, a11y_role: image, a11y_label: "Turning"] {
+                        arc(cx: 28, cy: 28, r: 22, stroke: t.surface3, stroke_width: 5)
+                        arc(cx: 28, cy: 28, r: 22, start: -90, sweep: 230,
+                            stroke: t.light5, stroke_width: 5, cap: round, halo: 10)
+                    }
+                }
+                Box #[
+                    width: 34,
+                    height: 34,
+                    radius: 17,
+                    bg: t.light4,
+                    scale: 1.35 with anim.spring(from: 1.0, stiffness: 90, damping: 9,
+                        repeat: infinite, reverse: true),
+                ]
+                Box #[
+                    radius: 17,
+                    p: (7, 16),
+                    bg: t.light4 with anim.easeInOut(800ms, from: t.lit4, repeat: infinite,
+                        reverse: true),
+                ] {
+                    Text("Live") #[typo: t.chip, color: t.ink100]
+                }
+            }
+            // Three times, and still.
+            Box #[
+                width: 34,
+                height: 34,
+                radius: 11,
+                bg: t.ink100,
+                translate: (0, 0) with anim.easeInOut(420ms, from: (0, -14), repeat: 3),
+            ]
+        }
+        when on {
+            k.Piece(label: "Nobody knows how long") {
+                Clip #[rrect: 4, height: 8, align_self: stretch] {
+                    on measure => { wide = it.w }
+                    Box #[bg: t.surface3, height: 8, width: wide] {
+                        Box #[
+                            bg: t.light5,
+                            radius: 4,
+                            width: 110,
+                            height: 8,
+                            translate: anim.keyframes(
+                                0%: (-110, 0),
+                                55%: (wide * 0.3, 0) easeInOut,
+                                100%: (wide + 6.0, 0) easeOut,
+                                duration: 2s, loop: true
+                            ),
+                            scale: anim.keyframes(
+                                0%: (0.4, 1),
+                                55%: (1.5, 1) easeInOut,
+                                100%: (0.4, 1) easeIn,
+                                duration: 2s, loop: true
+                            ),
+                        ]
+                    }
+                }
+            }
+            k.Piece(label: "What is coming, before it is here", gap: 10) {
+                Box #[..bar]
+                Box #[..bar, mr: 72]
+                Box #[..bar, mr: 136]
+            }
+        }
+        Row #[justify: center] {
+            k.Action(on ? "Stop" : "Start", look: "lit", on_tap: { on = !on })
+        }
+    }
+}

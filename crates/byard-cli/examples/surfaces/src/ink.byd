@@ -1,0 +1,49 @@
+// `ripple` is a drop of ink from where the finger was, cut to the box's corners.
+// `ripple_active: true` lets it go, here `on pressed`. `ripple_radius` is how far it
+// goes and `ripple_duration` how long it takes. Presses close together pool.
+//
+// It is for a design that wants it. The kit's own answer to a press is the light
+// that runs round the edge, `hand_light: true`, which is on the last one here.
+use kit as k
+
+View Ink() {
+    inject Theme as t
+    let box = style {
+        height: 84, radius: 22, align: center, justify: center, align_self: stretch
+        a11y_role: button
+        on pressed { ripple_active: true }
+    }
+    let words = style { typo: t.action, color: t.ink100 }
+
+    Column #[gap: 12, align_self: stretch] {
+        Box #[..box, bg: t.lit1, ripple: t.light1.alpha(0.55), tap => {}] {
+            Text("As wide as the box") #[..words]
+        }
+        Box #[
+            ..box,
+            bg: t.lit5,
+            ripple: t.light5.alpha(0.7),
+            ripple_radius: 56,
+            ripple_duration: 900,
+            tap => {},
+        ] {
+            Text("Small and slow") #[..words]
+        }
+        Box #[..box, bg: t.paper200, ripple: t.ink100.alpha(0.16), tap => {}] {
+            Text("In the colour of the words") #[..words]
+        }
+        Box #[
+            height: 84,
+            radius: 22,
+            align: center,
+            justify: center,
+            align_self: stretch,
+            a11y_role: button,
+            bg: t.paper200,
+            hand_light: true,
+            tap => {},
+        ] {
+            Text("Light, and no ink") #[..words]
+        }
+    }
+}

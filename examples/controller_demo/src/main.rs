@@ -117,7 +117,6 @@ fn app() -> byard::App {
         // explicitly rather than left to the executable's name, because that
         // is the decision a shipped app should be making on purpose.
         .app_id(APP_ID)
-        .size(720, 480)
         // A debug build can be inspected by Glowjar or a test, as under
         // `byard dev`; a release build cannot.
         .inspect(cfg!(debug_assertions))
@@ -128,6 +127,12 @@ fn app() -> byard::App {
 }
 
 fn main() -> Result<(), byard::ByardError> {
+    // `cargo run -p controller-demo -- --shot out.png` draws the app to a PNG
+    // instead of opening it, after a second of running.
+    let mut args = std::env::args().skip(1);
+    if let (Some("--shot"), Some(out)) = (args.next().as_deref(), args.next()) {
+        return app().shot(out, &byard::Shot::after(1000));
+    }
     app().run()
 }
 

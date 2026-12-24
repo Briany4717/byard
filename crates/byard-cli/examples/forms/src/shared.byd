@@ -1,0 +1,46 @@
+// `bind` in a view's parameters (RFC-0051): the view reads and writes the
+// caller's own `var`. There is no value and callback pair, no copy inside, and
+// no frame in which the two disagree. A binding passed on is the same binding,
+// so `Group` hands its two on to the kit's `Switch`.
+use kit as k
+
+private View Group(bind first: Bool, bind second: Bool) {
+    Column #[gap: 6] {
+        k.Switch(bind on: first, label: "Wi-Fi")
+        k.Switch(bind on: second, label: "Bluetooth")
+    }
+}
+
+// Two bindings: the text, written by the field, and whether it is long enough,
+// written in the field's `input` event.
+private View Device(bind text: Str, bind valid: Bool) {
+    k.Field(
+        label: "Name of this computer",
+        bind text: text,
+        error: valid ? "" : "At least three letters",
+        on_input: {|typed| valid = typed.len > 2 },
+    )
+}
+
+View Shared() {
+    inject Theme as t
+    var wifi = false
+    var bluetooth = true
+    var name = "Ada's"
+    var ok = true
+
+    Column #[gap: 16, align_self: stretch] {
+        Group(bind first: wifi, bind second: bluetooth)
+        Device(bind text: name, bind valid: ok)
+        Row #[gap: 12, align: center] {
+            k.Action("Turn all off", on_tap: {
+                wifi = false
+                bluetooth = false
+            })
+            Text("{wifi ? 1 : 0} and {bluetooth ? 1 : 0}, {ok ? name : "no name"}") #[
+                typo: t.note,
+                color: t.ink200,
+            ]
+        }
+    }
+}

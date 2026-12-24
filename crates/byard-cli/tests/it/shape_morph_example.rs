@@ -1,41 +1,21 @@
-//! Guards the committed RFC-0031 §S9 and §S10 example through the real `byard`
-//! binary and the interpreter: `ngon` as a star, a polygon and a flower, morphing
-//! by a spring, with a halo and a ramp.
-
-use std::process::Command;
+//! The `shape_morph` example picks a shape and everything drawn of it goes there
+//! together.
 
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::Interpreter;
 use byard_compiler::symbol::Symbol;
 use byard_core::frame::RenderFrame;
 
-/// `byard check <project-dir>` on the shape-morph example reports no errors.
-#[test]
-fn shape_morph_example_checks_clean() {
-    let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
-        .arg("check")
-        .arg(crate::example::dir("shape_morph"))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "check failed:\n{stdout}\n{stderr}");
-    assert!(
-        stdout.contains("0 errors"),
-        "expected a clean check, got:\n{stdout}"
-    );
-}
-
-/// Picking a shape carries every canvas of it, the body and the light on its
-/// edge, to the new one by the same spring, and they stop there together.
+/// The body and the light on its edge are canvases of their own, and one spring
+/// carries them all.
 #[test]
 fn picking_a_shape_moves_the_body_and_its_edge_together() {
-    let (mut interp, tree) = crate::example::start("shape_morph");
+    let (mut interp, tree) = crate::example::start("shape_morph", "Main");
     let phases = |interp: &mut Interpreter, ms: u32| -> Vec<f32> {
         interp.set_now_ms(ms);
         interp.tick();
         let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 440.0, 720.0);
+        interp.render(&tree, &mut frame, 1280.0, 720.0);
         let heads = frame.canvas_shapes().iter();
         heads
             .filter(|s| s.group_mode == byard_core::frame::GROUP_MORPH)

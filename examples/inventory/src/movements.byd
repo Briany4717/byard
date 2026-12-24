@@ -1,5 +1,6 @@
 // The whole log, newest first, filtered by kind and by the product's name or
 // SKU.
+use kit as k
 
 View MovementLog(products: List<Product>, movements: List<Movement>) {
     inject Theme as t
@@ -20,42 +21,34 @@ View MovementLog(products: List<Product>, movements: List<Movement>) {
         m => (kind == "" || m.kind == kind) && (q == "" || named.contains(m.productId)),
     )
 
-    Column #[p: 32, gap: 16, grow: 1] {
-        Heading(title: "Movements") {
-            Text("{shown.len} of {movements.len}") #[typo: t.monoSm, color: t.ink200]
+    Column #[p: 16, gap: 16, grow: 1] {
+        Row #[gap: 8, align: center] {
+            k.PillField(bind text: query, placeholder: "Product name or SKU") #[width: 230]
+            k.Chip("All", on: kind == "", on_tap: { kind = "" })
+            k.Chip("Received", on: kind == "in", on_tap: { kind = "in" })
+            k.Chip("Shipped", on: kind == "out", on_tap: { kind = "out" })
+            k.Chip("Adjusted", on: kind == "adjust", on_tap: { kind = "adjust" })
+            Spacer
+            Count(shown: shown.len, all: movements.len)
         }
-        Row #[gap: 10, align: center] {
-            TextField #[
-                bind: query,
-                placeholder: "Product name or SKU",
-                width: 300,
-                height: 38,
-                bg: t.paper000,
-                color: t.ink100,
-                radius: t.radius0,
-                p: (horizontal: 14),
-                typo: t.bodyMd,
-                border: t.line200,
-                border_width: 1.5,
-            ]
-            Chip(label: "All", on: kind == "", on_tap: { kind = "" })
-            Chip(label: "Received", on: kind == "in", on_tap: { kind = "in" })
-            Chip(label: "Shipped", on: kind == "out", on_tap: { kind = "out" })
-            Chip(label: "Adjusted", on: kind == "adjust", on_tap: { kind = "adjust" })
-        }
-        Column #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0, grow: 1] {
-            Row #[p: (vertical: 10, horizontal: 16), gap: 12] {
-                Text("Qty") #[typo: t.labelMd, color: t.ink200, width: 56]
-                Text("Kind") #[typo: t.labelMd, color: t.ink200, width: 90]
-                Text("Product") #[typo: t.labelMd, color: t.ink200, grow: 1, basis: 0]
-                Text("Note") #[typo: t.labelMd, color: t.ink200, grow: 1, basis: 0]
-                Text("When") #[typo: t.labelMd, color: t.ink200, width: 150]
+        k.Pane(pad: 8.0, gap: 0.0) #[grow: 1] {
+            Row #[height: 44, p: (0, 14), gap: 14, align: center, shrink: 0] {
+                Head("Quantity", width: 72)
+                Head("Kind", width: 90)
+                Row #[grow: 1, basis: 0] { Head("Product") }
+                Row #[grow: 1, basis: 0] { Head("Note") }
+                Head("When", width: 150)
             }
-            Box #[height: 1, bg: t.line100] {}
             when shown.len == 0 {
-                Text("No movement matches") #[typo: t.bodyMd, color: t.ink200, m: 24]
+                Text("No movement matches") #[typo: t.lead, color: t.ink200, m: 14]
             }
-            ScrollView #[grow: 1, offset: (0, scrollY), windowed: true, row_height: 40] {
+            ScrollView #[
+                grow: 1,
+                offset: (0, scrollY),
+                windowed: true,
+                row_height: 44,
+                radius: 18,
+            ] {
                 Column {
                     for m in shown {
                         MovementRow(m: m, products: products)
@@ -69,22 +62,17 @@ View MovementLog(products: List<Product>, movements: List<Movement>) {
 View MovementRow(m: Movement, products: List<Product>) {
     inject Theme as t
     let product = products.find(p => p.id == m.productId)
-    Row #[height: 40, p: (horizontal: 16), gap: 12, align: center] {
-        Text(signed(m.kind, m.qty)) #[
-            typo: t.monoSm,
-            color: m.kind == "out" ? t.warning500 : m.kind == "in" ? t.success500 : t.ink200,
-            width: 56,
-            wrap: false,
-        ]
-        Text(kindLabel(m.kind)) #[typo: t.bodyMd, color: t.ink100, width: 90, wrap: false]
+    Row #[height: 44, p: (0, 14), gap: 14, align: center] {
+        Moved(m: m, width: 72)
+        Text(kindLabel(m.kind)) #[typo: t.lead, color: t.ink100, width: 90, wrap: false]
         Text(product.name ?? "Deleted product #{m.productId}") #[
-            typo: t.bodyMd,
+            typo: t.lead,
             color: (product.id ?? 0) == 0 ? t.ink300 : t.ink100,
             grow: 1,
             basis: 0,
-            wrap: false,
+            max_lines: 1,
         ]
-        Text(m.note) #[typo: t.bodyMd, color: t.ink200, grow: 1, basis: 0, wrap: false]
-        Text(stamp(m.at)) #[typo: t.monoLabel, color: t.ink200, width: 150, wrap: false]
+        Text(m.note) #[typo: t.lead, color: t.ink200, grow: 1, basis: 0, max_lines: 1]
+        Text(stamp(m.at)) #[typo: t.note, color: t.ink200, width: 150, wrap: false]
     }
 }

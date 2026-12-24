@@ -1,0 +1,47 @@
+// `stroke_gradient:` colours the line of a `Canvas` shape. On an arc the ramp is
+// spent on the arc's own sweep: it begins in the first colour where the arc
+// begins and reaches the last where it stops, whatever the angle. On a path it
+// goes from where the path starts to where it ends.
+//
+// `halo` is the light of the line itself, in the colour it has at each point. A
+// path has none, so here a wide and faint one goes under it.
+use kit as k
+
+View Strokes() {
+    inject Theme as t
+    var air = 0.62
+
+    let figure = (air * 100).round()
+
+    Column #[gap: 20, align: center, align_self: stretch] {
+        ZStack #[width: 208, height: 208] {
+            Canvas #[width: 208, height: 208, a11y_hidden: true] {
+                arc(cx: 104, cy: 104, r: 80, start: 135, sweep: 270,
+                    stroke: t.surface3, stroke_width: 14, cap: round)
+                arc(cx: 104, cy: 104, r: 80, start: 135, sweep: 8 + 262 * air,
+                    stroke_width: 14, cap: round, halo: 14,
+                    stroke_gradient: (kind: conic,
+                        stops: [t.light4, t.light3, t.light2]))
+            }
+            Column #[align: center, grow: 1, justify: center] {
+                Text("{figure}") #[typo: t.displayMd, color: t.ink100]
+                Text("Clean air") #[typo: t.note, color: t.ink200]
+            }
+        }
+        k.Strip(bind value: air, label: "Clean air", said: "{figure} of 100")
+
+        Canvas #[width: 300, height: 72, a11y_hidden: true] {
+            for a in [0.22, 1.0] {
+                path(stroke_width: a < 1.0 ? 16 : 5, cap: round, join: round,
+                    stroke_gradient: (angle: 0deg,
+                        stops: [t.light1.alpha(a), t.light2.alpha(a), t.light3.alpha(a),
+                            t.light4.alpha(a), t.light5.alpha(a)])) {
+                    move(12, 48)
+                    cubic(48, -12, 72, 96, 112, 36)
+                    cubic(146, -12, 168, 92, 206, 36)
+                    cubic(236, -6, 262, 24, 288, 24)
+                }
+            }
+        }
+    }
+}

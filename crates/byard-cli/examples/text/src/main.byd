@@ -1,0 +1,42 @@
+// Text: the axes of a font, several families, icons that are letters, where a
+// line breaks, and the methods of a `Str`.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/text
+// or draw one part alone:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/text --view Axes -o axes.png
+//
+// Each part is a view in a file of its own:
+//   axes.byd      weight and width, and a line that gets heavier under the pointer
+//   families.byd  two more typefaces, declared in `byard.toml`
+//   icons.byd     an icon font, whose icons fill and get heavier
+//   lines.byd     wrapping, a limit of lines, and the line that does neither
+//   methods.byd   searching a list, `split`, `join`, `replace` and the remainder
+//
+// `tests/text.toml` checks them:
+//   cargo run -p byard-cli -- test crates/byard-cli/examples/text
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Text",
+        parts: ["Axes", "Families", "Icons", "Lines", "Methods"],
+        leads: ["Drag the lines: the letters are drawn again, not stretched.",
+            "The theme names the family, and a screen only the step.",
+            "Press an icon and it fills.",
+            "Make the window wider or narrower.",
+            "Look for a name, with or without capitals."],
+        bind part: part,
+        light: 5,
+    ) {
+        match part {
+            0 => { Axes() }
+            1 => { Families() }
+            2 => { Icons() }
+            3 => { Lines() }
+            else => { Methods() }
+        }
+    }
+}

@@ -6,10 +6,12 @@
 //   1. Drag along the clock, or use the arrow keys. The sky turns about the
 //      south celestial pole, which stands 23 degrees up in the south: Orion
 //      climbs and sets, the Southern Cross comes up after midnight.
-//   2. Pick a figure on the left. Its lines are drawn one after another, in
-//      amber, and dry to ink.
-//   3. Tap a star for what it is. Brightest here lists the four brightest of
+//   2. Pick a figure on the left. Its lines are drawn one after another, lit,
+//      and settle.
+//   3. Tap a star for what it is. Under the figures are the four brightest of
 //      those up at the moment shown.
+
+use kit as k
 
 type Star = { name: Str, kind: Str, con: Str, mag: Float, ly: Str, alt: Float, x: Float, y: Float }
 type Join = { a: Str, b: Str }
@@ -50,14 +52,14 @@ let guides = [
     },
 ]
 
-// The chart's middle in its pane, and the horizon's radius.
-let cx = 330.0
-let cy = 380.0
-let rim = 290.0
+// The chart's side, its middle, and the horizon's radius (RADIUS in src/lib.rs).
+let side = 604
+let mid = 302.0
+let rim = 262.0
 
-// The clock runs from 21:00 (0) to 05:00 (480), in minutes.
+// The clock runs from 21:00 (0) to 05:00 (480), in minutes, ten at a time.
 let night = 480
-let marks = [0, 120, 240, 360, 480]
+let tick = 1.0 / 48.0
 
 fn clock(minutes: Int) -> Str => "{twoDigits(((minutes + 21 * 60) / 60) % 24)}:{twoDigits(minutes % 60)}"
 fn twoDigits(n: Int) -> Str => n < 10 ? "0{n}" : "{n}"
@@ -82,388 +84,254 @@ View Main() {
     inject Theme as t
     inject Chart as chart
 
-    var minutes = 180
     var stars: List<Star> = []
     var picked = "Sirius"
     var guide = 0
-    // The time when a drag along the clock began.
-    var dragFrom = 180
+    // How far through the night it is, from 0 to 1.
+    var at = 0.375
 
+    let minutes = (at / tick).round() * 10
     let up = stars.filter(s => s.alt > 0.0)
     let sel = stars.filter(s => s.name == picked).get(0)
     let lines = (guides[guide] ?? { name: "", lines: [] }).lines
     let brightest = up.sortBy(s => s.mag).slice(0, 4)
-    let setMinutes = (to: Int) => { minutes = to.max(0).min(night) }
 
     on mount => chart.at(minutes) ok placed => { stars = placed as List<Star> }
     on change(minutes) => chart.at(minutes) ok placed => { stars = placed as List<Star> }
 
-    shortcut "ArrowLeft" #[repeat: true] => setMinutes(minutes - 10)
-    shortcut "ArrowRight" #[repeat: true] => setMinutes(minutes + 10)
+    shortcut "ArrowLeft" #[repeat: true] => at = (at - tick).max(0.0)
+    shortcut "ArrowRight" #[repeat: true] => at = (at + tick).min(1.0)
 
-    Column #[bg: t.paper100, grow: 1] {
-        Row #[height: 44, p: (horizontal: 20), gap: 12, align: center] {
-            Text("Sky") #[typo: t.labelLg, color: t.ink100]
-            Text("San Pedro de Atacama, 23° S, the night of 16 December") #[
-                typo: t.bodySm,
-                color: t.ink300,
-            ]
-        }
-        Box #[height: 1, align_self: stretch, bg: t.line100] {}
-
-        Row #[grow: 1] {
-            Column #[width: 240, p: (vertical: 24, horizontal: 20), gap: 28] {
-                Column #[gap: 6] {
-                    Text("Figures") #[typo: t.labelMd, color: t.ink200, pb: 4]
-                    for i, g in guides {
-                        Figure(
-                            name: g.name,
-                            on: i == guide,
-                            count: "{g.lines.len} lines",
-                            on_tap: { guide = i },
-                        )
-                    }
+    k.Shell(title: "Sky", lead: "San Pedro de Atacama, the night of 16 December") {
+        Row #[grow: 1, align_self: stretch, gap: 16] {
+            k.Pane(gap: 6.0) #[width: 248, align_self: stretch] {
+                Text("Figures") #[typo: t.lead, color: t.ink200, pb: 4]
+                for i, g in guides {
+                    Figure(g.name, count: g.lines.len, on: i == guide, on_tap: { guide = i })
                 }
-                Column {
-                    Text("Brightest here") #[typo: t.labelMd, color: t.ink200, pb: 6]
+                Spacer
+                k.Piece(label: "Brightest now", gap: 0.0) {
                     for s in brightest {
-                        Row #[
-                            height: 36,
-                            align: center,
+                        Column #[
+                            radius: 8,
                             a11y_role: button,
                             a11y_label: "{s.name}, magnitude {magnitude(s.mag)}",
                             tap => picked = s.name,
                         ] {
-                            on hover { bg: t.paper000 }
-                            on focus_visible {
-                                outline: t.cobalt500,
-                                outline_width: 2,
-                                outline_offset: 2,
+                            k.Fact(s.name, value: magnitude(s.mag), strong: s.name == picked)
+                        }
+                    }
+                }
+            }
+
+            k.Pane(pad: 0.0) #[grow: 1, align_self: stretch] {
+                ZStack #[grow: 1, align_self: stretch] {
+                    ZStack #[width: side, height: side, alignment: top_start] {
+                        Horizon()
+                        Canvas #[width: side, height: side, a11y_hidden: true] {
+                            // Each line is a dash as long as itself followed by a gap
+                            // longer than any line, so sliding the dash back from 400
+                            // to 0 draws it from its first star to its second.
+                            for i, sg in segments(stars, lines) {
+                                line(
+                                    x1: mid + sg.x1,
+                                    y1: mid + sg.y1,
+                                    x2: mid + sg.x2,
+                                    y2: mid + sg.y2,
+                                    stroke: t.light1
+                                        with anim.stagger(
+                                            easeIn(t.durationDry, from: t.hot1),
+                                            120ms,
+                                            i,
+                                            restart: guide,
+                                        ),
+                                    stroke_width: 2,
+                                    cap: round,
+                                    dash: (sg.len, 400.0),
+                                    dash_offset: 0.0
+                                        with anim.stagger(
+                                            easeOut(700ms, from: 400.0),
+                                            120ms,
+                                            i,
+                                            restart: guide,
+                                        ),
+                                )
                             }
-                            Text(s.name) #[typo: t.bodyMd, color: t.ink100]
-                            Spacer
-                            Text(magnitude(s.mag)) #[typo: t.monoMd, color: t.ink200]
+                            for s in up {
+                                circle(
+                                    cx: mid + s.x,
+                                    cy: mid + s.y,
+                                    r: dot(s.mag) * 2.4,
+                                    fill: t.halo1,
+                                    opacity: shine(s.alt) * (s.mag < 1.5 ? 0.3 : 0.0),
+                                )
+                                circle(
+                                    cx: mid + s.x,
+                                    cy: mid + s.y,
+                                    r: dot(s.mag),
+                                    fill: t.ink100,
+                                    opacity: shine(s.alt),
+                                )
+                            }
                         }
-                        Box #[height: 1, align_self: stretch, bg: t.line100] {}
-                    }
-                    Text("Magnitude: the lower the number, the brighter the star.")
-                        #[typo: t.bodySm, color: t.ink300, pt: 10]
-                }
-            }
-            Box #[width: 1, align_self: stretch, bg: t.line100] {}
-
-            ZStack #[grow: 1, alignment: top_start] {
-                Row #[grow: 1, justify: end] { HexGrid(width: 560, height: 460) }
-                Text("The sky at {clock(minutes)}") #[
-                    typo: t.headlineMd,
-                    color: t.ink100,
-                    translate: (28, 20),
-                ]
-
-                Canvas #[width: 660, height: 716] {
-                    circle(
-                        cx: cx,
-                        cy: cy,
-                        r: rim,
-                        fill: t.paper200,
-                        stroke: t.line100,
-                        stroke_width: 1.5,
-                    )
-                    circle(cx: cx, cy: cy, r: rim * 2.0 / 3.0, stroke: t.line100, dash: (2, 6))
-                    circle(cx: cx, cy: cy, r: rim / 3.0, stroke: t.line100, dash: (2, 6))
-                    for a in 0..36 {
-                        line(
-                            x1: cx + rim * (a * 10deg).sin(),
-                            y1: cy - rim * (a * 10deg).cos(),
-                            x2: cx + (rim + (a % 3 == 0 ? 12.0 : 6.0)) * (a * 10deg).sin(),
-                            y2: cy - (rim + (a % 3 == 0 ? 12.0 : 6.0)) * (a * 10deg).cos(),
-                            stroke: t.line200,
-                            stroke_width: 1.5,
-                        )
-                    }
-                    text(
-                        "N",
-                        x: cx,
-                        y: cy - rim - 22.0,
-                        typo: t.monoLabel,
-                        color: t.ink300,
-                        align: center,
-                    )
-                    text(
-                        "S",
-                        x: cx,
-                        y: cy + rim + 30.0,
-                        typo: t.monoLabel,
-                        color: t.ink300,
-                        align: center,
-                    )
-                    text(
-                        "E",
-                        x: cx - rim - 26.0,
-                        y: cy + 4.0,
-                        typo: t.monoLabel,
-                        color: t.ink300,
-                        align: center,
-                    )
-                    text(
-                        "W",
-                        x: cx + rim + 26.0,
-                        y: cy + 4.0,
-                        typo: t.monoLabel,
-                        color: t.ink300,
-                        align: center,
-                    )
-
-                    // Each line is a dash as long as itself followed by a gap
-                    // longer than any line, so sliding the dash back from 400
-                    // to 0 draws it from its first star to its second.
-                    for i, sg in segments(stars, lines) {
-                        line(
-                            x1: cx + sg.x1,
-                            y1: cy + sg.y1,
-                            x2: cx + sg.x2,
-                            y2: cy + sg.y2,
-                            stroke: t.ink200
-                                with anim.stagger(
-                                    easeIn(t.durationDry, from: t.signal500),
-                                    120ms,
-                                    i,
-                                    restart: guide,
-                                ),
-                            stroke_width: 1.5,
-                            dash: (sg.len, 400.0),
-                            dash_offset: 0.0
-                                with anim.stagger(
-                                    easeOut(700ms, from: 400.0),
-                                    120ms,
-                                    i,
-                                    restart: guide,
-                                ),
-                        )
-                    }
-
-                    for s in up {
-                        circle(
-                            cx: cx + s.x,
-                            cy: cy + s.y,
-                            r: dot(s.mag),
-                            fill: t.ink100,
-                            opacity: shine(s.alt),
-                        )
-                    }
-                }
-
-                for s in up {
-                    Box #[
-                        width: 28,
-                        height: 28,
-                        radius: 14,
-                        translate: (cx + s.x - 14.0, cy + s.y - 14.0),
-                        a11y_role: button,
-                        a11y_label: s.name,
-                        tap => picked = s.name,
-                    ] {
-                        on focus_visible {
-                            outline: t.cobalt500,
-                            outline_width: 2,
-                            outline_offset: 2,
+                        for s in up {
+                            Box #[
+                                width: 28,
+                                height: 28,
+                                radius: 14,
+                                translate: (mid + s.x - 14.0, mid + s.y - 14.0),
+                                hand_light: true,
+                                a11y_role: button,
+                                a11y_label: s.name,
+                                tap => picked = s.name,
+                            ]
                         }
-                    }
-                }
-
-                when let s = sel {
-                    when s.alt > 0.0 {
-                        Marked(name: s.name, x: cx + s.x, y: cy + s.y, r: dot(s.mag) + 8.0)
+                        when let s = sel {
+                            when s.alt > 0.0 {
+                                Marked(s.name, x: mid + s.x, y: mid + s.y, r: dot(s.mag) + 7.0)
+                            }
+                        }
                     }
                 }
             }
 
-            Box #[width: 1, align_self: stretch, bg: t.line100] {}
-            Column #[width: 300, p: 24, gap: 24] {
+            k.Pane() #[width: 296, align_self: stretch] {
                 when let s = sel {
-                    Column #[gap: 4] {
-                        Text("Selected star") #[typo: t.bodySm, color: t.ink200]
+                    Column #[gap: 2] {
                         Text(s.name) #[typo: t.headlineLg, color: t.ink100]
-                        Text(s.kind) #[typo: t.bodyMd, color: t.ink200]
+                        Text(s.kind) #[typo: t.lead, color: t.ink200]
                     }
-                    Column {
-                        Fact(label: "Magnitude", value: magnitude(s.mag), mono: true)
-                        Fact(label: "Distance", value: "{s.ly} ly", mono: true)
-                        Fact(label: "Constellation", value: s.con, mono: false)
-                        Fact(
-                            label: "Altitude",
-                            value: s.alt > 0.0 ? "{s.alt:.0}°" : "below the horizon",
-                            mono: s.alt > 0.0,
-                        )
+                    k.Piece(gap: 0.0) {
+                        k.Fact("Magnitude", value: magnitude(s.mag))
+                        k.Fact("Distance", value: "{s.ly} light years")
+                        k.Fact("Constellation", value: s.con)
+                        k.Fact("Altitude", value: s.alt > 0.0 ? "{s.alt:.0}°" : "Not up")
                     }
-                }
-                Column #[gap: 10] {
-                    Text("Tonight") #[typo: t.labelMd, color: t.ink200]
-                    Clock(
-                        minutes: minutes,
-                        on_start: { dragFrom = minutes },
-                        on_drag: (dx: Float) => setMinutes(
-                            dragFrom + ((dx * night.toFloat() / 252.0) / 10.0).round() * 10,
-                        ),
-                        on_pick: (m: Int) => setMinutes(m),
-                    )
-                    Text("Drag along it, or use the arrow keys.") #[typo: t.bodySm, color: t.ink300]
                 }
                 Spacer
-                Text("A sample chart: star places, distances and magnitudes are rounded.")
-                    #[typo: t.bodySm, color: t.ink300]
+                Column #[gap: 10] {
+                    Text(clock(minutes)) #[typo: t.displayMd, color: t.ink100]
+                    k.Strip(bind value: at, label: "Time", said: clock(minutes), step: tick)
+                    Row #[justify: between] {
+                        for m in [0, 240, 480] {
+                            k.Chip(
+                                clock(m),
+                                on: m == minutes,
+                                said: "Show the sky at {clock(m)}",
+                                on_tap: { at = m.toFloat() / night.toFloat() },
+                            )
+                        }
+                    }
+                }
+                Text("A sample: places, distances and magnitudes are rounded.") #[
+                    typo: t.note,
+                    color: t.ink200,
+                ]
             }
         }
     }
 }
 
-// A figure in the list: a stem, its name and how many lines it has. The
-// chosen one's stem is amber, which dries when another is chosen.
-View Figure(name: Str, on: Bool, count: Str, on_tap: Fn() = {}) {
+// The sky's ground, with the horizon at its rim, circles at 30 and 60 degrees up and
+// the four quarters. East is on the left, as when you look up.
+View Horizon() {
     inject Theme as t
+    inject k.Lamp as l
+    let quarters = ["N", "W", "S", "E"]
+
+    ZStack #[width: side, height: side, interactive: false] {
+        Box #[
+            width: rim * 2,
+            height: rim * 2,
+            radius: rim,
+            gradient: (kind: radial, center: (0.5, 0.5), radius: 1.0, from: t.paper100, to: l.tone),
+            light: l.pure,
+            light_look: clear,
+        ]
+        Canvas #[width: side, height: side, a11y_hidden: true] {
+            circle(
+                cx: mid,
+                cy: mid,
+                r: rim * 2.0 / 3.0,
+                stroke: t.line200,
+                opacity: 0.5,
+                dash: (2, 6),
+            )
+            circle(cx: mid, cy: mid, r: rim / 3.0, stroke: t.line200, opacity: 0.5, dash: (2, 6))
+            for a in 0..36 {
+                line(
+                    x1: mid + (rim - 6.0) * (a * 10deg).sin(),
+                    y1: mid - (rim - 6.0) * (a * 10deg).cos(),
+                    x2: mid + (rim - (a % 3 == 0 ? 14.0 : 10.0)) * (a * 10deg).sin(),
+                    y2: mid - (rim - (a % 3 == 0 ? 14.0 : 10.0)) * (a * 10deg).cos(),
+                    stroke: t.line200,
+                    stroke_width: 1.5,
+                    cap: round,
+                )
+            }
+            for i, name in quarters {
+                text(
+                    name,
+                    x: mid + (rim + 20.0) * (i * 90deg).sin(),
+                    y: mid - (rim + 20.0) * (i * 90deg).cos() + 5.0,
+                    typo: t.chip,
+                    color: t.ink200,
+                    align: center,
+                )
+            }
+        }
+    }
+}
+
+// A figure in the list, with how many lines it has. The chosen one holds the light.
+View Figure(name: Str, count: Int, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+    inject k.Lamp as l
 
     Row #[
         height: 44,
+        p: (0, 14),
         gap: 10,
         align: center,
+        radius: on ? 22 : 14 with t.springForm,
+        bg: on ? l.lit : t.paper200 with t.springPress,
+        light: l.own.alpha((on ? 1.0 : 0.0) with t.springPress),
+        light_halo: l.halo,
+        hand_light: true,
         a11y_role: tab,
         a11y_label: name,
         selected: on,
         tap => on_tap(),
     ] {
-        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 2 }
-        Box #[
-            width: 8,
-            height: 36,
-            radius: t.shapeStem,
-            bg: t.ink300 with anim.easeIn(t.durationDry),
-            selected: on,
-        ] {
-            on selected { bg: t.signal500 with anim.linear(t.durationSnap) }
-        }
-        Text(name) #[typo: t.labelLg, color: t.ink100, grow: 1]
-        Text(count) #[typo: t.monoLabel, color: t.ink300]
+        on hover { bg: on ? l.lit : t.surface3 }
+        Text(name) #[typo: t.chip, color: t.ink100, grow: 1]
+        Text("{count} lines") #[typo: t.note, color: t.ink200]
     }
 }
 
-// The chosen star: brackets about it and its name on a tag beside it, on the
-// side with room.
+// The chosen star: a ring about it, and its name on the side with room.
 View Marked(name: Str, x: Float, y: Float, r: Float) {
     inject Theme as t
-    let wide = name.len.toFloat() * 6.6 + 28.0
-    let left = x > 470.0
+    inject k.Lamp as l
+    var wide = 80.0
+    let left = x > mid + rim / 2.0
 
-    Canvas #[width: 660, height: 716] {
-        path(stroke: t.ink100, stroke_width: 2) {
-            move(x - r, y - r + 8.0) line(x - r, y - r) line(x - r + 8.0, y - r)
-            move(x + r - 8.0, y - r) line(x + r, y - r) line(x + r, y - r + 8.0)
-            move(x - r, y + r - 8.0) line(x - r, y + r) line(x - r + 8.0, y + r)
-            move(x + r - 8.0, y + r) line(x + r, y + r) line(x + r, y + r - 8.0)
+    ZStack #[width: side, height: side, alignment: top_start, interactive: false] {
+        Canvas #[width: side, height: side, a11y_hidden: true] {
+            circle(cx: x, cy: y, r: r, stroke: l.own, stroke_width: 2)
         }
-    }
-    ZStack #[
-        width: wide,
-        height: 20,
-        translate: (left ? x - r - 8.0 - wide : x + r + 8.0, y - 10.0),
-        alignment: center,
-    ] {
-        Canvas #[width: wide, height: 20] {
-            path(fill: t.ink100) {
-                move(8, 0)
-                line(wide - 8.0, 0)
-                line(wide, 10)
-                line(wide - 8.0, 20)
-                line(8, 20)
-                line(0, 10)
-                close()
-            }
-        }
-        Text(name) #[typo: t.monoLabel, color: t.paper100]
-    }
-}
-
-View Fact(label: Str, value: Str, mono: Bool) {
-    inject Theme as t
-
-    Column {
-        Row #[height: 36, align: center] {
-            Text(label) #[typo: t.bodyMd, color: t.ink100]
-            Spacer
-            Text(value) #[typo: mono ? t.monoMd : t.bodyMd, color: t.ink100]
-        }
-        Box #[height: 1, align_self: stretch, bg: t.line100] {}
-    }
-}
-
-// The night on a track: a thumb for the time shown, the hours under it, and
-// the whole track to drag along.
-View Clock(minutes: Int, on_start: Fn() = {}, on_drag: Fn(Float) = {}, on_pick: Fn(Int) = {}) {
-    inject Theme as t
-
-    ZStack #[
-        width: 252,
-        height: 64,
-        alignment: top_start,
-        a11y_role: slider,
-        a11y_label: "Time, {clock(minutes)}",
-        drag_start => on_start(),
-        drag(e) => on_drag(e.dx),
-    ] {
-        Box #[width: 228, height: 2, bg: t.line100, translate: (12, 21)] {}
-        Box #[
-            width: 12,
-            height: 28,
-            radius: t.radius1,
-            bg: t.ink100,
-            translate: (minutes.toFloat() / night.toFloat() * 228.0 + 6.0, 8)
-                with anim.linear(t.durationSnap),
-        ] {}
-        for m in marks {
-            Box #[
-                width: 50,
-                height: 24,
-                translate: (m.toFloat() / night.toFloat() * 228.0 - 13.0, 40),
-                align: center,
-                a11y_role: button,
-                a11y_label: "Show the sky at {clock(m)}",
-                tap => on_pick(m),
-            ] {
-                Text(clock(m)) #[typo: t.monoLabel, color: m == minutes ? t.ink100 : t.ink300]
-            }
+        Row #[
+            height: 26,
+            p: (0, 11),
+            radius: 13,
+            align: center,
+            translate: (left ? x - r - 8.0 - wide : x + r + 8.0, y - 13.0),
+            bg: l.lit,
+            light: l.own,
+            light_halo: l.halo,
+        ] {
+            on measure => { wide = it.w }
+            Text(name) #[typo: t.chip, color: t.ink100, wrap: false]
         }
     }
 }
-
-// Byard's hexagon grid: flat-top hexagons 14 px a side, printed faintly and
-// fading out from the top right corner. Each tile is one hexagon and the edge
-// that joins it to the next, so no edge is drawn twice.
-View HexGrid(width: Int, height: Int) {
-    inject Theme as t
-    Canvas #[width: width, height: height] {
-        for c in 0..(width / 42 + 1) {
-            for r in 0..(height / 24 + 1) {
-                path(
-                    stroke: t.ink100,
-                    stroke_width: 1,
-                    opacity: hexFade(c * 42, r * 24.249, width, height) * (t.dark ? 0.10 : 0.13),
-                ) {
-                    move(c * 42, r * 24.249 + 12.124)
-                    line(c * 42 + 7, r * 24.249)
-                    line(c * 42 + 21, r * 24.249)
-                    line(c * 42 + 28, r * 24.249 + 12.124)
-                    line(c * 42 + 21, r * 24.249 + 24.249)
-                    line(c * 42 + 7, r * 24.249 + 24.249)
-                    close()
-                    move(c * 42 + 28, r * 24.249 + 12.124)
-                    line(c * 42 + 42, r * 24.249 + 12.124)
-                }
-            }
-        }
-    }
-}
-
-// How strongly a tile at (x, y) prints: full in the top right corner, gone
-// at the far side of the grid.
-fn hexFade(x: Float, y: Float, width: Int, height: Int) -> Float =>
-    (1.0 - (((width.toFloat() - x) / width.toFloat()) * ((width.toFloat() - x) / width.toFloat())
-            + (y / height.toFloat()) * (y / height.toFloat())).sqrt()).max(0.0)

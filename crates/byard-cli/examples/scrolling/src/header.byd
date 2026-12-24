@@ -1,0 +1,50 @@
+// `collapse_header: true` makes the first child of a `ScrollView` a header that
+// folds up to `collapse_min` and stays there while the rest goes under it.
+//
+// `scroll_fraction` is how far it is, from 0 open to 1 folded. It is a number like
+// any other, so the subtitle fades with it and the light of the edge comes in.
+use kit as k
+
+View Header() {
+    inject Theme as t
+    var x = 0.0
+    var y = 0.0
+
+    let mail = [
+        { from: "Ines Duarte", about: "Proofs for the March issue are in" },
+        { from: "Tomas Reyes", about: "Moving the review to Thursday" },
+        { from: "Printworks", about: "Your order has shipped" },
+        { from: "Hana Sato", about: "Notes from the call" },
+        { from: "Leo Martin", about: "Draft budget, second pass" },
+        { from: "Calendar", about: "Standup moved to 9:30" },
+        { from: "Aiko Brandt", about: "Photos from Saturday" },
+        { from: "Printworks", about: "Invoice 2291" },
+    ]
+
+    ScrollView #[
+        collapse_header: true,
+        collapse_min: 70,
+        offset: (x, y),
+        width: 344,
+        height: 470,
+        radius: 26,
+        bg: t.paper200,
+    ] {
+        Column #[width: 344, height: 150, p: (18, 22), gap: 6, bg: t.surface3, justify: start] {
+            Text("Inbox") #[typo: t.headlineLg, color: t.ink100]
+            Text("Eight messages, two of them today") #[
+                typo: t.lead,
+                color: t.ink200,
+                opacity: 1.0 - scroll_fraction,
+            ]
+        }
+        Column #[p: (8, 0)] {
+            for one in mail {
+                Column #[width: 344, p: (12, 22), gap: 2] {
+                    Text(one.from) #[typo: t.labelLg, color: t.ink100]
+                    Text(one.about) #[typo: t.note, color: t.ink200]
+                }
+            }
+        }
+    }
+}

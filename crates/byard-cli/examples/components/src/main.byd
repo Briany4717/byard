@@ -1,0 +1,41 @@
+// Components: how a view is made to be used by others. What it says back, what it
+// is given to hold, what it tells those inside it, and how it looks in each state.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/components
+// or draw one part alone:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/components --view Slots -o slots.png
+//
+// Each part is a view in a file of its own:
+//   callbacks.byd  `Fn()` and `Fn(Str)` parameters, and `bind`
+//   slots.byd      `Slot` parameters, `content`, and the state of a named element
+//   context.byd    `context`, `provide` and `inject`, and optional parameters
+//   states.byd     `on hover`, `on pressed`, `on selected`, and two at once
+//   changes.byd    `on mount`, `on change` and a named action
+//
+// The kit all these examples are drawn with is made of the same: `examples/assets`.
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Components",
+        parts: ["Callbacks", "Slots", "Context", "States", "Changes"],
+        leads: ["They say what happened, and you decide.",
+            "One row, given different things to hold.",
+            "The tabs know which one is open.",
+            "Point, press, and walk with Tab.",
+            "The card loads when its place changes."],
+        bind part: part,
+        light: 2,
+    ) {
+        match part {
+            0 => { Callbacks() }
+            1 => { Slots() }
+            2 => { Context() }
+            3 => { States() }
+            else => { Changes() }
+        }
+    }
+}

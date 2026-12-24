@@ -1,0 +1,55 @@
+// The roles of a scheme, derived from one seed. Each has the colour that is read
+// on it, `primary` with `onPrimary`, and the pair is readable in both schemes.
+//
+// `brand.png` is almost all grey, and the roles are orange: how many pixels a
+// colour has is weighed by how much colour it is. The `fixed` roles are the same
+// in both schemes.
+use kit as k
+
+View Roles() {
+    inject Theme as t
+
+    Column #[gap: 10, align_self: stretch] {
+        Row #[gap: 10] {
+            Image("brand.png") #[width: 132, height: 82, radius: 18]
+            Column #[
+                grow: 1,
+                height: 82,
+                radius: 18,
+                p: (0, 16),
+                justify: center,
+                bg: t.surfaceContainer,
+                border: t.outlineVariant,
+                border_width: 1,
+            ] {
+                Text("Surface container") #[typo: t.chip, color: t.onSurface]
+                Text("with its outline") #[typo: t.note, color: t.onSurfaceVariant]
+            }
+        }
+        Grid #[columns: "1fr 1fr 1fr", gap: 8] {
+            Role("Primary", bg: t.primary, ink: t.onPrimary)
+            Role("Secondary", bg: t.secondary, ink: t.onSecondary)
+            Role("Tertiary", bg: t.tertiary, ink: t.onTertiary)
+            Role("Container", bg: t.primaryContainer, ink: t.onPrimaryContainer)
+            Role("Container", bg: t.secondaryContainer, ink: t.onSecondaryContainer)
+            Role("Container", bg: t.tertiaryContainer, ink: t.onTertiaryContainer)
+            Role("Fixed", bg: t.primaryFixed, ink: t.onPrimaryFixed)
+            Role("Fixed", bg: t.secondaryFixed, ink: t.onSecondaryFixed)
+            Role("Fixed", bg: t.tertiaryFixed, ink: t.onTertiaryFixed)
+            Role("Lowest", bg: t.surfaceContainerLowest, ink: t.onSurface)
+            Role("Dim", bg: t.surfaceDim, ink: t.onSurface)
+            Role("Bright", bg: t.surfaceBright, ink: t.onSurface)
+            Role("Error", bg: t.error, ink: t.onError)
+            Role("Inverse", bg: t.inverseSurface, ink: t.inverseOnSurface)
+            Role("Inverse", bg: t.inverseSurface, ink: t.inversePrimary)
+        }
+    }
+}
+
+private View Role(name: Str, bg: Color, ink: Color) {
+    inject Theme as t
+
+    Box #[height: 48, radius: 14, bg: bg, align: center, justify: center] {
+        Text(name) #[typo: t.chip, color: ink, wrap: false]
+    }
+}

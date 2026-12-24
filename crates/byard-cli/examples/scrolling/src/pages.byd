@@ -1,0 +1,82 @@
+// `snap: page` stops at whole pages and `snap: item` at the start, the centre or the
+// end of the nearest child, however wide each one is. A flick carries on to the one
+// it was going to, by the spring of `snap_spring`.
+//
+// `page:` holds the number of the page, and goes both ways like `offset`: write it
+// and the pages move there. The dots do that.
+use kit as k
+
+View Pages() {
+    inject Theme as t
+    var x = 0.0
+    var y = 0.0
+    var page = 0
+    var item_x = 0.0
+    var item_y = 0.0
+
+    let lights = [t.light1, t.light2, t.light3, t.light4, t.light5]
+
+    Column #[gap: 14, align: center, align_self: stretch] {
+        ScrollView #[
+            axis: horizontal,
+            snap: page,
+            snap_spring: t.springSettle,
+            offset: (x, y),
+            page: page,
+            page_count: 4,
+            width: 344,
+            height: 210,
+            radius: 28,
+        ] {
+            Row {
+                for i, name in ["Morning", "Noon", "Evening", "Night"] {
+                    Column #[
+                        width: 344,
+                        height: 210,
+                        p: 24,
+                        justify: end,
+                        bg: [t.lit3, t.lit2, t.lit4, t.lit5][i],
+                    ] {
+                        Text(name) #[typo: t.headlineLg, color: t.ink100]
+                        Text("Page {i + 1} of 4") #[typo: t.lead, color: t.ink200]
+                    }
+                }
+            }
+        }
+        Row #[gap: 4, a11y_role: group, a11y_label: "Pages"] {
+            for i in 0..4 {
+                Box #[
+                    height: 28,
+                    p: (0, 4),
+                    justify: center,
+                    align: center,
+                    a11y_role: button,
+                    a11y_label: "Page {i + 1}",
+                    tap => page = i,
+                ] {
+                    Box #[
+                        height: 8,
+                        width: page == i ? 26 : 8 with t.springSettle,
+                        radius: 4,
+                        bg: page == i ? t.light3 : t.surface3 with t.springSettle,
+                    ]
+                }
+            }
+        }
+        ScrollView #[
+            axis: horizontal,
+            snap: item,
+            snap_align: center,
+            offset: (item_x, item_y),
+            width: 344,
+            height: 112,
+            mt: 8,
+        ] {
+            Row #[gap: 10] {
+                for i, wide in [130, 220, 96, 180, 150, 260] {
+                    Box #[width: wide, height: 112, radius: 24, bg: lights[i % 5]]
+                }
+            }
+        }
+    }
+}

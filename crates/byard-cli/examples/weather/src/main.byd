@@ -1,163 +1,135 @@
-// RFC-0029, HTTP and JSON: a real weather app, with no `.rs` at all.
+// The weather, over HTTP: an app with no Rust in it at all.
 //
 // Run it (from the repo root):
 //   cargo run -p byard-cli -- dev crates/byard-cli/examples/weather
 //
-// It fetches live data from open-meteo.com, which needs no API key, so this
-// runs as written. Pick a city and the panel repaints when the answer lands.
-//
-// The requests name a path, `/v1/forecast?...`, and `byard.toml` names the
-// host once, under `[http] base_url`. Change it there to point the whole app
-// at another server (a local mock, say) without touching a view. Air quality
-// lives on a second host, so `byard.toml` names it under `[http.hosts]` and
-// the request says `air:/v1/air-quality?...`.
-//
-// Nothing here is application code in disguise: `Http` and `Json` are ordinary
-// controllers the engine provides (RFC-0029 §7), reached through the same
-// `inject` any app controller uses, and answering through the same `ok`/`err`
-// arms. The whole app is the three states a request has, and a JSON response
-// that reads like a record because it *is* one (RFC-0027 §6).
+// It asks open-meteo.com, which needs no key, so it runs as it is written.
 //
 // What to look for:
-//   1. At rest nothing has been asked yet: only the four cities show.
-//   2. Press a city: a spinner turns while the request is in flight, and the
-//      window stays live.
-//   3. The answer lands and the panel shows the temperature, the day's high
-//      and low, the wind and the air quality from the second host.
-//   4. Every 30 seconds the forecast is asked for again, and the count of
-//      refreshes under it goes up.
-//   5. With no network, the `err` arm runs and the panel names the failure.
-// What the two hosts send back, so a field the app misspells is an error here.
+//   1. Pick a city. The light runs round while the question is out, and the window
+//      goes on answering you.
+//   2. The answer has an arm, `ok`, and what went wrong has another, `err`. With no
+//      network you see the second.
+//   3. `res.json as Forecast` gives the answer the type written below, so a field
+//      spelled wrong is an error here and not a blank on the screen.
+//   4. Every 30 seconds the last city is asked about again.
+//
+// The requests name a path and `byard.toml` names the host, once, under `[http]
+// base_url`. The air is on another, `[http.hosts] air`, and its request says so:
+// `air:/v1/air-quality?…`.
+//
+// The previews at the end stand in for the network, so `byard shot --preview
+// "Main/a clear day"` and the tests draw it with none.
+use kit as k
+
+type Place = { name: Str, lat: Float, lon: Float }
 type Now = { temperature_2m: Float, wind_speed_10m: Float }
 type Day = { temperature_2m_max: List<Float>, temperature_2m_min: List<Float> }
 type Forecast = { current: Now, daily: Day }
 type AirNow = { us_aqi: Int }
 type AirReply = { current: AirNow }
 
-use kit as k
+enum Asked { nothing, waiting, answered, failed }
+
+let places: List<Place> = [
+    { name: "Tokyo", lat: 35.68, lon: 139.69 },
+    { name: "Reykjavik", lat: 64.15, lon: -21.94 },
+    { name: "Nairobi", lat: -1.29, lon: 36.82 },
+    { name: "Santiago", lat: -33.45, lon: -70.67 },
+]
 
 View Main() {
     inject Http as http
     inject Theme as t
+    var picked = 0
+    var asked = Asked.nothing
+    var temperature = 0.0
+    var wind = 0.0
+    var high = 0.0
+    var low = 0.0
+    var air = "…"
+    var trouble = ""
 
-    // "idle", "loading", "ok" or "error"
-    var state: Str = "idle"
-    var city: Str = "Tokyo"
-    var temp: Float = 0.0
-    var wind: Float = 0.0
-    var day_high: Float = 0.0
-    var day_low: Float = 0.0
-    var message: Str = ""
-    // The selected place, so the refresh timer knows what to re-ask for.
-    var lat: Float = 35.68
-    var lon: Float = 139.69
-    var refreshes: Int = 0
-    var aqi: Str = "…"
-
-    // Latitude/longitude per city, so the example needs no geocoding round
-    // trip and stays about the one thing it is demonstrating.
-    let places = [
-        { name: "Tokyo", lat: 35.68, lon: 139.69 },
-        { name: "Reykjavik", lat: 64.15, lon: -21.94 },
-        { name: "Nairobi", lat: -1.29, lon: 36.82 },
-        { name: "Santiago", lat: -33.45, lon: -70.67 }
-    ]
-
-    // RFC-0029 §5: a forecast goes stale, so it is re-asked for on a timer as
-    // well as on a press. `every 30s` is short for an example; a real app says
-    // `every 5min`, which is the unit the lexer learned for exactly this
-    // sentence. The timer is scoped to this view, so closing the window stops
-    // the polling rather than leaving it running.
-    every 30s => {
-        refreshes = refreshes + 1
-        http.get("/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&forecast_days=1")
+    let ask = (place: Place) => {
+        http.get("/v1/forecast?latitude={place.lat}&longitude={place.lon}&current=temperature_2m,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min")
             ok res => {
                 let forecast = res.json as Forecast
-                state = "ok"
-                temp = forecast.current.temperature_2m
+                temperature = forecast.current.temperature_2m
                 wind = forecast.current.wind_speed_10m
-                day_high = forecast.daily.temperature_2m_max[0]
-                day_low = forecast.daily.temperature_2m_min[0]
+                high = forecast.daily.temperature_2m_max[0]
+                low = forecast.daily.temperature_2m_min[0]
+                asked = Asked.answered
             }
             err e => {
-                state = "error"
-                message = e.message
+                trouble = e.message
+                asked = Asked.failed
             }
+        http.get("air:/v1/air-quality?latitude={place.lat}&longitude={place.lon}&current=us_aqi")
+            ok res => {
+                let reply = res.json as AirReply
+                air = "{reply.current.us_aqi}"
+            }
+            err e => { air = "not known" }
     }
 
-    k.Page(title: "Live weather over HTTP", name: "weather") {
-        Column #[p: 32, gap: 24, grow: 1] {
-            Text("From open-meteo.com, with no API key and no Rust in this app")
-                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
+    every 30s => { if asked == Asked.answered { ask(places[picked]) } }
 
-            Row #[wrap: true, gap: 8, row_gap: 8] {
-                for place in places {
-                    // Each button is one request. The action sets the loading
-                    // state and returns; the arms run when the answer arrives.
-                    k.Button(label: place.name, on_tap: {
-                        state = "loading"
-                        city = place.name
-                        lat = place.lat
-                        lon = place.lon
-                        message = ""
-                        http.get("air:/v1/air-quality?latitude={place.lat}&longitude={place.lon}&current=us_aqi")
-                            ok res => {
-                                let air = res.json as AirReply
-                                aqi = "{air.current.us_aqi}"
-                            }
-                            err e => { aqi = "unavailable ({e.kind})" }
-                        http.get("/v1/forecast?latitude={place.lat}&longitude={place.lon}&current=temperature_2m,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&forecast_days=1")
-                            ok res => {
-                                let forecast = res.json as Forecast
-                                state = "ok"
-                                temp = forecast.current.temperature_2m
-                                wind = forecast.current.wind_speed_10m
-                                day_high = forecast.daily.temperature_2m_max[0]
-                                day_low = forecast.daily.temperature_2m_min[0]
-                            }
-                            err e => {
-                                state = "error"
-                                message = e.message
-                            }
-                    })
+    k.Example(title: "Weather", lead: "From open-meteo.com, over HTTP.", light: 1, widest: 600.0) {
+        Column #[grow: 1, align_self: stretch, gap: 24] {
+            Row #[wrap: true, gap: 8, row_gap: 8, justify: center] {
+                for i, place in places {
+                    k.Chip(
+                        place.name,
+                        on: asked != Asked.nothing && picked == i,
+                        on_tap: {
+                            picked = i
+                            asked = Asked.waiting
+                            air = "…"
+                            ask(place)
+                        },
+                    )
                 }
             }
-
-            when state == "loading" {
-                Row #[bg: t.paper000, p: 24, gap: 12, align: center, max_width: 560] {
-                    // A plain spinner: the request is in flight and the window is
-                    // not blocked, which is the thing worth seeing.
-                    Canvas #[width: 22, height: 22] {
-                        arc(cx: 11, cy: 11, r: 9, start: 0deg,
-                            sweep: 300deg with anim.linear(900ms, repeat: infinite),
-                            stroke: t.signal500, stroke_width: 3)
+            Column #[grow: 1, gap: 16, justify: center, align: center] {
+                match asked {
+                    .nothing => { Text("Pick a city") #[typo: t.lead, color: t.ink200] }
+                    .waiting => { k.Loader(label: "Asking about {places[picked].name}") }
+                    .failed => {
+                        Text("No answer") #[typo: t.headlineLg, color: t.ink100]
+                        Text(trouble) #[typo: t.lead, color: t.glowText4, align: center]
                     }
-                    Text("Asking about {city}") #[typo: t.bodyMd, color: t.ink200]
-                }
-            }
-
-            when state == "ok" {
-                Column #[bg: t.paper000, p: 24, gap: 8, max_width: 560] {
-                    Text("{city}") #[typo: t.labelMd, color: t.ink200]
-                    Text("{temp}°C") #[typo: t.monoNumeral, color: t.ink100]
-                    Row #[wrap: true, gap: 20, row_gap: 4] {
-                        Text("High {day_high}°") #[typo: t.monoSm, color: t.ink200]
-                        Text("Low {day_low}°") #[typo: t.monoSm, color: t.ink200]
-                        Text("Wind {wind} km/h") #[typo: t.monoSm, color: t.ink200]
-                        Text("US AQI {aqi}") #[typo: t.monoSm, color: t.ink200]
+                    .answered => {
+                        Text("{temperature}°") #[typo: t.displayXl, color: t.ink100]
+                        Text("Between {low}° and {high}° today") #[typo: t.lead, color: t.ink200]
                     }
-                    Text("Refreshed {refreshes} times") #[typo: t.bodySm, color: t.ink300]
                 }
             }
-
-            // Turn the wifi off and press a city: the `err` arm runs, and the
-            // failure is named rather than being a spinner that never stops.
-            when state == "error" {
-                Column #[bg: t.paper000, p: 24, gap: 8, max_width: 560] {
-                    Text("Could not reach the forecast") #[typo: t.headlineSm, color: t.ink100]
-                    Text("{message}") #[typo: t.bodySm, color: t.danger500]
+            Row #[gap: 12, opacity: asked == Asked.answered ? 1.0 : 0.0 with t.springSettle] {
+                k.Piece(label: "Wind") #[grow: 1, basis: 0] {
+                    Text("{wind} km/h") #[typo: t.headlineSm, color: t.ink100]
+                }
+                k.Piece(label: "Air, US index") #[grow: 1, basis: 0] {
+                    Text(air) #[typo: t.headlineSm, color: t.ink100]
                 }
             }
         }
     }
+}
+
+preview "a clear day" {
+    answer Http.get(_) after 300 => ok({
+        status: 200,
+        ok: true,
+        body: "",
+        json: {
+            current: { temperature_2m: 21.4, wind_speed_10m: 9.5, us_aqi: 34 },
+            daily: { temperature_2m_max: [24.1], temperature_2m_min: [13.8] },
+        },
+    })
+    Main()
+}
+
+preview "no network" {
+    answer Http.get(_) after 300 => err({ kind: "connect", message: "There is no network." })
+    Main()
 }

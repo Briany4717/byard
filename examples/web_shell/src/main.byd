@@ -11,7 +11,9 @@
 //     sleep, a new tab and close;
 //   - click another tab: the one you left sleeps, and its page view is
 //     destroyed. Click it again and it is made fresh from the address it kept;
-//   - paste a link into the strip at the bottom and press Enter.
+//   - paste a link into the field at the bottom and press Enter.
+
+use kit as k
 
 type Tab = {
     id: Int,
@@ -24,6 +26,11 @@ type Tab = {
     sleeping: Bool,
     session: Str,
 }
+
+// Where the page starts in the window: what a page says of a place in it is from
+// its own corner.
+let pageX = 26
+let pageY = 148
 
 // The host of an address, for a page title: "https://a.b/c" is "a.b".
 fn hostOf(url: Str) -> Str =>
@@ -119,6 +126,7 @@ store Shell persist "web_shell" {
 
 View Main() {
     inject Shell as shell
+    inject Theme as t
     var address = "https://example.com/"
     var typing = false
     var menu = false
@@ -255,259 +263,144 @@ View Main() {
         shell.tabs = setSleeping(shell.tabs, shell.active, true)
     }
 
-    Column #[grow: 1, bg: 0x0E1116] {
-        // ── The title bar: one chip per tab ──────────────────────────────
-        Row #[height: 42, bg: 0x171B22, align: center, gap: 3, pl: 8, pr: 10] {
+    k.Shell(title: "Web Shell", bar: {
+        // ── One tab each, from the name to the right ─────────────────────
+        Row #[grow: 1, min_width: 0, gap: 6, align: center, pl: 8] {
             for t in shell.tabs key t.id {
-                Row #[
-                    height: 30,
-                    radius: 8,
-                    pl: 10,
-                    pr: 10,
-                    gap: 6,
-                    align: center,
-                    bg: t.id == shell.active ? 0x232936 : 0x171B22,
-                    tap => select(t.id),
-                    a11y_role: tab,
-                    a11y_label: t.title,
-                ] {
-                    when t.icon != "" {
-                        Image(t.icon) #[width: 16, height: 16]
-                    }
-                    Text(t.sleeping ? "z {t.title}" : t.title)
-                        #[size: 12, color: t.id == shell.active ? 0xE8ECF3 : 0x9AA2B1]
-                }
+                TabButton(
+                    title: t.title,
+                    icon: t.icon,
+                    on: t.id == shell.active,
+                    asleep: t.sleeping,
+                    on_tap: { select(t.id) },
+                )
             }
-            Box #[
-                width: 26,
-                height: 26,
-                radius: 6,
-                align: center,
-                justify: center,
-                tap => open("about:blank"),
-                a11y_role: button,
-                a11y_label: "Open new tab",
-            ] {
-                Text("+") #[size: 16, color: 0xE8ECF3]
-            }
-            Spacer()
-            Text("Web Shell") #[size: 11, color: 0x6E7686]
+            k.IconButton("plus", label: "Open new tab", on_tap: { open("about:blank") })
         }
-
+    }) {
         // ── The toolbar ─────────────────────────────────────────────────
-        Row #[height: 46, bg: 0x1B2029, align: center, gap: 6, pl: 10, pr: 10] {
-            Box #[
-                width: 30,
-                height: 30,
-                radius: 7,
-                align: center,
-                justify: center,
-                bg: 0x252C38,
-                tap => back(),
-                a11y_role: button,
-                a11y_label: "Back",
-            ] {
-                Text("<") #[size: 15, color: current.at > 0 ? 0xE8ECF3 : 0x5A6270]
+        Row #[height: 44, align: center, align_self: stretch, gap: 8, shrink: 0] {
+            k.IconButton("back", label: "Back", off: !pageReady && current.at == 0,
+                on_tap: { back() })
+            k.IconButton("forward", label: "Forward",
+                off: !pageReady && current.at + 1 >= current.history.len, on_tap: { forward() })
+            k.IconButton("reload", label: "Reload page", on_tap: { reload() })
+            Row #[grow: 1, min_width: 0] as addr {
+                k.PillField(
+                    bind text: address,
+                    placeholder: "Address",
+                    on_submit: { go(address) },
+                    on_focus: |here| { typing = here },
+                ) #[grow: 1]
             }
-            Box #[
-                width: 30,
-                height: 30,
-                radius: 7,
-                align: center,
-                justify: center,
-                bg: 0x252C38,
-                tap => forward(),
-                a11y_role: button,
-                a11y_label: "Forward",
-            ] {
-                Text(">") #[
-                    size: 15,
-                    color: current.at + 1 < current.history.len ? 0xE8ECF3 : 0x5A6270,
-                ]
-            }
-            Box #[
-                width: 30,
-                height: 30,
-                radius: 7,
-                align: center,
-                justify: center,
-                bg: 0x252C38,
-                tap => reload(),
-                a11y_role: button,
-                a11y_label: "Reload page",
-            ] {
-                Text("R") #[size: 13, color: 0xE8ECF3]
-            }
-
-            TextField #[
-                bind: address,
-                placeholder: "Address",
-                grow: 1,
-                height: 32,
-                bg: 0x11151C,
-                color: 0xE8ECF3,
-                radius: 8,
-                p: (horizontal: 10),
-                focus_in => typing = true,
-                focus_out => typing = false,
-                submit => go(address),
-            ] as addr
-
-            Box #[
-                width: 30,
-                height: 30,
-                radius: 7,
-                align: center,
-                justify: center,
-                bg: 0x252C38,
-                tap => menu = !menu,
-                a11y_role: button,
-                a11y_label: "Menu",
-            ] {
-                Text("...") #[size: 13, color: 0xE8ECF3]
-            }
+            k.IconButton("more", label: "Menu", on_tap: { menu = !menu })
         }
 
-        // Find and zoom controls.
-        Row #[height: 34, bg: 0x1B2029, align: center, gap: 5, pl: 10, pr: 10] {
-            TextField #[
-                bind: query,
-                placeholder: "Find in page",
-                grow: 1,
-                height: 26,
-                bg: 0x11151C,
-                color: 0xE8ECF3,
-                radius: 6,
-                p: (horizontal: 8),
-                submit => page.find(query, false),
-            ]
-            Text("{matches} found") #[size: 11, color: 0x9AA2B1]
-            Button("Prev") #[size: 12, p: 3, color: 0xE8ECF3] => page.find(query, true)
-            Button("Next") #[size: 12, p: 3, color: 0xE8ECF3] => page.find(query, false)
-            Button("Clear") #[size: 12, p: 3, color: 0xE8ECF3] => {
-                query = ""
-                page.find_clear()
-            }
-            Button("-") #[size: 12, p: 3, color: 0xE8ECF3] => {
-                if zoom > 0.5 { zoom = zoom - 0.25 }
-            }
-            Text("{zoom * 100}%") #[size: 11, color: 0x9AA2B1]
-            Button("+") #[size: 12, p: 3, color: 0xE8ECF3] => {
-                if zoom < 4.0 { zoom = zoom + 0.25 }
-            }
-        }
-
-        // A hairline of progress under the toolbar.
-        Row #[height: 2, bg: 0x1B2029] {
-            Box #[grow: current.progress, height: 2, bg: 0x5B8DEF] {}
-            Box #[grow: 1.0 - current.progress, height: 2] {}
-        }
-
-        // ── The page ────────────────────────────────────────────────────
-        Column #[grow: 1, bg: 0x141922, secondary => menu = true] {
-            for t in shell.tabs.filter(t => !t.sleeping) key t.id {
-                when t.id == shell.active {
-                    WebView #[
-                        grow: 1,
-                        session: t.session,
-                        url: t.url,
-                        awake: t.id == shell.active,
-                        zoom: zoom,
-                        open_tab(url) => open(url),
-                        context(hit) => {
-                            contextX = hit.x
-                            contextY = hit.y
-                            link = hit.link
-                            menu = false
-                            contextMenu = true
-                        },
-                        found(count) => matches = count,
-                        security(secure) => status = secure ? "Secure" : "Not secure",
-                        load_failed(failure) => status = failure.reason,
-                        favicon(path) => shell.tabs = setIcon(shell.tabs, t.id, path),
-                        download_started(d) => {
-                            transfer = d.id
-                            download = "Downloading {d.suggested_name}"
-                        },
-                        download_progress(d) => {
-                            if transfer == d.id { download = "Downloading {d.fraction * 100}%" }
-                        },
-                        download_finished(d) => {
-                            if transfer == d.id {
-                                download = "Saved {d.path}"
-                                transfer = 0
-                            }
-                        },
-                        download_failed(d) => {
-                            if transfer == d.id {
-                                download = d.reason
-                                transfer = 0
-                            }
-                        },
-                        title(title) => shell.tabs = setTitle(shell.tabs, t.id, title),
-                        progress(p) => shell.tabs = setProgress(shell.tabs, t.id, p),
-                        navigated(u) => pageNavigated(t.id, u),
-                        session(s) => shell.tabs = keepSession(shell.tabs, t.id, s),
-                        slept => shell.tabs = setSleeping(shell.tabs, t.id, true),
-                    ] as page
+        // ── The page, in a pane whose top edge says how far it has loaded ─
+        k.Pane(pad: 10.0, gap: 0.0) #[grow: 1, align_self: stretch] {
+            Column #[grow: 1, align_self: stretch, bg: t.paper100, secondary => menu = true] {
+                Row #[height: 2, align_self: stretch] {
+                    when current.progress < 1.0 {
+                        Box #[grow: current.progress, height: 2, bg: t.light1] {}
+                        Box #[grow: 1.0 - current.progress, height: 2] {}
+                    }
                 }
-            }
-            when current.sleeping {
-                Column #[grow: 1, bg: 0x141922, align: center, justify: center, gap: 14] {
-                    Text("This tab is asleep") #[size: 20, color: 0xE8ECF3]
-                    Text(current.url) #[size: 13, color: 0x9AA2B1]
-                    Row #[gap: 10] {
-                        Button("Wake it") #[
-                            bg: 0x5B8DEF,
-                            color: 0x0B0F16,
-                            radius: 8,
-                            p: (vertical: 8, horizontal: 16),
-                        ]
-                            => select(shell.active)
-                        Button("Close it") #[
-                            bg: 0x252C38,
-                            color: 0xE8ECF3,
-                            radius: 8,
-                            p: (vertical: 8, horizontal: 16),
-                        ]
-                            => close(shell.active)
+                for tab in shell.tabs.filter(t => !t.sleeping) key tab.id {
+                    when tab.id == shell.active {
+                        WebView #[
+                            grow: 1,
+                            session: tab.session,
+                            url: tab.url,
+                            awake: tab.id == shell.active,
+                            zoom: zoom,
+                            open_tab(url) => open(url),
+                            context(hit) => {
+                                contextX = hit.x
+                                contextY = hit.y
+                                link = hit.link
+                                menu = false
+                                contextMenu = true
+                            },
+                            found(count) => matches = count,
+                            security(secure) => status = secure ? "Secure" : "Not secure",
+                            load_failed(failure) => status = failure.reason,
+                            favicon(path) => shell.tabs = setIcon(shell.tabs, tab.id, path),
+                            download_started(d) => {
+                                transfer = d.id
+                                download = "Downloading {d.suggested_name}"
+                            },
+                            download_progress(d) => {
+                                if transfer == d.id { download = "Downloading {d.fraction * 100}%" }
+                            },
+                            download_finished(d) => {
+                                if transfer == d.id {
+                                    download = "Saved {d.path}"
+                                    transfer = 0
+                                }
+                            },
+                            download_failed(d) => {
+                                if transfer == d.id {
+                                    download = d.reason
+                                    transfer = 0
+                                }
+                            },
+                            title(title) => shell.tabs = setTitle(shell.tabs, tab.id, title),
+                            progress(p) => shell.tabs = setProgress(shell.tabs, tab.id, p),
+                            navigated(u) => pageNavigated(tab.id, u),
+                            session(s) => shell.tabs = keepSession(shell.tabs, tab.id, s),
+                            slept => shell.tabs = setSleeping(shell.tabs, tab.id, true),
+                        ] as page
+                    }
+                }
+                when current.sleeping {
+                    Column #[grow: 1, align: center, justify: center, gap: 8] {
+                        Text("This tab is asleep") #[typo: t.headlineMd, color: t.ink100]
+                        Text(current.url) #[typo: t.lead, color: t.ink200]
+                        Row #[gap: 8, pt: 10] {
+                            k.Action("Wake it", look: "lit", on_tap: { select(shell.active) })
+                            k.Action("Close it", on_tap: { close(shell.active) })
+                        }
                     }
                 }
             }
         }
 
-        // ── The status line ────────────────────────────────────────────
-        Row #[height: 26, bg: 0x171B22, align: center, pl: 10, pr: 10, gap: 8] {
-            Text(current.sleeping ? "asleep" : current.progress < 1.0 ? "loading" : "ready")
-                #[size: 10, color: 0x9AA2B1]
-            Text(status) #[size: 10, color: 0x9AA2B1]
-            Text(download) #[size: 10, color: 0xE8ECF3]
-            when transfer != 0 {
-                Button("Cancel") #[size: 10, color: 0xE8ECF3] => page.cancel_download(transfer)
+        // ── What the page says, and what is done with it ───────────────
+        Row #[height: 44, align: center, align_self: stretch, gap: 8, shrink: 0] {
+            k.PillField(bind text: query, placeholder: "Find in page", on_submit: {
+                page.find(query, false)
+            }) #[width: 190]
+            when query != "" {
+                k.IconButton("back", label: "Previous match", on_tap: { page.find(query, true) })
+                k.IconButton("forward", label: "Next match", on_tap: { page.find(query, false) })
+                k.IconButton("x", label: "Clear the search", on_tap: {
+                    query = ""
+                    matches = 0
+                    page.find_clear()
+                })
+                Said("{matches} found")
             }
-            Text("{current.title}") #[size: 10, color: 0x6E7686]
-            Spacer()
-            Text("{shell.tabs.len} tabs, {shell.tabs.filter(t => t.sleeping).len} asleep")
-                #[size: 10, color: 0x6E7686]
-        }
-
-        // ── The link strip: a dropped link would land here ──────────────
-        Row #[height: 34, bg: 0x12161D, align: center, gap: 8, pl: 10, pr: 10] {
-            Text("Drop a link:") #[size: 10, color: 0x6E7686]
-            TextField #[
-                bind: dropped,
-                placeholder: "paste it here and press Enter",
-                grow: 1,
-                height: 24,
-                bg: 0x0E1116,
-                color: 0xE8ECF3,
-                radius: 6,
-                p: (horizontal: 8),
-                submit => {
-                    open(dropped)
-                    dropped = ""
-                },
-            ]
+            Said(current.sleeping ? "asleep" : current.progress < 1.0 ? "loading" : "ready")
+            when status != "" { Said(status) }
+            when download != "" { Said(download) }
+            when transfer != 0 {
+                k.Action("Cancel", look: "bare", on_tap: { page.cancel_download(transfer) })
+            }
+            Row #[grow: 1, justify: end] {
+                Said("{shell.tabs.len} tabs, {shell.tabs.filter(t => t.sleeping).len} asleep")
+            }
+            k.PillField(bind text: dropped, placeholder: "Paste a link to open it", on_submit: {
+                open(dropped)
+                dropped = ""
+            }) #[width: 210]
+            k.IconButton(
+                "minus",
+                label: "Zoom out",
+                off: zoom <= 0.5,
+                on_tap: { zoom = zoom - 0.25 },
+            )
+            Text("{zoom * 100}%") #[width: 44, align: center, typo: t.lead, color: t.ink100]
+            k.IconButton("plus", label: "Zoom in", off: zoom >= 4.0, on_tap: { zoom = zoom + 0.25 })
         }
 
         // ── Overlays: above the page, as RFC-0069 section 6 says ───────
@@ -517,74 +410,35 @@ View Main() {
                     anchor_to: addr,
                     anchor_edge: below,
                     anchor_align: start,
-                    anchor_gap: 4,
+                    anchor_gap: 6,
                     width: match(addr),
-                    bg: 0x1F2530,
-                    radius: 8,
-                    p: 6,
-                    gap: 2,
                     dismiss => typing = false,
                 ] {
-                    for s in suggestions key s {
-                        Button(s) #[
-                            bg: 0x1F2530,
-                            color: 0xE8ECF3,
-                            radius: 6,
-                            p: (vertical: 8, horizontal: 10),
-                        ] => go(s)
+                    k.Sheet(under: true) {
+                        for s in suggestions key s {
+                            k.Entry(s, under: true, on_tap: { go(s) })
+                        }
+                        k.Entry("Go to “{address}”", quiet: true, under: true, on_tap: {
+                            go(address)
+                        })
                     }
-                    Button("Search for \"{address}\"") #[
-                        bg: 0x1F2530,
-                        color: 0x9AA2B1,
-                        radius: 6,
-                        p: (vertical: 8, horizontal: 10),
-                    ] => go(address)
                 }
             }
         }
 
         when contextMenu {
             Overlay #[modal: true, scrim: 0x00000000, dismiss => contextMenu = false] {
-                Column #[
-                    at: (contextX, contextY + 124),
-                    width: 210,
-                    bg: 0x1F2530,
-                    radius: 8,
-                    p: 6,
-                    gap: 2,
-                    a11y_role: menu,
-                ] {
-                    when link != "" {
-                        Button("Open link in new tab") #[
-                            bg: 0x1F2530,
-                            color: 0xE8ECF3,
-                            radius: 6,
-                            p: (vertical: 7, horizontal: 10),
-                        ] => {
-                            open(link)
-                            contextMenu = false
+                Column #[at: (contextX + pageX, contextY + pageY), width: 230] {
+                    k.Sheet() {
+                        when link != "" {
+                            k.Entry("Open link in new tab", on_tap: {
+                                open(link)
+                                contextMenu = false
+                            })
                         }
-                    }
-                    Button("Copy") #[
-                        bg: 0x1F2530,
-                        color: 0xE8ECF3,
-                        radius: 6,
-                        p: (vertical: 7, horizontal: 10),
-                    ] => { page.copy() contextMenu = false }
-                    Button("Paste") #[
-                        bg: 0x1F2530,
-                        color: 0xE8ECF3,
-                        radius: 6,
-                        p: (vertical: 7, horizontal: 10),
-                    ] => { page.paste() contextMenu = false }
-                    Button("Select all") #[
-                        bg: 0x1F2530,
-                        color: 0xE8ECF3,
-                        radius: 6,
-                        p: (vertical: 7, horizontal: 10),
-                    ] => {
-                        page.select_all()
-                        contextMenu = false
+                        k.Entry("Copy", on_tap: { page.copy() contextMenu = false })
+                        k.Entry("Paste", on_tap: { page.paste() contextMenu = false })
+                        k.Entry("Select all", on_tap: { page.select_all() contextMenu = false })
                     }
                 }
             }
@@ -596,44 +450,56 @@ View Main() {
                     anchor_to: addr,
                     anchor_edge: below,
                     anchor_align: end,
-                    anchor_gap: 4,
-                    width: 220,
-                    bg: 0x1F2530,
-                    radius: 10,
-                    p: 6,
-                    gap: 2,
-                    a11y_role: menu,
+                    anchor_gap: 6,
+                    width: 230,
                     dismiss => menu = false,
                 ] {
-                    Button("New tab") #[
-                        bg: 0x1F2530,
-                        color: 0xE8ECF3,
-                        radius: 6,
-                        p: (vertical: 7, horizontal: 10),
-                    ] => { open("about:blank") menu = false }
-                    Button("Close tab") #[
-                        bg: 0x1F2530,
-                        color: 0xE8ECF3,
-                        radius: 6,
-                        p: (vertical: 7, horizontal: 10),
-                    ] => { close(shell.active) menu = false }
-                    Button(current.sleeping ? "Wake tab" : "Sleep tab") #[
-                        bg: 0x1F2530,
-                        color: 0xE8ECF3,
-                        radius: 6,
-                        p: (vertical: 7, horizontal: 10),
-                    ] => {
-                        if current.sleeping { select(shell.active) } else { sleep() }
-                        menu = false
+                    k.Sheet() {
+                        k.Entry("New tab", on_tap: { open("about:blank") menu = false })
+                        k.Entry("Close tab", on_tap: { close(shell.active) menu = false })
+                        k.Entry(current.sleeping ? "Wake tab" : "Sleep tab", on_tap: {
+                            if current.sleeping { select(shell.active) } else { sleep() }
+                            menu = false
+                        })
+                        k.Entry("Reload", on_tap: { reload() menu = false })
                     }
-                    Button("Reload") #[
-                        bg: 0x1F2530,
-                        color: 0xE8ECF3,
-                        radius: 6,
-                        p: (vertical: 7, horizontal: 10),
-                    ] => { reload() menu = false }
                 }
             }
         }
     }
+}
+
+// A tab: the one that is open holds the light, and one asleep is dimmer.
+View TabButton(title: Str, icon: Str, on: Bool, asleep: Bool, on_tap: Fn()) {
+    inject Theme as t
+    inject k.Lamp as l
+
+    Row #[
+        height: 36,
+        max_width: 200,
+        p: (0, 14),
+        gap: 8,
+        align: center,
+        radius: 18,
+        bg: on ? l.lit : t.paper200 with t.springPress,
+        light: l.own.alpha((on ? 1.0 : 0.0) with t.springPress),
+        light_halo: l.halo,
+        hand_light: true,
+        a11y_role: tab,
+        a11y_label: title,
+        a11y_description: asleep ? "Asleep" : "",
+        selected: on,
+        tap => on_tap(),
+    ] {
+        on hover { bg: on ? l.lit : t.surface3 }
+        when icon != "" { Image(icon) #[width: 16, height: 16] }
+        Text(title) #[typo: t.chip, color: asleep ? t.ink300 : t.ink100, max_lines: 1]
+    }
+}
+
+// A word of the status line.
+View Said(what: Str) {
+    inject Theme as t
+
+    Text(what) #[typo: t.note, color: t.ink200, pl: 6, wrap: false]
 }

@@ -1,0 +1,39 @@
+// `columns` is a list of sizes: `1fr` is a share of what is left, a number is
+// pixels and `auto` is what its content needs. The children go in by order.
+//   - `col_span` and `row_span` take more than one place.
+//   - `col` and `row` are a place of its own, and the rest go round it.
+//
+// The rows are as tall as what is in them, and every card of a row is as tall as
+// the tallest.
+use kit as k
+
+View Cards() {
+    Grid #[columns: "1fr 1fr 1fr", gap: 10, align_self: stretch] {
+        Card("This week", figure: "€48,210", span: 2)
+        Card("Active", figure: "2,904")
+        Card("Orders", figure: "1,318")
+        Card("Checkout, slowest", figure: "182 ms", span: 2)
+        Note()
+    }
+}
+
+private View Card(label: Str, figure: Str, span: Int = 1) {
+    inject Theme as t
+
+    Column #[radius: 20, p: 16, gap: 4, bg: t.paper200, col_span: span] {
+        Text(label) #[typo: t.note, color: t.ink200]
+        Text(figure) #[typo: t.headlineMd, color: t.ink100, wrap: false]
+    }
+}
+
+private View Note() {
+    inject Theme as t
+
+    Column #[radius: 20, p: 16, gap: 4, bg: t.lit4, row: 3, col: 1, col_span: 3] {
+        Text("Notes") #[typo: t.note, color: t.ink200]
+        Text("It was slower from Tuesday. The change goes back on Thursday.") #[
+            typo: t.lead,
+            color: t.ink100,
+        ]
+    }
+}

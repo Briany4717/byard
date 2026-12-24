@@ -1,0 +1,29 @@
+// An app and a package, `../ui`. The README beside them says what to look for.
+use ui as u
+
+View Main() {
+    inject Theme as t
+
+    Page("An app and a package") {
+        u.Card("Hello from the package")
+        // The package's constant, and its enum: `.tonal` is `u.Variant.tonal` where the
+        // parameter says which enum it is.
+        Row #[gap: u.gap] {
+            u.Button("Save")
+            u.Button("Cancel", variant: .tonal)
+            u.Button("More", variant: u.Variant.outlined)
+        }
+        // A bare `Button` is the language's own, whatever a package calls its views.
+        Button("The language's") #[
+            height: 36,
+            p: (0, 16),
+            radius: 6,
+            size: 14,
+            bg: t.surfaceContainer,
+            color: t.onSurface,
+        ]
+        u.Badge("in the package's font")
+        // A view of this app, in another of its files.
+        for count in [0, 1, 4, 40] { Inbox(count) }
+    }
+}

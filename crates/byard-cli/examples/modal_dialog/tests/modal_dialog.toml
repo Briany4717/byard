@@ -1,0 +1,34 @@
+# The modal_dialog example.
+[[test]]
+name = "the dialog opens from its button, and yes closes it into it"
+steps = [
+    { tap = 'Button "Ship"' },
+    { wait = 2000 },
+    { expect = ['Button "Not yet"', 'Button "Ship it"'] },
+    { tap = 'Button "Ship it"' },
+    { wait = 2000 },
+]
+expect = ["2 items, on the way", 'Button "Ship" [focusable focused]']
+not = ["Ship it"]
+
+[[test]]
+name = "no leaves the order as it was"
+steps = [
+    { tap = 'Button "Ship"' },
+    { wait = 2000 },
+    { tap = 'Button "Not yet"' },
+    { wait = 2000 },
+]
+expect = ["2 items, packed", 'Button "Ship" [focusable focused]']
+not = ["Ship it"]
+
+[[test]]
+name = "Escape is a no, and the focus goes back"
+steps = [
+    { tap = 'Button "Ship"' },
+    { wait = 2000 },
+    { key = "Escape" },
+    { wait = 2000 },
+]
+expect = ["2 items, packed", 'Button "Ship" [focusable focused]']
+not = ["Ship it"]

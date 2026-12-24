@@ -1,27 +1,27 @@
+# A theme of its own over the examples' kit (RFC-0022): a project declares tokens
+# here and `src/` reads them as `t.token`. They are written in snake_case and read
+# in camelCase: `plum_container` is `t.plumContainer`.
 [project]
 name = "theme"
 entry = "src/main.byd"
-icon = "../../../../logo.png"
 
 [dependencies]
 kit = { path = "../assets" }
 
-# RFC-0022, a package/project declares design tokens here; the engine resolves
-# them into a reactive `Theme`, and `src/main.byd` references them as `t.token`.
-# Tokens are snake_case here and camelCase in byld (plum_container → t.plumContainer).
-#
-# This theme extends the examples' kit, so every token the kit declares in its
-# own byard.toml (paper, ink, the type scale, the radii) is here too, and the
-# ones below are added on top of it.
 [theme]
 extends = "kit"
-# RFC-0016: a scheme flip cross-fades every colour token over this many
-# milliseconds, in OKLab, as one picture. Remove it and the flip is a cut.
-transition = 300
-# Start in the system's appearance and follow it when it changes. The button
-# in the view still flips it by hand.
+# Start in the system's appearance and follow it when it changes. The button at
+# the top right still flips it by hand.
 scheme = "system"
+# A flip cross-fades every colour over this many milliseconds, in OKLab, as one
+# picture. Remove it and the flip is a cut.
+transition = 300
+# Every colour role (primary, the containers, the surfaces) in both schemes, from
+# one colour. Here it is the one that counts in a picture; a colour written out
+# does the same: seed = "#1E8E3E".
+seed = { image = "brand.png" }
 
+# A token written here wins over the derived one. These are this project's own.
 [theme.color.light]
 plum = "#6750A4"
 on_plum = "#FFFFFF"
@@ -33,3 +33,9 @@ plum = "#D0BCFF"
 on_plum = "#381E72"
 plum_container = "#4F378B"
 on_plum_container = "#EADDFF"
+
+# Motion has names too. `t.springSpatialFast` and `t.springSpatialSlow` come with
+# the base theme; this one is ours. A damping ratio under 1 goes past and comes
+# back.
+[theme.motion]
+bounce = { stiffness = 240, damping_ratio = 0.35 }

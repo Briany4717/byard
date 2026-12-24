@@ -50,8 +50,8 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// A copy of the project in this directory whose `[http]` origins are all
 /// `origin`, so that a start asks the fixture server and never the network.
-/// What the manifest names outside the project (the icon, the kit) is
-/// still found where it is. Deleted when dropped.
+/// The kit, which is outside the project, is still found where it is.
+/// Deleted when dropped.
 struct LocalProject(PathBuf);
 
 impl LocalProject {
@@ -59,9 +59,7 @@ impl LocalProject {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"));
         let dir = std::env::temp_dir().join(format!("aura-budget-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for tree in ["src", "fonts", "assets"] {
-            copy_tree(&source.join(tree), &dir.join(tree));
-        }
+        copy_tree(&source.join("src"), &dir.join("src"));
 
         let manifest = std::fs::read_to_string(source.join("byard.toml")).expect("the manifest");
         let mut manifest: toml::Table = manifest.parse().expect("the manifest is TOML");
@@ -75,25 +73,16 @@ impl LocalProject {
                 *host = origin.into();
             }
         }
-        // The icon and the kit package live outside the project, named by
-        // paths relative to it; the copy names the same files by where they
-        // are.
-        let outside = |path: &mut toml::Value| {
-            if let Some(relative) = path.as_str() {
-                *path = source.join(relative).display().to_string().into();
-            }
-        };
-        if let Some(icon) = manifest.get_mut("project").and_then(|p| p.get_mut("icon")) {
-            outside(icon);
-        }
-        if let Some(deps) = manifest
+        // The kit is named by a path relative to the project; the copy names
+        // the same folder by where it is.
+        let deps = manifest
             .get_mut("dependencies")
-            .and_then(toml::Value::as_table_mut)
-        {
-            for (_, dep) in deps.iter_mut() {
-                if let Some(path) = dep.get_mut("path") {
-                    outside(path);
-                }
+            .and_then(toml::Value::as_table_mut);
+        for (_, dep) in deps.into_iter().flat_map(|deps| deps.iter_mut()) {
+            if let Some(path) = dep.get_mut("path")
+                && let Some(relative) = path.as_str()
+            {
+                *path = source.join(relative).display().to_string().into();
             }
         }
 

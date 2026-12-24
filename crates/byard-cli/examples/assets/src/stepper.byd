@@ -1,0 +1,43 @@
+// Less, the value, more, in one piece.
+View Stepper(bind value: Int, label: Str, least: Int = 0, most: Int = 99) {
+    inject Theme as t
+
+    Row #[
+        height: 46,
+        align: center,
+        radius: 23,
+        shrink: 0,
+        bg: t.paper200,
+        a11y_role: group,
+        a11y_label: label,
+    ] {
+        Step(name: "minus", label: "Less", off: value <= least, on_tap: { value -= 1 })
+        Text("{value}") #[typo: t.headlineSm, color: t.ink100, width: 48, align: center]
+        Step(name: "plus", label: "More", off: value >= most, on_tap: { value += 1 })
+    }
+}
+
+private View Step(name: Str, label: Str, off: Bool, on_tap: Fn()) {
+    inject Theme as t
+    inject Lamp as l
+    var over = false
+
+    Box #[
+        width: 52,
+        height: 46,
+        radius: 23,
+        align: center,
+        justify: center,
+        opacity: off ? 0.4 : 1.0,
+        disabled: off,
+        hand_light: true,
+        a11y_role: button,
+        a11y_label: label,
+        pointer_enter => over = true,
+        pointer_leave => over = false,
+        tap => on_tap(),
+    ] {
+        on pressed { scale: 0.92 with t.springForm }
+        Icon(name: name, color: over ? l.text : t.ink100)
+    }
+}

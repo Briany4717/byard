@@ -1,7 +1,6 @@
 [project]
 name = "shape_morph"
 entry = "src/main.byd"
-icon = "../../../../logo.png"
 
 [dependencies]
 kit = { path = "../assets" }

@@ -1,0 +1,29 @@
+# The surfaces example. What a surface looks like is a picture; here, what it does
+# with the pointer and what it says.
+[[test]]
+name = "a press inside the clip counts, and one on what it cuts does not"
+view = "Clips"
+size = "344x400"
+steps = [
+    { tap = [260, 180] },
+    { expect = ["Pressed 1 times"] },
+    { tap = [174, 180] },
+]
+expect = ["Pressed 1 times"]
+
+[[test]]
+name = "the smoothing is said as a figure"
+view = "Corners"
+steps = [{ key = "Tab" }, { key = "End" }]
+expect = ['Slider "Smoothing" = "1.00"']
+
+[[test]]
+name = "the button says what it will do next"
+view = "Fading"
+steps = [{ tap = 'Button "Bring them back"' }]
+expect = ['Button "Fade"']
+
+[[test]]
+name = "each box of ink is a button with its words for a name"
+view = "Ink"
+expect = ['Button "As wide as the box"', 'Button "Small and slow"', 'Button "Light, and no ink"']

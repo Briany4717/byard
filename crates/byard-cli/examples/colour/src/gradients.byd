@@ -1,0 +1,73 @@
+// One `gradient:` block and three shapes. `kind` picks the shape: none written is
+// linear, along `angle`. A radial falls off from its `center`, given as a part of
+// the box, and stays a circle on a wide box. A conic sweeps round it, and should
+// end in the colour it starts with, or the seam shows.
+//
+// Two colours are `from` and `to`. More, up to eight, are `stops: [...]`, evenly
+// apart unless `at: [...]` says where each one is. They are mixed in OKLab, so
+// azure to amber does not go through grey.
+use kit as k
+
+View Gradients() {
+    inject Theme as t
+    var moved = false
+    let card = style { height: 104, radius: 22, bg: t.paper200, align_self: stretch }
+
+    Grid #[columns: "1fr 1fr", gap: 14, align_self: stretch] {
+        Named("Linear") {
+            Box #[..card, gradient: (angle: 60deg, from: t.light1, to: t.light5)]
+        }
+        Named("Radial") {
+            Box #[
+                ..card,
+                a11y_role: button,
+                a11y_label: "Move the centre",
+                tap => moved = !moved,
+                gradient: (kind: radial, center: (moved ? 0.85 : 0.15, 0.2), radius: 1.1,
+                    from: t.light2, to: t.light2.alpha(0.0)) with t.springSettle,
+            ]
+        }
+        Named("Conic") {
+            Box #[
+                ..card,
+                gradient: (kind: conic, center: (0.5, 0.5), start: -90deg,
+                    stops: [t.light4, t.light3, t.light4]),
+            ]
+        }
+        Named("On a smooth corner") {
+            Box #[
+                ..card,
+                radius: 44,
+                smooth: 1.0,
+                gradient: (kind: radial, center: (0.3, 0.2), radius: 1.2,
+                    stops: [t.light5, t.light4, t.light3]),
+            ]
+        }
+        Named("Five stops, evenly apart", wide: true) {
+            Box #[
+                ..card,
+                height: 56,
+                gradient: (angle: 0deg,
+                    stops: [t.light1, t.light2, t.light3, t.light4, t.light5]),
+            ]
+        }
+        Named("The same, each one where it says", wide: true) {
+            Box #[
+                ..card,
+                height: 56,
+                gradient: (angle: 0deg,
+                    stops: [t.light1, t.light2, t.light3, t.light4, t.light5],
+                    at: [0.0, 0.1, 0.2, 0.3, 1.0]),
+            ]
+        }
+    }
+}
+
+private View Named(label: Str, wide: Bool = false, content) {
+    inject Theme as t
+
+    Column #[gap: 6, col_span: wide ? 2 : 1] {
+        content
+        Text(label) #[typo: t.note, color: t.ink200]
+    }
+}

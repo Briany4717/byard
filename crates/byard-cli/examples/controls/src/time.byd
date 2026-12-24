@@ -1,0 +1,131 @@
+// The roles a time and a month need.
+//   - The hour is a `spin_button`: Up and Down change it, and a screen reader
+//     hears where it is between its least and its most.
+//   - The minutes are a `TextField` with its digits in the middle.
+//   - The month is a `grid` of `row`s of `grid_cell`s: one stop for Tab, and the
+//     arrows walk it. PageDown and PageUp are ours, a week on and a week back.
+use kit as k
+
+View Time() {
+    inject Theme as t
+    var hour = 4
+    var minute = "05"
+    var picked = 12
+
+    let cell = style {
+        width: 72, height: 72, radius: 18, bg: t.paper200, border: t.line200.alpha(0.0)
+        border_width: 2, align: center, justify: center
+        on focus_visible { border: t.signal500 }
+    }
+
+    Column #[gap: 20] {
+        Row #[gap: 8, align: center] {
+            Box #[
+                ..cell,
+                a11y_role: spin_button,
+                a11y_label: "Hours",
+                a11y_value: "{hour}",
+                a11y_value_min: 1,
+                a11y_value_max: 12,
+                a11y_value_step: 1,
+                focus => {},
+                key_down(key) => {
+                    if key == "ArrowUp" { hour = hour % 12 + 1 }
+                    if key == "ArrowDown" { hour = (hour + 10) % 12 + 1 }
+                },
+            ] {
+                Text("{hour}") #[typo: t.headlineLg, color: t.ink100]
+            }
+            Text(":") #[typo: t.headlineLg, color: t.ink200, a11y_hidden: true]
+            TextField #[
+                bind: minute,
+                a11y_label: "Minutes",
+                width: 72,
+                height: 72,
+                radius: 18,
+                bg: t.paper200,
+                color: t.ink100,
+                typo: t.headlineLg,
+                text_align: center,
+                indicator: none,
+            ] {
+                on focused { border: t.signal500, border_width: 2 }
+            }
+            Box #[width: 8]
+            Dial(hour: hour, minute: minute.toInt() ?? 0)
+        }
+
+        Column #[gap: 8] {
+            Text("November 2026") #[typo: t.action, color: t.ink100]
+            Column #[gap: 4, a11y_role: grid, a11y_label: "November 2026"] {
+                for week in [0, 1, 2] {
+                    Row #[gap: 4, a11y_role: row] {
+                        for day in [9, 10, 11, 12, 13, 14, 15] {
+                            Day(day: day + week * 7, bind picked: picked)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private View Dial(hour: Int, minute: Int) {
+    inject Theme as t
+
+    Canvas #[width: 72, height: 72, a11y_hidden: true] {
+        circle(cx: 36, cy: 36, r: 34, stroke: t.line200, stroke_width: 2)
+        for i, name in ["12", "3", "6", "9"] {
+            text(
+                name,
+                x: 36 + 25 * (i == 1 ? 1 : i == 3 ? -1 : 0),
+                y: 36 + 25 * (i == 0 ? -1 : i == 2 ? 1 : 0),
+                typo: t.labelSm,
+                color: t.ink200,
+                align: center,
+            )
+        }
+        arc(
+            cx: 36,
+            cy: 36,
+            r: 34,
+            start: -90,
+            sweep: ((hour % 12) * 30 + minute * 0.5) with t.springSettle,
+            stroke: t.light1,
+            stroke_width: 4,
+            cap: round,
+        )
+    }
+}
+
+private View Day(day: Int, bind picked: Int) {
+    inject Theme as t
+    inject k.Lamp as l
+    let on = picked == day
+    let off = day == 16
+
+    Box #[
+        a11y_role: grid_cell,
+        a11y_label: "November {day}",
+        a11y_selected: on,
+        disabled: off,
+        width: 40,
+        height: 40,
+        radius: on ? 20 : 12 with t.springForm,
+        align: center,
+        justify: center,
+        opacity: off ? 0.35 : 1.0,
+        bg: on ? l.lit : t.paper200.alpha(0.0) with t.springPress,
+        light: l.own.alpha((on ? 1.0 : 0.0) with t.springPress),
+        light_halo: l.halo,
+        tap => picked = day,
+        key_down(key) => {
+            if key == "PageDown" { picked = picked + 7 }
+            if key == "PageUp" { picked = picked - 7 }
+        },
+    ] {
+        on hover { bg: on ? l.lit : t.paper200 }
+        on focus_visible { outline: t.signal500, outline_width: 2, outline_offset: 1 }
+        Text("{day}") #[typo: t.chip, color: t.ink100]
+    }
+}

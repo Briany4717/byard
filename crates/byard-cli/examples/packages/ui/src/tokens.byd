@@ -1,0 +1,8 @@
+// What the whole package shares. An app reads `gap` and `Variant` by its name for the
+// package, `u.gap` and `u.Variant.tonal`, and `fill` it cannot call.
+let gap = 8
+
+enum Variant { filled, tonal, outlined }
+
+private fn fill(v: Variant, strong: Color, soft: Color, plain: Color) -> Color =>
+    v == Variant.filled ? strong : v == Variant.tonal ? soft : plain

@@ -37,7 +37,9 @@ View ForecastScreen(place: Str, lat: Float, lon: Float) {
     // Two parallel lists, as the API sends them: an hour and its temperature.
     var hours: List<Str> = []
     var temps: List<Float> = []
-    var hoursX: Float = 0.0
+    // Each hour's column is drawn between the coolest and the warmest of them.
+    let coolest = temps.min() ?? 0.0
+    let span = ((temps.max() ?? 0.0) - coolest).max(1.0)
 
     let load = () => {
         state = "loading"
@@ -70,66 +72,40 @@ View ForecastScreen(place: Str, lat: Float, lon: Float) {
     // Another place was picked, or the person asked again: ask again.
     on change(lat, lon, tries) => load()
 
-    Screen(title: place, subtitle: "Current conditions and the next hours") {
-        when state == "loading" {
-            Row #[gap: 12, align: center, p: (vertical: 48)] {
-                // The one thing that turns while the request runs.
-                Canvas #[width: 22, height: 22] {
-                    arc(cx: 11, cy: 11, r: 9, start: 0deg,
-                        sweep: 300deg with anim.linear(900ms, repeat: infinite),
-                        stroke: t.signal500, stroke_width: 3)
+    Screen {
+        Side(title: place, about: "Current conditions and the next hours") {
+            when state == "ok" {
+                Column #[gap: 4, grow: 1, justify: center] {
+                    Text("{temp:.0}°") #[typo: t.figure, color: t.ink100]
+                    Text(describe(code)) #[typo: t.headlineMd, color: t.ink100]
+                    Text("High {high:.0}°, low {low:.0}°") #[typo: t.lead, color: t.ink200]
                 }
-                Text("Asking the sky") #[typo: t.bodyMd, color: t.ink200]
-            }
-        }
-
-        when state == "error" {
-            k.Bracket {
-                Text("The forecast did not arrive") #[typo: t.headlineSm, color: t.ink100]
-                Text(message) #[typo: t.bodySm, color: t.danger500]
-                Row #[p: (top: 8)] {
-                    k.Button(label: "Try again", primary: true, on_tap: { tries += 1 })
+                Column {
+                    k.Fact("Feels like", value: "{feels:.0}°")
+                    k.Fact("Humidity", value: "{humidity}%")
+                    k.Fact("Wind", value: "{wind:.0} km/h")
                 }
             }
         }
-
-        when state == "ok" {
-            // The reading now, on a plate of its own.
-            k.Bracket {
-                Text("{temp:.0}°") #[typo: t.displayLg, color: t.ink100]
-                Text(describe(code)) #[typo: t.headlineSm, color: t.ink100]
-                Text("High {high:.0}°, low {low:.0}°") #[typo: t.monoSm, color: t.ink200]
+        k.Pane(pad: 24.0) #[grow: 1, align_self: stretch] {
+            when state == "loading" { Asking("Asking the sky") }
+            when state == "error" {
+                Trouble(
+                    title: "The forecast did not arrive",
+                    message: message,
+                    on_retry: { tries += 1 },
+                )
             }
-
-            Row #[gap: 8] {
-                Detail(label: "Feels like", value: "{feels:.0}°")
-                Detail(label: "Humidity", value: "{humidity}%")
-                Detail(label: "Wind", value: "{wind:.0} km/h")
-            }
-
-            Text("Next hours") #[typo: t.labelMd, color: t.ink200, p: (top: 8)]
-            ScrollView #[axis: horizontal, height: 92, offset: (hoursX, 0)] {
-                Row #[gap: 8] {
-                    // The hour now is solid ink; the rest are paper.
+            when state == "ok" {
+                Text("Next hours") #[typo: t.headlineSm, color: t.ink100]
+                Row #[grow: 1, align_self: stretch, gap: 8] {
                     for i, hour in hours {
-                        Column #[
-                            width: 62,
-                            p: (vertical: 14),
-                            gap: 6,
-                            radius: t.radius0,
-                            align: center,
-                            bg: i == 0 ? t.ink100 : t.paper000,
-                            border: t.line100,
-                            border_width: i == 0 ? 0.0 : 1.0,
-                        ] {
-                            Text(i == 0 ? "Now" : hour.formatDate("HH:mm") ?? "")
-                                #[
-                                    typo: i == 0 ? t.labelMd : t.monoLabel,
-                                    color: i == 0 ? t.paper100 : t.ink200,
-                                ]
-                            Text("{temps[i]:.0}°")
-                                #[typo: t.monoMd, color: i == 0 ? t.paper100 : t.ink100]
-                        }
+                        Hour(
+                            name: i == 0 ? "Now" : hour.formatDate("HH:mm") ?? "",
+                            temp: temps[i],
+                            share: (temps[i] - coolest) / span,
+                            now: i == 0,
+                        )
                     }
                 }
             }
@@ -137,19 +113,35 @@ View ForecastScreen(place: Str, lat: Float, lon: Float) {
     }
 }
 
-// One reading under the hero: a small label over its figure.
-View Detail(label: Str, value: Str) {
+// An hour: how warm it is, in figures and as a column that fills. The hour it is now
+// is the one that is lit.
+View Hour(name: Str, temp: Float, share: Float, now: Bool) {
     inject Theme as t
-    Column #[
-        grow: 1,
-        bg: t.paper000,
-        border: t.line100,
-        border_width: 1,
-        radius: t.radius0,
-        p: 12,
-        gap: 8,
-    ] {
-        Text(label) #[typo: t.bodySm, color: t.ink200]
-        k.Readout(value: value)
+    inject k.Lamp as l
+    // The coldest hour still has something to show.
+    let full = 0.12 + share * 0.88
+
+    Column #[grow: 1, basis: 0, align_self: stretch, align: center, gap: 4] {
+        Text(name) #[typo: t.note, color: now ? l.text : t.ink200, wrap: false]
+        Text("{temp:.0}°") #[typo: t.headlineSm, color: t.ink100, wrap: false]
+        Column #[
+            grow: 1,
+            align_self: stretch,
+            mt: 8,
+            radius: 16,
+            bg: t.paper200,
+            hand_light: true,
+            a11y_hidden: true,
+        ] {
+            Box #[grow: 1.0 - full, basis: 0]
+            Box #[
+                grow: full,
+                basis: 0,
+                min_height: 32,
+                align_self: stretch,
+                radius: 16,
+                bg: now ? l.own : l.lit,
+            ]
+        }
     }
 }

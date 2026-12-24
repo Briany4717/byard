@@ -16,10 +16,10 @@
 
 /// Where each tab's button is in the tab bar, in logical pixels.
 const TABS: [(&str, f32); 4] = [
-    ("dashboard", 163.0),
-    ("products", 264.0),
-    ("movements", 367.0),
-    ("settings", 468.0),
+    ("dashboard", 766.0),
+    ("products", 891.0),
+    ("movements", 1016.0),
+    ("settings", 1141.0),
 ];
 
 fn main() -> Result<(), byard::ByardError> {
@@ -47,7 +47,7 @@ fn main() -> Result<(), byard::ByardError> {
             .system_dark(!flag("--light"))
             .now("2026-11-05T09:00:00");
         if let Some((_, x)) = TABS.iter().find(|(name, _)| *name == tab) {
-            plan = plan.tap(*x, 30.0).wait(500);
+            plan = plan.tap(*x, 38.0).wait(500);
         }
         // Then what a person would do next, in the order given: `--tap x,y`,
         // `--type text`, `--key Tab`.

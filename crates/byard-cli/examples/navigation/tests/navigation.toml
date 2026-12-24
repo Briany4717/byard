@@ -1,0 +1,46 @@
+# The navigation example.
+[[test]]
+name = "a path goes in and comes back out"
+steps = [
+    { tap = 'ToggleButton "0 likes"' },
+    { tap = 'Button "Piranesi"' },
+    { wait = 900 },
+    { expect = ['Heading "Book 3"', "Opened by /detail/3."] },
+    { tap = 'Button "Its notes"' },
+    { wait = 900 },
+    { expect = ['Heading "Notes on 3"'] },
+    { tap = 'Button "Back"' },
+    { wait = 900 },
+    { tap = 'Button "Back"' },
+    { wait = 900 },
+]
+expect = ['Heading "Library"', 'ToggleButton "1 like"']
+
+[[test]]
+name = "each tab keeps where it was"
+steps = [
+    { tap = 'RadioButton "Profile"' },
+    { wait = 900 },
+    { tap = 'Button "Edit it"' },
+    { wait = 900 },
+    { tap = 'RadioButton "Settings"' },
+    { wait = 900 },
+    { tap = 'RadioButton "Profile"' },
+    { wait = 900 },
+]
+expect = ['Heading "Edit"']
+
+[[test]]
+name = "what is saved takes the place of the form"
+steps = [
+    { tap = 'RadioButton "Profile"' },
+    { wait = 900 },
+    { tap = 'Button "Edit it"' },
+    { wait = 900 },
+    { tap = 'Button "Save"' },
+    { wait = 900 },
+    { expect = ['Heading "Saved"'] },
+    { tap = 'Button "Back"' },
+    { wait = 900 },
+]
+expect = ['Heading "Profile"']

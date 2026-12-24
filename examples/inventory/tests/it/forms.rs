@@ -139,7 +139,7 @@ fn enter_in_the_last_field_saves_and_back_does_not_return_to_the_form() {
     );
     assert!(sb.saved().contains("NEW-001"), "saved to the store");
     // Back goes to the list, one step, and the form is not in the way.
-    app.tap("< Products");
+    app.press("All products");
     assert!(app.shows("61 of 61"), "{:?}", app.texts());
 }
 
@@ -184,6 +184,6 @@ fn editing_keeps_the_quantity_and_allows_the_products_own_sku() {
     assert!(app.shows("29"), "the quantity is untouched");
     assert!(!app.shows("Edit product"));
     // Back is the list, not the form.
-    app.tap("< Products");
+    app.press("All products");
     assert!(app.shows("60 of 60"), "{:?}", app.texts());
 }

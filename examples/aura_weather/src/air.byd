@@ -8,7 +8,6 @@ type AirReply = { current: AirNow }
 // pollutants behind it. Air quality comes from open-meteo's second host,
 // named `air` under `[http.hosts]` in byard.toml.
 View AirScreen(place: Str, lat: Float, lon: Float) {
-    inject Theme as t
     inject Http as http
 
     // "loading", "ok" or "error"
@@ -20,27 +19,12 @@ View AirScreen(place: Str, lat: Float, lon: Float) {
     var ozone: Float = 0.0
     var no2: Float = 0.0
 
-    // The gauge's card measures itself, and the gauge is drawn from that, so
-    // nothing here states a width twice.
-    var cardW: Float = 0.0
-    let size = cardW - 40.0 < 260.0 ? cardW - 40.0 : 260.0
-    let r = size * 0.38
-    // 270 degrees of arc for 0 to 300 on the US scale; past 300 it stays full.
-    let sweep = aqi >= 300 ? 270.0 : aqi * 0.9
-
     fn category(aqi: Int) -> Str => aqi <= 50 ? "Good"
         : aqi <= 100 ? "Moderate"
         : aqi <= 150 ? "Unhealthy for sensitive groups"
         : aqi <= 200 ? "Unhealthy"
         : aqi <= 300 ? "Very unhealthy"
         : "Hazardous"
-
-    // The band the reading is in, in the theme's status colours: fine,
-    // worth a warning, or harmful. The category's name always sits under
-    // the gauge, so the colour never has to speak alone.
-    let tone = (reading: Int) => reading <= 50 ? t.success500
-        : reading <= 150 ? t.warning500
-        : t.danger500
 
     let load = () => {
         state = "loading"
@@ -69,73 +53,96 @@ View AirScreen(place: Str, lat: Float, lon: Float) {
     // Another place was picked, or the person asked again: ask again.
     on change(lat, lon, tries) => load()
 
-    Screen(title: "Air quality", subtitle: "What you are breathing") {
-        when state == "loading" {
-            Text("Asking about the air") #[typo: t.bodyMd, color: t.ink200, m: (vertical: 48)]
-        }
-
-        when state == "error" {
-            k.Bracket {
-                Text("The air quality did not arrive") #[typo: t.headlineSm, color: t.ink100]
-                Text(message) #[typo: t.bodySm, color: t.danger500]
-                Row #[p: (top: 8)] {
-                    k.Button(label: "Try again", primary: true, on_tap: { tries += 1 })
+    // The panes are lit by what the reading says: green, amber or coral.
+    k.Light(light: aqi <= 50 ? 2 : aqi <= 150 ? 3 : 4) {
+        Screen {
+            Side(title: "Air quality", about: "What you are breathing") {
+                when state == "ok" { Gauge(aqi: aqi, category: category(aqi), place: place) }
+            }
+            when state != "ok" {
+                k.Pane #[grow: 1, align_self: stretch] {
+                    when state == "loading" { Asking("Asking about the air") }
+                    when state == "error" {
+                        Trouble(
+                            title: "The air quality did not arrive",
+                            message: message,
+                            on_retry: { tries += 1 },
+                        )
+                    }
                 }
             }
-        }
-
-        when state == "ok" {
-            // A faint wash of the band's colour, centred behind the gauge: a
-            // radial falloff, which a linear ramp cannot draw.
-            Column #[
-                bg: t.paper000,
-                border: t.line100,
-                border_width: 1,
-                radius: t.radius0,
-                p: 20,
-                gap: 4,
-                align: center,
-                gradient: (kind: radial, center: (0.5, 0.42), radius: 0.75,
-                    from: tone(aqi).alpha(0.12), to: t.paper000.alpha(0.0)),
-            ] {
-                on measure => { cardW = it.w }
-
-                Canvas #[width: size, height: size * 0.82] {
-                    arc(cx: size / 2.0, cy: size / 2.0, r: r, start: 135, sweep: 270,
-                        stroke: t.paper200, stroke_width: 16)
-                    arc(cx: size / 2.0, cy: size / 2.0, r: r, start: 135, sweep: sweep,
-                        stroke: tone(aqi), stroke_width: 16)
-                    text("{aqi}", x: size / 2.0, y: size / 2.0 + 12.0,
-                        typo: t.monoNumeral, color: t.ink100, align: center)
-                    text("US AQI", x: size / 2.0, y: size / 2.0 + 36.0,
-                        typo: t.monoLabel, color: t.ink200, align: center)
+            // Beside each, what the World Health Organization asks a day to stay
+            // under: eight hours of it for ozone.
+            when state == "ok" {
+                Column #[grow: 1, basis: 0, align_self: stretch, gap: 16] {
+                    Row #[grow: 1, basis: 0, align_self: stretch, gap: 16] {
+                        Pollutant(name: "PM2.5", value: "{pm25:.1}", share: pm25 / 15.0, limit: 15)
+                        Pollutant(name: "PM10", value: "{pm10:.1}", share: pm10 / 45.0, limit: 45)
+                    }
+                    Row #[grow: 1, basis: 0, align_self: stretch, gap: 16] {
+                        Pollutant(name: "Ozone", value: "{ozone:.0}", share: ozone / 100.0,
+                            limit: 100)
+                        Pollutant(name: "Nitrogen dioxide", value: "{no2:.0}", share: no2 / 25.0,
+                            limit: 25)
+                    }
                 }
-                Text(category(aqi)) #[typo: t.headlineSm, color: t.ink100]
-                Text(place) #[typo: t.bodySm, color: t.ink200]
-            }
-
-            Column #[
-                bg: t.paper000,
-                border: t.line100,
-                border_width: 1,
-                radius: t.radius0,
-                p: (vertical: 4, horizontal: 16),
-            ] {
-                Pollutant(name: "PM2.5", value: "{pm25:.1} µg/m³")
-                Pollutant(name: "PM10", value: "{pm10:.1} µg/m³")
-                Pollutant(name: "Ozone", value: "{ozone:.0} µg/m³")
-                Pollutant(name: "Nitrogen dioxide", value: "{no2:.0} µg/m³")
             }
         }
     }
 }
 
-// One pollutant: its name and how much of it there is.
-View Pollutant(name: Str, value: Str) {
+// The reading on its scale, in the band's light, with the band's name under it, so
+// the colour never speaks alone.
+View Gauge(aqi: Int, category: Str, place: Str) {
     inject Theme as t
-    Row #[p: (vertical: 12), align: center] {
-        Text(name) #[typo: t.bodyMd, color: t.ink200]
-        Spacer #[grow: 1]
-        Text(value) #[typo: t.monoSm, color: t.ink100]
+    inject k.Lamp as l
+    let mid = 140.0
+    let r = 112.0
+    // 270 degrees of arc for 0 to 300 on the US scale; past 300 it stays full.
+    let sweep = aqi >= 300 ? 270.0 : aqi * 0.9
+
+    Column #[
+        grow: 1,
+        align_self: stretch,
+        align: center,
+        justify: center,
+        gap: 4,
+        gradient: (kind: radial, center: (0.5, 0.42), radius: 0.5, from: l.halo.alpha(0.16),
+            to: l.halo.alpha(0.0)),
+    ] {
+        Canvas #[width: 280, height: 240, a11y_label: "US AQI {aqi}"] {
+            arc(cx: mid, cy: mid, r: r, start: 135, sweep: 270, stroke: t.surface3,
+                stroke_width: 14, cap: round)
+            arc(cx: mid, cy: mid, r: r, start: 135, sweep: sweep.max(0.1), stroke: l.own,
+                stroke_width: 14, cap: round, halo: 18)
+            text("{aqi}", x: mid, y: mid - 14.0, typo: t.displayLg, color: t.ink100, align: center)
+            text("US AQI", x: mid, y: mid + 26.0, typo: t.lead, color: t.ink200, align: center)
+        }
+        Text(category) #[typo: t.headlineSm, color: t.ink100, align: center]
+        Text(place) #[typo: t.lead, color: t.ink200]
+    }
+}
+
+// One pollutant: how much of it there is, in micrograms for each cubic metre, against
+// what a day should stay under. Full is that much or more.
+View Pollutant(name: Str, value: Str, share: Float, limit: Int) {
+    inject Theme as t
+    inject k.Lamp as l
+    let full = share.min(1.0)
+
+    k.Pane(pad: 24.0, gap: 4.0) #[grow: 1, basis: 0, align_self: stretch] {
+        Text(name) #[typo: t.lead, color: t.ink200]
+        Text("{value} µg/m³") #[typo: t.headlineLg, color: t.ink100]
+        Spacer
+        Row #[height: 12, align_self: stretch, radius: 6, bg: t.paper200, a11y_hidden: true] {
+            Box #[grow: full, basis: 0, min_width: 12, height: 12, radius: 6, bg: l.own]
+            Box #[grow: 1.0 - full, basis: 0]
+        }
+        Text(share > 1.0 ? "Over {limit}, the most a day should have"
+                : "Under {limit}, the most a day should have") #[
+            typo: t.note,
+            color: share > 1.0 ? t.warning500 : t.ink200,
+            pt: 6,
+        ]
     }
 }

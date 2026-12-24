@@ -1,0 +1,60 @@
+// The controls the language brings. They take their colours from the theme's
+// roles, so the kit dresses them without a word here, and the first Tab lands on
+// Save. "Locked" is disabled: Tab goes past it, and so does a click.
+//
+// The three radio buttons bind one `var`, so choosing one leaves the others.
+// With the focus in the group, the arrows choose the next and the one before.
+use kit as k
+
+View BuiltIn() {
+    inject Theme as t
+    var saved = 0
+    var wifi = false
+    var plan = "pro"
+    var volume = 0.5
+
+    let button = style {
+        typo: t.action, height: 44, p: (0, 20), radius: 22, bg: t.paper200, color: t.ink100
+        on hover { bg: t.surface3 }
+        on focus_visible { outline: t.signal500, outline_width: 2, outline_offset: 3 }
+    }
+    let row = style { gap: 12, align: center, p: (0, 20) }
+    let name = style { typo: t.row, color: t.ink100 }
+
+    Column #[gap: 18, align_self: stretch] {
+        Row #[gap: 8] {
+            Button("Save") #[..button] => saved += 1
+            Button("Locked") #[..button, opacity: 0.4, disabled: true] => saved += 100
+        }
+        Row #[..row] {
+            Toggle #[bind: wifi, width: 52, height: 30]
+            Text("Wi-Fi") #[..name]
+        }
+        Row #[..row] {
+            Checkbox #[indeterminate: true, width: 22, height: 22, a11y_label: "All of them"]
+            Text("Some of them") #[..name]
+        }
+        Row #[..row, gap: 24, a11y_role: radio_group, a11y_label: "Plan"] {
+            for option in ["free", "pro", "team"] {
+                Row #[gap: 8, align: center] {
+                    RadioButton #[value: option, bind: plan, width: 22, height: 22]
+                    Text(option) #[..name]
+                }
+            }
+        }
+        Slider #[
+            bind: volume,
+            min: 0,
+            max: 1,
+            step: 0.1,
+            align_self: stretch,
+            height: 28,
+            radius: t.radius1,
+            a11y_label: "Volume",
+        ]
+        Text("Saved {saved} times, the {plan} plan, volume {(volume * 100).round()}") #[
+            typo: t.note,
+            color: t.ink200,
+        ]
+    }
+}

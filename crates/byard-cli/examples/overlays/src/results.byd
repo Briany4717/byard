@@ -1,0 +1,53 @@
+// `width: match(field)` is as wide as the element of that name, whatever that turns
+// out to be. The list goes `below`, and where there is no room, above: the second
+// field is at the foot of the window, and its list flips.
+//
+// The field keeps the keyboard, so writing goes on with the list open.
+use kit as k
+
+let cities = ["Bari", "Berlin", "Bilbao", "Bogota", "Boston", "Bucharest", "Budapest"]
+
+View Results() {
+    Column #[align_self: stretch, grow: 1, justify: between] {
+        Search(label: "From", hint: "It opens downward")
+        Search(label: "To", hint: "Here there is no room below")
+    }
+}
+
+private View Search(label: Str, hint: Str) {
+    var text = ""
+    var open = false
+
+    let found = cities.filter(c => c.toLower().startsWith(text.trim().toLower()))
+
+    Box #[align_self: stretch] as field {
+        k.Field(
+            label: label,
+            bind text: text,
+            placeholder: "A city",
+            hint: hint,
+            on_input: typed => { open = typed.trim() != "" },
+        )
+    }
+    when open && found.len > 0 {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: field,
+                anchor_edge: below,
+                anchor_align: start,
+                anchor_gap: 8,
+                width: match(field),
+                dismiss => open = false,
+            ] {
+                Sheet {
+                    for city in found.slice(0, 3) {
+                        Item(city, on_tap: {
+                            text = city
+                            open = false
+                        })
+                    }
+                }
+            }
+        }
+    }
+}

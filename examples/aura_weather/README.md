@@ -42,20 +42,22 @@ Every screen is `byld`, in `src/`:
 
 | File | Screen |
 |---|---|
-| `main.byd` | the shell: search field, tab host, tab bar |
+| `main.byd` | the shell: the search and the screens in the bar, and the screen that is open |
+| `parts.byd` | what the screens share: their two panes, and what shows while an answer is on its way or did not come |
 | `forecast.byd` | Now: the temperature, how it feels, the next twelve hours |
-| `outlook.byd` | 10 days: one row a day |
-| `air.byd` | Air: the air-quality gauge |
+| `outlook.byd` | 10 days: the warmest and the coldest, and one row a day |
+| `air.byd` | Air: the air-quality gauge, and each pollutant beside the WHO's daily guide |
 | `trends.byd` | Trends: the week's highs as a filled curve, the lows beneath |
 | `map.byd` | Map: where the place is |
+| `weather_words.byd` | the weather codes in words and icons |
 
 The place chosen in the search is kept with `Store`, so the app opens on it
 next time.
 
-`byard.toml` holds the theme (two typefaces, a type scale, the dark palette;
-the light one is derived, and the app follows the system between them),
-the three hosts the screens ask (forecast, air quality, geocoding), and the
-declaration of the map element.
+`byard.toml` holds the three hosts the screens ask (forecast, air quality,
+geocoding) and the declaration of the map element. The look is Byard's own: the
+theme, the panes, the buttons and the icons come from `kit`, the package every
+example wears, and the app follows the system between light and dark.
 
 The one part in Rust is the map (`src/map.rs`). It is an element of the
 app's own with a shader of the app's own: it draws OpenStreetMap's daytime

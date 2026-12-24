@@ -1,0 +1,68 @@
+// A control is a `Box` that says what it is. The role puts it in the Tab order,
+// tells a screen reader what to call it, and decides which of Space and Enter
+// presses it: both for a button, only Space for a checkbox, only Enter for a
+// link. `on focus_visible` draws a ring for the keyboard and none for the mouse.
+//
+// `k.Switch` and every other piece of the kit is made this way: read them in
+// `examples/assets/src`.
+use kit as k
+
+View Boxes() {
+    inject Theme as t
+    var wifi = true
+    var agree = false
+    var visits = 0
+
+    let ring = style {
+        on focus_visible { outline: t.signal500, outline_width: 2, outline_offset: 4 }
+    }
+
+    Column #[gap: 16, align_self: stretch] {
+        k.Switch(bind on: wifi, label: "Wi-Fi")
+
+        // With no label of its own, a control is named by the text beside it.
+        Row #[gap: 12, align: center, p: (0, 20)] {
+            Box #[
+                ..ring,
+                a11y_role: checkbox,
+                a11y_checked: agree,
+                width: 28,
+                height: 28,
+                radius: t.radius1,
+                align: center,
+                justify: center,
+                bg: agree ? t.light1 : t.paper200 with t.springPress,
+                border: agree ? t.light1 : t.line200,
+                border_width: 1.5,
+                tap => agree = !agree,
+            ] {
+                Box #[
+                    width: 10,
+                    height: 10,
+                    radius: 3,
+                    bg: t.paper100,
+                    origin: center,
+                    scale: agree ? 1.0 : 0.0 with t.springForm,
+                ]
+            }
+            Text("I agree") #[typo: t.row, color: t.ink100]
+        }
+
+        Box #[
+            ..ring,
+            a11y_role: link,
+            align_self: start,
+            radius: t.radius1,
+            p: (4, 20),
+            tap => visits += 1,
+        ] {
+            Text("The guide, read {visits} times") #[typo: t.action, color: t.glowText1]
+        }
+
+        Text("Wi-Fi {wifi ? "on" : "off"}, agreed {agree ? "yes" : "no"}") #[
+            typo: t.note,
+            color: t.ink200,
+            p: (0, 20),
+        ]
+    }
+}

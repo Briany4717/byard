@@ -1,0 +1,147 @@
+// An element is given a name with `as`, and what is over it says that name:
+// `anchor_to: file`, on which side with `anchor_edge` and how far with `anchor_gap`.
+//
+// `modal: false` leaves the rest of the window alone. `dismiss` is said on a press
+// outside and on Escape. With `a11y_role: menu` the arrows go from one item to the
+// next, and right and left open and close what is beside.
+//
+// A hint takes nothing from the pointer: `interactive: false`.
+use kit as k
+
+View Menus() {
+    inject Theme as t
+    var open = false
+    var more = false
+    var last = "Nothing yet"
+
+    let pick = (what: Str) => {
+        last = what
+        open = false
+        more = false
+    }
+
+    Column #[gap: 24, align: center, align_self: stretch] {
+        Row #[gap: 12, align: center] {
+            Box as file { k.Action("File", look: "lit", on_tap: { open = !open }) }
+            Hint(words: "It only explains itself") { k.Action("Point at me", on_tap: {}) }
+        }
+        Text("Last: {last}") #[typo: t.note, color: t.ink200]
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    width: 168,
+                    anchor_to: file,
+                    anchor_edge: below,
+                    anchor_align: start,
+                    anchor_gap: 8,
+                    dismiss => {
+                        open = false
+                        more = false
+                    },
+                ] {
+                    Sheet {
+                        Item("Copy", on_tap: { pick("Copy") })
+                        Box as share {
+                            Item("Share", opens: true, open: more, on_tap: { more = true })
+                        }
+                        Item("Paste", on_tap: { pick("Paste") })
+                    }
+                    when more {
+                        Overlay #[modal: false] {
+                            Column #[
+                                width: 150,
+                                anchor_to: share,
+                                anchor_edge: after,
+                                anchor_align: start,
+                                anchor_gap: 10,
+                                dismiss => more = false,
+                            ] {
+                                Sheet {
+                                    Item("By mail", on_tap: { pick("By mail") })
+                                    Item("In a chat", on_tap: { pick("In a chat") })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The glass a menu is on.
+View Sheet(content) {
+    inject Theme as t
+
+    Column #[
+        p: 6,
+        radius: 22,
+        bg: t.paper200.alpha(0.82),
+        blur: 24,
+        light: t.pure5,
+        light_look: clear,
+        opacity: 1.0 with anim.easeOut(160ms),
+        scale: 1.0 with t.springForm,
+        a11y_role: menu,
+    ] {
+        on enter { opacity: 0.0, scale: 0.94 }
+        on leave { opacity: 0.0, scale: 0.97 }
+        content
+    }
+}
+
+View Item(label: Str, opens: Bool = false, open: Bool = false, on_tap: Fn()) {
+    inject Theme as t
+
+    Row #[
+        height: 42,
+        p: (0, 14),
+        radius: 16,
+        align: center,
+        justify: between,
+        bg: open ? t.lit5 : t.lit5.alpha(0.0),
+        a11y_role: menu_item,
+        a11y_label: label,
+        a11y_expanded: opens ? open : none,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.lit5 }
+        on focus_visible { bg: t.lit5 }
+        Text(label) #[typo: t.chip, color: t.ink100]
+        when opens { k.Icon("arrow", size: 18, color: t.ink200) }
+    }
+}
+
+private View Hint(words: Str, content) {
+    inject Theme as t
+    var shown = false
+
+    Box #[
+        pointer_enter => shown = true,
+        pointer_leave => shown = false,
+        focus_in => shown = true,
+        focus_out => shown = false,
+    ] as target {
+        content
+    }
+    when shown {
+        Overlay #[modal: false] {
+            Box #[
+                anchor_to: target,
+                anchor_edge: above,
+                anchor_align: center,
+                anchor_gap: 10,
+                p: (8, 14),
+                radius: 16,
+                bg: t.ink100,
+                interactive: false,
+                opacity: 1.0 with anim.easeOut(140ms),
+                translate: (0, 0) with t.springForm,
+            ] {
+                on enter { opacity: 0.0, translate: (0, 6) }
+                on leave { opacity: 0.0 }
+                Text(words) #[typo: t.note, color: t.paper100]
+            }
+        }
+    }
+}

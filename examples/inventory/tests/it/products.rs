@@ -55,13 +55,11 @@ fn a_category_chip_narrows_the_list() {
 #[test]
 fn low_stock_only_keeps_what_is_low_or_out() {
     let (_sb, mut app) = products();
-    // The switch is the control; the words beside it are only words.
-    let (x, y) = app.find("Low stock only");
-    app.tap_at((x - 30.0, y));
+    app.tap("Low stock only");
     // Eight low and seven out.
     assert!(app.shows("15 of 60"), "{:?}", app.texts());
     assert!(!app.shows("Cabinet knob"));
-    app.tap_at((x - 30.0, y));
+    app.tap("Low stock only");
     assert!(app.shows("60 of 60"));
 }
 
@@ -80,14 +78,13 @@ fn the_headings_sort() {
         app.order_of(&["Hex bolt M6", "Anchor plug 8mm", "Cabinet knob"]),
         ["Hex bolt M6", "Anchor plug 8mm", "Cabinet knob"]
     );
-    assert!(app.shows("Quantity ^"));
+    assert!(app.named("Sorted by Quantity, turn it round").is_some());
     // Again turns it round.
-    app.tap("Quantity ^");
+    app.tap("Quantity");
     assert_eq!(
         app.order_of(&["Hex bolt M6", "Anchor plug 8mm", "Cabinet knob"]),
         ["Cabinet knob", "Anchor plug 8mm", "Hex bolt M6"]
     );
-    assert!(app.shows("Quantity v"));
     // By name, back to the start.
     app.tap("Name");
     assert_eq!(
@@ -105,7 +102,7 @@ fn a_row_opens_the_product_and_back_returns_to_the_list() {
         "{:?}",
         app.texts()
     );
-    app.tap("< Products");
+    app.press("All products");
     assert!(app.shows("60 of 60"), "{:?}", app.texts());
 }
 
@@ -125,11 +122,11 @@ fn scrolling_rebinds_product_taps_and_search_returns_to_the_top() {
     assert!(app.shows("Utility knife"), "{:?}", app.texts());
     app.tap("Utility knife");
     assert!(
-        app.shows("< Products") && app.shows("TL-034"),
+        app.shows("On hand") && app.shows("TL-034"),
         "{:?}",
         app.texts()
     );
-    app.tap("< Products");
+    app.press("All products");
     app.tap("Search by name or SKU");
     app.type_text("bolt");
     assert!(app.shows("Hex bolt M6"));

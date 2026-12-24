@@ -1,0 +1,49 @@
+// `every` runs an action again and again and `after` once, for as long as what they
+// are written in is on the screen: the lap counter is in a `when`, and stops when
+// that turns off. There is nothing to cancel.
+//
+// `now()` is read in an action, never while drawing, so a picture of the same state
+// is always the same. It is text, `2026-11-05T09:00:00`, and `formatDate` writes it.
+use kit as k
+
+View Clock() {
+    inject Theme as t
+    var time = ""
+    var seconds = 0
+    var laps = 0
+    var running = true
+    var stamp = ""
+    var settled = false
+
+    on mount => time = now()
+    every 1s => {
+        seconds += 1
+        time = now()
+    }
+    after 3s => { settled = true }
+
+    Column #[gap: 16, align_self: stretch] {
+        Column #[gap: 6, align: center] {
+            Text(time.formatDate("HH:mm:ss")) #[typo: t.displayLg, color: t.ink100]
+            Text(time.formatDate("dddd D MMMM")) #[typo: t.lead, color: t.ink200]
+        }
+        Row #[gap: 12] {
+            k.Piece(label: settled ? "Here for a while" : "Just opened") #[grow: 1, basis: 0] {
+                Text("{seconds} s") #[typo: t.titleLg, color: t.ink100]
+            }
+            k.Piece(label: running ? "Twice a second" : "Stopped") #[grow: 1, basis: 0] {
+                Text("{laps}") #[typo: t.titleLg, color: running ? t.ink100 : t.ink300]
+                when running { every 500ms => { laps += 1 } }
+            }
+        }
+        Row #[gap: 8, justify: center] {
+            k.Action(running ? "Stop" : "Go on", look: "lit", on_tap: { running = !running })
+            k.Action("Stamp", on_tap: { stamp = now() })
+        }
+        Text(stamp == "" ? "Nothing stamped" : "Stamped {stamp}") #[
+            typo: t.note,
+            color: t.ink200,
+            align: center,
+        ]
+    }
+}

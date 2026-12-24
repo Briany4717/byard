@@ -1,0 +1,82 @@
+// A question the window waits for: the rest is dimmed and takes no input. A press
+// outside, or Escape, is `on_close`. Put it in a `Light` of its own for one that
+// cannot be undone: `k.Light(light: 4) { k.Dialog(…) { … } }`.
+View Dialog(title: Str, width: Float = 400.0, on_close: Fn() = {}, content) {
+    inject Theme as t
+    inject Lamp as l
+
+    Overlay #[scrim: (0x000000).alpha(0.5), dismiss => on_close()] {
+        Column #[
+            anchor: center,
+            width: width,
+            p: 24,
+            gap: 12,
+            radius: 34,
+            bg: t.paper000,
+            light: l.pure,
+            light_look: clear,
+            opacity: 1.0 with anim.easeOut(180ms),
+            scale: 1.0 with t.springForm,
+            a11y_role: dialog,
+            a11y_label: title,
+        ] {
+            on enter { opacity: 0.0, scale: 0.92 }
+            on leave { opacity: 0.0, scale: 0.96 }
+            Text(title) #[typo: t.headlineSm, color: t.ink100]
+            content
+        }
+    }
+}
+
+// What a menu is on. Opaque, so it reads the same over a page the system draws,
+// which glass cannot blur. A menu takes the keyboard when it opens; with `under` it
+// is the list under a field, which keeps it, and so are its entries.
+View Sheet(under: Bool = false, content) {
+    inject Theme as t
+    inject Lamp as l
+
+    Column #[
+        align_self: stretch,
+        p: 8,
+        gap: 2,
+        radius: 22,
+        bg: t.paper000,
+        shadow: (y: 12, blur: 36, spread: -8, color: 0x60000000),
+        light: l.pure,
+        light_look: clear,
+        opacity: 1.0 with anim.easeOut(160ms),
+        a11y_role: under ? group : menu,
+    ] {
+        on enter { opacity: 0.0 }
+        on leave { opacity: 0.0 }
+        content
+    }
+}
+
+// One thing a menu does. `note` is a second line, and `quiet` is for what matters
+// less than the rest.
+View Entry(
+    label: Str,
+    note: Str = "",
+    quiet: Bool = false,
+    under: Bool = false,
+    on_tap: Fn(),
+) {
+    inject Theme as t
+
+    Column #[
+        height: note == "" ? 40 : 56,
+        p: (0, 14),
+        radius: 14,
+        justify: center,
+        align_self: stretch,
+        a11y_role: under ? button : menu_item,
+        a11y_label: note == "" ? label : "{label}, {note}",
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.surface3 }
+        on focus_visible { bg: t.surface3 }
+        Text(label) #[typo: t.lead, color: quiet ? t.ink200 : t.ink100, max_lines: 1]
+        when note != "" { Text(note) #[typo: t.note, color: t.ink200, max_lines: 1] }
+    }
+}

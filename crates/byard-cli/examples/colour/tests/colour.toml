@@ -1,0 +1,28 @@
+# The colour example. What a colour looks like is a picture; here, that each part
+# answers and says what it is.
+[[test]]
+name = "the gauge says its value"
+view = "Strokes"
+steps = [{ key = "Tab" }, { key = "End" }]
+expect = ['Slider "Clean air" = "100 of 100"']
+
+[[test]]
+name = "the change can be turned round before it ends"
+view = "Moving"
+steps = [
+    { tap = 'Button "Change them all"' },
+    { expect = ['Label "Chosen"'] },
+    { wait = 120 },
+    { tap = 'Button "Take it back"' },
+]
+expect = ['Label "Not chosen"', 'Button "Change them all"']
+
+[[test]]
+name = "while it works a reader hears that it does"
+view = "Working"
+steps = [
+    { expect = ['"Looking for the weather"'] },
+    { tap = 'Button "Found it"' },
+]
+expect = ['Label "Clear, in Nairobi"', 'Button "Look again"']
+not = ["ProgressBar"]

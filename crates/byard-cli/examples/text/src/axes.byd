@@ -1,0 +1,52 @@
+// A variable font has axes, and any place along them is a real drawing of the
+// letters. `weight` is the axis every font shares: a number from 1 to 1000 or a
+// word, `bold` being 700. `variations` moves the others, here `wdth`, from
+// narrow to extended.
+//
+// The layout measures the same face the GPU draws, so a heavier or a wider line
+// really takes more room.
+use kit as k
+
+View Axes() {
+    inject Theme as t
+    var heavy = 0.5
+    var wide = 0.5
+
+    let weight = (200 + heavy * 700).round()
+    let width = 75.0 + wide * 50.0
+
+    Column #[gap: 22, align_self: stretch] {
+        Row #[height: 72, align: center, justify: center] {
+            Text("Aurora") #[
+                typo: t.displayMd,
+                color: t.ink100,
+                weight: weight,
+                variations: (wdth: width),
+                wrap: false,
+            ]
+        }
+        Axis(bind value: heavy, label: "Weight", said: "{weight}")
+        Axis(bind value: wide, label: "Width", said: "{width.round()}")
+
+        Row #[justify: between, align: end] {
+            for w in [200, 400, 600, 800] {
+                Column #[align: center, gap: 2] {
+                    Text("Aa") #[typo: t.headlineLg, color: t.ink100, weight: w]
+                    Text("{w}") #[typo: t.note, color: t.ink200]
+                }
+            }
+        }
+    }
+}
+
+private View Axis(bind value: Float, label: Str, said: Str) {
+    inject Theme as t
+
+    Column #[gap: 8] {
+        Row #[justify: between] {
+            Text(label) #[typo: t.chip, color: t.ink100, a11y_hidden: true]
+            Text(said) #[typo: t.chip, color: t.ink200, a11y_hidden: true]
+        }
+        k.Strip(bind value: value, label: label, said: said)
+    }
+}

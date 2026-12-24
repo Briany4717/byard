@@ -4317,9 +4317,9 @@ View HomeStack(bind homePath: Str) {
         NavStep::Toggle { tap: 4, ctrl: 0 }, // settings toggle -> true
         NavStep::Tap(0),                     // tab -> home (still on /detail with 1!)
         NavStep::Tap(2),                     // hide when
-        NavStep::Tap(2),                     // show when (still on /detail with 1!)
-        NavStep::Tap(4),                     // back to / (root still 1!)
-        NavStep::Tap(1),                     // tab -> settings (still on=true, settings=1!)
+        NavStep::Tap(2),                     // show when: on /detail, and it starts again
+        NavStep::Tap(4),                     // nothing is under it, so back stays
+        NavStep::Tap(1),                     // tab -> settings, which starts again too
     ];
     parity_nav("nav_tabs_nested", source, &steps, false, "");
 }

@@ -13,7 +13,7 @@ name = "typing narrows the list"
 steps = [
   { desktop = { Apps = { list = [{ id = "music.desktop", name = "Music" }] } } },
   { expect = "Music" },
-  { tap = "Search applications" },
+  { tap = "Search programs" },
   { type = "no" },
 ]
 expect = "Notes"

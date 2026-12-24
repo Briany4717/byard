@@ -1,0 +1,10 @@
+// An opaque piece of the stage, for what belongs together. With a `label` it says
+// what it is above what it holds.
+View Piece(label: Str = "", gap: Float = 12.0, content) {
+    inject Theme as t
+
+    Column #[align_self: stretch, radius: 18, bg: t.paper200, p: (16, 20), gap: gap] {
+        when label != "" { Text(label) #[typo: t.note, color: t.ink200] }
+        content
+    }
+}

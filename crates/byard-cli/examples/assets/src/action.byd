@@ -1,13 +1,14 @@
 // A button. `lit` is the main action, one per screen: a surface that holds the
 // window's light. `main` is the same in clear glass and `quiet` that glass with
 // nothing in it, for the two answers of a dialog. `tone` is tinted, `plain` opaque,
-// `line` an outline and `bare` only its words. Press it and light enters where the finger is and runs round
-// the edge.
+// `line` an outline and `bare` only its words. `off` when there is nothing for it to
+// do. Press it and light enters where the finger is and runs round the edge.
 View Action(
     label: Str,
     look: Str = "plain",
     large: Bool = false,
     wide: Bool = false,
+    off: Bool = false,
     icon: Slot = none,
     on_tap: Fn() = {},
 ) {
@@ -44,6 +45,8 @@ View Action(
         shrink: 0,
         grow: wide ? 1 : 0,
         basis: wide ? 0 : none,
+        opacity: off ? 0.4 : 1.0,
+        disabled: off,
         a11y_role: button,
         a11y_label: label,
         tap => on_tap(),

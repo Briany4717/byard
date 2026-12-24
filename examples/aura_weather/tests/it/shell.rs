@@ -1,4 +1,4 @@
-//! The app shell: the tab host, the tab bar, the theme and its two faces.
+//! The app shell: the bar, the screens it opens, and the typeface they are in.
 
 use crate::common;
 
@@ -31,24 +31,16 @@ fn the_app_starts_on_the_forecast_and_every_tab_reaches_its_screen() {
     }
 }
 
-/// Headings are set in the display face and figures in the mono face, through
-/// the theme's type scale: two families on one frame.
+/// Everything on the screen, from the heading to the figures, is in the kit's face.
 #[test]
-fn the_frame_carries_both_typefaces() {
+fn the_whole_frame_is_in_the_kits_typeface() {
     let server = Server::serve("200 OK", FORECAST);
     let mut app = App::start(&server);
     app.answer_all();
-    let family = |start: &str| {
-        app.frame
-            .texts()
-            .iter()
-            .find(|t| t.text.starts_with(start))
-            .and_then(|t| t.family.as_deref().map(str::to_string))
-            .unwrap_or_default()
-    };
     // A variable face is named after its default weight, so only the start of
     // the name is the family.
-    let (heading, figure) = (family("Madrid"), family("High"));
-    assert!(heading.starts_with("Mona Sans"), "the heading: {heading}");
-    assert!(figure.starts_with("Geist Mono"), "the figure: {figure}");
+    for text in app.frame.texts() {
+        let family = text.family.as_deref().unwrap_or_default();
+        assert!(family.starts_with("Mona Sans"), "{}: {family:?}", text.text);
+    }
 }

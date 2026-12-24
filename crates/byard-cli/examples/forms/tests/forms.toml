@@ -1,0 +1,85 @@
+# The forms, typed into. Each part is a view, so a test draws the one it is about.
+[[test]]
+name = "typing tells the view each edit, and Enter sends"
+view = "Writing"
+steps = [
+    { tap = 'TextInput "Name"' },
+    { type = "Ada" },
+    { expect = ['TextInput "Name" description "Press Enter to send it" = "Ada"', "3 letters"] },
+    { key = "Enter" },
+]
+expect = ['"Sent Ada"']
+
+[[test]]
+name = "the view writes the field from outside"
+view = "Writing"
+steps = [{ tap = 'Button "Write it for me"' }]
+expect = ['= "Ada Lovelace"', "12 letters, 0 edits"]
+
+[[test]]
+name = "undo gives back what was typed over"
+view = "Writing"
+steps = [
+    { tap = 'TextInput "Name"' },
+    { type = "Ada" },
+    { key = "mod+a" },
+    { key = "Backspace" },
+    { expect = ['= ""'] },
+    { key = "mod+z" },
+]
+expect = ['= "Ada"']
+
+[[test]]
+name = "a wrong email says what to do, and only once Send is pressed"
+view = "Checked"
+steps = [
+    { expect = ['TextInput "Email" description "Only to send the receipt"'] },
+    { tap = 'Button "Send"' },
+    { expect = ['TextInput "Email" description "Add the @ and what follows it"'] },
+    { tap = 'TextInput "Email"' },
+    { type = "ada@example.com" },
+    { expect = ['TextInput "Email" description "Only to send the receipt"'] },
+    { tap = 'Button "Send"' },
+]
+expect = ["Sent 1"]
+
+[[test]]
+name = "an empty name asks for one"
+view = "Checked"
+steps = [
+    { tap = 'TextInput "Name"' },
+    { key = "mod+a" },
+    { key = "Backspace" },
+]
+expect = ['TextInput "Name" description "Write a name"']
+
+[[test]]
+name = "the total is written with its separators"
+view = "Numbers"
+expect = ['Label "15,000.00"', 'Label "2,400"']
+
+[[test]]
+name = "a letter in a figure is an error, and the total is nothing"
+view = "Numbers"
+steps = [{ tap = 'TextInput "Quantity"' }, { key = "End" }, { type = "x" }]
+expect = ['description "Only figures, such as 1200"', 'Label "0.00"']
+
+[[test]]
+name = "a binding three views deep is one value"
+view = "Shared"
+steps = [
+    { tap = 'Switch "Wi-Fi"' },
+    { expect = ["1 and 1, Ada's"] },
+    { tap = 'Button "Turn all off"' },
+]
+expect = ["0 and 0", 'Switch "Wi-Fi" = off', 'Switch "Bluetooth" = off']
+
+[[test]]
+name = "the field writes two values of the view that calls it"
+view = "Shared"
+steps = [
+    { tap = 'TextInput "Name of this computer"' },
+    { key = "mod+a" },
+    { type = "A" },
+]
+expect = ['description "At least three letters"', "no name"]

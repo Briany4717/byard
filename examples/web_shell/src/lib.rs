@@ -9,7 +9,6 @@
 pub fn app() -> byard::App {
     byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Web Shell")
-        .size(1100, 760)
         .platform_view::<byard_webview::WebView>()
 }
 

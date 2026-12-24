@@ -1,39 +1,24 @@
-// RFC-0042, the accessibility tree: what a screen reader is told about a
-// window, written out as text.
+// What a screen reader is told about a window, written out as text.
 //
 // Run it (from the repo root):
 //   cargo run -p byard-cli -- shot crates/byard-cli/examples/accessibility --a11y tree.txt
 //
-// That writes the tree a screen reader is given, as text, with no screen
-// reader, no D-Bus and no window: one node a line, with its role, name, value,
-// state and bounds. The committed copy is `tree.txt` beside this file, and
-// `tests/it/accessibility_example.rs` compares the two. To hear it instead,
-// run it with the bridge, which is opt-in,
+// It writes one line for each thing a reader is given, with its role, name, value,
+// state and place, and needs no reader and no window. The copy beside this file,
+// `tree.txt`, is compared with it by a test. To hear it instead, under Orca, NVDA,
+// Narrator or VoiceOver, run it with the bridge and walk through it with Tab:
 //   cargo run -p byard-cli --features a11y -- dev crates/byard-cli/examples/accessibility
-// under Orca (Linux), NVDA or Narrator (Windows) or VoiceOver (macOS), and
-// move through it with Tab.
 //
-// What to look for in the dump:
-//   1. "Save" is a Button named by its own text, and the text is not listed a
-//      second time as a node of its own.
-//   2. The first icon button is named "Close" by `a11y_label:`. Its icon is
-//      `a11y_hidden: true`, decoration taken out of the tree. It is a `Box`,
-//      so `a11y_role: button` is what puts it in the Tab order.
-//   3. The second icon button is the one deliberately left without a name, and
-//      the dump says so: `Button (unnamed)`. That is where an `a11y_label:` is
-//      missing, and a reader would say only "button".
-//   4. The Toggle, the Checkbox and each RadioButton are named by the Text
-//      beside them in their Row, and that Text is not listed again (a reader
-//      would say "Wi-Fi" twice); the Slider by its `a11y_label:`; the
-//      TextField by its placeholder.
-//   5. The hero image is not in the tree at all (`a11y_hidden: true`), and
-//      every Row, Column and Box between the controls is gone: the tree is
-//      the controls.
-//   6. The values: the Toggle is `on`, the Slider `0.5 in 0..1 step 0.25`, the
-//      Checkbox is not checked, the "Pro" radio button is.
-//   7. The first two lines are the page's masthead: the title as a Heading
-//      and the folder's name. The mark beside them is decoration, so a
-//      reader never hears it.
+// What to look for in `tree.txt`:
+//   1. "Save" is a button named by its own words, and the words are not told again.
+//   2. The first cross is named "Close" by `a11y_label`. It is a `Box`, so
+//      `a11y_role: button` is what makes it one and gives it a place for Tab.
+//   3. The second is left without a name on purpose, and the line says so: `Button
+//      (unnamed)`. A reader would say only "button".
+//   4. The toggle, the checkbox and the radio buttons are named by the text beside them
+//      in their row, the slider by its `a11y_label`, and the field by its placeholder.
+//   5. What is only there to be seen, the mark and the crosses, is `a11y_hidden: true`,
+//      and rows, columns and boxes are gone: what is left is what can be used.
 use kit as k
 
 View Main() {
@@ -45,80 +30,80 @@ View Main() {
     var query = ""
     var saved = 0
 
-    let label = style { typo: t.bodyMd, color: t.ink100, width: 200 }
-    let iconButton = style {
-        width: 36,
-        height: 36,
-        bg: t.paper000,
-        border: t.line200,
-        border_width: 1.5,
-        radius: t.radius1,
-        align: center,
-        justify: center,
-    }
+    let row = style { gap: 12, align: center }
+    let name = style { typo: t.row, color: t.ink100 }
 
-    k.Page(title: "What a screen reader hears", name: "accessibility") {
-        Column #[p: 32, gap: 16, grow: 1] {
-            Image("src/hero.png") #[width: 352, height: 48, radius: t.radius0, a11y_hidden: true]
-
+    k.Example(
+        title: "Accessibility",
+        lead: "What a screen reader hears of it.",
+        light: 1,
+        widest: 600.0,
+    ) {
+        Column #[gap: 18, align_self: stretch] {
+            Box #[align_self: center, a11y_hidden: true] { k.Mark(size: 72.0) }
             Row #[gap: 8] {
-                Button("Save") #[
-                    typo: t.labelLg,
-                    width: 90,
-                    height: 36,
-                    bg: t.ink100,
-                    color: t.paper100,
-                    radius: t.radius1,
-                ] => saved = saved + 1
-                // Icon only: the label is what a screen reader says.
-                Box #[..iconButton, a11y_role: button, a11y_label: "Close", tap => saved = 0] {
-                    VectorIcon("src/close.svg") #[size: 16, color: t.ink100, a11y_hidden: true]
-                }
-                // The same button with nothing to say what it does.
-                Box #[..iconButton, a11y_role: button, tap => saved = 0] {
-                    VectorIcon("src/close.svg") #[size: 16, color: t.ink100, a11y_hidden: true]
-                }
+                k.Action("Save", look: "lit", on_tap: { saved += 1 })
+                Cross(label: "Close", on_tap: { saved = 0 })
+                Cross(on_tap: { saved = 0 })
             }
-
-            Row #[gap: 12, align: center] {
+            Row #[..row] {
                 Toggle #[bind: wifi, width: 52, height: 30]
-                Text("Wi-Fi") #[..label]
+                Text("Wi-Fi") #[..name]
             }
-            Row #[gap: 12, align: center] {
+            Row #[..row] {
                 Checkbox #[bind: agree, width: 24, height: 24]
-                Text("Remember me") #[..label]
+                Text("Remember me") #[..name]
             }
-            Row #[gap: 12, align: center] {
-                RadioButton #[bind: plan, value: "free", width: 24, height: 24]
-                Text("Free") #[..label]
+            for option in ["Free", "Pro"] {
+                Row #[..row] {
+                    RadioButton #[bind: plan, value: option.toLower(), width: 24, height: 24]
+                    Text(option) #[..name]
+                }
             }
-            Row #[gap: 12, align: center] {
-                RadioButton #[bind: plan, value: "pro", width: 24, height: 24]
-                Text("Pro") #[..label]
-            }
-
             Slider #[
                 bind: volume,
                 min: 0,
                 max: 1,
                 step: 0.25,
-                width: 352,
+                align_self: stretch,
                 height: 28,
                 a11y_label: "Volume",
             ]
             TextField #[
                 bind: query,
                 placeholder: "Search",
-                typo: t.bodyMd,
-                width: 352,
-                height: 36,
-                bg: t.paper000,
-                border: t.line200,
-                border_width: 1.5,
-                radius: t.radius0,
+                placeholder_color: t.ink200,
+                align_self: stretch,
+                height: 48,
+                radius: 24,
+                p: (0, 18),
+                indicator: none,
+                bg: t.paper200,
+                typo: t.row,
                 color: t.ink100,
             ]
-            Text("{saved} saved") #[typo: t.monoSm, color: t.ink200, width: 352]
+            Text("{saved} saved") #[typo: t.note, color: t.ink200]
         }
+    }
+}
+
+// With no `label` it has no name, and a reader cannot tell what it is for.
+private View Cross(label: Str = "", on_tap: Fn()) {
+    inject Theme as t
+
+    Box #[
+        width: 44,
+        height: 44,
+        radius: 22,
+        bg: t.paper200,
+        hand_light: true,
+        align: center,
+        justify: center,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.surface3 }
+        k.Icon("x", color: t.ink100)
     }
 }

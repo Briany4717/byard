@@ -1,7 +1,6 @@
 [project]
 name = "modal_dialog"
 entry = "src/main.byd"
-icon = "../../../../logo.png"
 
 [dependencies]
 kit = { path = "../assets" }

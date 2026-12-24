@@ -1,0 +1,20 @@
+let limit = 10
+
+// `else when` goes on with a `when`, one arm for each case.
+View Inbox(count: Int) {
+    when count == 0 {
+        Line("no messages")
+    } else when count == 1 {
+        Line("one message")
+    } else when count < limit {
+        Line("{count} messages")
+    } else {
+        Line("more than {limit - 1} messages")
+    }
+}
+
+private View Line(text: Str) {
+    inject Theme as t
+
+    Text(text) #[size: 14, color: t.onSurfaceVariant]
+}

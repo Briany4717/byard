@@ -27,11 +27,11 @@ fn example(rel: &str) -> PathBuf {
         .join(rel)
 }
 
-/// The two library packages the examples ship check clean where they are,
-/// `brand` with its own fonts named as its consumers name them.
+/// The two library packages the examples ship check clean where they are, each
+/// with its own fonts named as its consumers name them.
 #[test]
 fn the_example_packages_check_clean_in_place() {
-    for package in ["package_theme/brand", "workspace/kit"] {
+    for package in ["packages/ui", "assets"] {
         let out = byard(&example(package), &["check"]);
         let said = text(&out);
         assert!(out.status.success(), "{package}: {said}");
@@ -68,7 +68,7 @@ fn an_error_in_a_package_names_its_file() {
 /// point at the one that works.
 #[test]
 fn running_a_library_says_what_it_is() {
-    let brand = example("package_theme/brand");
+    let brand = example("packages/ui");
     for args in [&["shot", "-o", "/dev/null"][..], &["dev"][..]] {
         let out = byard(&brand, args);
         let said = text(&out);

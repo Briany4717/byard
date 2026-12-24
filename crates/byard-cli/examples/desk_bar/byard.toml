@@ -1,7 +1,6 @@
 [project]
 name = "desk_bar"
 entry = "src/main.byd"
-icon = "../../../../logo.png"
 edition = "2027"
 
 [dependencies]

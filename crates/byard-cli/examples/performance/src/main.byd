@@ -1,0 +1,109 @@
+// What a frame costs, and which part of it. The window is only here to give the
+// terminal something true to tell: each control moves one line of it.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/performance
+// with every line, against the time a frame has:
+//   cargo run -p byard-cli -- dev --profile crates/byard-cli/examples/performance
+// or as a file for Perfetto, to find the one frame that was late:
+//   cargo run -p byard-cli -- dev --trace /tmp/byard.json crates/byard-cli/examples/performance
+//
+// `Mod+Shift+P` opens and closes the list of lines while it runs, and `Mod+Shift+D`
+// the panel in the window. The guide's chapter on the dev loop says what each means.
+//
+// What to look for, in the terminal:
+//   1. With only the light turning, the frame is `retained`: no text is measured
+//      (`layout.taffy`), none is shaped (`encode.glyphs`, `0/N shaped`), and most of
+//      the time is `present.acquire`, waiting for the screen. `work` is the number
+//      to watch, not the total, which is the screen's.
+//   2. "Tap": a hit test and a handler, in `interp.dispatch_events`, and one line of
+//      text shaped again.
+//   3. "Grow": a height is layout, so `layout.taffy` places what is below again and
+//      `interp.render` says so, while nothing is shaped.
+//   4. "Longer": other words are measured, in `layout.taffy`, and shaped, in
+//      `encode.glyphs`. "Dense" is 256 boxes: `encode.scissor`, which looks at each.
+//   5. Stop the light and nothing is told: a still window draws no frame. The rest of
+//      the lines, `interp.tick`, `relay.publish`, `encode.frame`,
+//      `encode.bookkeeping` and `encode.finish`, hardly move with any of these.
+//
+// And on the screen:
+//   6. After "Grow", the paragraphs are still in lines and a tap on "Tap" still lands
+//      on it. Both are easy to lose when a frame is not made from the start.
+use kit as k
+
+let paragraphs = ["one", "two", "three", "four", "five", "six",
+    "seven", "eight", "nine", "ten", "eleven", "twelve"]
+
+View Main() {
+    inject Theme as t
+    var taps = 0
+    var turning = true
+    var dense = false
+    var tall = false
+    var longer = false
+
+    k.Example(
+        title: "Performance",
+        lead: "Move one thing and watch the terminal.",
+        light: 2,
+        widest: 600.0,
+    ) {
+        Column #[grow: 1, align_self: stretch, gap: 18] {
+            Row #[wrap: true, gap: 8, row_gap: 8] {
+                k.Chip("Turn", on: turning, on_tap: { turning = !turning })
+                k.Chip("Grow", on: tall, on_tap: { tall = !tall })
+                k.Chip("Longer", on: longer, on_tap: { longer = !longer })
+                k.Chip("Dense", on: dense, on_tap: { dense = !dense })
+            }
+            Row #[gap: 16, align: center] {
+                k.Action("Tap", look: "lit", on_tap: { taps += 1 })
+                Text("{taps} taps") #[typo: t.lead, color: t.ink100, grow: 1]
+                when turning { Light() }
+            }
+            Box #[height: tall ? 96 : 20, align_self: stretch, radius: 10, bg: t.paper200]
+            when dense { Boxes() }
+            ScrollView #[grow: 1] {
+                Column #[gap: 10] {
+                    Text(longer
+                            ? "Now it is long enough to need more lines than it had, so it is measured and shaped again, and everything under it moves down by as much as it grew. None of that was marked to change: it is only somewhere else."
+                            : "This one changes when you ask.") #[typo: t.lead, color: t.ink100]
+                    for name in paragraphs {
+                        Text("Paragraph {name} never changes. It is measured once, shaped once, and passed over on every frame after that, however much goes on around it.")
+                            #[typo: t.note, color: t.ink200]
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What changes on every frame, and only in how it is drawn: a turn is never layout.
+private View Light() {
+    inject Theme as t
+
+    Box #[
+        width: 36,
+        height: 36,
+        origin: center,
+        a11y_hidden: true,
+        rotate: 360deg with anim.linear(1400ms, from: 0deg, repeat: infinite),
+    ] {
+        Canvas #[width: 36, height: 36] {
+            arc(cx: 18, cy: 18, r: 15, stroke: t.paper200, stroke_width: 3)
+            arc(cx: 18, cy: 18, r: 15, start: -90, sweep: 100, stroke: t.light2,
+                stroke_width: 3, cap: round)
+        }
+    }
+}
+
+private View Boxes() {
+    inject Theme as t
+
+    Column #[gap: 3, align: center] {
+        for _ in 0..16 {
+            Row #[gap: 3] {
+                for _ in 0..16 { Box #[width: 16, height: 5, radius: 2, bg: t.tone2] }
+            }
+        }
+    }
+}

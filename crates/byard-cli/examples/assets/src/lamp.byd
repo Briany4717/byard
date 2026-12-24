@@ -1,6 +1,7 @@
 // The light a window is lit by: one of the five, in each of the tones a piece
 // needs. An `Example` provides it and every piece of the kit reads it, so a
-// window has one colour without anybody passing it along.
+// window has one colour without anybody passing it along. The values here are only
+// for a piece that is under no `Light`.
 context Lamp {
     own: Color = #2E9BFF
     halo: Color = #0A84FF
@@ -9,4 +10,25 @@ context Lamp {
     text: Color = #5CB2FF
     pure: Color = #0A84FF
     main: Color = #0E4E8E
+    hot: Color = #D1E9FF
+}
+
+// What is in it is lit by one of the five, 1 to 5, in the scheme the window is in.
+// An `Example` is under one already; a window or a panel of its own asks for it.
+View Light(light: Int = 1, content) {
+    inject Theme as t
+
+    let at = light - 1
+    provide Lamp(
+        own: [t.light1, t.light2, t.light3, t.light4, t.light5][at],
+        halo: [t.halo1, t.halo2, t.halo3, t.halo4, t.halo5][at],
+        lit: [t.lit1, t.lit2, t.lit3, t.lit4, t.lit5][at],
+        tone: [t.tone1, t.tone2, t.tone3, t.tone4, t.tone5][at],
+        text: [t.glowText1, t.glowText2, t.glowText3, t.glowText4, t.glowText5][at],
+        pure: [t.pure1, t.pure2, t.pure3, t.pure4, t.pure5][at],
+        main: [t.main1, t.main2, t.main3, t.main4, t.main5][at],
+        hot: [t.hot1, t.hot2, t.hot3, t.hot4, t.hot5][at],
+    )
+
+    content
 }

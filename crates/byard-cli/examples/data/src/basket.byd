@@ -1,0 +1,92 @@
+// Everything under the list is worked out from it. Nothing changes in place:
+// `map` gives another list, with one record in it that is `{ ..item, count: n }`,
+// and what was read from the old one is worked out again.
+//
+// A `fn` is pure and can be used in the middle of any of it, once for each item.
+// `??` is for what may not be there: `find` answers `none` when nothing fits.
+use kit as k
+
+type Item = { name: Str, price: Float, count: Int }
+
+fn cost(item: Item) -> Float => item.price * item.count
+
+View Basket() {
+    inject Theme as t
+    var items: List<Item> = [{ name: "Bread", price: 2.4, count: 1 },
+        { name: "Olives", price: 5.0, count: 0 },
+        { name: "Tea", price: 3.75, count: 2 }]
+    var order = 0
+
+    let shown = match order {
+        0 => items
+        1 => items.sortBy(item => item.price)
+        else => items.sortBy(item => 0 - item.count)
+    }
+    let wanted = items.filter(item => item.count > 0)
+    let total = items.reduce(0.0, (sum, item) => sum + cost(item))
+    let dearest = wanted.sortBy(item => 0 - cost(item)).find(item => cost(item) > 5)
+    let set = (name: Str, n: Int) => {
+        items = items.map(item => item.name == name ? { ..item, count: n } : item)
+    }
+
+    Column #[gap: 14, align_self: stretch] {
+        Row #[gap: 8] {
+            for i, by in ["As written", "By price", "By count"] {
+                k.Chip(by, on: order == i, on_tap: { order = i })
+            }
+        }
+        Column #[gap: 6] {
+            for item in shown key item.name {
+                Row #[gap: 12, align: center, height: 52] {
+                    Column #[gap: 2, grow: 1] {
+                        Text(item.name) #[typo: t.action, color: t.ink100]
+                        Text("{item.price:.2} each") #[typo: t.note, color: t.ink200]
+                    }
+                    Amount(name: item.name, count: item.count, on_set: n => { set(item.name, n) })
+                }
+            }
+        }
+        Row #[align: end, justify: between] {
+            Column #[gap: 4] {
+                Text(wanted.len == 0 ? "Nothing yet" : wanted.map(item => item.name).join(" and "))
+                    #[typo: t.note, color: t.ink200]
+                Text("Most of it: {dearest?.name ?? "nothing over 5"}") #[
+                    typo: t.note,
+                    color: t.ink200,
+                ]
+            }
+            Text("{total:.2}") #[typo: t.titleLg, color: t.ink100]
+        }
+    }
+}
+
+private View Amount(name: Str, count: Int, on_set: Fn(Int)) {
+    inject Theme as t
+
+    Row #[gap: 4, align: center, p: 4, radius: 22, bg: t.paper200] {
+        Turn(label: "Less {name}", sign: "–", off: count == 0, on_tap: { on_set(count - 1) })
+        Text("{count}") #[typo: t.action, color: t.ink100, width: 28, align: center]
+        Turn(label: "More {name}", sign: "+", off: count == 9, on_tap: { on_set(count + 1) })
+    }
+}
+
+private View Turn(label: Str, sign: Str, off: Bool, on_tap: Fn()) {
+    inject Theme as t
+
+    Box #[
+        width: 36,
+        height: 36,
+        radius: 18,
+        align: center,
+        justify: center,
+        disabled: off,
+        hand_light: true,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.surface3 }
+        on disabled { opacity: 0.35 }
+        Text(sign) #[typo: t.action, color: t.ink100]
+    }
+}

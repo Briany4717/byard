@@ -1,0 +1,27 @@
+// The package's gallery: a view with no parameters is a page, and `byard shot --view
+// Counters` draws one.
+use ui as u
+
+View Counters() {
+    Page("Counters") {
+        u.Counter("Clicks")
+        u.Counter("Taps")
+    }
+}
+
+View Settings() {
+    Page("Settings") {
+        u.Setting("Wi-Fi")
+        u.Setting("Bluetooth")
+    }
+}
+
+// What every page is in. It needs a title, so it is not one.
+View Page(title: Str, content) {
+    inject Theme as t
+
+    Column #[bg: t.surface, p: 28, gap: 16, grow: 1, align: start] {
+        Text(title) #[typo: t.headline, color: t.onSurface]
+        content
+    }
+}

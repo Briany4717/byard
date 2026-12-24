@@ -1,0 +1,41 @@
+// Surfaces: what a box is made of. Frosted glass, corners, clips, a group that
+// fades as one picture, and the ink of a press.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/surfaces
+// or draw one part alone:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/surfaces --view Glass -o glass.png
+//
+// Each part is a view in a file of its own:
+//   glass.byd    `blur` and `backdrop_tint`, and what each quality costs
+//   corners.byd  `smooth`, from a round corner to a continuous one
+//   clips.byd    a clip with its own corners, and a list that goes under one
+//   fading.byd   `opacity` on a group, and on each of its pieces
+//   ink.byd      `ripple`, in three hands
+//
+// The light on an edge is in every piece of the kit, `examples/assets`, and
+// shadows are in `examples/shadows`.
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Surfaces",
+        parts: ["Glass", "Corners", "Clips", "Fading", "Ink"],
+        leads: ["Scroll the colours under the glass.",
+            "Drag the line, and look at the corner alone.",
+            "A clip cuts what is in it, and the pointer too.",
+            "Press Fade: one of them stays one picture.",
+            "Press anywhere, quickly."],
+        bind part: part,
+    ) {
+        match part {
+            0 => { Glass() }
+            1 => { Corners() }
+            2 => { Clips() }
+            3 => { Fading() }
+            else => { Ink() }
+        }
+    }
+}

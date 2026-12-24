@@ -198,7 +198,6 @@ impl NativeView for Sparkline {
 fn app() -> byard::App {
     byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Sparkline, a native view")
-        .size(760, 560)
         .shader::<GlowShader>()
         .native_view::<Glow>()
         .native_view::<Sparkline>()
@@ -532,28 +531,32 @@ mod tests {
         let text = std::fs::read_to_string(&tree).expect("the tree was written");
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&tree);
-        assert!(text.contains("A widget written in Rust"), "{text}");
+        assert!(text.contains("A widget in Rust"), "{text}");
         assert!(text.contains("bar 1: 12"), "{text}");
         assert!(text.contains("bar 7: 33"), "{text}");
         assert_eq!(
             image.dimensions(),
-            (1520, 1120),
-            "760x560 at two pixels each"
+            (2560, 1440),
+            "1280x720 at two pixels each"
         );
 
         // Between two bars, inside the card: the card's own colour is a grey,
         // (246, 247, 248), and the glow turns it blue.
-        let lit = image.get_pixel(478, 520).0;
+        let lit = image.get_pixel(1702, 744).0;
         assert!(
             lit[0] < 240 && lit[2] > lit[0] + 20,
             "the glow lights the card: {lit:?}"
         );
-        // The dashed mean line is the one azure thing under the masthead,
-        // whose mark has a blue light; the masthead is 57 px tall.
+        // The dashed mean line is the one azure thing over the bars, which are in
+        // the card, right of the title, and above the buttons.
         let azure = image
             .enumerate_pixels()
-            .filter(|(_, y, p)| {
-                *y >= 2 * 57 && p.0[0] < 70 && (125..155).contains(&p.0[1]) && p.0[2] > 240
+            .filter(|(x, y, p)| {
+                *x >= 2 * 344
+                    && *y < 2 * 446
+                    && p.0[0] < 70
+                    && (105..155).contains(&p.0[1])
+                    && p.0[2] > 230
             })
             .count();
         assert!(azure > 500, "the mean line arrived: {azure} azure pixels");

@@ -80,15 +80,15 @@ View Bar(s: Screen) {
                 k.Mark(size: 20.0)
             }
             when let problem = desk.problem {
-                Text("bar.json: {problem}") #[typo: t.labelLg, color: t.signal500, max_lines: 1]
+                Text("bar.json: {problem}") #[typo: t.chip, color: t.glowText4, max_lines: 1]
             } else {
-                Text(desk.said) #[typo: t.labelLg, color: t.ink100, max_lines: 1]
+                Text(desk.said) #[typo: t.chip, color: t.ink100, max_lines: 1]
             }
             Spacer
             when let branch = desk.branch {
-                Text(branch) #[typo: t.monoSm, color: t.ink200]
+                Text(branch) #[typo: t.note, color: t.ink200]
             }
-            Text(desk.time.formatDate(desk.format)) #[typo: t.labelLg, color: t.ink100]
+            Text(desk.time.formatDate(desk.format)) #[typo: t.chip, color: t.ink100]
             Resize()
         }
     }
@@ -100,15 +100,16 @@ View Resize() {
     inject Desk as desk
     inject Files as files
     Row #[
+        width: 32,
         height: 32,
-        p: (0, 8),
-        radius: t.radius1,
+        radius: 16,
         align: center,
+        justify: center,
         a11y_role: button,
         a11y_label: desk.tall ? "Make the bar shorter" : "Make the bar taller",
         tap => files.write("state.json", "\{ \"tall\": {!desk.tall} \}"),
     ] {
-        on hover { overlay: t.ink100.alpha(0.06) }
-        Text(desk.tall ? "-" : "+") #[typo: t.labelLg, color: t.ink200]
+        on hover { bg: t.paper200 }
+        k.Icon(desk.tall ? "minus" : "plus", color: t.ink200, size: 16.0)
     }
 }

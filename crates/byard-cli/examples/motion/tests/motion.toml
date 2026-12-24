@@ -1,0 +1,53 @@
+# The motion example. What it looks like on the way is a picture; here, what is true
+# when it has arrived, and that the pointer finds things where they are drawn.
+[[test]]
+name = "one that leaves comes back"
+view = "Springs"
+steps = [
+    { tap = 'Button "Hide one"' },
+    { not = ['Image "Behind a when"'] },
+    { tap = 'Button "Show it"' },
+]
+expect = ['Image "Behind a when"', 'Image "Behind another view"']
+
+[[test]]
+name = "stopping takes away what repeats"
+view = "Loops"
+steps = [
+    { expect = ['Image "Turning"'] },
+    { tap = 'Button "Stop"' },
+]
+expect = ['Button "Start"']
+not = ['Image "Turning"']
+
+[[test]]
+name = "a row more and a row fewer"
+view = "Rows"
+steps = [
+    { not = ["Spam"] },
+    { tap = 'Button "More"' },
+    { expect = ["Spam"] },
+    { tap = 'Button "Less"' },
+    { tap = 'Button "Less"' },
+]
+expect = ["Sent"]
+not = ["Archive", "Spam"]
+
+[[test]]
+name = "the mark takes no room until it is on"
+view = "Room"
+steps = [{ tap = 'ToggleButton "Large"' }, { tap = 'ToggleButton "Only mine"' }]
+expect = ["Picked: Large", 'ToggleButton "Only mine" [focusable focused checked]']
+
+[[test]]
+name = "a button on a card that was turned is pressed where it is drawn"
+view = "Turned"
+size = "344x480"
+steps = [
+    { tap = 'Button "Turn"' },
+    { tap = 'Button "Turn"' },
+    { tap = 'Button "Turn"' },
+    { wait = 1500 },
+    { tap = [247, 214] },
+]
+expect = ['Label "1"', 'Label "90°"']

@@ -11,9 +11,7 @@ pub use controller::Stockroom;
 pub const APP_ID: &str = "dev.byard.stockroom";
 
 fn base() -> byard::App {
-    byard::App::new(env!("CARGO_MANIFEST_DIR"))
-        .title("Stockroom")
-        .size(1100, 720)
+    byard::App::new(env!("CARGO_MANIFEST_DIR")).title("Stockroom")
 }
 
 /// The app, keeping its files under the platform's data directory.

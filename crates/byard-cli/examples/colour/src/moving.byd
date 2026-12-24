@@ -1,0 +1,55 @@
+// `with` after a colour moves it, and each one here has a curve of its own. Press
+// again half way and it turns round from where it had got to.
+//   - From nothing to a colour there is no grey on the way: a clear black is
+//     taken as the clear version of the other colour.
+//   - A gradient moves stop by stop, to another of the same kind and with as many
+//     stops. A change of kind is an error, since nothing is half way to a circle.
+//   - A shadow's colour and a canvas shape's fill move too.
+use kit as k
+
+View Moving() {
+    inject Theme as t
+    var on = false
+
+    Column #[gap: 14, align_self: stretch] {
+        Row #[
+            height: 60,
+            align: center,
+            justify: center,
+            radius: 18,
+            bg: on ? t.lit4 : 0x00000000 with t.springSettle,
+            border: on ? t.light4 : t.line200 with anim.easeInOut(300ms),
+            border_width: 1.5,
+        ] {
+            Text(on ? "Chosen" : "Not chosen") #[
+                typo: t.action,
+                color: on ? t.ink100 : t.ink200 with anim.easeInOut(300ms),
+            ]
+        }
+        Box #[
+            height: 60,
+            radius: 18,
+            gradient: on
+                ? (angle: 0deg, stops: [t.light3, t.light4, t.light5])
+                : (angle: 0deg, stops: [t.light1, t.light2, t.light1])
+                with anim.easeInOut(500ms),
+        ]
+        Row #[gap: 24, justify: center, align: center, height: 88] {
+            Box #[
+                width: 120,
+                height: 56,
+                radius: 18,
+                bg: t.card,
+                shadow: (blur: 34, color: on ? t.light4 : t.light1.alpha(0.0)
+                        with anim.easeInOut(600ms)),
+            ]
+            Canvas #[width: 56, height: 56, a11y_hidden: true] {
+                circle(cx: 28, cy: 28, r: 24,
+                    fill: on ? t.light4 : t.surface3 with anim.easeInOut(300ms))
+            }
+        }
+        Row #[justify: center] {
+            k.Action(on ? "Take it back" : "Change them all", look: "lit", on_tap: { on = !on })
+        }
+    }
+}

@@ -1,0 +1,22 @@
+# The theme example: the scheme is a value, and flipping it is one write.
+[[test]]
+name = "a test starts in the scheme it names"
+view = "Tokens"
+scheme = "dark"
+expect = ['Label "The scheme is dark"', 'Switch "Dark" = on']
+
+[[test]]
+name = "the toggle writes the scheme"
+view = "Tokens"
+scheme = "light"
+steps = [{ tap = 'Switch "Dark"' }]
+expect = ['Label "The scheme is dark"']
+
+[[test]]
+name = "the button of the window writes it too"
+scheme = "light"
+steps = [
+    { expect = ['Switch "Dark" = off'] },
+    { tap = 'Button "Light or dark"' },
+]
+expect = ['Switch "Dark" = on', 'Label "The scheme is dark"']

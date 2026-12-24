@@ -1,9 +1,6 @@
 [project]
 name = "aura_weather"
 entry = "src/main.byd"
-# The window's icon (title bar and taskbar on Windows and Linux), and the
-# app's icon in the Dock once packaged with `byard bundle`: Byard's own.
-icon = "../../logo.png"
 
 # What the packaged app is called (`byard bundle`). The id is also the
 # window's class on Linux, and the name of its launcher entry; the rest fills
@@ -27,9 +24,8 @@ air = "https://air-quality-api.open-meteo.com"
 # Location search asks a third: `geo:/v1/search?name=...`.
 geo = "https://geocoding-api.open-meteo.com"
 
-# The look is Byard's own, from the examples' kit: a quiet ground, ink,
-# light where something happens, Mona Sans, and figures in Geist Mono. The scheme follows
-# the system's appearance, and the map follows it to its night colours.
+# The look is Byard's own, from the examples' kit. The scheme follows the system's
+# appearance, and the map follows it to its night colours.
 [dependencies]
 kit = { path = "../../crates/byard-cli/examples/assets" }
 

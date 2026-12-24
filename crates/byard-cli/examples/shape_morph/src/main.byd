@@ -17,9 +17,8 @@
 //      light on the edge follow.
 //   2. Pick another while it moves: it goes on from where it is.
 //
-// `examples/organic_fusion` has the other mode, `fuse`, and the guide
-// morphs paths too, command by command or, with `morph_mode: resample`, two that
-// are drawn nothing alike.
+// The other mode, `fuse`, is in the `drawing` example, and the guide morphs paths
+// too, command by command or, with `morph_mode: resample`, two drawn nothing alike.
 use kit as k
 
 View Main() {

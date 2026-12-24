@@ -1,0 +1,28 @@
+// A small button that is on or off: a filter, or one of the parts of a `Tour`.
+// On, it holds the window's light. `said` is what a screen reader says, where the
+// words need what is beside them.
+View Chip(label: Str, on: Bool = false, said: Str = "", on_tap: Fn() = {}) {
+    inject Theme as t
+    inject Lamp as l
+
+    Row #[
+        height: 36,
+        p: (0, 14),
+        align: center,
+        justify: center,
+        radius: 18,
+        shrink: 0,
+        bg: on ? l.lit : t.paper200 with t.springPress,
+        light: l.own.alpha((on ? 1.0 : 0.0) with t.springPress),
+        light_halo: l.halo,
+        hand_light: true,
+        a11y_role: toggle_button,
+        a11y_checked: on,
+        a11y_label: said == "" ? label : said,
+        tap => on_tap(),
+    ] {
+        on hover { bg: on ? l.lit : t.surface3 }
+        on pressed { scale: 0.965 with t.springForm }
+        Text(label) #[typo: t.chip, color: t.ink100, wrap: false]
+    }
+}

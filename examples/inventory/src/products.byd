@@ -1,5 +1,6 @@
-// The product list: a search box, category chips, a low-stock toggle, columns
-// that sort, and one row a product in a list that builds only what is in view.
+// The product list: a search box, category chips, low stock only, columns that sort,
+// and one row a product in a list that builds only what is in view.
+use kit as k
 
 View ProductList(
     products: List<Product>,
@@ -17,6 +18,8 @@ View ProductList(
     var sortCol: Str = "name"
     var sortDesc: Bool = false
 
+    // The list scrolls by itself. It has an `offset` of ours so that another
+    // question starts at the top of its answer.
     var scrollY: Float = 0.0
     on change(query, category, lowOnly, sortCol, sortDesc) => scrollY = 0.0
 
@@ -39,60 +42,44 @@ View ProductList(
             sortDesc = false
         }
     }
-    let arrow = (col: Str) => sortCol == col ? (sortDesc ? " v" : " ^") : ""
+    let way = (col: Str) => sortCol != col ? "" : sortDesc ? "down" : "up"
 
-    Column #[p: 32, gap: 16, grow: 1] {
-        Heading(title: "Products") {
-            Text("{rows.len} of {products.len}") #[typo: t.monoSm, color: t.ink200, m: (right: 8)]
-            Action(label: "New product", on_tap: { on_new() })
-        }
-
-        Row #[gap: 10, align: center] {
-            TextField #[
-                bind: query,
-                placeholder: "Search by name or SKU",
-                width: 300,
-                height: 38,
-                bg: t.paper000,
-                color: t.ink100,
-                radius: t.radius0,
-                p: (horizontal: 14),
-                typo: t.bodyMd,
-                border: t.line200,
-                border_width: 1.5,
-            ]
-            Chip(label: "All", on: category == "", on_tap: { category = "" })
+    Column #[p: 16, gap: 16, grow: 1] {
+        Row #[gap: 8, align: center] {
+            k.PillField(bind text: query, placeholder: "Search by name or SKU") #[width: 230]
+            k.Chip("All", on: category == "", on_tap: { category = "" })
             for c in categories() {
-                Chip(label: c, on: category == c, on_tap: { category = c })
+                k.Chip(c, on: category == c, on_tap: { category = c })
             }
+            Box #[width: 1, height: 24, m: (0, 4), bg: t.line100]
+            k.Chip("Low stock only", on: lowOnly, on_tap: { lowOnly = !lowOnly })
             Spacer
-            Row #[gap: 8, align: center] {
-                Toggle #[bind: lowOnly, width: 44, height: 26]
-                Text("Low stock only") #[typo: t.labelMd, color: t.ink200]
-            }
+            Count(shown: rows.len, all: products.len)
+            k.Action("New product", look: "lit", on_tap: on_new)
         }
 
-        Column #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0, grow: 1] {
-            Row #[p: (vertical: 10, horizontal: 16), gap: 12, align: center] {
-                Text("SKU") #[typo: t.labelMd, color: t.ink200, width: 90]
-                Box #[grow: 1, basis: 0, tap => sortBy("name")] {
-                    Text("Name{arrow("name")}") #[typo: t.labelMd, color: t.ink200]
+        k.Pane(pad: 8.0, gap: 0.0) #[grow: 1] {
+            Row #[height: 44, p: (0, 14), gap: 14, align: center, shrink: 0] {
+                Head("SKU", width: 72)
+                Row #[grow: 1, basis: 0] {
+                    SortHead("Name", way: way("name"), on_tap: { sortBy("name") })
                 }
-                Text("Category") #[typo: t.labelMd, color: t.ink200, width: 100]
-                Text("Where") #[typo: t.labelMd, color: t.ink200, width: 50]
-                Box #[width: 90, tap => sortBy("qty")] {
-                    Text("Quantity{arrow("qty")}") #[typo: t.labelMd, color: t.ink200]
-                }
-                Box #[width: 100, tap => sortBy("value")] {
-                    Text("Value{arrow("value")}") #[typo: t.labelMd, color: t.ink200]
-                }
-                Box #[width: 60] {}
+                Head("Category", width: 100)
+                Head("Where", width: 56)
+                SortHead("Quantity", width: 90, way: way("qty"), on_tap: { sortBy("qty") })
+                SortHead("Value", width: 104, way: way("value"), on_tap: { sortBy("value") })
+                Box #[width: 44]
             }
-            Box #[height: 1, bg: t.line100] {}
             when rows.len == 0 {
-                Text("No product matches") #[typo: t.bodyMd, color: t.ink200, m: 24]
+                Text("No product matches") #[typo: t.lead, color: t.ink200, m: 14]
             }
-            ScrollView #[grow: 1, offset: (0, scrollY), windowed: true, row_height: 44] {
+            ScrollView #[
+                grow: 1,
+                offset: (0, scrollY),
+                windowed: true,
+                row_height: 44,
+                radius: 18,
+            ] {
                 Column {
                     for p in rows {
                         ProductRow(p: p, on_open: on_open)
@@ -103,25 +90,66 @@ View ProductList(
     }
 }
 
-preview "empty" #[size: (900, 600)] { ProductList(products: []) }
+preview "empty" #[size: (1100, 600)] { ProductList(products: []) }
 
-preview "sample" #[size: (900, 700)] { ProductList(products: sampleProducts()) }
+preview "sample" #[size: (1100, 700)] { ProductList(products: sampleProducts()) }
 
-preview "low only, dark" #[size: (900, 700), scheme: dark] {
+preview "low only, dark" #[size: (1100, 700), scheme: dark] {
     ProductList(products: sampleProducts(), low: true)
+}
+
+// The name of a column.
+View Head(name: Str, width: Float = 0.0) {
+    inject Theme as t
+    Text(name) #[typo: t.labelMd, color: t.ink200, width: width > 0.0 ? width : none, wrap: false]
+}
+
+// The name of a column the list can be sorted by: a button, with an arrow while it is.
+// `way` is "up", "down" or nothing.
+View SortHead(name: Str, way: Str, width: Float = 0.0, on_tap: Fn()) {
+    inject Theme as t
+    Row #[
+        width: width > 0.0 ? width : none,
+        height: 32,
+        gap: 6,
+        align: center,
+        a11y_role: button,
+        a11y_label: way == "" ? "Sort by {name}" : "Sorted by {name}, turn it round",
+        tap => on_tap(),
+    ] {
+        Text(name) #[typo: t.labelMd, color: way == "" ? t.ink200 : t.ink100, wrap: false]
+        when way != "" {
+            Canvas #[width: 10, height: 10, a11y_hidden: true] {
+                path(stroke: t.ink100, stroke_width: 1.6, cap: round, join: round) {
+                    move(1.5, way == "up" ? 6.5 : 3.5)
+                    line(5, way == "up" ? 3 : 7)
+                    line(8.5, way == "up" ? 6.5 : 3.5)
+                }
+            }
+        }
+    }
 }
 
 // One row, exactly 44 pixels tall because the list is windowed.
 View ProductRow(p: Product, on_open: Fn(Int) = {|_| }) {
     inject Theme as t
-    Row #[height: 44, p: (horizontal: 16), gap: 12, align: center, tap => on_open(p.id)] {
-        on hover { bg: t.paper200 }
-        Text(p.sku) #[typo: t.monoSm, color: t.ink200, width: 90, wrap: false]
-        Text(p.name) #[typo: t.bodyMd, color: t.ink100, grow: 1, basis: 0, wrap: false]
-        Text(p.category) #[typo: t.bodyMd, color: t.ink200, width: 100, wrap: false]
-        Text(p.location ?? "-") #[typo: t.monoSm, color: t.ink200, width: 50, wrap: false]
-        Text("{p.qty}") #[typo: t.monoSm, color: t.ink100, width: 90, wrap: false]
-        Text(money(p.qty * p.price)) #[typo: t.monoSm, color: t.ink100, width: 100, wrap: false]
-        Row #[width: 60] { StockBadge(qty: p.qty, min: p.min) }
+    Row #[
+        height: 44,
+        p: (0, 14),
+        gap: 14,
+        radius: 14,
+        align: center,
+        a11y_role: button,
+        a11y_label: "{p.name}, {p.qty} on hand",
+        tap => on_open(p.id),
+    ] {
+        on hover { bg: t.surface3 }
+        Text(p.sku) #[typo: t.lead, color: t.ink200, width: 72, wrap: false]
+        Text(p.name) #[typo: t.lead, color: t.ink100, grow: 1, basis: 0, max_lines: 1]
+        Text(p.category) #[typo: t.lead, color: t.ink200, width: 100, wrap: false]
+        Text(p.location ?? "-") #[typo: t.lead, color: t.ink200, width: 56, wrap: false]
+        Text("{p.qty}") #[typo: t.lead, color: t.ink100, width: 90, wrap: false]
+        Text(money(p.qty * p.price)) #[typo: t.lead, color: t.ink100, width: 104, wrap: false]
+        Row #[width: 44] { StockBadge(qty: p.qty, min: p.min) }
     }
 }

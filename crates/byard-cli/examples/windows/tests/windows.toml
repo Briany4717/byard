@@ -1,0 +1,40 @@
+# The windows example: a step names an element and finds it on whichever window it is.
+size = "720x405"
+
+[[test]]
+name = "the bar of the app's own has its tabs, and a press shows another"
+steps = [
+    { expect = ['Window "Windows"', 'Tab "Docs" [focusable selected]'] },
+    { tap = 'ToggleButton "New tab"' },
+    { tap = 'Tab "Tab 3"' },
+]
+expect = ['Label "Tab 3"', "Pressed 0 times"]
+
+[[test]]
+name = "a press in one window is seen in the other"
+steps = [
+    { tap = 'Button "Overview"' },
+    { tap = 'Button "Press"' },
+    { tap = 'Button "Press"' },
+]
+expect = ['Window "Overview"', 'Label "Docs: 2"', "Pressed 2 times"]
+
+[[test]]
+name = "a closed window opens again with the program's state"
+steps = [
+    { tap = 'Button "Overview"' },
+    { tap = 'Button "Press"' },
+    { tap = 'Button "Hide the overview"' },
+    { not = ['Window "Overview"'] },
+    { tap = 'Button "Overview"' },
+]
+expect = ['Window "Overview"', 'Label "Docs: 1"']
+
+[[test]]
+name = "a tab dragged out gets a window, and again another"
+steps = [
+    { drag = ['Tab "Docs"', "900,300"] },
+    { expect = ['Window "Docs"'] },
+    { drag = ['Tab "News"', "800,500"] },
+]
+expect = ['Window "Docs"', 'Window "News"']

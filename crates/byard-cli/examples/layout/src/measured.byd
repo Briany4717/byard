@@ -1,0 +1,35 @@
+// `on measure` tells a view the size it was laid out to, before anything is drawn.
+// It is for what is drawn from a number, like the columns of a chart in a `Canvas`:
+// boxes and text find their own room with `grow` and `Grid`.
+//
+// The size is known after the first layout, so it starts at nothing and the chart
+// waits for it.
+use kit as k
+
+View Measured() {
+    inject Theme as t
+    var wide = 0.0
+    var tall = 0.0
+
+    let bars = [0.46, 0.72, 0.58, 0.9, 0.64, 0.81, 0.39]
+    let step = wide / bars.len
+
+    Column #[gap: 12, align_self: stretch, grow: 1, justify: center] {
+        Column #[align_self: stretch, height: 260] {
+            on measure => {
+                wide = it.w
+                tall = it.h
+            }
+            when wide > 0.0 {
+                Canvas #[width: wide, height: tall, a11y_role: image, a11y_label: "Seven days"] {
+                    for i, share in bars {
+                        rect(x: i * step + 5.0, y: tall - share * tall, w: step - 10.0,
+                            h: share * tall, radius: 12,
+                            fill: share > 0.85 ? t.light4 : t.surface3)
+                    }
+                }
+            }
+        }
+        Text("{wide:.0} by {tall:.0} pixels") #[typo: t.note, color: t.ink200]
+    }
+}

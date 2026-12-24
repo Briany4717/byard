@@ -1,0 +1,48 @@
+// `key` says what a row is: the one with that name is the same row wherever the
+// list puts it, so its count goes along. Without it a row is its place, and the
+// counts would stay where they are while the names moved.
+use kit as k
+
+View Rows() {
+    inject Theme as t
+    var names = ["Ada", "Grace", "Linus"]
+    var guests = 1
+
+    Column #[gap: 18, align_self: stretch] {
+        Row #[gap: 8, justify: center] {
+            k.Action("Add on top", look: "lit", on_tap: {
+                names = names.insertAt(0, "Guest {guests}")
+                guests += 1
+            })
+            k.Action("Turn round", on_tap: { names = names.reverse() })
+        }
+        Column #[gap: 8, height: 280] {
+            for name in names.slice(0, 5) key name {
+                Counter(name, on_gone: { names = names.filter(other => other != name) })
+            }
+        }
+    }
+}
+
+private View Counter(name: Str, on_gone: Fn()) {
+    inject Theme as t
+    var count = 0
+
+    Row #[gap: 8, align: center, height: 48, p: (0, 6, 0, 18), radius: 24, bg: t.paper200] {
+        Text(name) #[typo: t.action, color: t.ink100, grow: 1]
+        k.Chip("{count}", on: count > 0, said: "{name}: {count}", on_tap: { count += 1 })
+        Box #[
+            width: 36,
+            height: 36,
+            radius: 18,
+            align: center,
+            justify: center,
+            a11y_role: button,
+            a11y_label: "Remove {name}",
+            tap => on_gone(),
+        ] {
+            on hover { bg: t.surface3 }
+            k.Icon("x", color: t.ink200, size: 16.0)
+        }
+    }
+}

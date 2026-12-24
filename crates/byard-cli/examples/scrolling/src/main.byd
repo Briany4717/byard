@@ -1,0 +1,38 @@
+// Scrolling: a list and a strip, pages that stop where they should, a list that
+// asks for more, and a header that folds.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/scrolling
+// or draw one part alone:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/scrolling --view Pages -o pages.png
+//
+// Each part is a view in a file of its own:
+//   lists.byd   `offset`, which reads the place and writes it
+//   pages.byd   `snap`, by page and by item
+//   ends.byd    `end_reached` and `pull_refresh`
+//   header.byd  `collapse_header` and `scroll_fraction`
+//
+// A list of thousands is in `examples/layout`.
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Scrolling",
+        parts: ["Lists", "Pages", "Ends", "Header"],
+        leads: ["Drag the list, or drag the line.",
+            "Let go anywhere: it stops on one.",
+            "Pull it down, or go to its end.",
+            "The subtitle fades as you scroll."],
+        bind part: part,
+        light: 3,
+    ) {
+        match part {
+            0 => { Lists() }
+            1 => { Pages() }
+            2 => { Ends() }
+            else => { Header() }
+        }
+    }
+}

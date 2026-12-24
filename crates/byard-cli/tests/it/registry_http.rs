@@ -421,19 +421,19 @@ fn a_requirement_nothing_meets_lists_what_is_published() {
 }
 
 /// The committed example, driven by the test server instead of the one its
-/// comment starts by hand: the real `brand` package published, served, and
-/// resolved by the example's own requirement.
+/// comment starts by hand: its real package published, served, and resolved by
+/// the example's own requirement.
 #[test]
-fn the_package_theme_http_example_resolves_and_checks() {
+fn the_example_over_http_resolves_and_checks() {
     let dir = scratch("example");
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/package_theme");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packages");
     let registry = dir.join("registry");
     let out = byard(
         &dir,
         &dir,
         &[
             "publish",
-            examples.join("brand").to_str().unwrap(),
+            examples.join("ui").to_str().unwrap(),
             "--registry",
             registry.to_str().unwrap(),
         ],
@@ -441,9 +441,9 @@ fn the_package_theme_http_example_resolves_and_checks() {
     assert!(out.status.success(), "{}", text(&out));
     let server = Server::serve(registry);
 
-    let app = dir.join("app_http");
+    let app = dir.join("over_http");
     for file in ["byard.toml", "main.byd"] {
-        let src = std::fs::read_to_string(examples.join("app_http").join(file)).unwrap();
+        let src = std::fs::read_to_string(examples.join("over_http").join(file)).unwrap();
         write(
             &app.join(file),
             &src.replace("http://127.0.0.1:8765", &server.url),
@@ -451,7 +451,7 @@ fn the_package_theme_http_example_resolves_and_checks() {
     }
     let out = byard(&app, &dir, &["get"]);
     assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(locked_version(&app, "brand"), "0.1.0");
+    assert_eq!(locked_version(&app, "ui"), "0.1.0");
     let out = byard(&app, &dir, &["check"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("0 errors"), "{}", text(&out));

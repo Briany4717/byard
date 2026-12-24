@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds ByardIcons.ttf, a tiny variable icon font for Byard's tests and the
-`icon_font` sample. It is not a design: it exists so the engine's icon-font
+`text` sample. It is not a design: it exists so the engine's icon-font
 paths (ligatures, variation axes, subsetting) can be tested without shipping a
 15 MB font. Run it with fontTools installed:
 
@@ -90,11 +90,18 @@ def draw(pts_list):
     return pen.glyph()
 
 
+def left(glyph):
+    """Where a glyph starts: the left side bearing its metrics must say, or a
+    renderer moves the outline until it starts where they do say."""
+    xs = [x for x, _ in glyph.coordinates]
+    return min(xs)
+
+
 def main(out):
     names = [".notdef", "space"] + [f"letter_{c}" if c != "_" else "underscore" for c in LETTERS] + list(ICONS)
     glyphs, metrics, variations = {}, {}, {}
     glyphs[".notdef"] = draw([rect(300, 300)])
-    metrics[".notdef"] = (UPM, 0)
+    metrics[".notdef"] = (UPM, left(glyphs[".notdef"]))
     glyphs["space"] = TTGlyphPen(None).glyph()
     metrics["space"] = (400, 0)
     letter = draw([rect(120, 120)])
@@ -102,12 +109,12 @@ def main(out):
     for c in LETTERS:
         g = f"letter_{c}" if c != "_" else "underscore"
         glyphs[g] = letter
-        metrics[g] = (500, 0)
+        metrics[g] = (500, left(letter))
         cmap[ord(c)] = g
     for name, pts in ICONS.items():
         outer, inner = contours(pts)
         glyphs[name] = draw([outer, inner])
-        metrics[name] = (UPM, 0)
+        metrics[name] = (UPM, left(glyphs[name]))
         # Deltas in contour order: outer points then the hole's points.
         # Closing the hole: from scale 0.6 to 0 moves a point by -(p - c).
         fill = [(0, 0)] * len(outer) + [(-round(x - CENTER[0]), -round(y - CENTER[1])) for x, y in inner]

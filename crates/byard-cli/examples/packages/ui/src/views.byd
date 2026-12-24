@@ -1,0 +1,46 @@
+View Card(label: Str) {
+    inject Theme as t
+
+    Column #[bg: t.surfaceContainer, radius: t.cornerLg, p: 20, gap: 4] {
+        Text(label) #[typo: t.title, color: t.onSurface]
+        Caption("A private view of the package")
+    }
+}
+
+// `Card` uses it, and an app that writes `u.Caption(…)` is told it is private to `ui`.
+private View Caption(text: Str) {
+    inject Theme as t
+
+    Text(text) #[size: 13, color: t.onSurfaceVariant]
+}
+
+// It names the package's own font, which works in any app that depends on it.
+View Badge(label: Str) {
+    inject Theme as t
+
+    Box #[bg: t.primaryContainer, radius: 12, p: (6, 12)] {
+        Text(label) #[font: "ui/Display", size: 13, weight: medium, color: t.onPrimaryContainer]
+    }
+}
+
+// A button and how many times it was pressed.
+View Counter(label: Str) {
+    inject Theme as t
+    var n = 0
+
+    Row #[gap: 14, align: center] {
+        ui.Button(label, on_tap: { n += 1 })
+        Text("{label}: {n}") #[size: 15, color: t.onSurface]
+    }
+}
+
+// A switch, named by the text beside it as a screen reader reads it.
+View Setting(label: Str) {
+    inject Theme as t
+    var on = false
+
+    Row #[gap: 14, align: center] {
+        Toggle #[bind: on, width: 52, height: 30]
+        Text(label) #[size: 16, color: t.onSurface]
+    }
+}

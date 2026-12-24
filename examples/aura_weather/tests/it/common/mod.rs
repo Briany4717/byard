@@ -15,8 +15,8 @@ use byard_core::frame::RenderFrame;
 use byard_core::platform::{EventKind, InputEvent, InputPayload};
 use byard_core::relay::Relay;
 
-pub const W: f32 = 440.0;
-pub const H: f32 = 852.0;
+pub const W: f32 = 1280.0;
+pub const H: f32 = 720.0;
 
 /// A local server that answers each request from the first route whose key
 /// its request line contains, and keeps the request lines it saw.
@@ -341,23 +341,6 @@ impl App {
         self.settle();
     }
 
-    /// Every solid box as painted, `[x, y, w, h]`: where layout put it plus
-    /// the paint transform an anchored overlay is moved by.
-    pub fn boxes(&self) -> Vec<[f32; 4]> {
-        self.frame
-            .instances()
-            .iter()
-            .map(|b| {
-                [
-                    b.rect[0] + b.transform.translate[0],
-                    b.rect[1] + b.transform.translate[1],
-                    b.rect[2],
-                    b.rect[3],
-                ]
-            })
-            .collect()
-    }
-
     /// Resizes the window and lets the layout settle.
     pub fn resize(&mut self, width: f32) {
         self.width = width;
@@ -427,33 +410,38 @@ impl App {
         self.frame.texts().iter().any(|t| t.text == text)
     }
 
-    /// Taps the last text drawn as `label`, wherever the layout put it. The
-    /// tab bar is drawn after the screen, so a tab wins over a screen text
-    /// with the same words.
+    /// Taps the first text drawn as `label`, wherever the layout put it. The
+    /// bar is drawn before the screen, so a screen's name wins over a text in
+    /// one with the same words.
     pub fn tap(&mut self, label: &str) {
         let line = self
             .frame
             .texts()
             .iter()
-            .rev()
             .find(|t| t.text == label)
             .unwrap_or_else(|| panic!("a text {label}: {:?}", self.texts()));
-        let pos = (line.x + 4.0, line.y + line.font_size * 0.5);
-        let at = |kind, t| InputEvent {
-            surface: byard_core::SurfaceId::MAIN,
-            kind,
-            pos,
-            delta: (0.0, 0.0),
-            payload: None,
-            time_ms: t,
-            mods: byard_core::KeyModifiers::default(),
-            ..byard_core::InputEvent::default()
-        };
-        let t = u64::from(self.now);
-        self.step(&[
-            at(EventKind::PointerDown, t),
-            at(EventKind::PointerUp, t + 8),
-        ]);
-        self.settle();
+        self.tap_at((line.x + 4.0, line.y + line.font_size * 0.5));
+    }
+
+    /// Where the element a reader calls `name` is, `[x, y, width, height]`. A
+    /// frame is drawn to look for it.
+    pub fn named(&mut self, name: &str) -> [f32; 4] {
+        self.frame.clear();
+        self.frame.set_access_wanted(true);
+        self.interp
+            .render(&self.tree, &mut self.frame, self.width, H);
+        self.frame.set_access_wanted(false);
+        self.frame
+            .access()
+            .and_then(|tree| {
+                tree.nodes
+                    .iter()
+                    .find(|n| n.name.as_deref() == Some(name))
+                    .map(|n| n.bounds)
+            })
+            .map_or_else(
+                || panic!("an element named {name:?}"),
+                |b| [b.x, b.y, b.width, b.height],
+            )
     }
 }

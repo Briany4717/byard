@@ -1,0 +1,39 @@
+// Drawing: the shapes of a `Canvas`, charts made from data, filled and stroked
+// paths, and shapes that melt into each other.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/drawing
+// or draw one part alone:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/drawing --view Shapes -o shapes.png
+//
+// Each part is a view in a file of its own:
+//   shapes.byd  arcs, lines, a rectangle, a curve and text, all driven by a value
+//   charts.byd  an area and bars from a list, with `for` and `when` in the canvas
+//   paths.byd   a path from its commands or from an SVG string, holes, and a clip
+//   fusion.byd  `fuse`, where near shapes grow a bridge
+//
+// Shapes that turn into each other are in `examples/shape_morph`, and the colours
+// of a line in `examples/colour`.
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Drawing",
+        parts: ["Shapes", "Charts", "Paths", "Fusion"],
+        leads: ["Drag the line past 80.",
+            "Press the button for another week.",
+            "Press the clip and its mask changes.",
+            "Drag the line to melt them more or less."],
+        bind part: part,
+        light: 2,
+    ) {
+        match part {
+            0 => { Shapes() }
+            1 => { Charts() }
+            2 => { Paths() }
+            else => { Fusion() }
+        }
+    }
+}

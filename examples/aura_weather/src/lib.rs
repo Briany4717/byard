@@ -3,9 +3,9 @@
 //! Every screen is `byld`. The one thing that is not is the map: an element
 //! of the app's own, with the app's own shader, in [`map`].
 //!
-//! The app is the project in this directory: `byard.toml` declares the theme,
-//! its two typefaces and the type scale, and every `.byd` under `src/` is part
-//! of the program. `App::new` reads it exactly as `byard dev` does.
+//! The app is the project in this directory: `byard.toml` names the hosts it asks
+//! and the kit its look comes from, and every `.byd` under `src/` is part of the
+//! program. `App::new` reads it exactly as `byard dev` does.
 
 pub mod map;
 
@@ -26,7 +26,6 @@ pub fn app(tiles: &str) -> byard::App {
 pub fn app_at(project: impl AsRef<std::path::Path>, tiles: &str) -> byard::App {
     byard::App::new(project)
         .title("Aura Weather")
-        .size(440, 880)
         .shader::<map::MapTiles>()
         .native_view::<map::Map>()
         .provide(map::Tiles::at(tiles))

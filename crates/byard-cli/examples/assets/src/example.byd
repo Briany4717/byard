@@ -3,36 +3,74 @@
 // example inside. `light` is which of the five lights it is lit by, from 1 to 5:
 // azure, green, amber, coral and violet.
 //
-// From 760 px wide the words go to the left and the stage takes the rest.
-View Example(title: Str, lead: Str, light: Int = 1, foot: Slot = none, content) {
-    inject Theme as t
+// From 760 px wide, as a window opens, the words go to the left and the stage takes
+// the rest. `widest` is as wide as what is on the stage gets there, for what would
+// be too long to read from side to side.
+View Example(
+    title: Str,
+    lead: Str,
+    light: Int = 1,
+    widest: Float = 0.0,
+    foot: Slot = none,
+    content,
+) {
+    Light(light: light) {
+        Frame(title: title, lead: lead, widest: widest, foot: foot) { content }
+    }
+}
 
-    let own = [t.light1, t.light2, t.light3, t.light4, t.light5][light - 1]
-    let halo = [t.halo1, t.halo2, t.halo3, t.halo4, t.halo5][light - 1]
-    let pure = [t.pure1, t.pure2, t.pure3, t.pure4, t.pure5][light - 1]
-    let main = [t.main1, t.main2, t.main3, t.main4, t.main5][light - 1]
+// The same window for several examples of one subject, one at a time: `parts` are
+// their names and `leads` what to try in each. `part` is the one on the stage,
+// which the example shows with a `match`.
+View Tour(
+    title: Str,
+    parts: List<Str>,
+    leads: List<Str>,
+    bind part: Int,
+    light: Int = 1,
+    foot: Slot = none,
+    content,
+) {
+    Light(light: light) {
+        Frame(
+            title: title,
+            lead: leads[part],
+            widest: 600.0,
+            foot: foot,
+            side: { Parts(names: parts, bind picked: part) },
+        ) {
+            content
+        }
+    }
+}
+
+private View Parts(names: List<Str>, bind picked: Int) {
+    Row #[wrap: true, gap: 8, row_gap: 8, mt: 10, a11y_role: group, a11y_label: "Parts"] {
+        for i, name in names { Chip(name, on: i == picked, on_tap: { picked = i }) }
+    }
+}
+
+private View Frame(
+    title: Str,
+    lead: Str,
+    widest: Float,
+    foot: Slot = none,
+    side: Slot = none,
+    content,
+) {
+    inject Theme as t
+    inject Lamp as l
+
     let wide = window.width >= 760
-    provide Lamp(
-        own: own,
-        halo: halo,
-        lit: [t.lit1, t.lit2, t.lit3, t.lit4, t.lit5][light - 1],
-        tone: [t.tone1, t.tone2, t.tone3, t.tone4, t.tone5][light - 1],
-        text: [t.glowText1, t.glowText2, t.glowText3, t.glowText4, t.glowText5][light - 1],
-        pure: pure,
-        main: main,
-    )
+    // The stage is what the margins, the words and the gap leave of the window.
+    let room = window.width - 344
+    let edge = wide && widest > 0 && room > widest + 48 ? (room - widest) / 2 : 24.0
 
     ZStack #[bg: t.paper100, grow: 1] {
-        // The theme's light, falling from the top left.
-        Box #[
-            align_self: stretch,
-            grow: 1,
-            interactive: false,
-            gradient: (kind: radial, center: (0.12, 0.0), radius: 1.17, from: halo.alpha(0.3),
-                mid: halo.alpha(0.09), mid_pos: 0.48, to: halo.alpha(0.0)),
-        ]
+        Fall()
         Grid #[
             grow: 1,
+            min_width: 0,
             align_self: stretch,
             p: 24,
             row_gap: 20,
@@ -52,51 +90,25 @@ View Example(title: Str, lead: Str, light: Int = 1, foot: Slot = none, content) 
                     a11y_role: heading,
                 ]
                 Text(lead) #[typo: t.lead, color: t.ink200]
+                when side != none { side }
             }
             Column #[
                 col: wide ? 2 : 1,
                 row: wide ? 1 : 3,
                 row_span: wide ? 3 : 1,
+                // Never wider than its column, whatever is on it.
+                min_width: 0,
                 radius: 30,
                 smooth: 0.125,
                 bg: t.paper000.alpha(0.86),
-                light: pure,
+                light: l.pure,
                 light_look: clear,
                 hand_light: true,
             ] {
-                Column #[grow: 1, p: 24, align: center, justify: center] { content }
+                Column #[grow: 1, p: (24, edge), align: center, justify: center] { content }
                 when foot != none {
                     Row #[justify: center, gap: 8, p: (0, 16, 24, 16)] { foot }
                 }
-            }
-        }
-    }
-}
-
-// Light or dark: a circle, half full.
-private View SchemeButton() {
-    inject Theme as t
-
-    Box #[
-        width: 44,
-        height: 44,
-        radius: 22,
-        bg: t.paper200,
-        hand_light: true,
-        align: center,
-        justify: center,
-        a11y_role: button,
-        a11y_label: "Light or dark",
-        tap => t.toggle(),
-    ] {
-        on hover { bg: t.surface3 }
-        Canvas #[width: 16, height: 16] {
-            circle(cx: 8, cy: 8, r: 6.5, stroke: t.ink200, stroke_width: 1.5)
-            path(fill: t.ink200) {
-                move(8, 1.5)
-                cubic(11.6, 1.5, 14.5, 4.4, 14.5, 8)
-                cubic(14.5, 11.6, 11.6, 14.5, 8, 14.5)
-                close()
             }
         }
     }

@@ -1,0 +1,39 @@
+// A form checks itself with plain values: each error is a `let` that is empty
+// while the field is right. `k.Field` shows it under the field and says it to a
+// screen reader with the field, so nothing here is only a colour.
+//
+// The email's error waits until something is written or Send is pressed: nobody
+// is told off for a field they have not reached.
+use kit as k
+
+View Checked() {
+    inject Theme as t
+    var name = "Ada"
+    var email = ""
+    var tried = false
+    var sent = 0
+
+    let nameError = name.trim().len == 0 ? "Write a name" : ""
+    let emailError = (tried || email.len > 0) && !email.contains("@")
+        ? "Add the @ and what follows it"
+        : ""
+    let ready = name.trim().len > 0 && email.contains("@")
+
+    Column #[gap: 16, align_self: stretch] {
+        k.Field(label: "Name", bind text: name, error: nameError)
+        k.Field(
+            label: "Email",
+            bind text: email,
+            placeholder: "you@example.com",
+            error: emailError,
+            hint: "Only to send the receipt",
+        )
+        Row #[gap: 12, align: center] {
+            k.Action("Send", look: "lit", on_tap: {
+                tried = true
+                if ready { sent += 1 }
+            })
+            Text(sent == 0 ? "" : "Sent {sent}") #[typo: t.note, color: t.ink200]
+        }
+    }
+}

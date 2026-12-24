@@ -1,0 +1,44 @@
+// A window to change while it runs, and to break on purpose.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/dev_loop
+//
+// What to try:
+//   1. Change a word or a colour here and save. It is in the window at once, and the
+//      count stays where it was: a reload keeps the state.
+//   2. Open `src/icon.svg`, change its path, and save. The icon is drawn again in its
+//      place, at any size, with no restart.
+//   3. Delete a brace and save. The window stays behind the error, blurred and dark, so
+//      you see where you were and cannot read it. Put the brace back and it is as it
+//      was. `byard check` says the same in the terminal, and `--short` in one line.
+//   4. Hold "Hold me", and meanwhile delete a `Text` and save. The line at the bottom of
+//      the terminal says `↻ pending`: the tree is not changed under a finger that is
+//      pressing it. Let go and it is.
+//   5. `byard build` puts the icons a program uses in one picture. Here there are three
+//      on the window and two in it, since `icon.svg` is there twice, and `unused.svg`,
+//      which nobody names, is not. See `.byard/generated/vector_atlas.rs`.
+use kit as k
+
+View Main() {
+    inject Theme as t
+    var held = 0
+
+    k.Example(title: "The dev loop", lead: "Change this file, or break it, and save.", light: 4) {
+        Column #[gap: 28, align: center] {
+            Row #[gap: 24, align: center] {
+                VectorIcon("src/icon.svg") #[size: 112, color: t.light4]
+                Column #[gap: 16, align: center] {
+                    VectorIcon("src/plus.svg") #[size: 40, color: t.ink100]
+                    VectorIcon("src/icon.svg") #[size: 32, color: t.ink200]
+                }
+            }
+            Row #[gap: 8] {
+                for colour in [t.light1, t.light2, t.light3, t.light4, t.light5] {
+                    Box #[width: 40, height: 40, radius: 14, bg: colour]
+                }
+            }
+            k.Action("Hold me", look: "lit", on_tap: { held += 1 })
+            Text(held == 1 ? "Held once" : "Held {held} times") #[typo: t.lead, color: t.ink200]
+        }
+    }
+}

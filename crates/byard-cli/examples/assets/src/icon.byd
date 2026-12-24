@@ -2,6 +2,8 @@
 // round ends. `size` is the side they are drawn at.
 View Icon(name: Str, color: Color, size: Float = 20.0) {
     let k = size / 20.0
+    // Which way an arrow points.
+    let d = name == "back" ? -1.0 : 1.0
 
     Canvas #[width: size, height: size, a11y_hidden: true] {
         when name == "plus" || name == "minus" {
@@ -25,6 +27,44 @@ View Icon(name: Str, color: Color, size: Float = 20.0) {
                 stroke_width: 1.8 * k,
                 cap: round,
             )
+        }
+        when name == "back" || name == "forward" {
+            path(stroke: color, stroke_width: 1.8 * k, cap: round, join: round) {
+                move((10 - 2.5 * d) * k, 4.5 * k)
+                line((10 + 3 * d) * k, 10 * k)
+                line((10 - 2.5 * d) * k, 15.5 * k)
+            }
+        }
+        when name == "reload" {
+            arc(
+                cx: 10 * k,
+                cy: 10 * k,
+                r: 6.2 * k,
+                start: -38,
+                sweep: 285,
+                stroke: color,
+                stroke_width: 1.8 * k,
+                cap: round,
+            )
+            path(stroke: color, stroke_width: 1.8 * k, cap: round, join: round) {
+                move(15.4 * k, 2.4 * k)
+                line(15.4 * k, 6.2 * k)
+                line(11.6 * k, 6.2 * k)
+            }
+        }
+        when name == "more" {
+            for i in 0..3 { circle(cx: (4.5 + i * 5.5) * k, cy: 10 * k, r: 1.5 * k, fill: color) }
+        }
+        when name == "play" {
+            path(fill: color, stroke: color, stroke_width: 1.8 * k, join: round) {
+                move(6.5 * k, 4.5 * k)
+                line(15 * k, 10 * k)
+                line(6.5 * k, 15.5 * k)
+                close()
+            }
+        }
+        when name == "stop" {
+            rect(x: 5 * k, y: 5 * k, w: 10 * k, h: 10 * k, radius: 2.5 * k, fill: color)
         }
         when name == "x" {
             line(

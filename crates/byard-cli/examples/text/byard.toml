@@ -1,0 +1,27 @@
+[project]
+name = "text"
+entry = "src/main.byd"
+
+[dependencies]
+kit = { path = "../assets" }
+
+# A family declared here is loaded once and used by both the layout, which
+# measures with it, and the GPU, which draws it (RFC-0034). The name on the left
+# is the one `font:` takes; the face's own name is read from the file.
+#
+# `icons = true` declares an icon font (RFC-0054): its glyphs are ligature names,
+# `Text("favorite")` draws the heart, and `byard bundle` keeps only the glyphs for
+# the names this program writes.
+[assets.fonts]
+grotesk = "../assets/fonts/SpaceGrotesk-Variable.ttf"
+manrope = "../assets/fonts/Manrope-Variable.ttf"
+symbols = { path = "../assets/fonts/ByardIcons.ttf", icons = true }
+
+# A step of the scale can name a family: a screen says `typo: poster` and gets the
+# face, the size and the weight together.
+[theme]
+extends = "kit"
+
+[theme.typography]
+poster = { size = 44, line_height = 48, family = "grotesk", weight = "bold" }
+letter = { size = 16, line_height = 26, family = "manrope" }

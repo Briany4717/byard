@@ -24,7 +24,7 @@ View Selector(names: List<Str>, picked: Int, label: Str, on_pick: Fn(Int)) {
             light_reach: (w * 0.64 * part, 55),
             hand_light: true,
         ]
-        Grid #[columns: "repeat({count}, 1fr)", height: 46] {
+        Grid #[columns: "repeat({count}, 1fr)", height: 46, align_self: stretch, grow: 1] {
             for name in names {
                 Part(name, on: names[picked] == name, on_tap: { on_pick(names.indexOf(name)) })
             }

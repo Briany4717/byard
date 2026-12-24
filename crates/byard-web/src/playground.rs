@@ -4,6 +4,7 @@
 //! `byard build --web` would write, so there is one way to run a program and
 //! what the page says of a mistake is what the command says.
 
+#[cfg(target_family = "wasm")]
 use std::sync::Arc;
 
 use byard_compiler::check::check_program;

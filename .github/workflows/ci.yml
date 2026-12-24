@@ -770,7 +770,7 @@ jobs:
       - name: test (in Chrome)
         env:
           CHROME_FLAGS: --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader --use-angle=swiftshader --enable-unsafe-swiftshader
-        run: SITE="$RUNNER_TEMP/site" PLAYGROUND="$RUNNER_TEMP/playground" node --test crates/byard-web/tests/browser/
+        run: SITE="$RUNNER_TEMP/site" PLAYGROUND="$RUNNER_TEMP/playground" node --test crates/byard-web/tests/browser/*.test.mjs
 
   ci:
     name: CI

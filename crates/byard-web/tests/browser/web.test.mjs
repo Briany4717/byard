@@ -1,7 +1,7 @@
 // A program in a real browser: `byard build --web` on `app/`, served on
 // localhost and driven as a person would.
 //
-//   cargo build -p byard-cli && node --test crates/byard-web/tests/browser/
+//   cargo build -p byard-cli && node --test crates/byard-web/tests/browser/*.test.mjs
 //
 // `BYARD` names another CLI, `SITE` a site that is built already, `CHROME`
 // another browser and `CHROME_FLAGS` what it is started with: on Linux with no

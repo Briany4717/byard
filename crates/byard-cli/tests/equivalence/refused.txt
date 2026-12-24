@@ -163,6 +163,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/learn/building.md#name-your-looks
     docs/guide/src/motion.md#named-motion
     docs/guide/src/state.md#sharing-state-between-views
+    docs/guide/src/theming.md#colours-chosen-while-the-app-runs
     docs/guide/src/theming.md#theming
     examples/aura_weather
     examples/controller_demo

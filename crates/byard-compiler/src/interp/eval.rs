@@ -83,6 +83,7 @@ mod states;
 mod surfaces;
 mod text_field;
 mod text_size;
+mod theme_look;
 mod typography;
 mod wiring;
 
@@ -772,6 +773,14 @@ pub struct Interpreter {
     /// The scheme the mix is currently heading towards, so a flip is noticed
     /// in the tick it happens in.
     theme_mix_dark: Option<bool>,
+    /// Whether a window was drawn in the theme, so that a change of its colours
+    /// is seen.
+    theme_shown: bool,
+    /// The signals behind `theme.lightColors` and `theme.darkColors`, the maps
+    /// a program puts over the theme's own colours (RFC-0086).
+    theme_colors: Option<[SignalId; 2]>,
+    /// What the tokens read of them, shared with every binding made from one.
+    theme_painted: std::rc::Rc<std::cell::RefCell<theme_look::Painted>>,
     /// Parameterized `fn` definitions (`fn f(params) => body`) *and*
     /// callback-prop bindings (RFC-0019): stored as `(param names, body expr,
     /// is_callback, captured names)` and indexed by `AstId`. Both share the
@@ -1459,6 +1468,11 @@ pub struct Interpreter {
     /// The signal behind `window.reduced_motion`, `None` until a program reads
     /// it. One for every window: the setting is the system's.
     reduced_motion_signal: Option<SignalId>,
+    /// Whether the system's appearance is dark, whatever the theme follows.
+    system_dark: bool,
+    /// The signal behind `window.system_dark`, `None` until a program reads
+    /// it.
+    system_dark_signal: Option<SignalId>,
     /// Where each `Window` is written, by source span: its view and its place
     /// among that view's windows (RFC-0068 §2, identity). Rebuilt by
     /// `load_views`, so a reload reads the new program's.
@@ -2764,9 +2778,6 @@ impl Interpreter {
         // is `Arc`-shared, so carrying all of it is a pointer clone and the
         // render thread skips what it already holds.
         frame.set_fonts(self.fonts.clone());
-        if let Some(ground) = self.window_ground() {
-            frame.set_ground(ground);
-        }
 
         // RFC-0042: reads the frame's flag once. Every accessibility hook in
         // the walk below starts with the plain `bool` this leaves behind.
@@ -2918,10 +2929,16 @@ impl Interpreter {
         // would otherwise read stale (false/empty) for a frame. Re-pull and
         // re-reconcile until nothing new mounts. Bounded by the reconcile depth
         // guard, so a runaway recursion still terminates (with a diagnostic).
-        let structure_changed = match &shared {
-            Some(shared) => shared.structure_changed,
-            None => self.settle_structure(tree),
+        let structure_changed = if let Some(shared) = &shared {
+            shared.structure_changed
+        } else {
+            let settled = self.settle_structure(tree);
+            self.begin_look();
+            settled
         };
+        if let Some(ground) = self.window_ground() {
+            frame.set_ground(ground);
+        }
         // Phase B is read-only over the pools: take them out so `&mut self`
         // (atlas, router, …) stays free while build/paint borrow them.
         let (for_pools, when_pools, nav_pools) = if shared.is_some() {

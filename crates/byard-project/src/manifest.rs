@@ -7,7 +7,7 @@
 //! a reproducibility hazard).
 
 use byard_compiler::edition::Edition;
-use byard_compiler::interp::theme::{DeclaredFont, FontWeight, Theme, TypoToken};
+use byard_compiler::interp::theme::{DeclaredFont, FontWeight, Theme, TypoToken, parse_hex};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1751,7 +1751,7 @@ fn apply_theme_table(
     if let Some(v) = theme_tbl.get("seed") {
         let rgb = match v {
             toml::Value::Table(t) => seed_from_image(t, root)?,
-            _ => v.as_str().and_then(parse_hex_color).ok_or_else(|| {
+            _ => v.as_str().and_then(parse_hex).ok_or_else(|| {
                 "byard.toml: [theme] `seed` must be a hex colour string, like \
                  `seed = \"#6750A4\"`, or an image, like `seed = { image = \"brand.png\" }`"
                     .to_string()
@@ -1775,7 +1775,7 @@ fn apply_theme_table(
                 let hex = value.as_str().ok_or_else(|| {
                     format!("byard.toml: theme color `{scheme}.{token}` must be a string like \"#6750A4\"")
                 })?;
-                let rgb = parse_hex_color(hex).ok_or_else(|| {
+                let rgb = parse_hex(hex).ok_or_else(|| {
                     format!("byard.toml: theme color `{scheme}.{token} = {hex:?}` is not a valid `#RRGGBB` / `#RGB` hex color")
                 })?;
                 theme.set_color(scheme, token, rgb);
@@ -2128,19 +2128,6 @@ fn as_number(value: &toml::Value) -> Option<f64> {
         .or_else(|| value.as_integer().map(|i| i as f64))
 }
 
-/// Parses a CSS-style hex color (`#RRGGBB` or `#RGB`, `#` optional) to a packed
-/// `0x00RRGGBB` `i64`. Returns `None` for any malformed input.
-fn parse_hex_color(s: &str) -> Option<i64> {
-    let h = s.strip_prefix('#').unwrap_or(s);
-    let expanded = match h.len() {
-        // `#RGB` shorthand → duplicate each nibble.
-        3 => h.chars().flat_map(|c| [c, c]).collect::<String>(),
-        6 => h.to_string(),
-        _ => return None,
-    };
-    i64::from_str_radix(&expanded, 16).ok()
-}
-
 /// Parses a `[dependencies]` table (RFC-0008 Pillar C). Every malformed entry
 /// is an **error**, this table is never warn-and-ignore. `manifest` is the
 /// file `deps` was read from, which an error names.
@@ -2432,15 +2419,6 @@ mod tests {
             "the project wins"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn hex_colors_parse_full_and_shorthand() {
-        assert_eq!(parse_hex_color("#6750A4"), Some(0x0067_50A4));
-        assert_eq!(parse_hex_color("6750A4"), Some(0x0067_50A4));
-        assert_eq!(parse_hex_color("#FFF"), Some(0x00FF_FFFF));
-        assert_eq!(parse_hex_color("#12"), None);
-        assert_eq!(parse_hex_color("#GGGGGG"), None);
     }
 
     #[test]

@@ -610,3 +610,44 @@ fn lines_on_a_text_is_an_unknown_attribute() {
     let said: Vec<&str> = interp.errors().iter().map(CompileError::kind).collect();
     assert_eq!(said, ["UnknownAttribute"], "{said:?}");
 }
+
+// ── what a program puts over its theme's colours (RFC-0086) ─────────────
+
+#[test]
+fn what_is_put_over_a_scheme_is_a_map_by_name() {
+    let of = |value: &str| {
+        kinds(&format!(
+            "View Main() {{
+                 inject Theme as t
+                 Text(\"x\") #[tap => t.darkColors = {value}]
+             }}"
+        ))
+    };
+    for right in ["[\"ink\": \"#FFF\"]", "[\"ink\": 0x112233]", "[:]"] {
+        assert_eq!(of(right), Vec::<String>::new(), "{right}");
+    }
+    for wrong in ["3", "\"#FFF\"", "[1: \"#FFF\"]", "[\"#FFF\"]"] {
+        assert_eq!(of(wrong), ["TypeMismatch"], "{wrong}");
+    }
+}
+
+// ── a map with nothing in it ─────────────────────────────────────────────
+
+#[test]
+fn a_map_is_emptied_as_a_list_is() {
+    assert_eq!(
+        kinds(
+            "View Main() {
+                 var ages: Map<Str, Int> = [\"ada\": 36]
+                 var names: List<Str> = [\"ada\"]
+                 Text(\"{ages.len} {names.len}\") #[tap => { ages = [:] names = [] }]
+             }"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        kinds("View Main() { var ages = [:] Text(\"{ages.len}\") }"),
+        ["CannotInfer"],
+        "with no type written there is nothing to tell it by"
+    );
+}

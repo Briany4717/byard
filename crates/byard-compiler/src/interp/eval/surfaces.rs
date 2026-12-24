@@ -999,6 +999,7 @@ impl Interpreter {
             }
             self.settle_structure(tree);
         }
+        self.begin_look();
 
         let for_pools = std::mem::take(&mut self.for_pools);
         let when_pools = std::mem::take(&mut self.when_pools);

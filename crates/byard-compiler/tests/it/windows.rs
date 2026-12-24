@@ -48,7 +48,17 @@ impl Windows {
     }
 
     fn of(views: Vec<byard_compiler::parser::ast::ViewDecl>) -> Self {
+        Self::themed(views, None)
+    }
+
+    fn themed(
+        views: Vec<byard_compiler::parser::ast::ViewDecl>,
+        theme: Option<byard_compiler::interp::theme::Theme>,
+    ) -> Self {
         let mut interp = Interpreter::new();
+        if let Some(theme) = theme {
+            interp.set_theme(theme);
+        }
         interp.enable_surfaces();
         interp.load_views(&views);
         let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
@@ -1289,4 +1299,45 @@ View Main() {{
         .wait_for_background_work(std::time::Duration::from_secs(30));
     w.settle();
     assert!(shown(&w, "A") && shown(&w, "B"));
+}
+
+/// What a program says of its colours before it has a window is what the
+/// window opens in: a theme read from a file does not fade in from another.
+#[test]
+fn a_window_opens_in_the_colours_there_are() {
+    let parsed = parse(
+        "View Main() {
+             inject Theme as t
+             var open = false
+             on mount => {
+                 t.dark = true
+                 t.darkColors = [\"primary\": \"#FF0000\"]
+                 open = true
+             }
+             when open {
+                 Window #[title: \"one\", width: 200, height: 100] {
+                     Box #[grow: 1, align_self: stretch, bg: t.primary, tap => {
+                         t.darkColors = [\"primary\": \"#0000FF\"]
+                     }] {}
+                 }
+             }
+         }",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut theme = byard_compiler::interp::theme::Theme::byard_base();
+    theme.transition_ms = 300;
+    let mut w = Windows::themed(parsed.views, Some(theme));
+    let colour = |w: &Windows| {
+        let frame = w.frame("one");
+        frame.instances().last().unwrap().color
+    };
+    let red = colour(&w);
+    assert!(red[0] > 0.99 && red[1] + red[2] < 0.01, "{red:?}");
+    // From then on a change is seen, and fades.
+    w.tap("one", 20.0, 20.0);
+    let fading = colour(&w);
+    assert!(
+        fading[0] > 0.01 && fading[2] > 0.0 && fading[2] < 0.99,
+        "{fading:?}"
+    );
 }

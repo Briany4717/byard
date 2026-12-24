@@ -8,7 +8,6 @@
 //! pure evaluation used to seed a `var` or an action operand, and the
 //! lowering of an action: a mutation, a bare expression, or a callback body.
 
-use super::animation::mix_hex_oklab;
 use super::fault::Faults;
 use super::{CURRENT_PAYLOAD, IN_ARM, Interpreter, LAMBDA_ARGS, Lowered, RETURNING, SHAPE_FAILURE};
 use crate::diagnostics::{CompileError, Span};
@@ -1099,7 +1098,7 @@ impl Interpreter {
             // `u.score = 10` is `u = { ..u, score: 10 }`.
             Expr::Assign { target, .. } | Expr::Postfix { target, .. }
                 if matches!(**target, Expr::Member { .. } | Expr::Index { .. })
-                    && self.resolve_theme_scheme_target(target).is_none()
+                    && self.resolve_theme_target(target).is_none()
                     && expr.field_write().is_some() =>
             {
                 match expr.field_write() {
@@ -1405,6 +1404,10 @@ impl Interpreter {
                     let reduced = self.reduced_motion_signal();
                     return Box::new(move |ctx| ctx.read_signal(reduced));
                 }
+                if self.is_window_field(expr, "system_dark", payload_name) {
+                    let dark = self.system_dark_signal();
+                    return Box::new(move |ctx| ctx.read_signal(dark));
+                }
                 if self.is_window_field(expr, "safe_insets", payload_name) {
                     let [top, left, bottom, right] = self.safe_inset_signals();
                     return Box::new(move |ctx| {
@@ -1566,6 +1569,16 @@ impl Interpreter {
         }
         let signal = self.ctx.create_signal(Value::Bool(self.reduced_motion));
         self.reduced_motion_signal = Some(signal);
+        signal
+    }
+
+    /// The signal `window.system_dark` reads, made on the first read.
+    fn system_dark_signal(&mut self) -> SignalId {
+        if let Some(signal) = self.system_dark_signal {
+            return signal;
+        }
+        let signal = self.ctx.create_signal(Value::Bool(self.system_dark));
+        self.system_dark_signal = Some(signal);
         signal
     }
 
@@ -1758,39 +1771,27 @@ impl Interpreter {
             }));
         }
 
-        // Color tokens differ per scheme → capture both resolved values.
-        let light = self.theme.color(f, false);
-        let dark = self.theme.color(f, true);
-        if light.is_some() || dark.is_some() {
+        if let ("lightColors" | "darkColors", Some([light, dark])) = (f, self.theme_colors) {
+            let put = if f == "darkColors" { dark } else { light };
+            return Some(Box::new(move |ctx| ctx.read_signal(put)));
+        }
+
+        // Color tokens differ per scheme → capture both declared values.
+        let own = self.declared_color(f);
+        if own.iter().any(Option::is_some) {
             let mix_sig = self.theme_mix;
+            let painted = std::rc::Rc::clone(&self.theme_painted);
+            let token = Symbol::intern(f);
             return Some(Box::new(move |ctx| {
-                let is_dark = ctx.read_signal(sig).as_bool().unwrap_or(false);
-                let (current, previous) = if is_dark {
-                    (dark.or(light), light.or(dark))
-                } else {
-                    (light.or(dark), dark.or(light))
-                };
-                let current = current.unwrap_or(0);
-                // RFC-0016 animated token transitions: while a flip is under
-                // way the token reads a blend from the scheme it is leaving.
-                // At rest (`mix == 1`) it returns exactly the value it always
-                // did, not a blend that happens to land on it, so a theme with
-                // no transition is byte-identical to one written before this.
+                let dark = ctx.read_signal(sig).as_bool().unwrap_or(false);
+                // RFC-0016 animated token transitions: while a fade is under
+                // way the token reads a blend from the look it is leaving.
                 #[allow(clippy::cast_possible_truncation)]
                 let mix = match mix_sig.map(|m| ctx.read_signal(m)) {
                     Some(Value::Float(m)) => m as f32,
                     _ => 1.0,
                 };
-                if mix >= 1.0 {
-                    return Value::Int(current);
-                }
-                // Smoothstep, which is symmetric about one half: reversing a
-                // flip half way through replaces `mix` with `1 - mix`, and the
-                // eased value is continuous across that, so a second tap never
-                // jumps.
-                let t = mix.clamp(0.0, 1.0);
-                let eased = t * t * (3.0 - 2.0 * t);
-                Value::Int(mix_hex_oklab(previous.unwrap_or(current), current, eased))
+                Value::Int(painted.borrow().color(&token, own, dark, mix).unwrap_or(0))
             }));
         }
 
@@ -3846,7 +3847,7 @@ impl Interpreter {
                 return Ok(Value::Unit);
             }
             if matches!(**target, Expr::Member { .. } | Expr::Index { .. })
-                && self.resolve_theme_scheme_target(target).is_none()
+                && self.resolve_theme_target(target).is_none()
             {
                 if let Some(whole) = expr.field_write() {
                     return self.eval_action(&whole);
@@ -4036,8 +4037,9 @@ impl Interpreter {
             }
         }
         // `theme.dark = …` writes the reactive scheme signal (RFC-0022 §1), so a
-        // scheme flip drives Mark-and-Pull across every token reference.
-        if let Some(sig) = self.resolve_theme_scheme_target(target) {
+        // scheme flip drives Mark-and-Pull across every token reference, and
+        // `theme.darkColors = …` the colours over it (RFC-0086).
+        if let Some(sig) = self.resolve_theme_target(target) {
             return Ok(sig);
         }
         Err(CompileError::NotAssignable { span })

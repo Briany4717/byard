@@ -360,7 +360,13 @@ fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
         "Point" => Some(&["x", "y"]),
         // RFC-0067: the built-in `window`. RFC-0073 §1 adds the platform's
         // safe insets, a record of its own.
-        "Window" => Some(&["width", "height", "safe_insets", "reduced_motion"]),
+        "Window" => Some(&[
+            "width",
+            "height",
+            "safe_insets",
+            "reduced_motion",
+            "system_dark",
+        ]),
         "Insets" => Some(&["top", "left", "bottom", "right"]),
         // RFC-0068 §4: a screen of `screens`. `name` and `description` are
         // text (see `screen_field_ty`), the rest are `Float`.
@@ -3036,8 +3042,13 @@ impl Checker<'_> {
             Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..) | Expr::Array(..) => {
                 Some(("a literal".to_string(), BindTarget::Literal))
             }
-            // `theme.dark` is the scheme flag, which is writable.
-            Expr::Member { field, .. } if field.as_str() == "dark" => None,
+            // `theme.dark` is the scheme flag, which is writable, and the others
+            // are the colours put over each scheme's.
+            Expr::Member { field, .. }
+                if matches!(field.as_str(), "dark" | "lightColors" | "darkColors") =>
+            {
+                None
+            }
             Expr::Member { base, field, .. } if strict => {
                 let target = match base.as_ref() {
                     Expr::Ident(b, _) => format!("`{}.{}`", b.as_str(), field.as_str()),
@@ -3619,6 +3630,10 @@ impl Checker<'_> {
         }
     }
 
+            Expr::MapLit(pairs, _) if pairs.is_empty() => {
+                self.errors.push(CompileError::CannotInfer { span });
+                Ty::Unknown
+            }
     /// The condition of `when`, `if` and `? :` is a `Bool`.
     /// What `value`, found to be `found`, is where it is read as it stands:
     /// shown, tested, gone over, or asked for a field. From 2027 a `T?` that
@@ -3760,6 +3775,10 @@ impl Checker<'_> {
         let Expr::Ident(name, _) = target else {
             return None;
         };
+            // What a program puts over its theme's colours (RFC-0086).
+            if store.as_str() == "Theme" && matches!(field.as_str(), "lightColors" | "darkColors") {
+                return Some(Ty::Map(Box::new(Ty::Str), Box::new(Ty::Unknown)));
+            }
         matches!(self.origins.get(name), Some(Origin::Var | Origin::Param))
             .then(|| self.env.get(name).cloned())
             .flatten()
@@ -4423,10 +4442,9 @@ impl Checker<'_> {
             }
             // `["ada": 36]`: the keys are of one type and so are the values.
             Expr::MapLit(pairs, span) => {
-                if pairs.is_empty() {
-                    self.errors.push(CompileError::CannotInfer { span: *span });
-                    return Ty::Unknown;
-                }
+                // One with nothing in it is a map of anything, as `[]` is a list
+                // of anything: only a binding with no type cannot be told
+                // (`infer_binding`).
                 let mut key: Option<Ty> = None;
                 let mut value: Option<Ty> = None;
                 let mut mixed = false;
@@ -4918,9 +4936,12 @@ impl Checker<'_> {
                     }
                     return match (record.as_str(), field.as_str()) {
                         ("Screen", "name" | "description") => Ty::Str,
-                        // Whether the person asked the system for less motion, and
-                        // RFC-0073 §2: whether a drag came from another app.
-                        ("Window", "reduced_motion") | ("DragEvent", "outside") => Ty::Bool,
+                        // Whether the person asked the system for less motion or for
+                        // the dark, and RFC-0073 §2: whether a drag came from another
+                        // app.
+                        ("Window", "reduced_motion" | "system_dark") | ("DragEvent", "outside") => {
+                            Ty::Bool
+                        }
                         ("DragEvent", "screen") | ("DropEvent", "at") => {
                             Ty::Named(Symbol::intern("Point"))
                         }

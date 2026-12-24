@@ -438,7 +438,7 @@ impl Interpreter {
                 return *sig;
             }
         }
-        if let Some(sig) = self.resolve_theme_scheme_target(value) {
+        if let Some(sig) = self.resolve_theme_target(value) {
             return sig;
         }
         self.ctx.create_signal(Value::Unit)

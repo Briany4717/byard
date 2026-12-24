@@ -12,6 +12,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Colours over a theme (RFC-0086).** A program puts colours over those of its theme while it runs: `t.darkColors = ["surface": "#2E3440"]`, and `t.lightColors` for the light scheme. Every token follows with the theme's cross-fade, and so does what Byard draws by itself. `[:]` puts them away.
+- **`window.system_dark`** is whether the system asks for the dark, for an app that lets you choose among light, dark and the system's.
 - **Iris, which was Glowjar, in Byard's identity.** The design and inspection tool has a new name, an eye for an icon and an interface made again from nothing: one flat sheet for the work, the project at its left, and at its right the attributes of what is chosen or the app that runs. Azure is for what is chosen, and nothing shines or moves until a hand is near or something works, which the eye tells by going through the mark's forms. It opens in a small window with your projects and the apps that run, which gives way to the project's. `Mod+Z` takes back the last thing you did, on the canvas or in the code, in the order you did them. The command is `byard iris` or `iris`, the setting of the editors `byld.iris.path`, and `byld-lsp` calls its messages `byld/iris…`.
 - **Byard Icons.** `assets/icons` has 183 icons drawn as one family, for `VectorIcon` or any page: strokes of 1.75 with round ends that melt where they meet, and a drop in some that can be lit on its own. They are written as lines in `icons.txt`, and `draw.swift` draws the files.
 - **A shot of a program with windows.** `App::shot` draws an app that writes its own `Window`s as the first of them that is open, at its own size unless `size` says another, and the shot's gestures are that window's.
@@ -218,6 +220,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A map is emptied with `[:]`.** `ages = [:]` in an action was refused with `CannotInfer`, though `ages` had its type written. A list could always be emptied with `[]`.
+- **What names no colour follows `t.dark`.** After a program wrote it, text with no `color` and a control with none kept the colours of the scheme before.
 - **A column was sometimes far taller than what is in it.** One with a chart as wide as its room and a text of more than a line took the height the text has at a word a line, from its second frame on.
 - **Iris follows what other programs write.** A branch checked out, a formatter or another editor left Iris with the files as it had opened them, and saving wrote the old text over the new one. The tree, the branch, the problems and the open files now follow the folder. A file that changed under changes not saved is kept, and saving it asks which of the two texts stays.
 - **An entry accepted in Iris's completion list closes the list.** It opened again at once with the word just put in.

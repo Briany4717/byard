@@ -123,9 +123,14 @@ pub async fn start(
         backends: BACKEND,
         ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(Browser))
     });
-    let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(
-        HtmlCanvasElement::clone(&canvas),
-    ))?;
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(HtmlCanvasElement::clone(
+            &canvas,
+        )))
+        .map_err(|e| {
+            byard_core::tell!("byard: {e}");
+            JsError::new("This browser cannot draw this page: it has neither WebGPU nor WebGL2.")
+        })?;
     let mut engine = Engine::init(&instance, surface, width, height, scale).await?;
     let (drawn, drawn_fields) = crossbeam_channel::unbounded();
     engine.set_vector_ack_sender(drawn);

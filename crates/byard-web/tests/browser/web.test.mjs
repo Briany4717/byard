@@ -385,6 +385,19 @@ test("WebGL2 is used where WebGPU has no graphics card", () =>
     assert.doesNotMatch(await page.evaluate(loaded), /byard_web_bg/);
   }));
 
+test("a browser that can draw with neither says so", async () => {
+  const page = await chrome.open("about:blank", { ...size, webgpu: false });
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: "HTMLCanvasElement.prototype.getContext = () => null;",
+  });
+  await page.send("Page.navigate", { url: site.url("app") });
+  await sleep(200);
+  const said = "document.querySelector('p[role=alert]')?.textContent";
+  for (let i = 0; i < 100 && !(await page.evaluate(said)); i += 1) await sleep(50);
+  assert.match(await page.evaluate(said), /neither WebGPU nor WebGL2/);
+  await page.close();
+});
+
 test("both draw the same", async () => {
   const shots = [];
   for (const webgpu of [true, false]) {

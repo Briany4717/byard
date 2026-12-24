@@ -9,7 +9,7 @@
 //!
 //! Reading trusts nothing: a length is checked against what is left, a tag
 //! against the cases there are, and a program that nests deeper than
-//! [`MAX_DEPTH`] is refused, so bytes that are no program give `None`.
+//! `MAX_DEPTH` is refused, so bytes that are no program give `None`.
 
 mod ast;
 

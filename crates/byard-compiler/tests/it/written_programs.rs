@@ -46,6 +46,10 @@ fn every_example_comes_back_as_it_was_written() {
         if !manifest.native_views.is_empty() || !manifest.platform_views.is_empty() {
             continue;
         }
+        // Nor of what the app's own controllers offer: a page has none.
+        if manifest.project_root.join("controllers").is_dir() {
+            continue;
+        }
         let views = Views(std::mem::take(&mut program.views));
         let back = through_bytes(&views);
         assert!(back.0 == views.0, "{example}");

@@ -134,7 +134,7 @@ mod tests {
             html.contains("{ html, body { background: #101114; color: #f3f1ec } }"),
             "{html}"
         );
-        assert!(html.contains("canvas { display: block; width: 100%; height: 100% }"));
+        assert!(html.contains("canvas { display: block; width: 100%; height: 100%; outline: 0 }"));
         assert!(html.contains("data-byard=\"app.byweb?abc123\""), "{html}");
         assert!(html.ends_with("</html>\n"));
     }

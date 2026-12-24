@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws Byard's mark, logos, icons and favicon from one description.
+"""Draws the marks of Byard and byld, with their logos and icons, from one description.
 
     python3 assets/brand/draw.py
 
@@ -7,9 +7,14 @@ Aurora is a five-lobed shape with a light in each lobe. The outline is the same
 curve `site/aurora.js` moves, so the still files and the live mark match. The
 colours are the mark's own and are the same on light and dark grounds.
 
+byld's mark is what one of its attributes looks like while it is written: the
+brackets, and the caret between them as a line of light. It has the same five
+lights. The file icons are the same drawing for 16 px, with no halo.
+
 The name is set in Mona Sans (weight 640, width 112) and written as outlines,
 which needs `fonttools` and `brotli`. The PNG files are drawn from the SVG by a
-browser: open `byard-icon.svg` at 512 px and `favicon.svg` at 64 px.
+browser: open `byard-icon.svg` at 512 px, `favicon.svg` at 64 px and
+`byld-icon.svg` at 128 px, which is the VS Code extension's `icon.png`.
 """
 import math
 from pathlib import Path
@@ -17,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BRAND = ROOT / "assets/brand"
 GUIDE = ROOT / "docs/guide"
+VSCODE = ROOT / "editors/vscode/images"
 FONT = ROOT / "site/fonts/MonaSans-Variable.woff2"
 
 LIGHTS = ["#0a84ff", "#00e36f", "#ffb800", "#ff2f4e", "#8b2eff"]  # from the top, clockwise
@@ -80,10 +86,50 @@ def aurora(glow=0.0):
     return defs, body
 
 
-def svg(body, defs="", width=256):
+def byld(caret, glow=0.0, box=256):
+    """byld's mark in a square of `box` units. `caret` is the colour at the top of
+    its line of light, and `glow` the strength of the halo."""
+    k = box / 256
+    small = box <= 16
+    # On 16 pixels every edge is on one, and the strokes are 2 wide.
+    left, right, top, foot, arm, bend = (2, 14, 2, 14, 0.5, 2.5) if small else (44, 212, 44, 212, 18, 30)
+    wide, (x, y, w, h) = (2, (7, 5, 2, 6)) if small else (30, (114, 78, 28, 100))
+
+    def ramp(name, stops, y1, y2):
+        inside = "".join(f'<stop offset="{at}" stop-color="{c}"/>' for at, c in stops)
+        return f'<linearGradient id="{name}" gradientUnits="userSpaceOnUse" x1="0" y1="{y1}" x2="0" y2="{y2}">{inside}</linearGradient>'
+
+    defs = (
+        ramp("p", [(0, LIGHTS[0]), (1, LIGHTS[4])], top, foot)
+        + ramp("q", [(0, LIGHTS[2]), (1, LIGHTS[3])], top, foot)
+        + ramp("c", [(0, caret), (1, LIGHTS[1])], y, y + h * 0.7)
+    )
+
+    def bracket(side, turn, paint):
+        inner = side + turn * bend
+        end = inner + turn * arm
+        sweep = 0 if turn > 0 else 1
+        return (
+            f'<path d="M{end} {top}H{inner}A{bend} {bend} 0 0 {sweep} {side} {top + bend}V{foot - bend}'
+            f'A{bend} {bend} 0 0 {sweep} {inner} {foot}H{end}" fill="none" stroke="url(#{paint})" '
+            f'stroke-width="{wide}" stroke-linecap="round"/>'
+        )
+
+    body = (
+        bracket(left, 1, "p")
+        + bracket(right, -1, "q")
+        + f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{w / 2:g}" fill="url(#c)"/>'
+    )
+    if glow:
+        defs += f'<filter id="g" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{12 * k:g}"/></filter>'
+        body = f'<g filter="url(#g)" opacity="{glow}">{body}</g>{body}'
+    return defs, body
+
+
+def svg(body, defs="", width=256, height=256, label="Byard"):
     defs = f"<defs>{defs}</defs>" if defs else ""
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 256" role="img" aria-label="Byard">'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="{label}">'
         f"{defs}{body}</svg>\n"
     )
 
@@ -132,6 +178,20 @@ def main():
     tile = "M256 128C256 232.5 232.5 256 128 256S0 232.5 0 128 23.5 0 128 0 256 23.5 256 128Z"
     defs, body = aurora(0.75)
     write(BRAND / "byard-icon.svg", svg(f'<path fill="{NIGHT}" d="{tile}"/>{scaled(body, 0.74)}', defs))
+
+    # On white the caret keeps its green: a hot end would be lost.
+    hot = {"light": LIGHTS[1], "dark": "#d9ffe9"}
+    for ground, glow in (("light", 0.35), ("dark", 0.6)):
+        defs, body = byld(hot[ground], glow)
+        write(BRAND / f"byld-mark-{ground}.svg", svg(scaled(body, 0.84), defs, label="byld"))
+        defs, body = byld(hot[ground], box=16)
+        file = svg(body, defs, 16, 16, "byld")
+        write(BRAND / f"byld-file-{ground}.svg", file)
+        write(VSCODE / f"file-{ground}.svg", file)
+    defs, body = byld(hot["dark"], 0.6)
+    icon = svg(f'<path fill="{NIGHT}" d="{tile}"/>{scaled(body, 0.7)}', defs, label="byld")
+    write(BRAND / "byld-icon.svg", icon)
+    write(VSCODE / "icon.svg", icon)
 
 
 if __name__ == "__main__":

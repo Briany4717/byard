@@ -79,6 +79,27 @@ they appear only as light: see "The lights on a page".
 - Swap the light and dark files with `prefers-color-scheme` (a `<picture>` on
   the web) wherever the theme can change.
 
+## byld's mark
+
+byld, the language, has a mark of its own: a pair of **square brackets with a
+caret between them**. It is an attribute list, `#[ ]`, while you write it. The
+five lights are Aurora's: azure to violet on the left, amber to coral on the
+right, and verdant for the caret, which ends near white on dark grounds, like
+any line of light.
+
+| File | Use |
+|------|-----|
+| `assets/brand/byld-mark-light.svg`, `byld-mark-dark.svg` | The language, on light and dark grounds |
+| `assets/brand/byld-icon.svg` | The editor extensions: the mark on its dark tile |
+| `assets/brand/byld-file-light.svg`, `byld-file-dark.svg` | `.byd` files in an editor: drawn for 16 px, every edge on a pixel, with no halo |
+
+- It stands for the language and its files. The framework, the app and the site
+  are Byard's, and carry Aurora.
+- Do not put the two marks side by side as one logo.
+- `assets/brand/draw.py` draws it too, and copies the icons to
+  `editors/vscode/images`. The extension's `icon.png` is `byld-icon.svg` at
+  128 px, drawn by a browser with a transparent ground.
+
 ## Icons
 
 Byard's icons are in `assets/icons`, one SVG each, drawn by
@@ -297,7 +318,8 @@ sentence case for every label.
 | The components, in [`reference`](reference) | Approved, drawn by a browser. Not in byld yet |
 | The examples, through `kit` | Not yet in the approved design. Colours, type, corners, springs, the button and the container are in the identity. Their layouts were made for the previous one, and some keep borders this page would not draw |
 | `examples/sky`, `examples/plan` and the other examples with a theme of their own | Not yet: they carry the previous identity |
-| byld's icons and Glowjar's (`assets/brand/byld-*`, `glowjar-*`) | Not yet: they are drawn from the previous mark |
+| byld's marks and icons, and the VS Code extension's | In the identity |
+| Glowjar's icon (`assets/brand/glowjar-icon.svg`) | Not yet: it is drawn from the previous mark |
 | The editor extensions' pictures | Not yet |
 | `byard-base`, the engine's default theme, and `byard new`'s template | Neutral, on purpose for now |
 

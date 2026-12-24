@@ -123,6 +123,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **byld has a mark of its own.** Square brackets with a caret of light between them, in Aurora's five lights: an attribute list while you write it. The VS Code extension and the `.byd` file icons wear it.
 - **Byard has a new visual identity.** The mark is Aurora, five lights in one body, and the slogan is "Alive in every frame". Screens are quiet at rest, light shows what happens and shape shows state. The logos, the app icon, the README, the home page, the guide and the examples' `kit` wear it, with Mona Sans and Geist Mono, and `docs/design` has the new rules. On the home page the mark is alive: it draws only while it moves, and an idle page draws nothing.
 - In every edition, `#[byard(complete)]` writes to one controller run one at a time in call order. Unmounting, `latest` and reloading leave queued writes in place. Other methods and controllers can still run.
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A new mark for byld: square brackets with a caret of light between them, on the extension and on `.byd` files.
 - **Open in Glowjar**: a code lens above each `View` and `preview`, a button in the editor's title bar and a palette command show the file in Glowjar, starting it when it is not running, or say the one command that installs it.
 - The `byld.glowjar.path` setting, beside `byld.lsp.serverPath`.
 - The cursor is sent to Glowjar (`byld/cursor`), at most every 50 ms, so it selects the element under it; an element selected in Glowjar is shown here (`byld/reveal`) without taking the focus.

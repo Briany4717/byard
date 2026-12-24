@@ -173,6 +173,10 @@ pub(super) struct Site {
     title: String,
 }
 
+/// What `window` reads: the signals behind its size and behind its
+/// `safe_insets`, each `None` until something reads it.
+type WindowSignals = (Option<(SignalId, SignalId)>, Option<[SignalId; 4]>);
+
 /// The title of a window as written, without its span: its text, or the name
 /// it reads.
 fn title_key(attrs: &[Attr]) -> String {
@@ -556,6 +560,31 @@ impl Interpreter {
         );
     }
 
+    /// Makes `window` read surface `index` while it is measured or drawn, and
+    /// returns what it read before, for [`leave_window`](Self::leave_window).
+    /// An attribute is evaluated when it is laid out, after the `Window` it is
+    /// written in was left, so it cannot find that window's signals in the
+    /// context chain as a text or a `let` does. A popup is not a window: it
+    /// reads the one it hangs from.
+    pub(super) fn enter_window(&mut self, index: usize) -> WindowSignals {
+        let read = self.surfaces.as_ref().map_or((None, None), |s| {
+            let mut live = &s.live[index];
+            while let Some(host) = live.popup.as_ref().and_then(|p| s.index(p.parent)) {
+                live = &s.live[host];
+            }
+            (live.win, live.insets)
+        });
+        self.leave_window(read)
+    }
+
+    /// Makes `window` read `signals`, and returns what it read before.
+    pub(super) fn leave_window(&mut self, (size, insets): WindowSignals) -> WindowSignals {
+        (
+            std::mem::replace(&mut self.window, size),
+            std::mem::replace(&mut self.safe_insets, insets),
+        )
+    }
+
     /// Takes surface `index`'s state out and binds it: until [`unbind`], the
     /// interpreter's atlas, router and the rest are that surface's.
     ///
@@ -792,10 +821,15 @@ impl Interpreter {
                 {
                     destroyed.push(ev);
                 }
-                // The system's appearance is the program's, not a surface's.
+                // The system's settings are the program's, not a surface's.
                 CoreKind::SystemScheme => {
                     if let Some(InputPayload::Bool(dark)) = ev.payload {
                         self.set_system_dark(dark);
+                    }
+                }
+                CoreKind::ReducedMotion => {
+                    if let Some(InputPayload::Bool(reduced)) = ev.payload {
+                        self.set_reduced_motion(reduced);
                     }
                 }
                 CoreKind::CloseRequest => self.close_requested(ev.surface),
@@ -1085,6 +1119,7 @@ impl Interpreter {
             .filter(|p| p.ask.layer.keyboard == KeyboardMode::Exclusive)
             .map(|_| PANEL_SCOPE_BASE | id.index());
         let mut frame = new_frame();
+        let outside = self.enter_window(index);
         let st = self.bind_surface(index);
         if force || revealed {
             // A reload, theme change or reveal from hidden: redraw in full.
@@ -1133,6 +1168,7 @@ impl Interpreter {
         self.popup.a11y_hidden = false;
         self.current_surface = drawn_before;
         self.unbind_surface(index, st);
+        self.leave_window(outside);
         let seq = self.ctx.seq();
         let caret_off = self.caret_off.get();
         if let Some(s) = self.surfaces.as_mut() {
@@ -1986,7 +2022,9 @@ impl Interpreter {
         };
         let before = panel.measured;
         let measured = if want {
+            let outside = self.enter_window(index);
             let (w, h) = self.measure_content(children, pools, known);
+            self.leave_window(outside);
             (
                 if mw { w.ceil() } else { before.0 },
                 if mh { h.ceil() } else { before.1 },

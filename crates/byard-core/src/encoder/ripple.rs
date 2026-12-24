@@ -95,7 +95,7 @@ pub(crate) async fn build_pipeline_with_cache(
             "{}
 {}",
             super::clip_block(),
-            include_str!("ripple.wgsl")
+            super::wgsl::wgsl!("ripple.wgsl")
         ))),
     });
 

@@ -2,6 +2,7 @@
 // Each field says what is wrong with it; Save waits until nothing is. Tab goes
 // through the fields in the order they are written, and Enter in any text field
 // saves.
+use kit as k
 
 View ProductForm(
     editing: Int,
@@ -60,102 +61,106 @@ View ProductForm(
         }
     }
 
-    ScrollView #[grow: 1] {
-        Column #[p: 32, gap: 16, width: 600] {
-            Heading(title: isNew ? "New product" : "Edit product") {}
-
-            FormField(
-                label: "SKU",
-                value: sku,
-                error: (skuSeen || sku != "") ? skuError : "",
-                placeholder: "HW-061",
-                on_change: {|v| sku = v },
-                on_blur: { skuSeen = true },
-                on_submit: { save() },
-            )
-            FormField(
-                label: "Name",
-                value: name,
-                error: (nameSeen || name != "") ? nameError : "",
-                placeholder: "Hex bolt M10",
-                on_change: {|v| name = v },
-                on_blur: { nameSeen = true },
-                on_submit: { save() },
-            )
-            Column #[gap: 4] {
-                Label(text: "Category")
-                Row #[gap: 8] {
-                    for c in categories() {
-                        Chip(label: c, on: category == c, on_tap: { category = c })
+    Page {
+        Column #[gap: 16, align: center] {
+            Row #[gap: 12, align: center, width: 640, height: 44] {
+                k.IconButton("back", label: "Go back", on_tap: on_cancel)
+                Text(isNew ? "New product" : "Edit product") #[
+                    typo: t.headlineMd,
+                    color: t.ink100,
+                    a11y_role: heading,
+                ]
+            }
+            k.Pane(gap: 16.0) #[width: 640] {
+                Row #[gap: 16, align: start] {
+                    Column #[grow: 1, basis: 0] {
+                        k.Field(
+                            "SKU",
+                            bind text: sku,
+                            error: (skuSeen || sku != "") ? skuError : "",
+                            placeholder: "HW-061",
+                            on_leave: { skuSeen = true },
+                            on_submit: { save() },
+                        )
+                    }
+                    Column #[grow: 2, basis: 0] {
+                        k.Field(
+                            "Name",
+                            bind text: name,
+                            error: (nameSeen || name != "") ? nameError : "",
+                            placeholder: "Hex bolt M10",
+                            on_leave: { nameSeen = true },
+                            on_submit: { save() },
+                        )
                     }
                 }
-            }
-            Row #[gap: 16, align: start] {
-                when isNew {
-                    FormField(
-                        label: "Quantity",
-                        value: qtyText,
-                        error: qtyError,
-                        width: 170,
-                        on_change: {|v| qtyText = v },
-                        on_submit: { save() },
-                    )
-                }
-                when !isNew {
-                    Column #[gap: 4] {
-                        Label(text: "On hand")
-                        Box #[
-                            height: 40,
-                            width: 170,
-                            bg: t.paper200,
-                            radius: t.radius0,
-                            p: (horizontal: 12),
-                            justify: center,
-                        ] {
-                            Text("{current.qty}") #[typo: t.bodyMd, color: t.ink200]
+                Column #[gap: 6] {
+                    Text("Category") #[typo: t.chip, color: t.ink100]
+                    Row #[gap: 8] {
+                        for c in categories() {
+                            k.Chip(c, on: category == c, on_tap: { category = c })
                         }
                     }
                 }
-                FormField(
-                    label: "Minimum",
-                    value: minText,
-                    error: minError,
-                    width: 170,
-                    on_change: {|v| minText = v },
+                Row #[gap: 16, align: start] {
+                    Column #[grow: 1, basis: 0] {
+                        when isNew {
+                            k.Field(
+                                "Quantity",
+                                bind text: qtyText,
+                                error: qtyError,
+                                on_submit: { save() },
+                            )
+                        }
+                        // Not a field: it changes through Receive, Ship and Adjust,
+                        // so the log stays true.
+                        when !isNew {
+                            Column #[gap: 6] {
+                                Text("On hand") #[typo: t.chip, color: t.ink100]
+                                Text("{current.qty}") #[typo: t.row, color: t.ink200, p: (15, 16)]
+                            }
+                        }
+                    }
+                    Column #[grow: 1, basis: 0] {
+                        k.Field(
+                            "Minimum",
+                            bind text: minText,
+                            error: minError,
+                            on_submit: { save() },
+                        )
+                    }
+                    Column #[grow: 1, basis: 0] {
+                        k.Field(
+                            "Price",
+                            bind text: priceText,
+                            error: (priceSeen || priceText != "") ? priceError : "",
+                            placeholder: "0.00",
+                            on_leave: { priceSeen = true },
+                            on_submit: { save() },
+                        )
+                    }
+                }
+                k.Field(
+                    "Location",
+                    bind text: location,
+                    placeholder: "Shelf, for example B2",
                     on_submit: { save() },
                 )
-                FormField(
-                    label: "Price",
-                    value: priceText,
-                    error: (priceSeen || priceText != "") ? priceError : "",
-                    placeholder: "0.00",
-                    width: 170,
-                    on_change: {|v| priceText = v },
-                    on_blur: { priceSeen = true },
-                    on_submit: { save() },
-                )
-            }
-            FormField(
-                label: "Location",
-                value: location,
-                error: "",
-                placeholder: "Shelf, for example B2",
-                on_change: {|v| location = v },
-                on_submit: { save() },
-            )
-            when !isNew {
-                Text(
-                    "The quantity changes through Receive, Ship and Adjust, so the log stays true.",
-                )
-                    #[typo: t.bodySm, color: t.ink200]
-            }
-            Row #[gap: 10, m: (top: 6)] {
-                Action(label: "Cancel", tone: "tonal", on_tap: { on_cancel() })
-                Action(
-                    label: isNew ? "Create product" : "Save changes",
-                    off: !ready,
-                    on_tap: { save() },
-                )
+                when !isNew {
+                    Text("The quantity changes through Receive, Ship and Adjust.") #[
+                        typo: t.note,
+                        color: t.ink200,
+                    ]
+                }
+                Row #[gap: 8, justify: end] {
+                    k.Action("Cancel", on_tap: on_cancel)
+                    k.Action(
+                        isNew ? "Create product" : "Save changes",
+                        look: "lit",
+                        off: !ready,
+                        on_tap: { save() },
+                    )
+                }
             }
         }
     }

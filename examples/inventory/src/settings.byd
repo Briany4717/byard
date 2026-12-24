@@ -1,5 +1,6 @@
 // Settings: export the catalogue, put the sample data back, and the minimum a
 // new product starts with.
+use kit as k
 
 // What `exportCsv` answers: how many rows it wrote, and where.
 type Exported = { rows: Int, path: Str }
@@ -33,84 +34,64 @@ View Settings(
             err e => { exportError = e.message }
     }
 
-    ScrollView #[grow: 1] {
-        Column #[p: 32, gap: 16, width: 640] {
-            Heading(title: "Settings") {}
+    Page {
+        Column #[align: center] {
+            Column #[gap: 16, width: 640] {
+                Card(title: "New products") {
+                    Row #[gap: 12, align: start] {
+                        k.Field(
+                            "Default minimum stock for new products",
+                            bind text: minText,
+                            error: minValid ? "" : "A whole number, 0 or more",
+                            on_submit: { on_min(minParsed) },
+                        ) #[grow: 1, basis: 0]
+                        Box #[mt: 30] {
+                            k.Action("Save", off: !minChanged, on_tap: { on_min(minParsed) })
+                        }
+                    }
+                }
 
-            Card {
-                Text("Export") #[typo: t.headlineSm, color: t.ink100]
-                Text("Writes every product to a CSV file in the app's data folder.") #[
-                    typo: t.bodyMd,
-                    color: t.ink200,
-                ]
-                Row #[gap: 12, align: center] {
-                    Action(label: "Export to CSV", on_tap: { export() })
-                }
-                when exported != "" {
-                    Text(exported) #[typo: t.bodySm, color: t.success500]
-                }
-                when exportError != "" {
-                    Text(exportError) #[typo: t.bodySm, color: t.danger500]
-                }
-            }
-
-            Card {
-                Text("New products") #[typo: t.headlineSm, color: t.ink100]
-                Label(
-                    text: "Default minimum stock for new products",
-                    error: minValid ? "" : "A whole number, 0 or more",
-                )
-                Row #[gap: 10, align: center] {
-                    TextField #[
-                        bind: minText,
-                        width: 120,
-                        height: 40,
-                        bg: t.paper000,
-                        color: t.ink100,
-                        radius: t.radius0,
-                        p: (horizontal: 12),
-                        typo: t.monoMd,
-                        invalid: !minValid,
-                        border: !minValid ? t.danger500 : t.line200,
-                        border_width: 1.5,
-                        submit => on_min(minParsed),
+                Card(title: "Export") {
+                    Text("Writes every product to a CSV file in the app's data folder.") #[
+                        typo: t.lead,
+                        color: t.ink200,
                     ]
-                    Action(
-                        label: "Save",
-                        tone: "tonal",
-                        off: !minChanged,
-                        on_tap: { on_min(minParsed) },
-                    )
+                    Row #[mt: 8] {
+                        k.Action("Export to CSV", look: "lit", on_tap: { export() })
+                    }
+                    when exported != "" {
+                        Text(exported) #[typo: t.note, color: t.success500]
+                    }
+                    when exportError != "" {
+                        Text(exportError) #[typo: t.note, color: t.danger500]
+                    }
                 }
-            }
 
-            Card {
-                Text("Sample data") #[typo: t.headlineSm, color: t.ink100]
-                Text("Replaces every product and movement with the sample catalogue.") #[
-                    typo: t.bodyMd,
-                    color: t.ink200,
-                ]
-                Row {
-                    Action(
-                        label: "Reset to sample data",
-                        tone: "danger",
-                        on_tap: { confirming = true },
-                    )
+                Card(title: "Sample data") {
+                    Text("Replaces every product and movement with the sample catalogue.") #[
+                        typo: t.lead,
+                        color: t.ink200,
+                    ]
+                    Row #[mt: 8] {
+                        Danger("Reset to sample data", on_tap: { confirming = true })
+                    }
                 }
             }
         }
     }
 
     when confirming {
-        Dialog(title: "Reset to the sample data?", on_close: { confirming = false }) {
-            Text("This removes {products.len} products and their movements, and cannot be undone.")
-                #[typo: t.bodyMd, color: t.ink200]
-            Row #[gap: 10, justify: end] {
-                Action(label: "Cancel", tone: "tonal", on_tap: { confirming = false })
-                Action(label: "Reset", tone: "danger", on_tap: {
-                    confirming = false
-                    on_reset()
-                })
+        k.Light(light: 4) {
+            k.Dialog("Reset to the sample data?", on_close: { confirming = false }) {
+                Text("This removes {products.len} products and their movements, and cannot be undone.")
+                    #[typo: t.lead, color: t.ink200]
+                Row #[gap: 8, mt: 8] {
+                    k.Action("Cancel", wide: true, on_tap: { confirming = false })
+                    k.Action("Reset", look: "main", wide: true, on_tap: {
+                        confirming = false
+                        on_reset()
+                    })
+                }
             }
         }
     }

@@ -6,7 +6,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_core::bridge::{ControllerRegistry, Dispatcher};
@@ -15,14 +15,16 @@ use byard_core::frame::RenderFrame;
 use byard_core::platform::{EventKind, InputEvent, InputPayload};
 use byard_core::relay::Relay;
 
-pub const W: f32 = 440.0;
-pub const H: f32 = 852.0;
+pub const W: f32 = 1280.0;
+pub const H: f32 = 720.0;
 
 /// A local server that answers each request from the first route whose key
 /// its request line contains, and keeps the request lines it saw.
 pub struct Server {
     port: u16,
     seen: Arc<Mutex<Vec<String>>>,
+    /// Whether what was held back may go, and who waits for it.
+    gate: Arc<(Mutex<bool>, Condvar)>,
 }
 
 /// A route: a substring of the request line, the status, and the body.
@@ -37,35 +39,42 @@ impl Server {
     /// Answers each request from `routes`, by the first key its request line
     /// contains; anything unmatched is a 404.
     pub fn routes(routes: Vec<Route>) -> Self {
-        Self::slow_routes(routes.into_iter().map(|(k, s, b)| (k, s, b, 0)).collect())
+        Self::listen(routes, None, true)
     }
 
-    /// Like [`Server::routes`], with a delay in milliseconds before each
-    /// route's answer, so a test can make one reply arrive after another.
-    /// Each request is answered on its own thread.
-    pub fn slow_routes(routes: Vec<(&'static str, &'static str, &'static str, u64)>) -> Self {
-        Self::listen(routes, true)
+    /// Like [`Server::routes`], with the answer of the route `held` kept back
+    /// until [`Server::let_go`], so a test can make one reply arrive after
+    /// another. Each request is answered on its own thread.
+    pub fn holding(held: &'static str, routes: Vec<Route>) -> Self {
+        Self::listen(routes, Some(held), true)
+    }
+
+    /// Sends what [`Server::holding`] kept back.
+    pub fn let_go(&self) {
+        let (gone, tell) = &*self.gate;
+        *gone.lock().unwrap() = true;
+        tell.notify_all();
     }
 
     /// The memory runs include the server in their process RSS. Keep no
     /// request history across tours.
     pub fn unrecorded(routes: Vec<Route>) -> Self {
-        Self::listen(
-            routes.into_iter().map(|(k, s, b)| (k, s, b, 0)).collect(),
-            false,
-        )
+        Self::listen(routes, None, false)
     }
 
-    fn listen(routes: Vec<(&'static str, &'static str, &'static str, u64)>, record: bool) -> Self {
+    fn listen(routes: Vec<Route>, kept: Option<&'static str>, record: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         let routes = Arc::new(routes);
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let shut = Arc::clone(&gate);
         std::thread::spawn(move || {
             while let Ok((mut stream, _)) = listener.accept() {
                 let log = Arc::clone(&log);
                 let routes = Arc::clone(&routes);
+                let gate = Arc::clone(&shut);
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                     let mut line = String::new();
@@ -79,15 +88,19 @@ impl Server {
                         }
                         line.clear();
                     }
-                    let (key, status, body, delay) = routes
+                    let (key, status, body) = routes
                         .iter()
-                        .find(|(key, _, _, _)| request.contains(key))
-                        .map_or(("", "404 Not Found", "{}", 0), |r| *r);
+                        .find(|(key, _, _)| request.contains(key))
+                        .map_or(("", "404 Not Found", "{}"), |r| *r);
                     let tile_request = key.is_empty() && request.contains("/tiles/");
                     if record {
                         log.lock().unwrap().push(request);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    if kept == Some(key) {
+                        let (gone, told) = &*gate;
+                        let waiting = told.wait_while(gone.lock().unwrap(), |gone| !*gone);
+                        drop(waiting.unwrap());
+                    }
                     // A map tile, unless a route of its own says otherwise:
                     // the map's controller asks this same server.
                     if tile_request {
@@ -112,7 +125,7 @@ impl Server {
                 });
             }
         });
-        Self { port, seen }
+        Self { port, seen, gate }
     }
 
     pub fn base_url(&self) -> String {
@@ -341,23 +354,6 @@ impl App {
         self.settle();
     }
 
-    /// Every solid box as painted, `[x, y, w, h]`: where layout put it plus
-    /// the paint transform an anchored overlay is moved by.
-    pub fn boxes(&self) -> Vec<[f32; 4]> {
-        self.frame
-            .instances()
-            .iter()
-            .map(|b| {
-                [
-                    b.rect[0] + b.transform.translate[0],
-                    b.rect[1] + b.transform.translate[1],
-                    b.rect[2],
-                    b.rect[3],
-                ]
-            })
-            .collect()
-    }
-
     /// Resizes the window and lets the layout settle.
     pub fn resize(&mut self, width: f32) {
         self.width = width;
@@ -427,33 +423,38 @@ impl App {
         self.frame.texts().iter().any(|t| t.text == text)
     }
 
-    /// Taps the last text drawn as `label`, wherever the layout put it. The
-    /// tab bar is drawn after the screen, so a tab wins over a screen text
-    /// with the same words.
+    /// Taps the first text drawn as `label`, wherever the layout put it. The
+    /// bar is drawn before the screen, so a screen's name wins over a text in
+    /// one with the same words.
     pub fn tap(&mut self, label: &str) {
         let line = self
             .frame
             .texts()
             .iter()
-            .rev()
             .find(|t| t.text == label)
             .unwrap_or_else(|| panic!("a text {label}: {:?}", self.texts()));
-        let pos = (line.x + 4.0, line.y + line.font_size * 0.5);
-        let at = |kind, t| InputEvent {
-            surface: byard_core::SurfaceId::MAIN,
-            kind,
-            pos,
-            delta: (0.0, 0.0),
-            payload: None,
-            time_ms: t,
-            mods: byard_core::KeyModifiers::default(),
-            ..byard_core::InputEvent::default()
-        };
-        let t = u64::from(self.now);
-        self.step(&[
-            at(EventKind::PointerDown, t),
-            at(EventKind::PointerUp, t + 8),
-        ]);
-        self.settle();
+        self.tap_at((line.x + 4.0, line.y + line.font_size * 0.5));
+    }
+
+    /// Where the element a reader calls `name` is, `[x, y, width, height]`. A
+    /// frame is drawn to look for it.
+    pub fn named(&mut self, name: &str) -> [f32; 4] {
+        self.frame.clear();
+        self.frame.set_access_wanted(true);
+        self.interp
+            .render(&self.tree, &mut self.frame, self.width, H);
+        self.frame.set_access_wanted(false);
+        self.frame
+            .access()
+            .and_then(|tree| {
+                tree.nodes
+                    .iter()
+                    .find(|n| n.name.as_deref() == Some(name))
+                    .map(|n| n.bounds)
+            })
+            .map_or_else(
+                || panic!("an element named {name:?}"),
+                |b| [b.x, b.y, b.width, b.height],
+            )
     }
 }

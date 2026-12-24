@@ -138,11 +138,12 @@ library package.
 | `[PATH]` | the current project | The project directory, `byard.toml` or `.byd` file. A `.byd` path reads no manifest, so none of its packages. |
 | `--view <NAME>` | the root, `Main` | Draws this view instead. An unknown name is an error listing the closest views; a view with a required parameter is an error naming the parameters. |
 | `-o`, `--out <PNG>` | `shot.png` | Where to write the picture. |
-| `--size <SIZE>` | `440x880` | Logical size, as `WIDTHxHEIGHT`. |
+| `--size <SIZE>` | `1280x720` | Logical size, as `WIDTHxHEIGHT`. |
 | `--scale <SCALE>` | `2` | Device pixels per logical pixel. |
 | `--at <MS>` | `1500` | Milliseconds of app time to run first, so animations settle. |
 | `--now <ISO>` | the real clock | Fixes the time `now()` reads, such as `2026-11-05T09:00:00`. `--at` advances it. |
 | `--dark` | | Forces the dark scheme. Conflicts with `--light`. |
+| `--reduced-motion` | | Draws it for a person who asked the system for less motion. |
 | `--light` | | Forces the light scheme. |
 | `--tap <X,Y>` | | Taps a logical point before the picture. Repeat it to tap more than once. |
 | `--hold <X,Y>` | | Presses at a logical point and keeps the pointer down for the picture, so a press, a morph and a ripple show. `--at` is how long it is held. Repeatable. |

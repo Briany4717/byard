@@ -1,0 +1,78 @@
+// `blur` on a box makes it glass: it draws what is behind it, blurred, with
+// `backdrop_tint` over it, and its children on top stay sharp. The glass follows
+// the box's own corners and is drawn again as what is under it moves.
+//
+//   - `blur_quality` is how fine the picture is before it is blurred. `low` is a
+//     quarter of the size and costs least; `high` is for a pane that is looked at.
+//   - `blur: 0` that grows on hover costs nothing at rest.
+//   - A tint without a blur is only a wash, and needs no copy of what is behind.
+use kit as k
+
+View Glass() {
+    inject Theme as t
+    var scroll = 0
+
+    let pane = style { radius: 18, p: (12, 16), backdrop_tint: t.paper000.alpha(0.45) }
+    let words = style { typo: t.chip, color: t.ink100 }
+
+    Clip #[width: 344, height: 440, rrect: 26] {
+        ZStack #[width: 344, height: 440, alignment: top_start] {
+            ScrollView #[width: 344, height: 440, offset: (0, scroll)] {
+                Column #[p: (76, 14, 14, 14), gap: 14] {
+                    for row in 0..5 {
+                        Row #[gap: 14] {
+                            Tile(light: row % 5)
+                            Tile(light: (row + 2) % 5)
+                            Tile(light: (row + 4) % 5)
+                        }
+                    }
+                }
+            }
+            Row #[..pane, blur: 22, width: 316, m: 14, align: center, justify: between] {
+                Text("A bar of glass") #[..words]
+                Text("{scroll}") #[typo: t.note, color: t.ink200]
+            }
+            Row #[gap: 14, m: (252, 0, 0, 14)] {
+                Box #[..pane, blur: 22, blur_quality: low, width: 151, height: 76] {
+                    Text("low") #[..words]
+                }
+                Box #[..pane, blur: 22, blur_quality: high, width: 151, height: 76] {
+                    Text("high") #[..words]
+                }
+            }
+            Row #[gap: 14, m: (344, 0, 0, 14)] {
+                Box #[
+                    width: 151,
+                    height: 76,
+                    radius: 18,
+                    p: (12, 16),
+                    blur: 0 with t.springSettle,
+                    backdrop_tint: t.paper000.alpha(0.2) with t.springSettle,
+                ] {
+                    on hover { blur: 22, backdrop_tint: t.paper000.alpha(0.5) }
+                    Text("on hover") #[..words]
+                }
+                Box #[
+                    width: 151,
+                    height: 76,
+                    radius: 18,
+                    p: (12, 16),
+                    backdrop_tint: t.paper000.alpha(0.6),
+                ] {
+                    Text("only a tint") #[..words]
+                }
+            }
+        }
+    }
+}
+
+private View Tile(light: Int) {
+    inject Theme as t
+
+    Box #[
+        width: 96,
+        height: 88,
+        radius: 20,
+        bg: [t.light1, t.light2, t.light3, t.light4, t.light5][light],
+    ]
+}

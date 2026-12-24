@@ -1,59 +1,30 @@
-// RFC-0018, the `Checkbox` intrinsic.
+// A checkbox made of a row: the box, its words and the light are one piece, so
+// the whole of it takes the press.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/checkbox
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/checkbox
 //
-// What to verify visually:
-//   1. Each row's box is a square: plain when unchecked, filled
-//      with a crisp checkmark when checked.
-//   2. Click a box (or Tab to it and press Space), it flips, and the live
-//      status line below reacts (Mark-and-Pull), with no manual wiring.
-//   3. The top box is a standalone sample of the `indeterminate` mixed state:
-//      a filled square with a single horizontal dash instead of a check.
-//   4. The `bg:` on the Wi-Fi row is the *checked* colour, blue here where the
-//      others take the theme's ink, not a slab painted behind the box
-//      (parity with Toggle/Slider).
+// What to look for:
+//   1. Press a row, or Tab to it and press Space. It flips, its corners open and
+//      its edge lights up.
+//   2. Bring the pointer near an edge: the five lights answer it there.
+//   3. A screen reader hears a checkbox, on or off (`a11y_role`,
+//      `a11y_checked` in the kit's `CheckRow`).
+//
+// The `Checkbox` element of the language, with its mixed state, is in the
+// `controls` example.
 use kit as k
 
 View Main() {
-    inject Theme as t
     var wifi = true
     var bluetooth = false
-    var location = false
+    var location = true
 
-    let label = style { typo: t.bodyMd, color: t.ink100 }
-
-    k.Page(title: "Checkbox", name: "checkbox") {
-        Column #[p: 32, gap: 16, grow: 1] {
-            // A standalone sample of the mixed ("indeterminate") visual state.
-            // No `bind:`, so it is a display sample rather than a control.
-            Row #[gap: 12, align: center] {
-                Checkbox #[indeterminate: true, bg: t.ink300, width: 22, height: 22]
-                Text("Mixed state (sample)") #[typo: t.bodyMd, color: t.ink300]
-            }
-
-            Row #[gap: 12, align: center] {
-                Checkbox #[bind: wifi, bg: t.cobalt500, width: 22, height: 22]
-                Text("Wi-Fi") #[..label]
-            }
-            Row #[gap: 12, align: center] {
-                Checkbox #[bind: bluetooth, width: 22, height: 22]
-                Text("Bluetooth") #[..label]
-            }
-            Row #[gap: 12, align: center] {
-                Checkbox #[bind: location, width: 22, height: 22]
-                Text("Location") #[..label]
-            }
-
-            // Reactive status: a live `when` re-derives the line each frame.
-            when wifi {
-                Text("Wi-Fi is on, tap the blue box to turn it off")
-                    #[typo: t.bodySm, color: t.ink100, wrap: true, width: 316, mt: 8]
-            } else {
-                Text("Wi-Fi is off, tap the blue box to turn it on")
-                    #[typo: t.bodySm, color: t.ink300, wrap: true, width: 316, mt: 8]
-            }
+    k.Example(title: "Checkbox", lead: "Press a row, or Tab to it and press Space.") {
+        Column #[gap: 6, width: 320] {
+            k.CheckRow("Wi-Fi", on: wifi, on_tap: { wifi = !wifi })
+            k.CheckRow("Bluetooth", on: bluetooth, on_tap: { bluetooth = !bluetooth })
+            k.CheckRow("Location", on: location, on_tap: { location = !location })
         }
     }
 }

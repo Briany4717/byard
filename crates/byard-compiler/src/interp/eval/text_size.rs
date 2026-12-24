@@ -19,7 +19,11 @@ impl Interpreter {
             &line.text,
             line.font_size,
             max_width,
-            line.weight,
+            byard_core::text::TextFace {
+                weight: line.weight,
+                spacing: line.spacing,
+                axes: byard_core::text::Axes::of(line.variations.as_deref()),
+            },
             line.family.as_deref(),
         )
     }

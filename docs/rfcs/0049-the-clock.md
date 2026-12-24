@@ -142,7 +142,7 @@ and `--at` still advances it, so `--now 2026-11-05T09:00:00 --at 3000` is
 `09:00:03` when the picture is taken:
 
 ```
-byard shot crates/byard-cli/examples/timers --now 2026-11-05T09:00:00 -o clock.png
+byard shot crates/byard-cli/examples/data --view Clock --now 2026-11-05T09:00:00 -o clock.png
 ```
 
 An app with a Rust half is drawn by `App::shot`, and `Shot::now("2026-11-05T09:00:00")`

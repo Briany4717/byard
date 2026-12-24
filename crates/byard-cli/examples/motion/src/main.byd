@@ -1,0 +1,43 @@
+// Motion: springs, loops, a list that arrives in turn, room that opens, and things
+// that are turned.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/motion
+// or draw one part alone, half way through:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/motion --view Loops --at 700 -o loops.png
+//
+// Each part is a view in a file of its own:
+//   springs.byd  a value `with` a curve, in views used more than once
+//   loops.byd    what repeats, and keyframes
+//   rows.byd     `anim.stagger`, and one written animation for every row
+//   room.byd     a width that moves pushes what is next to it
+//   turned.byd   `rotate`, `scale` and `translate`, and the pointer with them
+//
+// Who asks the system for less motion gets the end of each of these at once, and
+// colours still fade. Shapes that turn into each other are in
+// `examples/shape_morph`, and moving colours in `examples/colour`.
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Motion",
+        parts: ["Springs", "Loops", "Rows", "Room", "Turned"],
+        leads: ["Press it again before it settles.",
+            "Nothing here asks for a frame by hand.",
+            "They come in one after the other.",
+            "Hold one down and the others make room.",
+            "Turn the card: its button still works."],
+        bind part: part,
+        light: 5,
+    ) {
+        match part {
+            0 => { Springs() }
+            1 => { Loops() }
+            2 => { Rows() }
+            3 => { Room() }
+            else => { Turned() }
+        }
+    }
+}

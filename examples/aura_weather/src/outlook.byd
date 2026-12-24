@@ -10,8 +10,8 @@ type OutlookDays = {
 }
 type OutlookReply = { daily: OutlookDays }
 
-// The next ten days, one row each: the date, what it will be like, the
-// chance of rain, and the low and the high.
+// The next ten days, one row each: the date, what it will be like, the chance of rain,
+// and the low and the high. At the left, the days that stand out.
 View OutlookScreen(place: Str, lat: Float, lon: Float) {
     inject Theme as t
     inject Http as http
@@ -25,6 +25,12 @@ View OutlookScreen(place: Str, lat: Float, lon: Float) {
     var highs: List<Float> = []
     var lows: List<Float> = []
     var rain: List<Int> = []
+    let warmest = highs.max() ?? 0.0
+    let coldest = lows.min() ?? 0.0
+    let wettest = rain.max() ?? 0
+
+    // A day by its place in the list: "Today", then "Thu 1".
+    let named = (i: Int) => i <= 0 ? "Today" : (days[i] ?? "").formatDate("ddd D") ?? ""
 
     let load = () => {
         state = "loading"
@@ -53,51 +59,96 @@ View OutlookScreen(place: Str, lat: Float, lon: Float) {
     // Another place was picked, or the person asked again: ask again.
     on change(lat, lon, tries) => load()
 
-    Screen(title: place, subtitle: "The outlook, day by day") {
-        when state == "loading" {
-            Text("Asking about the next ten days") #[
-                typo: t.bodyMd,
-                color: t.ink200,
-                m: (vertical: 48),
-            ]
-        }
-
-        when state == "error" {
-            k.Bracket {
-                Text("The outlook did not arrive") #[typo: t.headlineSm, color: t.ink100]
-                Text(message) #[typo: t.bodySm, color: t.danger500]
-                Row #[p: (top: 8)] {
-                    k.Button(label: "Try again", primary: true, on_tap: { tries += 1 })
+    Screen {
+        Side(title: place, about: "The outlook, day by day") {
+            when state == "ok" {
+                Column #[gap: 24, grow: 1, justify: end] {
+                    Extreme(label: "Warmest", day: named(highs.indexOf(warmest)),
+                        value: "{warmest:.0}°")
+                    Extreme(label: "Coldest", day: named(lows.indexOf(coldest)),
+                        value: "{coldest:.0}°")
+                    Extreme(label: "Most likely to rain", day: named(rain.indexOf(wettest)),
+                        value: "{wettest}%")
                 }
             }
         }
-
-        when state == "ok" {
-            Column #[
-                bg: t.paper000,
-                border: t.line100,
-                border_width: 1,
-                radius: t.radius0,
-                p: (vertical: 4, horizontal: 16),
-            ] {
+        k.Pane(pad: 24.0, gap: 0.0) #[grow: 1, align_self: stretch] {
+            when state == "loading" { Asking("Asking about the next ten days") }
+            when state == "error" {
+                Trouble(
+                    title: "The outlook did not arrive",
+                    message: message,
+                    on_retry: { tries += 1 },
+                )
+            }
+            when state == "ok" {
                 for i, day in days {
-                    // A hairline between days, none above the first.
-                    when i > 0 {
-                        Box #[height: 1, bg: t.line100, align_self: stretch] {}
-                    }
-                    Row #[p: (vertical: 12), gap: 12, align: center] {
-                        Column #[width: 64, gap: 2] {
-                            Text(i == 0 ? "Today" : day.formatDate("ddd D") ?? day)
-                                #[typo: t.labelMd, color: t.ink100]
-                        }
-                        Text(sky(codes[i])) #[typo: t.bodySm, color: t.ink200]
-                        Spacer #[grow: 1]
-                        Text("{rain[i]}%") #[typo: t.monoSm, color: t.cobalt500, width: 44]
-                        Text("{lows[i]:.0}°") #[typo: t.monoSm, color: t.ink200, width: 34]
-                        Text("{highs[i]:.0}°") #[typo: t.monoSm, color: t.ink100, width: 38]
-                    }
+                    Day(
+                        name: named(i),
+                        sky: sky(codes[i]),
+                        rain: rain[i],
+                        low: lows[i],
+                        high: highs[i],
+                        from: coldest,
+                        to: warmest,
+                    )
                 }
             }
         }
+    }
+}
+
+// The day that has the most of something, and how much.
+View Extreme(label: Str, day: Str, value: Str) {
+    inject Theme as t
+    Column {
+        Text(label) #[typo: t.lead, color: t.ink200]
+        Row #[align: end, gap: 12] {
+            Text(value) #[typo: t.headlineLg, color: t.ink100]
+            Text(day) #[typo: t.lead, color: t.ink200, pb: 6]
+        }
+    }
+}
+
+// One day: what it will be like, the chance of rain, and from how cold to how warm it
+// goes, on the line all ten share.
+View Day(name: Str, sky: Str, rain: Int, low: Float, high: Float, from: Float, to: Float) {
+    inject Theme as t
+    inject k.Lamp as l
+
+    Row #[
+        grow: 1,
+        basis: 0,
+        align_self: stretch,
+        align: center,
+        gap: 16,
+        m: (0, -12),
+        p: (0, 12),
+        radius: 14,
+        hand_light: true,
+    ] {
+        Text(name) #[typo: t.action, color: t.ink100, width: 64, wrap: false]
+        Text(sky) #[typo: t.lead, color: t.ink200, width: 116, max_lines: 1]
+        Text("{rain}%") #[
+            typo: t.lead,
+            color: rain > 0 ? l.text : t.ink300,
+            width: 44,
+            align: end,
+            a11y_label: "{rain}% chance of rain",
+        ]
+        Text("{low:.0}°") #[typo: t.lead, color: t.ink200, width: 40, align: end]
+        Row #[grow: 1, basis: 0, height: 10, radius: 5, bg: t.paper200] {
+            Box #[grow: low - from, basis: 0]
+            Box #[
+                grow: high - low,
+                basis: 0,
+                min_width: 10,
+                height: 10,
+                radius: 5,
+                gradient: (kind: linear, angle: 0deg, from: l.lit, to: l.own),
+            ]
+            Box #[grow: to - high, basis: 0]
+        }
+        Text("{high:.0}°") #[typo: t.action, color: t.ink100, width: 40]
     }
 }

@@ -1,0 +1,20 @@
+// A package may name a view like one of the language's. In here a bare `Button` is still
+// the language's, so this one is made from it, and `ui.Button` is this one.
+//
+// `variant` is an enum, so a case spelled wrong is an error where it is written.
+View Button(label: Str, variant: Variant = Variant.filled, on_tap: Fn() = {}) {
+    inject Theme as t
+    let ground = fill(variant, t.primary, t.secondaryContainer, t.surface)
+
+    Button(label) #[
+        height: 44,
+        p: (0, gap * 2.5),
+        radius: t.cornerLg,
+        typo: t.title,
+        size: 15,
+        bg: ground,
+        color: variant == Variant.filled ? t.onPrimary : t.onSurface,
+        border: variant == Variant.outlined ? t.outline : ground,
+        border_width: 1.5,
+    ] => on_tap()
+}

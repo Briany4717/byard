@@ -20,7 +20,7 @@ fn main() -> Result<(), byard::ByardError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(i) = args.iter().position(|a| a == "--shot") {
         let out = args.get(i + 1).map_or("pulse.png", String::as_str);
-        // Taken while the title and the tempo are still fresh ink.
+
         let plan = byard::Shot::after(600);
         return app.shot(out, &plan);
     }

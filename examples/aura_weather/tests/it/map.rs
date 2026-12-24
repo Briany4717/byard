@@ -72,7 +72,7 @@ fn the_map_asks_for_the_tiles_around_the_place() {
     );
 }
 
-/// Every tile on screen is in one batch, at this width and at twice it:
+/// Every tile on screen is in one batch, at this width and at half as much again:
 /// more tiles, the same one draw.
 #[test]
 fn however_many_tiles_they_are_one_batch() {
@@ -87,7 +87,7 @@ fn however_many_tiles_they_are_one_batch() {
         "every tile that arrived is drawn"
     );
 
-    app.resize(900.0);
+    app.resize(1920.0);
     app.answer_all();
     let wide = tile_batches(&app);
     assert_eq!(wide.len(), 1, "still one batch");
@@ -129,18 +129,20 @@ fn nothing_is_drawn_outside_the_card() {
     let Some(ClipShape::Rect(clip)) = batch.clip else {
         panic!("the map clips its tiles: {:?}", batch.clip);
     };
-    // The card: the window's width less the screen's 24 of padding each side,
-    // and the 520 the screen gives it.
-    assert!((clip[2] - (common::W - 48.0)).abs() < 0.5, "{clip:?}");
-    assert!((clip[3] - 520.0).abs() < 0.5, "{clip:?}");
-    assert!((clip[0] - 24.0).abs() < 0.5, "{clip:?}");
+    // The card: all the window under the bar, less its margin of 16.
+    let want = [16.0, 76.0, common::W - 32.0, common::H - 76.0 - 16.0];
+    assert!(
+        clip.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.5),
+        "{clip:?}, not {want:?}"
+    );
 }
 
 #[test]
 fn zooming_in_asks_for_the_next_level() {
     let server = server();
     let mut app = on_the_map(&server);
-    app.tap("+");
+    let [x, y, w, h] = app.named("Zoom in");
+    app.tap_at((x + w / 2.0, y + h / 2.0));
     app.answer_all();
     let asked = tiles_asked(&server);
     // Each level doubles the columns and rows: the place is in 1003, 771.

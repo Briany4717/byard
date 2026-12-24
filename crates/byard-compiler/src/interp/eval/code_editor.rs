@@ -208,7 +208,7 @@ impl Metrics<'_> {
         self.measurer
             .borrow_mut()
             .get_or_insert_with(byard_core::text::TextMeasurer::new)
-            .measure_wrapped(text, f.size, None, f.weight, f.family.as_deref())
+            .measure_wrapped(text, f.size, None, f.face, f.family.as_deref())
             .0
     }
 
@@ -859,7 +859,7 @@ impl Interpreter {
             .unwrap_or(13) as f32;
         let font = FieldFont {
             size,
-            weight: self.resolve_weight(attrs),
+            face: self.field_face(attrs),
             family: self.resolve_family(attrs),
         };
         let line_h = self
@@ -978,7 +978,7 @@ impl Interpreter {
             let (lo, hi) = sel.range();
             let head = sel.head;
             let origin_x = text_x - scroll.0;
-            let text_y_pad = (line_h - size) / 2.0;
+            let text_y_pad = (line_h - font.face.spacing.line_px(size)) / 2.0;
             let found = b.found().to_vec();
             let current = b.found_current();
 
@@ -1000,9 +1000,10 @@ impl Interpreter {
                         align: TextAlign::Start,
                         max_lines: 0,
                         ellipsis: false,
-                        weight: font.weight,
+                        weight: font.face.weight,
                         family: font.family.clone(),
                         variations: None,
+                        spacing: font.face.spacing,
                         x,
                         y: y + (line_h - number_size) / 2.0,
                         text,
@@ -1113,9 +1114,10 @@ impl Interpreter {
                         align: TextAlign::Start,
                         max_lines: 0,
                         ellipsis: false,
-                        weight: font.weight,
+                        weight: font.face.weight,
                         family: font.family.clone(),
                         variations: None,
+                        spacing: font.face.spacing,
                         x: origin_x + x0,
                         y: y + text_y_pad,
                         text,
@@ -1166,9 +1168,10 @@ impl Interpreter {
                     align: TextAlign::Start,
                     max_lines: 0,
                     ellipsis: false,
-                    weight: font.weight,
+                    weight: font.face.weight,
                     family: font.family.clone(),
                     variations: None,
+                    spacing: font.face.spacing,
                     x: caret_x,
                     y: caret_y + text_y_pad,
                     text: shown,
@@ -1227,9 +1230,10 @@ impl Interpreter {
                         align: TextAlign::Start,
                         max_lines: 0,
                         ellipsis: false,
-                        weight: font.weight,
+                        weight: font.face.weight,
                         family: font.family.clone(),
                         variations: None,
+                        spacing: font.face.spacing,
                         x,
                         y: y + (line_h - number_size) / 2.0,
                         text,
@@ -1259,9 +1263,10 @@ impl Interpreter {
                         align: TextAlign::Start,
                         max_lines: 0,
                         ellipsis: false,
-                        weight: font.weight,
+                        weight: font.face.weight,
                         family: font.family.clone(),
                         variations: None,
+                        spacing: font.face.spacing,
                         x: origin_x + x0,
                         y: y + text_y_pad,
                         text,

@@ -740,7 +740,7 @@ preview "export fails, large" #[size: (420, 800), scheme: dark] {
 - The string is the preview's name. A preview is addressed as `"<View>/<name>"`, where
   `<View>` is the view its last line calls. Two previews with the same address are an
   error that names both spans.
-- `#[ ]` is optional. `size` defaults to 440 by 880 (the scenario files' default,
+- `#[ ]` is optional. `size` defaults to 1280 by 720 (the scenario files' default,
   RFC-0058), and `scheme` to the manifest's. *As built (G08):* `locale` and `text_scale`,
   which this RFC first listed here, are not options yet, because the engine has neither a
   locale nor a text scale that a run can be given; until it has, they are

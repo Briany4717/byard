@@ -1,0 +1,51 @@
+// What the screens are built from, on top of the examples' kit: the room a screen has,
+// what it says first, and what it shows until its answer comes.
+
+use kit as k
+
+// A screen: its panes side by side, to the bottom of the window.
+View Screen(content) {
+    Row #[grow: 1, align_self: stretch, min_height: 0, p: 16, gap: 16] { content }
+}
+
+// The pane at the left of a screen, with where or what it is about at its top.
+View Side(title: Str, about: Str, content) {
+    k.Pane(pad: 24.0) #[width: 340, shrink: 0, align_self: stretch] {
+        Head(title: title, about: about)
+        content
+    }
+}
+
+View Head(title: Str, about: Str) {
+    inject Theme as t
+    Column #[gap: 2] {
+        Text(title) #[typo: t.headlineMd, color: t.ink100, max_lines: 1, a11y_role: heading]
+        Text(about) #[typo: t.lead, color: t.ink200]
+    }
+}
+
+// The request is out, and nobody knows for how long.
+View Asking(label: Str) {
+    inject Theme as t
+    Column #[grow: 1, align_self: stretch, align: center, justify: center, gap: 8] {
+        k.Loader(label: label)
+        Text(label) #[typo: t.lead, color: t.ink200]
+    }
+}
+
+preview "asking" #[size: (320, 200)] { Asking("Asking the sky") }
+
+// The answer did not come: what is missing, why, and a way to ask again. The button
+// only says that it was pressed. The screen asks, so the request outlives this view.
+View Trouble(title: Str, message: Str, on_retry: Fn()) {
+    inject Theme as t
+    Column #[grow: 1, align_self: stretch, align: center, justify: center, gap: 6] {
+        Text(title) #[typo: t.headlineSm, color: t.ink100]
+        Text(message) #[typo: t.lead, color: t.danger500, align: center, max_width: 420]
+        k.Action("Try again", look: "lit", on_tap: on_retry) #[mt: 12]
+    }
+}
+
+preview "trouble" #[size: (480, 240)] {
+    Trouble(title: "The forecast did not arrive", message: "The server said 503", on_retry: {})
+}

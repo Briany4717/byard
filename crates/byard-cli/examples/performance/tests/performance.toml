@@ -1,0 +1,14 @@
+# The performance example: what each control is said to change does change.
+
+[[test]]
+name = "each control changes what it says"
+steps = [
+    { tap = 'Button "Tap"' },
+    { expect = ['Label "1 taps"', "This one changes when you ask."] },
+    { tap = 'ToggleButton "Longer"' },
+    { expect = ["Now it is long enough"] },
+    { tap = 'ToggleButton "Grow"' },
+    { tap = 'ToggleButton "Dense"' },
+    { tap = 'Button "Tap"' },
+]
+expect = ['Label "2 taps"', "Paragraph twelve never changes."]

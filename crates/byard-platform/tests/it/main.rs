@@ -27,6 +27,7 @@ mod group_opacity_readback;
 mod hidden_surfaces;
 mod icon_variation_readback;
 mod late_mark_keeps_dirty_bits;
+mod light_readback;
 mod looping_animation_readback;
 mod memory;
 mod memory_pressure;

@@ -1,0 +1,31 @@
+# The layout example.
+[[test]]
+name = "a place is picked by its name"
+view = "Stack"
+steps = [{ tap = 'ToggleButton "Bottom end"' }]
+expect = ['ToggleButton "Bottom end" [focusable focused checked]']
+
+[[test]]
+name = "a narrow window has its places under the cards"
+view = "Widths"
+size = "400x640"
+expect = ['Navigation "Places"', "The window is 400 by 640"]
+
+[[test]]
+name = "a wide window has them beside, and they still work"
+view = "Widths"
+size = "1100x640"
+steps = [{ tap = 'ToggleButton "Days"' }]
+expect = ['ToggleButton "Days" [focusable focused checked]', "The window is 1100 by 640"]
+
+[[test]]
+name = "the chart waits for its size"
+view = "Measured"
+size = "500x400"
+expect = ['Image "Seven days"', "500 by 260 pixels"]
+
+[[test]]
+name = "only the rows that are seen are there"
+view = "Table"
+expect = ["Item number 0, with a long name", "Row 0 of 10000"]
+not = ["Item number 40, with a long name"]

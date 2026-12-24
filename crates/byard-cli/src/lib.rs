@@ -259,7 +259,7 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         a11y: Option<PathBuf>,
         /// Logical size, `WIDTHxHEIGHT`. Defaults to a preview's own size,
-        /// else `440x880`.
+        /// else `1280x720`, as a window opens.
         #[arg(long, value_parser = parse_size)]
         size: Option<(u32, u32)>,
         /// Device pixels per logical pixel.
@@ -278,6 +278,9 @@ enum Command {
         /// Force the light scheme.
         #[arg(long)]
         light: bool,
+        /// Draw it for a person who asked the system for less motion.
+        #[arg(long)]
+        reduced_motion: bool,
         /// Tap a logical point before the picture, `X,Y`; repeatable.
         #[arg(long, value_name = "X,Y", value_parser = parse_point)]
         tap: Vec<(f32, f32)>,
@@ -433,7 +436,7 @@ fn parse_screens_arg(s: &str) -> Result<ScreensArg, String> {
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
     let (w, h) = s
         .split_once('x')
-        .ok_or("expected WIDTHxHEIGHT, like 440x880")?;
+        .ok_or("expected WIDTHxHEIGHT, like 1280x720")?;
     Ok((
         w.trim()
             .parse()
@@ -806,6 +809,7 @@ pub fn main(runner: Runner) {
             now,
             dark,
             light,
+            reduced_motion,
             tap,
             hold,
             release,
@@ -849,6 +853,7 @@ pub fn main(runner: Runner) {
             } else {
                 None
             },
+            reduced_motion,
             steps: &shot_steps(
                 &matches,
                 &tap,

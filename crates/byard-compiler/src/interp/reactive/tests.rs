@@ -344,6 +344,34 @@ fn structural_when_mounts_and_unmounts_without_leaks() {
     }
 }
 
+/// An id kept of a signal that was given back reads as nothing and writes
+/// nowhere, also once another signal has its slot.
+#[test]
+fn a_retired_id_does_not_name_the_signal_that_took_its_slot() {
+    let mut ctx = ReactiveCtx::new();
+    let first = ctx.create_signal(Value::Int(1));
+    let reader = ctx.open_value_binding(FrameTarget(0), move |c| c.read_signal(first));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    ctx.drop_signal(first);
+    ctx.drop_signal(first);
+    assert_eq!(ctx.peek_signal(first), Value::Unit);
+
+    let second = ctx.create_signal(Value::Int(2));
+    assert_eq!(ctx.signal_count(), 1, "it has the slot");
+    assert_ne!(first, second);
+    ctx.write_signal(first, Value::Int(9));
+    assert_eq!(ctx.peek_signal(second), Value::Int(2));
+    assert_eq!(ctx.peek_signal(first), Value::Unit);
+
+    // What read the first is not told of the second.
+    assert_eq!(ctx.signal_subscriber_count(second), 0);
+    ctx.write_signal(second, Value::Int(3));
+    assert!(!ctx.is_dirty(reader));
+    ctx.drop_scope(reader);
+    assert_eq!(ctx.peek_signal(second), Value::Int(3));
+}
+
 /// Repeated mount/unmount cycles reuse the retired slots instead of growing the
 /// arena (the `when` keeps its own scope; the branch's binding is the one that
 /// comes and goes).

@@ -344,8 +344,8 @@ fn runaway_guarded_recursion_hits_depth_bound_without_panicking() {
 
 #[test]
 fn a_runaway_recursion_that_branches_is_cut_once() {
-    // Each level has twice the views of the one above it, and none is deep:
-    // only the count of them ends it, long before the depth bound.
+    // Each level has twice the views of the one above it, so stopping at a depth
+    // is not enough: the count of them ends it.
     let (mut interp, tree) = lower_named(
         "View R(n: Int) { Column { when n > 0 { R(n + 1)\n R(n + 1) } } }\n\
              View App() { R(1) }",
@@ -361,10 +361,11 @@ fn a_runaway_recursion_that_branches_is_cut_once() {
         .count();
     assert_eq!(cut, 1, "{:?}", interp.errors());
     // Later frames draw what is there and expand no further.
+    let told = interp.errors().len();
     interp.tick();
     frame.clear();
     interp.render(&tree, &mut frame, 400.0, 300.0);
-    assert_eq!(interp.errors().len(), 1, "{:?}", interp.errors());
+    assert_eq!(interp.errors().len(), told, "{:?}", interp.errors());
 }
 
 #[test]

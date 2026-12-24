@@ -1,0 +1,6 @@
+# The dev loop's window.
+
+[[test]]
+name = "it counts what is held"
+steps = [{ tap = 'Button "Hold me"' }, { tap = 'Button "Hold me"' }]
+expect = ['Label "Held 2 times"']

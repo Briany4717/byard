@@ -1,0 +1,94 @@
+// A `context` is what a view tells all those inside it, however deep, without each
+// one between having to pass it on. `Tabs` provides which is open and what to do on
+// a press; each `Tab` injects it. Its fields have defaults, for one that is used
+// outside.
+//
+// The line under the tabs goes where the open one was laid out: `on measure` says
+// the place and the width, and the tab tells them to its `Tabs`.
+use kit as k
+
+context TabRow {
+    open: Int = 0
+    place: Fn(Int, Float, Float) = none
+    pick: Fn(Int) = none
+}
+
+View Context() {
+    var open = 1
+
+    Column #[gap: 26, align_self: stretch] {
+        Tabs(bind open: open) {
+            Tab("Flights", index: 0)
+            Tab("Places to stay", index: 1)
+            Tab("Cars", index: 2)
+        }
+        Row #[gap: 10, wrap: true, row_gap: 10] {
+            Label("Its own colour")
+            Label("The one it is given", colour: 0x1C5C3A)
+        }
+        Tally()
+    }
+}
+
+private View Tabs(bind open: Int, content) {
+    inject Theme as t
+    var at = 0.0
+    var wide = 0.0
+
+    provide TabRow(open: open, pick: i => { open = i }, place: (i, x, w) => {
+        at = i == open ? x : at
+        wide = i == open ? w : wide
+    })
+    Column #[align_self: stretch] {
+        Row { content }
+        Box #[height: 1, bg: t.line200, align_self: stretch]
+        Box #[
+            height: 3,
+            radius: 2,
+            mt: -2,
+            bg: t.light2,
+            width: wide with t.springForm,
+            translate: (at, 0) with t.springForm,
+        ]
+    }
+}
+
+private View Tab(label: Str, index: Int) {
+    inject Theme as t
+    inject TabRow as row
+    var x = 0.0
+    var w = 0.0
+
+    on change(row.open) => row.place(index, x, w)
+    Box #[
+        p: 14,
+        a11y_role: tab,
+        a11y_label: label,
+        a11y_selected: index == row.open,
+        tap => row.pick(index),
+    ] {
+        on measure => {
+            x = it.x
+            w = it.w
+            row.place(index, x, w)
+        }
+        Text(label) #[
+            typo: t.action,
+            color: index == row.open ? t.ink100 : t.ink200 with t.springSettle,
+        ]
+    }
+}
+
+// `Color?` may be left out, and `??` says what then.
+private View Label(words: Str, colour: Color? = none) {
+    inject Theme as t
+
+    Box #[p: (9, 16), radius: 17, bg: colour ?? t.paper200] {
+        Text(words) #[typo: t.chip, color: t.ink100]
+    }
+}
+
+// A `bind` with a default is a state of its own when nobody binds it.
+private View Tally(bind n: Int = 0) {
+    k.Action("Pressed {n} times", on_tap: { n += 1 }) #[align_self: start]
+}

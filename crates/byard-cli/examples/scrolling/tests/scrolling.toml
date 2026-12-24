@@ -1,0 +1,43 @@
+# The scrolling example.
+[[test]]
+name = "the line moves the list"
+view = "Lists"
+size = "344x520"
+steps = [
+    { expect = ["0 pixels down"] },
+    { key = "Tab" },
+    { key = "End" },
+]
+expect = ["364 pixels down", 'Slider "Place in the list" = "100 percent"']
+
+[[test]]
+name = "a dot goes to its page"
+view = "Pages"
+size = "344x440"
+steps = [{ tap = 'Button "Page 3"' }, { wait = 900 }]
+expect = ['Label "Evening" @ 24']
+
+[[test]]
+name = "dragged half way, it stops on a page"
+view = "Pages"
+size = "344x440"
+steps = [{ drag = ["300,100", "60,100"] }, { wait = 1200 }]
+expect = ['Label "Noon" @ 24']
+
+[[test]]
+name = "near its end the list has more"
+view = "Ends"
+size = "344x440"
+steps = [
+    { expect = ["8 of 40 here"] },
+    { drag = ["170,320", "170,60"] },
+    { wait = 600 },
+]
+expect = ["16 of 40 here"]
+
+[[test]]
+name = "the header folds and stays"
+view = "Header"
+size = "344x500"
+steps = [{ drag = ["170,440", "170,200"] }, { wait = 600 }]
+expect = ['Label "Inbox"']

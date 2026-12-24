@@ -46,6 +46,12 @@ fn render(src: &str, width: f32, height: f32) -> RenderFrame {
     let parsed = parse(src);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut interp = Interpreter::new();
+    // A window that hosts platform views, which is where an overlay leaves it.
+    let (input, _events) = crossbeam_channel::unbounded();
+    interp.set_platform_channels(
+        byard_core::relay::PlatformChangeSender::new(),
+        byard_core::relay::InputSender::new(input),
+    );
     interp.load_views(&parsed.views);
     let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
     let view = parsed

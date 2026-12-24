@@ -4,7 +4,7 @@
   <name>`; an overlay child names it with `anchor_to:` and places against its
   laid-out rect with `anchor_edge`/`anchor_align`/`anchor_gap`, flipping to the
   opposite edge when the first choice would leave the viewport. Guarded by
-  `tests/anchored_overlay.rs` with a runnable `examples/anchored_overlay`.
+  `tests/anchored_overlay.rs` with a runnable `examples/overlays`.
 
   **Three deltas against this document, as written:**
 

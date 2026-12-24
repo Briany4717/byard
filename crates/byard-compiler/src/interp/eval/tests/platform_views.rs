@@ -506,6 +506,32 @@ fn an_overlay_over_a_platform_view_is_promoted_into_a_child_surface() {
     assert!(frame.placements().iter().any(|p| p.visible));
 }
 
+/// With no host the view is a placeholder in the window's surface, and so is what
+/// opens above it: a child surface would be drawn nowhere.
+#[test]
+fn an_overlay_over_a_placeholder_is_drawn_by_the_window() {
+    register_probe();
+    let (mut interp, tree) = lower_named(
+        "View V() {
+            Column {
+                Probe #[width: 100, height: 100]
+                Overlay #[modal: false] {
+                    Box #[at: (x: 10, y: 10), width: 50, height: 50, bg: 0xFF0000] {}
+                }
+            }
+        }",
+        "V",
+    );
+    let frame = render(&mut interp, &tree);
+    assert!(frame.promoted().is_empty());
+    let menu = frame
+        .instances()
+        .iter()
+        .find(|b| (b.rect[2] - 50.0).abs() < 0.5)
+        .unwrap();
+    assert!(menu.color[0] > 0.9 && menu.color[2] < 0.1, "{menu:?}");
+}
+
 #[test]
 fn an_overlay_that_misses_every_platform_view_is_not_promoted() {
     let (mut interp, tree, _rx) = wired(

@@ -33,9 +33,9 @@ pub(super) fn has_storage_buffers(device: &wgpu::Device) -> bool {
 /// form it has on `device`.
 pub(super) fn shader(device: &wgpu::Device) -> &'static str {
     if has_storage_buffers(device) {
-        include_str!("canvas_records_buffer.wgsl")
+        super::wgsl::wgsl!("canvas_records_buffer.wgsl")
     } else {
-        include_str!("canvas_records_texture.wgsl")
+        super::wgsl::wgsl!("canvas_records_texture.wgsl")
     }
 }
 

@@ -942,6 +942,9 @@ pub struct DecoratedBox {
     /// from the element's left edge (RFC-0064); a `length` of `0` is no gap,
     /// and what every box that does not write one has.
     pub border_gap: [f32; 2],
+    /// The light this entry paints, in place of everything above but `base`'s
+    /// shape and `opacity`. Set by [`RenderFrame::push_light`].
+    pub light: Option<crate::light::LightRef>,
     /// Whether this decoration changed since the last tick.
     ///
     /// The encoder's analogue of [`TextLine::dirty`] for the `DecoratedBox`
@@ -973,6 +976,7 @@ impl Default for DecoratedBox {
             opacity: 1.0,
             gradient: None,
             border_gap: [0.0; 2],
+            light: None,
             dirty: false,
         }
     }
@@ -1005,20 +1009,103 @@ pub enum GradientKind {
 /// box's top-left corner is `(0, 0)`, and would have read as absent.
 pub const GRADIENT_NONE: u32 = 3;
 
-/// A three-stop colour ramp painted over a `DecoratedBox`'s fill
+/// How many stops a ramp can have.
+pub const MAX_STOPS: usize = 8;
+
+/// The stops of a ramp, packed the way the shaders read them: a colour is its
+/// sRGB bytes and its alpha, a position 16 bits of `0..=1`.
+///
+/// Eight bits a channel is what a colour is written with, so nothing is lost,
+/// and eight stops take the room that three took as floats: a box with a ramp
+/// is no heavier for being able to have five colours.
+///
+/// The places after the last stop repeat it at the end of the ramp, so there is
+/// no count to carry.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Stops {
+    colors: [u32; MAX_STOPS],
+    at: [u16; MAX_STOPS],
+}
+
+impl Stops {
+    /// The stops `stops` lists, each a linear straight-alpha colour and its
+    /// place on the ramp. A place outside `0..=1` or before the one ahead of it
+    /// is brought to the nearest that is not, as in CSS, and stops past
+    /// [`MAX_STOPS`] are left out.
+    #[must_use]
+    pub fn new(stops: &[([f32; 4], f32)]) -> Self {
+        let mut packed = Self {
+            colors: [0; MAX_STOPS],
+            at: [u16::MAX; MAX_STOPS],
+        };
+        let (mut color, mut place) = (0, 0.0_f32);
+        for i in 0..MAX_STOPS {
+            if let Some(&(rgba, at)) = stops.get(i) {
+                color = crate::color::pack_srgb(rgba);
+                place = at.max(place).min(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let units = (place * f32::from(u16::MAX)).round() as u16;
+                packed.at[i] = units;
+            }
+            packed.colors[i] = color;
+        }
+        packed
+    }
+
+    /// `colors`, evenly apart from one end of the ramp to the other.
+    #[must_use]
+    pub fn even(colors: &[[f32; 4]]) -> Self {
+        let colors = &colors[..colors.len().min(MAX_STOPS)];
+        let mut stops = [([0.0; 4], 1.0); MAX_STOPS];
+        for (i, color) in colors.iter().enumerate() {
+            stops[i] = (*color, even_place(i, colors.len()));
+        }
+        Self::new(&stops[..colors.len()])
+    }
+
+    /// The linear straight-alpha colour of stop `i`, or of the last one.
+    #[must_use]
+    pub fn color(&self, i: usize) -> [f32; 4] {
+        crate::color::unpack_srgb(self.colors[i.min(MAX_STOPS - 1)])
+    }
+
+    /// Where stop `i` is on the ramp, `0..=1`.
+    #[must_use]
+    pub fn place(&self, i: usize) -> f32 {
+        f32::from(self.at[i.min(MAX_STOPS - 1)]) / f32::from(u16::MAX)
+    }
+
+    /// Whether any stop shows.
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.colors.iter().any(|c| c >> 24 != 0)
+    }
+}
+
+/// The place of stop `i` of `count` that are evenly apart.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn even_place(i: usize, count: usize) -> f32 {
+    if count < 2 {
+        return 0.0;
+    }
+    i as f32 / (count - 1) as f32
+}
+
+/// A colour ramp of up to eight stops painted over a `DecoratedBox`'s fill
 /// (RFC-0001 §3.1's `DecoratedBox` remit), in one of the three shapes
 /// [`GradientKind`] names (RFC-0035).
 ///
-/// The three stops and their `mid_pos` split are shared by every kind; what
+/// The stops are shared by every kind; what
 /// differs is only how a fragment's position becomes the ramp parameter. The
 /// paragraphs below describe the linear kind, which is what a gradient with no
 /// `kind` written is.
 ///
 /// The ramp runs along `angle` (0 = left→right, `π/2` = top→bottom) across the
-/// element's own box, from `from` at the start, through `mid` at `mid_pos`, to
-/// `to` at the end, enough for the ordinary two-stop case (`mid` on the line
-/// between them) *and* for the highlight-band shape a shimmer needs
-/// (transparent → bright → transparent), which two stops cannot express.
+/// element's own box, through its [`Stops`]: two for an ordinary fade, three for
+/// the highlight band a shimmer needs (transparent → bright → transparent), five
+/// for the lights of a theme.
 ///
 /// Each stop is straight (non-premultiplied) linear-space RGBA and the ramp is
 /// composited **over** the fill, so a translucent ramp is a wash over the
@@ -1045,21 +1132,14 @@ pub struct Gradient {
     /// Radius as a fraction of the element's half-diagonal. `Radial` only, and
     /// required to be positive by the compiler.
     pub radius: f32,
-    /// Colour at the start of the ramp.
-    pub from: [f32; 4],
-    /// Colour at `mid_pos`.
-    pub mid: [f32; 4],
-    /// Colour at the end of the ramp.
-    pub to: [f32; 4],
-    /// Where `mid` sits along the ramp, `0.0..=1.0`.
-    pub mid_pos: f32,
+    /// The colours, and where each sits along the ramp.
+    pub stops: Stops,
     /// Phase shift along the ramp, wrapping at 1.0.
     pub offset: f32,
 }
 
 impl Gradient {
-    /// A two-stop ramp: `mid` is the midpoint of `from`/`to`, so the result is
-    /// an ordinary linear gradient with no third stop to reason about.
+    /// An ordinary linear ramp from one colour to another.
     #[must_use]
     pub fn two_stop(angle: f32, from: [f32; 4], to: [f32; 4]) -> Self {
         Self {
@@ -1067,10 +1147,7 @@ impl Gradient {
             angle,
             center: [0.5, 0.5],
             radius: 0.5,
-            from,
-            mid: std::array::from_fn(|i| f32::midpoint(from[i], to[i])),
-            to,
-            mid_pos: 0.5,
+            stops: Stops::new(&[(from, 0.0), (to, 1.0)]),
             offset: 0.0,
         }
     }
@@ -1091,10 +1168,10 @@ impl Gradient {
         match self.kind {
             GradientKind::Linear => {
                 let [dx, dy] = self.direction();
-                [dx, dy, self.mid_pos, self.offset]
+                [dx, dy, 0.0, self.offset]
             }
-            GradientKind::Radial => [self.center[0], self.center[1], self.radius, self.mid_pos],
-            GradientKind::Conic => [self.center[0], self.center[1], self.angle, self.mid_pos],
+            GradientKind::Radial => [self.center[0], self.center[1], self.radius, 0.0],
+            GradientKind::Conic => [self.center[0], self.center[1], self.angle, 0.0],
         }
     }
 }
@@ -1404,14 +1481,14 @@ pub const CANVAS_CAP_SQUARE: u32 = 2;
 /// (it is plain `Send` data, no graphics state crosses threads).
 #[derive(Clone, Debug)]
 pub struct CanvasFill {
-    /// The triangles, in the canvas' logical-pixel space.
+    /// The triangles, in logical pixels from the canvas' corner.
     pub mesh: std::sync::Arc<FillMesh>,
     /// Solid fill colour, linear RGBA. Ignored when `gradient` is set.
     pub color: [f32; 4],
     /// The gradient to fill with, if any: the **same** descriptor a box fill
     /// carries (RFC-0035), so the two cannot drift.
     pub gradient: Option<Gradient>,
-    /// Paint-time transform (RFC-0011).
+    /// Paint-time transform (RFC-0011), the way to the canvas' corner included.
     pub transform: Transform,
     /// Overall opacity.
     pub opacity: f32,
@@ -1419,17 +1496,55 @@ pub struct CanvasFill {
     pub dirty: bool,
 }
 
-/// The triangles of one tessellated path, and the bounds its `uv` is measured
-/// against.
+/// The triangles of one tessellated path, with a strip round them for its soft edge.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FillMesh {
-    /// Positions and normalised `uv`s.
+    /// The vertices.
     pub vertices: Vec<crate::encoder::canvas_fill::FillVertex>,
     /// Triangle indices into `vertices`.
     pub indices: Vec<u32>,
-    /// The path's bounding box `[x, y, w, h]` in logical pixels, which is what
-    /// `uv` normalises against and what the dirty-bounds union reads.
+    /// The box `[x, y, w, h]` the triangles are in, in logical pixels: what is drawn
+    /// again when the path changes.
     pub bounds: [f32; 4],
+    /// The box a gradient is measured across.
+    pub ramp: [f32; 4],
+    /// How wide the line is, in logical pixels, when the mesh is a path's outline, and
+    /// `0` when it is a fill. A line thinner than a pixel is drawn fainter by it.
+    pub line: f32,
+}
+
+impl FillMesh {
+    /// The mesh of `triangles`, three indices into `points` each and all turning the
+    /// same way, with a gradient measured across `ramp`.
+    #[must_use]
+    pub fn new(points: &[[f32; 2]], triangles: &[u32], ramp: [f32; 4]) -> Self {
+        let (vertices, indices) = crate::encoder::fill_edges::smoothed(points, triangles);
+        if indices.is_empty() {
+            return Self::default();
+        }
+        Self {
+            vertices,
+            indices,
+            bounds: box_of(points),
+            ramp,
+            line: 0.0,
+        }
+    }
+}
+
+/// The box `[x, y, w, h]` round `points`, and an empty one for none.
+#[must_use]
+pub fn box_of(points: &[[f32; 2]]) -> [f32; 4] {
+    let Some((&first, rest)) = points.split_first() else {
+        return [0.0; 4];
+    };
+    let (min, max) = rest.iter().fold((first, first), |(min, max), at| {
+        (
+            [min[0].min(at[0]), min[1].min(at[1])],
+            [max[0].max(at[0]), max[1].max(at[1])],
+        )
+    });
+    [min[0], min[1], max[0] - min[0], max[1] - min[1]]
 }
 
 /// Complex `path(d: …)` commands do not use this type, they rasterize
@@ -1455,6 +1570,13 @@ pub struct CanvasShape {
     /// of segments. A gradient *fill* of an arbitrary shape already has a
     /// home in the Tier-2 `path`, which carries the same descriptor.
     pub stroke_gradient: Option<Gradient>,
+    /// A gradient painting this shape's **fill**, over `fill_color`. An
+    /// instance has room for one ramp, so it is read only when
+    /// `stroke_gradient` is `None`.
+    pub fill_gradient: Option<Gradient>,
+    /// How far the shape's own light goes round its outline, as the blur of a
+    /// shadow with no offset: `0` for none. In a group it is the head's.
+    pub halo: f32,
     /// Fill colour `[r, g, b, a]`; `a == 0` disables the fill. A filled arc
     /// paints the circular sector (pie wedge) swept by `start..start+sweep`.
     pub fill_color: [f32; 4],
@@ -1517,6 +1639,8 @@ impl Default for CanvasShape {
         Self {
             kind: CANVAS_SHAPE_CIRCLE,
             stroke_gradient: None,
+            fill_gradient: None,
+            halo: 0.0,
             params: [0.0; 8],
             stroke_color: [0.0; 4],
             fill_color: [0.0; 4],
@@ -1545,6 +1669,15 @@ impl CanvasShape {
     /// leans generous.
     #[must_use]
     pub fn bounds(&self) -> Rect {
+        let b = self.outline_bounds();
+        // A Gaussian is out at three deviations, and a blur is two.
+        let m = self.halo.max(0.0) * 1.5;
+        Rect::new(b.x - m, b.y - m, b.width + m * 2.0, b.height + m * 2.0)
+    }
+
+    /// [`bounds`](Self::bounds) without the halo.
+    #[must_use]
+    pub fn outline_bounds(&self) -> Rect {
         // Round/square caps overhang endpoints by half the stroke width; the
         // stroke body itself extends half the width to each side. A full
         // stroke width of margin covers both plus the AA fringe.
@@ -1816,6 +1949,9 @@ pub struct TextLine {
     /// `None` for the face as `weight` sets it. Drawn by the rasteriser; the
     /// line is not re-measured for them.
     pub variations: Option<Variations>,
+    /// The height of its lines and the space between its letters. Part of the
+    /// shape: a change re-shapes the run.
+    pub spacing: crate::text::TypeSpacing,
     /// Text colour: `[r, g, b, a]` in linear space, each component 0–1.
     pub color: [f32; 4],
     /// How the run's lines sit inside its wrap width (RFC-0059). Part of the
@@ -1959,6 +2095,9 @@ pub struct RenderFrame {
 
     /// Decorated-box instances, boxes with border/shadow/opacity.
     decorated: Vec<DecoratedBox>,
+
+    /// The lights that entries of `decorated` paint, in emission order.
+    lights: Vec<crate::light::Light>,
 
     /// Texture-sampled image instances.
     textures: Vec<TextureSampler>,
@@ -2145,6 +2284,11 @@ pub struct RenderFrame {
     /// [`push_text`](Self::push_text) records `None`.
     text_wrap: Vec<Option<f32>>,
 
+    /// How big each text line is, `[width, height]` in logical pixels, for the
+    /// producers that know ([`size_last_text`](Self::size_last_text)). Parallel to
+    /// `texts`, and read only to tell what is drawn over what.
+    text_size: Vec<Option<[f32; 2]>>,
+
     /// What this frame's native views emitted (RFC-0039): instance bytes and
     /// the pipeline that draws them, one batch per pipeline per emitting view.
     ///
@@ -2232,10 +2376,14 @@ pub struct NativeOutcome {
 pub struct ClipRect {
     /// The clip region in logical pixels.
     pub rect: Rect,
-    /// Per-corner radii `[tl, tr, br, bl]` in logical pixels (RFC-0037 clip
-    /// masks). All zero for a plain rectangular clip, which is the
-    /// `ScrollView` case and stays a pure scissor with no shader work.
+    /// Per-corner radii `[tl, tr, br, bl]` of `rect` in logical pixels (RFC-0037
+    /// clip masks). All zero for a plain rectangular clip, which stays a pure
+    /// scissor with no shader work.
     pub radii: [f32; 4],
+    /// Corners that are not `rect`'s own and still cut inside it: an ancestor's,
+    /// or this clip's where an ancestor cut its box. `None` for nearly every
+    /// clip, and wherever those corners are out of `rect`'s reach.
+    pub outer: Option<ClipCorners>,
     /// Index into [`RenderFrame::clip_masks`] of the coverage this clip is
     /// additionally cut by (RFC-0037 `clip(path)`), or `None` for a clip that
     /// is only a rounded rectangle.
@@ -2250,6 +2398,67 @@ pub struct ClipRect {
     /// sampling the mask through a shrunk rect would stretch the outline onto
     /// the smaller box. Unused when `mask` is `None`.
     pub mask_bounds: Rect,
+}
+
+impl ClipRect {
+    /// The radii `rect` shows at its own corners, `outer`'s included where they
+    /// are the same corners: what a host that can only round one box is given.
+    #[must_use]
+    pub fn corner_radii(&self) -> [f32; 4] {
+        match self.outer {
+            Some(outer) if same_rect(outer.rect, self.rect) => {
+                std::array::from_fn(|i| self.radii[i].max(outer.radii[i]))
+            }
+            _ => self.radii,
+        }
+    }
+}
+
+/// A rounded box that cuts what is inside it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ClipCorners {
+    /// The box the corners are of, in logical pixels.
+    pub rect: Rect,
+    /// Its radii `[tl, tr, br, bl]`.
+    pub radii: [f32; 4],
+}
+
+impl ClipCorners {
+    /// `rect` with its corners, or `None` when it has none.
+    fn of(rect: Rect, radii: [f32; 4]) -> Option<Self> {
+        radii
+            .iter()
+            .any(|r| *r > 0.0)
+            .then_some(Self { rect, radii })
+    }
+
+    /// Whether one of the corners reaches into `inside`. A corner cuts only in
+    /// the square its radius spans, so most of what is in a rounded box is out of
+    /// reach of them and needs no test at all.
+    fn reach(&self, inside: Rect) -> bool {
+        let (left, top) = (self.rect.x, self.rect.y);
+        let (right, bottom) = (left + self.rect.width, top + self.rect.height);
+        let [tl, tr, br, bl] = self.radii;
+        [
+            Rect::new(left, top, tl, tl),
+            Rect::new(right - tr, top, tr, tr),
+            Rect::new(right - br, bottom - br, br, br),
+            Rect::new(left, bottom - bl, bl, bl),
+        ]
+        .into_iter()
+        .any(|square| {
+            let shared = intersect_rect(square, inside);
+            shared.width > 0.0 && shared.height > 0.0
+        })
+    }
+}
+
+/// Whether two boxes are one, but for the rounding of the arithmetic on them.
+fn same_rect(a: Rect, b: Rect) -> bool {
+    const NEAR: f32 = 1.0 / 64.0;
+    [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height]
+        .into_iter()
+        .all(|d| d.abs() < NEAR)
 }
 
 /// A tessellated path acting as a clip mask (RFC-0037 `clip(path)`).
@@ -2281,6 +2490,73 @@ fn intersect_rect(a: Rect, b: Rect) -> Rect {
     let x1 = (a.x + a.width).min(b.x + b.width);
     let y1 = (a.y + a.height).min(b.y + b.height);
     Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+/// The smallest rectangle with both in it.
+fn union_rect(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let right = (a.x + a.width).max(b.x + b.width);
+    let bottom = (a.y + a.height).max(b.y + b.height);
+    Rect::new(x, y, right - x, bottom - y)
+}
+
+/// Whether two rectangles share any area.
+fn rects_meet(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+/// The rectangle round `[x, y, width, height]` once it is moved, scaled and turned.
+fn transform_bounds(rect: [f32; 4], transform: &Transform) -> Rect {
+    let [left, top, width, height] = rect;
+    let corners = [
+        [left, top],
+        [left + width, top],
+        [left, top + height],
+        [left + width, top + height],
+    ];
+    let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for corner in corners {
+        for (axis, at) in transform.apply_point(corner).into_iter().enumerate() {
+            min[axis] = min[axis].min(at);
+            max[axis] = max[axis].max(at);
+        }
+    }
+    rect_of([min[0], min[1], max[0] - min[0], max[1] - min[1]])
+}
+
+fn rect_of([x, y, width, height]: [f32; 4]) -> Rect {
+    Rect::new(x, y, width, height)
+}
+
+/// The order the encoder draws a layer in: pool by pool, the way its pipelines are
+/// registered (`EncoderSubsystem::init`), and not one primitive after the other. The
+/// depth of a solid box hides what is under it whichever is drawn first; everything
+/// else blends, so it is over what it was drawn after.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum DrawPass {
+    Solid,
+    Decorated,
+    Ripple,
+    Canvas,
+    Texture,
+    Vector,
+    Fill,
+    Native,
+    Text,
+}
+
+impl DrawPass {
+    const ALL: [Self; 9] = [
+        Self::Solid,
+        Self::Decorated,
+        Self::Ripple,
+        Self::Canvas,
+        Self::Texture,
+        Self::Vector,
+        Self::Fill,
+        Self::Native,
+        Self::Text,
+    ];
 }
 
 /// A z-layer boundary: the length of every drawable pool at the instant
@@ -2322,6 +2598,36 @@ pub struct LayerMark {
     pub native: u32,
     /// `fills` length at the boundary (RFC-0037).
     pub fill: u32,
+}
+
+impl LayerMark {
+    /// How much of a pool there was at the boundary.
+    fn of(&self, pass: DrawPass) -> usize {
+        let length = match pass {
+            DrawPass::Solid => self.solid,
+            DrawPass::Decorated => self.decorated,
+            DrawPass::Ripple => self.ripple,
+            DrawPass::Canvas => self.canvas,
+            DrawPass::Texture => self.texture,
+            DrawPass::Vector => self.vector,
+            DrawPass::Fill => self.fill,
+            DrawPass::Native => self.native,
+            DrawPass::Text => self.text,
+        };
+        length as usize
+    }
+
+    /// A total order on cursor snapshots from one frame.
+    ///
+    /// Every pool only grows while a frame is built, so two cursors taken at
+    /// different moments compare the same way in every field; the sum is a key
+    /// that respects that order without choosing a pool to trust.
+    pub(crate) fn key(&self) -> u64 {
+        DrawPass::ALL
+            .into_iter()
+            .map(|pass| self.of(pass) as u64)
+            .sum()
+    }
 }
 
 /// A subtree composited as **one image** at `opacity` (RFC-0011 T4, group
@@ -2558,6 +2864,7 @@ impl RenderFrame {
         self.instances_dirty.clear();
         self.instances.clear();
         self.decorated.clear();
+        self.lights.clear();
         self.textures.clear();
         self.recycle_text();
         self.vector_instances.clear();
@@ -2600,6 +2907,7 @@ impl RenderFrame {
         self.ripple_clips.clear();
         self.backdrop_clips.clear();
         self.text_wrap.clear();
+        self.text_size.clear();
         self.native.begin_frame();
         self.native_textures.clear();
         self.native_calls.clear();
@@ -2667,12 +2975,12 @@ impl RenderFrame {
     ///
     /// Nesting keeps the established rule that a nested clip is stored as its
     /// intersection with its parent, but the intersection of two rounded rects
-    /// is not a rounded rect. The corners of the *inner* clip are kept and the
-    /// parent contributes its box, which is exact whenever the inner clip sits
-    /// within the parent's straight edges (the case every real nesting is),
-    /// and conservative-in-the-safe-direction otherwise: it can only keep a
-    /// fragment the parent's corner would have cut, never cut one it kept, and
-    /// the parent's own scissor still bounds it.
+    /// is not a rounded rect. A clip therefore carries its own corners and one
+    /// more set, [`ClipRect::outer`]: the nearest ancestor's that reach into it.
+    /// Where an ancestor cut the clip's box, that set is the clip's own, on the
+    /// box it had. What is left out is a third set of corners over the same
+    /// place: it can only keep a fragment that would have been cut, never cut one
+    /// that would have been kept, and the scissor still bounds it.
     pub fn begin_clip_rounded(&mut self, rect: Rect, radii: [f32; 4]) -> u16 {
         self.begin_clip_masked(rect, radii, None)
     }
@@ -2691,17 +2999,20 @@ impl RenderFrame {
 
     /// The shared body of the three `begin_clip*` forms.
     fn begin_clip_masked(&mut self, rect: Rect, radii: [f32; 4], mask: Option<(u32, Rect)>) -> u16 {
-        let (clipped, radii, mask) = match self.clip_stack.last() {
+        let (clipped, radii, outer, mask) = match self.clip_stack.last() {
             Some(&parent) => {
                 let p = self.clips[parent as usize];
                 let r = intersect_rect(p.rect, rect);
-                // Whichever clip actually has corners owns them; if both do,
-                // the inner one is the tighter statement. Asked as "does this
-                // clip round anything" rather than as an equality against
-                // zero, because a radius is a measurement and measurements do
-                // not compare exactly.
-                let rounds_nothing = radii.iter().all(|r| *r <= 0.0);
-                let radii = if rounds_nothing { p.radii } else { radii };
+                let own = ClipCorners::of(rect, radii).filter(|own| own.reach(r));
+                let whole = same_rect(r, rect);
+                let (radii, outer) = if own.is_some() && !whole {
+                    ([0.0; 4], own)
+                } else {
+                    let above = ClipCorners::of(p.rect, p.radii)
+                        .filter(|above| above.reach(r))
+                        .or(p.outer.filter(|above| above.reach(r)));
+                    (own.map_or([0.0; 4], |own| own.radii), above)
+                };
                 // One mask per entry, and the inner one wins, on exactly the
                 // reasoning the corners follow: it is the tighter statement,
                 // and the parent still contributes its box through the
@@ -2709,14 +3020,15 @@ impl RenderFrame {
                 // bounded correctly and cut by the inner outline, which is
                 // conservative in the safe direction rather than exact.
                 let inherited = p.mask.map(|m| (m, p.mask_bounds));
-                (r, radii, mask.or(inherited))
+                (r, radii, outer, mask.or(inherited))
             }
-            None => (rect, radii, mask),
+            None => (rect, radii, None, mask),
         };
         let id = u16::try_from(self.clips.len()).unwrap_or(u16::MAX);
         self.clips.push(ClipRect {
             rect: clipped,
             radii,
+            outer,
             mask: mask.map(|(m, _)| m),
             mask_bounds: mask.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |(_, b)| b),
         });
@@ -2853,6 +3165,10 @@ impl RenderFrame {
             clip.rect.y += dy;
             clip.mask_bounds.x += dx;
             clip.mask_bounds.y += dy;
+            if let Some(outer) = &mut clip.outer {
+                outer.rect.x += dx;
+                outer.rect.y += dy;
+            }
         }
         // A path clip's coverage mesh is in the same logical space as the clip
         // that names it, so it moves with it (the mesh may be cached and shared
@@ -2863,8 +3179,10 @@ impl RenderFrame {
                 vertex.pos[0] += dx;
                 vertex.pos[1] += dy;
             }
-            mesh.bounds[0] += dx;
-            mesh.bounds[1] += dy;
+            for area in [&mut mesh.bounds, &mut mesh.ramp] {
+                area[0] += dx;
+                area[1] += dy;
+            }
             mask.bounds.x += dx;
             mask.bounds.y += dy;
         }
@@ -2925,6 +3243,32 @@ impl RenderFrame {
         self.decorated.push(d);
         self.decorated_depths.push(depth);
         self.decorated_clips.push(c);
+    }
+
+    /// Appends the light of a piece whose shape is `base`: over what was pushed
+    /// before it, its own background included, and under what comes after.
+    ///
+    /// `base.color` is not read. A light that changes no pixel is not pushed.
+    pub fn push_light(&mut self, base: BoxInstance, opacity: f32, light: crate::light::Light) {
+        if opacity <= 0.0 || !light.is_visible() {
+            return;
+        }
+        let index = u32::try_from(self.lights.len()).unwrap_or(u32::MAX);
+        let spill = light.spill();
+        self.lights.push(light);
+        self.push_decorated(DecoratedBox {
+            base,
+            opacity,
+            light: Some(crate::light::LightRef { index, spill }),
+            dirty: true,
+            ..DecoratedBox::default()
+        });
+    }
+
+    /// The lights that entries of [`decorated`](Self::decorated) name.
+    #[must_use]
+    pub fn lights(&self) -> &[crate::light::Light] {
+        &self.lights
     }
 
     /// Appends a [`TextureSampler`] (image) to the frame.
@@ -2995,6 +3339,14 @@ impl RenderFrame {
         self.text_depths.push(d);
         self.text_clips.push(c);
         self.text_wrap.push(wrap_width);
+        self.text_size.push(None);
+    }
+
+    /// Says how big the text pushed last is, as it was measured.
+    pub fn size_last_text(&mut self, width: f32, height: f32) {
+        if let Some(size) = self.text_size.last_mut() {
+            *size = Some([width, height]);
+        }
     }
 
     /// Appends a [`VectorInstance`] (MSDF glyph) to the frame (RFC-0009 §1).
@@ -3168,218 +3520,219 @@ impl RenderFrame {
     /// Whether any visible non-overlay primitive emitted after `after`
     /// overlaps `rect` in logical pixels.
     #[must_use]
-    #[allow(clippy::too_many_lines, reason = "one overlap check per draw pool")]
     pub fn has_content_over(&self, after: LayerMark, rect: Rect) -> bool {
         if rect.width <= 0.0 || rect.height <= 0.0 {
             return false;
         }
-        let clip_rect = |clip_idx: Option<u16>| -> Option<Rect> {
-            clip_idx.and_then(|idx| self.clips.get(usize::from(idx)).map(|c| c.rect))
+        let end = self.cursor();
+        DrawPass::ALL.into_iter().any(|pass| {
+            (after.of(pass)..end.of(pass)).any(|i| {
+                self.drawn(pass, i, true)
+                    .is_some_and(|r| rects_meet(r, rect))
+            })
+        }) || (after.backdrop as usize..self.backdrops.len()).any(|i| {
+            let pane = &self.backdrops[i];
+            pane.opacity > 0.0
+                && self
+                    .clipped(
+                        transform_bounds(pane.rect, &pane.transform),
+                        self.backdrop_clips.get(i).copied().flatten(),
+                    )
+                    .is_some_and(|r| rects_meet(r, rect))
+        })
+    }
+
+    /// Starts a layer at `at` when something drawn from there on goes over
+    /// something drawn from `start` to there that the encoder would draw later, and
+    /// so on top: a translucent box over a text or an image, or a line over a filled
+    /// path. Nothing is started when nothing overlaps, so a frame whose elements sit
+    /// side by side stays one layer.
+    ///
+    /// Called with what was just drawn still the last of the frame, by the walk that
+    /// knows it may be over something: a child of a `ZStack`, an element out of its
+    /// place, a shape of a canvas.
+    pub fn layer_if_over(&mut self, start: LayerMark, at: LayerMark) {
+        // What is on the far side of a boundary is already in order.
+        let next = self.layer_marks.partition_point(|m| m.key() <= at.key());
+        let pane = self.backdrop_marks.partition_point(|m| m.key() <= at.key());
+        let below = [
+            next.checked_sub(1).and_then(|i| self.layer_marks.get(i)),
+            pane.checked_sub(1).and_then(|i| self.backdrop_marks.get(i)),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(start, |a, b| if b.key() > a.key() { *b } else { a });
+        let above = [self.layer_marks.get(next), self.backdrop_marks.get(pane)]
+            .into_iter()
+            .flatten()
+            .fold(self.cursor(), |a, b| if b.key() < a.key() { *b } else { a });
+
+        if self.blends_out_of_order(&below, &at, &above) {
+            self.layer_marks.insert(next, at);
+        }
+    }
+
+    /// Whether anything drawn between `at` and `above` goes over something between
+    /// `below` and `at` of a pool that is drawn after its own.
+    fn blends_out_of_order(&self, below: &LayerMark, at: &LayerMark, above: &LayerMark) -> bool {
+        // A solid box is over what is under it whenever it is drawn: its depth hides
+        // it. The rest is only wrong under a pool that comes later.
+        let blended = &DrawPass::ALL[1..];
+        let Some(last) = blended.iter().rposition(|p| at.of(*p) > below.of(*p)) else {
+            return false;
         };
-        let overlaps = |bounds: Rect, clip_idx: Option<u16>| -> bool {
-            let clipped = match clip_rect(clip_idx) {
-                Some(clip) => intersect_rect(bounds, clip),
-                None => bounds,
-            };
-            clipped.width > 0.0
-                && clipped.height > 0.0
-                && clipped.x < rect.x + rect.width
-                && rect.x < clipped.x + clipped.width
-                && clipped.y < rect.y + rect.height
-                && rect.y < clipped.y + clipped.height
-        };
-        let transform_bounds = |r: [f32; 4], t: &Transform| -> Rect {
-            let corners = [
-                [r[0], r[1]],
-                [r[0] + r[2], r[1]],
-                [r[0], r[1] + r[3]],
-                [r[0] + r[2], r[1] + r[3]],
-            ]
-            .map(|p| t.apply_point(p));
-            let (mut x0, mut y0) = (f32::MAX, f32::MAX);
-            let (mut x1, mut y1) = (f32::MIN, f32::MIN);
-            for [x, y] in corners {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
-            }
-            Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
-        };
-
-        let solid_start = (after.solid as usize).min(self.instances.len());
-        for (i, inst) in self.instances[solid_start..].iter().enumerate() {
-            if inst.color[3] <= 0.0 || inst.transform.opacity <= 0.0 {
-                continue;
-            }
-            if inst.rect[2] <= 0.0 || inst.rect[3] <= 0.0 {
-                continue;
-            }
-            let bounds = transform_bounds(inst.rect, &inst.transform);
-            let clip = self.solid_clips.get(solid_start + i).copied().flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let dec_start = (after.decorated as usize).min(self.decorated.len());
-        for (i, d) in self.decorated[dec_start..].iter().enumerate() {
-            let has_fill = d.base.color[3] > 0.0 || d.gradient.is_some();
-            let has_border = d.border_width > 0.0 && d.border_color[3] > 0.0;
-            let has_shadow =
-                d.shadow_color[3] > 0.0 && (d.shadow_blur > 0.0 || d.shadow_spread > 0.0);
-            if d.opacity <= 0.0 || (!has_fill && !has_border && !has_shadow) {
-                continue;
-            }
-            let margin = d.border_width.max(0.0)
-                + d.shadow_blur.max(0.0) * 2.0
-                + d.shadow_spread.max(0.0)
-                + d.shadow_dx.abs().max(d.shadow_dy.abs());
-            let r = [
-                d.base.rect[0] - margin,
-                d.base.rect[1] - margin,
-                d.base.rect[2] + margin * 2.0,
-                d.base.rect[3] + margin * 2.0,
-            ];
-            let bounds = transform_bounds(r, &d.base.transform);
-            let clip = self.decorated_clips.get(dec_start + i).copied().flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let image_start = (after.texture as usize).min(self.textures.len());
-        for (i, tex) in self.textures[image_start..].iter().enumerate() {
-            if tex.opacity <= 0.0 || tex.rect[2] <= 0.0 || tex.rect[3] <= 0.0 {
-                continue;
-            }
-            let bounds = Rect::new(tex.rect[0], tex.rect[1], tex.rect[2], tex.rect[3]);
-            let clip = self.texture_clips.get(image_start + i).copied().flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let text_start = (after.text as usize).min(self.texts.len());
-        for (i, text) in self.texts[text_start..].iter().enumerate() {
-            if text.color[3] <= 0.0 || text.text.is_empty() {
-                continue;
-            }
-            #[allow(clippy::cast_precision_loss)]
-            let w = self
-                .text_wrap
-                .get(text_start + i)
-                .and_then(|w| *w)
-                .unwrap_or_else(|| {
-                    (text.text.chars().count() as f32 * text.font_size).max(text.font_size)
-                });
-            #[allow(clippy::cast_precision_loss)]
-            let h = text.font_size * 1.4 * f32::from(text.max_lines.max(1));
-            let bounds = Rect::new(text.x, text.y, w, h);
-            let clip = self.text_clips.get(text_start + i).copied().flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let vec_start = (after.vector as usize).min(self.vector_instances.len());
-        for (i, v) in self.vector_instances[vec_start..].iter().enumerate() {
-            if v.color[3] <= 0.0 || v.screen_rect[2] <= 0.0 || v.screen_rect[3] <= 0.0 {
-                continue;
-            }
-            let bounds = Rect::new(
-                v.screen_rect[0],
-                v.screen_rect[1],
-                v.screen_rect[2],
-                v.screen_rect[3],
-            );
-            let clip = self.vector_clips.get(vec_start + i).copied().flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let canvas_start = (after.canvas as usize).min(self.canvas_shapes.len());
-        for (i, shape) in self.canvas_shapes[canvas_start..].iter().enumerate() {
-            if shape.opacity <= 0.0
-                || (shape.fill_color[3] <= 0.0
-                    && shape.stroke_color[3] <= 0.0
-                    && shape.stroke_gradient.is_none())
-            {
-                continue;
-            }
-            let b = shape.bounds();
-            let bounds = transform_bounds([b.x, b.y, b.width, b.height], &shape.transform);
-            let clip = self.canvas_clips.get(canvas_start + i).copied().flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let fill_start = (after.fill as usize).min(self.fills.len());
-        for (i, fill) in self.fills[fill_start..].iter().enumerate() {
-            if fill.opacity <= 0.0 || (fill.color[3] <= 0.0 && fill.gradient.is_none()) {
-                continue;
-            }
-            let bounds = transform_bounds(fill.mesh.bounds, &fill.transform);
-            let clip = self.fill_clips.get(fill_start + i).copied().flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let ripple_start = (after.ripple as usize).min(self.ripples.len());
-        for (i, ripple) in self.ripples[ripple_start..].iter().enumerate() {
-            if ripple.params[3] <= 0.0 || ripple.color[3] <= 0.0 {
-                continue;
-            }
-            let t = Transform {
-                translate: ripple.t_translate,
-                scale: ripple.t_scale,
-                rotate: ripple.t_rotate,
-                origin: ripple.t_origin,
-                opacity: 1.0,
-            };
-            let bounds = transform_bounds(ripple.rect, &t);
-            let clip = self.ripple_clips.get(ripple_start + i).copied().flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let backdrop_start = (after.backdrop as usize).min(self.backdrops.len());
-        for (i, backdrop) in self.backdrops[backdrop_start..].iter().enumerate() {
-            if backdrop.opacity <= 0.0 {
-                continue;
-            }
-            let bounds = transform_bounds(backdrop.rect, &backdrop.transform);
-            let clip = self
-                .backdrop_clips
-                .get(backdrop_start + i)
-                .copied()
-                .flatten();
-            if overlaps(bounds, clip) {
-                return true;
-            }
-        }
-
-        let native_start = (after.native as usize).min(self.native.len());
-        for batch in &self.native.batches()[native_start..] {
-            if batch.count == 0 {
-                continue;
-            }
-            match batch.clip {
-                Some(shape) => {
-                    let b = shape.bounds();
-                    if overlaps(Rect::new(b[0], b[1], b[2], b[3]), None) {
-                        return true;
-                    }
+        // One rectangle round all that is new rules most of the frame out.
+        let mut reach: Option<Rect> = None;
+        for pass in &blended[..last] {
+            for i in at.of(*pass)..above.of(*pass) {
+                if let Some(r) = self.drawn(*pass, i, false) {
+                    reach = Some(reach.map_or(r, |all| union_rect(all, r)));
                 }
-                None => return true,
             }
         }
+        let Some(reach) = reach else {
+            return false;
+        };
+        let meets_new = |earlier: &[DrawPass], old: Rect| {
+            earlier.iter().any(|pass| {
+                (at.of(*pass)..above.of(*pass))
+                    .filter_map(|i| self.drawn(*pass, i, false))
+                    .any(|new| rects_meet(new, old))
+            })
+        };
+        blended[..=last].iter().enumerate().any(|(order, pass)| {
+            (below.of(*pass)..at.of(*pass))
+                .filter_map(|i| self.drawn(*pass, i, false))
+                .any(|old| rects_meet(old, reach) && meets_new(&blended[..order], old))
+        })
+    }
 
-        false
+    /// `bounds` cut to the clip it is drawn in, or `None` when nothing is left.
+    fn clipped(&self, bounds: Rect, clip: Option<u16>) -> Option<Rect> {
+        let r = clip
+            .and_then(|i| self.clips.get(usize::from(i)))
+            .map_or(bounds, |clip| intersect_rect(bounds, clip.rect));
+        (r.width > 0.0 && r.height > 0.0).then_some(r)
+    }
+
+    /// Where the primitive `i` of a pool is drawn, in logical pixels, or `None` when
+    /// it cannot be seen. `soft` counts the light and the shadow round a box too.
+    fn drawn(&self, pass: DrawPass, i: usize, soft: bool) -> Option<Rect> {
+        let (bounds, clip) = match pass {
+            DrawPass::Solid => {
+                let b = self.instances.get(i)?;
+                let seen = b.color[3] > 0.0
+                    && b.transform.opacity > 0.0
+                    && b.rect[2] > 0.0
+                    && b.rect[3] > 0.0;
+                seen.then(|| {
+                    (
+                        transform_bounds(b.rect, &b.transform),
+                        self.solid_clips.get(i),
+                    )
+                })?
+            }
+            DrawPass::Decorated => {
+                let d = self.decorated.get(i)?;
+                let has_body = d.base.color[3] > 0.0
+                    || d.gradient.is_some()
+                    || (d.border_width > 0.0 && d.border_color[3] > 0.0);
+                let has_shadow =
+                    d.shadow_color[3] > 0.0 && (d.shadow_blur > 0.0 || d.shadow_spread > 0.0);
+                if d.opacity <= 0.0 || !(has_body || soft && (has_shadow || d.light.is_some())) {
+                    return None;
+                }
+                let margin = if soft {
+                    d.light.map_or(0.0, |l| l.spill)
+                        + d.border_width.max(0.0)
+                        + d.shadow_blur.max(0.0) * 2.0
+                        + d.shadow_spread.max(0.0)
+                        + d.shadow_dx.abs().max(d.shadow_dy.abs())
+                } else {
+                    0.0
+                };
+                let mut r = d.base.rect;
+                r[0] -= margin;
+                r[1] -= margin;
+                r[2] += margin * 2.0;
+                r[3] += margin * 2.0;
+                (
+                    transform_bounds(r, &d.base.transform),
+                    self.decorated_clips.get(i),
+                )
+            }
+            DrawPass::Ripple => {
+                let r = self.ripples.get(i)?;
+                let t = Transform {
+                    translate: r.t_translate,
+                    scale: r.t_scale,
+                    rotate: r.t_rotate,
+                    origin: r.t_origin,
+                    opacity: 1.0,
+                };
+                (r.params[3] > 0.0 && r.color[3] > 0.0)
+                    .then(|| (transform_bounds(r.rect, &t), self.ripple_clips.get(i)))?
+            }
+            DrawPass::Canvas => {
+                let s = self.canvas_shapes.get(i)?;
+                let seen = s.opacity > 0.0
+                    && (s.fill_color[3] > 0.0
+                        || s.stroke_color[3] > 0.0
+                        || s.stroke_gradient.is_some());
+                let b = s.bounds();
+                seen.then(|| {
+                    let r = [b.x, b.y, b.width, b.height];
+                    (transform_bounds(r, &s.transform), self.canvas_clips.get(i))
+                })?
+            }
+            DrawPass::Texture => {
+                let t = self.textures.get(i).filter(|t| t.opacity > 0.0)?;
+                (rect_of(t.rect), self.texture_clips.get(i))
+            }
+            DrawPass::Vector => {
+                let v = self.vector_instances.get(i).filter(|v| v.color[3] > 0.0)?;
+                (rect_of(v.screen_rect), self.vector_clips.get(i))
+            }
+            DrawPass::Fill => {
+                let f = self.fills.get(i)?;
+                (f.opacity > 0.0 && (f.color[3] > 0.0 || f.gradient.is_some())).then(|| {
+                    (
+                        transform_bounds(f.mesh.bounds, &f.transform),
+                        self.fill_clips.get(i),
+                    )
+                })?
+            }
+            DrawPass::Native => {
+                let batch = self.native.batches().get(i).filter(|b| b.count > 0)?;
+                // A batch that says nothing of where it is may be anywhere.
+                let anywhere = [-1e9, -1e9, 2e9, 2e9];
+                (
+                    rect_of(batch.clip.map_or(anywhere, |shape| shape.bounds())),
+                    None,
+                )
+            }
+            DrawPass::Text => (self.text_rect(i)?, self.text_clips.get(i)),
+        };
+        self.clipped(bounds, clip.copied().flatten())
+    }
+
+    /// Where the text line `i` is, or `None` when there is nothing of it to see.
+    fn text_rect(&self, i: usize) -> Option<Rect> {
+        let t = self.texts.get(i)?;
+        if t.color[3] <= 0.0 || t.text.is_empty() {
+            return None;
+        }
+        let [width, height] = self.text_size.get(i).copied().flatten().unwrap_or_else(|| {
+            // Nobody measured it: about as wide as so many letters are.
+            #[allow(clippy::cast_precision_loss)]
+            let line = t.text.chars().count() as f32 * t.font_size * 0.6;
+            let wrap = self.text_wrap.get(i).copied().flatten();
+            [
+                wrap.unwrap_or(line.max(t.font_size)),
+                t.font_size * t.spacing.line.max(1.4) * f32::from(t.max_lines.max(1)),
+            ]
+        });
+        Some(Rect::new(t.x, t.y, width, height))
     }
 
     /// Draws one native view into this frame (RFC-0039).
@@ -4467,12 +4820,16 @@ impl PaintDigest {
             self.text[i] = h;
         }
         self.text.truncate(frame.texts.len());
+        let lights = frame.lights.as_slice();
         Self::diff(
             &mut self.decorated,
             &mut frame.decorated,
             under(&frame.decorated_clips, |mark| mark.decorated),
             primed,
-            paint_hash::decorated,
+            |d| {
+                let light = d.light.and_then(|l| lights.get(l.index as usize));
+                paint_hash::decorated(d) ^ light.map_or(0, paint_hash::light)
+            },
             |d, dirty| d.dirty = dirty,
         );
         Self::diff(
@@ -4706,6 +5063,7 @@ mod paint_hash {
         // without this and family arrived the same way; the omission is the
         // same one twice, which is why they are hashed together.
         t.weight.hash(&mut h);
+        t.spacing.hash_into(&mut h);
         t.family.hash(&mut h);
         t.align.hash(&mut h);
         t.max_lines.hash(&mut h);
@@ -4750,6 +5108,26 @@ mod paint_hash {
         f32s(&mut h, &d.border_gap);
         f32s(&mut h, &d.shadow_color);
         gradient(&mut h, d.gradient.as_ref());
+        h.finish()
+    }
+
+    pub(super) fn light(l: &crate::light::Light) -> u64 {
+        let mut h = hasher();
+        l.look.hash(&mut h);
+        l.dark.hash(&mut h);
+        for color in [&l.color, &l.halo, &l.hot]
+            .into_iter()
+            .chain(&l.hand_colors)
+        {
+            f32s(&mut h, color);
+        }
+        for point in [&l.at, &l.reach, &l.hand, &l.press] {
+            f32s(&mut h, point);
+        }
+        f32s(
+            &mut h,
+            &[l.edge, l.rest, l.heat, l.ring, l.run, l.press_alpha],
+        );
         h.finish()
     }
 
@@ -4823,15 +5201,13 @@ mod paint_hash {
     /// construction *the four floats the shader reads*, so a gradient that
     /// changed cannot be judged clean, whatever the kind reinterprets those
     /// lanes as. Hashing a hand-picked list is how a moving glow centre, or a
-    /// shifted `mid_pos`, becomes a change nobody repaints.
+    /// stop that slid, becomes a change nobody repaints.
     fn gradient(h: &mut rustc_hash::FxHasher, gradient: Option<&Gradient>) {
         match gradient {
             Some(g) => {
                 1u8.hash(h);
                 (g.kind as u32).hash(h);
-                f32s(h, &g.from);
-                f32s(h, &g.mid);
-                f32s(h, &g.to);
+                g.stops.hash(h);
                 f32s(h, &g.axis());
             }
             None => 0u8.hash(h),
@@ -4846,8 +5222,9 @@ mod paint_hash {
         f32s(&mut h, &s.stroke_color);
         f32s(&mut h, &s.fill_color);
         f32s(&mut h, &s.dash);
-        f32s(&mut h, &[s.stroke_width, s.dash_offset, s.opacity]);
+        f32s(&mut h, &[s.stroke_width, s.dash_offset, s.opacity, s.halo]);
         gradient(&mut h, s.stroke_gradient.as_ref());
+        gradient(&mut h, s.fill_gradient.as_ref());
         transform(&mut h, &s.transform);
         // Digest completeness (RFC-0031): the group members live outside this primitive and
         // the shader reads them, so they are part of what decides its pixels.
@@ -5706,6 +6083,51 @@ mod motion_tests {
     }
 
     #[test]
+    fn a_clip_well_inside_a_rounded_one_has_square_corners() {
+        let mut f = RenderFrame::new();
+        f.begin_clip_rounded(Rect::new(0.0, 0.0, 200.0, 200.0), [24.0; 4]);
+        let inner = f.begin_clip(Rect::new(20.0, 60.0, 100.0, 40.0));
+        let inner = f.clips()[usize::from(inner)];
+        assert!(inner.radii.iter().all(|r| *r <= 0.0), "{inner:?}");
+        assert_eq!(inner.outer, None);
+    }
+
+    #[test]
+    fn a_clip_at_a_rounded_ones_corner_is_cut_by_it_and_only_there() {
+        let mut f = RenderFrame::new();
+        let list = Rect::new(0.0, 0.0, 200.0, 200.0);
+        f.begin_clip_rounded(list, [24.0; 4]);
+        let strip = f.begin_clip(Rect::new(0.0, 10.0, 300.0, 40.0));
+        let strip = f.clips()[usize::from(strip)];
+        assert_eq!(strip.rect, Rect::new(0.0, 10.0, 200.0, 40.0));
+        assert!(strip.radii.iter().all(|r| *r <= 0.0), "{strip:?}");
+        assert_eq!(strip.outer.map(|o| o.rect), Some(list));
+        assert!(strip.corner_radii().iter().all(|r| *r <= 0.0));
+    }
+
+    #[test]
+    fn a_rounded_clip_scrolled_half_out_keeps_its_corners_where_they_are() {
+        let mut f = RenderFrame::new();
+        f.begin_clip(Rect::new(0.0, 50.0, 200.0, 200.0));
+        let card = Rect::new(10.0, 40.0, 100.0, 80.0);
+        let cut = f.begin_clip_rounded(card, [16.0; 4]);
+        let cut = f.clips()[usize::from(cut)];
+        assert_eq!(cut.rect, Rect::new(10.0, 50.0, 100.0, 70.0));
+        assert!(cut.radii.iter().all(|r| *r <= 0.0), "{cut:?}");
+        assert_eq!(cut.outer.map(|o| o.rect), Some(card));
+    }
+
+    #[test]
+    fn a_clip_that_fills_a_rounded_one_shows_its_corners_to_a_host() {
+        let mut f = RenderFrame::new();
+        let card = Rect::new(0.0, 0.0, 100.0, 80.0);
+        f.begin_clip_rounded(card, [16.0; 4]);
+        f.begin_clip(card);
+        let clip = f.current_clip().unwrap();
+        assert!(clip.corner_radii().iter().all(|r| (*r - 16.0).abs() < 1e-6));
+    }
+
+    #[test]
     fn disjoint_nested_clips_intersect_to_an_empty_rect() {
         let mut f = RenderFrame::new();
         f.begin_clip(Rect::new(0.0, 0.0, 40.0, 40.0));
@@ -5765,6 +6187,7 @@ mod motion_tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: true,
         });
@@ -6141,6 +6564,7 @@ mod motion_tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: true,
         }
@@ -6228,6 +6652,7 @@ mod paint_digest_tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: true,
         }
@@ -6536,7 +6961,7 @@ mod paint_digest_tests {
         let band = |mid_pos: f32| DecoratedBox {
             base: boxed(0.0, RED),
             gradient: Some(Gradient {
-                mid_pos,
+                stops: Stops::new(&[(RED, 0.0), (BLUE, mid_pos), (RED, 1.0)]),
                 ..Gradient::two_stop(0.0, RED, BLUE)
             }),
             ..Default::default()
@@ -6708,6 +7133,78 @@ mod paint_digest_tests {
             ..Default::default()
         });
         assert!(f.has_content_over(mark, target));
+    }
+
+    /// A box that blends, at `x`, 40 square.
+    fn wash(x: f32) -> DecoratedBox {
+        DecoratedBox {
+            base: BoxInstance {
+                rect: [x, 0.0, 40.0, 40.0],
+                color: [1.0, 0.0, 0.0, 0.5],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// An image at `x`, 40 square.
+    fn picture(x: f32) -> TextureSampler {
+        TextureSampler {
+            rect: [x, 0.0, 40.0, 40.0],
+            src: String::new(),
+            fit: ImageFit::Cover,
+            radii: [0.0; 4],
+            smooth: 0.0,
+            opacity: 1.0,
+            dirty: true,
+        }
+    }
+
+    #[test]
+    fn a_layer_starts_where_something_blends_over_a_later_pool() {
+        let layers = |under: f32, over: f32| {
+            let mut f = RenderFrame::new();
+            let start = f.cursor();
+            f.push_texture(picture(under));
+            let at = f.cursor();
+            f.push_decorated(wash(over));
+            f.layer_if_over(start, at);
+            (f.layer_marks().to_vec(), at)
+        };
+        let (marks, at) = layers(0.0, 20.0);
+        assert_eq!(marks, [at], "over it, the box is in the next layer");
+        let (marks, _) = layers(0.0, 40.0);
+        assert!(marks.is_empty(), "beside it, one layer is enough");
+    }
+
+    /// What is under an opaque box is hidden by its depth, what comes in a later pool
+    /// is over an earlier one as it is, and a boundary already there is enough.
+    #[test]
+    fn a_layer_that_changes_nothing_is_not_started() {
+        let mut f = RenderFrame::new();
+        let start = f.cursor();
+        f.push_texture(picture(0.0));
+        let at = f.cursor();
+        f.push_instance(BoxInstance {
+            rect: [0.0, 0.0, 40.0, 40.0],
+            color: [1.0; 4],
+            ..Default::default()
+        });
+        f.layer_if_over(start, at);
+        assert!(f.layer_marks().is_empty(), "{:?}", f.layer_marks());
+
+        let mut f = RenderFrame::new();
+        let start = f.cursor();
+        f.push_decorated(wash(0.0));
+        let at = f.cursor();
+        f.push_texture(picture(0.0));
+        f.layer_if_over(start, at);
+        assert!(f.layer_marks().is_empty(), "{:?}", f.layer_marks());
+        f.begin_layer();
+        let at = f.cursor();
+        f.push_decorated(wash(0.0));
+        f.layer_if_over(start, at);
+        assert_eq!(f.layer_marks(), [at]);
     }
 
     #[test]

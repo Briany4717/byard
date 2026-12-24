@@ -50,6 +50,10 @@ use other as backend;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::take_first_responder;
 
+/// Whether this system has a host for platform views (RFC-0069 §3). Without one
+/// an app draws the placeholder of each, and what is above it, in its window.
+pub const HOSTS_PLATFORM_VIEWS: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 /// The handle an app keeps to its platform-view hosts, shared by the window
 /// view that learns the window and the presenter that moves the OS views.
 #[derive(Clone, Default)]

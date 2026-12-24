@@ -155,7 +155,7 @@ itself:
 | Key | Type | Default | |
 |-----|------|---------|-|
 | `view` | string | `Main` | The view to draw, as `shot --view`. |
-| `size` | `"WxH"` | `"440x880"` | Logical size. |
+| `size` | `"WxH"` | `"1280x720"` | Logical size, the one a window opens at. |
 | `scheme` | `"light"` or `"dark"` | the manifest's | The colour scheme. |
 | `at` | integer, ms | `0` | App time to have passed before the last expectations. |
 | `now` | ISO string | the real clock | Fixes `now()`, as `shot --now`. |

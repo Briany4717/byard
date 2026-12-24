@@ -1,8 +1,8 @@
 # The examples' kit: Byard's identity as a package, so every example in this
 # folder and in the repository's examples/ dresses the same way. It ships the
-# two typefaces, the theme (a quiet ground, ink, and light where something
-# happens) and the views an example is built from: the page with the mark at the
-# top, the button, the container and the figure tag.
+# typeface, the theme (a quiet ground, ink, and light where something happens)
+# and the views an example is made of: the window with its stage, the buttons,
+# the rows, the fields and the mark.
 #
 # The rules behind every value are in docs/design/identity.md, and how an
 # example uses this package is in docs/design/examples.md. An example takes it
@@ -20,7 +20,7 @@ version = "0.1.0"
 [assets.fonts]
 display = "fonts/MonaSans-Variable.ttf"
 ui = "fonts/MonaSans-Variable.ttf"
-mono = "fonts/GeistMono-Variable.ttf"
+
 
 [theme]
 name = "kit"
@@ -51,7 +51,7 @@ on_cobalt = "#FFFFFF"
 success_500 = "#0B6E42"
 warning_500 = "#855000"
 danger_500 = "#B32A1B"
-primary = "#0E1217"
+primary = "#0B5CC4"
 on_primary = "#FFFFFF"
 primary_container = "#DCEBFF"
 on_primary_container = "#0E1217"
@@ -73,6 +73,51 @@ surface_container_high = "#ECEEF1"
 surface_container_highest = "#DFE3E8"
 outline = "#7B8592"
 outline_variant = "#DDE1E6"
+# The five lights: the light itself, its wider halo, a lit surface, a tinted
+# one, text in it, the pure tone that clear glass splits, and that glass when it
+# is full of it, for a main button.
+light_1 = "#0A7BF0"
+light_2 = "#00A555"
+light_3 = "#C98600"
+light_4 = "#E5284A"
+light_5 = "#8B2EFF"
+halo_1 = "#7CC4FF"
+halo_2 = "#6FE6B0"
+halo_3 = "#FFD07A"
+halo_4 = "#FF9C9C"
+halo_5 = "#C0A8FF"
+lit_1 = "#B9D7F6"
+lit_2 = "#B6E2CE"
+lit_3 = "#EADAB8"
+lit_4 = "#F2C1CB"
+lit_5 = "#DAC3FA"
+tone_1 = "#D7E7F7"
+tone_2 = "#D6ECE3"
+tone_3 = "#F0E8D8"
+tone_4 = "#F4DCE1"
+tone_5 = "#E8DDF9"
+glow_text_1 = "#0B5CC4"
+glow_text_2 = "#0B6E42"
+glow_text_3 = "#855000"
+glow_text_4 = "#B32A1B"
+glow_text_5 = "#5F35CF"
+pure_1 = "#0A84FF"
+pure_2 = "#00E36F"
+pure_3 = "#FFB800"
+pure_4 = "#FF2F4E"
+pure_5 = "#8B2EFF"
+hot_1 = "#278BF2"
+hot_2 = "#1FB069"
+hot_3 = "#D0951F"
+hot_4 = "#E84260"
+hot_5 = "#9947FF"
+surface_3 = "#DFE3E8"
+card = "#FFFFFF"
+main_1 = "#95C8FB"
+main_2 = "#91EFC0"
+main_3 = "#FADD92"
+main_4 = "#FAA5B2"
+main_5 = "#CAA5FB"
 
 [theme.color.dark]
 paper_000 = "#11151B"
@@ -92,7 +137,7 @@ on_cobalt = "#0B0E13"
 success_500 = "#4BE38A"
 warning_500 = "#FFC45C"
 danger_500 = "#FF8A7D"
-primary = "#EEF2F7"
+primary = "#5CB2FF"
 on_primary = "#0B0E13"
 primary_container = "#12294A"
 on_primary_container = "#EEF2F7"
@@ -114,8 +159,53 @@ surface_container_high = "#191E26"
 surface_container_highest = "#242B36"
 outline = "#707C8C"
 outline_variant = "#252D38"
+# The five lights: the light itself, its wider halo, a lit surface, a tinted
+# one, text in it, the pure tone that clear glass splits, and that glass when it
+# is full of it, for a main button.
+light_1 = "#2E9BFF"
+light_2 = "#1BE67E"
+light_3 = "#FFC02E"
+light_4 = "#FF5169"
+light_5 = "#A45CFF"
+halo_1 = "#0A84FF"
+halo_2 = "#00D873"
+halo_3 = "#FFB020"
+halo_4 = "#FF3B58"
+halo_5 = "#8B45FF"
+lit_1 = "#193959"
+lit_2 = "#144D36"
+lit_3 = "#514320"
+lit_4 = "#512530"
+lit_5 = "#392859"
+tone_1 = "#162C42"
+tone_2 = "#13392C"
+tone_3 = "#39321E"
+tone_4 = "#391F28"
+tone_5 = "#2A2142"
+glow_text_1 = "#5CB2FF"
+glow_text_2 = "#4BE38A"
+glow_text_3 = "#FFC45C"
+glow_text_4 = "#FF8A7D"
+glow_text_5 = "#B79BFF"
+pure_1 = "#0A84FF"
+pure_2 = "#00E36F"
+pure_3 = "#FFB800"
+pure_4 = "#FF2F4E"
+pure_5 = "#8B2EFF"
+hot_1 = "#D1E9FF"
+hot_2 = "#CDFAE3"
+hot_3 = "#FFF1D1"
+hot_4 = "#FFD9DE"
+hot_5 = "#EBDBFF"
+surface_3 = "#242B36"
+card = "#191E26"
+main_1 = "#0D4E8F"
+main_2 = "#087E46"
+main_3 = "#8A680D"
+main_4 = "#8A2235"
+main_5 = "#4F228F"
 
-# Mona Sans for everything that is read, Geist Mono for code and figures.
+# Mona Sans for everything, figures included.
 # Tracking is in pixels: the display sizes close up, about -0.03em, and small text
 # is never tracked. No style is set in capitals.
 [theme.typography]
@@ -128,26 +218,26 @@ headline_sm = { size = 20, line_height = 26, family = "display", weight = "semib
 body_lg = { size = 18, line_height = 28, family = "ui" }
 body_md = { size = 15, line_height = 24, family = "ui" }
 body_sm = { size = 13, line_height = 20, family = "ui" }
+title_lg = { size = 32, line_height = 36, family = "display", weight = "semibold" }
+lead = { size = 15, line_height = 22, family = "ui" }
+note = { size = 13, line_height = 18, family = "ui" }
+row = { size = 16, line_height = 22, family = "ui" }
+action = { size = 15, line_height = 20, family = "ui", weight = "semibold" }
+action_lg = { size = 17, line_height = 20, family = "ui", weight = "semibold" }
+figure = { size = 112, line_height = 112, family = "display", weight = "semibold", tracking = -4.5 }
+chip = { size = 14, line_height = 20, family = "ui", weight = "medium" }
 label_lg = { size = 15, line_height = 20, family = "ui", weight = "medium" }
 label_md = { size = 13, line_height = 16, family = "ui", weight = "medium" }
 label_sm = { size = 11, line_height = 14, family = "ui", weight = "medium" }
-mono_md = { size = 14, line_height = 22, family = "mono" }
-mono_sm = { size = 12, line_height = 18, family = "mono" }
-mono_label = { size = 11, line_height = 14, family = "mono" }
-mono_numeral = { size = 32, line_height = 36, family = "mono", tracking = -0.6 }
+
 
 # Round corners by size: a control is a pill or a small cell, a card is larger.
-# `shape_stem` and `shape_body` keep the names of the first button's parts.
 [theme.shape]
 radius_0 = 14
 radius_1 = 8
 radius_2 = 14
 radius_3 = 22
 radius_full = 9999
-shape_stem = [8, 4, 4, 8]
-shape_body = [4, 14, 14, 4]
-shape_d_start = [9999, 0, 0, 9999]
-shape_d_end = [0, 9999, 9999, 0]
 
 # Springs, not durations, for what moves: `press` is the skin, colour and light,
 # and never overshoots; `settle` is for bodies that travel. The durations are for
@@ -155,9 +245,12 @@ shape_d_end = [0, 9999, 9999, 0]
 [theme.motion]
 press = { stiffness = 1600, damping_ratio = 1.0 }
 settle = { stiffness = 260, damping_ratio = 0.74 }
+form = { stiffness = 453, damping_ratio = 0.63 }
+shape = { stiffness = 150, damping_ratio = 0.61 }
+become = { stiffness = 175, damping_ratio = 0.84 }
 snap = 90
 quick = 160
 base = 260
 slow = 420
-ambient = 900
+
 dry = 1600

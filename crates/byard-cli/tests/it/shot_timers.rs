@@ -7,8 +7,8 @@
 use std::path::Path;
 use std::process::Command;
 
-/// The accessibility tree of the timers example at `at` ms, every frame drawn
-/// or not; `None` when there is no GPU to draw with.
+/// The accessibility tree of the `data` example's clock at `at` ms, every frame
+/// drawn or not; `None` when there is no GPU to draw with.
 fn tree_at(at: &str, every_frame: bool) -> Option<String> {
     let dir = std::env::temp_dir().join(format!(
         "byard-shot-timers-{}-{at}-{every_frame}",
@@ -19,8 +19,8 @@ fn tree_at(at: &str, every_frame: bool) -> Option<String> {
     let (png, tree) = (dir.join("out.png"), dir.join("tree.txt"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_byard-cli"));
     cmd.arg("shot")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/timers"))
-        .args(["--size", "640x640", "--now", "2026-11-05T09:00:00"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/data"))
+        .args(["--view", "Clock", "--now", "2026-11-05T09:00:00"])
         .args(["--at", at, "-o", png.to_str().unwrap()])
         .args(["--a11y", tree.to_str().unwrap()]);
     if every_frame {
@@ -47,15 +47,15 @@ fn every_and_after_run_on_the_shot_clock() {
     let Some(start) = tree_at("0", false) else {
         return;
     };
-    assert!(start.contains(r#"Label "0s""#), "{start}");
-    assert!(!start.contains(r#"Label "✓""#), "{start}");
+    assert!(start.contains(r#"Label "0 s""#), "{start}");
+    assert!(start.contains(r#"Label "Just opened""#), "{start}");
 
     let later = tree_at("3500", false).expect("the first shot had a GPU");
     // `every 1s` ticked three times and `now()` moved with it.
-    assert!(later.contains(r#"Label "3s""#), "{later}");
-    assert!(later.contains(r#"Label "Thu 5 Nov, 09:00:03""#), "{later}");
-    // `after 3s` revealed its panel.
-    assert!(later.contains(r#"Label "✓""#), "{later}");
+    assert!(later.contains(r#"Label "3 s""#), "{later}");
+    assert!(later.contains(r#"Label "09:00:03""#), "{later}");
+    // `after 3s` ran its action.
+    assert!(later.contains(r#"Label "Here for a while""#), "{later}");
 }
 
 #[test]

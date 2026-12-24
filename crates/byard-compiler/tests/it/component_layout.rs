@@ -319,6 +319,125 @@ fn a_growing_field_in_a_column_spans_the_column() {
     );
 }
 
+/// A child written `width: 0, grow: 1` takes what is left of its row, so the long
+/// line in it does not make the row, or the grid around it, as wide as the line.
+#[test]
+fn what_starts_from_nothing_asks_no_room_of_the_parents() {
+    let f = frame_in(
+        "View Main() {
+    Grid #[columns: \"1fr\", width: 300] {
+        Column #[bg: 0x335577] {
+            Row { Clip #[grow: 1, width: 0, height: 10] { Box #[width: 600, height: 10] } }
+        }
+    }
+}",
+    );
+    let found = rect_of(&f, 0x33_5577)[2];
+    assert!(near(found, 300.0), "the column is {found} wide");
+}
+
+/// `align_self: stretch` does for a control what it does for a box: the width of
+/// the column when it has none of its own, and the one it wrote when it has.
+#[test]
+fn a_stretched_control_spans_the_column() {
+    let width = |attrs: &str| {
+        let f = frame_in(&format!(
+            "View Main() {{
+    var t = \"a\"
+    Column #[width: 300, align: start] {{
+        TextField #[bind: t, bg: 0x335577, align_self: stretch{attrs}]
+    }}
+}}"
+        ));
+        rect_of(&f, 0x33_5577)[2]
+    };
+    for (attrs, wanted) in [
+        ("", 300.0),
+        (", min_lines: 1, max_lines: 4", 300.0),
+        (", width: 120", 120.0),
+        (", width: 120, min_lines: 1, max_lines: 4", 120.0),
+    ] {
+        let found = width(attrs);
+        assert!(near(found, wanted), "`{attrs}` is {found} wide");
+    }
+}
+
+/// A strip is as wide as its column and not as its content, which is what makes
+/// it a strip, and the column stays as wide as it was.
+#[test]
+fn a_stretched_strip_spans_the_column_and_asks_no_width_of_it() {
+    let f = frame_in(
+        "View Main() {
+    var x = 0.0
+    Row #[width: 300, height: 100] {
+        Column #[bg: 0x224466, grow: 1] {
+            ScrollView #[bg: 0x335577, axis: horizontal, offset: (x, 0), align_self: stretch,
+                height: 40] {
+                Row { for i in 0..10 { Box #[bg: 0x880000 + i * 24, width: 90, height: 40] } }
+            }
+        }
+    }
+}",
+    );
+    assert!(near(rect_of(&f, 0x22_4466)[2], 300.0));
+    let strip = rect_of(&f, 0x33_5577);
+    assert!(near(strip[2], 300.0) && near(strip[3], 40.0), "{strip:?}");
+    let third = rect_of(&f, 0x88_0030);
+    assert!(near(third[0], 180.0) && near(third[2], 90.0), "{third:?}");
+}
+
+/// The corners of a scroll view cut what it holds, and a clip inside it that they
+/// do not reach stays square.
+#[test]
+fn a_scroll_views_radius_cuts_its_content() {
+    let f = frame_in(
+        "View Main() {
+    ScrollView #[width: 200, height: 100, radius: 20] {
+        Column { Box #[bg: 0xFF0000, width: 200, height: 300] }
+    }
+}",
+    );
+    assert!(f.clips()[0].radii.iter().all(|r| near(*r, 20.0)));
+}
+
+/// A single line in a cell of its own width sits where `align` says, and one that
+/// does not say is where it always was.
+#[test]
+fn a_single_line_is_aligned_in_the_width_it_is_given() {
+    let line = |attrs: &str| {
+        let f = frame_in(&format!(
+            "View Main() {{ Text(\"7\") #[wrap: false{attrs}] }}"
+        ));
+        (f.texts()[0].max_lines, f.text_wraps()[0].is_some())
+    };
+    assert_eq!(line(", width: 60, align: end"), (1, true));
+    assert_eq!(line(", width: 60"), (0, false));
+    assert_eq!(line(", align: end"), (0, false));
+
+    // The room can come from `grow` too, when the words leave some of it.
+    let grown = |words: &str| {
+        let f = frame_in(&format!(
+            "View Main() {{ Row #[width: 100] {{ Text(\"{words}\") #[wrap: false, grow: 1, align: end] }} }}"
+        ));
+        (f.texts()[0].max_lines, f.text_wraps()[0])
+    };
+    assert_eq!(grown("7"), (1, Some(100.0)));
+    assert_eq!(grown("more words than a hundred pixels hold"), (0, None));
+}
+
+/// In a row a stretch is of the height, so the control keeps the 200 it falls
+/// back to instead of having no width at all.
+#[test]
+fn a_stretched_field_in_a_row_keeps_its_fallback() {
+    let f = frame_in(
+        "View Main() {
+    var t = \"\"
+    Row #[width: 400, height: 60] { TextField #[bind: t, bg: 0x335577, align_self: stretch] }
+}",
+    );
+    assert!(near(rect_of(&f, 0x33_5577)[2], 200.0));
+}
+
 /// A field in a 400x300 window with a second one to take focus from it.
 struct Fields {
     interp: Interpreter,

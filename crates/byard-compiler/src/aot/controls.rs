@@ -198,15 +198,15 @@ impl<'a> Lower<'a> {
                     disabled = Some(self.compile_bool_prop(attr, env)?);
                 }
                 (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut style_fields, "width", format!("Some({value})"));
                 }
                 (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut style_fields, "height", format!("Some({value})"));
                 }
                 (AttrKind::Prop { .. }, "size") => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut style_fields, "size", format!("Some({value})"));
                 }
                 (AttrKind::Prop { .. }, "color") => {
@@ -379,11 +379,11 @@ impl<'a> Lower<'a> {
                     indeterminate = Some(self.compile_bool_prop(attr, env)?);
                 }
                 (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut style_fields, "width", format!("Some({value})"));
                 }
                 (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut style_fields, "height", format!("Some({value})"));
                 }
                 (AttrKind::Prop { .. }, "bg") => {
@@ -502,11 +502,11 @@ impl<'a> Lower<'a> {
                     step_expr = Some(self.compile_f64_prop(attr, env)?);
                 }
                 (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut style_fields, "width", format!("Some({value})"));
                 }
                 (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut style_fields, "height", format!("Some({value})"));
                 }
                 (AttrKind::Prop { .. }, "bg") => {

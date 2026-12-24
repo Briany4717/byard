@@ -1,0 +1,118 @@
+# The controls, pressed with the pointer and with the keys. Each part is a view,
+# so a test draws the one it is about.
+[[test]]
+name = "the boxes are a switch, a checkbox and a link, named for a reader"
+view = "Boxes"
+expect = [
+    'Switch "Wi-Fi" = on [focusable]',
+    'CheckBox "I agree" [focusable]',
+    'Link "The guide, read 0 times" [focusable]',
+]
+
+[[test]]
+name = "a tap turns the switch off"
+view = "Boxes"
+steps = [{ tap = 'Switch "Wi-Fi"' }]
+expect = ['Switch "Wi-Fi" = off', 'Label "Wi-Fi off, agreed no"']
+
+[[test]]
+name = "a checkbox takes Space and not Enter"
+view = "Boxes"
+steps = [
+    { key = "Tab" },
+    { key = "Tab" },
+    { key = "Enter" },
+    { expect = ['Label "Wi-Fi on, agreed no"'] },
+    { key = "Space" },
+]
+expect = ['CheckBox "I agree" [focusable focused checked]', 'agreed yes']
+
+[[test]]
+name = "a link takes Enter and not Space"
+view = "Boxes"
+steps = [
+    { key = "Tab" },
+    { key = "Tab" },
+    { key = "Tab" },
+    { key = "Space" },
+    { expect = ['read 0 times'] },
+    { key = "Enter" },
+]
+expect = ['read 1 times']
+
+[[test]]
+name = "Tab goes past the disabled button, and Space presses what has the focus"
+view = "BuiltIn"
+steps = [
+    { key = "Tab" },
+    { key = "Space" },
+    { expect = ['Saved 1 times'] },
+    { key = "Tab" },
+    { key = "Space" },
+]
+expect = ['Switch "Wi-Fi" = on [focusable focused]', 'Button "Locked"', 'Saved 1 times']
+
+[[test]]
+name = "a click on the disabled button does nothing"
+view = "BuiltIn"
+steps = [{ tap = 'Button "Locked"' }]
+expect = ['Saved 0 times']
+
+[[test]]
+name = "the arrows choose the next radio button and wrap at the end"
+view = "BuiltIn"
+steps = [
+    { tap = 'RadioButton "pro"' },
+    { key = "Right" },
+    { expect = ['the team plan'] },
+    { key = "Right" },
+]
+expect = ['the free plan']
+
+[[test]]
+name = "the slider says its value and takes the keys"
+view = "Values"
+steps = [
+    { expect = ['Slider "Volume" = "40 percent"', 'Slider "Page" = "12 of 48"'] },
+    { key = "Tab" },
+    { key = "Right" },
+    { key = "Right" },
+    { expect = ['Slider "Volume" = "50 percent"'] },
+    { key = "End" },
+    { expect = ['Slider "Volume" = "100 percent"'] },
+    { key = "Home" },
+]
+expect = ['Slider "Volume" = "0 percent"']
+
+[[test]]
+name = "a drag goes on after it leaves the slider"
+view = "Values"
+steps = [{ drag = ['Slider "Volume"', "1400,40"] }]
+expect = ['Slider "Volume" = "100 percent"']
+
+[[test]]
+name = "the arrows change the hour, and it wraps at twelve"
+view = "Time"
+steps = [
+    { key = "Tab" },
+    { key = "Up" },
+    { expect = ['"Hours" = 5 in 1..12'] },
+    { key = "Down" },
+    { key = "Down" },
+    { key = "Down" },
+    { key = "Down" },
+    { key = "Down" },
+]
+expect = ['"Hours" = 12 in 1..12']
+
+[[test]]
+name = "the month is one stop, and PageDown is a week on"
+view = "Time"
+steps = [{ tap = 'Cell "November 12"' }, { key = "PageDown" }]
+expect = ['Cell "November 19" [focusable selected]']
+
+[[test]]
+name = "the parts follow one another in the window"
+steps = [{ tap = '"Values"' }]
+expect = ['Slider "Volume" = "40 percent"', 'Drag the line']
+not = ['Switch "Wi-Fi"']

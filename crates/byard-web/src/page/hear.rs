@@ -57,6 +57,12 @@ impl Page {
                 page.scheme(dom.matches());
             });
         }
+        if let Ok(Some(less)) = self.window.match_media("(prefers-reduced-motion: reduce)") {
+            self.motion(less.matches());
+            self.hear(&less, "change", |page, dom: &MediaQueryListEvent| {
+                page.motion(dom.matches());
+            });
+        }
         // Before anyone listened, the page may have put the focus here.
         let active = self.document.active_element();
         if active.is_some_and(|active| active.is_same_node(Some(canvas))) {
@@ -116,6 +122,15 @@ impl Page {
         self.send([input::plain(
             EventKind::SystemScheme,
             Some(InputPayload::Bool(dark)),
+            KeyModifiers::default(),
+        )]);
+    }
+
+    /// Tells the program whether the person asked their system for less motion.
+    fn motion(&self, reduced: bool) {
+        self.send([input::plain(
+            EventKind::ReducedMotion,
+            Some(InputPayload::Bool(reduced)),
             KeyModifiers::default(),
         )]);
     }

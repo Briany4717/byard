@@ -1,0 +1,66 @@
+// A value from 0 to 1: a line of light in a strip of glass, which lights what is
+// behind it. Press or drag anywhere on it, or use the arrows, Home and End.
+View Strip(bind value: Float, label: Str, said: Str = "", step: Float = 0.05) {
+    inject Theme as t
+    inject Lamp as l
+    var w: Float = 300.0
+    var held = false
+
+    let x = 12.0 + value * (w - 24.0)
+    let set = (at: Float) => { value = ((at - 12.0) / (w - 24.0)).max(0.0).min(1.0) }
+
+    ZStack #[
+        alignment: top_start,
+        height: 40,
+        align_self: stretch,
+        shrink: 0,
+        radius: 12,
+        bg: t.paper200,
+        hand_light: true,
+        a11y_role: slider,
+        a11y_label: label,
+        a11y_value: said == "" ? "{(value * 100).round()} percent" : said,
+        focus => {},
+        pointer_down(e) => {
+            held = true
+            set(e.x)
+        },
+        drag(e) => set(e.x),
+        pointer_up => held = false,
+        key_down(key) => {
+            if key == "ArrowRight" || key == "ArrowUp" { value = (value + step).min(1.0) }
+            if key == "ArrowLeft" || key == "ArrowDown" { value = (value - step).max(0.0) }
+            if key == "Home" { value = 0.0 }
+            if key == "End" { value = 1.0 }
+        },
+    ] {
+        on measure => w = it.w
+        // What the line lights: a long way behind it, and a little ahead.
+        Box #[
+            align_self: stretch,
+            grow: 1,
+            height: 40,
+            radius: 12,
+            interactive: false,
+            gradient: (stops: [l.own.alpha(0.13), l.own.alpha(0.2), l.own.alpha(0.36),
+                l.own.alpha(0.66), l.own.alpha(0.26), l.own.alpha(0.0)],
+                at: [0.0, (x - 110.0) / w, (x - 34.0) / w, x / w, x / w, (x + 46.0) / w]),
+            light: l.own,
+            light_at: (x / w, 0.5),
+            light_reach: (60, 50),
+        ]
+        Box #[
+            width: 4,
+            height: 26,
+            m: (7, 0),
+            radius: 2,
+            interactive: false,
+            translate: (x - 2.0, 0),
+            scale: (held ? 1.0 : 0.75, held ? 1.23 : 1.0) with t.springForm,
+            origin: center,
+            bg: l.hot,
+            shadow: [(blur: 4, color: l.own), (blur: 12, color: l.halo),
+                (blur: 30, color: l.halo.alpha(0.6))],
+        ]
+    }
+}

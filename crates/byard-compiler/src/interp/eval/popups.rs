@@ -381,7 +381,9 @@ impl Interpreter {
         let before = l.spec.size;
         let measured = if want_size {
             let saved = std::mem::replace(&mut self.anim_slot, slot);
+            let outside = self.enter_window(index);
             let (w, h) = self.measure_content(children, pools, (None, None));
+            self.leave_window(outside);
             self.anim_slot = saved;
             (w.ceil().max(1.0), h.ceil().max(1.0))
         } else {

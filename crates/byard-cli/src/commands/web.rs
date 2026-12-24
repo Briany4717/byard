@@ -82,12 +82,15 @@ pub fn run(file: Option<&Path>, out: Option<&Path>, engine: Option<&Path>) -> Re
 
     let mut files = module(engine)?;
     files.push(("byard.js".to_string(), site::LOADER.into()));
-    let icon = manifest.icon.as_deref().and_then(|icon| {
-        let kind = icon.extension()?.to_str()?;
-        Some((format!("icon.{kind}"), std::fs::read(icon).ok()?))
-    });
-    let icon_name = icon.as_ref().map(|(name, _)| String::from(&**name));
-    files.extend(icon);
+    let (icon, picture) = manifest
+        .icon
+        .as_deref()
+        .and_then(|icon| {
+            let kind = icon.extension()?.to_str()?;
+            Some((format!("icon.{kind}"), std::fs::read(icon).ok()?))
+        })
+        .unwrap_or_else(|| ("icon.png".to_string(), byard_project::icon::WINDOW.into()));
+    files.push((String::from(&*icon), picture));
     for name in pictures(&manifest.project_root, &program.source_map) {
         let from = manifest.project_root.join(&name);
         let bytes = std::fs::read(&from).map_err(|e| format!("{}: {e}", from.display()))?;
@@ -102,7 +105,7 @@ pub fn run(file: Option<&Path>, out: Option<&Path>, engine: Option<&Path>) -> Re
     let page = site::index(Page {
         title: &title,
         summary: summary.as_deref(),
-        icon: icon_name.as_deref(),
+        icon: &icon,
         light,
         dark,
         build: &build,
@@ -651,7 +654,15 @@ mod tests {
         let mut there = Vec::new();
         picture_files(&out, "", &mut there);
         there.sort();
-        assert_eq!(there, ["art/kit.png", "art/tom.png", "logo.jpg"]);
+        assert_eq!(
+            there,
+            ["art/kit.png", "art/tom.png", "icon.png", "logo.jpg"]
+        );
+        let icon = std::fs::read(out.join("icon.png")).unwrap();
+        assert!(
+            icon == byard_project::icon::WINDOW,
+            "it names none of its own"
+        );
         assert!(!out.join("art/notes.txt").exists());
 
         let page = std::fs::read_to_string(out.join("index.html")).unwrap();

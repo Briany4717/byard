@@ -1,0 +1,42 @@
+// A view says what happened through a parameter that is a function, `Fn()` or one
+// that is told something, `Fn(Str)`. Who uses it writes what to do: a block, or
+// `tag => …` where there is something to name. A default of `{}` makes it optional.
+//
+// `bind` is the other way to share: both sides read and write the one value, which
+// is right for a control that is its value and little else.
+use kit as k
+
+View Callbacks() {
+    inject Theme as t
+    var count = 3
+    var tags = ["red", "green", "blue"]
+
+    Column #[gap: 14, align_self: stretch] {
+        Row #[gap: 14, align: center, justify: center] {
+            Text("{count}") #[typo: t.titleLg, color: t.ink100, width: 64, align: end]
+            Pair(on_less: { count -= 1 }, on_more: { count += 1 })
+        }
+        // The same number, bound: no callback is needed.
+        Row #[justify: center] { k.Stepper(bind value: count, label: "Count", least: -99) }
+        Tags(names: tags, on_remove: name => { tags = tags.filter(tag => tag != name) })
+        Text(tags.len == 0 ? "None left" : "Left: {tags.join(", ")}") #[
+            typo: t.note,
+            color: t.ink200,
+            align: center,
+        ]
+    }
+}
+
+// It hands what it was given to the two inside it.
+private View Pair(on_less: Fn(), on_more: Fn()) {
+    Row #[gap: 8] {
+        k.Action("One fewer", on_tap: on_less)
+        k.Action("One more", look: "lit", on_tap: on_more)
+    }
+}
+
+private View Tags(names: List<Str>, on_remove: Fn(Str) = {|_| }) {
+    Row #[gap: 8, justify: center, height: 44] {
+        for name in names key name { k.Chip("No {name}", on_tap: { on_remove(name) }) }
+    }
+}

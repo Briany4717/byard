@@ -407,7 +407,7 @@ impl crate::text::TextSizer for StubSizer {
         text: &str,
         font_size: f32,
         max_width: Option<f32>,
-        _weight: u16,
+        _face: crate::text::TextFace,
         _family: Option<&str>,
     ) -> (f32, f32) {
         let line_h = font_size * 1.2;
@@ -430,6 +430,8 @@ fn text_leaf_wraps_to_parent_width() {
             content: "abcdefghijklmnopqrst".to_string(), // 20 chars → ~200px natural
             font_size: 20.0,
             weight: 400,
+            spacing: crate::text::TypeSpacing::default(),
+            axes: None,
             family: None,
             width: None,
             fallback: (200.0, 24.0),
@@ -473,7 +475,7 @@ impl crate::text::TextSizer for FractionalSizer {
         _text: &str,
         font_size: f32,
         max_width: Option<f32>,
-        _weight: u16,
+        _face: crate::text::TextFace,
         _family: Option<&str>,
     ) -> (f32, f32) {
         let line_h = font_size * 1.2;
@@ -497,6 +499,8 @@ fn fractional_text_width_reserves_a_whole_pixel_and_stays_one_line() {
             content: "one line".to_string(),
             font_size: 16.0,
             weight: 400,
+            spacing: crate::text::TypeSpacing::default(),
+            axes: None,
             family: None,
             width: None,
             fallback: (100.4, 19.2),
@@ -539,6 +543,8 @@ fn text_leaf_without_sizer_uses_fallback() {
             content: "hello".to_string(),
             font_size: 16.0,
             weight: 400,
+            spacing: crate::text::TypeSpacing::default(),
+            axes: None,
             family: None,
             width: None,
             fallback: (42.0, 19.0),
@@ -1238,6 +1244,77 @@ fn grow_distributes_main_axis_space() {
     // The grow:1 spacer eats the slack, pushing the fixed leaf to the end.
     assert_f32_eq(rs.width, 160.0); // 200 - 40 fixed
     assert_f32_eq(rf.x, 160.0);
+}
+
+/// A view that leaves an axis free fills it, in a column, in a row and in a stack,
+/// and keeps the size it says along the other, whatever the parent's `align`.
+#[test]
+fn a_filling_leaf_takes_the_room_it_has() {
+    let lay = |parent: ContainerStyle, stack: bool, width: Option<f32>, height: Option<f32>| {
+        let mut atlas = LayoutAtlas::new();
+        let view = atlas.add_filling_leaf(width, height, 1.0).unwrap();
+        let other = atlas.add_leaf(LeafSize::new(40.0, 20.0)).unwrap();
+        let children = [view, other];
+        let root = if stack {
+            atlas.add_stack_container(parent, StackAlign::Center, &children)
+        } else {
+            atlas.add_container(parent, &children)
+        }
+        .unwrap();
+        atlas.set_root(root).unwrap();
+        atlas.compute(Viewport::new(300.0, 200.0)).unwrap();
+        let r = atlas.resolved_rect_internal(view).unwrap();
+        (r.width, r.height)
+    };
+    let sized = |direction| ContainerStyle {
+        align: Align::Center,
+        ..ContainerStyle::new(Some(300.0), Some(200.0)).with_direction(direction)
+    };
+    let (column, row) = (sized(FlexDir::Column), sized(FlexDir::Row));
+    assert_eq!(lay(column, false, None, None), (300.0, 180.0));
+    assert_eq!(lay(row, false, None, None), (260.0, 200.0));
+    assert_eq!(lay(column, true, None, None), (300.0, 200.0));
+    // A height of its own, and then a width.
+    assert_eq!(lay(column, false, None, Some(90.0)), (300.0, 90.0));
+    assert_eq!(lay(row, false, None, Some(90.0)), (260.0, 90.0));
+    assert_eq!(lay(column, true, None, Some(90.0)), (300.0, 90.0));
+    assert_eq!(lay(column, false, Some(70.0), None), (70.0, 180.0));
+    assert_eq!(lay(row, false, Some(70.0), None), (70.0, 200.0));
+}
+
+/// A growing column whose content, with its padding, nearly fills the window is
+/// as tall as the window: the gap in it shares out what is left and asks for
+/// nothing of its own.
+#[test]
+fn a_flexible_gap_adds_no_padding_to_a_column_that_nearly_fills() {
+    let mut atlas = LayoutAtlas::new();
+    let top = atlas.add_leaf(LeafSize::new(50.0, 200.0)).unwrap();
+    let gap = atlas.add_flex_leaf(1.0, 0.0).unwrap();
+    let last = atlas.add_leaf(LeafSize::new(50.0, 20.0)).unwrap();
+    let column = atlas
+        .add_container(
+            ContainerStyle {
+                direction: FlexDir::Column,
+                padding: Spacing::all(28.0),
+                grow: 1.0,
+                ..ContainerStyle::default()
+            },
+            &[top, gap, last],
+        )
+        .unwrap();
+    let window = atlas
+        .add_container(
+            ContainerStyle {
+                direction: FlexDir::Column,
+                ..ContainerStyle::new(Some(480.0), Some(300.0))
+            },
+            &[column],
+        )
+        .unwrap();
+    atlas.set_root(window).unwrap();
+    atlas.compute(Viewport::new(480.0, 300.0)).unwrap();
+    assert_eq!(atlas.resolved_rect_internal(column).unwrap().height, 300.0);
+    assert_eq!(atlas.resolved_rect_internal(last).unwrap().y, 252.0);
 }
 
 /// A container's `basis` is the main-axis size it starts from before `grow`

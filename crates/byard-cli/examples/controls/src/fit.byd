@@ -1,0 +1,91 @@
+// How a control shares its row.
+//   - `shrink: 0` keeps an icon its size, and the field, which has no width of
+//     its own, takes what is left with `grow: 1`.
+//   - A label can sit on the border of its field: `border_gap` leaves the border
+//     out where the label is, so it needs no colour behind it.
+//   - `align_self` moves one child of a row and leaves the others where they are.
+//   - A bar gives way below the width of its content only with `width: 0`.
+use kit as k
+
+View Fit() {
+    inject Theme as t
+    var search = ""
+    var email = ""
+    let tile = style { width: 56, height: 24, radius: t.radius1, bg: t.ink200 }
+
+    Column #[gap: 18, align_self: stretch] {
+        Row #[height: 52, gap: 14, align: center, p: (0, 16), radius: 26, bg: t.paper200] {
+            Box #[width: 20, height: 20, shrink: 0] { k.Icon(name: "plus", color: t.ink200) }
+            TextField #[
+                bind: search,
+                placeholder: "Search",
+                placeholder_color: t.ink200,
+                a11y_label: "Search",
+                grow: 1,
+                height: 28,
+                typo: t.row,
+                color: t.ink100,
+                p: (horizontal: 0),
+                indicator: none,
+            ]
+            Box #[width: 20, height: 20, shrink: 0, tap => search = "", a11y_label: "Clear"] {
+                k.Icon(name: "x", color: t.ink200)
+            }
+        }
+
+        ZStack #[alignment: top_start, height: 62] {
+            Row #[
+                mt: 10,
+                height: 52,
+                align_self: stretch,
+                grow: 1,
+                radius: 16,
+                border: t.line200,
+                border_width: 1.5,
+                border_gap: (12, 48),
+            ] {
+                TextField #[
+                    bind: email,
+                    placeholder: "name@example.com",
+                    placeholder_color: t.ink200,
+                    a11y_label: "Email",
+                    grow: 1,
+                    height: 52,
+                    typo: t.row,
+                    color: t.ink100,
+                    p: (horizontal: 16),
+                    indicator: none,
+                ]
+            }
+            Text("Email") #[
+                ml: 12,
+                p: (horizontal: 6),
+                typo: t.chip,
+                color: t.ink200,
+                a11y_hidden: true,
+            ]
+        }
+
+        k.Piece(label: "align_self, in a row of 72") {
+            Row #[height: 72, gap: 10, align: start] {
+                Box #[..tile]
+                Box #[..tile, align_self: center]
+                Box #[..tile, align_self: end]
+                Box #[grow: 1, radius: t.radius1, align_self: stretch, bg: t.light1]
+            }
+        }
+
+        k.Piece(label: "The icon gives way, and the bar gives way") {
+            Row #[gap: 10, align: center] {
+                Box #[width: 24, height: 24, radius: 12, bg: t.ink200]
+                Box #[width: 400, height: 10, radius: 5, bg: t.ink300]
+            }
+            Row #[gap: 10, align: center] {
+                Box #[width: 24, height: 24, radius: 12, bg: t.light1, shrink: 0]
+                Clip #[grow: 1, width: 0, height: 10] {
+                    Box #[width: 400, height: 10, bg: t.ink300]
+                }
+            }
+        }
+    }
+}

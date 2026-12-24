@@ -114,11 +114,12 @@ struct Test {
     /// The preview to start from instead of a view, by its address
     /// `View/name` (RFC-0077 §7).
     preview: Option<String>,
-    /// The size written, or `None` for the preview's, else 440 by 880.
+    /// The size written, or `None` for the preview's, else 1280 by 720.
     size: Option<(u32, u32)>,
     /// The screens of a program of windows and panels (RFC-0068 §9).
     screens: Option<Vec<byard_core::ScreenInfo>>,
     dark: Option<bool>,
+    reduced_motion: bool,
     at: u32,
     now: Option<String>,
     /// The desktop it runs in: `sample`, or a file by its path from the
@@ -136,7 +137,16 @@ impl Test {
 }
 
 const FILE_KEYS: &[&str] = &[
-    "view", "preview", "size", "screens", "scheme", "at", "now", "desktop", "test",
+    "view",
+    "preview",
+    "size",
+    "screens",
+    "scheme",
+    "reduced_motion",
+    "at",
+    "now",
+    "desktop",
+    "test",
 ];
 const TEST_KEYS: &[&str] = &[
     "name",
@@ -145,6 +155,7 @@ const TEST_KEYS: &[&str] = &[
     "size",
     "screens",
     "scheme",
+    "reduced_motion",
     "at",
     "now",
     "desktop",
@@ -221,7 +232,7 @@ fn swipe_of(v: &Value) -> Result<byard_core::SwipeDirection, String> {
 
 fn size_of(v: &Value) -> Result<(u32, u32), String> {
     let s = string_of(v, "size")?;
-    let bad = || format!("`size` must be \"WIDTHxHEIGHT\", like \"440x880\", not `{s}`");
+    let bad = || format!("`size` must be \"WIDTHxHEIGHT\", like \"1280x720\", not `{s}`");
     let (w, h) = s.split_once('x').ok_or_else(bad)?;
     Ok((
         w.trim().parse().map_err(|_| bad())?,
@@ -548,7 +559,15 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
     // The file's own defaults, which a test overrides key by key.
     let mut base = Table::new();
     for k in [
-        "view", "preview", "size", "screens", "scheme", "at", "now", "desktop",
+        "view",
+        "preview",
+        "size",
+        "screens",
+        "scheme",
+        "reduced_motion",
+        "at",
+        "now",
+        "desktop",
     ] {
         if let Some(v) = table.get(k) {
             base.insert(k.into(), v.clone());
@@ -599,6 +618,7 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
             size: None,
             screens: None,
             dark: None,
+            reduced_motion: false,
             at: 0,
             now: None,
             desktop: None,
@@ -649,6 +669,12 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
                 super::screens::parse_screens(&string_of(v, "screens")?)
                     .map_err(|e| format!("`screens`: {e}"))?,
             );
+            Ok(())
+        }));
+        field(pick("reduced_motion").map_or(Ok(()), |v| {
+            case.reduced_motion = v
+                .as_bool()
+                .ok_or("`reduced_motion` must be true or false")?;
             Ok(())
         }));
         field(pick("scheme").map_or(Ok(()), |v| {
@@ -1008,6 +1034,7 @@ fn run_test(
         &SceneOptions {
             size,
             dark,
+            reduced_motion: test.reduced_motion,
             wall_clock: test.now.as_deref(),
             access: true,
             screens: test.screens.clone(),

@@ -1,7 +1,7 @@
 //! Pulse, a drum machine.
 //!
 //! The screen is `byld` (`src/main.byd`): the step grid, the tempo dial, the
-//! swing strip and the meter. The sound is Rust: [`sound`] makes the six
+//! strip for the swing and the meter. The sound is Rust: [`sound`] makes the six
 //! voices and keeps time, and [`output`] hands the samples to the sound card.
 //! The view tells the [`Drums`] controller what to play, and reads back from
 //! it which step is sounding.
@@ -20,7 +20,6 @@ use sound::Song;
 pub fn app() -> byard::App {
     byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Pulse")
-        .size(1200, 760)
         .provide(Drums::new())
 }
 

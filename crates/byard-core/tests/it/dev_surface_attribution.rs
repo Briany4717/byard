@@ -111,6 +111,7 @@ fn line(y: f32, text: &str) -> TextLine {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 1.0, 1.0, 1.0],
         // What the interpreter always sends. These tests are only meaningful
         // because it is `true` here: the point is that it is not the signal.

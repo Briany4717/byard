@@ -1,0 +1,60 @@
+// A `Clip` cuts what is in it to its own box. `rrect` gives that box corners, one
+// for all or one for each. What is outside the box is not there for the pointer
+// either. The corners are only for the eye: a press goes by the box, as it does with
+// the `radius` of any other.
+//
+// A clip lays out what it holds at its own size, so a picture inside it can be
+// larger than the window it is seen through.
+use kit as k
+
+View Clips() {
+    inject Theme as t
+    var hits = 0
+
+    Column #[gap: 14, align_self: stretch] {
+        Grid #[columns: "1fr 1fr", gap: 14] {
+            Named("Without one") { Box #[height: 104, align_self: stretch] { Colours() } }
+            Named("rrect: 34") {
+                Clip #[rrect: 34, height: 104, align_self: stretch] { Colours() }
+            }
+            Named("rrect: (52, 52, 0, 0)") {
+                Clip #[rrect: (52, 52, 0, 0), height: 104, align_self: stretch] { Colours() }
+            }
+            Named("Pressed {hits} times") {
+                Clip #[rrect: 52, height: 104, align_self: stretch] {
+                    Box #[
+                        grow: 1,
+                        align_self: stretch,
+                        mx: -30,
+                        a11y_role: button,
+                        a11y_label: "Only inside",
+                        bg: t.lit1,
+                        align: center,
+                        justify: center,
+                        tap => hits += 1,
+                    ] {
+                        on hover { bg: t.light1 }
+                        Text("Only inside") #[typo: t.chip, color: t.ink100]
+                    }
+                }
+            }
+        }
+    }
+}
+
+private View Named(label: Str, content) {
+    inject Theme as t
+
+    Column #[gap: 6] {
+        content
+        Text(label) #[typo: t.note, color: t.ink200]
+    }
+}
+
+private View Colours() {
+    inject Theme as t
+
+    Grid #[columns: "1fr 1fr", rows: "1fr 1fr", grow: 1, align_self: stretch] {
+        for light in [t.light1, t.light2, t.light4, t.light3] { Box #[bg: light] }
+    }
+}

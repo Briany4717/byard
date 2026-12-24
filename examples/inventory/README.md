@@ -14,7 +14,7 @@ is under "Still open" below.
 - **Dashboard**: five numbers, the stock value by category as bars, what is low
   or out, and the last movements. Tapping a product there opens it.
 - **Products**, a navigation stack: a list with search, category chips, a
-  low-stock switch and sortable columns (a windowed `ScrollView`); a product's
+  low-stock chip and sortable columns (a windowed `ScrollView`); a product's
   page; Receive, Ship and Adjust in a dialog; Delete after asking; and the
   form, for a new product and for editing one, where every field says what is
   wrong and Save waits.
@@ -68,11 +68,11 @@ cargo run -p stockroom -- --shot products.png products
 cargo run -p stockroom -- --shot movements.png movements
 cargo run -p stockroom -- --shot settings.png settings
 # a product's page, then the Ship dialog
-cargo run -p stockroom -- --shot detail.png products --tap 220,250
-cargo run -p stockroom -- --shot ship.png products --tap 220,250 --tap 170,566
-# the form, with a duplicate SKU and a bad price
-cargo run -p stockroom -- --shot form.png products --tap 1014,104 \
-    --tap 126,167 --type HW-001 --tap 481,376 --type abc --tap 126,450
+cargo run -p stockroom -- --shot detail.png products --tap 400,240
+cargo run -p stockroom -- --shot ship.png products --tap 400,240 --tap 177,364
+# the form, with a bad price and a duplicate SKU
+cargo run -p stockroom -- --shot form.png products --tap 1196,98 \
+    --tap 840,380 --type abc --tap 420,208 --type HW-001
 ```
 
 Pictures use a store of their own (a folder under the temporary directory), so
@@ -86,14 +86,10 @@ What Byard cannot do yet, and what the example does about it:
 
 - **No autofocus.** `focused:` only reports focus, so the form opens with no
   field focused and the user taps the first one.
-- **A Toggle's label is not part of the Toggle.** Pressing the words "Low stock
-  only" does nothing; the switch beside them is the control.
+
 - **No `nil` literal.** "Nothing" is tested as `(product.id ?? 0) == 0` (the
   deleted product's name in the log).
-- **A `for` builds every row.** A windowed list only culls layout and paint, so
-  2,000 products take about a second to open in the debug test build and a
-  keystroke in the search box takes up to 100 ms. `tests/it/budgets.rs` keeps it
-  from getting worse; its ceilings are in `ci/budgets.toml` under `[inventory]`.
+
 - **Testing needs the engine's internals.** `tests/it/common/mod.rs` copies about
   150 lines of `Interpreter`, `Dispatcher` and `Relay` setup from `aura_weather`,
   and a text's position leaves out an overlay's paint transform.

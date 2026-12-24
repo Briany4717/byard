@@ -1,6 +1,5 @@
-//! RFC-0083 §6: the `notifications` example, pop-ups and a centre with no Rust,
-//! checks and passes its scenarios on any system. And who may read what a
-//! person is told (Q14).
+//! RFC-0083 §6: who may read what a person is told (Q14). `examples` runs the
+//! scenarios of the `notifications` example, pop-ups and a centre with no Rust.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -18,16 +17,6 @@ fn said(output: &Output) -> String {
     let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
     said.push_str(&String::from_utf8_lossy(&output.stderr));
     said
-}
-
-#[test]
-fn it_checks_and_its_scenarios_pass_with_the_desktop_played() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/notifications");
-    let checked = byard(&["check"], &dir);
-    assert!(checked.status.success(), "{}", said(&checked));
-    let tested = byard(&["test"], &dir);
-    assert!(tested.status.success(), "{}", said(&tested));
-    assert!(said(&tested).contains("7 passed; 0 failed"));
 }
 
 #[test]

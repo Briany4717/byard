@@ -37,6 +37,9 @@ pub(crate) struct KeptState {
     kept: HashMap<Place, Vec<(Symbol, SignalId)>>,
     /// How many instances of each view the tree has lowered.
     counts: HashMap<Symbol, u32>,
+    /// The places of the instances that have gone since, for the next ones of
+    /// their view: a branch that comes back is where it was.
+    free: Vec<Place>,
     /// The instance whose declarations are being evaluated.
     open: Option<Place>,
 }
@@ -56,6 +59,7 @@ impl Interpreter {
     pub(super) fn kept_begin_tree(&mut self) {
         if self.kept_state.enabled {
             self.kept_state.counts.clear();
+            self.kept_state.free.clear();
             self.kept_state.current.clear();
         }
     }
@@ -63,13 +67,38 @@ impl Interpreter {
     /// Opens the declarations of an instance of `view`. Returns the
     /// instance that was open, to give back to [`kept_close`](Self::kept_close).
     pub(super) fn kept_open(&mut self, view: &Symbol) -> Option<Place> {
-        if !self.kept_state.enabled {
+        let state = &mut self.kept_state;
+        if !state.enabled {
             return None;
         }
-        let count = self.kept_state.counts.entry(view.clone()).or_insert(0);
-        let place = (view.clone(), *count);
-        *count += 1;
-        self.kept_state.open.replace(place)
+        let first_free = state
+            .free
+            .iter()
+            .enumerate()
+            .filter(|(_, (of, _))| of == view)
+            .min_by_key(|(_, (_, nth))| *nth)
+            .map(|(at, _)| at);
+        let place = if let Some(at) = first_free {
+            state.free.swap_remove(at)
+        } else {
+            let count = state.counts.entry(view.clone()).or_insert(0);
+            *count += 1;
+            (view.clone(), *count - 1)
+        };
+        state.open.replace(place)
+    }
+
+    /// Forgets the instances whose `var`s are among `gone`.
+    pub(super) fn kept_forget(&mut self, gone: &[SignalId]) {
+        let state = &mut self.kept_state;
+        if !state.enabled || gone.is_empty() {
+            return;
+        }
+        let (left, stay): (HashMap<_, _>, HashMap<_, _>) = std::mem::take(&mut state.current)
+            .into_iter()
+            .partition(|(_, vars)| vars.iter().any(|(_, sig)| gone.contains(sig)));
+        state.current = stay;
+        state.free.extend(left.into_keys());
     }
 
     /// Closes the declarations opened by [`kept_open`](Self::kept_open).

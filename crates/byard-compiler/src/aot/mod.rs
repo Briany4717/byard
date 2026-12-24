@@ -1075,8 +1075,10 @@ impl<'a> Lower<'a> {
             }
         }
         let init_struct = self.scope_struct_init(id, true);
+        // One that comes back starts again from its first values, as a view
+        // whose `when` was false does.
         self.model.sync_fns.push_str(
-            "if _branch.state.is_none() {\nlet _tok = *_next_token;\n*_next_token += 1;\n",
+            "if !_branch.mounted || _branch.state.is_none() {\nlet _tok = *_next_token;\n*_next_token += 1;\n",
         );
         self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
         let _ = writeln!(

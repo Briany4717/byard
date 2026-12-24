@@ -118,13 +118,13 @@ impl Interpreter {
         text: &str,
         font_size: f32,
         max_width: Option<f32>,
-        weight: u16,
+        face: impl Into<byard_core::text::TextFace>,
         family: Option<&str>,
     ) -> (f32, f32) {
         self.text_measurer
             .borrow_mut()
             .get_or_insert_with(byard_core::text::TextMeasurer::new)
-            .measure_wrapped(text, font_size, max_width, weight, family)
+            .measure_wrapped(text, font_size, max_width, face, family)
     }
 
     /// The `weight:` of a text-bearing element on the CSS axis (RFC-0034).
@@ -171,6 +171,32 @@ impl Interpreter {
             Some(n) => (n.round().clamp(100.0, 900.0)) as u16,
             None => 400,
         }
+    }
+
+    /// The weight and the spacing a text-bearing element is set in. The spacing
+    /// is its `typo:` token's, as parts of the token's size, so an inline
+    /// `size:` keeps the style's proportions.
+    pub(super) fn resolve_face(&mut self, attrs: &[Attr]) -> byard_core::text::TextFace {
+        let weight = self.resolve_weight(attrs);
+        let axes = byard_core::text::Axes::of(self.resolve_variations(attrs).as_deref());
+        let spacing = self
+            .typo_token_name(attrs)
+            .and_then(|token| self.theme.typo(&token))
+            .map(crate::interp::theme::TypoToken::spacing)
+            .unwrap_or_default();
+        byard_core::text::TextFace {
+            weight,
+            spacing,
+            axes,
+        }
+    }
+
+    /// The [`resolve_face`](Self::resolve_face) of a field, whose lines are the
+    /// height its caret and its selection are drawn to.
+    pub(super) fn field_face(&mut self, attrs: &[Attr]) -> byard_core::text::TextFace {
+        let mut face = self.resolve_face(attrs);
+        face.spacing.line = byard_core::text::TypeSpacing::default().line;
+        face
     }
 
     /// The `variations:` of a text-bearing element (RFC-0054), sorted by tag,
@@ -618,6 +644,32 @@ impl Interpreter {
         if self.theme.follows_system && self.theme_is_dark() != dark {
             self.set_theme_dark(dark);
         }
+    }
+
+    /// Takes whether the person asked the system for less motion. While they
+    /// do, a number `with` a curve is at its goal at once, a loop rests, a
+    /// screen changes without sliding and no light runs round an edge. A
+    /// colour, a gradient and a shadow still fade: nothing travels in them.
+    ///
+    /// A program reads it as `window.reduced_motion`.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        if self.reduced_motion == reduced {
+            return;
+        }
+        self.reduced_motion = reduced;
+        // What was on its way is there. What moves again later starts from its
+        // goal and not from where it was left.
+        self.animations.clear();
+        self.invalidate_retained_layout();
+        if let Some(signal) = self.reduced_motion_signal {
+            self.ctx.write_signal(signal, Value::Bool(reduced));
+        }
+    }
+
+    /// Whether things travel: there is a clock to do it by, and the person did
+    /// not ask for less.
+    pub(super) fn moves(&self) -> bool {
+        self.clock_set && !self.reduced_motion
     }
 
     /// Whether the active theme scheme is currently dark (RFC-0022 §1).

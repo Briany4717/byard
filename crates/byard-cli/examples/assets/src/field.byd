@@ -1,0 +1,59 @@
+// A field with its name outside, above, so it never covers what is written. With
+// the focus it opens its corners and takes the five lights. `error` is a sentence
+// that says how to fix it, and `hint` one that helps before that. `on_leave` is the
+// moment to say what is wrong with a field that was left empty.
+View Field(
+    label: Str,
+    bind text: Str,
+    placeholder: Str = "",
+    error: Str = "",
+    hint: Str = "",
+    on_input: Fn(Str) = {|typed| },
+    on_leave: Fn() = {},
+    on_submit: Fn() = {},
+) {
+    inject Theme as t
+    var here = false
+
+    Column #[gap: 6, align_self: stretch] {
+        Text(label) #[typo: t.chip, color: t.ink100, a11y_hidden: true]
+        Row #[
+            height: 52,
+            align: center,
+            radius: here ? 22 : 16 with t.springForm,
+            bg: here ? t.paper000 : t.paper200 with t.springPress,
+            border: error == "" ? t.line200.alpha(0.0) : t.light4,
+            border_width: 1.5,
+            hand_light: error == "",
+        ] {
+            TextField #[
+                bind: text,
+                placeholder: placeholder,
+                placeholder_color: t.ink200,
+                a11y_label: label,
+                a11y_description: error == "" ? hint : error,
+                invalid: error != "",
+                input(typed) => on_input(typed),
+                submit => on_submit(),
+                focus => here = true,
+                blur => {
+                    here = false
+                    on_leave()
+                },
+                grow: 1,
+                height: 52,
+                p: (horizontal: 16),
+                typo: t.row,
+                color: t.ink100,
+                indicator: none,
+            ]
+        }
+        when error != "" || hint != "" {
+            Text(error == "" ? hint : error) #[
+                typo: t.note,
+                color: error == "" ? t.ink200 : t.glowText4,
+                a11y_hidden: true,
+            ]
+        }
+    }
+}

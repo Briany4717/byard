@@ -26,6 +26,7 @@ use byard_core::ScreenInfo;
 use byard_core::encoder::EncoderSubsystem;
 use byard_core::frame::{RenderFrame, Viewport};
 use byard_core::platform::{EventKind, InputEvent};
+use byard_core::surface::KeyboardMode;
 use byard_core::{SurfaceId, SurfaceKind};
 
 use super::screens::{Canvas, Compositor};
@@ -64,8 +65,13 @@ const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 /// Draws the platform buttons' area over a headless window with a hidden
 /// title bar (RFC-0073 §1): the macOS traffic lights on the left and the
 /// Windows caption buttons on the right, so a layout can be checked against
-/// either.
-fn draw_titlebar_placeholder(frame: &mut byard_core::frame::RenderFrame, size: (f32, f32)) {
+/// either. `offset` is the window's `titlebar_buttons_offset`, which moves the
+/// traffic lights only.
+fn draw_titlebar_placeholder(
+    frame: &mut byard_core::frame::RenderFrame,
+    size: (f32, f32),
+    offset: (f32, f32),
+) {
     use byard_core::frame::{BoxInstance, Transform};
 
     let height = TITLEBAR_PLACEHOLDER_HEIGHT.min(size.1);
@@ -82,7 +88,7 @@ fn draw_titlebar_placeholder(frame: &mut byard_core::frame::RenderFrame, size: (
         #[allow(clippy::cast_precision_loss)]
         let x = 14.0 + 20.0 * index as f32;
         frame.push_instance(BoxInstance {
-            rect: [x, middle - 6.0, 12.0, 12.0],
+            rect: [x + offset.0, middle - 6.0 + offset.1, 12.0, 12.0],
             color,
             radii: [6.0; 4],
             transform: Transform::IDENTITY,
@@ -461,6 +467,17 @@ const DRAG_MOVES: u16 = 8;
 /// A drag's two ends, press then release.
 pub type Drag = ((f32, f32), (f32, f32));
 
+/// Tells `surface` that it has the keyboard, or that it has lost it.
+fn focus_event(surface: SurfaceId, on: bool, now: u32) -> InputEvent {
+    InputEvent {
+        surface,
+        kind: EventKind::WindowFocus,
+        payload: Some(byard_core::platform::InputPayload::Bool(on)),
+        time_ms: u64::from(now),
+        ..InputEvent::default()
+    }
+}
+
 /// A pointer event at a logical point, with no payload or modifiers.
 fn pointer_event(kind: EventKind, x: f32, y: f32, time_ms: u64) -> InputEvent {
     InputEvent {
@@ -513,6 +530,8 @@ pub struct ShotArgs<'a> {
     /// Start in the dark scheme (`Some(true)`), the light one, or whichever
     /// the manifest says (`None`).
     pub dark: Option<bool>,
+    /// Whether the person asked the system for less motion.
+    pub reduced_motion: bool,
     /// What to do before the picture is taken, in order: taps, key presses
     /// and typed text (RFC-0041 §7), one frame each.
     pub steps: &'a [Step],
@@ -706,8 +725,10 @@ pub struct Scene {
 /// keys go.
 struct Windows {
     frames: Vec<(SurfaceId, RenderFrame)>,
-    /// The surface that has the keyboard: the one last tapped, else the first.
+    /// The surface last tapped among those that take the keyboard.
     focus: Option<SurfaceId>,
+    /// The surface that was last told it has the keyboard.
+    told: Option<SurfaceId>,
     /// The surface a press is held on, which the pointer stays with until it is
     /// let go.
     capture: Option<SurfaceId>,
@@ -758,6 +779,8 @@ pub struct SceneOptions<'a> {
     pub size: (u32, u32),
     /// The dark scheme, the light one, or the manifest's.
     pub dark: Option<bool>,
+    /// Whether the person asked the system for less motion.
+    pub reduced_motion: bool,
     /// The fixed wall clock, if any.
     pub wall_clock: Option<&'a str>,
     /// Build the accessibility tree on every frame.
@@ -822,6 +845,7 @@ impl Scene {
         if let Some(dark) = options.dark {
             interp.set_theme_dark(dark);
         }
+        interp.set_reduced_motion(options.reduced_motion);
         interp.load_views(&project.program.views);
         if let Some(desktop) = &options.desktop {
             interp.use_stand_in(desktop.stand_in());
@@ -870,6 +894,7 @@ impl Scene {
             windows: multi.then(|| Windows {
                 frames: Vec::new(),
                 focus: None,
+                told: None,
                 capture: None,
                 explicit_screens: options.screens.is_some(),
                 comp: Compositor::new(screens),
@@ -1059,16 +1084,31 @@ impl Scene {
         out
     }
 
-    /// Where keys go: the popup that has the grab, else the surface last
-    /// tapped, else the first.
+    /// Where keys go: the popup that has the grab, else the surface with the
+    /// keyboard.
     fn key_surface(&self) -> SurfaceId {
-        if let Some(grab) = self.interp.grab_surface() {
-            return grab;
-        }
-        let focus = self.windows.as_ref().and_then(|w| w.focus);
-        focus
-            .filter(|id| self.interp.surface_ids().contains(id))
-            .or_else(|| self.interp.surface_ids().first().copied())
+        self.interp
+            .grab_surface()
+            .unwrap_or_else(|| self.keyboard_surface())
+    }
+
+    /// The surface with the keyboard: the panel that has it whole while it is
+    /// shown (`keyboard: exclusive`), the one in front when there are several,
+    /// else the surface last tapped, else the first.
+    fn keyboard_surface(&self) -> SurfaceId {
+        let ids = self.interp.surface_ids();
+        ids.iter()
+            .filter_map(|&id| {
+                let layer = self.interp.surface_spec(id)?.layer.as_ref()?;
+                (layer.keyboard == KeyboardMode::Exclusive).then_some((layer.layer, id))
+            })
+            .max_by_key(|(layer, _)| *layer)
+            .map(|(_, id)| id)
+            .or_else(|| {
+                let focus = self.windows.as_ref()?.focus?;
+                ids.contains(&focus).then_some(focus)
+            })
+            .or_else(|| ids.first().copied())
             .unwrap_or(SurfaceId::MAIN)
     }
 
@@ -1283,9 +1323,10 @@ impl Scene {
             SurfaceId::MAIN
         };
         let mut events = Vec::new();
-        if self.windows.is_some() && Self::moves_focus(what) {
-            events.extend(self.focus_events(surface));
+        if Self::moves_focus(what) {
+            self.give_keyboard(surface);
         }
+        self.tell_keyboard(&mut events);
         let pointer = self.pointer_on(surface);
         events.extend(what.events_on(self.now, surface, pointer));
         if let Some(at) = what.last_point() {
@@ -1328,36 +1369,42 @@ impl Scene {
         matches!(what, Step::Tap(..) | Step::Hold(..) | Step::Drag(..))
     }
 
-    /// The events that give `surface` the keyboard: the one that had it loses
-    /// it, as the platform says when another is clicked. A popup that is not
-    /// the grab does not take it, and one that is has it already.
-    fn focus_events(&mut self, surface: SurfaceId) -> Vec<InputEvent> {
-        let previous = self.key_surface();
-        let is_popup = self
-            .interp
-            .surface_spec(surface)
-            .is_some_and(|s| s.kind == SurfaceKind::Popup);
+    /// A press on `surface` gives it the keyboard, unless it is a panel that
+    /// never takes it (`keyboard: none`) or a popup: one that is not the grab
+    /// does not take it, and one that is has it already.
+    fn give_keyboard(&mut self, surface: SurfaceId) {
+        let takes = self.interp.surface_spec(surface).is_some_and(|spec| {
+            spec.kind != SurfaceKind::Popup
+                && spec
+                    .layer
+                    .as_ref()
+                    .is_none_or(|layer| layer.keyboard != KeyboardMode::None)
+        });
+        if let Some(w) = self.windows.as_mut().filter(|_| takes) {
+            w.focus = Some(surface);
+        }
+    }
+
+    /// Adds to `events` who has the keyboard, when it is not the surface that
+    /// was last told: that one has lost it. A press gives it to a window, and a
+    /// panel that has it whole takes it by appearing.
+    fn tell_keyboard(&mut self, events: &mut Vec<InputEvent>) {
+        if self.windows.is_none() {
+            return;
+        }
+        let holder = self.keyboard_surface();
+        let ids = self.interp.surface_ids();
         let Some(w) = self.windows.as_mut() else {
-            return Vec::new();
+            return;
         };
-        if is_popup {
-            return Vec::new();
+        let previous = w.told.replace(holder).or(ids.first().copied());
+        if previous == Some(holder) {
+            return;
         }
-        w.focus = Some(surface);
-        if previous == surface {
-            return Vec::new();
+        if let Some(previous) = previous.filter(|id| ids.contains(id)) {
+            events.push(focus_event(previous, false, self.now));
         }
-        let focus = |surface, on| InputEvent {
-            surface,
-            kind: EventKind::WindowFocus,
-            pos: (0.0, 0.0),
-            delta: (0.0, 0.0),
-            payload: Some(byard_core::platform::InputPayload::Bool(on)),
-            time_ms: u64::from(self.now),
-            mods: byard_core::KeyModifiers::default(),
-            ..byard_core::InputEvent::default()
-        };
-        vec![focus(previous, false), focus(surface, true)]
+        events.push(focus_event(holder, true, self.now));
     }
 
     /// A tick of a program with surfaces: each with something new is drawn into
@@ -1387,16 +1434,17 @@ impl Scene {
                 for (id, mut frame) in out {
                     // RFC-0073 §1: the platform buttons' area, as a
                     // placeholder, so a layout can be checked headless.
-                    if self
+                    let buttons = self
                         .interp
                         .surface_spec(id)
-                        .is_some_and(|s| s.titlebar == byard_core::Titlebar::Hidden)
-                    {
+                        .filter(|s| s.titlebar == byard_core::Titlebar::Hidden)
+                        .map(|s| s.titlebar_buttons_offset);
+                    if let Some(offset) = buttons {
                         let size = self
                             .interp
                             .surface_size(id)
                             .unwrap_or(byard_core::SurfaceSpec::DEFAULT_SIZE);
-                        draw_titlebar_placeholder(&mut frame, size);
+                        draw_titlebar_placeholder(&mut frame, size, offset);
                     }
                     match w.frames.iter_mut().find(|(i, _)| *i == id) {
                         Some(slot) => slot.1 = frame,
@@ -1660,6 +1708,7 @@ fn start(
         &SceneOptions {
             size: size_of(args, preview),
             dark,
+            reduced_motion: args.reduced_motion,
             wall_clock: args.wall_clock,
             access: args.a11y.is_some(),
             screens: args.screens.map(<[ScreenInfo]>::to_vec),
@@ -1967,10 +2016,19 @@ mod tests {
     #[test]
     fn a_hidden_titlebar_is_drawn_with_both_platforms_buttons() {
         let mut frame = RenderFrame::new();
-        draw_titlebar_placeholder(&mut frame, (400.0, 300.0));
+        draw_titlebar_placeholder(&mut frame, (400.0, 300.0), (0.0, 0.0));
         // Three traffic lights, then minimise (1 stroke), maximise (4) and
         // close (2).
         assert_eq!(frame.instances().len(), 3 + 1 + 4 + 2);
+        // The window's offset moves the traffic lights and not the caption.
+        let mut moved = RenderFrame::new();
+        draw_titlebar_placeholder(&mut moved, (400.0, 300.0), (2.0, 9.0));
+        let at = |f: &RenderFrame, i: usize| (f.instances()[i].rect[0], f.instances()[i].rect[1]);
+        assert_eq!(
+            at(&moved, 0),
+            (at(&frame, 0).0 + 2.0, at(&frame, 0).1 + 9.0)
+        );
+        assert_eq!(at(&moved, 3), at(&frame, 3));
     }
 
     /// The inset a headless window reports matches where the placeholder is

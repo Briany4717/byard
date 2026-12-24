@@ -505,16 +505,17 @@ footer > p, footer > p a { color: var(--ink); }
    around them. */
 
 .ex-stage { display: grid; justify-items: center; gap: 28px; margin: 0; }
-.ex-frame { position: relative; width: 100%; height: min(600px, 130vw); border-radius: var(--radius-xl); }
+.ex-frame { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: var(--radius-xl); }
 .ex-frame img {
   position: absolute;
-  inset: 28px;
+  --in: clamp(8px, 2.5vw, 28px);
+  inset: var(--in);
   width: auto;
   height: auto;
-  max-width: calc(100% - 56px);
-  max-height: calc(100% - 56px);
+  max-width: calc(100% - 2 * var(--in));
+  max-height: calc(100% - 2 * var(--in));
   margin: auto;
-  border-radius: var(--radius-md);
+  border-radius: calc(var(--radius-xl) - var(--in));
   box-shadow: 0 0 0 1px rgb(24 34 48 / 0.06), 0 24px 48px -20px rgb(0 0 0 / 0.4);
   opacity: 0;
   transform: scale(0.96);

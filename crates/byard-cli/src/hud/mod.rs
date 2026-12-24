@@ -509,6 +509,7 @@ mod tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: true,
         });
@@ -654,6 +655,7 @@ mod tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: false,
         });

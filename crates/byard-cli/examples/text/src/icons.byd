@@ -1,0 +1,65 @@
+// An icon font writes an icon with its name, and its axes draw it: `FILL` from an
+// outline to a solid one, `wght` from thin to heavy. Both move like any other
+// number, so a heart fills instead of being swapped for another heart.
+//
+// The font here is a 3 KB stand-in with the four axes of Material Symbols; the
+// README says how to use the real one.
+use kit as k
+
+View Icons() {
+    inject Theme as t
+
+    Column #[gap: 28, align: center] {
+        Grid #[columns: "repeat(4, 72)", gap: 12] {
+            Lamp("favorite")
+            Lamp("home")
+            Lamp("search")
+            Lamp("settings")
+        }
+        Row #[gap: 28, align: end] {
+            for w in [100, 400, 700] {
+                Column #[align: center, gap: 6] {
+                    Text("star") #[
+                        font: symbols,
+                        size: 44,
+                        color: t.ink100,
+                        variations: (wght: w),
+                        a11y_hidden: true,
+                    ]
+                    Text("{w}") #[typo: t.note, color: t.ink200]
+                }
+            }
+        }
+    }
+}
+
+private View Lamp(name: Str) {
+    inject Theme as t
+    inject k.Lamp as l
+    var on = false
+
+    Box #[
+        width: 72,
+        height: 72,
+        radius: on ? 36 : 22 with t.springForm,
+        align: center,
+        justify: center,
+        bg: on ? l.lit : t.paper200 with t.springPress,
+        light: l.own.alpha((on ? 1.0 : 0.0) with t.springPress),
+        light_halo: l.halo,
+        hand_light: true,
+        a11y_role: toggle_button,
+        a11y_checked: on,
+        a11y_label: name,
+        tap => on = !on,
+    ] {
+        on hover { bg: on ? l.lit : t.surface3 }
+        Text(name) #[
+            font: symbols,
+            size: 34,
+            color: on ? l.hot : t.ink200 with t.springPress,
+            variations: (FILL: on ? 1 : 0 with t.springSettle),
+            a11y_hidden: true,
+        ]
+    }
+}

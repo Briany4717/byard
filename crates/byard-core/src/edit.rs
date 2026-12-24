@@ -76,8 +76,8 @@ pub enum Outcome {
 pub struct FieldFont {
     /// Logical pixels.
     pub size: f32,
-    /// The CSS weight axis.
-    pub weight: u16,
+    /// Its weight, and the space between its letters.
+    pub face: crate::text::TextFace,
     /// The resolved family, `None` for the system font.
     pub family: Option<Arc<str>>,
 }
@@ -1889,7 +1889,7 @@ mod tests {
     fn font() -> FieldFont {
         FieldFont {
             size: 16.0,
-            weight: 400,
+            face: 400.into(),
             family: None,
         }
     }

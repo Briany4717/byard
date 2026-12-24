@@ -11,6 +11,7 @@
 use super::animation::pack_curve;
 use super::{Interpreter, RenderNode};
 use crate::Symbol;
+use crate::diagnostics::Span;
 use crate::interp::env::{SignalId, Value};
 use crate::parser::ast::{Attr, AttrKind, Expr, Member};
 
@@ -152,7 +153,7 @@ impl WindowSpec {
 #[derive(Default)]
 pub(super) struct RecycledRows {
     pub(super) window: Option<WindowSpec>,
-    indices: Vec<SignalId>,
+    pub(super) indices: Vec<SignalId>,
 }
 
 /// Shifts a hit rect by the accumulated scroll displacement and clips it to
@@ -253,7 +254,91 @@ pub(super) struct PullAnim {
     target: f32,
 }
 
+/// The names a `ScrollView` reads a position of its own by, one for each axis.
+/// No program can write them.
+const OWN_OFFSET: [(&str, &str); 2] = [("x", "scroll x"), ("y", "scroll y")];
+
+/// Which axes a `ScrollView` scrolls along, `(x, y)`: what its `axis` says, up
+/// and down when it says nothing, and either when it depends on a value.
+pub(super) fn scroll_axes(attrs: &[Attr]) -> (bool, bool) {
+    let written = attrs.iter().any(|a| a.name.as_str() == "axis");
+    match Interpreter::enum_prop(attrs, "axis") {
+        Some("horizontal") => (true, false),
+        Some("vertical") => (false, true),
+        _ => (written, true),
+    }
+}
+
+/// Whether an `offset` says where the axis is: in the pair, which gives both
+/// unless it names them, or on its own (`offset.y: y`).
+fn offset_written(attrs: &[Attr], axis: &str) -> bool {
+    attrs
+        .iter()
+        .filter(|a| a.name.as_str() == "offset")
+        .any(|a| match (&a.axis, &a.kind) {
+            (Some(of), _) => of.as_str() == axis,
+            (
+                None,
+                AttrKind::Prop {
+                    value: Expr::Tuple(args, _),
+                },
+            ) if args.iter().any(|arg| arg.name.is_some()) => args
+                .iter()
+                .any(|arg| arg.name.as_ref().is_some_and(|n| n.as_str() == axis)),
+            _ => true,
+        })
+}
+
 impl Interpreter {
+    /// Gives a `ScrollView` a position of its own on each axis it scrolls along
+    /// and its `offset` leaves out, as if a `var` had been written there.
+    /// `scope` is the names the element's attributes are read with.
+    pub(super) fn own_offset(
+        &mut self,
+        attrs: &mut Vec<Attr>,
+        scope: &mut Vec<(Symbol, Value)>,
+        span: Span,
+    ) {
+        let (x, y) = scroll_axes(attrs);
+        for ((axis, name), along) in OWN_OFFSET.into_iter().zip([x, y]) {
+            if !along || offset_written(attrs, axis) {
+                continue;
+            }
+            let name = Symbol::intern(name);
+            let outer = self.kept_open(&name);
+            let sig = self
+                .kept_take(&name)
+                .unwrap_or_else(|| self.ctx.create_signal(Value::Float(0.0)));
+            self.kept_note(&name, sig);
+            self.kept_close(outer);
+            if let Some(owning) = &mut self.owning {
+                owning.vars.push(sig);
+            }
+            attrs.push(Attr {
+                name: Symbol::intern("offset"),
+                axis: Some(Symbol::intern(axis)),
+                kind: AttrKind::Prop {
+                    value: Expr::Ident(Symbol::intern(name.as_str()), span),
+                },
+                span,
+            });
+            scope.push((name, Value::Signal(sig)));
+        }
+    }
+
+    /// How far a `ScrollView` moves on each axis, given how much more content
+    /// there is than room. An axis nothing moves goes nowhere: what sticks out
+    /// of a list at its side is cut, not scrolled to.
+    pub(super) fn scroll_reach(&self, attrs: &[Attr], over: (f32, f32)) -> (f32, f32) {
+        let (sig_x, sig_y) = self.resolve_offset_sigs(attrs);
+        let (x, y) = scroll_axes(attrs);
+        let reach = |along: bool, over: f32| if along { over.max(0.0) } else { 0.0 };
+        (
+            reach(x || sig_x.is_some(), over.0),
+            reach(y || sig_y.is_some(), over.1),
+        )
+    }
+
     /// The signals backing a `ScrollView`'s `offset.x` and `offset.y` (RFC-0005),
     /// each present when what that axis is written as is a `var`: a component
     /// of `offset: (panX, scrollY)`, of `offset: (y: scrollY)`, or an
@@ -729,7 +814,7 @@ impl Interpreter {
         // `page_change`) so pagination leads the glide, and settle it exactly once
         // the spring (or the instant fallback) arrives.
         self.reflect_page(t);
-        if self.clock_set {
+        if self.moves() {
             let curve = t
                 .snap_spring
                 .unwrap_or_else(|| pack_curve(crate::interp::anim::Curve::DEFAULT_SPRING));
@@ -1061,7 +1146,7 @@ impl Interpreter {
     /// height while refreshing, or `0` to retract it. Resolves instantly with no
     /// advancing clock (tests / non-animating hosts), mirroring `begin_snap`.
     fn begin_pull_settle(&mut self, elem: u32, target: f32) {
-        if !self.clock_set {
+        if !self.moves() {
             self.pull_anims.remove(&elem);
             if target <= 0.0 {
                 self.pull_distance.remove(&elem);
@@ -1250,6 +1335,9 @@ impl Interpreter {
         if self.for_pools[*pool].recycling.is_none() {
             return false;
         }
+        // A screen lowered in the middle of a frame has its rows made in it. How
+        // many there are has to be known here, or every one of them is made.
+        self.ctx.compute_first(*list);
         let window = if !self.has_surfaces()
             && let Some(Value::List(items)) = self.ctx.binding_ref(*list)
         {

@@ -7,7 +7,7 @@
   ("the data, and what it costs"), and §V1's worked example block.
 - **Authority:** the `present.acquire` / `present.submit` scopes, which landed
   after RFC-0030 was written, plus two readings taken from
-  `crates/byard-cli/examples/profiling` while implementing §P5–P6.
+  `crates/byard-cli/examples/performance` while implementing §P5–P6.
 
 ---
 

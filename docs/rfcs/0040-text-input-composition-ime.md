@@ -1,7 +1,7 @@
 # RFC-0040: Text input, composition and IME
 
 - **Status:** Accepted, implemented 2026-09-24 (`TextField`, `byard-platform`,
-  both hosts; `examples/text_input`). What is verified automatically and what
+  both hosts; `examples/forms`). What is verified automatically and what
   still has to be checked by hand is listed in §9.
 
   **One refinement against the text below.** §3 says a commit "travels the

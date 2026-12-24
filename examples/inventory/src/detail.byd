@@ -1,5 +1,6 @@
 // One product: its fields, its stock, its movements, and what can be done to
 // it. Receive, ship and adjust open a dialog; delete asks first.
+use kit as k
 
 View ProductDetail(
     id: Int,
@@ -19,92 +20,59 @@ View ProductDetail(
     // Which dialog is open: "", "in", "out", "adjust" or "delete".
     var dialog: Str = ""
 
-    ScrollView #[grow: 1] {
-        Column #[p: 32, gap: 16] {
-            Row #[gap: 12, align: center] {
-                Action(label: "< Products", tone: "tonal", on_tap: { on_back() })
-                Spacer
-            }
-
-            when !found {
-                Text("This product is gone") #[typo: t.headlineSm, color: t.ink200]
-            }
+    Page {
+        Row #[gap: 12, align: center, height: 44] {
+            k.IconButton("back", label: "All products", on_tap: on_back)
+            Text(found ? product.name : "This product is gone") #[
+                typo: t.headlineMd,
+                color: t.ink100,
+                a11y_role: heading,
+            ]
             when found {
-                Heading(title: product.name) {
-                    StockBadge(qty: product.qty, min: product.min)
-                }
-                Row #[gap: 16, align: start] {
-                    Column #[gap: 16, grow: 1, width: 0] {
-                        Card {
-                            Text("Details") #[typo: t.headlineSm, color: t.ink100]
-                            Fact(name: "SKU", value: product.sku)
-                            Fact(name: "Category", value: product.category)
-                            Fact(name: "Price", value: money(product.price))
-                            Fact(name: "Location", value: product.location ?? "not set")
-                            Fact(name: "Updated", value: stamp(product.updated))
+                StockBadge(qty: product.qty, min: product.min)
+                Spacer
+                k.Action("Edit", on_tap: on_edit)
+                Danger("Delete", on_tap: { dialog = "delete" })
+            }
+        }
+
+        when found {
+            Row #[gap: 16, align: start] {
+                Column #[gap: 16, grow: 1, width: 0] {
+                    Card(title: "Stock") {
+                        Facts {
+                            k.Fact("On hand", value: "{product.qty}")
+                            k.Fact("Minimum", value: "{product.min}")
+                            k.Fact("Value", value: money(product.qty * product.price))
+                            k.Fact("Status", value: stockLabel(product.qty, product.min))
                         }
-                        Card {
-                            Text("Stock") #[typo: t.headlineSm, color: t.ink100]
-                            Fact(name: "On hand", value: "{product.qty}")
-                            Fact(name: "Minimum", value: "{product.min}")
-                            Fact(name: "Value", value: money(product.qty * product.price))
-                            Fact(name: "Status", value: stockLabel(product.qty, product.min))
-                            Row #[gap: 10, m: (top: 6)] {
-                                Action(label: "Receive", on_tap: { dialog = "in" })
-                                Action(label: "Ship", tone: "tonal", on_tap: { dialog = "out" })
-                                Action(
-                                    label: "Adjust",
-                                    tone: "tonal",
-                                    on_tap: { dialog = "adjust" },
-                                )
-                            }
-                        }
-                        Row #[gap: 10] {
-                            Action(label: "Edit", tone: "tonal", on_tap: { on_edit() })
-                            Action(label: "Delete", tone: "danger", on_tap: { dialog = "delete" })
+                        Row #[gap: 8, mt: 8] {
+                            k.Action("Receive", look: "lit", on_tap: { dialog = "in" })
+                            k.Action("Ship", on_tap: { dialog = "out" })
+                            k.Action("Adjust", on_tap: { dialog = "adjust" })
                         }
                     }
-                    Column #[gap: 16, grow: 1, width: 0] {
-                        Card {
-                            Text("Movements") #[typo: t.headlineSm, color: t.ink100]
-                            when log.len == 0 {
-                                Text("None yet") #[typo: t.bodyMd, color: t.ink200]
-                            }
-                            for m in log {
-                                Column #[gap: 2, p: (vertical: 4)] {
-                                    Row #[gap: 10] {
-                                        Text(signed(m.kind, m.qty)) #[
-                                            typo: t.monoSm,
-                                            width: 40,
-                                            color: m.kind == "out"
-                                                ? t.warning500
-                                                : m.kind == "in"
-                                                ? t.success500
-                                                : t.ink200,
-                                        ]
-                                        Text(kindLabel(m.kind)) #[
-                                            typo: t.bodyMd,
-                                            color: t.ink100,
-                                            grow: 1,
-                                        ]
-                                        Text(stamp(m.at)) #[typo: t.monoLabel, color: t.ink200]
-                                    }
-                                    when m.note != "" {
-                                        Text(m.note) #[
-                                            typo: t.bodySm,
-                                            color: t.ink200,
-                                            m: (left: 50),
-                                        ]
-                                    }
-                                }
-                            }
+                    Card(title: "Movements") {
+                        when log.len == 0 {
+                            Text("None yet") #[typo: t.lead, color: t.ink200]
+                        }
+                        for m in log { ProductMovement(m: m) }
+                    }
+                }
+                Column #[width: 440] {
+                    Card(title: "Details") {
+                        Facts {
+                            k.Fact("SKU", value: product.sku)
+                            k.Fact("Category", value: product.category)
+                            k.Fact("Price", value: money(product.price))
+                            k.Fact("Location", value: product.location ?? "not set")
+                            k.Fact("Updated", value: stamp(product.updated))
                         }
                     }
                 }
             }
         }
     }
-
     when found && (dialog == "in" || dialog == "out" || dialog == "adjust") {
         MoveDialog(
             kind: dialog,
@@ -118,24 +86,33 @@ View ProductDetail(
         )
     }
     when found && dialog == "delete" {
-        Dialog(title: "Delete {product.name}?", on_close: { dialog = "" }) {
-            Text("Its {log.len} movements stay in the log.") #[typo: t.bodyMd, color: t.ink200]
-            Row #[gap: 10, justify: end] {
-                Action(label: "Keep it", tone: "tonal", on_tap: { dialog = "" })
-                Action(label: "Delete", tone: "danger", on_tap: {
-                    on_delete(id)
-                    dialog = ""
-                })
+        k.Light(light: 4) {
+            k.Dialog("Delete {product.name}?", on_close: { dialog = "" }) {
+                Text("Its {log.len} movements stay in the log.") #[typo: t.lead, color: t.ink200]
+                Row #[gap: 8, mt: 8] {
+                    k.Action("Keep it", wide: true, on_tap: { dialog = "" })
+                    k.Action("Delete", look: "main", wide: true, on_tap: {
+                        on_delete(id)
+                        dialog = ""
+                    })
+                }
             }
         }
     }
 }
 
-View Fact(name: Str, value: Str) {
+// One line of a product's own log: what it was, why, and when.
+View ProductMovement(m: Movement) {
     inject Theme as t
-    Row #[gap: 12] {
-        Text(name) #[typo: t.bodyMd, color: t.ink200, width: 90]
-        Text(value) #[typo: t.bodyMd, color: t.ink100]
+    Row #[gap: 12, align: center, height: m.note == "" ? 34 : 48] {
+        Moved(m: m, width: 44)
+        Column #[grow: 1, basis: 0] {
+            Text(kindLabel(m.kind)) #[typo: t.lead, color: t.ink100]
+            when m.note != "" {
+                Text(m.note) #[typo: t.note, color: t.ink200, max_lines: 1]
+            }
+        }
+        Text(stamp(m.at)) #[typo: t.note, color: t.ink200, wrap: false]
     }
 }
 
@@ -174,42 +151,24 @@ View MoveDialog(
         }
     }
 
-    Dialog(title: title, on_close: on_close) {
-        Text("{on_hand} on hand") #[typo: t.bodyMd, color: t.ink200]
-        Label(text: kind == "adjust" ? "New count" : "Quantity", error: problem)
-        TextField #[
-            bind: qtyText,
+    k.Dialog(title, on_close: on_close) {
+        k.Field(
+            kind == "adjust" ? "New count" : "Quantity",
+            bind text: qtyText,
             placeholder: "0",
-            height: 40,
-            bg: t.paper000,
-            color: t.ink100,
-            radius: t.radius0,
-            p: (horizontal: 12),
-            typo: t.bodyMd,
-            width: 352,
-            invalid: problem != "",
-            border: problem != "" ? t.danger500 : t.line200,
-            border_width: 1.5,
-            submit => confirm(),
-        ] as qtyField
-        Label(text: "Note")
-        TextField #[
-            bind: note,
+            error: problem,
+            hint: "{on_hand} on hand",
+            on_submit: { confirm() },
+        )
+        k.Field(
+            "Note",
+            bind text: note,
             placeholder: "Order, delivery, reason",
-            height: 40,
-            bg: t.paper000,
-            color: t.ink100,
-            radius: t.radius0,
-            p: (horizontal: 12),
-            typo: t.bodyMd,
-            width: 352,
-            border: t.line200,
-            border_width: 1.5,
-            submit => confirm(),
-        ]
-        Row #[gap: 10, justify: end, m: (top: 4)] {
-            Action(label: "Cancel", tone: "tonal", on_tap: { on_close() })
-            Action(label: "Confirm", off: !ready, on_tap: { confirm() })
+            on_submit: { confirm() },
+        )
+        Row #[gap: 8, mt: 8] {
+            k.Action("Cancel", wide: true, on_tap: on_close)
+            k.Action("Confirm", look: "main", wide: true, off: !ready, on_tap: { confirm() })
         }
     }
 }

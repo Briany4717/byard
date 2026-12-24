@@ -28,9 +28,8 @@ card it says so once and the steps keep running in silence.
 
 ## What it is made of
 
-- `src/main.byd`: the view. The grid, the dial, the swing strip and the meter
-  are drawn in Byld; the playhead prints the steps it plays in amber and they
-  dry back to ink.
+- `src/main.byd`: the view, with the parts of the examples' `kit`. The grid, the
+  dial and the meter are drawn in byld; the playhead lights the steps it plays.
 - `src/lib.rs`: the `Drums` controller the view talks to. It holds the song
   and streams the step that is sounding and the output level.
 - `src/sound.rs`: the sequencer and the six voices: a falling sine for the

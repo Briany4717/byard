@@ -1,9 +1,9 @@
+// The week's temperatures as a chart: the highs as a smooth line of light, going out
+// under it, and the lows as a thinner line in ink. Both are drawn from the lists the
+// API sends, by a `for` inside the path, on a canvas as big as the room it has.
+
 use kit as k
 
-// The week's temperatures as a chart: the highs as a smooth curve in ink with
-// a faint wash of ink under it, the lows as a thinner line beneath.
-// Both are drawn from the lists the API sends, by a `for` inside the path,
-// on a canvas as wide as the card it sits in.
 // What the forecast host sends back for a week: the day and its two extremes.
 type TrendsDays = {
     time: List<Str>,
@@ -14,6 +14,7 @@ type TrendsReply = { daily: TrendsDays }
 
 View TrendsScreen(place: Str, lat: Float, lon: Float) {
     inject Theme as t
+    inject k.Lamp as l
     inject Http as http
 
     // "loading", "ok" or "error"
@@ -23,23 +24,22 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
     var days: List<Str> = []
     var highs: List<Float> = []
     var lows: List<Float> = []
-    // The card's own width, measured; the chart is drawn to it.
-    var cardW: Float = 320.0
+    // The room the chart has, measured, and drawn to: how wide, and how high without
+    // the weekdays under it.
+    var w: Float = 800.0
+    var plotH: Float = 480.0
 
-    // The plot: inset from the card's padding, and from its own edges so the
-    // first and last labels have room.
-    let plotH = 170.0
-    let inset = 16.0
-    let w = cardW - 40.0
-    let warmest = highs.max()
-    let coldest = lows.min()
-    let span = warmest - coldest
+    // Inset from the edges, so the first and last labels have room.
+    let inset = 24.0
+    let warmest = highs.max() ?? 0.0
+    let coldest = lows.min() ?? 0.0
+    let span = (warmest - coldest).max(1.0)
     let step = (w - inset * 2.0) / 6.0
 
     // A day's position across, and a temperature's position down.
     fn across(i: Int) -> Float => inset + i * step
     fn down(temp: Float) -> Float =>
-        plotH - 14.0 - (temp - coldest) / (span > 0.0 ? span : 1.0) * (plotH - 34.0)
+        plotH - 32.0 - (temp - coldest) / span * (plotH - 80.0)
 
     let load = () => {
         state = "loading"
@@ -66,93 +66,94 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
     // Another place was picked, or the person asked again: ask again.
     on change(lat, lon, tries) => load()
 
-    Screen(title: place, subtitle: "Temperature over the week") {
-        when state == "loading" {
-            Text("Asking about the week") #[typo: t.bodyMd, color: t.ink200, m: (vertical: 48)]
-        }
-
-        when state == "error" {
-            k.Bracket {
-                Text("The week did not arrive") #[typo: t.headlineSm, color: t.ink100]
-                Text(message) #[typo: t.bodySm, color: t.danger500]
-                Row #[p: (top: 8)] {
-                    k.Button(label: "Try again", primary: true, on_tap: { tries += 1 })
+    Screen {
+        Side(title: place, about: "Temperature over the week") {
+            when state == "ok" {
+                Column #[gap: 24, grow: 1, justify: end] {
+                    Reading(value: "{warmest:.0}°", label: "warmest", name: "High", tone: l.own)
+                    Reading(value: "{coldest:.0}°", label: "coldest", name: "Low", tone: t.ink300)
                 }
             }
         }
-
-        when state == "ok" {
-            Column #[
-                bg: t.paper000,
-                border: t.line100,
-                border_width: 1,
-                radius: t.radius0,
-                p: 20,
-                gap: 16,
-            ] {
-                on measure => { cardW = it.w }
-
-                Row #[gap: 24, align: center] {
-                    Column #[gap: 2] {
-                        Text("{warmest:.0}°") #[typo: t.monoNumeral, color: t.ink100]
-                        Text("warmest") #[typo: t.bodySm, color: t.ink200]
+        k.Pane(pad: 24.0) #[grow: 1, align_self: stretch] {
+            when state == "loading" { Asking("Asking about the week") }
+            when state == "error" {
+                Trouble(
+                    title: "The week did not arrive",
+                    message: message,
+                    on_retry: { tries += 1 },
+                )
+            }
+            when state == "ok" {
+                // No height of its own: the chart is as high as this, so this is not as
+                // high as the chart.
+                Column #[grow: 1, height: 0, align_self: stretch] {
+                    on measure => {
+                        w = it.w
+                        plotH = it.h - 32.0
                     }
-                    Column #[gap: 2] {
-                        Text("{coldest:.0}°") #[typo: t.monoNumeral, color: t.cobalt500]
-                        Text("coldest") #[typo: t.bodySm, color: t.ink200]
-                    }
-                }
 
-                Canvas #[width: w, height: plotH + 22.0] {
-                    // The area under the highs. Each day joins the next with
-                    // a curve that leaves and arrives level, so the line is
-                    // smooth and never overshoots a reading.
-                    path(fill: t.ink100.alpha(0.08)) {
-                        move(across(0), plotH)
-                        line(across(0), down(highs[0]))
-                        for i, temp in highs.slice(1) {
-                            cubic(across(i) + step / 2.0, down(highs[i]),
-                                across(i) + step / 2.0, down(temp),
-                                across(i + 1), down(temp))
+                    Canvas #[width: w, height: plotH + 32.0] {
+                        // The area under the highs, going out towards the bottom. Each
+                        // day joins the next with a curve that leaves and arrives
+                        // level, so the line is smooth and never overshoots a reading.
+                        path(gradient: (kind: linear, angle: 90deg, from: l.halo.alpha(0.28),
+                            to: l.halo.alpha(0.0))) {
+                            move(across(0), plotH)
+                            line(across(0), down(highs[0]))
+                            for i, temp in highs.slice(1) {
+                                cubic(across(i) + step / 2.0, down(highs[i]),
+                                    across(i) + step / 2.0, down(temp),
+                                    across(i + 1), down(temp))
+                            }
+                            line(across(6), plotH)
+                            close()
                         }
-                        line(across(6), plotH)
-                        close()
-                    }
 
-                    // The two lines themselves, on top of the area.
-                    for i, temp in highs.slice(1) {
-                        bezier(across(i), down(highs[i]),
-                            across(i) + step / 2.0, down(highs[i]),
-                            across(i) + step / 2.0, down(temp),
-                            across(i + 1), down(temp),
-                            stroke: t.ink100, stroke_width: 3)
-                    }
-                    for i, temp in lows.slice(1) {
-                        bezier(across(i), down(lows[i]),
-                            across(i) + step / 2.0, down(lows[i]),
-                            across(i) + step / 2.0, down(temp),
-                            across(i + 1), down(temp),
-                            stroke: t.cobalt500, stroke_width: 2)
-                    }
+                        // The two lines themselves, on top of the area.
+                        for i, temp in lows.slice(1) {
+                            bezier(across(i), down(lows[i]),
+                                across(i) + step / 2.0, down(lows[i]),
+                                across(i) + step / 2.0, down(temp),
+                                across(i + 1), down(temp),
+                                stroke: t.ink300, stroke_width: 2, cap: round)
+                        }
+                        for i, temp in highs.slice(1) {
+                            bezier(across(i), down(highs[i]),
+                                across(i) + step / 2.0, down(highs[i]),
+                                across(i) + step / 2.0, down(temp),
+                                across(i + 1), down(temp),
+                                stroke: l.own, stroke_width: 4, cap: round)
+                        }
 
-                    // The weekday under each reading.
-                    for i, day in days {
-                        text(day.formatDate("ddd") ?? "", x: across(i), y: plotH + 12.0,
-                            typo: t.monoLabel, color: t.ink200, align: center)
-                    }
-                }
-
-                Row #[gap: 16, align: center] {
-                    Row #[gap: 8, align: center] {
-                        Box #[width: 14, height: 3, radius: t.radius0, bg: t.ink100] {}
-                        Text("High") #[typo: t.bodySm, color: t.ink200]
-                    }
-                    Row #[gap: 8, align: center] {
-                        Box #[width: 14, height: 2, radius: t.radius0, bg: t.cobalt500] {}
-                        Text("Low") #[typo: t.bodySm, color: t.ink200]
+                        // Each reading over its point, and its weekday under it.
+                        for i, temp in highs {
+                            circle(cx: across(i), cy: down(temp), r: 5, fill: l.hot)
+                            text("{temp:.0}°", x: across(i), y: down(temp) - 16.0,
+                                typo: t.action, color: t.ink100, align: center)
+                        }
+                        for i, day in days {
+                            text(day.formatDate("ddd") ?? "", x: across(i), y: plotH + 24.0,
+                                typo: t.lead, color: t.ink200, align: center)
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+// One end of the week, with the line it is read from.
+View Reading(value: Str, label: Str, name: Str, tone: Color) {
+    inject Theme as t
+    Column {
+        Row #[align: end, gap: 12] {
+            Text(value) #[typo: t.displayLg, color: t.ink100]
+            Text(label) #[typo: t.lead, color: t.ink200, pb: 8]
+        }
+        Row #[gap: 10, align: center] {
+            Box #[width: 24, height: 4, radius: 2, bg: tone]
+            Text(name) #[typo: t.lead, color: t.ink200]
         }
     }
 }

@@ -655,6 +655,62 @@ View App() {
     assert_eq!(app.interp.nav_depths(), [1]);
 }
 
+/// A stack that comes back under a `when` has the one screen its `var` names, and
+/// the `back` beside it, which was never lowered again, reads that history and
+/// not the one that went.
+#[test]
+fn back_reads_the_history_of_the_stack_that_is_there() {
+    let src = r#"
+View App() {
+    var navPath = "/"
+    var shown = "yes"
+    Column #[grow: 1] {
+        Button("back") => back(navPath)
+        when shown == "yes" {
+            NavStack(path: navPath) #[grow: 1, transition: none] {
+                route "/" { Text("home") }
+                route "/detail" { Text("detail") }
+                route "/more" { Text("more") }
+            }
+        }
+    }
+}
+"#;
+    let mut app = App::new(src);
+    app.frame();
+    app.set("navPath", "/detail");
+    app.frame();
+    app.set("shown", "no");
+    assert_eq!(app.texts(), ["back"]);
+    app.set("shown", "yes");
+    assert_eq!(app.texts(), ["back", "detail"]);
+
+    let rects = app.interp.router.handler_rects();
+    let (_, _, r) = rects
+        .iter()
+        .find(|(_, k, _)| matches!(k, byard_compiler::interp::events::EventKind::Tap))
+        .unwrap();
+    let hit = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let press = |app: &mut App, t: u64| {
+        app.interp.dispatch_events(&[
+            pointer(EventKind::PointerDown, hit, t),
+            pointer(EventKind::Tap, hit, t + 1),
+        ]);
+        app.interp.tick();
+    };
+    press(&mut app, 0);
+    assert_eq!(app.get("navPath"), "/detail", "nothing is under it");
+
+    app.set("navPath", "/more");
+    app.frame();
+    press(&mut app, 2);
+    assert_eq!(
+        app.get("navPath"),
+        "/detail",
+        "what is pushed since is popped"
+    );
+}
+
 #[test]
 fn replace_swaps_the_top_without_growing_the_stack() {
     let src = r#"

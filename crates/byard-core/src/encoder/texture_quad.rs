@@ -108,7 +108,7 @@ pub(crate) async fn build_pipeline_with_cache(
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(format!(
             "{}\n{}",
             super::clip_block(),
-            include_str!("texture_quad.wgsl")
+            super::wgsl::wgsl!("texture_quad.wgsl")
         ))),
     });
 

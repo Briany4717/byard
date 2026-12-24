@@ -1,0 +1,25 @@
+# The weather example, with its previews in place of the network.
+
+[[test]]
+name = "it asks, waits and shows the answer"
+preview = "Main/a clear day"
+steps = [
+    { expect = ["Pick a city"] },
+    { tap = 'ToggleButton "Nairobi"' },
+    { wait = 100 },
+    { expect = ["Asking about Nairobi"] },
+    { wait = 400 },
+]
+expect = ['Label "21.4°"', "Between 13.8° and 24.1° today", "9.5 km/h", 'Label "34"']
+
+[[test]]
+name = "what goes wrong is told, and another city asks again"
+preview = "Main/no network"
+steps = [
+    { tap = 'ToggleButton "Tokyo"' },
+    { wait = 400 },
+    { expect = ["No answer", "There is no network."] },
+    { tap = 'ToggleButton "Santiago"' },
+    { wait = 100 },
+]
+expect = ["Asking about Santiago"]

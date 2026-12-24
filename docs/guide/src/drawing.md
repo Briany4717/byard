@@ -59,7 +59,9 @@ Every shape that can be painted also takes these:
 | `stroke`, `stroke_width` | An outline, and how thick it is |
 | `cap` | The ends of a stroke: `butt`, `round` or `square` |
 | `dash`, `dash_offset` | A dashed stroke: `dash: (12, 8)` is 12 on and 8 off, and the offset slides it |
-| `stroke_gradient` | A ramp along the stroke. Same tuple as [a box's gradient](styling.md#gradients) |
+| `gradient` | A ramp across the fill. Same tuple as [a box's gradient](styling.md#gradients) |
+| `stroke_gradient` | The same along the stroke. A shape has one of the two; a `path` may have both |
+| `halo` | Light round the outline, in the shape's colour, over this many pixels |
 | `opacity` | Of that shape |
 
 An argument is any expression. It follows your `var`s, and it can animate with `with`:
@@ -148,7 +150,8 @@ by default), `cap` the ends (`butt`, `round`, `square`) and `join` the corners (
 or a wave is drawn. `dash` is not available on a path, nor any stroke on `path(d: …)`.
 
 A body path is turned into a mesh, remembered, and not worked out again while its
-numbers stay the same. A path whose data moved is redone. A path that does not
+numbers stay the same, wherever its canvas goes, and canvases that draw the same share
+it. Its edge is soft at any size, and a line thinner than a pixel is drawn fainter. A path whose data moved is redone. A path that does not
 start with `move` is an error.
 
 ### Fills and fades
@@ -171,6 +174,22 @@ View Main() {
         }
         bezier(x1: 0, y1: 90, cx1: 70, cy1: 20, cx2: 150, cy2: 110, x2: 220, y2: 60,
                stroke: 0xFFF9A8A8, stroke_width: 3, cap: round)
+    }
+}
+```
+
+`stroke_gradient` is a ramp along a path's stroke, from where it starts to where it ends, and
+a path may have both. Its colours follow the line round every corner:
+
+```byld
+View Main() {
+    Canvas #[width: 300, height: 80] {
+        path(stroke: 0xFFFFFF, stroke_width: 6, cap: round,
+             stroke_gradient: (stops: [0x2E9BFF, 0x1BE67E, 0xFFC02E, 0xFF5169])) {
+            move(10, 60)
+            cubic(80, 0, 120, 80, 180, 40)
+            line(290, 20)
+        }
     }
 }
 ```
@@ -259,7 +278,8 @@ Tap the clip and the notch changes.
 
 `ngon` is one shape that covers polygons, rounded squares, scallops and bursts:
 `n` is its number of sides, `corner` rounds them, and `inner` pulls alternate points
-in to make a star (`inner: 0.42` with `n: 5` is a burst).
+in to make a star (`inner: 0.42` with `n: 5` is a burst). `notch` rounds what is between
+the points, as `corner` does the points, so a star with both is a flower.
 
 A canvas can turn one shape into the next. Give it `morph: <number>`, and its shapes
 become a sequence the number indexes, wrapping at the end. Animate the number and

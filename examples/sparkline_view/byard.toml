@@ -1,7 +1,6 @@
 [project]
 name = "sparkline_view"
 entry = "src/main.byd"
-icon = "../../logo.png"
 
 [dependencies]
 kit = { path = "../../crates/byard-cli/examples/assets" }

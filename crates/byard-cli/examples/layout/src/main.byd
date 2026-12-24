@@ -1,0 +1,40 @@
+// Layout: a grid, a stack, a screen that changes with its window, a box that knows
+// its own size, and a table of thousands of rows.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/layout
+// or draw one part alone, at two widths:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/layout --view Widths --size 400x640 -o narrow.png
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/layout --view Widths --size 1100x640 -o wide.png
+//
+// Each part is a view in a file of its own:
+//   cards.byd     `Grid`, with cards that span and one that has its place
+//   stack.byd     `ZStack` and its `alignment`
+//   widths.byd    `on width >= md`, and `window.width`
+//   measured.byd  `on measure`, for what is drawn from the room there is
+//   table.byd     a `windowed` list, and text that is cut to its column
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Layout",
+        parts: ["Grid", "Stack", "Window", "Measured", "Table"],
+        leads: ["Three columns, and cards that take two.",
+            "Press a place to put it there.",
+            "Make the window wider, and wider still.",
+            "The chart is drawn from the room it has.",
+            "Ten thousand rows, and a few drawn."],
+        bind part: part,
+        light: 4,
+    ) {
+        match part {
+            0 => { Cards() }
+            1 => { Stack() }
+            2 => { Widths() }
+            3 => { Measured() }
+            else => { Table() }
+        }
+    }
+}

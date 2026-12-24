@@ -232,7 +232,7 @@ fn shape_line(
         );
         return;
     }
-    let metrics = Metrics::new(line.font_size, line.font_size * 1.2);
+    let metrics = Metrics::new(line.font_size, line.spacing.line_px(line.font_size));
     buffer.set_metrics(font_system, metrics);
     // RFC-0018 text wrap: a `Some(w)` bound shapes the line onto multiple
     // lines within `w` logical pixels; `None` keeps the natural single-line
@@ -241,10 +241,7 @@ fn shape_line(
     // takes no more lines than the cap is as it always was.
     let capped = line.max_lines > 0 && wrap.is_some();
     buffer.set_size(font_system, wrap, None);
-    let attrs = Attrs::new()
-        .family(crate::text::family_of(line.family.as_deref()))
-        .weight(glyphon::Weight(line.weight))
-        .metadata(metadata);
+
     // RFC-0059: `Start` hands the shaper nothing, the path every run took
     // before alignment existed.
     let align = match line.align {
@@ -260,23 +257,19 @@ fn shape_line(
     // skipped line keeps the metadata it was shaped with, which is still
     // correct: the skip requires the index to mean the same element it did
     // last frame.
-    buffer.set_text(
-        font_system,
-        &crate::text::shapeable(&line.text),
-        &attrs,
-        glyphon::Shaping::Advanced,
+    let run = crate::text::Run {
+        family: line.family.as_deref(),
+        face: crate::text::TextFace {
+            weight: line.weight,
+            spacing: line.spacing,
+            axes: crate::text::Axes::of(line.variations.as_deref()),
+        },
+        metadata,
         align,
-    );
-    buffer.shape_until_scroll(font_system, false);
+    };
+    run.shape(font_system, buffer, &line.text);
     if capped {
-        cap_lines(
-            font_system,
-            buffer,
-            line,
-            wrap.unwrap_or(0.0),
-            &attrs,
-            align,
-        );
+        cap_lines(font_system, buffer, line, wrap.unwrap_or(0.0), &run);
     }
 }
 
@@ -293,11 +286,10 @@ fn cap_lines(
     buffer: &mut Buffer,
     line: &TextLine,
     wrap: f32,
-    attrs: &Attrs<'_>,
-    align: Option<glyphon::cosmic_text::Align>,
+    run: &crate::text::Run<'_>,
 ) {
     let n = usize::from(line.max_lines);
-    let lh = line.font_size * 1.2;
+    let lh = line.spacing.line_px(line.font_size);
     if buffer.layout_runs().count() <= n {
         return;
     }
@@ -313,33 +305,26 @@ fn cap_lines(
     }
     // Where each glyph of the last kept line ends, in the text.
     let mut ends: Vec<usize> = Vec::new();
-    if let Some(run) = buffer.layout_runs().nth(n - 1) {
+    if let Some(last) = buffer.layout_runs().nth(n - 1) {
         let base: usize = buffer
             .lines
             .iter()
-            .take(run.line_i)
+            .take(last.line_i)
             .map(|l| l.text().len() + l.ending().as_str().len())
             .sum();
-        ends.extend(run.glyphs.iter().map(|g| base + g.end));
+        ends.extend(last.glyphs.iter().map(|g| base + g.end));
         ends.sort_unstable();
         ends.dedup();
         // The line starts where its first glyph does; a candidate of nothing
         // but the mark is the last resort.
-        if let Some(first) = run.glyphs.iter().map(|g| base + g.start).min() {
+        if let Some(first) = last.glyphs.iter().map(|g| base + g.start).min() {
             ends.insert(0, first);
         }
     }
     while let Some(cut) = ends.pop() {
         let kept = line.text.get(..cut).unwrap_or("").trim_end();
         let candidate = format!("{kept}\u{2026}");
-        buffer.set_text(
-            font_system,
-            &crate::text::shapeable(&candidate),
-            attrs,
-            glyphon::Shaping::Advanced,
-            align,
-        );
-        buffer.shape_until_scroll(font_system, false);
+        run.shape(font_system, buffer, &candidate);
         let runs = buffer.layout_runs().count();
         let width = buffer.layout_runs().nth(n - 1).map_or(0.0, |r| r.line_w);
         if runs <= n && width <= wrap + 0.05 {
@@ -360,6 +345,7 @@ fn shape_key(line: &TextLine, wrap: Option<f32>) -> u64 {
     // a line that changes face and keeps last frame's buffer, which looks like
     // the prop doing nothing at all.
     h.write_u16(line.weight);
+    line.spacing.hash_into(&mut h);
     h.write(line.family.as_deref().unwrap_or("").as_bytes());
     // RFC-0059: where the lines sit in the wrap width moves every glyph.
     h.write_u8(line.align as u8);
@@ -1244,9 +1230,9 @@ impl TextGlyphPipeline {
     ///
     /// Returns [`ByardError::TextRender`] if glyphon's `render` fails (e.g.
     /// atlas overflow, rare after a successful `prepare`).
-    pub fn render_layer<'pass>(
-        &'pass self,
-        render_pass: &mut wgpu::RenderPass<'pass>,
+    pub fn render_layer(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'_>,
         layer: usize,
     ) -> Result<(), ByardError> {
         let Some(renderer) = self.renderers.get(layer) else {
@@ -1388,6 +1374,7 @@ mod tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: false,
         }
@@ -1930,6 +1917,7 @@ mod tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [0.0, 0.0, 0.0, 1.0],
             dirty: true,
         };

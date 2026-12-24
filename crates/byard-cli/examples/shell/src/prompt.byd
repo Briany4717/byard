@@ -1,0 +1,32 @@
+// A panel over everything that takes every key: it is a focus scope, so its field
+// has the focus the moment it appears.
+View Prompt(on_run: Fn(Str), on_close: Fn()) {
+    inject Theme as t
+    var typed = ""
+
+    Panel #[layer: overlay, keyboard: exclusive, namespace: "prompt"] as prompt {
+        shortcut "Escape" => on_close()
+        Column #[bg: t.paper000, radius: 28, p: 14, gap: 10] {
+            TextField #[
+                bind: typed,
+                placeholder: "What to open",
+                placeholder_color: t.ink200,
+                a11y_label: "What to open",
+                width: 320,
+                height: 48,
+                radius: 20,
+                p: (0, 18),
+                indicator: none,
+                bg: t.paper200,
+                typo: t.row,
+                color: t.ink100,
+                submit => { if typed.trim() != "" { on_run(typed.trim()) } },
+            ]
+            Text("Enter opens it, Escape closes this") #[
+                typo: t.note,
+                color: t.ink200,
+                align: center,
+            ]
+        }
+    }
+}

@@ -1,0 +1,12 @@
+[project]
+name = "packages_over_http"
+entry = "main.byd"
+edition = "2027"
+
+# `byard get` takes the highest 0.1 the registry has and writes which in byard.lock.
+# `byard check` and `byard dev` never ask the server.
+[dependencies]
+ui = { registry = "http://127.0.0.1:8765", version = "0.1" }
+
+[theme]
+extends = "ui"

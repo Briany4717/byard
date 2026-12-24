@@ -20,8 +20,8 @@ use byard_core::frame::RenderFrame;
 use byard_core::platform::{EventKind, InputEvent};
 use byard_core::relay::Relay;
 
-const W: f32 = 1100.0;
-const H: f32 = 760.0;
+const W: f32 = 1280.0;
+const H: f32 = 720.0;
 
 /// One integer of `ci/budgets.toml`.
 fn ceiling(section: &str, key: &str) -> u64 {
@@ -169,6 +169,19 @@ impl Shell {
         self.tap(at)
     }
 
+    /// Presses the control a screen reader calls `name`, for one with no words.
+    fn press(&mut self, name: &str) -> RenderFrame {
+        let mut frame = RenderFrame::new();
+        frame.set_access_wanted(true);
+        self.interp.render(&self.tree, &mut frame, W, H);
+        let at = frame
+            .access()
+            .and_then(|tree| tree.nodes.iter().find(|n| n.name.as_deref() == Some(name)))
+            .unwrap_or_else(|| panic!("a control called {name}"))
+            .bounds;
+        self.tap((at.x + at.width / 2.0, at.y + at.height / 2.0))
+    }
+
     /// Wakes the logic thread would get in `watch`, counting a frame it asks
     /// for itself as one: nothing in flight and nothing animating is 0.
     fn wakes_over(&mut self, watch: Duration) -> usize {
@@ -224,7 +237,7 @@ fn an_idle_shell_keeps_its_budgets() {
     // again. The address survives both, which is the point of keeping a
     // sleeping tab's state in Byard rather than in its engine.
     let _ = shell.changes.drain();
-    shell.tap_text("...");
+    shell.press("Menu");
     let slept = shell.tap_text("Sleep tab");
     let hidden = slept.placements().iter().filter(|p| !p.visible).count();
     let visible_after = slept.placements().iter().filter(|p| p.visible).count();

@@ -839,6 +839,26 @@ fn morph_is_a_paint_class_canvas_attribute() {
 // ── RFC-0031 §S7–§S8: organic fusion ──────────────────────────────────
 
 #[test]
+fn a_shape_has_one_ramp() {
+    let ramps = "gradient: (from: 0xB87BFF, to: 0x6A14D8), \
+                 stroke_gradient: (from: 0xFFFFFF, to: 0x000000)";
+    let errs = |shape: &str| {
+        canvas_errs(&format!(
+            "View V() {{ Canvas #[width: 80, height: 80] {{ {shape} }} }}"
+        ))
+    };
+    let e = errs(&format!("circle(cx: 40, cy: 40, r: 30, {ramps})"));
+    assert!(
+        matches!(e.as_slice(), [CompileError::ConflictingGradients { .. }]),
+        "{e:?}"
+    );
+    assert_eq!(
+        errs("circle(cx: 40, cy: 40, r: 30, gradient: (from: 0xB87BFF, to: 0))"),
+        []
+    );
+}
+
+#[test]
 fn fuse_and_morph_are_mutually_exclusive() {
     // §Q4. Not a preference: morphing between fused sub-groups needs a
     // member to itself be a group head, which turns a flat contiguous range

@@ -1,0 +1,9 @@
+# The shape_morph example.
+[[test]]
+name = "a shape is picked with a press or with the arrows"
+steps = [
+    { tap = 'RadioButton "Star"' },
+    { expect = ['RadioButton "Star" [focusable focused checked]'] },
+    { key = "Right" },
+]
+expect = ['RadioButton "Hexagon" [focusable focused checked]']

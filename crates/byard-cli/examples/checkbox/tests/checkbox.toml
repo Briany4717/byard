@@ -1,0 +1,11 @@
+# The checkbox example.
+[[test]]
+name = "a press on the words, or Space, is a press on the box"
+steps = [
+    { expect = ['CheckBox "Wi-Fi" [focusable checked]'] },
+    { tap = 'CheckBox "Wi-Fi"' },
+    { expect = ['CheckBox "Wi-Fi" [focusable focused]'] },
+    { key = "Tab" },
+    { key = "Space" },
+]
+expect = ['CheckBox "Bluetooth" [focusable focused checked]']

@@ -1591,7 +1591,7 @@ preview "name" #[size: (w, h), scheme: light | dark] {
   view is: an argument of the wrong type, a missing one, or a view that is not there is the
   same error it would be there, told where the preview writes it.
 - **The options.** `size` is two whole numbers from 1 to 16384, logical pixels, and is
-  `(440, 880)` when not written. `scheme` is `light` or `dark`, and is the project's when not
+  `(1280, 720)` when not written. `scheme` is `light` or `dark`, and is the project's when not
   written. Any other option is `UnknownPreviewAttribute`, and a value of the wrong kind is
   `InvalidPreviewAttribute`.
 - **`answer`** stands in for a controller while the preview runs. The controller is a type a

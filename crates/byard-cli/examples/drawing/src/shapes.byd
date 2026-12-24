@@ -1,0 +1,48 @@
+// A `Canvas` is a list of shapes, and every number in one can come from a value.
+// The shapes are drawn from their distance to the edge, so a sweep or a radius
+// that changes is one number in the frame: nothing is cut into triangles again
+// and no layout is done.
+//
+// `cap` is how a line ends, `dash` breaks it, and `dash_offset` moves the breaks.
+use kit as k
+
+View Shapes() {
+    inject Theme as t
+    var amount = 0.65
+
+    let percent = (amount * 100).round()
+
+    Column #[gap: 18, align_self: stretch] {
+        Row #[justify: center, gap: 28, align: center] {
+            Canvas #[width: 132, height: 132, a11y_hidden: true] {
+                circle(cx: 66, cy: 66, r: 54, stroke: t.surface3, stroke_width: 9)
+                arc(cx: 66, cy: 66, r: 54, start: -90, sweep: percent * 3.6,
+                    stroke: t.light2, stroke_width: 9, cap: round, halo: 12)
+                text("{percent}%", x: 66, y: 66, typo: t.headlineMd, color: t.ink100,
+                    align: center)
+            }
+            Canvas #[width: 132, height: 132, a11y_hidden: true] {
+                arc(cx: 66, cy: 66, r: 54, start: 135, sweep: 270,
+                    stroke: t.line200, stroke_width: 5, dash: (4, 7), cap: round)
+                arc(cx: 66, cy: 66, r: 54, start: 135, sweep: percent * 2.7,
+                    stroke: t.ink100, stroke_width: 5, cap: round)
+                circle(cx: 66, cy: 66, r: 5, fill: t.ink100)
+            }
+        }
+        k.Piece {
+            Canvas #[width: 304, height: 112, align_self: center, a11y_hidden: true] {
+                line(x1: 8, y1: 12, x2: 140, y2: 12, stroke: t.ink100, stroke_width: 9)
+                line(x1: 8, y1: 38, x2: 140, y2: 38, stroke: t.ink100, stroke_width: 9, cap: round)
+                line(x1: 8, y1: 64, x2: 140, y2: 64, stroke: t.ink100, stroke_width: 9, cap: square)
+                line(x1: 8, y1: 94, x2: 140, y2: 94, stroke: t.light2, stroke_width: 4,
+                    dash: (12, 8), dash_offset: percent, halo: 8)
+                rect(x: 166, y: 8, w: 50, h: 50, radius: 14, stroke: t.ink100, stroke_width: 2)
+                rect(x: 232, y: 8, w: 50, h: 50, radius: 25, smooth: 1.0, fill: t.light2, halo: 12)
+                bezier(x1: 166, y1: 98, cx1: 200, cy1: 50, cx2: 246, cy2: 134, x2: 288, y2: 80,
+                    stroke: t.ink100, stroke_width: 3)
+            }
+        }
+        k.Strip(bind value: amount, label: "Amount")
+        Text(percent > 80 ? "Over 80" : "Under 80") #[typo: t.note, color: t.ink200]
+    }
+}

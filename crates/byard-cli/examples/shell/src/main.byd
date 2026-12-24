@@ -1,0 +1,108 @@
+// A shell for a desktop: on every screen a wallpaper, a bar with a menu, and a
+// dock, and besides an island in a corner, a prompt and a window. All of it is one
+// program with one state.
+//
+// On a Wayland desktop, from the repo root:
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/shell
+//
+// Anywhere, with no window opened. The two screens and all that is on them, over a
+// checkerboard where a panel is clear:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/shell \
+//       --screens "DP-1:1600x900, HDMI-A-1:1280x720" --scale 1 -o screens.png
+// One surface alone, the bar of the second screen:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/shell \
+//       --screens "DP-1:1600x900, HDMI-A-1:1280x720" --surface bar --screen HDMI-A-1 -o bar.png
+//
+// What to look for:
+//   1. A `Panel` against an edge reserves its height, so windows start under the bar
+//      and end over the dock. The wallpaper is one too, in the `background` layer.
+//   2. Between its two ends the dock is clear, and there a press goes through to
+//      what is under it.
+//   3. The menu hangs from the bar's button, out of the bar: `anchor_to` in a panel
+//      makes it a surface of its own. A press anywhere else closes it.
+//   4. The island in the corner is as large as its words, and grows with them.
+//   5. "Run" opens a prompt that takes the keyboard whole, `keyboard: exclusive`.
+//      Type at once. Escape puts it away.
+//   6. Plug in a screen, and it gets its bar and its dock.
+use kit as k
+
+View Main() {
+    inject Theme as t
+    // The screen whose menu is open.
+    var menu_on = ""
+    var asking = false
+    var settings = true
+    var quiet = false
+    var opened: List<Str> = []
+
+    let open = (what: Str) => {
+        opened = opened.push(what)
+        asking = false
+    }
+
+    for s in screens key s.name {
+        Panel #[
+            screen: s,
+            layer: background,
+            anchor: (top, bottom, left, right),
+            exclusive: ignore,
+            input: none,
+            namespace: "wallpaper",
+        ] as wallpaper {
+            Box #[
+                grow: 1,
+                bg: t.paper100,
+                gradient: (kind: radial, center: (0.12, 0.0), radius: 1.1, from: t.halo5.alpha(0.5),
+                    mid: t.halo1.alpha(0.16), mid_pos: 0.5, to: t.halo1.alpha(0.0)),
+            ]
+        }
+        Bar(
+            s: s,
+            open: menu_on == s.name,
+            on_menu: { menu_on = menu_on == s.name ? "" : s.name },
+            on_close: { menu_on = "" },
+            on_settings: {
+                settings = true
+                menu_on = ""
+            },
+            on_run: {
+                asking = true
+                menu_on = ""
+            },
+        )
+        Dock(s: s, on_open: open)
+    }
+
+    Panel #[anchor: (bottom, right), m: 16, namespace: "corner"] as corner {
+        Box #[p: (10, 16), radius: 19, bg: t.paper000] {
+            Text(opened.len == 0 ? "Nothing open" : "Open: {opened.join(", ")}") #[
+                typo: t.note,
+                color: t.ink200,
+            ]
+        }
+    }
+
+    when asking { Prompt(on_run: open, on_close: { asking = false }) }
+
+    when settings {
+        Window #[
+            title: "Settings",
+            width: 480,
+            height: 300,
+            close => settings = false,
+        ] as settings_window {
+            k.Light {
+                Column #[grow: 1, p: 28, gap: 16, bg: t.paper000] {
+                    Text("Settings") #[typo: t.headlineMd, color: t.ink100]
+                    k.Switch(bind on: quiet, label: "Do not disturb")
+                    Text(quiet ? "Only what cannot wait." : "You hear about everything.") #[
+                        typo: t.note,
+                        color: t.ink200,
+                    ]
+                    Spacer
+                    k.Action("Done", look: "lit", on_tap: { settings = false }) #[align_self: end]
+                }
+            }
+        }
+    }
+}

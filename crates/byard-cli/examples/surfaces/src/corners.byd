@@ -1,0 +1,48 @@
+// `smooth` is the shape of the corner that `radius` measures: 0 is an arc of a
+// circle, which meets the side at once, and 1 is a continuous curve that eases into
+// it. A shadow, a border, glass and the light of an edge all follow the same one.
+//
+// `radius` also takes a value per corner, from the top left and round.
+use kit as k
+
+View Corners() {
+    inject Theme as t
+    var smooth = 0.0
+
+    let sample = style { height: 92, align_self: stretch }
+
+    Column #[gap: 18, align_self: stretch] {
+        // One corner, large, with the arc of a circle over it to compare.
+        ZStack #[width: 344, height: 190, align_self: center, alignment: top_start] {
+            Clip #[width: 344, height: 190, rrect: 22] {
+                Box #[
+                    width: 420,
+                    height: 300,
+                    ml: 60,
+                    mt: 24,
+                    radius: 130,
+                    smooth: smooth,
+                    bg: t.lit1,
+                    border: t.light1,
+                    border_width: 3,
+                ]
+            }
+            Canvas #[width: 344, height: 190, interactive: false, a11y_hidden: true] {
+                arc(cx: 190, cy: 154, r: 130, start: 180, sweep: 90,
+                    stroke: t.ink200, stroke_width: 1.5, dash: (5, 6))
+            }
+        }
+        k.Strip(bind value: smooth, label: "Smoothing", said: "{smooth:.2}")
+        Grid #[columns: "1fr 1fr 1fr", gap: 12] {
+            Box #[
+                ..sample,
+                radius: 34,
+                smooth: smooth,
+                bg: t.card,
+                shadow: (blur: 26, y: 8, color: (0x000000).alpha(0.5)),
+            ]
+            Box #[..sample, radius: 34, smooth: smooth, border: t.ink100, border_width: 3]
+            Box #[..sample, radius: (40, 8, 40, 8), smooth: smooth, bg: t.light1]
+        }
+    }
+}

@@ -43,6 +43,7 @@ The ones that paint:
 | `shadow` | preset, tuple or list | See below |
 | `gradient` | tuple | See below |
 | `blur`, `backdrop_tint` | number, colour | Frosted glass, see below |
+| `light`, `hand_light` | colour, `Bool` | An edge made of light, see [below](#an-edge-of-light) |
 
 Text has its own: `size`, `weight`, `font`, `typo`, `align`, `wrap`. They are
 under [Text](#text) below. Its size and spacing are [layout](layout.md#text). Every attribute is checked. A name the element does not
@@ -118,6 +119,9 @@ View Main() {
 }
 ```
 
+`blur` is as in CSS: the shadow fades over that many pixels outside its shape and as many
+inside, and is at half its strength on the edge.
+
 The presets are the elevations of Material, level 0 being no shadow at all. Each is
 Material's pair, a key shadow at 30% black on top and an ambient one at 15% black, with the
 same numbers as Material on the web, so they look the same:
@@ -183,6 +187,15 @@ its rounded corners, and `gradient_offset` slides the ramp, which is how a
 [shimmer](motion.md#looping) works. The same descriptor is used on canvas strokes
 and filled paths, see [drawing](drawing.md).
 
+More than three colours go in a list, up to eight. `at` says where each one is, from 0 to 1
+and in order; without it they are spread evenly:
+
+```byld,fragment
+Box #[width: 240, height: 24, radius: 12,
+      gradient: (stops: [0x2E9BFF, 0x1BE67E, 0xFFC02E, 0xFF5169, 0xA45CFF],
+                 at: [0, 0.2, 0.5, 0.8, 1])] {}
+```
+
 A gradient moves with [`with`](motion.md#colours-and-gradients), and a conditional of
 gradients is the one its condition picks.
 
@@ -223,7 +236,8 @@ you would for a shadow.
 (spaces stretched to both edges, the last line of a paragraph left at the start). It is not what
 `align` means on a `Row` or `Column`, where it places the children across the axis; on a `Text` there
 are no children, so it is the text's own. It needs a width to align within, which a `Text` has unless it
-says `wrap: false`, and it can be chosen with `?:`.
+says `wrap: false` and is as wide as its words: a `width`, or a `grow` that gives it more, is the room it
+is aligned in. It can be chosen with `?:`.
 
 ```byld
 View Main() {
@@ -238,8 +252,8 @@ View Main() {
 
 An attribute that takes a word (`align`, `justify`, `direction`, `align_self`, `alignment`, `fit`,
 `axis`, `snap`, `transition`, `blur_quality`, `a11y_role`) can be chosen with `?:`, nested as deep as
-you like. The word the condition picks is the one used, and it follows the condition as it changes.
-Every word in the conditional is checked, so a misspelt one is an error naming it.
+you like, or with a `match`. The word picked is the one used, and it follows the value as it changes.
+Every word is checked, so a misspelt one is an error naming it.
 
 ```byld
 View Main() {
@@ -293,6 +307,60 @@ View Main() {
 ```
 
 `ripple_radius` and `ripple_duration` (milliseconds) tune it.
+
+### An edge of light
+
+`light` makes the edge of an element glow: a bright rim, light inwards and a halo outwards.
+`hand_light` makes the edge answer whoever is using it. Five colours show near the pointer,
+round what has the keyboard's focus, and run round the edge from where it is pressed.
+
+```byld
+View Main() {
+    var on = true
+
+    Row #[p: 40, gap: 20, bg: 0x0C0F14] {
+        Box #[bg: 0x193959, radius: 28, width: 120, height: 56,
+              light: (0x2E9BFF).alpha(on ? 1.0 : 0.0), hand_light: true,
+              align: center, justify: center, tap => on = !on] {
+            Text(on ? "On" : "Off") #[color: 0xFFFFFF]
+        }
+        Box #[bg: 0x12161D, radius: 28, width: 120, height: 56,
+              light: 0x2E9BFF, light_look: clear, light_rest: 0.6] {}
+    }
+}
+```
+
+- **`light`** is the colour. With an alpha of 0 it is off, and it moves with
+  [`with`](motion.md). `light_halo` gives the halo a colour of its own.
+- **`light_look`** is `lit`, or `clear` for glass: a thin grey edge with the light at two
+  corners. `light_rest`, from 0 to 1, is how much of it shows.
+- **`light_at: (0.25, 0.5)`** gathers the light at one place, given as fractions of the
+  element, and `light_reach: (60, 60)` says how far it goes, in pixels. It is for a selector:
+  move the place and the light travels.
+- **`hand_light`** takes its five colours from the theme's `light_1` to `light_5`, or uses
+  Byard's own. With no `light` it paints nothing until a hand is near.
+
+Like a shadow, the halo is cut by an ancestor's `Clip`. It reaches 39 pixels.
+
+### Light while something works
+
+`aurora: true` fills an element with a soft light that falls from its top edge and is gone by
+60% of its height. Its lower edge drifts and its colour travels. Put it on the root of a
+screen while the screen waits for something, and let words sit in the lower half:
+
+```byld
+View Main() {
+    var busy = false
+
+    Column #[grow: 1, bg: 0x0B0E13, aurora: busy, justify: end, align: center, p: 40] {
+        Button(busy ? "Stop" : "Work") => busy = !busy
+    }
+}
+```
+
+It comes up when it turns true, and when it turns false it goes back to its first colour and
+out. `aurora_light`, from 1 to 5, is that first colour. The five are the theme's `aurora_1`
+to `aurora_5`, or Byard's own. It draws every frame while it is up, and nothing once it is out.
 
 ## `style`: a name for a set of attributes
 
@@ -477,7 +545,7 @@ tagged with is `UnknownStateTarget`, with the closest name. A block on another e
 (`width`, `height`, `p`, `m`, `grow`, ...) is `LayoutInStateBlock`: a label that floats moves with
 `translate` and `scale`. The states are this frame's whichever is written first, pointer, focus and value states (`checked`,
 `selected`, `invalid`, `disabled`) alike. Two calls of one view keep their own
-names. See `examples/composing_components`.
+names. See `slots.byd` in `crates/byard-cli/examples/components`.
 
 ## Responsive styles
 
@@ -573,7 +641,8 @@ Beside `window.width` or `window.height` in a comparison, a bare name is a break
 `when window.width >= md`, `when window.height < lg`, `when md <= window.width`. One that is not
 declared is the same `UnknownBreakpoint`, and the comparison never holds. The rule is for that one
 place: `md + 1` is an unknown name. It is how a component such as a scaffold picks a navigation
-bar or a rail by itself, without the app passing a flag. See `crates/byard-cli/examples/window_and_roles`.
+bar or a rail by itself, without the app passing a flag. See `widths.byd` in
+`crates/byard-cli/examples/layout`.
 
 ## Text
 

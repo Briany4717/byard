@@ -29,10 +29,11 @@ mod menus;
 #[cfg(feature = "system")]
 mod notify;
 pub mod pressure;
+mod reduced_motion;
 #[cfg(feature = "system")]
 pub mod single_instance;
 #[cfg(target_os = "linux")]
-mod system_scheme;
+mod system_settings;
 mod titlebar;
 mod unsupported;
 mod views;
@@ -106,7 +107,7 @@ pub use main_thread::{MainReply, MainThreadClosed, on_main};
 pub use pressure::PressureMonitor;
 // RFC-0069 §2: the platform-view hosts, and the handle an app shares with
 // the engine's presenter.
-pub use views::{PlatformViews, PlatformViewsShared};
+pub use views::{HOSTS_PLATFORM_VIEWS, PlatformViews, PlatformViewsShared};
 pub use visibility::VisibilityTracker;
 
 /// What a program with a `Panel` is told where no Wayland shell backend can
@@ -134,6 +135,7 @@ pub use shell_absent::ShellHost;
 mod backend;
 pub use backend::{Backend, WaylandConnection, choose_backend, wayland_session};
 
+use std::borrow::Cow;
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
@@ -319,8 +321,8 @@ pub struct WinitHost {
     /// for a user input event. Intended for `byard dev` where hot-reload
     /// must appear immediately after a file save.
     poll: bool,
-    /// The window's icon, as `(rgba, width, height)`.
-    icon: Option<(Vec<u8>, u32, u32)>,
+    /// The app's icon, as the file has it.
+    icon: Option<Cow<'static, [u8]>>,
     /// The id the desktop knows the window by: see [`WinitHost::with_app_id`].
     app_id: String,
     /// Single-instance listener for forwarded launches (RFC-0073 §6).
@@ -364,14 +366,14 @@ impl WinitHost {
         self
     }
 
-    /// Gives the window an icon: tightly packed 8-bit RGBA, `width` by
-    /// `height`. Shown in the title bar and the taskbar on Windows and on X11
-    /// (the Linux backend `WinitHost` runs on; Wayland apps take their icon
-    /// from their `.desktop` file via `app_id`). macOS takes an app's icon
-    /// from its bundle instead, and ignores this.
+    /// Gives the app an icon: a PNG or a JPEG, as its file has it. Shown in the
+    /// title bar and the taskbar on Windows and on X11 (the Linux backend
+    /// `WinitHost` runs on; Wayland apps take their icon from their `.desktop`
+    /// file via `app_id`). macOS takes an app's icon from its bundle, and shows
+    /// this one in the Dock for an app that runs outside of one.
     #[must_use]
-    pub fn with_icon(mut self, rgba: Vec<u8>, width: u32, height: u32) -> Self {
-        self.icon = Some((rgba, width, height));
+    pub fn with_icon(mut self, picture: impl Into<Cow<'static, [u8]>>) -> Self {
+        self.icon = Some(picture.into());
         self
     }
 
@@ -506,7 +508,8 @@ impl WinitHost {
         #[cfg(target_os = "linux")]
         let mut host = host;
         #[cfg(target_os = "linux")]
-        let scheme = system_scheme::SystemScheme::follow(&mut host, std::sync::Arc::clone(&waker));
+        let settings =
+            system_settings::SystemSettings::follow(&mut host, std::sync::Arc::clone(&waker));
 
         // RFC-0069 §1: the main thread's queue for controllers that ask for a
         // window. The proxy only wakes the loop; the jobs wait in the
@@ -550,7 +553,7 @@ impl WinitHost {
             access: access::Bridges::new(),
             menus: menus::Menus::new(),
             #[cfg(target_os = "linux")]
-            scheme,
+            settings,
             #[cfg(target_os = "linux")]
             x11_backend,
             #[cfg(target_os = "linux")]
@@ -912,8 +915,8 @@ struct WinitApp<H: PlatformHost> {
     title: String,
     width: u32,
     height: u32,
-    /// The window's icon, if the app has one.
-    icon: Option<(Vec<u8>, u32, u32)>,
+    /// The app's icon as its file has it, if there is one.
+    icon: Option<Cow<'static, [u8]>>,
     /// The id the desktop knows the window by.
     app_id: String,
     /// The views the host tells about each window (RFC-0069 §1). Empty for a
@@ -954,9 +957,9 @@ struct WinitApp<H: PlatformHost> {
     access: access::Bridges,
     /// The native menus of the program (RFC-0071 §3).
     menus: menus::Menus,
-    /// What the desktop says of light or dark (RFC-0071 §5).
+    /// What the desktop says of light or dark (RFC-0071 §5), and of motion.
     #[cfg(target_os = "linux")]
-    scheme: system_scheme::SystemScheme,
+    settings: system_settings::SystemSettings,
     /// Whether the event loop runs on X11, asked of winit once at startup:
     /// only there does a file event arrive without its position (RFC-0073
     /// §2, see `x11_dnd`).
@@ -1041,6 +1044,7 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
                 app.host
                     .on_system_scheme(theme == winit::window::Theme::Dark);
             }
+            reduced_motion::tell(&mut app.host);
         }
         app.menus.attach(id, &window);
         let mut slot = Slot::new(window, id, spec.name.clone(), spec.popup, pending_reveal);
@@ -1173,12 +1177,27 @@ impl<H: PlatformHost> WinitApp<H> {
         event_loop.exit();
     }
 
-    /// The icon, made again for each window.
+    /// The icon, made again for each window: its pixels are only kept by the system.
+    #[cfg(not(target_os = "macos"))]
     fn icon_for_window(&self) -> Option<winit::window::Icon> {
-        let (rgba, width, height) = self.icon.clone()?;
-        winit::window::Icon::from_rgba(rgba, width, height)
-            .map_err(|e| eprintln!("  the window icon was not used: {e}"))
+        let not_used = |why: &dyn std::fmt::Display| {
+            eprintln!("  the window icon was not used: {why}");
+        };
+        let picture = image::load_from_memory(self.icon.as_deref()?)
+            .map_err(|e| not_used(&e))
+            .ok()?
+            .into_rgba8();
+        let (width, height) = picture.dimensions();
+        winit::window::Icon::from_rgba(picture.into_raw(), width, height)
+            .map_err(|e| not_used(&e))
             .ok()
+    }
+
+    /// None: a macOS window has no icon, its app does.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::unused_self)]
+    fn icon_for_window(&self) -> Option<winit::window::Icon> {
+        None
     }
 
     #[cfg_attr(
@@ -1501,6 +1520,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             return;
         }
         self.started = true;
+        #[cfg(target_os = "macos")]
+        if let Some(icon) = self.icon.take() {
+            macos::show_in_dock(&icon);
+        }
 
         // wgpu 29: InstanceDescriptor::default() removed.
         // `new_without_display_handle_from_env` is the direct equivalent:
@@ -1514,8 +1537,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 self.host
                     .on_system_scheme(theme == winit::window::Theme::Dark);
             }
+            reduced_motion::tell(&mut self.host);
             #[cfg(target_os = "linux")]
-            self.scheme.tell(&mut self.host);
+            self.settings.tell(&mut self.host);
             if let Err(e) = self.host.on_start(self.waker.clone()) {
                 self.fail(event_loop, e);
             }
@@ -1572,9 +1596,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             self.host
                 .on_system_scheme(theme == winit::window::Theme::Dark);
         }
+        reduced_motion::tell(&mut self.host);
 
         #[cfg(target_os = "linux")]
-        self.scheme.tell(&mut self.host);
+        self.settings.tell(&mut self.host);
 
         if let Err(e) = self
             .host
@@ -1960,6 +1985,11 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             // Whether anyone is typing into this window. The caret of a
             // focused field stops blinking when nobody is (RFC-0041 §6).
             WindowEvent::Focused(focused) => {
+                // The setting is changed in another program, so it is looked at
+                // again when the person comes back from it.
+                if focused {
+                    reduced_motion::tell(&mut self.host);
+                }
                 if !focused && self.slots.get(surface).is_some_and(|s| s.popup.is_none()) {
                     let dismiss: Vec<SurfaceId> = self
                         .slots
@@ -2058,7 +2088,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         match event {
             UserEvent::FramePublished => {
                 #[cfg(target_os = "linux")]
-                self.scheme.tell(&mut self.host);
+                self.settings.tell(&mut self.host);
             }
             UserEvent::MemoryPressure(level) => {
                 self.host.on_memory_pressure(level);

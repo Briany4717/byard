@@ -13,6 +13,11 @@ mod system;
 #[path = "text/page.rs"]
 mod system;
 
+mod run;
+
+pub use run::Axes;
+pub(crate) use run::Run;
+
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 use rustc_hash::{FxHashMap, FxHasher};
 use std::hash::{Hash, Hasher};
@@ -38,6 +43,94 @@ const SCRATCH_RETAINS_UP_TO: usize = 4096;
 
 type Dimensions = (f32, f32);
 
+/// How a run's lines and letters are spaced (`line_height` and `tracking` of a
+/// type style), as parts of its size, so a run drawn larger keeps them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypeSpacing {
+    /// The height of a line. 1.2 when a style says nothing.
+    pub line: f32,
+    /// What is added after each letter; less than 0 tightens.
+    pub tracking: f32,
+}
+
+impl Default for TypeSpacing {
+    fn default() -> Self {
+        Self {
+            line: 1.2,
+            tracking: 0.0,
+        }
+    }
+}
+
+impl TypeSpacing {
+    /// The spacing of a style of `size` pixels whose lines are `line_height`
+    /// high and whose letters are `tracking` further apart, in pixels.
+    #[must_use]
+    pub fn of_style(size: f32, line_height: f32, tracking: f32) -> Self {
+        let plain = Self::default();
+        if !is_drawable_size(size) {
+            return plain;
+        }
+        let line = line_height / size;
+        Self {
+            // A height of 1.2 stays that number and not a neighbour of it.
+            line: if line.is_finite() && line > 0.0 && (line - plain.line).abs() > 1e-4 {
+                line
+            } else {
+                plain.line
+            },
+            tracking: if tracking.is_finite() {
+                tracking / size
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// The height of a line of a run of `font_size` pixels.
+    #[must_use]
+    pub fn line_px(self, font_size: f32) -> f32 {
+        font_size * self.line
+    }
+
+    /// Adds both to a hash, by their bits.
+    pub fn hash_into(self, hasher: &mut impl Hasher) {
+        hasher.write_u32(self.line.to_bits());
+        hasher.write_u32(self.tracking.to_bits());
+    }
+}
+
+/// How a run is set in its family: its weight, on the CSS axis, its
+/// [`TypeSpacing`] and its other [`Axes`]. A bare weight is one with the usual
+/// spacing and no other axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextFace {
+    /// `100..=900` (RFC-0034).
+    pub weight: u16,
+    /// The spacing of its lines and letters.
+    pub spacing: TypeSpacing,
+    /// What else its font is set to that moves its letters.
+    pub axes: Axes,
+}
+
+impl From<u16> for TextFace {
+    fn from(weight: u16) -> Self {
+        Self {
+            weight,
+            spacing: TypeSpacing::default(),
+            axes: Axes::default(),
+        }
+    }
+}
+
+impl TextFace {
+    fn hash_into(self, hasher: &mut impl Hasher) {
+        hasher.write_u16(self.weight);
+        self.spacing.hash_into(hasher);
+        self.axes.hash_into(hasher);
+    }
+}
+
 /// One cached measurement, with the inputs it answers for.
 ///
 /// Everything that changes a shaped size is in here, and the cache is looked up
@@ -52,6 +145,8 @@ struct CachedMeasure {
     font_size_bits: u32,
     wrap_width_bits: u32,
     weight: u16,
+    spacing: TypeSpacing,
+    axes: Option<Box<Axes>>,
     family: Option<Box<str>>,
     measured: (f32, f32),
     /// Word-only layout at zero width, computed from the same shaped glyphs.
@@ -66,7 +161,9 @@ impl CachedMeasure {
     fn matches(&self, key: &MeasureKey<'_>) -> bool {
         self.font_size_bits == key.font_size_bits
             && self.wrap_width_bits == key.wrap_width_bits
-            && self.weight == key.weight
+            && self.weight == key.face.weight
+            && self.spacing == key.face.spacing
+            && Axes::kept_by(self.axes.as_deref()) == key.face.axes
             && self.family.as_deref() == key.family
             && &*self.text == key.text
     }
@@ -79,17 +176,17 @@ struct MeasureKey<'a> {
     text: &'a str,
     font_size_bits: u32,
     wrap_width_bits: u32,
-    weight: u16,
+    face: TextFace,
     family: Option<&'a str>,
 }
 
 impl<'a> MeasureKey<'a> {
-    fn natural(text: &'a str, font_size: f32, weight: u16, family: Option<&'a str>) -> Self {
+    fn natural(text: &'a str, font_size: f32, face: TextFace, family: Option<&'a str>) -> Self {
         Self {
             text,
             font_size_bits: font_size.to_bits(),
             wrap_width_bits: u32::MAX,
-            weight,
+            face,
             family,
         }
     }
@@ -99,7 +196,7 @@ impl<'a> MeasureKey<'a> {
         self.text.hash(&mut hasher);
         self.font_size_bits.hash(&mut hasher);
         self.wrap_width_bits.hash(&mut hasher);
-        self.weight.hash(&mut hasher);
+        self.face.hash_into(&mut hasher);
         self.family.hash(&mut hasher);
         hasher.finish()
     }
@@ -154,10 +251,10 @@ pub trait TextSizer {
         &mut self,
         text: &str,
         font_size: f32,
-        weight: u16,
+        face: TextFace,
         family: Option<&str>,
     ) -> (f32, f32) {
-        self.measure(text, font_size, Some(0.0), weight, family)
+        self.measure(text, font_size, Some(0.0), face, family)
     }
 
     /// Shaped `(width, height)` of `text` at `font_size`, `weight` and
@@ -173,7 +270,7 @@ pub trait TextSizer {
         text: &str,
         font_size: f32,
         max_width: Option<f32>,
-        weight: u16,
+        face: TextFace,
         family: Option<&str>,
     ) -> (f32, f32);
 }
@@ -186,11 +283,11 @@ impl TextSizer for TextMeasurer {
         &mut self,
         text: &str,
         font_size: f32,
-        weight: u16,
+        face: TextFace,
         family: Option<&str>,
     ) -> (f32, f32) {
         if let Some(minimum) = self
-            .natural(text, font_size, weight, family)
+            .natural(text, font_size, face, family)
             .and_then(|entry| entry.minimum)
         {
             return minimum;
@@ -199,7 +296,7 @@ impl TextSizer for TextMeasurer {
             text,
             font_size_bits: font_size.to_bits(),
             wrap_width_bits: MIN_CONTENT,
-            weight,
+            face,
             family,
         };
         self.measure_keyed(key.hash64(), &key, font_size, Some(0.0), false)
@@ -210,20 +307,20 @@ impl TextSizer for TextMeasurer {
         text: &str,
         font_size: f32,
         max_width: Option<f32>,
-        weight: u16,
+        face: TextFace,
         family: Option<&str>,
     ) -> (f32, f32) {
         // Width only changes where lines break. A box that fits the widest
         // natural line already has its exact answer, even for hard breaks.
         if let Some(width) = max_width
             && let Some(size) = self
-                .natural(text, font_size, weight, family)
+                .natural(text, font_size, face, family)
                 .map(|entry| entry.measured)
             && width >= size.0
         {
             return size;
         }
-        self.measure_wrapped(text, font_size, max_width, weight, family)
+        self.measure_wrapped(text, font_size, max_width, face, family)
     }
 }
 
@@ -243,7 +340,7 @@ impl TextMeasurer {
     }
 
     /// Returns the shaped `(width, height)` of `text` at `font_size` logical
-    /// pixels, using a `1.2×` line height. Width is the widest laid-out line;
+    /// pixels, with the line height of `face`. Width is the widest laid-out line;
     /// height is `lines × line_height`. Empty text still reports one line's
     /// height so an empty label keeps its baseline.
     #[must_use]
@@ -251,20 +348,21 @@ impl TextMeasurer {
         &mut self,
         text: &str,
         font_size: f32,
-        weight: u16,
+        face: impl Into<TextFace>,
         family: Option<&str>,
     ) -> (f32, f32) {
-        self.measure_wrapped(text, font_size, None, weight, family)
+        let face = face.into();
+        self.measure_wrapped(text, font_size, None, face, family)
     }
 
     fn natural(
         &mut self,
         text: &str,
         font_size: f32,
-        weight: u16,
+        face: TextFace,
         family: Option<&str>,
     ) -> Option<&CachedMeasure> {
-        let key = MeasureKey::natural(text, font_size, weight, family);
+        let key = MeasureKey::natural(text, font_size, face, family);
         let entry = self
             .cache
             .get_mut(&key.hash64())
@@ -281,10 +379,11 @@ impl TextMeasurer {
         &mut self,
         text: &str,
         font_size: f32,
-        weight: u16,
+        face: impl Into<TextFace>,
         family: Option<&str>,
     ) -> (f32, f32) {
-        let key = MeasureKey::natural(text, font_size, weight, family);
+        let face = face.into();
+        let key = MeasureKey::natural(text, font_size, face, family);
         self.measure_keyed(key.hash64(), &key, font_size, None, true)
     }
 
@@ -298,9 +397,10 @@ impl TextMeasurer {
         text: &str,
         font_size: f32,
         max_width: Option<f32>,
-        weight: u16,
+        face: impl Into<TextFace>,
         family: Option<&str>,
     ) -> (f32, f32) {
+        let face = face.into();
         // Weight and family are part of the key, not afterthoughts: a bold run
         // is wider than a regular one at the same size, and two faces set the
         // same string to different widths, so a key without them would hand
@@ -310,7 +410,7 @@ impl TextMeasurer {
             text,
             font_size_bits: font_size.to_bits(),
             wrap_width_bits: max_width.map_or(u32::MAX, f32::to_bits),
-            weight,
+            face,
             family,
         };
         self.measure_keyed(key.hash64(), &key, font_size, max_width, false)
@@ -348,7 +448,9 @@ impl TextMeasurer {
                 text: Box::from(key.text),
                 font_size_bits: key.font_size_bits,
                 wrap_width_bits: key.wrap_width_bits,
-                weight: key.weight,
+                weight: key.face.weight,
+                spacing: key.face.spacing,
+                axes: key.face.axes.to_keep(),
                 family: key.family.map(Box::from),
                 measured,
                 minimum,
@@ -377,10 +479,16 @@ impl TextMeasurer {
             self.scratch
                 .set_wrap(&mut self.font_system, glyphon::Wrap::Word);
         }
-        let measured = self.shape(key.text, font_size, max_width, key.weight, key.family);
+        let measured = self.shape(key.text, font_size, max_width, key.face, key.family);
         let minimum =
             (intrinsic && is_drawable_size(font_size) && key.text.len() <= SCRATCH_RETAINS_UP_TO)
-                .then(|| self.minimum_from_scratch(font_size, key.family));
+                .then(|| {
+                    self.minimum_from_scratch(
+                        font_size,
+                        key.face.spacing.line_px(font_size),
+                        key.family,
+                    )
+                });
         if key.wrap_width_bits == MIN_CONTENT {
             self.scratch.lines.clear();
             self.scratch
@@ -410,9 +518,9 @@ impl TextMeasurer {
         let mut width = 0.0;
         let mut widest = 0.0_f32;
         let mut lines = 0_u16;
-        let (space, height) = self.measure(" ", size, key.weight, key.family);
+        let (space, height) = self.measure(" ", size, key.face, key.family);
         for word in words {
-            let (advance, _) = self.measure(word, size, key.weight, key.family);
+            let (advance, _) = self.measure(word, size, key.face, key.family);
             if advance <= 0.0 {
                 return None;
             }
@@ -499,9 +607,10 @@ impl TextMeasurer {
         text: &str,
         font_size: f32,
         width: f32,
-        weight: u16,
+        face: impl Into<TextFace>,
         family: Option<&str>,
     ) -> Vec<(usize, usize)> {
+        let face = face.into();
         // Where each hard line starts and ends.
         let mut logical: Vec<(usize, usize)> = Vec::new();
         let mut at = 0;
@@ -515,20 +624,17 @@ impl TextMeasurer {
         let fonts = self.fallback.for_family(&mut self.font_system, family);
         self.scratch.set_metrics_and_size(
             fonts,
-            Metrics::new(font_size, font_size * 1.2),
+            Metrics::new(font_size, face.spacing.line_px(font_size)),
             Some(width),
             None,
         );
-        self.scratch.set_text(
-            fonts,
-            &shapeable(text),
-            &Attrs::new()
-                .family(family_of(family))
-                .weight(glyphon::Weight(weight)),
-            Shaping::Advanced,
-            None,
-        );
-        self.scratch.shape_until_scroll(fonts, false);
+        Run {
+            family,
+            face,
+            metadata: 0,
+            align: None,
+        }
+        .shape(fonts, &mut self.scratch, text);
         // The end of each visual line, per hard line, from its last glyph.
         let mut ends: Vec<Vec<usize>> = vec![Vec::new(); logical.len()];
         for run in self.scratch.layout_runs() {
@@ -562,7 +668,7 @@ impl TextMeasurer {
         out
     }
 
-    fn minimum_from_scratch(&mut self, size: f32, family: Option<&str>) -> (f32, f32) {
+    fn minimum_from_scratch(&mut self, size: f32, line: f32, family: Option<&str>) -> (f32, f32) {
         let fonts = self.fallback.for_family(&mut self.font_system, family);
         let tab = self.scratch.tab_width();
         let hinting = self.scratch.hinting();
@@ -586,7 +692,7 @@ impl TextMeasurer {
             }
         }
         #[allow(clippy::cast_precision_loss)]
-        let height = count.max(1) as f32 * (size * 1.2);
+        let height = count.max(1) as f32 * line;
         (width, height)
     }
 
@@ -597,13 +703,13 @@ impl TextMeasurer {
         text: &str,
         font_size: f32,
         max_width: Option<f32>,
-        weight: u16,
+        face: TextFace,
         family: Option<&str>,
     ) -> (f32, f32) {
         if !is_drawable_size(font_size) {
             return (0.0, 0.0);
         }
-        let line_height = font_size * 1.2;
+        let line_height = face.spacing.line_px(font_size);
         // `None` measures the natural single line; `Some(w)` wraps to `w`.
         let fonts = self.fallback.for_family(&mut self.font_system, family);
         self.scratch.set_metrics_and_size(
@@ -612,16 +718,13 @@ impl TextMeasurer {
             max_width,
             None,
         );
-        self.scratch.set_text(
-            fonts,
-            &shapeable(text),
-            &Attrs::new()
-                .family(family_of(family))
-                .weight(glyphon::Weight(weight)),
-            Shaping::Advanced,
-            None,
-        );
-        self.scratch.shape_until_scroll(fonts, false);
+        Run {
+            family,
+            face,
+            metadata: 0,
+            align: None,
+        }
+        .shape(fonts, &mut self.scratch, text);
 
         let (width, lines) = self
             .scratch
@@ -1179,13 +1282,13 @@ mod tests {
                 let count = m.cache_len();
                 assert_eq!(natural, reference.measure(text, size, weight, None));
                 assert_eq!(
-                    m.min_content(text, size, weight, None),
-                    reference.min_content(text, size, weight, None),
+                    m.min_content(text, size, weight.into(), None),
+                    reference.min_content(text, size, weight.into(), None),
                     "{text:?}"
                 );
                 for width in [natural.0, natural.0 + 100.0, natural.0 * 0.5] {
                     let measured =
-                        TextSizer::measure(&mut m, text, size, Some(width), weight, None);
+                        TextSizer::measure(&mut m, text, size, Some(width), weight.into(), None);
                     assert_eq!(
                         measured,
                         reference.measure_wrapped(text, size, Some(width), weight, None),
@@ -1213,6 +1316,39 @@ mod tests {
         // A distinct size is a distinct key.
         let _ = m.measure("the counter is 0", 20.0, 400, None);
         assert_eq!(m.cache.len(), 2);
+    }
+
+    #[test]
+    fn a_style_s_line_height_and_tracking_are_measured() {
+        let mut m = TextMeasurer::new();
+        let plain = m.measure("Some words", 20.0, 400, None);
+        let style = TextFace {
+            weight: 400,
+            spacing: TypeSpacing::of_style(20.0, 30.0, 2.0),
+            axes: Axes::default(),
+        };
+        let spaced = m.measure("Some words", 20.0, style, None);
+        assert!((plain.1 - 24.0).abs() < 1e-3, "{plain:?}");
+        assert!((spaced.1 - 30.0).abs() < 1e-3, "{spaced:?}");
+        // Two pixels after each of the ten letters.
+        assert!(
+            (spaced.0 - plain.0 - 20.0).abs() < 0.1,
+            "{plain:?} {spaced:?}"
+        );
+        // The natural size, the words' and the wrapped one agree.
+        assert_eq!(m.measure_intrinsic("Some words", 20.0, style, None), spaced);
+        let two = m.measure_wrapped("Some words", 20.0, Some(spaced.0 - 10.0), style, None);
+        assert!((two.1 - 60.0).abs() < 1e-3, "{two:?}");
+        assert_eq!(m.min_content("Some words", 20.0, style, None).1, two.1);
+    }
+
+    #[test]
+    fn a_style_that_says_nothing_has_the_usual_spacing() {
+        let usual = TypeSpacing::default();
+        let height = usual.line_px(13.0);
+        assert_eq!(TypeSpacing::of_style(13.0, height, 0.0), usual);
+        assert_eq!(TypeSpacing::of_style(0.0, 20.0, 1.0), usual);
+        assert_eq!(TypeSpacing::of_style(16.0, f32::NAN, f32::NAN), usual);
     }
 
     #[test]
@@ -1614,7 +1750,7 @@ mod tests {
             text: "iii",
             font_size_bits: 16.0_f32.to_bits(),
             wrap_width_bits: u32::MAX,
-            weight: 400,
+            face: 400.into(),
             family: None,
         };
         let wide = MeasureKey {
@@ -1622,12 +1758,12 @@ mod tests {
             ..narrow
         };
         let bold_narrow = MeasureKey {
-            weight: 700,
+            face: 700.into(),
             ..narrow
         };
         let truth = |k: &MeasureKey<'_>| {
             let mut other = TextMeasurer::new();
-            other.measure(k.text, 16.0, k.weight, k.family)
+            other.measure(k.text, 16.0, k.face, k.family)
         };
         let (n, w, b) = (truth(&narrow), truth(&wide), truth(&bold_narrow));
         assert_ne!(n, w, "the two strings are not the same size to begin with");
@@ -1685,7 +1821,7 @@ mod tests {
             text: "hot label",
             font_size_bits: 16.0_f32.to_bits(),
             wrap_width_bits: u32::MAX,
-            weight: 400,
+            face: 400.into(),
             family: None,
         };
         assert!(

@@ -1,0 +1,50 @@
+// A setting that is on or off: a line of light in a small glass, grey and on the
+// left while it is off. The whole row can be pressed.
+View Switch(bind on: Bool, label: Str) {
+    inject Theme as t
+    inject Lamp as l
+
+    Row #[
+        height: 60,
+        p: (0, 14, 0, 20),
+        gap: 16,
+        align: center,
+        align_self: stretch,
+        radius: 18,
+        bg: t.paper200,
+        hand_light: true,
+        a11y_role: switch,
+        a11y_checked: on,
+        a11y_label: label,
+        tap => on = !on,
+    ] {
+        on hover { bg: t.surface3 }
+        Text(label) #[typo: t.row, color: t.ink100, grow: 1]
+        Row #[
+            width: 52,
+            height: 30,
+            shrink: 0,
+            align: center,
+            radius: 10,
+            bg: on ? l.tone : t.paper200 with t.springPress,
+            border: on ? l.own : t.line200 with t.springPress,
+            border_width: 1.5,
+            shadow: (
+                blur: 18,
+                spread: -2,
+                color: l.halo.alpha((on ? 0.6 : 0.0) with t.springPress),
+            ),
+        ] {
+            Box #[
+                width: 4,
+                height: 14,
+                ml: 11,
+                radius: 2,
+                translate: (on ? 26 : 0, 0) with t.springForm,
+                bg: on ? l.hot : t.ink200 with t.springPress,
+                shadow: [(blur: 4, color: l.own.alpha(on ? 1.0 : 0.0)),
+                    (blur: 12, color: l.halo.alpha(on ? 0.9 : 0.0))],
+            ]
+        }
+    }
+}

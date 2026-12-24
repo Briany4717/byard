@@ -43,6 +43,7 @@ fn page(table: &Arc<FontTable>, family: Option<&Arc<str>>, offset: f32) -> Rende
             weight: 400,
             family: family.cloned(),
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: true,
         });

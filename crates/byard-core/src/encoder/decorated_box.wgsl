@@ -27,14 +27,15 @@ struct InstanceInput {
     // above stays authoritative.
     @location(8) t_translate_scale: vec4<f32>,
     @location(9) t_rotate_origin: vec3<f32>,
-    // The gradient (RFC-0001 §3.1, RFC-0035): three stops, four control floats
-    // whose meaning depends on the kind, and the kind itself.
-    @location(10) grad_from: vec4<f32>,
-    @location(11) grad_mid: vec4<f32>,
-    @location(12) grad_to: vec4<f32>,
-    // linear: (dir_x, dir_y, mid_pos, offset)
-    // radial: (center_x, center_y, radius, mid_pos)
-    // conic:  (center_x, center_y, start_angle, mid_pos)
+    // The gradient (RFC-0001 §3.1, RFC-0035): the colours of its eight stops and
+    // their places (`gradient.wgsl`), four control floats whose meaning depends
+    // on the kind, and the kind itself.
+    @location(10) stops_low: vec4<u32>,
+    @location(11) stops_high: vec4<u32>,
+    @location(12) stops_at: vec4<u32>,
+    // linear: (dir_x, dir_y, 0, offset)
+    // radial: (center_x, center_y, radius, 0)
+    // conic:  (center_x, center_y, start_angle, 0)
     @location(13) grad_axis: vec4<f32>,
     // 0 = linear, 1 = radial, 2 = conic, 3 = no gradient at all.
     @location(14) grad_kind: u32,
@@ -54,9 +55,9 @@ struct VertexOutput {
     @location(5) shadow_color: vec4<f32>,
     @location(6) params: vec4<f32>,
     @location(7) misc: vec4<f32>,
-    @location(8) grad_from: vec4<f32>,
-    @location(9) grad_mid: vec4<f32>,
-    @location(10) grad_to: vec4<f32>,
+    @location(8) @interpolate(flat) stops_low: vec4<u32>,
+    @location(9) @interpolate(flat) stops_high: vec4<u32>,
+    @location(10) @interpolate(flat) stops_at: vec4<u32>,
     @location(11) grad_axis: vec4<f32>,
     // Constant across the primitive: an integer cannot be interpolated, and
     // there is nothing here to interpolate anyway.
@@ -95,10 +96,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.half_size = vec2<f32>(w, h) * 0.5;
 
     // Inflate the quad to cover the shape, its anti-alias fringe, and the full
-    // shadow extent (offset + blur + positive spread), so no shadow fragment is
+    // shadow extent (offset + 1.5 blur + positive spread), so no shadow fragment is
     // clipped away. `misc.z` is the shadow spread.
     let shadow_margin = abs(vec2<f32>(instance.params.y, instance.params.z))
-        + vec2<f32>(instance.params.w)
+        + vec2<f32>(instance.params.w * 1.5)
         + vec2<f32>(max(instance.misc.z, 0.0));
     let margin = vec2<f32>(QUAD_PADDING) + shadow_margin;
     let padded = vec2<f32>(w, h) + margin * 2.0;
@@ -129,9 +130,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.shadow_color = instance.shadow_color;
     out.params = instance.params;
     out.misc = instance.misc;
-    out.grad_from = instance.grad_from;
-    out.grad_mid = instance.grad_mid;
-    out.grad_to = instance.grad_to;
+    out.stops_low = instance.stops_low;
+    out.stops_high = instance.stops_high;
+    out.stops_at = instance.stops_at;
     out.grad_axis = instance.grad_axis;
     out.grad_kind = instance.grad_kind;
     out.border_gap = instance.border_gap;
@@ -204,26 +205,33 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // `(0, 0)` and would have read as "no gradient".
     let has_gradient = in.grad_kind != GRAD_NONE;
 
+    let fdist = sd_rounded_box(in.local_pos, in.half_size, in.radii, corner_n);
+    let edge_softness = max(length(vec2<f32>(dpdx(fdist), dpdy(fdist))), 1e-5);
+    let fill_cov = smoothstep(edge_softness, 0.0, fdist);
+    // An opaque surface hides its own shadow, which is then not worked out.
+    let covered = in.color.a >= 1.0 && fill_cov >= 1.0;
+
     // ── Drop shadow (drawn beneath the surface) ───────────────────────────
     // `spread` grows/shrinks the shadow shape (and its corner radii) before the
     // blur, matching CSS `box-shadow` spread; clamp to non-negative extents.
     var shadow_a = 0.0;
-    if (in.shadow_color.a > 0.0 && (shadow_blur > 0.0 || shadow_spread != 0.0
+    if (!covered && in.shadow_color.a > 0.0 && (shadow_blur > 0.0 || shadow_spread != 0.0
         || abs(shadow_offset.x) > 0.0 || abs(shadow_offset.y) > 0.0)) {
         let s_half = max(in.half_size + vec2<f32>(shadow_spread), vec2<f32>(0.0));
         let s_radii = max(in.radii + vec4<f32>(shadow_spread), vec4<f32>(0.0));
-        // §Q2: a shadow uses the same `n` as its caster, a shadow with a
-        // different corner profile than the shape casting it reads as a bug.
-        let sdist = sd_rounded_box(in.local_pos - shadow_offset, s_half, s_radii, corner_n);
-        let soft = max(shadow_blur, 0.5);
-        shadow_a = (1.0 - smoothstep(0.0, soft, sdist)) * in.shadow_color.a;
+        if (shadow_blur > 0.5) {
+            // As CSS blurs a `box-shadow`: a Gaussian of half the blur, which is
+            // at half its strength on the edge of the shape.
+            shadow_a = blurred(in.local_pos - shadow_offset, s_half, s_radii, shadow_blur * 0.5)
+                * in.shadow_color.a;
+        } else {
+            // A hard shadow has the corners of the shape that casts it.
+            let sdist = sd_rounded_box(in.local_pos - shadow_offset, s_half, s_radii, corner_n);
+            shadow_a = (1.0 - smoothstep(0.0, 0.5, sdist)) * in.shadow_color.a;
+        }
     }
 
     // ── Surface fill + inner border ───────────────────────────────────────
-    let fdist = sd_rounded_box(in.local_pos, in.half_size, in.radii, corner_n);
-    let edge_softness = max(length(vec2<f32>(dpdx(fdist), dpdy(fdist))), 1e-5);
-    let fill_cov = smoothstep(edge_softness, 0.0, fdist);
-
     // The border occupies the band `-border_width < fdist < 0` (inside the outer
     // edge). Blend interior→border across the *inner* edge with the same
     // screen-space `edge_softness` used for the outer edge, so both edges of the
@@ -236,9 +244,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (has_gradient) {
         let g = gradient_color(
             in.grad_kind,
-            in.grad_from,
-            in.grad_mid,
-            in.grad_to,
+            in.stops_low,
+            in.stops_high,
+            in.stops_at,
             in.grad_axis,
             in.local_pos,
             in.half_size,
@@ -275,7 +283,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let band = 1.0 - smoothstep(border_width + 0.5, border_width + 1.5, from_top);
             kept = 1.0 - along * band;
         }
-        surface = mix(in.color, in.border_color, border_cov * kept);
+        // Mixed premultiplied: a border alone is drawn over nothing, which has
+        // no colour to darken its inner edge with.
+        let k = border_cov * kept;
+        let a = mix(surface.a, in.border_color.a, k);
+        if (a > 0.0) {
+            let rgb = mix(surface.rgb * surface.a, in.border_color.rgb * in.border_color.a, k);
+            surface = vec4<f32>(rgb / a, a);
+        }
     }
 
     let a_top = fill_cov * surface.a;

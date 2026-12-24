@@ -1,0 +1,43 @@
+// A field of one line with no name above it: `placeholder` says what it is for, to a
+// reader too. For a search, an address or a link to paste; in a form use a `Field`.
+View PillField(
+    bind text: Str,
+    placeholder: Str,
+    on_submit: Fn() = {},
+    on_focus: Fn(Bool) = {|here| },
+) {
+    inject Theme as t
+    var here = false
+
+    Row #[
+        height: 44,
+        min_width: 0,
+        radius: 22,
+        align: center,
+        shrink: 0,
+        bg: here ? t.paper000 : t.paper200 with t.springPress,
+        hand_light: true,
+    ] {
+        TextField #[
+            bind: text,
+            placeholder: placeholder,
+            placeholder_color: t.ink200,
+            a11y_label: placeholder,
+            focus_in => {
+                here = true
+                on_focus(true)
+            },
+            focus_out => {
+                here = false
+                on_focus(false)
+            },
+            submit => on_submit(),
+            grow: 1,
+            height: 44,
+            p: (horizontal: 18),
+            typo: t.lead,
+            color: t.ink100,
+            indicator: none,
+        ]
+    }
+}

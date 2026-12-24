@@ -587,13 +587,11 @@ impl Interpreter {
         body: &Expr,
         captured: super::env::Captured,
     ) -> super::env::AstId {
-        let id = super::env::AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
-        self.fn_table.push((
+        self.keep_fn((
             params.to_vec(),
             body.clone(),
             super::FnOrigin::Callback(captured),
-        ));
-        id
+        ))
     }
 
     /// Keeps the types `ty`, an `Fn(…)`, writes for what the callback `id` is

@@ -1,0 +1,70 @@
+// A chart is a list and a `for`. The area is one path: a line to each sample, down
+// to the baseline and back, filled with a gradient that fades as it goes down. The
+// curve over it is the same path again, stroked.
+//
+// `when` inside a canvas draws one thing or another, here the mark of the highest
+// day. A canvas says nothing to a screen reader by itself, so the chart is one
+// `image` with the sentence a person would use.
+use kit as k
+
+let hot = [22.0, 12.0, 15.5, 27.0, 18.0, 13.0, 25.0]
+let mild = [14.0, 17.5, 21.0, 19.0, 24.5, 22.0, 16.0]
+
+View Charts() {
+    inject Theme as t
+    var week: List<Float> = mild
+    var wide = 304.0
+
+    let high = week.max() ?? 0.0
+    let low = week.min() ?? 0.0
+    let step = wide / (week.len - 1)
+    let day = wide / week.len
+
+    Column #[gap: 14, align_self: stretch] {
+        // As wide as there is room for, less what is inside the edges of a piece.
+        on measure => { wide = it.w - 40.0 }
+        k.Piece(label: "The week") {
+            Canvas #[
+                width: wide,
+                height: 132,
+                a11y_role: image,
+                a11y_label: "Between {low:.0} and {high:.0} degrees",
+            ] {
+                path(gradient: (angle: 90deg, from: t.light2.alpha(0.5), to: t.light2.alpha(0.0))) {
+                    move(0, 132)
+                    for i, temp in week { line(i * step, 132 - temp * 4.2) }
+                    line(wide, 132)
+                    close()
+                }
+                path(stroke: t.light2, stroke_width: 3, cap: round, join: round) {
+                    move(0, 132 - week[0] * 4.2)
+                    for i, temp in week { line(i * step, 132 - temp * 4.2) }
+                }
+                for i, temp in week {
+                    when temp == high {
+                        circle(cx: i * step, cy: 132 - temp * 4.2, r: 5, fill: t.hot2,
+                            halo: 16)
+                    }
+                }
+            }
+        }
+        k.Piece(label: "Day by day") {
+            Canvas #[width: wide, height: 84, a11y_hidden: true] {
+                for i, temp in week {
+                    rect(
+                        x: i * day + 5.0,
+                        y: 84 - temp * 3.0,
+                        w: day - 10.0,
+                        h: temp * 3.0,
+                        radius: 9,
+                        fill: temp == high ? t.light2 : t.surface3,
+                    )
+                }
+            }
+        }
+        Row #[justify: between, align: center] {
+            Text("High {high:.0}°, low {low:.0}°") #[typo: t.note, color: t.ink200]
+            k.Action("Another week", on_tap: { week = week == mild ? hot : mild })
+        }
+    }
+}

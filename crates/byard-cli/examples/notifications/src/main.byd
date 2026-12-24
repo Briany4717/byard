@@ -58,13 +58,12 @@ View Main() {
 
     Panel #[anchor: (top, right), m: 12, namespace: "bell"] as bell {
         Row #[
-            height: 36,
-            p: (0, 12),
+            height: 40,
+            p: (0, 16, 0, 12),
             gap: 8,
             align: center,
+            radius: 20,
             bg: t.paper000,
-            border: t.line100,
-            border_width: 1,
             a11y_role: button,
             a11y_label: trouble != ""
                 ? trouble
@@ -73,11 +72,9 @@ View Main() {
                 : "Open the notifications",
             tap => open = !open,
         ] {
-            on hover { overlay: t.ink100.alpha(0.06) }
-            Box #[a11y_hidden: true] {
-                k.Mark(size: 20.0)
-            }
-            Text(trouble != "" ? trouble : "{notes.len}") #[typo: t.labelLg, color: t.ink100]
+            on hover { bg: t.paper200 }
+            Box #[a11y_hidden: true] { k.Mark(size: 20.0) }
+            Text(trouble != "" ? trouble : "{notes.len}") #[typo: t.chip, color: t.ink100]
         }
     }
 
@@ -112,17 +109,17 @@ View Main() {
             namespace: "centre",
         ] as centre {
             shortcut "Escape" => open = false
-            Column #[bg: t.paper100, border: t.line100, border_width: 1, p: 12, gap: 12, grow: 1] {
-                Row #[align: center, gap: 8] {
+            Column #[bg: t.paper100, radius: 28, p: 14, gap: 12, grow: 1] {
+                Row #[align: center, gap: 8, height: 36, pl: 8] {
                     Text("Notifications") #[typo: t.headlineSm, color: t.ink100, grow: 1]
                     when notes.len > 0 {
-                        Chip(label: "Clear all", press: { server.dismissAll() })
+                        k.Chip("Clear all", on_tap: { server.dismissAll() })
                     }
                 }
                 when notes.len == 0 {
-                    Text("Nothing new") #[typo: t.bodyMd, color: t.ink200]
+                    Text("Nothing new") #[typo: t.lead, color: t.ink200, mx: 8]
                 }
-                ScrollView #[grow: 1] {
+                ScrollView #[grow: 1, radius: 20] {
                     Column #[gap: 8] {
                         for n in notes key n.id {
                             Card(note: n)
@@ -146,10 +143,11 @@ View Card(note: Note) {
 
     Column #[
         bg: t.paper000,
-        border: note.urgency == Urgency.critical ? t.danger500 : t.line100,
+        border: note.urgency == Urgency.critical ? t.light4 : t.line200,
         border_width: 1,
-        p: 12,
-        gap: 8,
+        radius: 20,
+        p: 16,
+        gap: 12,
         a11y_role: button,
         a11y_label: "{note.app}: {note.summary}. {note.body}",
         tap => server.invoke(note.id, "default"),
@@ -160,33 +158,36 @@ View Card(note: Note) {
         on leave { opacity: 0, translate: (24, 0) with t.springSettle }
         Row #[gap: 12] {
             when picture != "" {
-                Image(picture) #[width: 40, height: 40, radius: t.radius1, color: t.ink100]
+                Image(picture) #[width: 40, height: 40, radius: 14, color: t.ink100]
             }
             Column #[gap: 4, grow: 1] {
                 Row #[gap: 8] {
-                    Text(note.app) #[typo: t.labelSm, color: t.ink200, max_lines: 1, grow: 1]
-                    Text(note.at.formatDate("HH:mm")) #[typo: t.labelSm, color: t.ink200]
+                    Text(note.app) #[typo: t.note, color: t.ink200, max_lines: 1, grow: 1]
+                    Text(note.at.formatDate("HH:mm")) #[typo: t.note, color: t.ink200]
                 }
-                Text(note.summary) #[typo: t.labelLg, color: t.ink100, max_lines: 1]
+                Text(note.summary) #[typo: t.action, color: t.ink100, max_lines: 1]
                 when note.body != "" {
-                    Text(note.body) #[typo: t.bodySm, color: t.ink200, max_lines: 4]
+                    Text(note.body) #[typo: t.note, color: t.ink200, max_lines: 4]
                 }
             }
         }
         when let done = note.progress {
-            Box #[height: 4, bg: t.paper200, a11y_hidden: true] {
-                Box #[height: 4, width: 348.0 * done, bg: t.signal500]
+            Box #[height: 4, radius: 2, bg: t.paper200, a11y_hidden: true] {
+                Box #[height: 4, radius: 2, width: 340.0 * done, bg: t.light1]
             }
         }
         when let words = note.reply {
             TextField #[
                 bind: answer,
                 placeholder: words,
-                width: 348,
-                height: 36,
-                p: (0, 8),
-                bg: t.paper100,
-                typo: t.bodySm,
+                placeholder_color: t.ink200,
+                align_self: stretch,
+                height: 40,
+                radius: 18,
+                p: (0, 14),
+                indicator: none,
+                bg: t.paper200,
+                typo: t.note,
                 color: t.ink100,
                 submit => {
                     server.reply(note.id, answer)
@@ -196,27 +197,9 @@ View Card(note: Note) {
         }
         Row #[gap: 8] {
             for a in note.actions key a.id {
-                Chip(label: a.label, press: { server.invoke(note.id, a.id) })
+                k.Chip(a.label, on_tap: { server.invoke(note.id, a.id) })
             }
-            Chip(label: "Dismiss", press: { server.dismiss(note.id) })
+            k.Chip("Dismiss", on_tap: { server.dismiss(note.id) })
         }
-    }
-}
-
-View Chip(label: Str, press: Fn()) {
-    inject Theme as t
-    Row #[
-        height: 28,
-        p: (0, 10),
-        align: center,
-        bg: t.paper200,
-        radius: t.radius1,
-        a11y_role: button,
-        a11y_label: label,
-        tap => press(),
-    ] {
-        on hover { overlay: t.ink100.alpha(0.06) }
-        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 2 }
-        Text(label) #[typo: t.labelMd, color: t.ink100]
     }
 }

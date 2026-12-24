@@ -166,10 +166,11 @@ fn split_mode_shows_the_code_beside_the_canvas() {
         live: false,
     });
     assert!(glow.shows("ProductList"));
-    // The canvas fits the frame when it opens, and whatever it holds, the
-    // editor keeps its island: nothing beside it is pushed out.
+    // The canvas fits what it opens, and says how small a screen is for that.
+    // Whatever it holds, the editor keeps its island: nothing beside it is
+    // pushed out.
     assert!(
-        glow.texts().iter().any(|t| t.ends_with('%')),
+        glow.shows("Fit") && glow.texts().iter().any(|t| t.ends_with('%')),
         "the canvas zoom: {:?}",
         glow.texts()
     );

@@ -1,0 +1,63 @@
+# The components example.
+[[test]]
+name = "each callback says its own thing"
+view = "Callbacks"
+steps = [
+    { tap = 'Button "One more"' },
+    { expect = ['Label "4"'] },
+    { tap = 'Button "Less"' },
+    { tap = 'Button "One fewer"' },
+    { expect = ['Label "2"'] },
+    { tap = 'ToggleButton "No green"' },
+]
+expect = ["Left: red, blue"]
+not = ['ToggleButton "No green"']
+
+[[test]]
+name = "a row is a button only when there is something to do"
+view = "Slots"
+steps = [
+    { expect = ['Button "About"'], not = ['Button "Bluetooth"'] },
+    { tap = 'Button "About"' },
+    { tap = 'Switch "Wi-Fi"' },
+]
+expect = ['Switch "Wi-Fi" = off']
+
+[[test]]
+name = "the floating label belongs to its field"
+view = "Slots"
+steps = [{ tap = 'TextInput "Name"' }, { type = "Ada" }]
+expect = ["Hello, Ada", 'TextInput "Name" = "Ada"']
+
+[[test]]
+name = "the tabs share which one is open"
+view = "Context"
+steps = [
+    { expect = ['Tab "Places to stay"'] },
+    { tap = 'Tab "Cars"' },
+    { tap = 'Button "Pressed 0 times"' },
+]
+expect = ['Tab "Cars" [focusable selected]', 'Button "Pressed 1 times"']
+
+[[test]]
+name = "what is disabled is not picked, and a wrong code says so"
+view = "States"
+steps = [
+    { tap = 'RadioButton "By rule"' },
+    { tap = 'TextInput "Code"' },
+    { key = "mod+a" },
+    { type = "B-7" },
+]
+expect = ['RadioButton "By rule"', "It has to start with A-"]
+
+[[test]]
+name = "it loads when it appears and on each change"
+view = "Changes"
+steps = [
+    { expect = ["Tokyo", "Loaded once"] },
+    { tap = 'ToggleButton "Nairobi"' },
+    { expect = ["Loaded 2 times"] },
+    { tap = 'Button "Take it away"' },
+    { tap = 'Button "Bring it back"' },
+]
+expect = ["Loaded once"]

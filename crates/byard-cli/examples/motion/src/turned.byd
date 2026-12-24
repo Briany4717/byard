@@ -1,0 +1,62 @@
+// `rotate`, `scale` and `translate` move the drawing and leave the layout alone.
+// They add up: what is inside a card that is turned is turned with it, its clip
+// too, and one of them can still have a turn of its own.
+//
+// The pointer goes through all of it, so a button is pressed where it is seen. The
+// figure below turns half as much, the other way.
+use kit as k
+
+View Turned() {
+    inject Theme as t
+    var angle = 0
+    var presses = 0
+
+    Column #[gap: 20, align: center, align_self: stretch] {
+        Box #[width: 344, height: 330, align: center, justify: center] {
+            Column #[
+                width: 230,
+                height: 230,
+                radius: 28,
+                p: 18,
+                gap: 14,
+                bg: t.paper200,
+                rotate: angle * 1deg with t.springForm,
+            ] {
+                Row #[justify: between, align: center] {
+                    Text("{presses}") #[typo: t.headlineMd, color: t.ink100]
+                    Box #[
+                        width: 92,
+                        height: 44,
+                        radius: 22,
+                        align: center,
+                        justify: center,
+                        bg: t.lit5,
+                        hand_light: true,
+                        a11y_role: button,
+                        a11y_label: "Add one",
+                        tap => presses++,
+                    ] {
+                        on hover { scale: 1.08 with t.springPress }
+                        Text("+1") #[typo: t.action, color: t.ink100]
+                    }
+                }
+                Clip #[rrect: 18, width: 194, height: 130] {
+                    Column {
+                        for c in [t.light1, t.light2, t.light3, t.light4, t.light5] {
+                            Box #[bg: c, width: 400, height: 26]
+                        }
+                    }
+                }
+            }
+        }
+        Text("{angle}°") #[
+            typo: t.headlineMd,
+            color: t.ink200,
+            rotate: angle * -0.5deg with t.springForm,
+        ]
+        Row #[gap: 10] {
+            k.Action("Turn", look: "lit", on_tap: { angle += 30 })
+            k.Action("Straighten", on_tap: { angle = 0 })
+        }
+    }
+}

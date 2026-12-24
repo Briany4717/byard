@@ -7,7 +7,7 @@
 #![allow(clippy::cast_precision_loss)]
 
 use byard_core::encoder::EncoderSubsystem;
-use byard_core::encoder::canvas_fill::FillVertex;
+
 use byard_core::frame::{
     AtlasUpload, BoxInstance, CanvasFill, CanvasShape, DecoratedBox, FillMesh, PaintDigest, Rect,
     RenderFrame, RippleInstance, TextAlign, TextLine, Transform, VectorInstance, Viewport,
@@ -195,6 +195,7 @@ fn static_decorated_box_survives_unrelated_incremental_text_frames() {
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: true,
         });
@@ -244,6 +245,7 @@ fn line(text: &str) -> TextLine {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0; 4],
         dirty: true,
     }
@@ -320,16 +322,12 @@ const SCENES: [Scene; 11] = [
         });
     }),
     ("a filled path that moves", |f, after| {
-        let corner = |x, y| FillVertex {
-            pos: [x, y],
-            uv: [0.0, 0.0],
-        };
         f.push_fill(CanvasFill {
-            mesh: Arc::new(FillMesh {
-                vertices: vec![corner(4.0, 4.0), corner(24.0, 4.0), corner(4.0, 24.0)],
-                indices: vec![0, 1, 2],
-                bounds: [4.0, 4.0, 20.0, 20.0],
-            }),
+            mesh: Arc::new(FillMesh::new(
+                &[[4.0, 4.0], [24.0, 4.0], [4.0, 24.0]],
+                &[0, 1, 2],
+                [4.0, 4.0, 20.0, 20.0],
+            )),
             color: WHITE,
             gradient: None,
             transform: Transform {

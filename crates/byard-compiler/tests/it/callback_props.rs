@@ -57,24 +57,6 @@ fn boot(src: &str) -> (Interpreter, RenderFrame) {
     (interp, frame)
 }
 
-/// The committed visual example, with the kit its `byard.toml` depends on.
-const CALLBACKS: &str = "crates/byard-cli/examples/callbacks";
-
-/// [`boot`] for the committed example: the project as `byard dev` loads it,
-/// lowered and drawn once at 400 by 400.
-fn boot_example() -> (Interpreter, RenderFrame) {
-    let (mut interp, tree) = crate::example::start(CALLBACKS);
-    assert!(
-        interp.errors().is_empty(),
-        "lowering errors: {:?}",
-        interp.errors()
-    );
-    interp.tick();
-    let mut frame = RenderFrame::new();
-    interp.render(&tree, &mut frame, 400.0, 400.0);
-    (interp, frame)
-}
-
 /// The centre of the first registered `Tap` handler's rect.
 fn tap_center(interp: &Interpreter) -> (f32, f32) {
     let r = interp
@@ -266,74 +248,38 @@ View Inner(on_tap: Fn() = {}) {
     assert_eq!(interp.peek(count), Value::Int(1));
 }
 
-/// End-to-end guard on the committed visual example: it renders without any
-/// diagnostic, registers a tap handler per `ActionButton` (four in `Main`, two
-/// inside `Stepper` and three tags), and every one of those taps forwards to a caller
-/// block that mutates `count`, proving the reusable wrappers really drive the
-/// caller's state on screen.
+/// A state block that reads a parameter of its view is resolved when it is
+/// drawn (RFC-0019 §2): the pointer over a wrapped button tints it with the
+/// colour that caller gave.
 #[test]
-fn visual_example_forwards_every_button() {
-    let (mut interp, _frame) = boot_example();
-    let count = sig(&interp, "count");
-    assert_eq!(interp.peek(count), Value::Int(0));
-
-    // Six ActionButton instances, plus one per tag of the `TagList` ⇒ nine tap
-    // handlers.
-    let taps: Vec<(f32, f32)> = interp
-        .router
-        .handler_rects()
-        .iter()
-        .filter(|(_, k, _)| matches!(k, RouterEventKind::Tap))
-        .map(|(_, _, r)| (r.x + r.w / 2.0, r.y + r.h / 2.0))
-        .collect();
-    assert_eq!(taps.len(), 9, "one tap handler per ActionButton instance");
-
-    // Every button's action is live: tapping each one changes `count` (each
-    // block differs, so the exact value isn't asserted, only that the caller
-    // state moved off its initial 0 through a forwarded callback).
-    let mut moved = false;
-    for t in &taps {
-        interp.dispatch_events(&[ev(EventKind::Tap, *t)]);
-        interp.tick();
-        if interp.peek(count) != Value::Int(0) {
-            moved = true;
-        }
-        // Reset between buttons so each is exercised from a known state.
-        interp.write_var(count, Value::Int(0));
-        interp.tick();
-    }
-    assert!(
-        moved,
-        "at least one wrapper forwarded its tap to the caller"
-    );
+fn a_hover_colour_that_is_a_parameter_tints_the_button() {
+    let src = "
+View App() {
+    Tinted(accent: 0x112233, over: 0x445566)
 }
-
-/// The wrappers' `on hover` style state re-tints the button from its `accent`
-/// to its `hover` colour, both param-driven, so this also proves a
-/// param-dependent style resolves at render time (RFC-0019 §2 env snapshot).
-/// Moving the pointer onto a button must change at least one rendered fill.
-#[test]
-fn visual_example_hover_tints_a_button() {
-    let (mut interp, tree) = crate::example::start(CALLBACKS);
+View Tinted(accent: Color, over: Color) {
+    Box #[width: 120, height: 120, bg: accent, tap => {}] {
+        on hover { bg: over }
+    }
+}
+";
+    let parsed = parse(src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    interp.load_views(&parsed.views);
+    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
+    let tree = interp.lower_view(&parsed.views[0], &known);
     interp.tick();
-
-    // Base render: capture every solid fill colour.
-    let mut base = RenderFrame::new();
-    interp.render(&tree, &mut base, 800.0, 700.0);
-    let base_colors: Vec<[f32; 4]> = base.instances().iter().map(|b| b.color).collect();
-
-    // Hover the first button (a pointer move sets the engine's live hover state).
+    let draw = |interp: &mut Interpreter| -> Vec<[f32; 4]> {
+        let mut frame = RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 400.0);
+        frame.instances().iter().map(|b| b.color).collect()
+    };
+    let base = draw(&mut interp);
     let center = tap_center(&interp);
     interp.dispatch_events(&[ev(EventKind::PointerMove, center)]);
     interp.tick();
-    let mut hovered = RenderFrame::new();
-    interp.render(&tree, &mut hovered, 800.0, 700.0);
-    let hover_colors: Vec<[f32; 4]> = hovered.instances().iter().map(|b| b.color).collect();
-
-    assert_ne!(
-        base_colors, hover_colors,
-        "hovering a button must apply its `on hover` tint (accent → hover colour)"
-    );
+    assert_ne!(base, draw(&mut interp));
 }
 
 // ── diagnostics (RFC-0019 §4) ────────────────────────────────────────────

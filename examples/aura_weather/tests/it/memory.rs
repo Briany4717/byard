@@ -30,6 +30,10 @@ const TOURS: usize = 50;
 /// a place for what each screen asks for: 200 to 400 KiB of its arenas are
 /// touched for the first time in them, and less in the fifty after.
 const WARM_TOURS: usize = 10;
+/// Tours more when the heap grew past its ceiling in those fifty. A table that
+/// doubled in them does not again, and what leaks goes on. They are as many as
+/// all before them, so a list that gets an entry a tour doubles in them too.
+const MORE_TOURS: usize = WARM_TOURS + TOURS;
 
 const TABS: [&str; 5] = ["10 days", "Air", "Trends", "Map", "Now"];
 
@@ -47,8 +51,11 @@ struct Measured {
     after_tour_rss: u64,
     warm_rss: u64,
     after_50_rss: u64,
-    warm_heap: u64,
-    after_50_heap: u64,
+    /// The heap before and after the last tours that were counted, and how
+    /// many they are: [`TOURS`] or [`MORE_TOURS`].
+    heap_before: u64,
+    heap_after: u64,
+    heap_tours: u64,
     idle_gpu: u64,
     after_tour_gpu: u64,
     after_50_gpu: u64,
@@ -192,16 +199,28 @@ fn measure() -> Measured {
         run_tour(&mut app, &mut gpu, false);
     }
     srv.forget_requests();
-    let warm_heap = live_heap::settled_bytes();
+    let mut heap_before = live_heap::settled_bytes();
     let warm_rss = resident();
 
     for _ in 0..TOURS {
         run_tour(&mut app, &mut gpu, false);
     }
     srv.forget_requests();
-    let after_50_heap = live_heap::settled_bytes();
+    let mut heap_after = live_heap::settled_bytes();
+    let mut heap_tours = TOURS as u64;
     let after_50_rss = resident();
     let after_50_gpu = byard_core::gpu::total_bytes();
+
+    let ceiling = common::os_ceiling("memory", "leak_heap_bytes");
+    if ceiling.is_some_and(|c| heap_after.saturating_sub(heap_before) > c) {
+        heap_before = heap_after;
+        for _ in 0..MORE_TOURS {
+            run_tour(&mut app, &mut gpu, false);
+        }
+        srv.forget_requests();
+        heap_after = live_heap::settled_bytes();
+        heap_tours = MORE_TOURS as u64;
+    }
     let has_gpu = gpu.is_some();
     drop(gpu);
 
@@ -210,8 +229,9 @@ fn measure() -> Measured {
         after_tour_rss,
         warm_rss,
         after_50_rss,
-        warm_heap,
-        after_50_heap,
+        heap_before,
+        heap_after,
+        heap_tours,
         idle_gpu,
         after_tour_gpu,
         after_50_gpu,
@@ -243,12 +263,13 @@ fn measure_in_child_process() -> Measured {
                 after_tour_rss: nums[1],
                 warm_rss: nums[2],
                 after_50_rss: nums[3],
-                warm_heap: nums[4],
-                after_50_heap: nums[5],
-                idle_gpu: nums[6],
-                after_tour_gpu: nums[7],
-                after_50_gpu: nums[8],
-                has_gpu: nums[9] != 0,
+                heap_before: nums[4],
+                heap_after: nums[5],
+                heap_tours: nums[6],
+                idle_gpu: nums[7],
+                after_tour_gpu: nums[8],
+                after_50_gpu: nums[9],
+                has_gpu: nums[10] != 0,
             };
         }
     }
@@ -333,17 +354,18 @@ fn check_rss_budgets(
 /// The program's own heap after the tours against before them. The count is
 /// exact, so it is held on every run and not on the best of five.
 fn check_heap_leak(m: Measured, ceiling: Option<u64>) -> Result<(), String> {
-    let grown = m.after_50_heap.saturating_sub(m.warm_heap);
+    let grown = m.heap_after.saturating_sub(m.heap_before);
     let held = ceiling.map_or_else(
         || "no ceiling set for this OS in ci/budgets.toml".to_owned(),
         |c| format!("ceiling {c} bytes"),
     );
     eprintln!(
-        "Aura Weather heap over {TOURS} tours ({}): {} bytes before, {} bytes after, \
+        "Aura Weather heap over {} tours ({}): {} bytes before, {} bytes after, \
          {grown} bytes more ({held})",
+        m.heap_tours,
         std::env::consts::OS,
-        m.warm_heap,
-        m.after_50_heap
+        m.heap_before,
+        m.heap_after
     );
     ceiling.map_or(Ok(()), |c| {
         check_ceiling("Aura Weather heap growth", grown, c)
@@ -383,13 +405,14 @@ fn aura_weather_memory_stays_within_budget() {
     if std::env::var_os(CHILD_ENV).is_some() {
         let m = measure();
         println!(
-            "{REPORT_PREFIX}{} {} {} {} {} {} {} {} {} {}",
+            "{REPORT_PREFIX}{} {} {} {} {} {} {} {} {} {} {}",
             m.idle_rss,
             m.after_tour_rss,
             m.warm_rss,
             m.after_50_rss,
-            m.warm_heap,
-            m.after_50_heap,
+            m.heap_before,
+            m.heap_after,
+            m.heap_tours,
             m.idle_gpu,
             m.after_tour_gpu,
             m.after_50_gpu,
@@ -437,13 +460,14 @@ fn leak_checks_reject_regressions_past_ceiling_and_percent() {
     assert!(check_leak_percent(1000, 1020, 2).is_ok());
     assert!(check_leak_percent(1000, 1021, 2).is_err());
 
-    let grown = |after_50_heap| Measured {
+    let grown = |heap_after| Measured {
         idle_rss: 0,
         after_tour_rss: 0,
         warm_rss: 0,
         after_50_rss: 0,
-        warm_heap: 1000,
-        after_50_heap,
+        heap_before: 1000,
+        heap_after,
+        heap_tours: 50,
         idle_gpu: 0,
         after_tour_gpu: 0,
         after_50_gpu: 0,

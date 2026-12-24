@@ -1,10 +1,10 @@
-//! RFC-0083's bar, which has no Rust in it: the `desk_bar` example checks and
-//! runs from its scene on any system, and with the services of the system it
+//! RFC-0083's bar, which has no Rust in it: with the services of the system it
 //! follows its configuration, survives a bad one and answers other programs.
+//! `examples` runs its scenarios, where the desktop is played.
 
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
@@ -22,30 +22,6 @@ fn example() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/desk_bar")
 }
 
-fn byard(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_byard-cli"))
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn said(output: &Output) -> String {
-    let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
-    said.push_str(&String::from_utf8_lossy(&output.stderr));
-    said
-}
-
-#[test]
-fn it_checks_and_its_scenarios_pass_with_the_desktop_played() {
-    let dir = example();
-    let dir = dir.to_str().unwrap();
-    let checked = byard(&["check", dir]);
-    assert!(checked.status.success(), "{}", said(&checked));
-    let tested = byard(&["test", dir]);
-    assert!(tested.status.success(), "{}", said(&tested));
-    assert!(said(&tested).contains("4 passed; 0 failed"));
-}
-
 /// The example's own view with the services of this system, and no window.
 struct Bar {
     dir: PathBuf,
@@ -55,6 +31,7 @@ struct Bar {
     relay: Relay,
     started: Instant,
     shown: Vec<String>,
+    height: f32,
 }
 
 impl Bar {
@@ -99,6 +76,7 @@ impl Bar {
             relay,
             started: Instant::now(),
             shown: Vec::new(),
+            height: 0.0,
         }
     }
 
@@ -108,9 +86,19 @@ impl Bar {
 
     /// Runs the bar until what it shows is as `wanted`.
     fn until(&mut self, wanted: impl Fn(&[String]) -> bool) {
+        self.run_until(|bar| wanted(&bar.shown));
+    }
+
+    /// Runs the bar until it is as `wanted`.
+    fn run_until(&mut self, wanted: impl Fn(&Self) -> bool) {
         let limit = Instant::now() + PATIENCE;
-        while !wanted(&self.shown) {
-            assert!(Instant::now() < limit, "it shows {:?}", self.shown);
+        while !wanted(self) {
+            assert!(
+                Instant::now() < limit,
+                "it is {} high and shows {:?}",
+                self.height,
+                self.shown
+            );
             match self.relay.try_recv_io_result() {
                 Some(answer) => {
                     let _ = self.interp.apply_io_results(vec![answer]);
@@ -129,10 +117,14 @@ impl Bar {
         let relay = &self.relay;
         self.interp
             .render_surfaces(&self.tree, &mut || relay.acquire_recycled(), &mut drawn);
-        // What a compositor does: a panel is told its size when it opens.
+        // What a compositor does: a panel is told its size when it opens and
+        // when it asks for another.
         for change in self.interp.take_surface_changes() {
-            if let SurfaceChange::Create { id, .. } = change {
-                self.interp.set_surface_size(id, (1280.0, 44.0));
+            if let SurfaceChange::Create { id, spec } | SurfaceChange::Configure { id, spec } =
+                change
+            {
+                self.height = spec.size.1;
+                self.interp.set_surface_size(id, (1280.0, self.height));
             }
         }
         // A surface with nothing new is not drawn.
@@ -201,7 +193,8 @@ fn another_program_puts_its_words_on_the_bar_and_gets_an_answer() {
 #[test]
 fn what_it_keeps_is_heard_as_any_other_change() {
     let mut bar = Bar::new("state");
-    bar.until(|shown| shows(shown, "+"));
+    let tall = |bar: &Bar, height: f32| (bar.height - height).abs() < 0.5;
+    bar.run_until(|bar| tall(bar, 44.0) && shows(&bar.shown, "Hello from the bar"));
     bar.save("state.json", r#"{ "tall": true }"#);
-    bar.until(|shown| shows(shown, "-"));
+    bar.run_until(|bar| tall(bar, 64.0));
 }

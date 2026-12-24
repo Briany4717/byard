@@ -1,76 +1,194 @@
-// A modal dialog: the scrim over the page, and a field that works inside it.
+// A modal dialog that is the button that opened it. One spring takes its size, its
+// place and its corners from one to the other, and back.
 //
-// Draw it (from the repo root, no window):
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/modal_dialog \
-//     --size 600x400 -o modal.png
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/modal_dialog \
-//     --size 600x400 --tap 300,190 --type hello --a11y modal.txt -o typed.png
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/modal_dialog
 //
-// What to verify:
-//   1. The page behind the dialog is dimmed by the scrim; the dialog is not.
-//   2. The note field's long placeholder stops at the field's right edge.
-//   3. Tapping the field (or the dialog's padding, or its title) keeps the
-//      dialog open; typing goes into the field. `modal.txt` reads open=true
-//      text=hello.
-//   4. Only a tap outside the dialog, on the scrim, runs `dismiss`.
+// What to look for:
+//   1. Press Ship. The button grows into the dialog, what is behind it blurs, and
+//      the keyboard's focus goes inside: it is an `Overlay`, so Tab stays in it.
+//   2. Not yet, Escape or a press outside closes it into the button, and focus goes
+//      back there. Do it half way: it turns round from where it is.
+//   3. Once closed there is nothing left of it. The panel says so itself, when it
+//      has come back to the size of the button (`on measure`).
 use kit as k
 
 View Main() {
     inject Theme as t
-    var open = true
-    var text = ""
+    var open = false
+    var grown = false
+    var leaving = false
+    var shipped = false
+    // The page and the button, as laid out: where the dialog comes from.
+    var page_w: Float = 0.0
+    var page_h: Float = 0.0
+    var ship_w: Float = 0.0
 
-    let field = style {
-        bg: t.paper000, color: t.ink100, typo: t.bodyMd, radius: t.radius0, p: (horizontal: 12)
-        border: t.line200, border_width: 1.5, indicator: none
-        on focused { border: t.ink100 }
-    }
-    let order = style {
-        bg: t.paper000,
-        radius: t.radius0,
-        p: (12, 16),
-        gap: 2,
-        border: t.line100,
-        border_width: 1
+    let close = () => {
+        grown = false
+        leaving = true
     }
 
-    k.Page(title: "Modal dialog", name: "modal_dialog") {
-        Column #[grow: 1, p: 32, gap: 8] {
-            Text("open={open} text={text}") #[typo: t.monoSm, color: t.ink200]
-            Column #[..order] {
-                Text("Order 1042") #[typo: t.labelLg, color: t.ink100]
-                Text("2 items, packed") #[typo: t.bodySm, color: t.ink200]
+    k.Example(
+        title: "Modal dialog",
+        lead: "The button opens into the dialog, and the dialog closes into it.",
+        light: 4,
+    ) {
+        Column #[gap: 8, grow: 1, align_self: stretch] as page {
+            on measure => {
+                page_w = it.w
+                page_h = it.h
             }
-            Column #[..order] {
-                Text("Order 1043") #[typo: t.labelLg, color: t.ink100]
-                Text("1 item, waiting for stock") #[typo: t.bodySm, color: t.ink200]
+            Order(name: "Order 1042", note: shipped ? "2 items, on the way" : "2 items, packed") {
+                Box #[opacity: open ? 0.0 : 1.0] {
+                    on measure => { ship_w = it.w }
+                    k.Action("Ship", look: "main", on_tap: { open = true })
+                }
             }
-            when open {
-                Overlay #[dismiss => { open = false }] {
-                    Column #[
-                        anchor: center,
-                        bg: t.paper000,
-                        radius: t.radius0,
-                        border: t.ink100,
-                        border_width: 1.5,
-                        p: 24,
-                        gap: 16,
-                        width: 300,
-                    ] {
-                        Text("Ship order") #[typo: t.headlineSm, color: t.ink100]
-                        TextField #[
-                            bind: text,
-                            width: 252,
-                            height: 44,
-                            ..field,
-                            placeholder: "Order number, delivery, reason",
+            Order(name: "Order 1043", note: "1 item, waiting") {}
+        }
+        when open {
+            Opening(on_drawn: {
+                grown = true
+                leaving = false
+            })
+            Overlay #[scrim: 0x00000000, dismiss => close()] {
+                // Over the stage and not the window: the page and its margins.
+                Box #[
+                    anchor_to: page,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -page_h - 22.0,
+                ] {
+                    ZStack #[align: center, justify: center] {
+                        // What is behind, out of focus.
+                        Box #[
+                            width: page_w + 44.0,
+                            height: page_h + 44.0,
+                            radius: 28,
+                            blur: grown ? 14.0 : 0.0 with t.springBecome,
+                            backdrop_tint: (t.dark ? 0x05070A : 0xFFFFFF).alpha(
+                                (grown ? 0.42 : 0.0) with t.springBecome
+                            ),
+                            blur_saturation: 1.5,
+                            tap => close(),
                         ]
-                        Row #[justify: end] {
-                            k.Button(label: "Ship", primary: true, on_tap: { open = false })
-                        }
+                        ShipDialog(
+                            grown: grown,
+                            leaving: leaving,
+                            from_w: ship_w,
+                            from_x: page_w / 2.0 - 14.0 - ship_w / 2.0,
+                            from_y: 36.0 - page_h / 2.0,
+                            on_close: ship => {
+                                shipped = shipped || ship
+                                close()
+                            },
+                            on_gone: { open = false },
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+// The dialog is drawn once as the button before it grows, or there would be
+// nothing to grow from.
+View Opening(on_drawn: Fn()) {
+    after 1ms => on_drawn()
+}
+
+View Order(name: Str, note: Str, content) {
+    inject Theme as t
+
+    Row #[
+        height: 72,
+        p: (0, 14, 0, 26),
+        radius: 36,
+        bg: t.paper200,
+        align: center,
+        justify: between,
+        hand_light: true,
+    ] {
+        Column {
+            Text(name) #[typo: t.labelLg, color: t.ink100]
+            Text(note) #[typo: t.bodySm, color: t.ink200]
+        }
+        content
+    }
+}
+
+// The button and the dialog, in one piece of glass. The one spring says how far along
+// it is; an opacity that starts below 0 or ends above 1 comes in, or goes, during
+// a part of the way, so the two texts are never read together.
+View ShipDialog(
+    grown: Bool,
+    leaving: Bool,
+    from_w: Float,
+    from_x: Float,
+    from_y: Float,
+    on_close: Fn(Bool),
+    on_gone: Fn(),
+) {
+    inject Theme as t
+    inject k.Lamp as l
+
+    ZStack #[
+        width: grown ? 304.0 : from_w with t.springBecome,
+        height: grown ? 180.0 : 44.0 with t.springBecome,
+        radius: grown ? 36 : 22 with t.springBecome,
+        translate: (grown ? 0.0 : from_x, grown ? 0.0 : from_y) with t.springBecome,
+        bg: grown ? t.paper000 : l.main with t.springBecome,
+        light: l.pure,
+        light_look: clear,
+        light_rest: grown ? 0.0 : 0.55 with t.springBecome,
+        shrink: 0,
+        a11y_role: dialog,
+        a11y_label: "Ship order 1042",
+    ] {
+        on measure => { if leaving && it.w < from_w + 0.5 { on_gone() } }
+        Layer(grown: grown, from_w: from_w) {
+            Text("Ship") #[
+                typo: t.action,
+                color: t.ink100,
+                wrap: false,
+                a11y_hidden: true,
+                opacity: grown ? -1.97 : 1.06 with t.springBecome,
+            ]
+        }
+        Layer(grown: grown, from_w: from_w) {
+            Column #[
+                width: 304,
+                height: 180,
+                p: (24, 14, 14, 14),
+                gap: 6,
+                shrink: 0,
+                origin: center,
+                opacity: grown ? 1.64 : -0.64 with t.springBecome,
+                scale: grown ? 1.0 : from_w / 304.0 with t.springBecome,
+            ] {
+                Text("Ship order 1042") #[typo: t.headlineSm, color: t.ink100, m: (0, 12)]
+                Text("The buyer gets a message with the tracking number.")
+                    #[typo: t.lead, color: t.ink200, m: (0, 12)]
+                Row #[gap: 8, mt: 16] {
+                    k.Action("Not yet", look: "quiet", wide: true, on_tap: { on_close(false) })
+                    k.Action("Ship it", look: "main", wide: true, on_tap: { on_close(true) })
+                }
+            }
+        }
+    }
+}
+
+// As big as the panel is right now, with what it holds in the middle.
+View Layer(grown: Bool, from_w: Float, content) {
+    inject Theme as t
+
+    Row #[
+        width: grown ? 304.0 : from_w with t.springBecome,
+        height: grown ? 180.0 : 44.0 with t.springBecome,
+        align: center,
+        justify: center,
+    ] {
+        content
     }
 }

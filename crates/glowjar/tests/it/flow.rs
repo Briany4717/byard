@@ -5,13 +5,12 @@
 //! enters, events given a handler, the code strip, and a file that stops
 //! parsing.
 
-use std::path::Path;
-
 use glowjar::canvas::code::code_lines;
 use glowjar::canvas::inspector::Input;
 use glowjar::canvas::pick;
 
 use crate::canvas::{inventory_copy, texts, wait};
+use crate::common::inventory;
 use crate::properties::bench;
 
 /// The reasons RFC-0078 §3 gives an element that cannot be edited.
@@ -292,10 +291,7 @@ fn add_handler_writes_an_empty_handler_where_the_editor_opens() {
 
 #[test]
 fn the_code_strip_lists_products_declarations() {
-    let text = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inventory/src/products.byd"),
-    )
-    .unwrap();
+    let text = std::fs::read_to_string(inventory().join("src/products.byd")).unwrap();
     let lines = code_lines(&text).unwrap();
     let of = |kind: &str| lines.iter().filter(|l| l.kind == kind).count();
     assert!(

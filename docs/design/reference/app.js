@@ -235,19 +235,19 @@
     ["Dialog", "304 wide, radius 36: the button's plus 14 of padding", "Blurs what is behind by 14 px, saturation 1.5", "The button becomes it on one spring: 175 / 0.84"],
   ];
   $("#sizes tbody").innerHTML = SIZES.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("");
-  const YES = "light-dark(#0b6e42,#4be38a)", PART = "light-dark(#855000,#ffc45c)", NO = "light-dark(#b32a1b,#ff8a7d)";
+  const YES = "light-dark(#0b6e42,#4be38a)";
   const GAPS = [
-    [NO, "Missing", "An edge that is light", "A border with a ramp: almost white on the two corners that face the light, faint between them. Today a border has one flat colour."],
-    [NO, "Missing", "Light inwards", "Glass and every lit control have it. The engine's shadows only go outwards."],
-    [NO, "Missing", "Light that follows the pointer", "The engine reports the movement, but no material receives it."],
-    [NO, "Missing", "A press that runs round the edge", "The ink there is today is a circle of one colour growing inside. It does not reach the edge or break into five."],
-    [NO, "Missing", "Aurora", "A field whose edge drifts and whose colour travels. A gradient has three colours, and a shader of one's own needs an app with Rust."],
-    [NO, "Missing", "The halo of an outline", "The loader and the ring glow along their stroke. A Canvas shape gives no light around it."],
-    [NO, "Missing", "From button to dialog", "An element born where another one is. The RFCs put it off; the size and position springs it needs do exist."],
-    [NO, "Missing", "Reduced motion", "The engine does not read the system's setting. The design respects it."],
-    [PART, "Partly", "Five lights in one gradient", "The conic one and the ramp along a stroke exist, with three colours."],
-    [PART, "Partly", "Frosted glass", "Blur and tint are there. It cannot follow a shape that is changing, as the dialog's does."],
-    [PART, "Partly", "A shape with its own light", "The morph is there. The lit edge is not."],
+    [YES, "Ready", "An edge that is light", "light: almost white on the two corners that face the light, faint between them, or gathered at a point."],
+    [YES, "Ready", "Light inwards", "Part of light, for glass and every lit control."],
+    [YES, "Ready", "Light that follows the pointer", "hand_light: five colours on the edge near the pointer and round what has the focus."],
+    [YES, "Ready", "A press that runs round the edge", "hand_light: it starts where the finger is and goes round in 820 ms."],
+    [YES, "Ready", "Aurora", "aurora: a field whose edge drifts and whose colour travels while something works."],
+    [YES, "Ready", "The halo of an outline", "halo on a Canvas shape, for the loader and the ring."],
+    [YES, "Ready", "From button to dialog", "One spring over the place, the size and the corners. The modal_dialog example has it."],
+    [YES, "Ready", "Reduced motion", "The engine follows the system's setting, and nothing travels."],
+    [YES, "Ready", "Five lights in one gradient", "Up to eight stops, in every kind and along a stroke."],
+    [YES, "Ready", "Frosted glass", "Blur, tint and saturation, and it follows a shape that is changing."],
+    [YES, "Ready", "A shape with its own light", "A morph, its ramps and its halo move as one."],
     [YES, "Ready", "Halos", "Several coloured shadows on one element, moved by springs."],
     [YES, "Ready", "Springs, colour and scheme", "Corners, colour, scale and position. Light and dark cross-fade."],
     [YES, "Ready", "Type", "Mona Sans, with its weight and width axes."],

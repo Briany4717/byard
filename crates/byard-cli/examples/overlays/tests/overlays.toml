@@ -1,0 +1,73 @@
+# The overlays example.
+[[test]]
+name = "a menu opens under its button, and its submenu with the arrows"
+view = "Menus"
+size = "344x480"
+steps = [
+    { tap = 'Button "File"' },
+    { wait = 400 },
+    { expect = ['MenuItem "Copy"', 'MenuItem "Paste"'], not = ['MenuItem "By mail"'] },
+    { key = "Down" },
+    { key = "Right" },
+    { wait = 400 },
+    { expect = ['MenuItem "By mail"'] },
+    { tap = 'MenuItem "In a chat"' },
+    { wait = 600 },
+]
+expect = ["Last: In a chat"]
+not = ['MenuItem "Copy"', 'MenuItem "By mail"']
+
+[[test]]
+name = "Escape closes the menu and picks nothing"
+view = "Menus"
+size = "344x480"
+steps = [{ tap = 'Button "File"' }, { wait = 400 }, { key = "Escape" }, { wait = 600 }]
+expect = ["Last: Nothing yet"]
+not = ['MenuItem "Copy"']
+
+[[test]]
+name = "the results follow what is written, and picking one fills the field"
+view = "Results"
+size = "344x560"
+steps = [
+    { key = "Tab" },
+    { type = "bu" },
+    { wait = 400 },
+    { expect = ['MenuItem "Bucharest"', 'MenuItem "Budapest"'], not = ['MenuItem "Bari"'] },
+    { tap = 'MenuItem "Budapest"' },
+    { wait = 600 },
+]
+expect = ['TextInput "From" description "It opens downward" = "Budapest"']
+not = ['MenuItem "Budapest"']
+
+[[test]]
+name = "a dialog has the focus, and Escape gives it back"
+view = "Dialogs"
+size = "344x480"
+steps = [
+    { tap = 'Button "Discard one"' },
+    { wait = 600 },
+    { expect = ['Dialog "Discard this draft?"'] },
+    { key = "Escape" },
+    { wait = 600 },
+    { expect = ["3 drafts"], not = ['Dialog "Discard this draft?"'] },
+    { tap = 'Button "Discard one"' },
+    { wait = 600 },
+    { tap = 'Button "Discard"' },
+    { wait = 600 },
+]
+expect = ["2 drafts"]
+not = ['Dialog "Discard this draft?"']
+
+[[test]]
+name = "what was saved comes and goes"
+view = "Dialogs"
+size = "344x480"
+steps = [
+    { tap = 'Button "Save"' },
+    { wait = 600 },
+    { expect = ['Group "Saved"'] },
+    { tap = 'Button "Take it away"' },
+    { wait = 1200 },
+]
+not = ['Group "Saved"']

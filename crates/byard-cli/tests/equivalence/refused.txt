@@ -65,6 +65,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/drawing.md#drawing
     docs/guide/src/drawing.md#fills-and-fades
     docs/guide/src/drawing.md#fills-and-fades-2
+    docs/guide/src/drawing.md#fills-and-fades-3
     docs/guide/src/drawing.md#paths
     docs/guide/src/drawing.md#shapes-that-change-into-each-other
     docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
@@ -117,7 +118,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/rust-platform-views.md#using-it
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Window`
-    crates/byard-cli/examples/custom_titlebar
     docs/guide/src/windows.md#a-window-for-every-item
     docs/guide/src/windows.md#several-windows
     docs/guide/src/windows.md#the-title-bar
@@ -143,81 +143,19 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `inject`
     crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/anchored_overlay
-    crates/byard-cli/examples/aot_atlas
-    crates/byard-cli/examples/area_chart
-    crates/byard-cli/examples/bindable_params
-    crates/byard-cli/examples/callbacks
-    crates/byard-cli/examples/canvas_shapes
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/collapse_header
-    crates/byard-cli/examples/colour_motion
-    crates/byard-cli/examples/component_layout
-    crates/byard-cli/examples/composed_controls
-    crates/byard-cli/examples/composed_slider
-    crates/byard-cli/examples/composing_components
-    crates/byard-cli/examples/context_and_optional
-    crates/byard-cli/examples/corner_smoothing
-    crates/byard-cli/examples/data_ops
     crates/byard-cli/examples/desk_bar
-    crates/byard-cli/examples/error_overlay
-    crates/byard-cli/examples/font_families
-    crates/byard-cli/examples/frosted_glass
-    crates/byard-cli/examples/gradient_kinds
-    crates/byard-cli/examples/grid
-    crates/byard-cli/examples/group_opacity
-    crates/byard-cli/examples/hot_reload_icon
-    crates/byard-cli/examples/icon_font
-    crates/byard-cli/examples/identity
-    crates/byard-cli/examples/incremental
-    crates/byard-cli/examples/interaction_styles
-    crates/byard-cli/examples/keyboard_focus
+    crates/byard-cli/examples/dev_loop
     crates/byard-cli/examples/launcher
-    crates/byard-cli/examples/layout_and_text
-    crates/byard-cli/examples/layout_motion
-    crates/byard-cli/examples/list_animations
-    crates/byard-cli/examples/looping_animations
     crates/byard-cli/examples/modal_dialog
-    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/my_example
     crates/byard-cli/examples/notifications
-    crates/byard-cli/examples/number_input
-    crates/byard-cli/examples/on_change
-    crates/byard-cli/examples/organic_fusion
-    crates/byard-cli/examples/overlays_and_motion
-    crates/byard-cli/examples/package_theme/app
-    crates/byard-cli/examples/path_in_clip
-    crates/byard-cli/examples/persistent_todo
-    crates/byard-cli/examples/profiling
-    crates/byard-cli/examples/radio_button
-    crates/byard-cli/examples/responsive
-    crates/byard-cli/examples/reusable_field
-    crates/byard-cli/examples/ripple
-    crates/byard-cli/examples/scroll_snap
-    crates/byard-cli/examples/scrollview
-    crates/byard-cli/examples/seed_image
-    crates/byard-cli/examples/seed_scheme
-    crates/byard-cli/examples/self_measurement
+    crates/byard-cli/examples/packages/app
+    crates/byard-cli/examples/performance
     crates/byard-cli/examples/shadows
     crates/byard-cli/examples/shape_morph
-    crates/byard-cli/examples/shell_check
-    crates/byard-cli/examples/shell_demo
-    crates/byard-cli/examples/simple_bar
-    crates/byard-cli/examples/style_states
-    crates/byard-cli/examples/tab_tearoff
-    crates/byard-cli/examples/table_layout
-    crates/byard-cli/examples/text_editing
-    crates/byard-cli/examples/text_input
-    crates/byard-cli/examples/text_methods
-    crates/byard-cli/examples/text_wrap
-    crates/byard-cli/examples/theme
-    crates/byard-cli/examples/timers
+    crates/byard-cli/examples/shell
     crates/byard-cli/examples/todo
-    crates/byard-cli/examples/transform_stack
-    crates/byard-cli/examples/two_windows
-    crates/byard-cli/examples/typography
-    crates/byard-cli/examples/view_animations
-    crates/byard-cli/examples/window_and_roles
-    crates/byard-cli/examples/zstack
+    crates/byard-cli/examples/windows
     docs/guide/src/desktop.md#one-state-for-every-screen
     docs/guide/src/language-reference.md#stores
     docs/guide/src/language-reference.md#stores-2
@@ -236,8 +174,21 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     examples/web_shell
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `k`
-    crates/byard-cli/examples/clip_mask
-    crates/byard-cli/examples/keyed_list
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/colour
+    crates/byard-cli/examples/components
+    crates/byard-cli/examples/controls
+    crates/byard-cli/examples/data
+    crates/byard-cli/examples/drawing
+    crates/byard-cli/examples/forms
+    crates/byard-cli/examples/layout
+    crates/byard-cli/examples/motion
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/overlays
+    crates/byard-cli/examples/scrolling
+    crates/byard-cli/examples/surfaces
+    crates/byard-cli/examples/text
+    crates/byard-cli/examples/theme
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
     docs/guide/src/events-and-actions.md#events-of-a-view
@@ -331,6 +282,7 @@ unknown native binding: `tag`
     docs/guide/src/learn/byld.md#step-2-state
 
 unknown native binding: `window`
+    docs/guide/src/motion.md#someone-who-asked-for-less-motion
     docs/guide/src/styling.md#the-window-as-a-value
 
 unsupported helper signature: `total`
@@ -439,8 +391,10 @@ unsupported native property: `align`
     docs/guide/src/learn/building.md#values-down-actions-up
     docs/guide/src/styling.md#aligning-text
 
+unsupported native property: `aurora`
+    docs/guide/src/styling.md#light-while-something-works
+
 unsupported native property: `bg`
-    crates/byard-cli/examples/builtin_names/app
     docs/guide/src/accessibility.md#accessibility
     docs/guide/src/controls.md#button
     docs/guide/src/events-and-actions.md#events-and-actions
@@ -468,6 +422,10 @@ unsupported native property: `fuse`
 
 unsupported native property: `gradient`
     docs/guide/src/styling.md#gradients
+    docs/guide/src/styling.md#gradients-2
+
+unsupported native property: `light`
+    docs/guide/src/styling.md#an-edge-of-light
 
 unsupported native property: `max_lines`
     docs/guide/src/layout.md#grow-1-takes-the-room-left-in-its-row-after-its-own-size-as-a-box-does-so
@@ -494,7 +452,6 @@ unsupported native property: `tap`
     docs/guide/src/motion.md#colours-and-gradients-2
 
 unsupported native property: `weight`
-    crates/byard-cli/examples/workspace/app
     docs/guide/src/layout.md#layout
     docs/guide/src/styling.md#text
 

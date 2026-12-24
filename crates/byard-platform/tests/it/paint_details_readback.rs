@@ -17,7 +17,7 @@
 
 use byard_core::BoxInstance;
 use byard_core::encoder::EncoderSubsystem;
-use byard_core::frame::{DecoratedBox, Gradient, RenderFrame, Transform, Viewport};
+use byard_core::frame::{DecoratedBox, Gradient, RenderFrame, Stops, Transform, Viewport};
 use std::sync::Arc;
 
 const LOGICAL_W: f32 = 240.0;
@@ -210,10 +210,11 @@ fn shimmer_frame(offset: Option<f32>) -> RenderFrame {
         opacity: 1.0,
         gradient: offset.map(|offset| Gradient {
             angle: 0.0, // left → right
-            from: [1.0, 1.0, 1.0, 0.0],
-            mid: [1.0, 1.0, 1.0, 0.9],
-            to: [1.0, 1.0, 1.0, 0.0],
-            mid_pos: 0.5,
+            stops: Stops::even(&[
+                [1.0, 1.0, 1.0, 0.0],
+                [1.0, 1.0, 1.0, 0.9],
+                [1.0, 1.0, 1.0, 0.0],
+            ]),
             offset,
             ..Gradient::two_stop(0.0, [0.0; 4], [0.0; 4])
         }),

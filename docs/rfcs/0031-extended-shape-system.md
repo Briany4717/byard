@@ -209,6 +209,7 @@ ngon(n: 6, r: 20, corner: 4, inner: 0.8, rotate: 15deg)
 | `r` | circumradius |
 | `corner` | corner rounding radius |
 | `inner` | inner-radius ratio; `1.0` (default) is a convex polygon, below `1.0` produces a star/scallop |
+| `notch` | rounding radius of the inner corners; `0` (default) leaves them sharp |
 | `rotate` | rotation of the shape's own axis |
 
 `inner: 0.8` with `n: 8` is a scallop; `inner: 0.4` with `n: 5` is a burst;

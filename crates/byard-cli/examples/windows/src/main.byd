@@ -1,0 +1,146 @@
+// One program, several windows, one state.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/windows
+//
+// What to look for:
+//   1. The bar at the top is the app's own: `titlebar: .hidden` draws under where
+//      the system's was and leaves its buttons, `window.safe_insets` keeps clear of
+//      them, and `drag_region: true` moves the window by the empty part. The tabs in
+//      it still take their presses.
+//   2. Drag a tab out and let go. `drag_end(e)` says that it was outside and where,
+//      and the tab gets a window there. Dragging out again opens another.
+//   3. "Overview" is a `Window` in a `when`: it is open while that is true, and its
+//      `close =>` says it no longer is. A window with none ends the program.
+//   4. Every window reads the same `tabs`, so a press in any of them is seen in all.
+//
+// With no screen, `byard shot … --surface overview -o overview.png` draws one
+// window, by the name `as` gives it, and `byard test` finds an element on whichever
+// it is.
+use kit as k
+
+type Tab = { id: Int, name: Str, count: Int }
+type Torn = { id: Int, tab: Int, x: Float, y: Float }
+
+View Main() {
+    inject Theme as t
+    var tabs: List<Tab> = [{ id: 0, name: "Docs", count: 0 }, { id: 1, name: "News", count: 0 }]
+    var open = 0
+    var torn: List<Torn> = []
+    var next = 0
+    var overview = false
+
+    let press = (id: Int) => {
+        tabs = tabs.map(tab => tab.id == id ? { ..tab, count: tab.count + 1 } : tab)
+    }
+
+    Window #[
+        title: "Windows",
+        titlebar: .hidden,
+        titlebar_buttons_offset: (0, 9),
+        width: 720,
+        height: 405,
+    ] as main {
+        Column #[grow: 1, bg: t.paper000] {
+            Row #[
+                drag_region: true,
+                height: 56,
+                gap: 6,
+                align: center,
+                p: (left: window.safe_insets.left + 12, right: window.safe_insets.right + 12),
+            ] {
+                for tab in tabs key tab.id {
+                    Handle(
+                        name: tab.name,
+                        on: tab.id == open,
+                        on_tap: { open = tab.id },
+                        on_out: (x, y) => {
+                            torn = torn.push({ id: next, tab: tab.id, x: x, y: y })
+                            next += 1
+                        },
+                    )
+                }
+                k.Chip("+", said: "New tab", on_tap: {
+                    tabs = tabs.push({ id: tabs.len, name: "Tab {tabs.len + 1}", count: 0 })
+                })
+            }
+            Page(tab: tabs[open], on_press: { press(open) }) {
+                k.Action(overview ? "Hide the overview" : "Overview", on_tap: {
+                    overview = !overview
+                })
+            }
+        }
+    }
+
+    when overview {
+        Window #[
+            title: "Overview",
+            width: 300,
+            height: 260,
+            close => overview = false,
+        ] as overview_window {
+            Column #[grow: 1, bg: t.paper000, p: 28, gap: 10] {
+                Text("Overview") #[typo: t.headlineSm, color: t.ink100]
+                for tab in tabs key tab.id {
+                    Text("{tab.name}: {tab.count}") #[typo: t.lead, color: t.ink200]
+                }
+                Text("{window.width} px wide") #[typo: t.note, color: t.ink300]
+            }
+        }
+    }
+
+    for one in torn key one.id {
+        Window #[
+            title: tabs[one.tab].name,
+            width: 340,
+            height: 260,
+            position: (one.x, one.y),
+            close => torn = torn.filter(other => other.id != one.id),
+        ] {
+            Page(tab: tabs[one.tab], on_press: { press(one.tab) })
+        }
+    }
+}
+
+private View Page(tab: Tab, on_press: Fn(), content: Slot = none) {
+    inject Theme as t
+
+    k.Light {
+        Column #[grow: 1, bg: t.paper000, p: 28, gap: 14] {
+            Text(tab.name) #[typo: t.displayMd, color: t.ink100]
+            Text(tab.count == 1 ? "Pressed once" : "Pressed {tab.count} times") #[
+                typo: t.lead,
+                color: t.ink200,
+            ]
+            Spacer
+            Row #[gap: 10] {
+                k.Action("Press", look: "lit", on_tap: on_press)
+                when content != none { content }
+            }
+        }
+    }
+}
+
+// A tab. What is dragged says so with `drag_out`, and inside the window it is only
+// a drag, which could put the tabs in another order.
+private View Handle(name: Str, on: Bool, on_tap: Fn(), on_out: Fn(Float, Float)) {
+    inject Theme as t
+
+    Box #[
+        height: 36,
+        p: (0, 16),
+        radius: 18,
+        align: center,
+        justify: center,
+        bg: on ? t.lit1 : t.paper200 with t.springPress,
+        hand_light: true,
+        a11y_role: tab,
+        a11y_label: name,
+        a11y_selected: on,
+        tap => on_tap(),
+        drag_out: { kind: .text, value: name },
+        drag_end(e) => { if e.outside { on_out(e.screen.x, e.screen.y) } },
+    ] {
+        Text(name) #[typo: t.chip, color: t.ink100, wrap: false]
+    }
+}

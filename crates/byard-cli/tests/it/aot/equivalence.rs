@@ -68,7 +68,7 @@ fn from_root(path: &Path) -> String {
 
 /// An example that is no program by itself: the package it depends on is
 /// fetched from a server its reader starts.
-const NEEDS_A_SERVER: &str = "crates/byard-cli/examples/package_theme/app_http";
+const NEEDS_A_SERVER: &str = "crates/byard-cli/examples/packages/over_http";
 
 /// The projects under `dir`, each once, and the files in none.
 fn examples_under(dir: &Path, out: &mut Vec<Entry>) {

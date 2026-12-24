@@ -783,7 +783,7 @@ pub(crate) async fn build_pipeline_with_cache(
             "{}
 {}",
             super::clip_block(),
-            include_str!("texture_sampler.wgsl")
+            super::wgsl::wgsl!("texture_sampler.wgsl")
         ))),
     });
 

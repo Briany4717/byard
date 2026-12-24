@@ -1,0 +1,21 @@
+# The todo example.
+[[test]]
+name = "a task is written, done and taken away"
+steps = [
+    { tap = 'TextInput "New task"' },
+    { type = "Call home" },
+    { key = "Enter" },
+    { wait = 600 },
+    { expect = ['CheckBox "Call home" [focusable]', 'TextInput "New task" = ""'] },
+    { tap = 'CheckBox "Call home"' },
+    { expect = ['CheckBox "Call home" [focusable focused checked]'] },
+    { tap = 'Button "Remove Buy coffee"' },
+    { wait = 1500 },
+]
+expect = ['CheckBox "Call home"', 'CheckBox "Water the plants"']
+not = ["Buy coffee"]
+
+[[test]]
+name = "nothing written adds nothing"
+steps = [{ tap = 'Button "Add"' }, { wait = 600 }]
+not = ['CheckBox ""']

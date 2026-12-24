@@ -8,25 +8,27 @@ type GeoReply = { results: List<Place>? }
 // What the app kept of the last place chosen. Nothing, the first time.
 type SavedPlace = { name: Str?, latitude: Float?, longitude: Float? }
 
-// Aura Weather: the app shell. A top bar with Byard's firefly, a search
-// field, five screens in a tab host and a tab bar, dressed in the examples'
-// kit. Each screen lives in its own file beside this one.
+// Aura Weather: the app shell. A bar with the search field and the five screens,
+// and the open screen under it. Each screen lives in its own file beside this one.
 //
 // Run it (from the repo root):
 //   cargo run -p aura-weather
 //
 // What to look for:
-//   1. The firefly and the app's name in the top bar, over a hairline.
-//   2. Type at least two letters in the search field: the places found hang
+//   1. Type at least two letters in the search field: the places found hang
 //      from the field, as wide as it is. Pick one and every screen asks again.
-//   3. The tab bar switches the screens; the open tab is solid ink.
-//   4. Switch the system between light and dark: paper and ink swap, and the
-//      map turns to its night colours.
+//   2. The five screens are in one piece, and its light travels to the one you
+//      open.
+//   3. On Air the light is the reading's own: green when the air is fine, amber
+//      and then coral when it is not.
+//   4. Switch between light and dark at the end of the bar: the map turns to its
+//      night colours too.
 
 View Main() {
     inject Theme as t
     inject Http as http
     inject Store as store
+    let tabs = ["forecast", "outlook", "air", "trends", "map"]
     var tab = "forecast"
     // The place every screen reports on. Search changes it, and each screen
     // asks again when it does. The last one chosen is kept between runs.
@@ -93,141 +95,58 @@ View Main() {
         open = false
     }
 
-    // A tab is a quiet label on paper; the open one is solid ink.
-    let tabButton = style { radius: t.radius1, p: (vertical: 8, horizontal: 14), typo: t.labelMd }
+    k.Shell(title: "Aura Weather", bar: {
+        Row #[grow: 1, min_width: 0, max_width: 300] as searchField {
+            k.PillField(bind text: query, placeholder: "Search for a city") #[grow: 1]
+        }
+        Spacer
+        k.Selector(
+            names: ["Now", "10 days", "Air", "Trends", "Map"],
+            picked: tabs.indexOf(tab),
+            label: "Screen",
+            on_pick: |i| { tab = tabs[i] },
+        ) #[width: 480]
 
-    Column #[bg: t.paper100, grow: 1] {
-        Column {
-            Row #[height: 56, p: (0, 24), gap: 12, align: center] {
-                Box #[a11y_hidden: true] {
-                    k.Mark(size: 24.0)
+        // The results hang from the field: under it, as wide as it is, and above
+        // it when there is no room below. A press anywhere else closes them.
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: searchField,
+                    anchor_edge: below,
+                    anchor_gap: 6,
+                    width: match(searchField),
+                    dismiss => open = false,
+                ] {
+                    k.Sheet(under: true) {
+                        when found.len == 0 {
+                            Text(searching ? "Looking for {query}" : "No place by that name") #[
+                                typo: t.lead,
+                                color: t.ink200,
+                                p: (9, 14),
+                            ]
+                        }
+                        for hit in found {
+                            k.Entry(
+                                hit.name,
+                                note: hit.country ?? "",
+                                under: true,
+                                on_tap: { choose(hit.name, hit.latitude, hit.longitude) },
+                            )
+                        }
+                    }
                 }
-                Text("Aura Weather") #[
-                    typo: t.headlineSm,
-                    color: t.ink100,
-                    grow: 1,
-                    a11y_role: heading,
-                ]
             }
-            Box #[height: 1, bg: t.line100, align_self: stretch] {}
         }
-        Row #[p: (top: 16, horizontal: 24)] {
-            TextField #[
-                bind: query,
-                placeholder: "Search for a city",
-                grow: 1,
-                height: 44,
-                bg: t.paper000,
-                border: t.line200,
-                border_width: 1.5,
-                radius: t.radius0,
-                p: (horizontal: 18),
-                typo: t.bodyMd,
-                color: t.ink100,
-            ] as searchField
-        }
-        NavHost(active: tab) #[grow: 1, transition: fade] {
+    }) {
+        // To the window's edges, so the light round a card is not cut off beside
+        // it: a screen is drawn inside its host. Each has the margin back.
+        NavHost(active: tab) #[grow: 1, transition: fade, m: -16] {
             tab "forecast" { ForecastScreen(place: place, lat: lat, lon: lon) }
             tab "outlook" { OutlookScreen(place: place, lat: lat, lon: lon) }
             tab "air" { AirScreen(place: place, lat: lat, lon: lon) }
             tab "trends" { TrendsScreen(place: place, lat: lat, lon: lon) }
             tab "map" { MapScreen(place: place, lat: lat, lon: lon) }
         }
-        Box #[height: 1, bg: t.line100, align_self: stretch] {}
-        Row #[bg: t.paper100, p: (vertical: 10, horizontal: 12), gap: 4, align: center] {
-            Button("Now") #[
-                ..tabButton,
-                selected: tab == "forecast",
-                bg: tab == "forecast" ? t.ink100 : t.paper100,
-                color: tab == "forecast" ? t.paper100 : t.ink200,
-            ]
-                => tab = "forecast"
-            Button("10 days") #[
-                ..tabButton,
-                selected: tab == "outlook",
-                bg: tab == "outlook" ? t.ink100 : t.paper100,
-                color: tab == "outlook" ? t.paper100 : t.ink200,
-            ]
-                => tab = "outlook"
-            Button("Air") #[
-                ..tabButton,
-                selected: tab == "air",
-                bg: tab == "air" ? t.ink100 : t.paper100,
-                color: tab == "air" ? t.paper100 : t.ink200,
-            ]
-                => tab = "air"
-            Button("Trends") #[
-                ..tabButton,
-                selected: tab == "trends",
-                bg: tab == "trends" ? t.ink100 : t.paper100,
-                color: tab == "trends" ? t.paper100 : t.ink200,
-            ]
-                => tab = "trends"
-            Button("Map") #[
-                ..tabButton,
-                selected: tab == "map",
-                bg: tab == "map" ? t.ink100 : t.paper100,
-                color: tab == "map" ? t.paper100 : t.ink200,
-            ]
-                => tab = "map"
-        }
-    }
-
-    // The results hang from the field: under it, as wide as it is, and above
-    // it when there is no room below. A press anywhere else closes them.
-    when open {
-        Overlay #[modal: false] {
-            Column #[
-                anchor_to: searchField,
-                anchor_edge: below,
-                anchor_gap: 6,
-                width: match(searchField),
-                bg: t.paper000,
-                border: t.line200,
-                border_width: 1.5,
-                radius: t.radius0,
-                p: 6,
-                dismiss => open = false,
-            ] {
-                when searching && found.len == 0 {
-                    Text("Looking for {query}") #[
-                        typo: t.bodySm,
-                        color: t.ink200,
-                        p: (vertical: 10, horizontal: 12),
-                    ]
-                }
-                when !searching && found.len == 0 {
-                    Text("No place by that name") #[
-                        typo: t.bodySm,
-                        color: t.ink200,
-                        p: (vertical: 10, horizontal: 12),
-                    ]
-                }
-                for hit in found {
-                    Column #[
-                        p: (vertical: 8, horizontal: 12),
-                        radius: t.radius1,
-                        gap: 2,
-                        tap => choose(hit.name, hit.latitude, hit.longitude),
-                    ] {
-                        on hover { bg: t.paper200 }
-                        Text(hit.name) #[typo: t.bodyMd, color: t.ink100]
-                        Text(hit.country ?? "") #[typo: t.bodySm, color: t.ink200]
-                    }
-                }
-            }
-        }
-    }
-}
-
-// A screen's frame: the padding and the heading every screen shares.
-View Screen(title: Str, subtitle: Str, content) {
-    inject Theme as t
-    Column #[p: (horizontal: 24, vertical: 24), gap: 16, grow: 1] {
-        Column #[gap: 2] {
-            Text(title) #[typo: t.headlineMd, color: t.ink100, a11y_role: heading]
-            Text(subtitle) #[typo: t.bodySm, color: t.ink200]
-        }
-        content
     }
 }

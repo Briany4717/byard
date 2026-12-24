@@ -121,6 +121,7 @@ fn line(x: f32, y: f32, size: f32, family: &Arc<str>) -> TextLine {
         weight: 600,
         family: Some(Arc::clone(family)),
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 1.0, 1.0, 1.0],
         dirty: true,
     }

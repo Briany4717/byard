@@ -61,6 +61,7 @@ mod inspect_state;
 mod instance;
 mod kept_state;
 mod layout;
+mod light;
 mod measure;
 mod menus;
 mod navigation;
@@ -516,6 +517,10 @@ pub enum RenderNode {
         /// Index into the interpreter's effect slots.
         index: usize,
     },
+    /// The state of the views lowered in a branch, a row or a screen, which
+    /// goes with it: the last node of what was lowered there, when there is any.
+    /// Like [`Effect`](Self::Effect) it has no pixels.
+    Owned(Box<retire::Owned>),
     /// A `NavStack`/`NavHost` (RFC-0026): a stack container whose live children
     /// are the screens its navigation state selects. Unlike `When`/`For` this is
     /// a *concrete* node, it lays out as one container so the two screens alive
@@ -532,7 +537,7 @@ pub enum RenderNode {
 
 impl RenderNode {
     /// The view instance this node was lowered inside, `0` for the nodes that
-    /// are not drawn (`When`, `For`, `Effect`, `Nav`).
+    /// are not drawn (`When`, `For`, `Effect`, `Owned`, `Nav`).
     pub(crate) const fn inst(&self) -> u32 {
         match self {
             Self::Box { inst, .. }
@@ -544,7 +549,11 @@ impl RenderNode {
             | Self::Vector { inst, .. }
             | Self::Canvas { inst, .. }
             | Self::Overlay { inst, .. } => *inst,
-            Self::When { .. } | Self::For { .. } | Self::Effect { .. } | Self::Nav { .. } => 0,
+            Self::When { .. }
+            | Self::For { .. }
+            | Self::Effect { .. }
+            | Self::Owned(_)
+            | Self::Nav { .. } => 0,
         }
     }
 }
@@ -689,8 +698,10 @@ pub struct Interpreter {
     next_target: u32,
     errors: Vec<CompileError>,
     /// `var` name → its `Signal`, so a hot-reload can preserve state by
-    /// rebinding instead of re-initializing (RFC-0004 §11).
-    var_sigs: std::collections::HashMap<Symbol, SignalId>,
+    /// rebinding instead of re-initializing (RFC-0004 §11), and the instance it
+    /// was declared in: the root's (`0`) is not replaced by the one a view it
+    /// calls gives the same name.
+    var_sigs: std::collections::HashMap<Symbol, (SignalId, u32)>,
     /// The `var`s a reactive-compatible reload kept, until the root is
     /// lowered again. Lowering evaluates the view's declarations, and a kept
     /// `var` must keep its signal there too, or the state the reload kept is
@@ -873,6 +884,15 @@ pub struct Interpreter {
     /// What the screens, branches and rows retired since the last frame settled
     /// own, released once the effects have run (see `retire`).
     retired: retire::Retired,
+    /// What the views lowered in the screen, branch or row being lowered have
+    /// made for themselves so far. `None` while the root is.
+    owning: Option<retire::Owned>,
+    /// Whether any screen, branch or row has had a `var` in it, so that one
+    /// that goes away has to be asked for state.
+    subtree_state: bool,
+    /// The entries of `fn_table` whose view has gone, each with the frame it
+    /// went on (see `retire`).
+    resting_fns: std::collections::VecDeque<(u64, crate::interp::env::AstId)>,
     /// The scopes the last frame's painting opened: the arguments of the `fn`s
     /// its handlers call, lowered again every frame. Alive until the next frame
     /// replaces the handlers.
@@ -941,6 +961,11 @@ pub struct Interpreter {
     /// whose element no longer renders simply stops being emitted and ages
     /// out the same way, hot-reload safe with no extra bookkeeping.
     ripples: Vec<ActiveRipple>,
+    /// The elements whose edge answers the pointer or a press right now
+    /// (`hand_light`), by element identity, which is the same in every surface.
+    hand_lights: std::collections::HashMap<u32, light::HandLight>,
+    /// The elements whose `aurora` is up or going out, by the same identity.
+    auroras: std::collections::HashMap<u32, light::Aurora>,
     /// The last press gesture `(elem, press time)` that already spawned its
     /// ripple, the rising-edge latch. A single global slot suffices because
     /// there is one pointer, hence at most one in-flight press (E4): a hold
@@ -1099,6 +1124,8 @@ pub struct Interpreter {
     /// Set by a `ZStack` while it builds one of its children and taken by that
     /// child's layout, so only a direct child knows it is stacked (RFC-0059).
     stacked: layout::Stacked,
+    /// Where the child of a `Grid` that was just laid out asked to be placed.
+    grid_place: Option<byard_core::atlas::GridItemPlacement>,
     /// The user-view call path the lowering walk is inside right now, stamped
     /// on every node it creates (`RenderNode::inst`). `0` at the root.
     cur_inst: u32,
@@ -1423,6 +1450,12 @@ pub struct Interpreter {
     /// program that reads `window.safe_insets` for the first time after a
     /// resize still sees the current answer.
     safe_insets_value: byard_core::SafeInsets,
+    /// Whether the person asked the system for less motion: nothing moves then,
+    /// see [`moves`](Self::moves).
+    reduced_motion: bool,
+    /// The signal behind `window.reduced_motion`, `None` until a program reads
+    /// it. One for every window: the setting is the system's.
+    reduced_motion_signal: Option<SignalId>,
     /// Where each `Window` is written, by source span: its view and its place
     /// among that view's windows (RFC-0068 §2, identity). Rebuilt by
     /// `load_views`, so a reload reads the new program's.
@@ -1865,10 +1898,8 @@ impl Interpreter {
         }
         if let Some(first) = views.first() {
             for decl in first.helpers.iter() {
-                let id = super::env::AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
                 let params = decl.params.iter().map(|p| p.name.clone()).collect();
-                self.fn_table
-                    .push((params, decl.body.clone(), FnOrigin::Function));
+                let id = self.keep_fn((params, decl.body.clone(), FnOrigin::Function));
                 self.fn_types
                     .insert(id.0, decl.params.iter().map(|p| p.ty.clone()).collect());
                 if let Some(ret) = &decl.ret {
@@ -2218,7 +2249,7 @@ impl Interpreter {
             Member::Var { name, init, ty, .. } => {
                 // A `var` the last reload kept is the signal it already has.
                 if self.kept_vars.remove(name) {
-                    if let Some(&sig) = self.var_sigs.get(name) {
+                    if let Some(&(sig, _)) = self.var_sigs.get(name) {
                         self.env.push(name.clone(), Value::Signal(sig));
                         return;
                     }
@@ -2226,7 +2257,7 @@ impl Interpreter {
                 // An instance's, when instance state is kept.
                 if let Some(sig) = self.kept_take(name) {
                     self.env.push(name.clone(), Value::Signal(sig));
-                    self.var_sigs.insert(name.clone(), sig);
+                    self.note_var(name, sig);
                     self.kept_note(name, sig);
                     return;
                 }
@@ -2335,15 +2366,31 @@ impl Interpreter {
         }
         let sig = self.ctx.create_signal(initial);
         self.ctx.watch_signal(sig);
-        self.env.push(name.clone(), Value::Signal(sig));
-        self.var_sigs.insert(name, sig);
+        self.note_var(&name, sig);
+        self.env.push(name, Value::Signal(sig));
         sig
+    }
+
+    /// Notes that `sig` is the `var` `name` of the instance being lowered, and
+    /// belongs to the branch, row or screen that is.
+    fn note_var(&mut self, name: &Symbol, sig: SignalId) {
+        if let Some(owning) = &mut self.owning {
+            owning.vars.push(sig);
+        }
+        let inst = self.cur_inst;
+        if let Some(known) = self.var_sigs.get_mut(name) {
+            if inst == 0 || known.1 != 0 {
+                *known = (sig, inst);
+            }
+        } else {
+            self.var_sigs.insert(name.clone(), (sig, inst));
+        }
     }
 
     /// The `Signal` backing the `var` named `name`, if any.
     #[must_use]
     pub fn var_signal(&self, name: &Symbol) -> Option<SignalId> {
-        self.var_sigs.get(name).copied()
+        self.var_sigs.get(name).map(|&(sig, _)| sig)
     }
 
     /// Writes a value to a `Signal` (a controller result or test driver), running
@@ -2417,6 +2464,8 @@ impl Interpreter {
         self.faults.clear();
         self.faults.follow(&mut self.ctx);
         self.reloads += 1;
+        self.cur_inst = 0;
+        self.owning = None;
         self.kept_reload(matches!(kind, ReloadKind::ReactiveCompatible));
         let old = std::mem::take(&mut self.var_sigs);
         self.env = Env::new();
@@ -2439,10 +2488,10 @@ impl Interpreter {
             match member {
                 Member::Var { name, init, ty, .. } => {
                     if matches!(kind, ReloadKind::ReactiveCompatible) {
-                        if let Some(&sig) = old.get(name) {
+                        if let Some(&(sig, 0)) = old.get(name) {
                             // Keep the live Signal (and its value).
                             self.env.push(name.clone(), Value::Signal(sig));
-                            self.var_sigs.insert(name.clone(), sig);
+                            self.var_sigs.insert(name.clone(), (sig, 0));
                             self.kept_vars.insert(name.clone());
                             continue;
                         }
@@ -2513,15 +2562,11 @@ impl Interpreter {
         types: Vec<Option<Type>>,
         body: &Expr,
     ) {
-        let id = crate::interp::env::AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
-        self.fn_table.push((
-            params,
-            body.clone(),
-            FnOrigin::Action {
-                inst: self.cur_inst,
-                row: self.anim_slot.row,
-            },
-        ));
+        let origin = FnOrigin::Action {
+            inst: self.cur_inst,
+            row: self.anim_slot.row,
+        };
+        let id = self.keep_fn((params, body.clone(), origin));
         self.fn_types.insert(id.0, types);
         self.env.push(name.clone(), Value::Fn(id));
     }
@@ -2676,7 +2721,11 @@ impl Interpreter {
         // layout built against last frame's viewport would lay out one width's
         // variant and paint another's.
         self.viewport = (width, height);
-        self.sync_window();
+        // Each of several surfaces has signals of its own, brought up to its
+        // size before any is drawn (`sync_surface_sizes`).
+        if shared.is_none() {
+            self.sync_window();
+        }
         // Every frame answers `needs_another_frame` for itself, including one
         // that returns before layout.
         self.measure_fired = false;
@@ -3278,8 +3327,9 @@ impl Interpreter {
         self.ctx.live_scope_count()
     }
 
-    /// How many reactive signals have been created. Signals are not recycled,
-    /// so unlike scopes this only ever grows.
+    /// How many reactive signals the interpreter has needed at once, at most. As
+    /// with scopes, a view that goes gives its own back and the next one reuses
+    /// them.
     #[must_use]
     pub fn signal_count(&self) -> usize {
         self.ctx.signal_count()
@@ -3341,6 +3391,7 @@ impl Interpreter {
         self.kept_begin_tree();
         // The root is outside every call, whatever the last lowering left.
         self.cur_inst = 0;
+        self.owning = None;
         self.ctx_chain = None;
         self.views = None;
         self.cut_views.clear();

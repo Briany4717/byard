@@ -1,0 +1,38 @@
+// Data: a list and what is worked out from it, rows that keep their place, what
+// stays after the app is closed, and the clock. All of it in byld, with no Rust.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/data
+// or draw one part alone:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/data --view Clock --now 2026-11-05T09:00:00 -o clock.png
+//
+// Each part is a view in a file of its own:
+//   basket.byd  records, `fn`, `map`, `filter`, `reduce`, `sortBy`, `find`
+//   rows.byd    `for … key`, so that a row takes its state with it
+//   kept.byd    `Store`, which is a file in the app's own folder
+//   clock.byd   `every`, `after` and `now()`
+//
+// `examples/todo` is an app made of these, and `examples/weather` asks the network.
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Data",
+        parts: ["Basket", "Rows", "Kept", "Clock"],
+        leads: ["Change one number and the rest follow.",
+            "Each counter goes with its name.",
+            "Close the window. It will be here.",
+            "It ticks while it is on the screen."],
+        bind part: part,
+        light: 3,
+    ) {
+        match part {
+            0 => { Basket() }
+            1 => { Rows() }
+            2 => { Kept() }
+            else => { Clock() }
+        }
+    }
+}

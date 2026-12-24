@@ -159,7 +159,7 @@ View Main() {
 
 The row is as tall as its lines. `wrap` can be a value, so a row can wrap only on a
 narrow window. `row_gap` without `wrap: true` is an error, since there are no lines to
-put space between, and only `Row` wraps. See `examples/layout_and_text`.
+put space between, and only `Row` wraps. See `crates/byard-cli/examples/layout`.
 
 ## Alignment
 
@@ -267,11 +267,11 @@ View Main() {
 ## ScrollView
 
 A `ScrollView` holds content larger than itself and scrolls it with the wheel, a
-trackpad or a drag. Give it a size, and its `offset` a `var` if you want to read
-or set where it is. A size is a `height` and `width`, or `grow` inside a parent
-that has room to give (a screen whose root says `grow: 1` does), or a parent's
-own size. A `ScrollView` that grows takes what its siblings leave, however long
-its content is:
+trackpad or a drag. It keeps where it is by itself: give its `offset` a `var` when you
+want to read it or set it. What it needs is a size: a `height` and `width`, `grow`
+inside a parent that has room to give (a screen whose root says `grow: 1` does), or a
+parent's own size. A `ScrollView` that grows takes what its siblings leave, however
+long its content is:
 
 ```byld
 View Main() {
@@ -290,11 +290,15 @@ View Main() {
 }
 ```
 
+`radius` rounds what it holds along with its `bg`.
+
 `offset: (x, y)` is two-way. Dragging writes the `var`, and writing the `var`
 moves the content. `axis` is `vertical` (the default), `horizontal` or `both`.
-Each axis is moved by the pointer when it is written as a `var`, in `offset: (x, y)`, in
-`offset: (y: y)` or on its own as `offset.y: y`. An axis written as any other value is
-where the program puts it.
+A strip (`axis: horizontal`) with `align_self: stretch` is as wide as its column,
+however long its content is.
+Each axis can be written on its own, in `offset: (y: y)` or as `offset.y: y`. The pointer
+moves an axis written as a `var`, and one `axis` names that `offset` leaves out. An axis
+written as any other value is where the program puts it.
 
 For a long list, add `windowed: true` and `row_height`. Byard lays out and
 paints the visible rows plus a few on either side. Every row must then be exactly `row_height` tall, margins included, because
@@ -314,7 +318,7 @@ instances. When filtering the list, reset the offset to return to the top.
 The keyboard reaches everything in a `ScrollView`, in view or not: Tab and Shift+Tab
 go through the controls in order, and the view scrolls to show the one that takes focus.
 An element that asks for focus, with `autofocus` or by writing `true` to the `var` bound to
-`focused:`, is shown the same way. Only the views whose `offset` names a `var` can be moved.
+`focused:`, is shown the same way.
 In a `windowed` list the rows near the view are the ones within reach, and moving to the last
 of them builds the next; Shift+Tab from the first control wraps to the last row built.
 
@@ -328,8 +332,7 @@ whatever the content below measures; the children of that header read the engine
 box, a `when` arm or a view you wrote, which may take `scroll_fraction` as an argument
 (`TopBar(fraction: scroll_fraction)`). `collapse_header` may be a value as well as `true`
 (`collapse_header: top != none`); when it is `false` nothing is pinned and `scroll_fraction`
-stays 0. The `scroll_snap` and `collapse_header` examples
-show each one working.
+stays 0. The `scrolling` example shows each one working.
 
 ## Overlay
 

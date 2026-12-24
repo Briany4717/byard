@@ -419,6 +419,7 @@ impl Interpreter {
                 weight: 500,
                 family: None,
                 variations: None,
+                spacing: byard_core::text::TypeSpacing::default(),
                 color: LABEL_TEXT,
                 align: byard_core::frame::TextAlign::Start,
                 max_lines: 1,

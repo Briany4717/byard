@@ -474,6 +474,8 @@ impl Interpreter {
             warned_paths: Vec::new(),
             span: el.span,
         });
+        // The history in a branch or a row goes with it, as a `var` does.
+        self.subtree_state |= self.owning.is_some();
         self.inspect_nav_pool(pool);
         RenderNode::Nav { pool, path }
     }
@@ -486,6 +488,7 @@ impl Interpreter {
         let mut dirtied = false;
         // The navigation value. Anything that is not a `Str` names no route, so
         // fall back to the first case, a `NavStack` always shows *something*.
+        self.ctx.compute_first(path);
         let target = match self.binding_value(path) {
             Some(Value::Str(s)) => s,
             _ => self.nav_pools[pool]
@@ -685,11 +688,11 @@ impl Interpreter {
         }
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.nav_pools[pool].ctx.clone());
         let outer_views = std::mem::replace(&mut self.views, self.nav_pools[pool].views.clone());
-        self.ctx.push_scope_tracker();
+        let outer_owning = self.begin_subtree();
         let inspect_path = self.inspect_enter_route(pool, route, path);
-        let nodes = self.lower_scope(&body, &known_refs);
+        let mut nodes = self.lower_scope(&body, &known_refs);
         self.inspect_restore(inspect_path);
-        let scopes = self.ctx.pop_scope_tracker();
+        let scopes = self.end_subtree(outer_owning, &mut nodes);
         if pushed {
             self.slot_stack.pop();
         }
@@ -776,7 +779,7 @@ impl Interpreter {
         self.nav_pools[pool].current = to;
         let transition = self.nav_pools[pool].transition;
         let first_mount = self.nav_pools[pool].live.is_empty();
-        if transition == NavTransition::None || !self.clock_set || first_mount || from == to {
+        if transition == NavTransition::None || !self.moves() || first_mount || from == to {
             self.nav_pools[pool].anim = None;
             self.complete_nav(pool, pop, !first_mount);
             return;

@@ -1,0 +1,50 @@
+// `value with curve` is all there is to it: when the value changes, what is drawn
+// goes there by the curve. A spring that is sent somewhere else keeps the speed it
+// had, so it never jumps.
+//
+// Each use of a view has motion of its own, inside a `Row`, behind a `when` or
+// behind another view. The third one can leave and come back: it starts where it is
+// told, and does not play again what it missed.
+use kit as k
+
+View Springs() {
+    inject Theme as t
+    var flipped = false
+    var shown = true
+
+    Column #[gap: 16, align_self: stretch] {
+        Grid #[columns: "1fr 1fr 1fr", gap: 12] {
+            Tile(round: flipped ? 14 : 48, light: t.light1, label: "First")
+            Tile(round: flipped ? 48 : 14, light: t.light2, label: "Second")
+            Framed(round: flipped ? 14 : 48, light: t.light3)
+        }
+        Grid #[columns: "1fr 1fr 1fr", gap: 12, height: 96] {
+            Tile(round: flipped ? 48 : 30, light: t.light4, label: "Fourth")
+            when shown {
+                Tile(round: flipped ? 14 : 48, light: t.light5, label: "Behind a when")
+            }
+        }
+        Row #[gap: 10, justify: center, mt: 8] {
+            k.Action("Flip", look: "lit", on_tap: { flipped = !flipped })
+            k.Action(shown ? "Hide one" : "Show it", on_tap: { shown = !shown })
+        }
+    }
+}
+
+private View Framed(round: Int, light: Color) {
+    Tile(round: round, light: light, label: "Behind another view")
+}
+
+private View Tile(round: Int, light: Color, label: Str) {
+    inject Theme as t
+
+    Box #[
+        height: 96,
+        align_self: stretch,
+        bg: light,
+        radius: round with t.springForm,
+        scale: round > 40 ? 0.94 : 1.0 with t.springForm,
+        a11y_role: image,
+        a11y_label: label,
+    ]
+}

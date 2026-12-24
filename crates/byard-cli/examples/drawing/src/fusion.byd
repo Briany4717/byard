@@ -1,0 +1,33 @@
+// `fuse: 20` on a `Canvas` melts its shapes together where they come within that
+// many pixels: a bridge grows before they touch, and their colours cross it. The
+// shapes stay as they were written, so each one can still move by itself.
+//
+// Only one of them gives the group its outline, and moving a canvas, turning it or
+// scaling it moves the whole. With `morph` in place of `fuse` the shapes are
+// steps of one: see `examples/shape_morph`.
+use kit as k
+
+View Fusion() {
+    inject Theme as t
+    var fuse = 0.6
+
+    let reach = fuse * 40.0
+
+    Column #[gap: 18, align: center, align_self: stretch] {
+        Canvas #[width: 320, height: 128, fuse: reach, a11y_hidden: true] {
+            circle(cx: 78, cy: 64, r: 40, fill: t.light1)
+            circle(cx: 162, cy: 64, r: 32, fill: t.light2)
+            circle(cx: 234, cy: 64, r: 25, fill: t.light3)
+        }
+        Canvas #[width: 320, height: 110, fuse: reach, a11y_hidden: true] {
+            circle(cx: 96, cy: 55, r: 34, fill: t.light5)
+            circle(cx: 236 with anim.easeInOut(2200ms, from: 128, repeat: infinite, reverse: true),
+                cy: 55, r: 22, fill: t.light4)
+        }
+        Canvas #[width: 320, height: 120, fuse: reach, a11y_hidden: true] {
+            ngon(cx: 120, cy: 60, r: 40, n: 6, corner: 10, fill: t.light2)
+            ngon(cx: 200, cy: 60, r: 38, n: 5, corner: 8, inner: 0.6, notch: 6, fill: t.light1)
+        }
+        k.Strip(bind value: fuse, label: "Fusion", said: "{reach:.0} pixels")
+    }
+}

@@ -13,7 +13,7 @@
   through an analytic SDF in the fragment shader — no stencil, no
   tessellation — which is the fast path this RFC's resolved question asks for.
   It is guarded in pixels (`clip_mask_readback.rs`) with a runnable example
-  (`examples/clip_mask`).
+  (`Clips` in `examples/surfaces`).
 
   Two corrections to what this document predicted about it:
 

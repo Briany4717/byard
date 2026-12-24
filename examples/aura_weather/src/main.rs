@@ -31,14 +31,16 @@
 //! cargo run --release -p aura-weather -- --shot map.png map --pan --trace pan.json
 //! ```
 
-/// Where each tab's button is in the tab bar, in logical pixels.
+/// Where the middle of each screen's name is in the bar, in logical pixels, and how
+/// far down the bar is.
 const TABS: [(&str, f32); 5] = [
-    ("now", 38.0),
-    ("days", 106.0),
-    ("air", 169.0),
-    ("trends", 231.0),
-    ("map", 296.0),
+    ("now", 776.0),
+    ("days", 872.0),
+    ("air", 968.0),
+    ("trends", 1064.0),
+    ("map", 1160.0),
 ];
+const BAR: f32 = 38.0;
 
 fn main() -> Result<(), byard::ByardError> {
     let mut app = aura_weather::app(aura_weather::TILE_SERVER);
@@ -62,14 +64,14 @@ fn main() -> Result<(), byard::ByardError> {
         // `--light` is given.
         let mut plan = byard::Shot::after(6000).system_dark(!flag("--light"));
         if let Some((_, x)) = TABS.iter().find(|(name, _)| *name == tab) {
-            plan = plan.tap(*x, 850.0);
+            plan = plan.tap(*x, BAR);
         }
         if flag("--pan") {
             // Across the map and back, a frame a step, once its tiles are in.
             plan = plan
                 .wait(4000)
-                .drag((300.0, 400.0), (100.0, 300.0), 60)
-                .drag((100.0, 300.0), (300.0, 400.0), 60);
+                .drag((800.0, 400.0), (600.0, 300.0), 60)
+                .drag((600.0, 300.0), (800.0, 400.0), 60);
         }
         if let Some(path) = value("--trace") {
             plan = plan.trace(path);

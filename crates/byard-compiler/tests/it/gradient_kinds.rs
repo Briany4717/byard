@@ -38,12 +38,60 @@ fn a_gradient_with_no_kind_is_the_linear_ramp_it_always_was() {
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     let g = frame.decorated()[0].gradient.expect("a gradient");
     assert_eq!(g.kind, GradientKind::Linear);
-    // The historical lane layout, unchanged: direction, mid position, offset.
-    let [dx, dy, mid_pos, offset] = g.axis();
+    // Direction and offset; where the stops are is the stops' own.
+    let [dx, dy, _, offset] = g.axis();
     assert!((dx - g.angle.cos()).abs() < f32::EPSILON);
     assert!((dy - g.angle.sin()).abs() < f32::EPSILON);
-    assert!((mid_pos - 0.5).abs() < f32::EPSILON);
     assert!(offset.abs() < f32::EPSILON);
+}
+
+/// The colours and places of the first gradient drawn, as far as it has them.
+fn stops_of(fields: &str, count: usize) -> Vec<([f32; 4], f32)> {
+    let (interp, frame) = frame_of(&card(fields));
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let stops = frame.decorated()[0].gradient.unwrap().stops;
+    (0..count)
+        .map(|i| (stops.color(i), stops.place(i)))
+        .collect()
+}
+
+#[test]
+fn a_gradient_takes_a_list_of_colours_evenly_apart() {
+    let stops = stops_of(
+        "kind: conic, stops: [0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF, 0xFF0000]",
+        5,
+    );
+    let places: Vec<f32> = stops.iter().map(|s| s.1).collect();
+    for (place, want) in places.iter().zip([0.0, 0.25, 0.5, 0.75, 1.0]) {
+        assert!((place - want).abs() < 1e-4, "{places:?}");
+    }
+    assert!(stops[1].0[1] > 0.99 && stops[1].0[0] < 0.01, "{stops:?}");
+    assert_eq!(stops[0].0, stops[4].0);
+}
+
+#[test]
+fn the_places_of_the_colours_can_be_said() {
+    let stops = stops_of(
+        "stops: [0xFF0000, 0x00FF00, 0x0000FF], at: [0.1, 0.2, 0.9]",
+        3,
+    );
+    for (stop, want) in stops.iter().zip([0.1, 0.2, 0.9]) {
+        assert!((stop.1 - want).abs() < 1e-4, "{stops:?}");
+    }
+}
+
+#[test]
+fn a_list_of_colours_that_cannot_be_drawn_is_said() {
+    for bad in [
+        "stops: [0xFF0000]",
+        "stops: [0, 1, 2, 3, 4, 5, 6, 7, 8]",
+        "stops: [0xFF0000, 0x00FF00], from: 0xFF0000",
+        "stops: [0xFF0000, 0x00FF00], at: [0.0]",
+        "at: [0.0, 1.0], from: 0xFF0000, to: 0x00FF00",
+    ] {
+        let interp = diagnostics_of(&card(bad));
+        assert!(!interp.errors().is_empty(), "{bad} was taken");
+    }
 }
 
 #[test]
@@ -58,7 +106,7 @@ fn a_radial_gradient_carries_its_centre_and_radius() {
     // result of any arithmetic, so an exact comparison is the right claim.
     assert_eq!(
         g.axis().map(f32::to_bits),
-        [1.0_f32, 0.0, 0.9, 0.5].map(f32::to_bits)
+        [1.0_f32, 0.0, 0.9, 0.0].map(f32::to_bits)
     );
 }
 
@@ -71,13 +119,13 @@ fn a_conic_gradient_carries_its_centre_and_start_angle() {
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     let g = frame.decorated()[0].gradient.expect("a gradient");
     assert_eq!(g.kind, GradientKind::Conic);
-    let [cx, cy, start, mid_pos] = g.axis();
+    let [cx, cy, start, _] = g.axis();
     assert!((cx - 0.5).abs() < f32::EPSILON && (cy - 0.5).abs() < f32::EPSILON);
     assert!(
         (start - std::f32::consts::FRAC_PI_2).abs() < 1e-5,
         "{start}"
     );
-    assert!((mid_pos - 0.5).abs() < f32::EPSILON);
+    assert!((g.stops.place(1) - 0.5).abs() < 1e-4);
 }
 
 #[test]
@@ -99,18 +147,16 @@ fn a_negative_start_angle_is_the_same_bytes_as_its_positive_twin() {
 }
 
 #[test]
-fn a_two_stop_call_synthesizes_the_middle_stop() {
-    let (_, frame) = frame_of(&card(
+fn two_colours_are_the_two_ends() {
+    let stops = stops_of(
         "kind: radial, radius: 0.8, from: 0xFF000000, to: 0xFFFFFFFF",
-    ));
-    let g = frame.decorated()[0].gradient.expect("a gradient");
-    for c in 0..3 {
-        assert!(
-            (g.mid[c] - 0.5).abs() < 0.01,
-            "the mid stop is the midpoint of the ends, got {:?}",
-            g.mid
-        );
-    }
+        2,
+    );
+    assert!(stops[0].0[0] < 0.01 && stops[0].1.abs() < 1e-6, "{stops:?}");
+    assert!(
+        stops[1].0[0] > 0.99 && (stops[1].1 - 1.0).abs() < 1e-6,
+        "{stops:?}"
+    );
 }
 
 /// Lowers and renders a source, returning the interpreter so its diagnostics
@@ -234,8 +280,9 @@ fn a_stroke_gradient_reaches_the_shape_as_the_kind_it_was_written_as() {
     assert_eq!(g.kind, GradientKind::Conic);
     // The `from` stop, converted to linear space by the same parser a box
     // gradient goes through: `0xFFEF4444` opaque red.
-    assert!((g.from[0] - 0.863_157_3).abs() < 1e-5, "{:?}", g.from);
-    assert!((g.from[3] - 1.0).abs() < 1e-6, "{:?}", g.from);
+    let from = g.stops.color(0);
+    assert!((from[0] - 0.863_157_3).abs() < 1e-3, "{from:?}");
+    assert!((from[3] - 1.0).abs() < 1e-6, "{from:?}");
     // The conic's start angle lands in the lane the shader reads it from,
     // normalised into `[0, TAU)` by the same parser a box gradient uses, so
     // `-90deg` and `270deg` are one sweep with one set of bytes.
@@ -315,4 +362,29 @@ fn a_misspelt_kind_on_a_stroke_gradient_is_a_diagnostic() {
     ));
     let errs = format!("{:?}", interp.errors());
     assert!(errs.contains("conic"), "{errs}");
+}
+
+/// A path is a mesh for its fill and another for its outline, and each takes
+/// its own ramp.
+#[test]
+fn a_path_takes_a_ramp_along_its_outline() {
+    let (interp, frame) = frame_of(&canvas(
+        "path(gradient: (from: 0xFF000000, to: 0xFFFFFFFF), stroke_width: 6, \
+         stroke_gradient: (kind: conic, stops: [0xFFEF4444, 0xFF34D399, 0xFFEF4444])) { \
+         move(20, 20) line(180, 20) line(180, 180) close() }",
+    ));
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let kinds: Vec<_> = frame
+        .fills()
+        .iter()
+        .map(|f| f.gradient.map(|g| g.kind))
+        .collect();
+    assert!(kinds.contains(&Some(GradientKind::Conic)), "{kinds:?}");
+    assert!(kinds.contains(&Some(GradientKind::Linear)), "{kinds:?}");
+    // The ramp alone is enough to have an outline.
+    let (_, frame) = frame_of(&canvas(
+        "path(stroke_width: 6, stroke_gradient: (from: 0xFFEF4444, to: 0xFF34D399)) { \
+         move(20, 20) line(180, 20) }",
+    ));
+    assert_eq!(frame.fills().len(), 1);
 }

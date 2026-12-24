@@ -27,12 +27,16 @@ const GRADIENT: &str = include_str!("../../src/encoder/gradient.wgsl");
 /// The shared clip block, prepended by every pipeline that can be clipped.
 const CLIP: &str = include_str!("../../src/encoder/clip.wgsl");
 
+/// The shared shadow block, for the boxes and their light.
+const SHADOW: &str = include_str!("../../src/encoder/shadow.wgsl");
+
 /// The sRGB write every colour-writing shader starts with (RFC-0060).
 fn transfer() -> &'static str {
     byard_core::color::wgsl_transfer()
 }
 
 /// Every pipeline shader, assembled the way its pipeline assembles it.
+#[allow(clippy::too_many_lines)] // one entry for each pipeline
 fn shaders() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -46,7 +50,7 @@ fn shaders() -> Vec<(&'static str, String)> {
         (
             "decorated_box",
             format!(
-                "{}\n{CLIP}\n{GRADIENT}\n{}",
+                "{}\n{CLIP}\n{GRADIENT}\n{SHADOW}\n{}",
                 transfer(),
                 include_str!("../../src/encoder/decorated_box.wgsl")
             ),
@@ -64,7 +68,7 @@ fn shaders() -> Vec<(&'static str, String)> {
         (
             "canvas_shape",
             format!(
-                "{}\n{CLIP}\n{GRADIENT}\n{}\n{}",
+                "{}\n{CLIP}\n{GRADIENT}\n{SHADOW}\n{}\n{}",
                 transfer(),
                 include_str!("../../src/encoder/canvas_records_buffer.wgsl"),
                 include_str!("../../src/encoder/canvas_shape.wgsl")
@@ -73,7 +77,7 @@ fn shaders() -> Vec<(&'static str, String)> {
         (
             "canvas_shape without storage buffers",
             format!(
-                "{}\n{CLIP}\n{GRADIENT}\n{}\n{}",
+                "{}\n{CLIP}\n{GRADIENT}\n{SHADOW}\n{}\n{}",
                 transfer(),
                 include_str!("../../src/encoder/canvas_records_texture.wgsl"),
                 include_str!("../../src/encoder/canvas_shape.wgsl")
@@ -102,6 +106,14 @@ fn shaders() -> Vec<(&'static str, String)> {
         (
             "clip_mask",
             include_str!("../../src/encoder/clip_mask.wgsl").to_string(),
+        ),
+        (
+            "light",
+            format!(
+                "{}\n{CLIP}\n{SHADOW}\n{}",
+                transfer(),
+                include_str!("../../src/encoder/light.wgsl")
+            ),
         ),
         (
             "ripple",

@@ -177,7 +177,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         services: desktop.services,
         stands_in: desktop.stands_in,
         system_bridge: None,
-        system_dark: None,
+        asked: Asked::default(),
         early: None,
         inspect_entry: Some(manifest.entry_from_root()),
         inspect_source_dir: manifest.source_dir(),
@@ -187,15 +187,13 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     run_app(app, &title, panels, host)
 }
 
-/// The window with the project's icon, if it names one: `byard dev` is the
+/// The window with the app's icon, the project's or Byard's: `byard dev` is the
 /// app's window too.
 fn with_project_icon(host: WinitHost, icon: Option<&Path>) -> WinitHost {
-    let Some(icon) = icon.and_then(|path| image::open(path).ok()) else {
-        return host;
-    };
-    let icon = icon.to_rgba8();
-    let (w, h) = icon.dimensions();
-    host.with_icon(icon.into_raw(), w, h)
+    match icon.and_then(|path| std::fs::read(path).ok()) {
+        Some(picture) => host.with_icon(picture),
+        None => host.with_icon(byard_project::icon::WINDOW),
+    }
 }
 
 /// Runs the dev runner's `app` on the backend this display server gives a
@@ -1149,6 +1147,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 0.42, 0.42, 1.0],
         dirty: true,
     });
@@ -1167,6 +1166,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: true,
         });
@@ -1186,6 +1186,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [0.6, 0.6, 0.6, 1.0],
             dirty: true,
         });
@@ -1203,6 +1204,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [0.55, 0.55, 0.58, 1.0],
         dirty: true,
     });
@@ -1231,6 +1233,25 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
 }
 
 // ── Platform host (winit integration) ────────────────────────────────────────
+
+/// What the person asked the system for, as the window last heard it.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    /// A dark appearance, or a light one. `None` until the system says.
+    dark: Option<bool>,
+    /// Less motion.
+    reduced_motion: bool,
+}
+
+impl Asked {
+    /// Starts a program with it.
+    fn tell(self, interp: &mut Interpreter) {
+        if let Some(dark) = self.dark {
+            interp.set_system_dark(dark);
+        }
+        interp.set_reduced_motion(self.reduced_motion);
+    }
+}
 
 struct App {
     engine: Option<Engine>,
@@ -1345,9 +1366,9 @@ struct App {
     /// panels, handed over by the window host before the program starts
     /// (RFC-0073 §5).
     system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
-    /// Whether the system is dark, when it has said so: the first frame is
-    /// drawn in it.
-    system_dark: Option<bool>,
+    /// The system's appearance and whether it moves less, which the first frame
+    /// is drawn in.
+    asked: Asked,
     /// The engine, from when its pool was first needed until it begins.
     early: Option<Engine>,
     /// The entry from the project's directory (`src/main.byd`), for the
@@ -1514,7 +1535,7 @@ impl App {
         let inspect_channel = engine.inspect_channel();
         self.start_inspect(&inspect_channel);
         let inspect_source_dir = self.inspect_source_dir.clone();
-        let system_dark = self.system_dark;
+        let asked = self.asked;
 
         engine.start_logic_from_view(move |_arena| {
             let (mut interp, tree, current_views) = if initial_views.is_empty() {
@@ -1527,9 +1548,7 @@ impl App {
                     interp.use_stand_in(who);
                 }
                 interp.set_theme(initial_theme);
-                if let Some(dark) = system_dark {
-                    interp.set_system_dark(dark);
-                }
+                asked.tell(&mut interp);
                 if multi {
                     interp.enable_surfaces();
                     interp.set_default_window_title(&title);
@@ -1552,9 +1571,7 @@ impl App {
                     interp.use_stand_in(who);
                 }
                 interp.set_theme(initial_theme);
-                if let Some(dark) = system_dark {
-                    interp.set_system_dark(dark);
-                }
+                asked.tell(&mut interp);
                 interp.load_views(&initial_views);
                 if multi {
                     interp.enable_surfaces();
@@ -2474,8 +2491,7 @@ impl PlatformHost for App {
         }
     }
 
-    fn follow_system_scheme(&mut self, work: byard_core::bridge::BoxFuture<'static, ()>) {
-        // Whatever the theme says now: an edit can have it follow the system.
+    fn follow_system_settings(&mut self, work: byard_core::bridge::BoxFuture<'static, ()>) {
         // When the pool cannot be made, making the engine again says why.
         if let Ok(engine) = Engine::without_surface() {
             engine.io_handle().spawn(work);
@@ -2483,8 +2499,23 @@ impl PlatformHost for App {
         }
     }
 
+    fn on_reduced_motion(&mut self, reduced: bool) {
+        if std::mem::replace(&mut self.asked.reduced_motion, reduced) == reduced {
+            return;
+        }
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface: byard_core::SurfaceId::MAIN,
+                kind: byard_core::platform::EventKind::ReducedMotion,
+                payload: Some(byard_core::platform::InputPayload::Bool(reduced)),
+                time_ms: now_ms(),
+                ..byard_core::platform::InputEvent::default()
+            });
+        }
+    }
+
     fn on_system_scheme(&mut self, dark: bool) {
-        self.system_dark = Some(dark);
+        self.asked.dark = Some(dark);
         if let Some(engine) = &self.engine {
             engine.push_input(byard_core::platform::InputEvent {
                 surface: byard_core::SurfaceId::MAIN,

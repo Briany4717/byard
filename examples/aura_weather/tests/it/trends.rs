@@ -1,9 +1,9 @@
 //! Weather Trends: the week's temperatures as a filled curve, drawn from the
-//! response by a `for` inside the path, on a canvas as wide as its card.
+//! response by a `for` inside the path, on a canvas as big as its card.
 
 use crate::common;
 
-use byard_core::frame::{CANVAS_SHAPE_LINE, CanvasFill};
+use byard_core::frame::{CANVAS_SHAPE_LINE, CanvasFill, Rect};
 use common::{App, Server};
 
 const FORECAST: &str = include_str!("../fixtures/forecast.json");
@@ -26,17 +26,24 @@ fn on_trends(week: &'static str) -> (App, Server) {
     (app, server)
 }
 
-/// The top bar: 56 px and its hairline. The firefly in it is filled paths of
-/// its own, so a fill of the chart is one that starts below it.
-const BAR: f32 = 57.0;
+/// Where the bar ends. The mark in it is filled paths of its own, so a fill of the
+/// chart is one that starts below it.
+const BAR: f32 = 60.0;
 
-/// The filled areas the screen draws, the firefly's left out.
+/// The filled areas the screen draws, the bar's left out.
 fn areas(app: &App) -> Vec<&CanvasFill> {
     app.frame
         .fills()
         .iter()
-        .filter(|f| f.mesh.bounds[1] >= BAR)
+        .filter(|f| place(f)[1] >= BAR)
         .collect()
+}
+
+/// Where a path is in the window, as `[x, y, w, h]`.
+fn place(fill: &CanvasFill) -> [f32; 4] {
+    let [x, y, w, h] = fill.mesh.bounds;
+    let at = fill.transform.bounds_of(Rect::new(x, y, w, h));
+    [at.x, at.y, at.width, at.height]
 }
 
 /// The chart's one filled area.
@@ -48,7 +55,7 @@ fn area(app: &App) -> &CanvasFill {
 
 /// The chart's card: the box the area's fill sits inside.
 fn card(app: &App) -> [f32; 4] {
-    let fill = area(app).mesh.bounds;
+    let fill = place(area(app));
     app.frame
         .instances()
         .iter()
@@ -122,15 +129,21 @@ fn the_curve_is_the_data() {
 fn the_chart_spans_its_card_at_every_width() {
     let (mut app, _server) = on_trends(TRENDS);
     let mut widths = Vec::new();
-    for window in [440.0, 320.0, 900.0] {
+    for window in [1280.0, 900.0, 1920.0] {
         app.resize(window);
-        let fill = area(&app).mesh.bounds;
+        let fill = place(area(&app));
         let card = card(&app);
-        // The card pads 20 a side and the plot insets 16 more.
+        // The card pads 24 a side and the plot insets 24 more.
         let (left, right) = (fill[0] - card[0], card[0] + card[2] - (fill[0] + fill[2]));
         assert!(
-            (left - 36.0).abs() < 1.0 && (right - 36.0).abs() < 1.0,
+            (left - 48.0).abs() < 1.0 && (right - 48.0).abs() < 1.0,
             "at {window}: {left} left and {right} right of the card {card:?}, fill {fill:?}"
+        );
+        // The card ends where the window's margin starts, and so it stays: a chart as
+        // high as its card does not make the card higher.
+        assert!(
+            (card[1] + card[3] - (common::H - 16.0)).abs() < 1.0,
+            "at {window}: {card:?}"
         );
         widths.push(fill[2]);
     }
@@ -154,7 +167,7 @@ fn the_curve_is_rebuilt_only_when_its_numbers_move() {
         settled,
         "thirty still frames tessellate nothing"
     );
-    app.resize(700.0);
+    app.resize(1000.0);
     assert!(
         app.interp.tessellations() > settled,
         "a new width is a new curve"

@@ -35,9 +35,10 @@ use byard::render::{
 const TILE: u32 = 256;
 #[allow(clippy::cast_precision_loss)]
 const TILE_F: f64 = TILE as f64;
-/// How many tiles the view keeps on the GPU. A phone-sized card shows nine at
-/// most; the rest is what makes a pan back the way it came instant.
-const LAYER_COUNT: u32 = 48;
+/// How many tiles the view keeps on the GPU at most. The window it opens in shows 24,
+/// and one of 2560 by 1440 shows 77; the rest is what makes a pan back the way it came
+/// instant. The texture grows as they arrive, so a small window pays for its own.
+const LAYER_COUNT: u32 = 80;
 /// The zoom levels the tile server has.
 const MIN_ZOOM: f32 = 2.0;
 const MAX_ZOOM: f32 = 18.0;

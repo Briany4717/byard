@@ -352,7 +352,6 @@ impl VectorJit {
     }
 
     fn dispatch(&self, handle: String) {
-        eprintln!("vector: dispatching generation for {handle:?}");
         let tx = self.sender.clone();
         let cache_dir = self.cache_dir.clone();
         let file = self.asset_root.join(&handle);
@@ -551,10 +550,7 @@ impl VectorJit {
             bytes: bytes.to_vec(),
             id: upload_id,
         });
-        eprintln!(
-            "vector: {handle:?} is now resident (layer {layer}, cell {x},{y}, {}x{} px)",
-            glyph.width, glyph.height
-        );
+
         self.entries.insert(
             handle,
             CacheEntry::Resident {
@@ -604,10 +600,6 @@ impl VectorJit {
         if let Some((handle, _, glyph)) = victim {
             let cell = cell_of(&glyph);
             self.entries.remove(&handle);
-            eprintln!(
-                "vector: evicted LRU {handle:?} to reclaim cell ({}, {}, layer {})",
-                cell.0, cell.1, cell.2
-            );
             Some(cell)
         } else {
             None

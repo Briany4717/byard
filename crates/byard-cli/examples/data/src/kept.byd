@@ -1,0 +1,62 @@
+// `Store` keeps values by name in a file of the app's own folder: numbers, texts,
+// lists and records come back as they went in. Asking takes a moment, so the answer
+// comes to an `ok` arm, or to `err` with what went wrong, and nothing waits for it.
+use kit as k
+
+View Kept() {
+    inject Theme as t
+    inject Store as store
+    var notes: List<Str> = []
+    var draft = ""
+    var trouble = ""
+
+    on mount => {
+        store.get("notes", [])
+            ok saved => { notes = saved }
+            err e => { trouble = "Could not read the store: {e.message}" }
+    }
+    let keep = () => {
+        if draft.trim() != "" {
+            notes = notes.insertAt(0, draft.trim())
+            draft = ""
+            store.set("notes", notes)
+        }
+    }
+
+    Column #[gap: 16, align_self: stretch] {
+        Row #[p: 6, gap: 6, radius: 28, bg: t.paper200, align: center, hand_light: true] {
+            TextField #[
+                bind: draft,
+                placeholder: "Something to keep",
+                placeholder_color: t.ink200,
+                a11y_label: "Note",
+                grow: 1,
+                height: 44,
+                p: (horizontal: 16),
+                typo: t.row,
+                color: t.ink100,
+                indicator: none,
+                submit => keep(),
+            ]
+            k.Action("Keep", look: "lit", on_tap: { keep() })
+        }
+        Column #[gap: 10, height: 190, p: (0, 18)] {
+            when notes.len == 0 {
+                Text("Nothing yet") #[typo: t.row, color: t.ink200]
+            }
+            for note in notes.slice(0, 5) {
+                Text(note) #[typo: t.row, color: t.ink100, max_lines: 1]
+            }
+            when notes.len > 5 {
+                Text("and {notes.len - 5} more") #[typo: t.note, color: t.ink200]
+            }
+        }
+        Row #[align: center, justify: between, p: (0, 0, 0, 18)] {
+            Text(trouble != "" ? trouble : "{notes.len} kept") #[typo: t.note, color: t.ink200]
+            k.Action("Forget them", look: "bare", on_tap: {
+                notes = []
+                store.remove("notes")
+            })
+        }
+    }
+}

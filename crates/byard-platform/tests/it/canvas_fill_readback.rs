@@ -22,9 +22,10 @@
 
 use byard_core::BoxInstance;
 use byard_core::encoder::EncoderSubsystem;
-use byard_core::encoder::canvas_fill::FillVertex;
+
 use byard_core::frame::{
-    CanvasFill, DecoratedBox, FillMesh, Gradient, GradientKind, RenderFrame, Transform, Viewport,
+    CanvasFill, DecoratedBox, FillMesh, Gradient, GradientKind, RenderFrame, Stops, Transform,
+    Viewport,
 };
 use std::sync::Arc;
 
@@ -156,33 +157,12 @@ fn render(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>, frame: &RenderFr
     Readback { data, bpr }
 }
 
-/// A rectangle as a mesh: two triangles with `uv` spanning `0..1`, which is
-/// exactly what the tessellator produces for a rectangular path and what a
-/// gradient is measured against.
+/// A rectangle as a mesh: the two triangles the tessellator produces for a
+/// rectangular path.
 fn quad_mesh(rect: [f32; 4]) -> FillMesh {
     let [x, y, w, h] = rect;
-    FillMesh {
-        vertices: vec![
-            FillVertex {
-                pos: [x, y],
-                uv: [0.0, 0.0],
-            },
-            FillVertex {
-                pos: [x + w, y],
-                uv: [1.0, 0.0],
-            },
-            FillVertex {
-                pos: [x + w, y + h],
-                uv: [1.0, 1.0],
-            },
-            FillVertex {
-                pos: [x, y + h],
-                uv: [0.0, 1.0],
-            },
-        ],
-        indices: vec![0, 1, 2, 0, 2, 3],
-        bounds: rect,
-    }
+    let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    FillMesh::new(&corners, &[0, 1, 2, 0, 2, 3], rect)
 }
 
 fn fill(rect: [f32; 4], color: [f32; 4], gradient: Option<Gradient>) -> CanvasFill {
@@ -201,10 +181,11 @@ fn fill(rect: [f32; 4], color: [f32; 4], gradient: Option<Gradient>) -> CanvasFi
 fn vertical_ramp() -> Gradient {
     Gradient {
         kind: GradientKind::Linear,
-        from: [0.0, 1.0, 0.0, 1.0],
-        mid: [0.0, 0.5, 0.0, 1.0],
-        to: [0.0, 0.0, 0.0, 1.0],
-        mid_pos: 0.5,
+        stops: Stops::even(&[
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.5, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]),
         ..Gradient::two_stop(std::f32::consts::FRAC_PI_2, [0.0; 4], [0.0; 4])
     }
 }
@@ -341,4 +322,97 @@ fn a_fill_with_no_alpha_paints_nothing() {
         inside < 0.05,
         "a zero-alpha fill leaves the frame alone: {inside}"
     );
+}
+
+/// How much of the target a frame of one white mesh covers, in pixels of the screen,
+/// and how many of them are neither covered nor left alone.
+fn covered(
+    device: &Arc<wgpu::Device>,
+    queue: &Arc<wgpu::Queue>,
+    mesh: FillMesh,
+    transform: Transform,
+) -> (f32, usize) {
+    let mut frame = RenderFrame::new();
+    frame.request_full_redraw();
+    frame.push_fill(CanvasFill {
+        mesh: Arc::new(mesh),
+        color: [1.0; 4],
+        gradient: None,
+        transform,
+        opacity: 1.0,
+        dirty: true,
+    });
+    let image = render(device, queue, &frame);
+    let green = |px: u32, py: u32| {
+        let of = |x, y| f32::from(image.data[(y * image.bpr + x * 4 + 1) as usize]);
+        // What is behind is not black, so it is taken off.
+        let behind = of(0, 0);
+        (of(px, py) - behind) / (255.0 - behind)
+    };
+    let (w, h) = ((LOGICAL_W * SCALE) as u32, (LOGICAL_H * SCALE) as u32);
+    let all = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+    all.map(|(x, y)| green(x, y))
+        .fold((0.0, 0), |(sum, soft), c| {
+            (sum + c, soft + usize::from((0.02..0.98).contains(&c)))
+        })
+}
+
+/// A leaning edge is soft, and the shape is no bigger for it: what the pixels are
+/// covered adds up to the shape's area, at any scale and turn, mirrored too.
+#[test]
+fn a_paths_edge_is_soft_and_the_path_no_bigger_for_it() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping canvas fill readback");
+        return;
+    };
+    let around = |scale: [f32; 2], rotate| Transform {
+        scale,
+        rotate,
+        origin: [120.0, 60.0],
+        ..Transform::IDENTITY
+    };
+    for (scale, rotate) in [
+        ([1.0_f32, 1.0], 0.3),
+        ([0.5, 0.5], 0.3),
+        ([1.6, 1.6], 1.1),
+        ([-1.0, 1.0], 0.3),
+        ([2.0, 1.0], 0.0),
+    ] {
+        let points = [[100.0, 40.0], [140.0, 50.0], [135.0, 80.0], [95.0, 70.0]];
+        let mesh = FillMesh::new(&points, &[0, 1, 2, 0, 2, 3], [95.0, 40.0, 45.0, 40.0]);
+        let area = 1_250.0 * (scale[0] * scale[1]).abs() * SCALE * SCALE;
+        let (sum, soft) = covered(&device, &queue, mesh, around(scale, rotate));
+        assert!(
+            (sum - area).abs() < area * 0.01,
+            "{sum} pixels covered of {area}, at {scale:?} and {rotate}"
+        );
+        assert!(soft > 60, "{soft} soft pixels at {scale:?} and {rotate}");
+    }
+
+    // On the lines between pixels there is nothing to soften.
+    let square = quad_mesh([100.0, 40.0, 20.0, 20.0]);
+    let (sum, soft) = covered(&device, &queue, square, Transform::IDENTITY);
+    assert!((sum - 1_600.0).abs() < 1.0 && soft == 0, "{sum}, {soft}");
+}
+
+/// A line thinner than a pixel is as faint as it is thin, and not a row of dots.
+#[test]
+fn a_hairline_is_faint_and_whole() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping canvas fill readback");
+        return;
+    };
+    for width in [0.125_f32, 0.25, 0.5, 1.0, 3.0] {
+        let (top, bottom) = (60.2 - width / 2.0, 60.2 + width / 2.0);
+        let line = FillMesh {
+            line: width,
+            ..quad_mesh([40.0, top, 160.0, bottom - top])
+        };
+        let (sum, _) = covered(&device, &queue, line, Transform::IDENTITY);
+        let area = 160.0 * width * SCALE * SCALE;
+        assert!(
+            (sum - area).abs() < area * 0.06,
+            "{sum} pixels covered of {area} by a line {width} wide"
+        );
+    }
 }

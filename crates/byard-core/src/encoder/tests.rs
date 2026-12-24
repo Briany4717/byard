@@ -834,6 +834,7 @@ fn line(x: f32, y: f32, text: &str, font_size: f32, dirty: bool) -> TextLine {
         weight: 400,
         family: None,
         variations: None,
+        spacing: crate::text::TypeSpacing::default(),
         x,
         y,
         text: text.to_string(),
@@ -1463,7 +1464,7 @@ fn decorated_instance_lanes_are_contiguous() {
     assert_eq!(std::mem::offset_of!(DecoratedInstance, t_scale), 120);
     assert_eq!(std::mem::offset_of!(DecoratedInstance, t_rotate), 128);
     assert_eq!(std::mem::offset_of!(DecoratedInstance, t_origin), 132);
-    assert_eq!(std::mem::offset_of!(DecoratedInstance, grad_from), 140);
+    assert_eq!(std::mem::offset_of!(DecoratedInstance, grad_stops), 140);
     assert_eq!(std::mem::align_of::<DecoratedInstance>(), 4);
 }
 
@@ -1492,9 +1493,10 @@ fn decorated_instance_attributes_land_on_their_fields() {
         (7, 96, wgpu::VertexFormat::Float32x4),
         (8, 112, wgpu::VertexFormat::Float32x4),
         (9, 128, wgpu::VertexFormat::Float32x3),
-        (10, 140, wgpu::VertexFormat::Float32x4),
-        (11, 156, wgpu::VertexFormat::Float32x4),
-        (12, 172, wgpu::VertexFormat::Float32x4),
+        // The stops of a gradient, packed.
+        (10, 140, wgpu::VertexFormat::Uint32x4),
+        (11, 156, wgpu::VertexFormat::Uint32x4),
+        (12, 172, wgpu::VertexFormat::Uint32x4),
         (13, 188, wgpu::VertexFormat::Float32x4),
         (14, 204, wgpu::VertexFormat::Uint32),
         (15, 208, wgpu::VertexFormat::Float32x2),

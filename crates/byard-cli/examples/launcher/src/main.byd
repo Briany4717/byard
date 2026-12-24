@@ -1,4 +1,21 @@
 // Start with the installed list. While typing, accept only the current query.
+// The programs that are installed, found and opened: the `Apps` service, with no
+// Rust.
+//
+// From the repo root, on Linux:
+//   cargo run -p byard --bin byard -- run crates/byard-cli/examples/launcher
+//
+// Anywhere, with the desktop played from a scene:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/launcher --desktop sample -o launcher.png
+//   cargo run -p byard-cli -- test crates/byard-cli/examples/launcher
+//
+// What to look for:
+//   1. `apps.list()` gives the list, and again when a program is installed.
+//   2. Typing asks `apps.search`, which answers when it can. By then the words may be
+//      others, so an answer is only taken while it is the one that was asked for.
+//   3. `apps.launch` has an `err` arm, for a program that will not open.
+use kit as k
+
 type RowData = { id: Str, name: Str, icon: Str }
 
 View Main() {
@@ -26,24 +43,32 @@ View Main() {
     }
     on change(query) => search(query)
 
-    Column #[bg: 0xF1F3F5, p: 20, gap: 12, grow: 1] {
-        TextField #[
-            bind: query,
-            placeholder: "Search applications",
-            height: 44,
-            bg: 0xFFFFFF,
-            color: 0x0E1217,
-            p: 12,
-        ]
-        when problem != "" { Text(problem) #[color: t.signal500] }
-        ScrollView #[grow: 1] {
+    Column #[bg: t.paper100, p: 20, gap: 14, grow: 1] {
+        Row #[height: 52, radius: 26, bg: t.paper000, align: center, hand_light: true] {
+            TextField #[
+                bind: query,
+                placeholder: "Search programs",
+                placeholder_color: t.ink200,
+                a11y_label: "Search programs",
+                grow: 1,
+                height: 52,
+                p: (0, 20),
+                indicator: none,
+                typo: t.row,
+                color: t.ink100,
+            ]
+        }
+        when problem != "" {
+            Text(problem) #[typo: t.note, color: t.glowText4, mx: 20]
+        }
+        ScrollView #[grow: 1, radius: 20] {
             Column #[gap: 4] {
                 for app in matches key app.id {
                     Row #[
                         align: center,
-                        gap: 12,
-                        p: 8,
-                        radius: t.radius1,
+                        gap: 14,
+                        p: (8, 12),
+                        radius: 20,
                         a11y_role: button,
                         a11y_label: app.name,
                         tap => {
@@ -51,13 +76,11 @@ View Main() {
                             apps.launch(app.id) err e => problem = e.message
                         },
                     ] {
-                        on hover { overlay: t.ink100.alpha(0.06) }
-                        when app.icon != "" { Image(app.icon) #[
-                            width: 36,
-                            height: 36,
-                            color: t.ink100,
-                        ] }
-                        Text(app.name) #[typo: t.labelLg, color: t.ink100]
+                        on hover { bg: t.paper200 }
+                        when app.icon != "" {
+                            Image(app.icon) #[width: 36, height: 36, color: t.ink100]
+                        }
+                        Text(app.name) #[typo: t.action, color: t.ink100]
                     }
                 }
             }

@@ -209,13 +209,3 @@ fn a_package_s_icon_font_is_cut_for_the_names_the_app_passes_it() {
     let font = std::fs::read(root.join("out/app/project/.byard/deps/kit/fonts/Icons.ttf")).unwrap();
     assert_eq!(drawn(&font), ["search"], "{text}");
 }
-
-/// The committed sample checks clean: its font is a file that exists and parses,
-/// and every name in it is static.
-#[test]
-fn the_icon_font_sample_checks_clean() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/icon_font");
-    let (ok, text) = run(&dir, &["check", dir.to_str().unwrap()]);
-    assert!(ok && text.contains("0 errors"), "{text}");
-    assert!(!text.contains("IconNameNotStatic"), "{text}");
-}

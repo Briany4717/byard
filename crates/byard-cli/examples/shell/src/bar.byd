@@ -1,0 +1,76 @@
+// The bar is an island along the top edge, with the menu's button on its left. The
+// menu is an `Overlay` anchored to that button, so in a panel it is a popup.
+use kit as k
+
+View Bar(
+    s: Screen,
+    open: Bool,
+    on_menu: Fn(),
+    on_close: Fn(),
+    on_settings: Fn(),
+    on_run: Fn(),
+) {
+    inject Theme as t
+
+    Panel #[screen: s, edge: top, height: 44, mt: 8, mx: 12, namespace: "bar"] as bar {
+        Row #[bg: t.paper000, radius: 22, p: (0, 18, 0, 6), gap: 14, align: center, grow: 1] {
+            Row #[
+                bg: open ? t.lit1 : t.paper200 with t.springPress,
+                radius: 16,
+                height: 32,
+                p: (0, 14, 0, 8),
+                gap: 8,
+                align: center,
+                a11y_role: button,
+                a11y_label: "Menu on {s.name}",
+                tap => on_menu(),
+            ] as button {
+                on hover { bg: open ? t.lit1 : t.surface3 }
+                on focus_visible { outline: t.light1, outline_width: 2, outline_offset: 2 }
+                Box #[a11y_hidden: true] { k.Mark(size: 20.0) }
+                Text("Menu") #[typo: t.chip, color: t.ink100]
+            }
+            Text(s.name) #[typo: t.chip, color: t.ink100]
+            Spacer
+            Text("{s.width} × {s.height}") #[typo: t.note, color: t.ink200]
+        }
+
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: button,
+                    anchor_edge: below,
+                    anchor_gap: 10,
+                    width: 232,
+                    bg: t.paper000,
+                    radius: 22,
+                    p: 8,
+                    a11y_role: menu,
+                    dismiss => on_close(),
+                ] as menu {
+                    Choice("Settings", on_tap: on_settings)
+                    Choice("Run", on_tap: on_run)
+                    Choice("Lock the screen", on_tap: on_close)
+                }
+            }
+        }
+    }
+}
+
+private View Choice(label: Str, on_tap: Fn()) {
+    inject Theme as t
+
+    Row #[
+        height: 42,
+        radius: 16,
+        p: (0, 14),
+        align: center,
+        a11y_role: menu_item,
+        a11y_label: label,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.paper200 }
+        on pressed { bg: t.surface3 }
+        Text(label) #[typo: t.action, color: t.ink100]
+    }
+}

@@ -58,7 +58,7 @@ fn radial_t(axis: vec4<f32>, local: vec2<f32>, half_size: vec2<f32>) -> f32 {
 ///
 /// `fract` of a full turn is what makes the sweep meet itself: the stop
 /// interpolation below is cyclic in `t`, so there is no seam at the start
-/// angle as long as `from` and `to` are the same colour, which is what a dial
+/// angle as long as the first and last stops are the same colour, which is what a dial
 /// that wraps means.
 fn conic_t(axis: vec4<f32>, local: vec2<f32>, half_size: vec2<f32>) -> f32 {
     let center = (axis.xy - vec2<f32>(0.5)) * 2.0 * half_size;
@@ -66,8 +66,22 @@ fn conic_t(axis: vec4<f32>, local: vec2<f32>, half_size: vec2<f32>) -> f32 {
     return fract((atan2(d.y, d.x) - axis.z) / TAU + 1.0);
 }
 
-/// The three-stop interpolation, given a ramp parameter somebody else
-/// computed.
+/// Where stop `i` is along the ramp: sixteen bits each, two to a lane.
+fn stop_place(places: vec4<u32>, i: u32) -> f32 {
+    let two = unpack2x16unorm(places[i >> 1u]);
+    return select(two.x, two.y, (i & 1u) == 1u);
+}
+
+/// The linear colour of stop `i`, from its sRGB bytes.
+fn stop_color(low: vec4<u32>, high: vec4<u32>, i: u32) -> vec4<f32> {
+    let bytes = select(high[i & 3u], low[i & 3u], i < 4u);
+    let c = unpack4x8unorm(bytes);
+    return vec4<f32>(byard_decode(c.r), byard_decode(c.g), byard_decode(c.b), c.a);
+}
+
+/// The interpolation between a ramp's eight stops, given a ramp parameter
+/// somebody else computed. A ramp with fewer repeats its last at the end, so
+/// the two stops round `t` are all that is unpacked and there is no count.
 ///
 /// Split out from `gradient_color` for the one caller whose `t` cannot come
 /// from a point in a box: a conic stroke on an `arc` measures the fragment's
@@ -75,43 +89,35 @@ fn conic_t(axis: vec4<f32>, local: vec2<f32>, half_size: vec2<f32>) -> f32 {
 /// geometry rather than the rectangle the arc happens to sit in. That caller
 /// still has to interpolate the stops the same way as everything else, and
 /// this is how it does that without owning a second copy of them.
-fn gradient_stops(
-    t: f32,
-    mid_pos: f32,
-    grad_from: vec4<f32>,
-    grad_mid: vec4<f32>,
-    grad_to: vec4<f32>,
-) -> vec4<f32> {
-    if (t < mid_pos) {
-        return mix(grad_from, grad_mid, t / max(mid_pos, 1e-5));
+fn gradient_stops(t: f32, low: vec4<u32>, high: vec4<u32>, places: vec4<u32>) -> vec4<f32> {
+    var i = 0u;
+    while (i < 6u && t >= stop_place(places, i + 1u)) {
+        i += 1u;
     }
-    return mix(grad_mid, grad_to, (t - mid_pos) / max(1.0 - mid_pos, 1e-5));
+    let start = stop_place(places, i);
+    let end = stop_place(places, i + 1u);
+    let f = clamp((t - start) / max(end - start, 1e-5), 0.0, 1.0);
+    return mix(stop_color(low, high, i), stop_color(low, high, i + 1u), f);
 }
 
 /// The gradient's colour at this fragment: one scalar `t` per kind, then the
-/// *same* three-stop interpolation for all of them. `mid` splits the ramp at
-/// `mid_pos`, so a three-stop highlight band (transparent → bright →
-/// transparent) is expressible, not just a two-stop fade.
+/// *same* interpolation of the stops for all of them.
 fn gradient_color(
     kind: u32,
-    grad_from: vec4<f32>,
-    grad_mid: vec4<f32>,
-    grad_to: vec4<f32>,
+    low: vec4<u32>,
+    high: vec4<u32>,
+    places: vec4<u32>,
     axis: vec4<f32>,
     local: vec2<f32>,
     half_size: vec2<f32>,
 ) -> vec4<f32> {
     var t = 0.0;
-    var mid_pos = 0.0;
     if (kind == GRAD_LINEAR) {
         t = linear_t(axis, local, half_size);
-        mid_pos = clamp(axis.z, 0.0, 1.0);
     } else if (kind == GRAD_RADIAL) {
         t = radial_t(axis, local, half_size);
-        mid_pos = clamp(axis.w, 0.0, 1.0);
     } else {
         t = conic_t(axis, local, half_size);
-        mid_pos = clamp(axis.w, 0.0, 1.0);
     }
-    return gradient_stops(t, mid_pos, grad_from, grad_mid, grad_to);
+    return gradient_stops(t, low, high, places);
 }

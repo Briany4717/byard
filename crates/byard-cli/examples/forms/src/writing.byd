@@ -1,0 +1,54 @@
+// What a `TextField` does by itself: input methods, a selection with its own
+// colour, the clipboard, undo, and words with Alt and the arrows. It tells the
+// view each edit with `input` and Enter with `submit`.
+//
+// Writing the `var` from outside moves the text of the field too. A field with
+// `min_lines` and `max_lines` grows with what is in it and then scrolls.
+use kit as k
+
+View Writing() {
+    inject Theme as t
+    var name = ""
+    var note = "A field that starts at one line and grows to four as it is written in."
+    var edits = 0
+    var sent = ""
+
+    Column #[gap: 16, align_self: stretch] {
+        k.Field(
+            label: "Name",
+            bind text: name,
+            placeholder: "In any script",
+            hint: sent == "" ? "Press Enter to send it" : "Sent {sent}",
+            on_input: {|typed| edits += 1 },
+            on_submit: { sent = name },
+        )
+
+        Column #[gap: 6] {
+            Text("Note") #[typo: t.chip, color: t.ink100, a11y_hidden: true]
+            TextField #[
+                bind: note,
+                a11y_label: "Note",
+                align_self: stretch,
+                min_lines: 1,
+                max_lines: 4,
+                p: (14, 16),
+                radius: 16,
+                bg: t.paper200,
+                color: t.ink100,
+                typo: t.row,
+                selection: t.light1.alpha(0.4),
+                hand_light: true,
+            ]
+        }
+
+        // What appears above a field while it is written in does not take the
+        // focus from it.
+        when name.len > 0 {
+            Text("{name.len} letters, {edits} edits") #[typo: t.note, color: t.ink200]
+        }
+        Row #[gap: 8] {
+            k.Action("Write it for me", on_tap: { name = "Ada Lovelace" })
+            k.Action("Clear", look: "bare", on_tap: { name = "" })
+        }
+    }
+}

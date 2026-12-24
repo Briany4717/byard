@@ -1,0 +1,25 @@
+// The package `../ui` from a registry, by a version and not by its path.
+//
+// Run it (from the repo root). A registry is a folder that something serves:
+//   cargo run -p byard-cli -- publish crates/byard-cli/examples/packages/ui --registry /tmp/byard-registry
+//   python3 -m http.server 8765 --directory /tmp/byard-registry
+// and in another terminal:
+//   cd crates/byard-cli/examples/packages/over_http
+//   cargo run -p byard-cli -- get
+//   cargo run -p byard-cli -- dev
+//
+// What to look for:
+//   1. `byard get` says `reg  ui 0.1.0` and writes it in byard.lock.
+//   2. Stop the server and run it again: the lock is enough.
+//   3. Ask for `version = "0.2"` and it says that no version published is one.
+use ui as u
+
+View Main() {
+    inject Theme as t
+
+    Column #[bg: t.surface, p: 28, gap: 16, grow: 1, align: start] {
+        Text("From a registry") #[typo: t.headline, color: t.onSurface]
+        u.Card("The same package, by a version")
+        u.Badge("in the package's font")
+    }
+}

@@ -10,7 +10,7 @@ use byard_core::platform::{EventKind, InputEvent};
 use glowjar::canvas::edits::Editor;
 use glowjar::canvas::{CanvasState, PreviewHost, Show, VariantSet};
 
-use crate::common::{inventory, repo, scratch};
+use crate::common::{inventory, scratch};
 
 /// Waits until `done` holds of the canvas, or fails saying `what`.
 pub fn wait(host: &PreviewHost, what: &str, done: impl Fn(&CanvasState) -> bool) -> CanvasState {
@@ -54,8 +54,8 @@ pub fn texts(host: &PreviewHost, cell: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A copy of the inventory example of the test's own, its path
-/// dependency and icon pointing back at the repository.
+/// A copy of the inventory of the test's own, its paths pointing back at the
+/// repository.
 pub fn inventory_copy(name: &str) -> PathBuf {
     let dir = scratch(name).join("inventory");
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -66,35 +66,34 @@ pub fn inventory_copy(name: &str) -> PathBuf {
             std::fs::copy(&path, dir.join("src").join(path.file_name().unwrap())).unwrap();
         }
     }
-    let assets = repo()
-        .join("crates/byard-cli/examples/assets")
-        .canonicalize()
-        .unwrap();
-    let logo = repo().join("logo.png").canonicalize().unwrap();
-    let manifest = inventory_manifest(&assets, &logo);
-    std::fs::write(dir.join("byard.toml"), manifest).unwrap();
+    let absolute = |path: &str| from.join(path).canonicalize().unwrap();
+    std::fs::write(dir.join("byard.toml"), inventory_manifest(absolute)).unwrap();
     dir.canonicalize().unwrap()
 }
 
-fn inventory_manifest(assets: &Path, logo: &Path) -> String {
-    // In a quoted TOML string a Windows separator starts an escape.
+/// The inventory's manifest, with every path in it as `absolute` makes it.
+fn inventory_manifest(absolute: impl Fn(&str) -> PathBuf) -> String {
     let mut manifest: toml::Table = std::fs::read_to_string(inventory().join("byard.toml"))
         .unwrap()
         .parse()
         .unwrap();
-    manifest["dependencies"]["kit"]["path"] = toml::Value::try_from(assets).unwrap();
-    manifest["project"]["icon"] = toml::Value::try_from(logo).unwrap();
+    let set = |value: &mut toml::Value| {
+        let path = absolute(value.as_str().unwrap());
+        // In a quoted TOML string a Windows separator starts an escape.
+        *value = toml::Value::try_from(path).unwrap();
+    };
+    set(&mut manifest["dependencies"]["kit"]["path"]);
+    let fonts = manifest["assets"]["fonts"].as_table_mut().unwrap();
+    fonts.iter_mut().for_each(|(_, font)| set(font));
     toml::to_string(&manifest).unwrap()
 }
 
 #[test]
 fn a_copied_inventory_keeps_windows_paths_in_its_manifest() {
-    let assets = r"\\?\C:\Users\runner\kit";
-    let logo = r"\\?\C:\Users\runner\logo.png";
-    let text = inventory_manifest(Path::new(assets), Path::new(logo));
-    let table: toml::Table = text.parse().unwrap();
-    assert_eq!(table["project"]["icon"].as_str(), Some(logo));
-    assert_eq!(table["dependencies"]["kit"]["path"].as_str(), Some(assets));
+    let absolute = |path: &str| PathBuf::from(path.replace("../", r"\\?\C:\Users\runner\"));
+    let table: toml::Table = inventory_manifest(absolute).parse().unwrap();
+    let kit = table["dependencies"]["kit"]["path"].as_str();
+    assert_eq!(kit, Some(r"\\?\C:\Users\runner\kit"));
 }
 
 /// A project of the test's own: `files` under `src/`, `main.byd` first.

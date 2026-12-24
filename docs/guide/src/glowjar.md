@@ -64,6 +64,8 @@ installs it with its launcher entry and icon.
 The editor has three modes, as an IDE's has: the code, the canvas, and both side by side.
 On the canvas:
 
+- A preview wider than the canvas is drawn smaller, with its scale beside its name. The others
+  keep their size. **1:1** shows them all at theirs, and **Zoom to fit** goes back.
 - **Select** an element to see where it is written and what it is set to. The Attributes
   panel edits it, and the edit is written to the file, formatted, and checked first: a
   change that would not check is refused and nothing is written.

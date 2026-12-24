@@ -1,0 +1,117 @@
+// Settings: export the catalogue, put the sample data back, and the minimum a
+// new product starts with.
+
+// What `exportCsv` answers: how many rows it wrote, and where.
+type Exported = { rows: Int, path: Str }
+
+View Settings(
+    products: List<Product>,
+    min_default: Int,
+    on_min: Fn(Int) = {|_| },
+    on_reset: Fn() = {},
+) {
+    inject Theme as t
+    inject Stockroom as room
+
+    var exported: Str = ""
+    var exportError: Str = ""
+    var minText: Str = "{min_default}"
+    var confirming: Bool = false
+
+    let minParsed = minText.toInt() ?? -1
+    let minValid = minParsed >= 0 && minParsed <= 1000000
+    let minChanged = minValid && minParsed != min_default
+
+    let export = () => {
+        exported = ""
+        exportError = ""
+        room.exportCsv(products)
+            ok reply => {
+                let done = reply as Exported
+                exported = "Wrote {done.rows} products to {done.path}"
+            }
+            err e => { exportError = e.message }
+    }
+
+    ScrollView #[grow: 1] {
+        Column #[p: 32, gap: 16, width: 640] {
+            Heading(title: "Settings") {}
+
+            Card {
+                Text("Export") #[typo: t.headlineSm, color: t.ink100]
+                Text("Writes every product to a CSV file in the app's data folder.") #[
+                    typo: t.bodyMd,
+                    color: t.ink200,
+                ]
+                Row #[gap: 12, align: center] {
+                    Action(label: "Export to CSV", on_tap: { export() })
+                }
+                when exported != "" {
+                    Text(exported) #[typo: t.bodySm, color: t.success500]
+                }
+                when exportError != "" {
+                    Text(exportError) #[typo: t.bodySm, color: t.danger500]
+                }
+            }
+
+            Card {
+                Text("New products") #[typo: t.headlineSm, color: t.ink100]
+                Label(
+                    text: "Default minimum stock for new products",
+                    error: minValid ? "" : "A whole number, 0 or more",
+                )
+                Row #[gap: 10, align: center] {
+                    TextField #[
+                        bind: minText,
+                        width: 120,
+                        height: 40,
+                        bg: t.paper000,
+                        color: t.ink100,
+                        radius: t.radius0,
+                        p: (horizontal: 12),
+                        typo: t.monoMd,
+                        invalid: !minValid,
+                        border: !minValid ? t.danger500 : t.line200,
+                        border_width: 1.5,
+                        submit => on_min(minParsed),
+                    ]
+                    Action(
+                        label: "Save",
+                        tone: "tonal",
+                        off: !minChanged,
+                        on_tap: { on_min(minParsed) },
+                    )
+                }
+            }
+
+            Card {
+                Text("Sample data") #[typo: t.headlineSm, color: t.ink100]
+                Text("Replaces every product and movement with the sample catalogue.") #[
+                    typo: t.bodyMd,
+                    color: t.ink200,
+                ]
+                Row {
+                    Action(
+                        label: "Reset to sample data",
+                        tone: "danger",
+                        on_tap: { confirming = true },
+                    )
+                }
+            }
+        }
+    }
+
+    when confirming {
+        Dialog(title: "Reset to the sample data?", on_close: { confirming = false }) {
+            Text("This removes {products.len} products and their movements, and cannot be undone.")
+                #[typo: t.bodyMd, color: t.ink200]
+            Row #[gap: 10, justify: end] {
+                Action(label: "Cancel", tone: "tonal", on_tap: { confirming = false })
+                Action(label: "Reset", tone: "danger", on_tap: {
+                    confirming = false
+                    on_reset()
+                })
+            }
+        }
+    }
+}

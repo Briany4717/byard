@@ -826,35 +826,33 @@ fn a_gradient_promotes_the_box_and_resolves_its_ramp() {
         "90deg is canonicalized to radians by the lexer, got {}",
         g.angle
     );
-    assert!((g.mid_pos - 0.25).abs() < 1e-6);
+    assert!((g.stops.place(1) - 0.25).abs() < 1e-4);
     assert!((g.offset - 0.5).abs() < 1e-6);
     // Straight-alpha stops: a transparent white end and a 25 %-alpha middle.
     assert!(
-        g.from[3] < 0.01 && g.to[3] < 0.01,
+        g.stops.color(0)[3] < 0.01 && g.stops.color(2)[3] < 0.01,
         "the ends are transparent"
     );
     assert!(
-        (g.mid[3] - 0.25).abs() < 0.01,
+        (g.stops.color(1)[3] - 0.25).abs() < 0.01,
         "the band's alpha, got {:?}",
-        g.mid
+        g.stops.color(1)
     );
-    assert!(g.mid[0] > 0.99, "…and it is white");
+    assert!(g.stops.color(1)[0] > 0.99, "…and it is white");
 }
 
 #[test]
-fn an_omitted_mid_stop_is_the_midpoint_of_the_two_ends() {
+fn a_ramp_without_a_middle_has_two_stops() {
     let (_interp, frame) = rendered_frame(
         "View V() { Box #[width: 100, height: 20, \
              gradient: (from: 0xFF000000, to: 0xFFFFFFFF)] {} }",
     );
     let g = frame.decorated()[0].gradient.unwrap();
-    // A two-stop ramp: the implicit middle is exactly halfway, so the ramp
-    // is indistinguishable from a plain linear gradient.
-    for channel in 0..3 {
-        assert!(
-            (g.mid[channel] - f32::midpoint(g.from[channel], g.to[channel])).abs() < 1e-6,
-            "channel {channel} must be the midpoint"
-        );
+    // Black at the start and white from the end on: nothing between them.
+    assert!(g.stops.color(0)[0] < 1e-6 && g.stops.place(0) < 1e-6);
+    for stop in 1..byard_core::frame::MAX_STOPS {
+        assert!(g.stops.color(stop)[0] > 0.99, "stop {stop}");
+        assert!((g.stops.place(stop) - 1.0).abs() < 1e-6, "stop {stop}");
     }
     assert!(
         !frame.decorated()[0].base.color[3].is_nan(),
@@ -1226,4 +1224,78 @@ fn theme_shadow_in_a_stored_list_keeps_its_colour() {
         frame.decorated()[0].shadow_color,
         crate::interp::intrinsics::color_rgba_auto(interp.theme.primary())
     );
+}
+
+/// A `typo:` token's `line_height` and `tracking` reach the layout and the
+/// glyphs, and an inline `size` keeps their proportions.
+#[test]
+fn a_type_style_spaces_its_lines_and_letters() {
+    let mut theme = crate::interp::theme::Theme::byard_base();
+    theme.set_typo(
+        "lead",
+        crate::interp::theme::TypoToken {
+            tracking: 1.0,
+            line_height: 30.0,
+            ..crate::interp::theme::TypoToken::plain(20.0)
+        },
+    );
+    let src = "View V() { Column #[align: start] {
+        Text(\"one\\ntwo\") #[typo: lead]
+        Text(\"one\\ntwo\") #[typo: lead, size: 10]
+        Text(\"end\")
+    } }";
+    let (mut interp, tree) = lower_themed(src, theme);
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let lines = frame.texts();
+    let want = byard_core::text::TypeSpacing {
+        line: 1.5,
+        tracking: 0.05,
+    };
+    assert_eq!([lines[0].spacing, lines[1].spacing], [want; 2]);
+    assert!((lines[1].y - 60.0).abs() < 0.5, "two lines of 30");
+    assert!((lines[2].y - 90.0).abs() < 0.5, "and two of 15");
+}
+
+/// A field's words stand at the height a `Text` of their size has beside it, and
+/// a placeholder takes a colour of its own.
+#[test]
+fn a_field_centres_its_line_as_a_text_does() {
+    let src = "View V() {
+        var a = \"\"
+        Row #[height: 44, align: center] {
+            TextField #[bind: a, placeholder: \"field\", placeholder_color: 0xFF0000, size: 16,
+                        width: 100, height: 44]
+            Text(\"text\") #[size: 16]
+        }
+    }";
+    let (mut interp, tree) = lower_named(src, "V");
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let find = |words: &str| frame.texts().iter().find(|t| t.text == words).unwrap();
+    let (field, text) = (find("field"), find("text"));
+    assert!((field.y - text.y).abs() < 0.5, "{} and {}", field.y, text.y);
+    let [r, g, b, a] = field.color;
+    assert!(
+        r > 0.9 && g < 0.1 && b < 0.1 && a > 0.99,
+        "{:?}",
+        field.color
+    );
+}
+
+/// An opacity past its ends is at its end, so a spring that overshoots does not
+/// draw a colour brighter than it is.
+#[test]
+fn an_opacity_stays_between_nothing_and_whole() {
+    for (written, want) in [("1.6", 1.0), ("-0.4", 0.0), ("0.5", 0.5)] {
+        let src = format!("View V() {{ Text(\"a\") #[color: 0xFFFFFF, opacity: {written}] }}");
+        let (mut interp, tree) = lower_named(&src, "V");
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 100.0, 100.0);
+        let alpha = frame.texts().first().map_or(0.0, |t| t.color[3]);
+        assert!((alpha - want).abs() < 1e-3, "{written}: {alpha}");
+    }
 }

@@ -347,7 +347,8 @@ fn event_value(event: &str) -> EventValue {
     }
 }
 
-/// The fields of the built-in records, all `Float`: the value a pointer or drag
+/// The fields of the built-in records, `Float` unless `record_field` says
+/// another: the value a pointer or drag
 /// handler is given (RFC-0063 §2), and the `window` (RFC-0067).
 fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
     match record {
@@ -359,7 +360,7 @@ fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
         "Point" => Some(&["x", "y"]),
         // RFC-0067: the built-in `window`. RFC-0073 §1 adds the platform's
         // safe insets, a record of its own.
-        "Window" => Some(&["width", "height", "safe_insets"]),
+        "Window" => Some(&["width", "height", "safe_insets", "reduced_motion"]),
         "Insets" => Some(&["top", "left", "bottom", "right"]),
         // RFC-0068 §4: a screen of `screens`. `name` and `description` are
         // text (see `screen_field_ty`), the rest are `Float`.
@@ -4917,8 +4918,9 @@ impl Checker<'_> {
                     }
                     return match (record.as_str(), field.as_str()) {
                         ("Screen", "name" | "description") => Ty::Str,
-                        // RFC-0073 §2: the record a drop handler reads.
-                        ("DragEvent", "outside") => Ty::Bool,
+                        // Whether the person asked the system for less motion, and
+                        // RFC-0073 §2: whether a drag came from another app.
+                        ("Window", "reduced_motion") | ("DragEvent", "outside") => Ty::Bool,
                         ("DragEvent", "screen") | ("DropEvent", "at") => {
                             Ty::Named(Symbol::intern("Point"))
                         }
@@ -5496,7 +5498,11 @@ impl Checker<'_> {
         if matches!(name.as_str(), PUT_ITEM | CHANGE_ITEM) {
             return self.check_item_write(recv, name, span, args);
         }
-        if let Some(known) = self.method_names(recv) {
+        // The theme's tokens are values and none of them is called, so a call on
+        // the theme itself (`t.toggle()`) would do nothing and say nothing.
+        let theme = matches!(recv, Ty::Named(named) if named.as_str() == "Theme");
+        let known = theme.then_some(Cow::Borrowed(&[][..]));
+        if let Some(known) = known.or_else(|| self.method_names(recv)) {
             if !known.contains(&name.as_str()) {
                 let hint = crate::util::closest_match(name.as_str(), known.iter().copied())
                     .map(str::to_string);
@@ -7100,6 +7106,21 @@ mod tests {
                 .any(|e| matches!(e, CompileError::TypeMismatch { .. })),
             "got {errs:?}"
         );
+    }
+
+    #[test]
+    fn a_call_on_the_theme_itself_is_an_unknown_method() {
+        let errs = errors_of("View V() { inject Theme as t\n Box #[tap => t.toggle()] }");
+        assert!(
+            errs.iter().any(
+                |e| matches!(e, CompileError::UnknownMethod { recv_ty, name, .. }
+                    if recv_ty == "Theme" && name == "toggle")
+            ),
+            "got {errs:?}"
+        );
+        // A method of a token is a method of what the token is.
+        let errs = errors_of("View V() { inject Theme as t\n Box #[bg: t.primary.alpha(0.5)] }");
+        assert!(errs.is_empty(), "got {errs:?}");
     }
 
     #[test]

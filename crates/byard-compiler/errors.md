@@ -362,6 +362,24 @@ View Main() {
 error[CommandArgumentTypeMismatch]: `ErrorWebView.find`: a string
 ```
 
+## ConflictingGradients
+
+A shape of a `Canvas` with both `gradient:` and `stroke_gradient:`. A shape has one ramp, for its fill or for its outline. Draw the outline as a second shape over the first. A `path` can have both.
+
+```byld,fails
+View Main() {
+    Canvas #[width: 80, height: 80] {
+        circle(cx: 40, cy: 40, r: 30, fill: 0x8B2EFF, stroke: 0xFFFFFF,
+               gradient: (from: 0xB87BFF, to: 0x6A14D8),
+               stroke_gradient: (from: 0xFFFFFF, to: 0x00FFFFFF))
+    }
+}
+```
+
+```diagnostic
+error[ConflictingGradients]: a shape has one ramp, `gradient` or `stroke_gradient`; draw the outline as a second shape
+```
+
 ## ConflictingGroupMode
 
 Both `fuse:` and `morph:` on one `Canvas`. They cannot be combined: morphing between fused groups would need groups inside groups, and a group is kept flat so the cost of drawing it stays bounded.

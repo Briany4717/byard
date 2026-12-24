@@ -1,0 +1,53 @@
+// A row that is on or off. On, its corners open and it holds the window's light.
+// `round` is the corner of its box: 8 for a setting, 12 for a task. `end` is
+// what goes at the right.
+View CheckRow(label: Str, on: Bool, round: Int = 8, end: Slot = none, on_tap: Fn() = {}) {
+    inject Theme as t
+    inject Lamp as l
+
+    Row #[
+        height: 60,
+        p: (0, 20),
+        gap: 16,
+        align: center,
+        align_self: stretch,
+        radius: on ? 30 : 18 with t.springForm,
+        bg: on ? l.lit : t.paper200 with t.springPress,
+        light: l.own.alpha((on ? 1.0 : 0.0) with t.springPress),
+        light_halo: l.halo,
+        hand_light: true,
+        a11y_role: checkbox,
+        a11y_checked: on,
+        a11y_label: label,
+        tap => on_tap(),
+    ] {
+        on hover { bg: on ? l.lit : t.surface3 }
+        ZStack #[width: 26, height: 26, shrink: 0] {
+            Box #[
+                width: 24,
+                height: 24,
+                m: 1,
+                radius: round,
+                border: on ? l.own : t.line200,
+                border_width: 1.5,
+            ]
+            Box #[
+                width: 24,
+                height: 24,
+                m: 1,
+                radius: round,
+                bg: l.own,
+                origin: center,
+                opacity: on ? 1.0 : 0.0 with t.springPress,
+                scale: on ? 1.0 : 0.4 with t.springForm,
+            ]
+            Canvas #[width: 26, height: 26, opacity: on ? 1.0 : 0.0 with t.springPress] {
+                path(stroke: t.paper100, stroke_width: 2.8, cap: round, join: round) {
+                    move(7.5, 13.5) line(11.5, 17.5) line(18.5, 9)
+                }
+            }
+        }
+        Text(label) #[typo: t.row, color: t.ink100, grow: 1]
+        when end != none { end }
+    }
+}

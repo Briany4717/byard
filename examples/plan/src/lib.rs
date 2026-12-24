@@ -7,7 +7,5 @@
 /// The app.
 #[must_use]
 pub fn app() -> byard::App {
-    byard::App::new(env!("CARGO_MANIFEST_DIR"))
-        .title("Plan")
-        .size(1200, 760)
+    byard::App::new(env!("CARGO_MANIFEST_DIR")).title("Plan")
 }

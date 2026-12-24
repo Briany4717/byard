@@ -412,7 +412,7 @@ struct ValueScope<'a> {
 /// bindings of result arms. A constant of one of these names is not reachable
 /// by its bare name in this view (RFC-0055 §2).
 fn view_binders(view: &mut ViewDecl) -> std::collections::HashSet<Symbol> {
-    use crate::parser::ast::AttrKind;
+    use crate::parser::ast::{AttrKind, Pattern};
     fn members(list: &[Member], names: &mut std::collections::HashSet<Symbol>) {
         for m in list {
             match m {
@@ -447,6 +447,14 @@ fn view_binders(view: &mut ViewDecl) -> std::collections::HashSet<Symbol> {
                     members(then, names);
                     if let Some(els) = els {
                         members(els, names);
+                    }
+                }
+                Member::Match { arms, .. } => {
+                    for arm in arms {
+                        if let Pattern::Case { binds, .. } = &arm.pattern {
+                            names.extend(binds.iter().cloned());
+                        }
+                        members(&arm.body, names);
                     }
                 }
                 Member::Route { params, body, .. } => {
@@ -1741,6 +1749,11 @@ impl Resolver<'_> {
                     }
                 }
             }
+            Member::Match { arms, .. } => {
+                for m in arms.iter_mut().flat_map(|arm| &mut arm.body) {
+                    self.rewrite_member(m, pkg_name, local, aliases, bare, errors);
+                }
+            }
             _ => {}
         }
     }
@@ -1943,6 +1956,23 @@ mod tests {
         assert!(program.errors.is_empty(), "{:?}", program.errors);
         assert_eq!(names(&program), ["App", "material.Card", "material.Chip"]);
         assert_eq!(body_names(&program.views[0]), ["material.Card"]);
+    }
+
+    #[test]
+    fn the_views_of_a_package_are_drawn_in_the_arms_of_a_match() {
+        let mut p = MemProvider(BTreeMap::from([material()]));
+        let program = resolve_program(
+            root(
+                "use material as m\nView App() { var on = true\n\
+                 match on { true => { m.Card() } else => { Column { m.Chip() } } } }",
+            ),
+            &mut p,
+        );
+        assert!(program.errors.is_empty(), "{:?}", program.errors);
+        let drawn = format!("{:?}", program.views[0].body);
+        assert!(drawn.contains("material.Card"), "{drawn}");
+        assert!(drawn.contains("material.Chip"), "{drawn}");
+        assert!(!drawn.contains("m.Card\""), "{drawn}");
     }
 
     #[test]

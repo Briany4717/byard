@@ -1,0 +1,55 @@
+// One of a few, in one piece: its light is on the chosen one and travels to the
+// next. `on_pick` gets the position in `names`.
+View Selector(names: List<Str>, picked: Int, label: Str, on_pick: Fn(Int)) {
+    inject Theme as t
+    inject Lamp as l
+    var w: Float = 0.0
+
+    let count = names.len > 0 ? names.len : 1
+    let part = 1.0 / count
+    let at = (picked + 0.5) * part
+
+    ZStack #[height: 46, radius: 23, bg: t.paper200, a11y_role: radio_group, a11y_label: label] {
+        on measure => { w = it.w }
+        Box #[
+            align_self: stretch,
+            grow: 1,
+            height: 46,
+            radius: 23,
+            interactive: false,
+            gradient: (kind: radial, center: (at, 0.5), radius: 0.8 * part, from: l.lit.alpha(0.6),
+                to: l.lit.alpha(0.0)) with t.springBecome,
+            light: l.own,
+            light_at: (at, 0.5) with t.springBecome,
+            light_reach: (w * 0.64 * part, 55),
+            hand_light: true,
+        ]
+        Grid #[columns: "repeat({count}, 1fr)", height: 46, align_self: stretch, grow: 1] {
+            for name in names {
+                Part(name, on: names[picked] == name, on_tap: { on_pick(names.indexOf(name)) })
+            }
+        }
+    }
+}
+
+private View Part(name: Str, on: Bool, on_tap: Fn()) {
+    inject Theme as t
+
+    Box #[
+        height: 46,
+        p: (0, 18),
+        radius: 23,
+        align: center,
+        justify: center,
+        a11y_role: radio,
+        a11y_label: name,
+        a11y_checked: on,
+        tap => on_tap(),
+    ] {
+        Text(name) #[
+            typo: t.action,
+            wrap: false,
+            color: on ? t.ink100 : t.ink200 with anim.ease(t.durationBase),
+        ]
+    }
+}

@@ -176,7 +176,7 @@ fn encoding_a_frame_enters_encode_frame() {
 // `present.acquire` / `present.submit` are the two scopes this file cannot
 // cover: both live in `Engine::render_latest` and need a real window surface,
 // which no test in this workspace has. They are verified by running the
-// `profiling` example and reading the block it prints, see that example's
+// `performance` example and reading the block it prints, see that example's
 // header for the exact command and what to look for.
 
 /// Encodes one frame carrying a solid box and a text line onto a 64×64 target,
@@ -230,6 +230,7 @@ fn encode_one_frame() -> Option<SampleBlock> {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 1.0, 1.0, 1.0],
         dirty: true,
     });
@@ -379,6 +380,7 @@ fn a_steady_state_frame_creates_no_gpu_buffers() {
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: true,
         });

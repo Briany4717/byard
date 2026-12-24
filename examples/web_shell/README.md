@@ -16,7 +16,7 @@ cargo run -p web-shell -- --shot shell.png
 
 ## What is in it
 
-- **Tabs in a title bar.** Each tab keeps its address, its history, how far it
+- **Tabs in the bar.** Each tab keeps its address, its history, how far it
   has loaded and whether it is asleep. Choosing a tab wakes it and puts the
   others to sleep.
 - **An address field with suggestions.** Typing narrows a shelf of sites in an
@@ -24,8 +24,8 @@ cargo run -p web-shell -- --shot shell.png
 - **Back, forward and reload**, from the toolbar or the menu.
 - **A menu** (the `...` button, or a right click on the page) with new tab,
   close, sleep and reload.
-- **A dropped link.** Paste a link into the strip at the bottom and press Enter:
-  it opens in a new tab.
+- **A link to open.** Paste one into the field at the bottom and press Enter: it
+  opens in a new tab.
 - **Sleeping tabs.** A hidden tab's page is hidden and its state stays in Byard;
   the address and history are there when it wakes.
 - **A loading bar**, driven by the page's load progress.

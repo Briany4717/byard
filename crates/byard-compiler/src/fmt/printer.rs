@@ -214,6 +214,8 @@ struct Frame {
     ternary: u8,
     /// `<` generic argument lists opened in this bracket and not yet closed.
     generic: u8,
+    /// The parameters of a function's type, `Fn(…)`.
+    fn_type: bool,
 }
 
 impl Frame {
@@ -226,6 +228,7 @@ impl Frame {
         eol_open: false,
         ternary: 0,
         generic: 0,
+        fn_type: false,
     };
 }
 
@@ -246,6 +249,8 @@ struct Prev {
     upper: bool,
     /// The name of a function, which a `<` after it opens type parameters.
     fn_name: bool,
+    /// The `Fn` of a function's type, or the `)` its parameters end with.
+    fn_type: bool,
     /// Whether the token ends an operand, so a following `-` subtracts.
     operand_end: bool,
     /// Whether it leaves its statement unfinished, so a line break after it
@@ -483,8 +488,12 @@ impl<'s> Printer<'_, 's> {
             self.s.on_selector = false;
         }
 
+        let mut fn_type = k == K::Word && text == "Fn";
         match k {
-            K::LParen => self.open(FrameKind::Paren, self.eol_follows(i)),
+            K::LParen => {
+                self.open(FrameKind::Paren, self.eol_follows(i));
+                self.top_mut().fn_type = self.s.prev.is_some_and(|p| p.fn_type);
+            }
             K::LBrack => self.open(FrameKind::Brack, self.eol_follows(i)),
             K::LBrace => self.open(FrameKind::Brace, self.eol_follows(i)),
             K::HashBrack => {
@@ -497,6 +506,7 @@ impl<'s> Printer<'_, 's> {
                 // opened on (`] {`, `) =>`), not to the one it is closed on.
                 if let Some(closed) = self.frames.pop() {
                     self.s.line_level = closed.base;
+                    fn_type = closed.fn_type;
                 }
             }
             K::Comma if self.top().mode == AttrMode::Vertical => self.s.pending_nl = 1,
@@ -512,6 +522,7 @@ impl<'s> Printer<'_, 's> {
             end: span.end,
             is_if,
             fn_name,
+            fn_type,
             upper: k == K::Word && text.starts_with(|c: char| c.is_ascii_uppercase()),
             operand_end: matches!(k, K::Lit | K::RParen | K::RBrack | K::Incr)
                 || (k == K::Word && !is_if),
@@ -552,6 +563,7 @@ impl<'s> Printer<'_, 's> {
             eol_open,
             ternary: 0,
             generic: 0,
+            fn_type: false,
         });
     }
 
@@ -597,9 +609,12 @@ impl<'s> Printer<'_, 's> {
                 }
             }
             K::Question => {
-                let optional = !had_space
-                    && prev
-                        .is_some_and(|p| (p.k == K::Word && p.upper) || p.role == Role::GenClose);
+                let after_type = |p: Prev| {
+                    (p.k == K::Word && p.upper)
+                        || (p.k == K::RParen && p.fn_type)
+                        || p.role == Role::GenClose
+                };
+                let optional = !had_space && prev.is_some_and(after_type);
                 if optional {
                     Role::OptionalMark
                 } else {

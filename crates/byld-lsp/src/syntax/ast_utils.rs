@@ -1,7 +1,7 @@
 //! Utility functions for AST inspection, span matching, and scope traversal.
 
 use byard_compiler::diagnostics::Span;
-use byard_compiler::parser::ast::{AttrKind, Expr, Member, StrPart, ViewDecl};
+use byard_compiler::parser::ast::{AttrKind, Expr, Member, Pattern, StrPart, ViewDecl};
 
 /// Represents the hover or definition target located under the cursor.
 #[derive(Debug, Clone)]
@@ -61,6 +61,14 @@ pub fn find_element_at_offset(members: &[Member], offset: usize) -> Option<Strin
                     if let Some(name) = find_element_at_offset(els_members, offset) {
                         return Some(name);
                     }
+                }
+            }
+            Member::Match { arms, span, .. } if span_contains(*span, offset) => {
+                if let Some(name) = arms
+                    .iter()
+                    .find_map(|arm| find_element_at_offset(&arm.body, offset))
+                {
+                    return Some(name);
                 }
             }
             _ => {}
@@ -149,6 +157,20 @@ pub fn collect_locals_in_members(
                 collect_locals_in_members(then, offset, locals);
                 if let Some(els_members) = els {
                     collect_locals_in_members(els_members, offset, locals);
+                }
+            }
+            Member::Match { arms, .. } => {
+                for arm in arms.iter().filter(|arm| span_contains(arm.span, offset)) {
+                    if let Pattern::Case { binds, .. } = &arm.pattern {
+                        locals.extend(binds.iter().map(|name| {
+                            (
+                                name.to_string(),
+                                lsp_types::CompletionItemKind::VARIABLE,
+                                "Bound Value".to_string(),
+                            )
+                        }));
+                    }
+                    collect_locals_in_members(&arm.body, offset, locals);
                 }
             }
             Member::Element(el) if span_contains(el.span, offset) => {
@@ -341,6 +363,19 @@ pub fn find_in_members(
                     }
                 }
             }
+            Member::Match {
+                scrutinee,
+                arms,
+                span,
+            } if span_contains(*span, offset) => {
+                let target = find_in_expr(scrutinee, offset).or_else(|| {
+                    arms.iter()
+                        .find_map(|arm| find_in_members(&arm.body, offset, parent_element))
+                });
+                if target.is_some() {
+                    return target;
+                }
+            }
             Member::Expr(expr) => {
                 if let Some(target) = find_in_expr(expr, offset) {
                     return Some(target);
@@ -489,6 +524,14 @@ pub fn find_element_ref_in_members(members: &[Member], offset: usize) -> Option<
                     }
                 }
             }
+            Member::Match { arms, span, .. } if span_contains(*span, offset) => {
+                if let Some(name) = arms
+                    .iter()
+                    .find_map(|arm| find_element_ref_in_members(&arm.body, offset))
+                {
+                    return Some(name);
+                }
+            }
             _ => {}
         }
     }
@@ -551,6 +594,18 @@ pub fn find_local_declaration_span(
                 }
                 if let Some(els_members) = els {
                     if let Some(s) = find_local_declaration_span(els_members, var_name, offset) {
+                        return Some(s);
+                    }
+                }
+            }
+            Member::Match { arms, .. } => {
+                for arm in arms.iter().filter(|arm| span_contains(arm.span, offset)) {
+                    if let Pattern::Case { binds, span, .. } = &arm.pattern
+                        && binds.iter().any(|name| name.as_str() == var_name)
+                    {
+                        return Some(*span);
+                    }
+                    if let Some(s) = find_local_declaration_span(&arm.body, var_name, offset) {
                         return Some(s);
                     }
                 }
@@ -658,6 +713,19 @@ pub fn find_class_ref_in_members(members: &[Member], offset: usize) -> Option<St
                     if let Some(name) = find_class_ref_in_members(els_members, offset) {
                         return Some(name);
                     }
+                }
+            }
+            Member::Match {
+                scrutinee,
+                arms,
+                span,
+            } if span_contains(*span, offset) => {
+                let name = find_class_ref_in_expr(scrutinee, offset).or_else(|| {
+                    arms.iter()
+                        .find_map(|arm| find_class_ref_in_members(&arm.body, offset))
+                });
+                if name.is_some() {
+                    return name;
                 }
             }
             Member::Expr(expr) => {

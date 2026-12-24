@@ -1,0 +1,39 @@
+// Forms: writing, checking what was written, numbers, and one value shared by
+// several views.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/forms
+// or type into it with no window:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/forms --view Writing \
+//       --key Tab --type "Ada" -o writing.png
+//
+// Each part is a view in a file of its own:
+//   writing.byd  a field, a longer one that grows, and what a field tells
+//   checked.byd  a form that says what is wrong where it is wrong
+//   numbers.byd  `toInt` and `toFloat`, and figures with their separators
+//   shared.byd   `bind`: one value that several views read and write
+//
+// `tests/forms.toml` types into them:
+//   cargo run -p byard-cli -- test crates/byard-cli/examples/forms
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Forms",
+        parts: ["Writing", "Checked", "Numbers", "Shared"],
+        leads: ["Type in any script, and undo it.",
+            "Press Send with something missing.",
+            "Write a figure, or something that is not one.",
+            "One value, read and written in several places."],
+        bind part: part,
+    ) {
+        match part {
+            0 => { Writing() }
+            1 => { Checked() }
+            2 => { Numbers() }
+            else => { Shared() }
+        }
+    }
+}

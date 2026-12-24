@@ -154,6 +154,7 @@ fn a_glyph_paints_the_colour_a_box_of_the_same_hex_paints() {
         weight: 900,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: colour,
         dirty: true,
     });

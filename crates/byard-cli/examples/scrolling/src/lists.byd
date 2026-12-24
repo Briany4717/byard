@@ -1,0 +1,51 @@
+// `offset: (x, y)` is where the content is. A name of a `var` in it goes both ways:
+// the wheel and the finger write it, and writing it moves the list. That is how the
+// line below and the list say the same thing.
+//
+// `axis: horizontal` makes it a strip, and with `align_self: stretch` it is as wide
+// as its column. What is outside is not drawn, and does not take a press.
+use kit as k
+
+View Lists() {
+    inject Theme as t
+    var y = 0.0
+    var x = 0.0
+    var along = 0.0
+
+    let names = ["Inbox", "Starred", "Sent", "Drafts", "Archive", "Spam", "Bin", "Important",
+        "Chats", "Scheduled", "All mail", "Snoozed"]
+    let lights = [t.light1, t.light2, t.light3, t.light4, t.light5]
+    // Twelve rows of 52, less what is seen.
+    let most = 12 * 52.0 + 12.0 - 272.0
+
+    on change(along) => { y = along * most }
+
+    Column #[gap: 16, align_self: stretch] {
+        ScrollView #[height: 272, offset: (0, y), radius: 24, bg: t.paper200] {
+            Column #[p: 6] {
+                for i, name in names {
+                    Row #[height: 52, p: (0, 14), gap: 14, align: center] {
+                        Box #[width: 10, height: 10, radius: 5, bg: lights[i % 5]]
+                        Text(name) #[typo: t.action, color: t.ink100]
+                    }
+                }
+            }
+        }
+        k.Strip(bind value: along, label: "Place in the list")
+        Text("{y:.0} pixels down") #[typo: t.note, color: t.ink200]
+        ScrollView #[
+            axis: horizontal,
+            align_self: stretch,
+            height: 88,
+            offset: (x, 0),
+            radius: 24,
+            bg: t.paper200,
+        ] {
+            Row #[p: 8, gap: 8] {
+                for i in 0..10 {
+                    Box #[width: 72, height: 72, radius: 18, bg: lights[i % 5]]
+                }
+            }
+        }
+    }
+}

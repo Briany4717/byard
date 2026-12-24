@@ -1,0 +1,42 @@
+// `toInt()` and `toFloat()` give an optional: nothing when the text is not a
+// number, so there is always an answer to give for that case, with `??`. They
+// read a point and not a comma, and a comma is what half the world writes: turn
+// one into the other first, as here. `{n:,}` and `{n:,.2}` write a figure with
+// its separators and its decimals.
+use kit as k
+
+View Numbers() {
+    inject Theme as t
+    var qty = "1200"
+    var price = "12,50"
+
+    let n = qty.toInt() ?? 0
+    let amount = price.replace(",", ".")
+    let unit = amount.toFloat() ?? 0.0
+    // Nothing is below zero, so `?? -1` stands for "not a number".
+    let badQty = qty != "" && (qty.toInt() ?? -1) < 0
+    let badPrice = price != "" && (amount.toFloat() ?? -1.0) < 0.0
+
+    Column #[gap: 16, align_self: stretch] {
+        k.Field(
+            label: "Quantity",
+            bind text: qty,
+            error: badQty ? "Only figures, such as 1200" : "",
+        )
+        k.Field(
+            label: "Unit price",
+            bind text: price,
+            error: badPrice ? "Only figures, such as 12.50" : "",
+        )
+        k.Piece {
+            Row #[justify: between, align: center] {
+                Text("Total") #[typo: t.row, color: t.ink200]
+                Text("{n.toFloat() * unit:,.2}") #[typo: t.headlineMd, color: t.ink100]
+            }
+            Row #[justify: between, align: center] {
+                Text("Twice as many") #[typo: t.note, color: t.ink200]
+                Text("{n * 2:,}") #[typo: t.chip, color: t.ink100]
+            }
+        }
+    }
+}

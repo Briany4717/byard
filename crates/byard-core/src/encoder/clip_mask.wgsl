@@ -19,16 +19,13 @@ struct MaskUniform {
 
 @group(0) @binding(0) var<uniform> mask: MaskUniform;
 
-struct VertexInput {
-    @location(0) pos: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-};
-
+// The strip a drawn path has for its soft edge (`fill_edges.rs`) is left where it is,
+// on the outline, and with no area.
 @vertex
-fn vs_main(v: VertexInput) -> @builtin(position) vec4<f32> {
+fn vs_main(@location(0) pos: vec2<f32>) -> @builtin(position) vec4<f32> {
     // The vertices arrive in the canvas' logical pixels; the target is this
     // mask's own region, so the bounds are the whole of the transform.
-    let local = (v.pos - mask.bounds.xy) / max(mask.bounds.zw, vec2<f32>(1e-5));
+    let local = (pos - mask.bounds.xy) / max(mask.bounds.zw, vec2<f32>(1e-5));
     return vec4<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 0.0, 1.0);
 }
 

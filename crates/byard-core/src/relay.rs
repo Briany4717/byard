@@ -1589,6 +1589,7 @@ mod tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: true,
         }

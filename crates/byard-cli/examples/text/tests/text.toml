@@ -1,0 +1,47 @@
+# The text example. Each part is a view, so a test draws the one it is about.
+[[test]]
+name = "the axes say their value and take the keys"
+view = "Axes"
+steps = [
+    { expect = ['Slider "Weight" = "550"', 'Slider "Width" = "100"'] },
+    { key = "Tab" },
+    { key = "End" },
+]
+expect = ['Slider "Weight" = "900"']
+
+[[test]]
+name = "an icon that is a button is named, and it is on or off"
+view = "Icons"
+steps = [
+    { expect = ['"favorite" [focusable]'] },
+    { tap = '"favorite"' },
+]
+expect = ['"favorite" [focusable focused checked]']
+
+[[test]]
+name = "a press opens the text that was cut"
+view = "Lines"
+steps = [
+    { expect = ['Button "Read it all" [focusable collapsed]'] },
+    { tap = 'Button "Read it all"' },
+]
+expect = ['Button "Read it all" [focusable focused expanded]']
+
+[[test]]
+name = "the search does not mind capitals or the spaces around it"
+view = "Methods"
+expect = [
+    'description "1 of 4" = " ADA "',
+    'Label "Ada Lovelace"',
+    'Label "not or be to"',
+    'Label "a+b+c"',
+    'Label "SS"',
+    'Label "2 and 5"',
+    'Label "1 and -1"',
+]
+
+[[test]]
+name = "a letter with an accent is found by its small letter"
+view = "Methods"
+steps = [{ tap = 'TextInput "Name"' }, { key = "mod+a" }, { type = "é" }]
+expect = ['Label "Édith Piaf"', 'description "1 of 4"']

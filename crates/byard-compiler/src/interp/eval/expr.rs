@@ -1401,7 +1401,11 @@ impl Interpreter {
                 if let Some(inset) = self.window_inset(expr, payload_name) {
                     return Box::new(move |ctx| ctx.read_signal(inset));
                 }
-                if self.is_window_safe_insets(expr, payload_name) {
+                if self.is_window_field(expr, "reduced_motion", payload_name) {
+                    let reduced = self.reduced_motion_signal();
+                    return Box::new(move |ctx| ctx.read_signal(reduced));
+                }
+                if self.is_window_field(expr, "safe_insets", payload_name) {
                     let [top, left, bottom, right] = self.safe_inset_signals();
                     return Box::new(move |ctx| {
                         Value::Record(vec![
@@ -1415,17 +1419,26 @@ impl Interpreter {
                 if let Some(lowered) = self.lower_enum_case(base, field, payload_name) {
                     return lowered;
                 }
-                if let Some(lowered) = self.lower_theme_member(base, field, *span) {
-                    return lowered;
-                }
-                // `s.variant` on an injected context (RFC-0065): the field's
-                // value, read where it is used so a change follows.
-                if let Some(value) = self.context_field(base, field) {
-                    return match value {
-                        Value::Memo(m) => Box::new(move |ctx| ctx.read_memo(m)),
-                        Value::Signal(sig) => Box::new(move |ctx| ctx.read_signal(sig)),
-                        value => Box::new(move |_| value.clone()),
-                    };
+                // What a lambda, a `fn` or an event names hides what is
+                // injected under the same name: in `xs.find(t => t.id == 1)`
+                // the theme is not `t`.
+                let hidden = matches!(
+                    &**base,
+                    Expr::Ident(name, _) if payload_name == Some(name) || self.is_local_param(name)
+                );
+                if !hidden {
+                    if let Some(lowered) = self.lower_theme_member(base, field, *span) {
+                        return lowered;
+                    }
+                    // `s.variant` on an injected context (RFC-0065): the field's
+                    // value, read where it is used so a change follows.
+                    if let Some(value) = self.context_field(base, field) {
+                        return match value {
+                            Value::Memo(m) => Box::new(move |ctx| ctx.read_memo(m)),
+                            Value::Signal(sig) => Box::new(move |ctx| ctx.read_signal(sig)),
+                            value => Box::new(move |_| value.clone()),
+                        };
+                    }
                 }
                 // Data member access (RFC-0027 §4/§6): `xs.len` (list length) and
                 // `r.field` (record field). Unknown members degrade to `Unit`;
@@ -1535,15 +1548,25 @@ impl Interpreter {
         Some(if field.as_str() == "width" { w } else { h })
     }
 
-    /// Whether `expr` is `window.safe_insets` itself (RFC-0073 §1).
-    fn is_window_safe_insets(&self, expr: &Expr, payload_name: Option<&Symbol>) -> bool {
+    /// Whether `expr` is `window.<wanted>`, of the built-in `window`.
+    fn is_window_field(&self, expr: &Expr, wanted: &str, payload_name: Option<&Symbol>) -> bool {
         let Expr::Member { base, field, .. } = expr else {
             return false;
         };
         let Expr::Ident(name, _) = base.as_ref() else {
             return false;
         };
-        field.as_str() == "safe_insets" && self.is_builtin_window(name, payload_name)
+        field.as_str() == wanted && self.is_builtin_window(name, payload_name)
+    }
+
+    /// The signal `window.reduced_motion` reads, made on the first read.
+    fn reduced_motion_signal(&mut self) -> SignalId {
+        if let Some(signal) = self.reduced_motion_signal {
+            return signal;
+        }
+        let signal = self.ctx.create_signal(Value::Bool(self.reduced_motion));
+        self.reduced_motion_signal = Some(signal);
+        signal
     }
 
     /// The signal `window.safe_insets.<edge>` reads, or `None` when `expr` is
@@ -1552,7 +1575,7 @@ impl Interpreter {
         let Expr::Member { base, field, .. } = expr else {
             return None;
         };
-        if !self.is_window_safe_insets(base, payload_name) {
+        if !self.is_window_field(base, "safe_insets", payload_name) {
             return None;
         }
         let index = match field.as_str() {
@@ -2192,7 +2215,10 @@ impl Interpreter {
             },
             _ => return None,
         };
-        let id = AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
+        let ret = ret.as_ref().map(|ret| ret.as_ref().clone());
+        let types = types.iter().cloned().map(Some).collect();
+        // The entry is kept before it is whole: its id names the slots.
+        let id = self.keep_fn((params, body, super::FnOrigin::Function));
         let mut slots = Vec::new();
         if matches!(expr, Expr::Lambda { .. }) {
             // Capture stack-bound names (lambda params, payload, and shared fn
@@ -2203,7 +2229,9 @@ impl Interpreter {
                 .chain(payload)
                 .chain(self.fn_params.iter())
             {
-                if params.contains(name) || slots.iter().any(|(n, _)| n == name) {
+                if self.fn_table[id.0 as usize].0.contains(name)
+                    || slots.iter().any(|(n, _)| n == name)
+                {
                     continue;
                 }
                 let slot = Symbol::intern(&format!("$capture{}.{}", id.0, name.as_str()));
@@ -2212,13 +2240,11 @@ impl Interpreter {
             }
         }
         let captured = self.env.capture(self.env.len());
-        self.fn_table
-            .push((params, body, super::FnOrigin::Argument(captured, slots)));
+        self.fn_table[id.0 as usize].2 = super::FnOrigin::Argument(captured, slots);
         if let Some(ret) = ret {
-            self.fn_rets.insert(id.0, ret.as_ref().clone());
+            self.fn_rets.insert(id.0, ret);
         }
-        self.fn_types
-            .insert(id.0, types.iter().cloned().map(Some).collect());
+        self.fn_types.insert(id.0, types);
         Some(Value::Fn(id))
     }
 

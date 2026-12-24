@@ -1,0 +1,20 @@
+// Two families beside the kit's own, declared in `byard.toml`. A `Text` names
+// one with `font:`, or uses a step of the theme's scale that already does, which
+// is how a project says it once instead of on every line.
+use kit as k
+
+View Families() {
+    inject Theme as t
+    let sample = style { typo: t.headlineLg, color: t.ink100 }
+
+    Column #[gap: 18, align_self: stretch] {
+        Text("Alive in every frame") #[typo: poster, color: t.ink100]
+        k.Piece(label: "Mona Sans, the kit's") { Text("Handgloves") #[..sample] }
+        k.Piece(label: "Space Grotesk") { Text("Handgloves") #[..sample, font: grotesk] }
+        k.Piece(label: "Manrope") {
+            Text("Handgloves") #[..sample, font: manrope]
+            Text("A step of the scale carries its family, so this paragraph only says which step it is.")
+                #[typo: letter, color: t.ink200]
+        }
+    }
+}

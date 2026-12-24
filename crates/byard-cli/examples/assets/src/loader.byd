@@ -1,0 +1,35 @@
+// Something works and nobody knows for how long: one light runs round the outline
+// of the mark and leaves its five colours behind. It is drawn once and turned, so
+// it costs a frame what a square would.
+View Loader(size: Float = 96.0, label: Str = "Loading") {
+    inject Theme as t
+    let r = size * 0.36
+
+    Box #[
+        width: size,
+        height: size,
+        shrink: 0,
+        origin: center,
+        rotate: 360deg with anim.linear(1900ms, from: 0deg, repeat: infinite),
+        a11y_role: progress_bar,
+        a11y_label: label,
+    ] {
+        Canvas #[width: size, height: size] {
+            ngon(
+                cx: size / 2.0,
+                cy: size / 2.0,
+                r: r,
+                n: 5,
+                inner: 0.88,
+                corner: r * 0.72,
+                notch: r * 0.5,
+                stroke_width: size * 0.026,
+                halo: size * 0.16,
+                stroke_gradient: (kind: conic,
+                    stops: [t.light5.alpha(0.0), t.light5.alpha(0.5), t.light4.alpha(0.7),
+                        t.light3.alpha(0.85), t.light2, t.light1, t.hot1, t.light1.alpha(0.0)],
+                    at: [0.0, 0.16, 0.34, 0.52, 0.7, 0.88, 0.97, 1.0]),
+            )
+        }
+    }
+}

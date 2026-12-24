@@ -1,0 +1,38 @@
+// The template an example starts from: copy the folder, rename it, and put the
+// thing to show inside `k.Example`.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/my_example
+use kit as k
+
+View Main() {
+    inject Theme as t
+    inject k.Lamp as l
+    var n = 3
+
+    k.Example(
+        title: "What it shows",
+        lead: "One sentence that says what to try and what will happen.",
+        foot: {
+            Less(on_tap: { n-- })
+            k.Action("More", look: "lit", large: true, on_tap: { n++ }, icon: {
+                k.Icon("plus", color: t.ink100)
+            })
+        },
+    ) {
+        Text("{n}") #[typo: t.figure, color: t.ink100]
+    }
+}
+
+// Its icon takes the light's own tone, which is known inside the window.
+View Less(on_tap: Fn()) {
+    inject k.Lamp as l
+
+    k.Action(
+        "Less",
+        look: "tone",
+        large: true,
+        on_tap: on_tap,
+        icon: { k.Icon("minus", color: l.text) },
+    )
+}

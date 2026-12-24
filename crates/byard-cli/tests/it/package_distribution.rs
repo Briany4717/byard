@@ -320,8 +320,8 @@ fn a_published_package_is_a_registry_source_with_the_same_pin() {
 /// The committed example: an app with no fonts or colours of its own, whose
 /// design system comes from a local package, checks clean.
 #[test]
-fn the_package_theme_example_checks_clean() {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/package_theme/app");
+fn the_packages_example_checks_clean() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packages/app");
     let home = scratch("example");
     let out = byard(&app, &home, &["check"]);
     assert!(out.status.success(), "{}", text(&out));

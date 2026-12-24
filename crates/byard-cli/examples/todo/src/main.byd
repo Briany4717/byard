@@ -1,89 +1,91 @@
-// RFC-0027, Data & collection operations: a real todo app with NO `.rs`.
+// RFC-0027, data and collection operations: a whole todo app with no Rust.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/todo
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/todo
 //
-// This is the proof of RFC-0027: the whole app is
-// pure `byld`. It *derives* state instead of replacing it wholesale,
+// It derives its state instead of replacing it:
 //
-//   • `todos = todos.push({ id: nextId, text: draft, done: false })` grows the
-//     list immutably (a new list, written back to the `var`, the E1 path);
-//   • `todos.filter(x => !x.done).len` derives the remaining count reactively;
-//   • toggling maps the list, flipping one record via `{ ..x, done: !x.done }`;
-//   • removing filters that record out by `id`.
+//   • `todos.push({ … })` gives a new list with the task in it, written back to
+//     the `var`;
+//   • pressing a task maps the list and flips one record, `{ ..x, done: !x.done }`;
+//   • the cross that shows when the pointer is on a task filters it out by `id`.
 //
-// Every operation is a pure, value-returning expression (RFC-0027 §4): nothing
-// mutates in place, so Mark-and-Pull stays correct and the readouts re-render on
-// their own the instant `todos` changes.
+// Every one is an expression with a value. Nothing changes in place, so the
+// screen follows as soon as `todos` does.
 use kit as k
 
 View Main() {
     inject Theme as t
-    var todos: List = []
+    var todos: List = [
+        { id: 0, text: "Buy coffee", done: true },
+        { id: 1, text: "Review the pull request", done: false },
+        { id: 2, text: "Water the plants", done: false },
+    ]
     var draft: Str = ""
-    var nextId = 0
+    var nextId = 3
 
-    // Derived, memoized counts, re-pulled only when `todos` changes.
-    let remaining = todos.filter(x => !x.done).len
-    let done = todos.filter(x => x.done).len
-
-    let field = style {
-        bg: t.paper000, radius: t.radius0, p: (horizontal: 12), height: 44
-        color: t.ink100, typo: t.bodyMd, border: t.line200, border_width: 1.5
-        on focused { border: t.ink100 }
+    let add = () => {
+        if draft.trim() != "" {
+            todos = todos.push({ id: nextId, text: draft.trim(), done: false })
+            nextId = nextId + 1
+            draft = ""
+        }
     }
 
-    k.Page(title: "Todo", name: "todo") {
-        Column #[p: 32, gap: 24, grow: 1] {
-            k.Readout(value: "{remaining} of {todos.len} left, {done} done")
-
-            Row #[gap: 8, max_width: 560, align: center] {
-                TextField #[..field, value: draft, placeholder: "New task", grow: 1]
-                    => draft = it
-                k.Button(label: "Add", primary: true, on_tap: {
-                    todos = todos.push({ id: nextId, text: draft, done: false })
-                    nextId = nextId + 1
-                    draft = ""
-                })
-            }
-
-            Column #[gap: 4, max_width: 560] {
-                for task in todos {
-                    Row #[bg: t.paper000, p: (8, 12), gap: 12, align: center] {
-                        // A box that is a checkbox: filled with ink when done.
-                        Box #[
-                            a11y_role: checkbox,
-                            a11y_checked: task.done,
-                            a11y_label: task.text,
-                            width: 20,
-                            height: 20,
-                            radius: t.radius1,
-                            align: center,
-                            justify: center,
-                            bg: task.done ? t.ink100 : t.paper000,
-                            border: t.ink100,
-                            border_width: 1.5,
-                            tap => {
+    k.Example(title: "Todo", lead: "A whole app in byld, with no Rust.", light: 2) {
+        Column #[grow: 1, align_self: stretch, justify: between, gap: 12] {
+            ScrollView #[grow: 1, m: -24, p: 24] {
+                Column #[gap: 6] {
+                    for task in todos key task.id {
+                        Task(
+                            text: task.text,
+                            done: task.done,
+                            flip: {
                                 todos = todos.map(x => x.id == task.id ? { ..x, done: !x.done } : x)
                             },
-                        ] {}
-                        Text(task.text) #[
-                            typo: t.bodyMd,
-                            color: task.done ? t.ink300 : t.ink100,
-                            grow: 1,
-                        ]
-                        Button("Delete") #[
-                            bg: t.paper000,
-                            color: t.ink200,
-                            radius: t.radius1,
-                            height: 32,
-                            p: (horizontal: 8),
-                        ]
-                            => { todos = todos.filter(x => x.id != task.id) }
+                            remove: { todos = todos.filter(x => x.id != task.id) },
+                        )
                     }
                 }
             }
+            Row #[p: 6, gap: 6, radius: 28, bg: t.paper200, align: center, hand_light: true] {
+                TextField #[
+                    bind: draft,
+                    placeholder: "New task",
+                    placeholder_color: t.ink200,
+                    grow: 1,
+                    height: 44,
+                    p: (horizontal: 16),
+                    typo: t.row,
+                    color: t.ink100,
+                    indicator: none,
+                    submit => add(),
+                ]
+                k.Action("Add", look: "lit", on_tap: { add() })
+            }
         }
     }
+}
+
+View Task(text: Str, done: Bool, flip: Fn(), remove: Fn()) {
+    inject Theme as t
+
+    k.CheckRow(text, on: done, round: 12, on_tap: flip, end: {
+        Box #[
+            width: 36,
+            height: 36,
+            mr: -8,
+            radius: 18,
+            align: center,
+            justify: center,
+            opacity: 0.0 with t.springPress,
+            a11y_role: button,
+            a11y_label: "Remove {text}",
+            tap => remove(),
+        ] {
+            on hover { opacity: 1.0 }
+            on focus_visible { opacity: 1.0 }
+            k.Icon("x", color: t.ink200, size: 16.0)
+        }
+    })
 }

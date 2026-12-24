@@ -20,8 +20,8 @@ fn main() -> Result<(), byard::ByardError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(i) = args.iter().position(|a| a == "--shot") {
         let out = args.get(i + 1).map_or("plan.png", String::as_str);
-        // Makes the sofa 10 cm wider, so its width prints as fresh ink.
-        let plan = byard::Shot::after(400).tap(1154.0, 172.0).wait(200);
+        // Makes the sofa 10 cm wider, so its width is lit.
+        let plan = byard::Shot::after(400).tap(1220.0, 250.0).wait(200);
         return app.shot(out, &plan);
     }
     app.hot_reload(args.iter().any(|a| a == "--dev")).run()

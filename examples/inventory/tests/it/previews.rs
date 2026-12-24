@@ -81,7 +81,7 @@ fn the_parts_and_the_product_list_have_previews() {
         .iter()
         .map(|p| p.view.as_str().to_string())
         .collect();
-    for view in ["Tile", "Pill", "Chip", "ProductList"] {
+    for view in ["Tile", "Pill", "ProductList"] {
         assert!(views.contains(view), "no preview of {view}: {views:?}");
     }
 }

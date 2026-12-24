@@ -52,7 +52,7 @@ white core and no dark body behind it.
 | `assets/brand/byard-mark-dark.svg` | Dark grounds |
 | `assets/brand/byard-logo-light.svg`, `byard-logo-dark.svg` | The mark beside the name, for light and dark grounds |
 | `assets/brand/byard-mark-mono.svg` | One colour, taken from the text around it: stamps, engraving, one-ink print |
-| `assets/brand/byard-icon.svg`, `logo.png` at the root | App icon: the mark on its dark tile, whatever the page theme |
+| `assets/brand/byard-icon.svg`, `logo.png` at the root | App icon: the mark on its dark tile, whatever the page theme. An app that names no `icon` has it, from the copies in `crates/byard-project/assets` |
 | `docs/guide/theme/favicon.svg`, `favicon.png` | Favicon: the mark with no halo, so it fills its small square |
 
 `assets/brand/draw.py` draws every SVG file above. Change the script and run
@@ -315,14 +315,14 @@ sentence case for every label.
 | The mark (`assets/brand/byard-*`, `logo.png`, the favicon) | In the identity |
 | The home page (`site/`) | In the identity, in CSS, the live mark and the glass containers |
 | The guide (`docs/guide/theme/index.hbs`, `byard.css`) | In the identity |
-| The components, in [`reference`](reference) | Approved, drawn by a browser. Not in byld yet |
-| The examples, through `kit` | Not yet in the approved design. Colours, type, corners, springs, the button and the container are in the identity. Their layouts were made for the previous one, and some keep borders this page would not draw |
-| `examples/sky`, `examples/plan` and the other examples with a theme of their own | Not yet: they carry the previous identity |
+| The components, in [`reference`](reference) | Approved, drawn by a browser. Those the examples use are in byld, in their `kit` |
+| The examples, through `kit` | In the identity, see [examples.md](examples.md) |
+| The programs in `examples/`, through the same `kit` | In the identity |
+| An app that names no icon: its window, its bundle and its web page | In the identity |
 | byld's marks and icons, and the VS Code extension's | In the identity |
 | Glowjar's icon (`assets/brand/glowjar-icon.svg`) | Not yet: it is drawn from the previous mark |
 | The editor extensions' pictures | Not yet |
 | `byard-base`, the engine's default theme, and `byard new`'s template | Neutral, on purpose for now |
 
-What the engine cannot draw yet is listed in
-[components.md](components.md#what-the-engine-needs). To that, add smoothed
-edges on a `Canvas` path: the mark in the examples shows it at small sizes.
+What the engine draws, and what writes it, is listed in
+[components.md](components.md#what-the-engine-has).

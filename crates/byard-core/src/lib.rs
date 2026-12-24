@@ -43,6 +43,7 @@ pub mod gpu;
 pub mod imaging;
 pub mod inspect;
 pub mod keyboard;
+pub mod light;
 pub mod menu;
 pub mod platform;
 pub mod relay;

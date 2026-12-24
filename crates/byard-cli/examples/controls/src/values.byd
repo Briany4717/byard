@@ -1,0 +1,36 @@
+// A slider made of boxes. `k.Strip` is one `ZStack` with `a11y_role: slider`:
+//   - `pointer_down(e)` and `drag(e)` read where the finger is, in the element's
+//     own points, and a drag goes on after it leaves,
+//   - `key_down(key)` answers the arrows, Home and End,
+//   - `a11y_value` says the value as a person would, "40 percent" or "13 of 48".
+use kit as k
+
+View Values() {
+    inject Theme as t
+    var volume = 0.4
+    var page = 0.25
+    var guests = 2
+
+    let at = (page * 48).round()
+
+    Column #[gap: 22, align_self: stretch] {
+        Column #[gap: 8] {
+            Row #[justify: between] {
+                Text("Volume") #[typo: t.chip, color: t.ink100, a11y_hidden: true]
+                Text("{(volume * 100).round()}") #[typo: t.chip, color: t.ink200]
+            }
+            k.Strip(bind value: volume, label: "Volume")
+        }
+        Column #[gap: 8] {
+            Row #[justify: between] {
+                Text("Page") #[typo: t.chip, color: t.ink100, a11y_hidden: true]
+                Text("{at} of 48") #[typo: t.chip, color: t.ink200, a11y_hidden: true]
+            }
+            k.Strip(bind value: page, label: "Page", said: "{at} of 48", step: 1.0 / 48.0)
+        }
+        Row #[justify: between, align: center] {
+            Text("Guests") #[typo: t.row, color: t.ink100]
+            k.Stepper(bind value: guests, label: "Guests", least: 1, most: 9)
+        }
+    }
+}

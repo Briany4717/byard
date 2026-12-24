@@ -1,0 +1,223 @@
+// The small views every screen is built from: a card, a tile, a tag, a chip,
+// a button in three tones, a dialog and a labelled field.
+
+use kit as k
+
+// A group that belongs together: paper raised on the ground, square, with a
+// hairline round it.
+View Card(content) {
+    inject Theme as t
+    Column #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0, p: 16, gap: 8] {
+        content
+    }
+}
+
+// A number with its name under it, for the dashboard. `tone` colours the
+// number when it needs attention; the name under it says why.
+View Tile(label: Str, value: Str, tone: Int = 0, grow: Int = 1) {
+    inject Theme as t
+    Column #[
+        bg: t.paper000,
+        border: t.line100,
+        border_width: 1,
+        radius: t.radius0,
+        p: 16,
+        gap: 4,
+        grow: grow,
+    ] {
+        Text(value) #[typo: t.monoNumeral, color: tone == 0 ? t.ink100 : tone]
+        Text(label) #[typo: t.bodySm, color: t.ink200]
+    }
+}
+
+preview "stock value" #[size: (240, 120)] {
+    Tile(label: "Stock value", value: "48 210 kr")
+}
+
+preview "out of stock, dark" #[size: (240, 120), scheme: dark] {
+    Tile(label: "Out of stock", value: "4", tone: 0xFF7AA2)
+}
+
+// A status word in a square tag, outlined in the status colour.
+View Pill(text: Str, tone: Int) {
+    inject Theme as t
+    Box #[
+        border: tone,
+        border_width: 1.5,
+        radius: t.radius1,
+        p: (vertical: 1),
+        width: 44,
+        align: center,
+    ] {
+        Text(text) #[typo: t.labelSm, color: tone, wrap: false]
+    }
+}
+
+preview "out" #[size: (120, 60)] { Pill(text: "Out", tone: 0xB8174A) }
+
+preview "low, dark" #[size: (120, 60), scheme: dark] { Pill(text: "Low", tone: 0xFF8F5C) }
+
+// The badge for a quantity: nothing when there is enough.
+View StockBadge(qty: Int, min: Int) {
+    inject Theme as t
+    when stockState(qty, min) == "out" {
+        Pill(text: "Out", tone: t.danger500)
+    }
+    when stockState(qty, min) == "low" {
+        Pill(text: "Low", tone: t.warning500)
+    }
+}
+
+// A filter chip: paper and outlined, solid ink when `on`.
+View Chip(label: Str, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+    Button(label) #[
+        radius: t.radius1,
+        p: (vertical: 6, horizontal: 12),
+        height: 32,
+        typo: t.labelMd,
+        bg: on ? t.ink100 : t.paper000,
+        color: on ? t.paper100 : t.ink200,
+        border: on ? t.ink100 : t.line200,
+        border_width: 1.5,
+        selected: on,
+    ] => on_tap()
+}
+
+preview "off" #[size: (180, 64)] { Chip(label: "Hardware", on: false) }
+
+preview "on, dark" #[size: (180, 64), scheme: dark] { Chip(label: "Hardware", on: true) }
+
+// A button. `tone` is "primary", "tonal" or "danger". The primary one is the
+// kit's solid ink button and the tonal one its outlined button. A danger
+// button is outlined in the danger colour, so the one solid button on a
+// screen stays the primary action. While `off`, a button is a dashed outline
+// with its label in the disabled ink, and takes no press.
+View Action(label: Str, tone: Str = "primary", off: Bool = false, on_tap: Fn() = {}) {
+    inject Theme as t
+    var offW: Float = 0.0
+
+    when off {
+        ZStack #[height: 44, a11y_role: button, a11y_label: label] {
+            on measure => { offW = it.w }
+            Canvas #[width: offW, height: 44] {
+                // Four dashed sides, drawn to the measured width.
+                line(x1: 0, y1: 0.75, x2: offW, y2: 0.75,
+                    stroke: t.line200, stroke_width: 1.5, dash: (4, 3))
+                line(x1: 0, y1: 43.25, x2: offW, y2: 43.25,
+                    stroke: t.line200, stroke_width: 1.5, dash: (4, 3))
+                line(x1: 0.75, y1: 0, x2: 0.75, y2: 44,
+                    stroke: t.line200, stroke_width: 1.5, dash: (4, 3))
+                line(x1: offW - 0.75, y1: 0, x2: offW - 0.75, y2: 44,
+                    stroke: t.line200, stroke_width: 1.5, dash: (4, 3))
+            }
+            Box #[height: 44, p: (horizontal: 16), justify: center] {
+                Text(label) #[typo: t.labelLg, color: t.ink300]
+            }
+        }
+    }
+    when !off && tone == "danger" {
+        Button(label) #[
+            height: 44,
+            p: (horizontal: 16),
+            radius: t.radius1,
+            typo: t.labelLg,
+            bg: t.paper100,
+            color: t.danger500,
+            border: t.danger500,
+            border_width: 1.5,
+        ] => on_tap()
+    }
+    when !off && tone != "danger" {
+        k.Button(label: label, primary: tone == "primary", on_tap: on_tap)
+    }
+}
+
+// The words next to a control, and what is wrong with it.
+View Label(text: Str, error: Str = "") {
+    inject Theme as t
+    Row #[gap: 8, align: center] {
+        Text(text) #[typo: t.labelMd, color: t.ink200]
+        when error != "" {
+            Text(error) #[typo: t.labelMd, color: t.danger500]
+        }
+    }
+}
+
+// A screen's heading.
+View Heading(title: Str, content) {
+    inject Theme as t
+    Row #[align: center, gap: 12] {
+        Text(title) #[typo: t.headlineMd, color: t.ink100, a11y_role: heading]
+        Spacer
+        content
+    }
+}
+
+// A dialog: the page under it is dimmed and takes no input. A press on the
+// dimmed part, or Escape, is `on_close`. The panel sits on a hard shadow.
+View Dialog(title: Str, on_close: Fn() = {}, content) {
+    inject Theme as t
+    Overlay #[dismiss => on_close()] {
+        Column #[
+            anchor: center,
+            bg: t.paper000,
+            border: t.ink100,
+            border_width: 1.5,
+            radius: t.radius0,
+            shadow: (x: 8, y: 8, blur: 0, color: t.ink100),
+            p: 24,
+            gap: 16,
+            width: 400,
+        ] {
+            Text(title) #[typo: t.headlineSm, color: t.ink100]
+            content
+        }
+    }
+}
+
+// A labelled text field. A parameter is a copy, so the field keeps its own `var`
+// for the control and hands each edit up through `on_change` (the pattern of
+// `crates/byard-cli/examples/reusable_field`). `error` is the message to show,
+// or nothing.
+View FormField(
+    label: Str,
+    value: Str,
+    error: Str,
+    placeholder: Str = "",
+    width: Int = 400,
+    on_change: Fn(Str) = {|_| },
+    on_blur: Fn() = {},
+    on_submit: Fn() = {},
+) {
+    inject Theme as t
+    var text = value
+    on change(value) => text = value
+
+    let look = style {
+        height: 40,
+        bg: t.paper000,
+        color: t.ink100,
+        radius: t.radius0,
+        p: (horizontal: 12),
+        typo: t.bodyMd
+        border: t.line200,
+        border_width: 1.5
+        on focused { border: t.ink100 }
+        on invalid { border: t.danger500 }
+    }
+
+    Column #[gap: 4] {
+        Label(text: label, error: error)
+        TextField #[
+            ..look,
+            bind: text,
+            placeholder: placeholder,
+            width: width,
+            invalid: error != "",
+            input(v) => on_change(v),
+            blur => on_blur(),
+            submit => on_submit(),
+        ]
+    }
+}

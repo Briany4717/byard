@@ -50,6 +50,7 @@ fn shadow_decorated(
         // its surface, never to the blurred silhouette beneath it.
         gradient: None,
         border_gap: [0.0; 2],
+        light: None,
         dirty: true,
     }
 }
@@ -348,7 +349,7 @@ impl Interpreter {
             RenderNode::When { .. } | RenderNode::For { .. } => {
                 unreachable!("when/for are expanded before render_node_with_atlas")
             }
-            RenderNode::Effect { .. } => {
+            RenderNode::Effect { .. } | RenderNode::Owned(_) => {
                 unreachable!("effects are dropped by expand_concrete before the paint walk")
             }
             // A `Spacer` is layout-only. An `Overlay` renders nothing in the main
@@ -400,10 +401,7 @@ impl Interpreter {
                     let size = self.text_font_size(attrs, typo_size);
                     // The run's own `opacity`, folded with what it inherited.
                     #[allow(clippy::cast_possible_truncation)]
-                    let text_opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let text_opacity = inherited_opacity * self.eval_opacity(attrs);
                     let mut rgba = super::intrinsics::color_rgba_auto(color);
                     rgba[3] *= text_opacity;
                     // RFC-0011: the run's own transform, composed with its
@@ -466,13 +464,12 @@ impl Interpreter {
                     // `wrap: false` opts out to a single-line run. This mirrors the
                     // atlas's measure pass, so the rendered line breaks match the
                     // laid-out height.
-                    let weight = self.resolve_weight(attrs);
+                    let face = self.resolve_face(attrs);
                     let family = self.resolve_family(attrs);
                     let variations = self.resolve_variations(attrs);
                     // RFC-0059: `align` sits the run's lines inside its wrap width.
                     // Read only when written; a run that does not write it is
-                    // shaped as it always was. (A `wrap: false` run has no wrap
-                    // width to align within.)
+                    // shaped as it always was.
                     let align = match Self::enum_prop(attrs, "align") {
                         Some("center") => byard_core::frame::TextAlign::Center,
                         Some("end") => byard_core::frame::TextAlign::End,
@@ -488,19 +485,30 @@ impl Interpreter {
                     let ellipsis =
                         max_lines > 0 && Self::enum_prop(attrs, "overflow") != Some("clip");
                     let single_line = self.eval_bool_prop(attrs, "wrap") == Some(false);
-                    let wrap_w = if single_line {
-                        None
-                    } else {
-                        Some(
-                            (rect.width - pad.left - pad.right).max(0.0)
-                                * transform.uniform_scale(),
-                        )
-                    };
                     // A single line given a `width` is a fixed-width cell: what
                     // does not fit is clipped at the cell's edge, not drawn over
                     // its neighbour. Without a `width` the line is as wide as
                     // its text and overflows its parent, as it always did.
                     let clipped = single_line && self.eval_px_prop(attrs, "width").is_some();
+                    // One that is not at the start of its cell is shaped to the
+                    // cell's width, as its first and only line. So is one whose
+                    // parent gave it more room than its words take, by `grow` or a
+                    // stretch.
+                    let room = (rect.width - pad.left - pad.right).max(0.0);
+                    let placed = single_line
+                        && align != byard_core::frame::TextAlign::Start
+                        && (clipped
+                            || self
+                                .measure_text_wrapped(&text, size, None, face, family.as_deref())
+                                .0
+                                + 0.5
+                                < room);
+                    let max_lines = if placed { 1 } else { max_lines };
+                    let wrap_w = if single_line && !placed {
+                        None
+                    } else {
+                        Some(room * transform.uniform_scale())
+                    };
                     if clipped {
                         let tl = transform.apply_point([rect.x, rect.y]);
                         frame.begin_clip(byard_core::frame::Rect::new(
@@ -547,7 +555,8 @@ impl Interpreter {
                             y: anchor[1],
                             text,
                             font_size: scaled_size,
-                            weight,
+                            weight: face.weight,
+                            spacing: face.spacing,
                             family,
                             variations,
                             color: rgba,
@@ -555,6 +564,9 @@ impl Interpreter {
                         },
                         wrap_w,
                     );
+                    let scale = transform.uniform_scale();
+                    let tall = (rect.height - pad.top - pad.bottom).max(0.0);
+                    frame.size_last_text(room * scale, tall * scale);
                     if clipped {
                         frame.end_clip();
                     }
@@ -620,6 +632,7 @@ impl Interpreter {
                 inst,
             } => {
                 let prev_inst = std::mem::replace(&mut self.cur_inst, *inst);
+                let before = frame.cursor();
                 // RFC-0019 §2: restore the instance environment captured at lower
                 // time so event actions re-lowered below (a forwarded callback,
                 // or any param reference in `attrs`) resolve against the scope
@@ -801,10 +814,7 @@ impl Interpreter {
                     // folded with whatever it inherited (RFC-0011 T4). Used for
                     // this box's own fill and passed down so children (a Button's
                     // label, a widget's visuals) dim with it.
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(paint_attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
                     if let Some(probe) = self.root_opacity.as_mut().filter(|p| p.is_nan()) {
                         *probe = opacity;
                     }
@@ -970,6 +980,20 @@ impl Interpreter {
                         smooth,
                         transform,
                         opacity,
+                        frame,
+                    );
+
+                    self.emit_light(
+                        paint_attrs,
+                        *uid,
+                        elem_idx,
+                        super::light::Piece {
+                            rect: current_rect,
+                            radii,
+                            smooth,
+                            transform,
+                            opacity,
+                        },
                         frame,
                     );
 
@@ -1428,7 +1452,12 @@ impl Interpreter {
                         current_rect.w * clip_transform.scale[0],
                         current_rect.h * clip_transform.scale[1],
                     );
-                    frame.begin_clip(clip);
+                    // Its corners cut what it holds, as they do its `bg`.
+                    let mut radii = self.resolve_radii(attrs, "radius");
+                    for r in &mut radii {
+                        *r *= clip_transform.scale[0];
+                    }
+                    frame.begin_clip_rounded(clip, radii);
                     child_transform.translate[0] -= ox * inherited_transform.scale[0];
                     child_transform.translate[1] -= oy * inherited_transform.scale[1];
                     // Hit rects travel with the content (paint rides the
@@ -1676,10 +1705,12 @@ impl Interpreter {
                             child_clip,
                             pools,
                         );
+                        let content = frame.cursor();
                         for (i, &child) in rest.iter().enumerate() {
                             let out = left_out.get(i) == Some(&true);
                             render_child(self, child, out, frame, flat_idx);
                         }
+                        let over = frame.cursor();
                         let after = *flat_idx;
                         *flat_idx = header_start;
                         let mut pin_tf = child_transform;
@@ -1714,6 +1745,7 @@ impl Interpreter {
                             pools,
                         );
                         self.env.truncate(fenv);
+                        frame.layer_if_over(content, over);
                         *flat_idx = after;
                     }
                 } else {
@@ -1728,9 +1760,20 @@ impl Interpreter {
                         child_clip,
                         pools,
                     );
+                    // Children of a `ZStack` are over one another, and so are two
+                    // whose rectangles meet, by a negative margin.
+                    let stacked = name.as_str() == "ZStack";
+                    let start = frame.cursor();
+                    let mut previous = None;
                     for (i, child) in concrete.iter().enumerate() {
                         let out = left_out.get(i) == Some(&true);
+                        let at = frame.cursor();
+                        let place = self.atlas.resolved_rect(flat_ids[*flat_idx]).ok().flatten();
                         render_child(self, child, out, frame, flat_idx);
+                        if at != start && (stacked || laid_over(previous, place)) {
+                            frame.layer_if_over(start, at);
+                        }
+                        previous = place;
                     }
                 }
                 if scroll_clip.is_some() {
@@ -1749,6 +1792,10 @@ impl Interpreter {
                 // everything its box drew, clipped the way it was drawn.
                 if grouped {
                     frame.end_group();
+                }
+                // One out of its place may be over anything drawn before it.
+                if child_transform != inherited_transform {
+                    frame.layer_if_over(byard_core::frame::LayerMark::default(), before);
                 }
                 self.access_leave(frame, access_scope);
                 if group_open {
@@ -1796,10 +1843,7 @@ impl Interpreter {
                 let paint_attrs = paint_attrs.as_ref();
                 let own_transform = self.resolve_transform(paint_attrs, nav_rect);
                 let transform = inherited_transform.compose(&own_transform);
-                let opacity = inherited_opacity
-                    * self
-                        .eval_float_prop(paint_attrs, "opacity")
-                        .map_or(1.0, |v| v as f32);
+                let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
                 if let Some(bg) = self.eval_color_prop(paint_attrs, "bg") {
                     push_fill(
                         frame,
@@ -1949,10 +1993,7 @@ impl Interpreter {
                     let fit = self.eval_fit_prop(attrs);
                     let radii = self.resolve_radii(attrs, "radius");
                     let smooth = self.resolve_smooth(attrs);
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let opacity = inherited_opacity * self.eval_opacity(attrs);
                     // RFC-0011 group transforms: an `Image` carries no transform
                     // field, so an ancestor's scale/translate is baked into its
                     // rect (top-left through the transform, extents scaled per
@@ -2284,10 +2325,7 @@ impl Interpreter {
                         self.eval_color_prop(attrs, "color")
                             .unwrap_or(self.theme.on_surface()),
                     );
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let opacity = inherited_opacity * self.eval_opacity(attrs);
 
                     // Cache hit: a resident glyph, tinted and opacity-applied.
                     // Cache miss: a zero-opacity placeholder so the frame ships
@@ -2380,10 +2418,7 @@ impl Interpreter {
                         self.env.push(k.clone(), v.clone());
                     }
 
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(paint_attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
                     let canvas_rect = crate::interp::intrinsics::Rect::new(
                         rect.x,
                         rect.y,
@@ -2448,6 +2483,7 @@ impl Interpreter {
                         canvas_rect,
                         opacity,
                         inherited_transform,
+                        frame.cursor(),
                         sink.as_mut(),
                         frame,
                     );
@@ -2465,9 +2501,8 @@ impl Interpreter {
                                 &paths,
                                 param,
                                 resample,
-                                canvas_rect,
                                 opacity,
-                                inherited_transform,
+                                super::canvas::from_corner(inherited_transform, canvas_rect),
                                 frame,
                             );
                         }
@@ -2631,7 +2666,7 @@ impl Interpreter {
         let leaf = self.pick_gradient_leaf(leaf);
         if matches!(leaf, Expr::Tuple(..)) {
             let ramp = self.resolve_gradient_expr(value, 0.0)?;
-            let visible = ramp.from[3] > 0.0 || ramp.mid[3] > 0.0 || ramp.to[3] > 0.0;
+            let visible = ramp.stops.is_visible();
             return visible.then_some(([0.0; 4], Some(ramp)));
         }
         let packed = self.eval_color_expr(value)?;
@@ -2771,7 +2806,7 @@ impl Interpreter {
         // Spawn on a fresh press gesture. Gated on an advancing clock, without
         // one a ripple could never expand, fade, or retire (mirrors
         // `eval_animated`'s inert-host rule).
-        if self.clock_set && self.eval_bool_prop(attrs, "ripple_active") == Some(true) {
+        if self.moves() && self.eval_bool_prop(attrs, "ripple_active") == Some(true) {
             if let Some((pos, press_ms)) = self.router.press_gesture(elem) {
                 if self.ripple_spawned != Some((elem, press_ms)) {
                     self.ripple_spawned = Some((elem, press_ms));
@@ -2895,10 +2930,7 @@ impl Interpreter {
         self.apply_platform_props(name.as_str(), slot, paint_attrs);
         let view_rect =
             crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
-        let opacity = inherited_opacity
-            * self
-                .eval_float_prop(paint_attrs, "opacity")
-                .map_or(1.0, |v| v as f32);
+        let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
         let own = self.resolve_transform(paint_attrs, view_rect);
         let transform = inherited_transform.compose(&own);
         // Events: the same hit-rect rules an intrinsic follows, so a standard
@@ -2969,6 +3001,18 @@ impl Interpreter {
 
 /// The name a painted node is warned about under (RFC-0069 §6), or `None` for
 /// the nodes that draw nothing or are the platform view itself.
+/// Whether an element is laid out over the one before it, by more than rounding.
+fn laid_over(
+    previous: Option<byard_core::frame::Rect>,
+    place: Option<byard_core::frame::Rect>,
+) -> bool {
+    let (Some(a), Some(b)) = (previous, place) else {
+        return false;
+    };
+    let meet = |a: f32, a_len: f32, b: f32, b_len: f32| (a + a_len).min(b + b_len) - a.max(b) > 0.5;
+    meet(a.x, a.width, b.x, b.width) && meet(a.y, a.height, b.y, b.height)
+}
+
 fn painted_name(node: &RenderNode) -> Option<&str> {
     match node {
         RenderNode::Box { name, .. } | RenderNode::Native { name, .. } => Some(name.as_str()),

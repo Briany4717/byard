@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 use crate::client::{Client, position, uri};
 
+/// The files of the inventory that draw its `Card`.
+const DRAW_CARDS: [&str; 3] = ["dashboard.byd", "detail.byd", "settings.byd"];
+
 fn inventory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/inventory/src")
@@ -68,28 +71,21 @@ fn written(path: &Path, needle: &str) -> BTreeSet<(String, u64, u64)> {
 #[test]
 fn a_view_of_parts_is_found_in_every_file_that_draws_it() {
     let src = inventory();
-    let products = src.join("products.byd");
-    let text = std::fs::read_to_string(&products).unwrap();
+    let detail = src.join("detail.byd");
+    let text = std::fs::read_to_string(&detail).unwrap();
     let mut client = Client::start(false);
-    client.open(&products, &text);
-    let at = text.find("Heading(").unwrap();
-    let found = references(&mut client, &products, &text, at, true);
+    client.open(&detail, &text);
+    let at = text.find("Card(").unwrap();
+    let found = references(&mut client, &detail, &text, at, true);
 
     let mut expected = BTreeSet::new();
-    for file in [
-        "products.byd",
-        "form.byd",
-        "detail.byd",
-        "dashboard.byd",
-        "movements.byd",
-        "settings.byd",
-    ] {
-        expected.extend(written(&src.join(file), "Heading("));
+    for file in DRAW_CARDS {
+        expected.extend(written(&src.join(file), "Card("));
     }
-    expected.extend(written(&src.join("parts.byd"), "Heading"));
+    expected.extend(written(&src.join("parts.byd"), "Card"));
     assert_eq!(places(&found), expected);
 
-    let uses = references(&mut client, &products, &text, at, false);
+    let uses = references(&mut client, &detail, &text, at, false);
     let parts = uri(&src.join("parts.byd"));
     assert_eq!(uses.len(), expected.len() - 1);
     assert!(uses.iter().all(|l| l["uri"] != json!(parts)));
@@ -116,20 +112,14 @@ fn a_view_param_is_found_at_the_labels_that_name_it() {
     let text = std::fs::read_to_string(&parts).unwrap();
     let mut client = Client::start(false);
     client.open(&parts, &text);
-    // `title` of `View Heading(title: Str, content)`.
-    let at = text.find("View Heading(title").unwrap() + "View Heading(".len();
+    // `title` of `View Card(title: Str, content)`.
+    let at = text.find("View Card(title").unwrap() + "View Card(".len();
     let found = places(&references(&mut client, &parts, &text, at, false));
-    let labels: usize = [
-        "products.byd",
-        "form.byd",
-        "detail.byd",
-        "dashboard.byd",
-        "movements.byd",
-        "settings.byd",
-    ]
-    .iter()
-    .map(|f| written(&src.join(f), "Heading(title:").len())
-    .sum();
+    let labels: usize = DRAW_CARDS
+        .iter()
+        .map(|f| written(&src.join(f), "Card(title:").len())
+        .sum();
+    assert!(labels > 5, "{labels}");
     let in_other_files = found.iter().filter(|(u, _, _)| *u != uri(&parts)).count();
     assert_eq!(in_other_files, labels, "{found:?}");
 }

@@ -1,0 +1,138 @@
+// The window of a whole app: the theme's light falls on the ground from the top
+// left, and a bar says what the app is. `bar` is what the app puts in it, from the
+// name to the button for the scheme, and under it goes the content, as a rule one
+// `Pane` or a few in a `Row`.
+View Shell(title: Str, lead: Str = "", light: Int = 1, bar: Slot = none, content) {
+    Light(light: light) { Room(title: title, lead: lead, bar: bar) { content } }
+}
+
+private View Room(title: Str, lead: Str, bar: Slot = none, content) {
+    inject Theme as t
+
+    // The window is as big as it is, whatever is in it.
+    ZStack #[bg: t.paper100, grow: 1, min_width: 0, min_height: 0] {
+        Fall()
+        Column #[align_self: stretch, grow: 1, min_width: 0, min_height: 0, p: 16, gap: 16] {
+            Row #[height: 44, p: (0, 4, 0, 8), gap: 12, align: center, shrink: 0] {
+                Box #[a11y_hidden: true] { Mark(size: 28.0) }
+                Text(title) #[
+                    typo: t.headlineSm,
+                    color: t.ink100,
+                    variations: (wdth: 112),
+                    wrap: false,
+                    a11y_role: heading,
+                ]
+                when lead != "" { Text(lead) #[typo: t.lead, color: t.ink200, wrap: false] }
+                Row #[grow: 1, min_width: 0, gap: 8, align: center, justify: end] {
+                    when bar != none { bar }
+                }
+                SchemeButton()
+            }
+            content
+        }
+    }
+}
+
+// The window's light, falling from the top left.
+View Fall() {
+    inject Lamp as l
+
+    Box #[
+        align_self: stretch,
+        grow: 1,
+        interactive: false,
+        gradient: (kind: radial, center: (0.12, 0.0), radius: 1.17, from: l.halo.alpha(0.3),
+            mid: l.halo.alpha(0.09), mid_pos: 0.48, to: l.halo.alpha(0.0)),
+    ]
+}
+
+// Clear glass on the ground of a `Shell`, for one part of the app.
+View Pane(gap: Float = 16.0, pad: Float = 20.0, content) {
+    inject Theme as t
+    inject Lamp as l
+
+    Column #[
+        min_width: 0,
+        p: pad,
+        gap: gap,
+        radius: 26,
+        smooth: 0.125,
+        bg: t.paper000.alpha(0.86),
+        light: l.pure,
+        light_look: clear,
+        hand_light: true,
+    ] {
+        content
+    }
+}
+
+// Light or dark: a circle, half full.
+View SchemeButton() {
+    inject Theme as t
+
+    Box #[
+        width: 44,
+        height: 44,
+        radius: 22,
+        bg: t.paper200,
+        hand_light: true,
+        align: center,
+        justify: center,
+        a11y_role: button,
+        a11y_label: "Light or dark",
+        tap => t.dark = !t.dark,
+    ] {
+        on hover { bg: t.surface3 }
+        Canvas #[width: 16, height: 16] {
+            circle(cx: 8, cy: 8, r: 6.5, stroke: t.ink200, stroke_width: 1.5)
+            path(fill: t.ink200) {
+                move(8, 1.5)
+                cubic(11.6, 1.5, 14.5, 4.4, 14.5, 8)
+                cubic(14.5, 11.6, 11.6, 14.5, 8, 14.5)
+                close()
+            }
+        }
+    }
+}
+
+// A round button with one of the kit's icons. `label` is what it does, for a
+// reader; `off` when it can do nothing now.
+View IconButton(icon: Str, label: Str, off: Bool = false, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        width: 44,
+        height: 44,
+        radius: 22,
+        shrink: 0,
+        align: center,
+        justify: center,
+        bg: t.paper200,
+        opacity: off ? 0.4 : 1.0,
+        disabled: off,
+        hand_light: true,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.surface3 }
+        on pressed { scale: 0.92 with t.springForm }
+        Icon(name: icon, color: t.ink100)
+    }
+}
+
+// One line of facts: what it is at the left, how much at the right. `strong` for a
+// total.
+View Fact(label: Str, value: Str, strong: Bool = false) {
+    inject Theme as t
+
+    Row #[height: 34, align: center, gap: 12, align_self: stretch] {
+        Text(label) #[
+            typo: strong ? t.action : t.lead,
+            color: strong ? t.ink100 : t.ink200,
+            grow: 1,
+            max_lines: 1,
+        ]
+        Text(value) #[typo: strong ? t.action : t.lead, color: t.ink100, wrap: false]
+    }
+}

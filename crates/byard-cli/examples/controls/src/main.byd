@@ -1,0 +1,40 @@
+// Controls: made from a box, built in, and how each one takes the keyboard.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/controls
+// or draw one part alone, with no window:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/controls --view Boxes -o boxes.png
+//
+// Each part is a view in a file of its own, and says at the top what it shows:
+//   boxes.byd     a checkbox, a switch and a link, each a `Box` with a role
+//   built_in.byd  `Button`, `Toggle`, `Checkbox`, `RadioButton` and `Slider`
+//   values.byd    a slider made of boxes, with its value for a screen reader
+//   time.byd      a spin button, a field of digits, a dial and a month to pick from
+//   fit.byd       a field between two icons, a label on a border, `align_self`
+//
+// `tests/controls.toml` presses them, with the pointer and with the keys:
+//   cargo run -p byard-cli -- test crates/byard-cli/examples/controls
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Controls",
+        parts: ["From a box", "Built in", "Values", "Time", "Fit"],
+        leads: ["Press them, or use Tab, Space and Enter.",
+            "Tab goes past what is disabled.",
+            "Drag the line, or use the arrows, Home and End.",
+            "The arrows change the hour and walk the month.",
+            "How a control shares its row."],
+        bind part: part,
+    ) {
+        match part {
+            0 => { Boxes() }
+            1 => { BuiltIn() }
+            2 => { Values() }
+            3 => { Time() }
+            else => { Fit() }
+        }
+    }
+}

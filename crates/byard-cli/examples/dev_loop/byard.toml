@@ -1,0 +1,9 @@
+[project]
+name = "dev_loop"
+entry = "src/main.byd"
+
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"

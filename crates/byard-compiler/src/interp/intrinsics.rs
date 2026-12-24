@@ -269,11 +269,11 @@ const LAYOUT: &[(&str, PropDef)] = &[
     ("ml", lay(PropType::Len)),
     ("align", lay(PropType::Enum(ALIGN))),
     ("justify", lay(PropType::Enum(JUSTIFY))),
-    ("grow", lay(PropType::Int)),
+    ("grow", lay(PropType::Float)),
     // How a flex child behaves among its siblings, over what its parent says:
     // `shrink: 0` keeps it from being squeezed, `align_self` places it on the
     // cross axis. Costs nothing on an element that writes neither.
-    ("shrink", lay(PropType::Int)),
+    ("shrink", lay(PropType::Float)),
     ("align_self", lay(PropType::Enum(ALIGN))),
 ];
 /// `basis`, the main-axis size an element has before it grows. Only the
@@ -348,6 +348,9 @@ const TRANSFORM: &[(&str, PropDef)] = &[
 /// 0.25× on software ones), `high` forces the finest 0.75×, `low` the
 /// cheapest 0.25×.
 const BLUR_QUALITY: &[&str] = &["auto", "high", "low"];
+/// How a `light` sits on an edge: all of it lit and hottest at the two corners
+/// that face the light, or clear glass that shows it at those corners only.
+const LIGHT_LOOK: &[&str] = &["lit", "clear"];
 const EFFECTS: &[(&str, PropDef)] = &[
     ("ripple", pnt(PropType::Color)),
     ("ripple_active", pnt(PropType::Bool)),
@@ -357,6 +360,15 @@ const EFFECTS: &[(&str, PropDef)] = &[
     ("backdrop_tint", pnt(PropType::Color)),
     ("blur_saturation", pnt(PropType::Float)),
     ("blur_quality", pnt(PropType::Enum(BLUR_QUALITY))),
+    ("light", pnt(PropType::Color)),
+    ("light_halo", pnt(PropType::Color)),
+    ("light_look", pnt(PropType::Enum(LIGHT_LOOK))),
+    ("light_rest", pnt(PropType::Float)),
+    ("light_at", pnt(PropType::Vec2)),
+    ("light_reach", pnt(PropType::Vec2)),
+    ("hand_light", pnt(PropType::Bool)),
+    ("aurora", pnt(PropType::Bool)),
+    ("aurora_light", pnt(PropType::Int)),
 ];
 /// The text properties that reach nothing but a `Button`'s label. `align` and
 /// `wrap` arrange the button's own content as well.
@@ -1008,7 +1020,10 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             children: false,
             focusable: false,
             interactive: false,
-            props: props_from(&[&[("grow", lay(PropType::Int)), ("basis", lay(PropType::Int))]]),
+            props: props_from(&[&[
+                ("grow", lay(PropType::Float)),
+                ("basis", lay(PropType::Int)),
+            ]]),
             events: HashSet::new(),
         },
         "Text" => Intrinsic {
@@ -1046,7 +1061,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
                     ("mr", lay(PropType::Len)),
                     ("mb", lay(PropType::Len)),
                     ("ml", lay(PropType::Len)),
-                    ("grow", lay(PropType::Int)),
+                    ("grow", lay(PropType::Float)),
                     ("shrink", lay(PropType::Int)),
                     ("align_self", lay(PropType::Enum(ALIGN))),
                     // A background behind the words, inside the text's box
@@ -1078,6 +1093,8 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
         "TextField" => {
             let mut props = props_from(&[LAYOUT, DECORATION, EFFECTS, TEXT_PROPS, TRANSFORM]);
             props.insert("placeholder", lay(PropType::Str));
+            // The words in place of a value; unwritten, `color` fainter.
+            props.insert("placeholder_color", pnt(PropType::Color));
             // RFC-0064: more than one line. `lines` is a fixed count; the
             // other two let the field grow with its content between them.
             for k in ["lines", "min_lines", "max_lines"] {
@@ -1338,7 +1355,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             props.insert("width", lay(PropType::Int));
             props.insert("height", lay(PropType::Int));
             props.insert("bg", pnt(PropType::Color));
-            props.insert("grow", lay(PropType::Int));
+            props.insert("grow", lay(PropType::Float));
             props.insert("shrink", lay(PropType::Int));
             props.insert("align_self", lay(PropType::Enum(ALIGN)));
             props.insert("m", lay(PropType::Len));
@@ -2426,7 +2443,8 @@ fn animated_anywhere(value: &Expr) -> bool {
 }
 
 /// The shape a gradient tuple literal has for blending (RFC-0057 §3): its kind
-/// (an absent `kind:` is `linear`) and how many colour stops it writes.
+/// (an absent `kind:` is `linear`) and how many colour stops it writes. `None`
+/// when the program has to run to know.
 fn gradient_shape(leaf: &Expr) -> Option<(&str, u8)> {
     let Expr::Tuple(args, _) = leaf else {
         return None;
@@ -2438,7 +2456,10 @@ fn gradient_shape(leaf: &Expr) -> Option<(&str, u8)> {
             Expr::Ident(sym, _) => Some(sym.as_str()),
             _ => None,
         })?;
-    Some((kind, super::eval::gradient_stop_count(leaf)))
+    match super::eval::gradient_stop_count(leaf) {
+        0 => None,
+        stops => Some((kind, stops)),
+    }
 }
 
 /// Collects the tuple leaves of a gradient conditional (`c ? a : b`, nested).
@@ -2671,7 +2692,13 @@ pub(crate) fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileErro
         // A conditional of keywords (`a11y_role: on ? toggle_button : button`):
         // each branch is a keyword of its own, so each is held to the set.
         (PropType::Enum(_), Expr::Ternary { then, els, .. }) => {
-            check_value_type(ty, then).or_else(|| check_value_type(ty, els))
+            check_value_type(ty, then).or_else(|| {
+                // A `match` that covers every case is a chain of these, and ends
+                // in a `none` in its own place that nothing reaches.
+                let unreached = matches!(els.as_ref(), Expr::Ident(word, at)
+                    if word.as_str() == "none" && *at == span);
+                (!unreached).then(|| check_value_type(ty, els)).flatten()
+            })
         }
         _ => None,
     }
@@ -2775,6 +2802,11 @@ const SHAPE_PAINT_PARAMS: &[(&str, PropType)] = &[
     // here for the same reason `path`'s is: the value is a named tuple that
     // the lowering parses and reports on.
     ("stroke_gradient", PropType::Str),
+    // The fill's, as on a `path`. An instance holds one ramp, so a shape takes
+    // one or the other.
+    ("gradient", PropType::Str),
+    // The shape's own light round it, as the blur of a shadow.
+    ("halo", PropType::Float),
     ("stroke_width", PropType::Float),
     ("cap", PropType::Enum(CAP)),
     ("join", PropType::Enum(JOIN)),
@@ -2842,6 +2874,7 @@ fn shape_geometry(name: &str) -> (ShapeParams, ShapeParams) {
             &[
                 ("corner", PropType::Float),
                 ("inner", PropType::Float),
+                ("notch", PropType::Float),
                 ("rotate", PropType::Angle),
             ],
         ),
@@ -3234,6 +3267,11 @@ fn collect_morph_members<'a>(members: &'a [Member], out: &mut Vec<&'a ElementNod
                     collect_morph_members(els, out);
                 }
             }
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    collect_morph_members(&arm.body, out);
+                }
+            }
             _ => {}
         }
     }
@@ -3314,6 +3352,11 @@ fn collect_group_members(members: &[Member], out: &mut Vec<crate::diagnostics::S
                 collect_group_members(then, out);
                 if let Some(els) = els {
                     collect_group_members(els, out);
+                }
+            }
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    collect_group_members(&arm.body, out);
                 }
             }
             _ => {}
@@ -3462,21 +3505,25 @@ pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileErr
         };
         let pname = name.as_str();
         let known = param_type(pname)
-            .is_some_and(|_| paint_allowed || !SHAPE_PAINT_PARAMS.iter().any(|(k, _)| *k == pname));
+            .is_some_and(|_| paint_allowed || !SHAPE_PAINT_PARAMS.iter().any(|(k, _)| *k == pname))
+            // A mesh and an MSDF have no distance for a halo to follow, and a
+            // curve is many short lines whose halos would add up.
+            && !(pname == "halo" && matches!(shape, "path" | "bezier"));
         if !known {
-            let candidates =
-                required
-                    .iter()
-                    .chain(optional)
-                    .map(|(k, _)| *k)
-                    .chain(if paint_allowed {
-                        SHAPE_PAINT_PARAMS
-                            .iter()
-                            .map(|(k, _)| *k)
-                            .collect::<Vec<_>>()
-                    } else {
-                        Vec::new()
-                    });
+            let candidates = required
+                .iter()
+                .chain(optional)
+                .map(|(k, _)| *k)
+                .chain(if paint_allowed {
+                    SHAPE_PAINT_PARAMS
+                        .iter()
+                        .map(|(k, _)| *k)
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                })
+                // A name the shape refuses is no advice about itself.
+                .filter(|k| *k != pname);
             errs.push(CompileError::UnknownShapeParam {
                 span: arg.value.span(),
                 shape: shape.to_string(),
@@ -3545,6 +3592,20 @@ pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileErr
             shape: shape.to_string(),
             name: "content".to_string(),
         });
+    }
+
+    // A shape's instance carries one ramp. A `path` is a mesh for its fill and
+    // another for its outline, so it may have both.
+    if shape != "path" && named_has("stroke_gradient") {
+        let fill_ramp = el
+            .content
+            .iter()
+            .find(|a| a.name.as_ref().is_some_and(|n| n.as_str() == "gradient"));
+        if let Some(arg) = fill_ramp {
+            errs.push(CompileError::ConflictingGradients {
+                span: arg.value.span(),
+            });
+        }
     }
 
     // RFC-0020 §2 Tier 2 is fill-only in v1: stroking a `path` is rejected

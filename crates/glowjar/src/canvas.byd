@@ -152,8 +152,11 @@ store Board {
     pinned: List<Str> = []
     // The cell the pointer and the keys go to, or none.
     live: Str = ""
-    // The canvas's zoom; below zero, fit the widest preview.
-    zoom: Float = -1.0
+    // Whether a preview wider than the canvas is made small enough for it. Each
+    // is on its own: a whole screen leaves the button beside it at its size.
+    fitted: Bool = true
+    // The canvas's zoom, over that.
+    zoom: Float = 1.0
     // The selected element, once the controller has said.
     inspected: Inspected? = none
     // Counts the drags of handles and attribute names, so each call of a

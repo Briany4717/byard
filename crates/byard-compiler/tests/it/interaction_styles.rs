@@ -425,7 +425,7 @@ fn an_overlay_can_be_a_gradient() {
         .into_iter()
         .find(|(d, _)| d.gradient.is_some())
         .expect("a gradient overlay");
-    assert!(tint.gradient.unwrap().to[3] > 0.4);
+    assert!(tint.gradient.unwrap().stops.color(1)[3] > 0.4);
 }
 
 #[test]

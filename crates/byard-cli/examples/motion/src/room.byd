@@ -1,0 +1,79 @@
+// A size that moves is laid out in every frame of the way, so what is next to it
+// makes room by itself. That is also what it costs: `scale` and `translate` move
+// only the drawing, and are what to use when nothing else has to notice.
+//
+//   - Hold one of the three down: its width goes to a spring, and its neighbours
+//     are pushed, not covered.
+//   - The mark of the chip is there all the time, in a clip whose width goes from
+//     nothing. `width: 0` asks no room at all.
+use kit as k
+
+View Room() {
+    inject Theme as t
+    var picked = 1
+    var on = false
+
+    Column #[gap: 28, align: center, align_self: stretch] {
+        Row #[gap: 4, a11y_role: group, a11y_label: "Size"] {
+            for i, name in ["Small", "Medium", "Large"] {
+                Segment(
+                    label: name,
+                    on: picked == i,
+                    left: i == 0,
+                    right: i == 2,
+                    on_tap: { picked = i },
+                )
+            }
+        }
+        Box #[
+            height: 44,
+            radius: 22,
+            pl: on ? 12 : 18 with t.springSettle,
+            pr: 18,
+            align: center,
+            justify: center,
+            bg: on ? t.lit5 : t.paper200 with t.springSettle,
+            hand_light: true,
+            a11y_role: toggle_button,
+            a11y_label: "Only mine",
+            a11y_checked: on,
+            tap => on = !on,
+        ] {
+            Row #[align: center] {
+                Clip #[width: on ? 26 : 0 with t.springSettle, height: 20] {
+                    k.Icon("check", size: 20, color: t.ink100)
+                }
+                Text("Only mine") #[typo: t.chip, color: t.ink100, wrap: false]
+            }
+        }
+        Text("Picked: {["Small", "Medium", "Large"][picked]}") #[typo: t.note, color: t.ink200]
+    }
+}
+
+private View Segment(label: Str, on: Bool, left: Bool, right: Bool, on_tap: Fn()) {
+    inject Theme as t
+    let outer = 26
+    let inner = 10
+
+    Box #[
+        width: 92,
+        height: 52,
+        radius: (
+            left ? outer : inner,
+            right ? outer : inner,
+            right ? outer : inner,
+            left ? outer : inner,
+        ) with t.springPress,
+        bg: on ? t.lit5 : t.paper200 with t.springSettle,
+        align: center,
+        justify: center,
+        hand_light: true,
+        a11y_role: toggle_button,
+        a11y_label: label,
+        a11y_checked: on,
+        tap => on_tap(),
+    ] {
+        on pressed { width: 124 with t.springPress, radius: 26 with t.springPress }
+        Text(label) #[typo: t.chip, color: t.ink100, wrap: false]
+    }
+}

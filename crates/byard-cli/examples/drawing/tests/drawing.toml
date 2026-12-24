@@ -1,0 +1,31 @@
+# The drawing example. A canvas is a picture; here, what drives it and what it says.
+[[test]]
+name = "the value drives the shapes"
+view = "Shapes"
+steps = [
+    { expect = ['Label "Under 80"'] },
+    { key = "Tab" },
+    { key = "End" },
+]
+expect = ['Slider "Amount" = "100 percent"', 'Label "Over 80"']
+
+[[test]]
+name = "the chart is one image with a sentence"
+view = "Charts"
+steps = [
+    { expect = ['Image "Between 14 and 24 degrees"', "High 24°, low 14°"] },
+    { tap = 'Button "Another week"' },
+]
+expect = ['Image "Between 12 and 27 degrees"', "High 27°, low 12°"]
+
+[[test]]
+name = "a clip that is a button is reached and named"
+view = "Paths"
+steps = [{ tap = 'Button "Change the mask"' }]
+expect = ['Button "Change the mask" [focusable focused]']
+
+[[test]]
+name = "how much they melt is said in pixels"
+view = "Fusion"
+steps = [{ key = "Tab" }, { key = "Home" }]
+expect = ['Slider "Fusion" = "0 pixels"']

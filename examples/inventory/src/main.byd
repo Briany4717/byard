@@ -7,13 +7,13 @@
 //   cargo run -p stockroom
 //
 // What to look for:
-//   1. The top bar: Byard's firefly, the app's name and its four screens; the
-//      open one is solid ink.
-//   2. The dashboard's tiles: a count that needs attention is in the warning
-//      or danger colour, with its name under it.
-//   3. Open a product and receive some stock: the dialog sits on a hard
-//      shadow, and Confirm is a dashed outline until the quantity is right.
-//   4. Switch the system between light and dark: paper and ink swap.
+//   1. The four screens are in one piece, and its light travels to the one you
+//      open.
+//   2. On the dashboard a number that needs attention is in its colour, with its
+//      name under it.
+//   3. Open a product and receive some stock: Confirm waits until the quantity is
+//      right, and the field says what is wrong with it.
+//   4. Delete and Reset are in the coral light, and ask first.
 
 use kit as k
 
@@ -55,6 +55,7 @@ View Main() {
     // Set when a save fails, so the screen says so and not nothing.
     var problem: Str = ""
 
+    let tabs = ["dashboard", "products", "movements", "settings"]
     var tab = "dashboard"
     // Set by the dashboard's "and K more": the product list opens on low stock.
     var lowFilter = false
@@ -208,54 +209,27 @@ View Main() {
         productsPath = "/product/{id}"
     }
 
-    // A screen's button in the top bar: a quiet label, solid ink when open.
-    let tabButton = style { radius: t.radius1, p: (vertical: 8, horizontal: 16), typo: t.labelMd }
-
-    Column #[bg: t.paper100, grow: 1] {
-        Row #[bg: t.paper100, p: (vertical: 10, horizontal: 20), gap: 6, align: center] {
-            Box #[a11y_hidden: true] {
-                k.Mark(size: 24.0)
-            }
-            Text("Stockroom") #[typo: t.labelLg, color: t.ink100, m: (right: 16)]
-            Button("Dashboard") #[
-                ..tabButton,
-                selected: tab == "dashboard",
-                bg: tab == "dashboard" ? t.ink100 : t.paper100,
-                color: tab == "dashboard" ? t.paper100 : t.ink200,
-            ] => {
-                lowFilter = false
-                tab = "dashboard"
-            }
-            Button("Products") #[
-                ..tabButton,
-                selected: tab == "products",
-                bg: tab == "products" ? t.ink100 : t.paper100,
-                color: tab == "products" ? t.paper100 : t.ink200,
-            ] => tab = "products"
-            Button("Movements") #[
-                ..tabButton,
-                selected: tab == "movements",
-                bg: tab == "movements" ? t.ink100 : t.paper100,
-                color: tab == "movements" ? t.paper100 : t.ink200,
-            ] => tab = "movements"
-            Button("Settings") #[
-                ..tabButton,
-                selected: tab == "settings",
-                bg: tab == "settings" ? t.ink100 : t.paper100,
-                color: tab == "settings" ? t.paper100 : t.ink200,
-            ] => tab = "settings"
-            Spacer
-            when problem != "" {
-                Text(problem) #[typo: t.bodySm, color: t.danger500]
-            }
+    k.Shell(title: "Stockroom", light: 2, bar: {
+        when problem != "" {
+            Text(problem) #[typo: t.lead, color: t.danger500, pr: 8]
         }
-        Box #[height: 1, bg: t.line100, align_self: stretch] {}
-
+        k.Selector(
+            names: ["Dashboard", "Products", "Movements", "Settings"],
+            picked: tabs.indexOf(tab),
+            label: "Screen",
+            on_pick: |i| {
+                if tabs[i] == "dashboard" { lowFilter = false }
+                tab = tabs[i]
+            },
+        ) #[width: 500]
+    }) {
         when !loaded {
-            Text("Loading the stockroom") #[typo: t.bodyMd, color: t.ink200, m: 24]
+            Text("Loading the stockroom") #[typo: t.lead, color: t.ink200]
         }
         when loaded {
-            NavHost(active: tab) #[grow: 1, transition: fade] {
+            // To the window's edges, so the light round a card is not cut off beside
+            // it: a screen is drawn inside its host. Each has the margin back.
+            NavHost(active: tab) #[grow: 1, transition: fade, m: -16] {
                 tab "dashboard" {
                     Dashboard(
                         products: products,

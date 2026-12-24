@@ -136,7 +136,7 @@ impl FieldHandle {
         self.measurer
             .borrow_mut()
             .get_or_insert_with(byard_core::text::TextMeasurer::new)
-            .measure_wrapped(text, f.size, None, f.weight, f.family.as_deref())
+            .measure_wrapped(text, f.size, None, f.face, f.family.as_deref())
             .0
     }
 
@@ -147,13 +147,7 @@ impl FieldHandle {
         self.measurer
             .borrow_mut()
             .get_or_insert_with(byard_core::text::TextMeasurer::new)
-            .wrap_lines(
-                text,
-                f.size,
-                self.geom.view_w,
-                f.weight,
-                f.family.as_deref(),
-            )
+            .wrap_lines(text, f.size, self.geom.view_w, f.face, f.family.as_deref())
     }
 
     /// Runs `f` with what a multiline field's keys and pointer need, or with
@@ -434,7 +428,7 @@ impl Interpreter {
         self.text_measurer
             .borrow_mut()
             .get_or_insert_with(byard_core::text::TextMeasurer::new)
-            .measure_wrapped(text, font.size, None, font.weight, font.family.as_deref())
+            .measure_wrapped(text, font.size, None, font.face, font.family.as_deref())
             .0
     }
 

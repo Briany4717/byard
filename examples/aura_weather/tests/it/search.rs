@@ -10,10 +10,10 @@ const LISBON: &str = include_str!("../fixtures/geocode.json");
 const LIMA: &str = include_str!("../fixtures/geocode_lima.json");
 const NOTHING: &str = include_str!("../fixtures/geocode_none.json");
 
-/// The search field's height, as `main.byd` writes it.
-const FIELD_H: f32 = 44.0;
 /// The gap `main.byd` leaves between the field and its results.
 const GAP: f32 = 6.0;
+/// The room the kit's sheet leaves round what is in it.
+const PAD: f32 = 8.0;
 
 fn server(places: &'static str) -> Server {
     Server::routes(vec![
@@ -28,25 +28,6 @@ fn searching(server: &Server) -> App {
     app.answer_all();
     app.tap("Search for a city");
     app
-}
-
-/// The field and the panel under it, as painted. The field is the box of the
-/// field's height spanning the window less its margins; the panel is the
-/// other box exactly as wide.
-fn field_and_panel(app: &App, window: f32) -> ([f32; 4], [f32; 4]) {
-    let boxes = app.boxes();
-    let wide = |b: &&[f32; 4]| (b[2] - (window - 48.0)).abs() < 0.5;
-    let field = *boxes
-        .iter()
-        .filter(wide)
-        .find(|b| (b[3] - FIELD_H).abs() < 0.5)
-        .unwrap_or_else(|| panic!("the field in {boxes:?}"));
-    let panel = *boxes
-        .iter()
-        .filter(wide)
-        .find(|b| b[1] > field[1] && b[1] < field[1] + FIELD_H + 40.0 && b[3] > FIELD_H + 1.0)
-        .unwrap_or_else(|| panic!("a panel under {field:?} in {boxes:?}"));
-    (field, panel)
 }
 
 #[test]
@@ -90,7 +71,8 @@ fn what_is_typed_is_sent_as_one_value() {
 #[test]
 fn the_field_reads_its_type_and_its_padding() {
     let server = server(LISBON);
-    let app = searching(&server);
+    let mut app = searching(&server);
+    let field = app.named("Search for a city");
     let hint = app
         .frame
         .texts()
@@ -99,7 +81,11 @@ fn the_field_reads_its_type_and_its_padding() {
         .expect("the placeholder")
         .clone();
     assert!((hint.font_size - 15.0).abs() < 0.01, "{}", hint.font_size);
-    assert!((hint.x - (24.0 + 18.0)).abs() < 0.01, "{}", hint.x);
+    assert!(
+        (hint.x - (field[0] + 18.0)).abs() < 0.01,
+        "{} in {field:?}",
+        hint.x
+    );
     let family = hint.family.as_deref().unwrap_or_default();
     assert!(family.starts_with("Mona Sans"), "{family}");
 }
@@ -119,7 +105,7 @@ fn one_letter_asks_nothing() {
     assert!(!app.shows("Looking for l"), "{:?}", app.texts());
 }
 
-/// The panel hangs from the field: its top one gap under the field's bottom,
+/// The places hang from the field: the first one a gap under the field's bottom,
 /// their left edges aligned, and as wide as the field, at any window width.
 #[test]
 fn the_results_hang_from_the_field_at_two_window_sizes() {
@@ -129,18 +115,19 @@ fn the_results_hang_from_the_field_at_two_window_sizes() {
     app.answer_all();
     for window in [common::W, 900.0] {
         app.resize(window);
-        let (field, panel) = field_and_panel(&app, window);
+        let field = app.named("Search for a city");
+        let first = app.named("Lisbon, Portugal");
         assert!(
-            (panel[1] - (field[1] + field[3] + GAP)).abs() < 0.5,
-            "at {window}: one gap under the field: field {field:?} panel {panel:?}"
+            (first[1] - PAD - (field[1] + field[3] + GAP)).abs() < 0.5,
+            "at {window}: one gap under the field: field {field:?} first {first:?}"
         );
         assert!(
-            (panel[0] - field[0]).abs() < 0.5,
-            "at {window}: left edges aligned: field {field:?} panel {panel:?}"
+            (first[0] - PAD - field[0]).abs() < 0.5,
+            "at {window}: left edges aligned: field {field:?} first {first:?}"
         );
         assert!(
-            (panel[2] - field[2]).abs() < 0.5,
-            "at {window}: as wide as the field: field {field:?} panel {panel:?}"
+            (first[2] + PAD * 2.0 - field[2]).abs() < 0.5,
+            "at {window}: as wide as the field: field {field:?} first {first:?}"
         );
     }
 }
@@ -203,19 +190,24 @@ fn a_press_elsewhere_closes_the_results() {
 }
 
 /// A reply for what the field no longer says is dropped. The answer to "li"
-/// is held back so it lands after the answer to "lis".
+/// is held back until the one to "lis" is on the screen.
 #[test]
 fn an_answer_to_an_older_question_is_dropped() {
-    let server = Server::slow_routes(vec![
-        ("/v1/search?name=lis&", "200 OK", LISBON, 0),
-        ("/v1/search?name=li&", "200 OK", LIMA, 300),
-        ("", "200 OK", FORECAST, 0),
-    ]);
+    let older = "/v1/search?name=li&";
+    let server = Server::holding(
+        older,
+        vec![
+            ("/v1/search?name=lis&", "200 OK", LISBON),
+            (older, "200 OK", LIMA),
+            ("", "200 OK", FORECAST),
+        ],
+    );
     let mut app = searching(&server);
     app.type_text("lis");
     app.answer();
     assert!(app.shows("Lisbon"), "{:?}", app.texts());
     // The late answer, to a question nobody is asking any more.
+    server.let_go();
     app.answer();
     assert!(app.shows("Lisbon"), "{:?}", app.texts());
     assert!(!app.shows("Lima"), "{:?}", app.texts());

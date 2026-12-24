@@ -1,0 +1,35 @@
+// Overlays: what goes over the rest of the window. A menu and its submenu, a hint,
+// the results of a search, and a dialog.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/overlays
+// or draw one of them open:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/overlays --view Menus --size 344x420 --tap 90,150 -o menu.png
+//
+// Each part is a view in a file of its own:
+//   menus.byd    `anchor_to`, `anchor_edge`, a submenu, and a hint
+//   results.byd  `width: match(field)`, and what happens with no room below
+//   dialogs.byd  a scrim, the focus, and `on enter` and `on leave`
+//
+// A dialog that grows out of its button is in `examples/modal_dialog`.
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Overlays",
+        parts: ["Menus", "Results", "Dialogs"],
+        leads: ["Open it, and go down with the arrows.",
+            "Write in one: the list is as wide as it.",
+            "Escape closes it, and Tab stays inside."],
+        bind part: part,
+        light: 5,
+    ) {
+        match part {
+            0 => { Menus() }
+            1 => { Results() }
+            else => { Dialogs() }
+        }
+    }
+}

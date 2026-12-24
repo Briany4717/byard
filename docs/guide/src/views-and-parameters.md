@@ -594,7 +594,7 @@ default is `ContextFieldNeedsDefault`.
 
 Use a parameter for what one call decides and a context for what a container decides
 for all its items. A view that neither provides nor injects pays nothing for any of this.
-See `crates/byard-cli/examples/context_and_optional`.
+See `context.byd` in `crates/byard-cli/examples/components`.
 
 ## Views from other places
 

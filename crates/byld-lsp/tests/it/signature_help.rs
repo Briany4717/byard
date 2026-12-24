@@ -54,14 +54,14 @@ fn a_tile_shows_its_parameters_and_the_one_after_the_comma() {
     let help = help_after("Tile(\"Stock\", ");
     assert_eq!(
         help["signatures"][0]["label"],
-        json!("Tile(label: Str, value: Str, tone: Int = 0, grow: Int = 1)")
+        json!("Tile(label: Str, value: Str, tone: Color? = none)")
     );
     assert_eq!(active(&help), "value: Str");
 
     let help = help_after("Tile(");
     assert_eq!(active(&help), "label: Str");
-    let help = help_after("Tile(\"a\", \"b\", grow: ");
-    assert_eq!(active(&help), "grow: Int = 1");
+    let help = help_after("Tile(\"a\", \"b\", tone: ");
+    assert_eq!(active(&help), "tone: Color? = none");
 }
 
 #[test]

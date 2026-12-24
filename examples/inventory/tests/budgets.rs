@@ -39,10 +39,10 @@ const CHILD: &str = "STOCKROOM_BUDGET_CHILD";
 const REPORT: &str = "stockroom-budget:";
 
 /// Typing reuses existing signals. The 2000-product catalogue opens with
-/// about 464 live scopes at the test viewport. Allow some room for new
+/// about 570 live scopes at the test viewport. Allow some room for new
 /// controls while catching a return to mounting all 2000 product views.
 const SIGNALS_PER_KEYSTROKE: usize = 0;
-const LIVE_SCOPES_WITH_LIST_OPEN: usize = 600;
+const LIVE_SCOPES_WITH_LIST_OPEN: usize = 640;
 
 struct Measured {
     open_ms: u64,

@@ -1,0 +1,11 @@
+[project]
+name = "packages"
+entry = "src/main.byd"
+edition = "2027"
+
+[dependencies]
+ui = { path = "../ui" }
+
+# The fonts and the colours are the package's.
+[theme]
+extends = "ui"

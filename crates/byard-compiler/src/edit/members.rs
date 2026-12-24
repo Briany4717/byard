@@ -283,10 +283,15 @@ pub(super) fn remove(text: &str, lines: &Lines, slot: Slot, member: Extent) -> (
             Placement::BeforeNext,
         );
     }
+    // A comment at its end put what follows on the next line, one column in, as
+    // `insert` writes it: that comes back to this line.
+    let joined = text[member.end..slot.next_start]
+        .strip_suffix(' ')
+        .filter(|&end| member.end > member.token_end && (end == "\n" || end == "\r\n"));
     (
         Edit {
             start: slot.prev_end,
-            end: member.end,
+            end: member.end + joined.map_or(0, str::len),
             text: String::new(),
         },
         Placement::AfterPrevious,
@@ -326,7 +331,7 @@ mod tests {
                     Extent {
                         start,
                         end: from,
-                        token_end: from,
+                        token_end: start + item.find(" //").unwrap_or(item.len()),
                     }
                 })
                 .collect();
@@ -370,7 +375,8 @@ mod tests {
                 next_start: next.map_or(shift(self.close), |n| shift(self.items[n].start)),
                 closer: next.is_none(),
             };
-            let back = insert(&removed, &lines, slot, source, false, placement, 0)
+            let commented = member.end > member.token_end;
+            let back = insert(&removed, &lines, slot, source, commented, placement, 0)
                 .unwrap()
                 .edit;
             (removed.clone(), apply(&removed, &back))
@@ -411,6 +417,8 @@ mod tests {
             ("{\n    A\n    M B\n}", vec!["A", "M", "B"]),
             ("{ A\n    M\n}", vec!["A", "M"]),
             ("{ A B\n    M\n}", vec!["A", "B", "M"]),
+            ("{ M // c\n B }", vec!["M // c", "B"]),
+            ("{ A M\n B }", vec!["A", "M", "B"]),
         ];
         for (text, items) in cases {
             let case = Case::new(text, &items);

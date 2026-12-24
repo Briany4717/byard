@@ -7,7 +7,8 @@
 //! (radius alone included) stay on the cheaper `SolidBox` pipeline.
 
 use crate::ByardError;
-use crate::frame::DecoratedBox;
+use crate::frame::{DecoratedBox, Stops};
+use crate::light::Light;
 
 /// GPU-side per-instance data for the `DecoratedBox` pipeline. The field layout
 /// must match `decorated_box.wgsl`'s `InstanceInput` exactly.
@@ -45,20 +46,16 @@ pub struct DecoratedInstance {
     pub t_rotate: f32,
     /// Paint-time transform pivot (RFC-0011).
     pub t_origin: [f32; 2],
-    /// Gradient start colour (RFC-0001 §3.1); all-zero when `misc.w == 0`.
-    pub grad_from: [f32; 4],
-    /// Gradient mid colour.
-    pub grad_mid: [f32; 4],
-    /// Gradient end colour.
-    pub grad_to: [f32; 4],
+    /// The gradient's stops (RFC-0001 §3.1); all-zero without one.
+    pub grad_stops: Stops,
     /// The four gradient control floats, **whose meaning depends on
     /// `grad_kind`** (RFC-0035 §Reference):
     ///
     /// | kind   | `grad_axis`                                  |
     /// |--------|----------------------------------------------|
-    /// | linear | `[dir_x, dir_y, mid_pos, offset]`            |
-    /// | radial | `[center_x, center_y, radius, mid_pos]`      |
-    /// | conic  | `[center_x, center_y, start_angle, mid_pos]` |
+    /// | linear | `[dir_x, dir_y, 0, offset]`                  |
+    /// | radial | `[center_x, center_y, radius, 0]`            |
+    /// | conic  | `[center_x, center_y, start_angle, 0]`       |
     ///
     /// Written by [`Gradient::axis`](crate::frame::Gradient::axis), which is
     /// the single place that table exists in code.
@@ -96,9 +93,7 @@ impl From<&DecoratedBox> for DecoratedInstance {
             t_scale: d.base.transform.scale,
             t_rotate: d.base.transform.rotate,
             t_origin: d.base.transform.origin,
-            grad_from: d.gradient.map_or([0.0; 4], |g| g.from),
-            grad_mid: d.gradient.map_or([0.0; 4], |g| g.mid),
-            grad_to: d.gradient.map_or([0.0; 4], |g| g.to),
+            grad_stops: d.gradient.map(|g| g.stops).unwrap_or_default(),
             grad_axis: d.gradient.map_or([0.0; 4], |g| g.axis()),
             grad_kind: d
                 .gradient
@@ -141,9 +136,9 @@ impl DecoratedInstance {
             7 => Float32x4, // misc
             8 => Float32x4, // transform.translate ++ transform.scale
             9 => Float32x3, // transform.rotate ++ transform.origin
-            10 => Float32x4, // gradient from
-            11 => Float32x4, // gradient mid
-            12 => Float32x4, // gradient to
+            10 => Uint32x4, // gradient stops, colours 0..4
+            11 => Uint32x4, // gradient stops, colours 4..8
+            12 => Uint32x4, // gradient stops, places
             13 => Float32x4, // gradient axis (meaning per kind, see the field)
             14 => Uint32,    // gradient kind (RFC-0035)
             15 => Float32x2, // border gap (RFC-0064)
@@ -201,10 +196,11 @@ pub(crate) async fn build_pipeline_with_cache(
     // paints the same ramps, and two copies of a colour interpolation agree
     // exactly until somebody improves one of them (RFC-0037).
     let source = format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         super::clip_block(),
-        include_str!("gradient.wgsl"),
-        include_str!("decorated_box.wgsl")
+        super::wgsl::wgsl!("gradient.wgsl"),
+        super::wgsl::wgsl!("shadow.wgsl"),
+        super::wgsl::wgsl!("decorated_box.wgsl")
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - DecoratedBox WGSL Shader"),
@@ -278,6 +274,7 @@ pub fn stage(
     arena: &mut super::instance_arena::InstanceArena,
     scratch: &mut Vec<DecoratedInstance>,
     boxes: &[DecoratedBox],
+    lights: &[Light],
     depths: &[f32],
 ) -> super::instance_arena::Region {
     if boxes.is_empty() {
@@ -288,11 +285,15 @@ pub fn stage(
     // to the far plane so a missing depth can't push a box in front of others.
     scratch.clear();
     scratch.extend(boxes.iter().enumerate().map(|(i, b)| {
-        let mut inst = DecoratedInstance::from(b);
-        inst.misc[1] = depths
+        let depth = depths
             .get(i)
             .copied()
             .unwrap_or(crate::frame::DRAW_DEPTH_CLEAR);
+        if let Some(light) = b.light.and_then(|l| lights.get(l.index as usize)) {
+            return bytemuck::cast(super::light::LightInstance::new(b, light, depth));
+        }
+        let mut inst = DecoratedInstance::from(b);
+        inst.misc[1] = depth;
         inst
     }));
     arena.push_vertex(scratch)
@@ -310,22 +311,30 @@ pub fn stage(
 /// paint order against translucent boxes is decided: a box's edge has to land
 /// over a translucent background painted before it and under a scrim painted
 /// after it. Both pools are in emission order, so the two are merged by their
-/// draw-order depth into alternating runs.
+/// draw-order depth into alternating runs. The lights are entries of the
+/// decorated pool with a pipeline of their own, and make runs of their own too.
 pub struct DecoratedBoxPipeline {
     pipeline: wgpu::RenderPipeline,
     /// The solid boxes' fringe pipeline, drawing the solid pool's own staged
     /// instances.
     solid_fringe: wgpu::RenderPipeline,
+    /// The lights' pipeline, drawing the entries of this pool that are one.
+    light: wgpu::RenderPipeline,
 }
 
 impl DecoratedBoxPipeline {
-    /// Wraps a built pipeline, and the solid fringe pipeline it interleaves
-    /// with, for registration.
+    /// Wraps a built pipeline, and the solid fringe and light pipelines it
+    /// interleaves with, for registration.
     #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline, solid_fringe: wgpu::RenderPipeline) -> Self {
+    pub const fn new(
+        pipeline: wgpu::RenderPipeline,
+        solid_fringe: wgpu::RenderPipeline,
+        light: wgpu::RenderPipeline,
+    ) -> Self {
         Self {
             pipeline,
             solid_fringe,
+            light,
         }
     }
 
@@ -356,10 +365,17 @@ impl DecoratedBoxPipeline {
                 j += 1;
             }
             if have_dec && j > from {
-                pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));
                 pass.set_vertex_buffer(1, cx.arena.slice(cx.staged.decorated));
-                draw_run(pass, from, j, dec_clips, cx);
+                let mut at = from;
+                for run in
+                    cx.decorated[from..j].chunk_by(|a, b| a.light.is_some() == b.light.is_some())
+                {
+                    let lit = run[0].light.is_some();
+                    pass.set_pipeline(if lit { &self.light } else { &self.pipeline });
+                    draw_run(pass, at, at + run.len(), dec_clips, cx);
+                    at += run.len();
+                }
             }
             let from = i;
             while i < ns && (j >= nd || depth(cx.solid_depths, i) > depth(cx.decorated_depths, j)) {

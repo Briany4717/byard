@@ -1,0 +1,44 @@
+// `end_reached` says once that the end is near, `end_threshold` how near: 0.8 is
+// eight tenths of the way. It is where a list asks for its next page, and it says it
+// again when the list has grown and its new end is near.
+//
+// `pull_refresh: true` lets the finger pull the list past its beginning, and
+// `refresh` says it was let go far enough.
+use kit as k
+
+View Ends() {
+    inject Theme as t
+    var x = 0.0
+    var y = 0.0
+    var count = 8
+    var pulls = 0
+
+    Column #[gap: 14, align_self: stretch] {
+        ScrollView #[
+            height: 360,
+            offset: (x, y),
+            radius: 24,
+            bg: t.paper200,
+            end_threshold: 0.8,
+            end_reached => count = (count + 8).min(40),
+            pull_refresh: true,
+            refresh => {
+                pulls += 1
+                count = 8
+            },
+        ] {
+            Column #[p: 6] {
+                for i in 0..count {
+                    Row #[height: 56, p: (0, 14), align: center, justify: between] {
+                        Text("Message {i + 1}") #[typo: t.action, color: t.ink100]
+                        Text(i < 8 ? "Today" : "Before") #[typo: t.note, color: t.ink200]
+                    }
+                }
+            }
+        }
+        Row #[justify: between] {
+            Text("{count} of 40 here") #[typo: t.note, color: t.ink200]
+            Text("Pulled {pulls} times") #[typo: t.note, color: t.ink200]
+        }
+    }
+}

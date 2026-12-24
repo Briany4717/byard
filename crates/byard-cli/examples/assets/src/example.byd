@@ -1,0 +1,115 @@
+// The window every example is drawn in: the mark and the scheme at the top, what
+// it shows and one sentence on what to try, and a stage of clear glass with the
+// example inside. `light` is which of the five lights it is lit by, from 1 to 5:
+// azure, green, amber, coral and violet.
+//
+// From 760 px wide, as a window opens, the words go to the left and the stage takes
+// the rest. `widest` is as wide as what is on the stage gets there, for what would
+// be too long to read from side to side.
+View Example(
+    title: Str,
+    lead: Str,
+    light: Int = 1,
+    widest: Float = 0.0,
+    foot: Slot = none,
+    content,
+) {
+    Light(light: light) {
+        Frame(title: title, lead: lead, widest: widest, foot: foot) { content }
+    }
+}
+
+// The same window for several examples of one subject, one at a time: `parts` are
+// their names and `leads` what to try in each. `part` is the one on the stage,
+// which the example shows with a `match`.
+View Tour(
+    title: Str,
+    parts: List<Str>,
+    leads: List<Str>,
+    bind part: Int,
+    light: Int = 1,
+    foot: Slot = none,
+    content,
+) {
+    Light(light: light) {
+        Frame(
+            title: title,
+            lead: leads[part],
+            widest: 600.0,
+            foot: foot,
+            side: { Parts(names: parts, bind picked: part) },
+        ) {
+            content
+        }
+    }
+}
+
+private View Parts(names: List<Str>, bind picked: Int) {
+    Row #[wrap: true, gap: 8, row_gap: 8, mt: 10, a11y_role: group, a11y_label: "Parts"] {
+        for i, name in names { Chip(name, on: i == picked, on_tap: { picked = i }) }
+    }
+}
+
+private View Frame(
+    title: Str,
+    lead: Str,
+    widest: Float,
+    foot: Slot = none,
+    side: Slot = none,
+    content,
+) {
+    inject Theme as t
+    inject Lamp as l
+
+    let wide = window.width >= 760
+    // The stage is what the margins, the words and the gap leave of the window.
+    let room = window.width - 344
+    let edge = wide && widest > 0 && room > widest + 48 ? (room - widest) / 2 : 24.0
+
+    ZStack #[bg: t.paper100, grow: 1] {
+        Fall()
+        Grid #[
+            grow: 1,
+            min_width: 0,
+            align_self: stretch,
+            p: 24,
+            row_gap: 20,
+            col_gap: 32,
+            columns: wide ? "264 1fr" : "1fr",
+            rows: wide ? "auto 1fr auto" : "auto auto 1fr",
+        ] {
+            Row #[height: 36, align: center, justify: between] {
+                Box #[a11y_hidden: true, ml: -1] { Mark(size: 28.0) }
+                SchemeButton()
+            }
+            Column #[gap: 6, row: wide ? 3 : 2] {
+                Text(title) #[
+                    typo: t.titleLg,
+                    color: t.ink100,
+                    variations: (wdth: 112),
+                    a11y_role: heading,
+                ]
+                Text(lead) #[typo: t.lead, color: t.ink200]
+                when side != none { side }
+            }
+            Column #[
+                col: wide ? 2 : 1,
+                row: wide ? 1 : 3,
+                row_span: wide ? 3 : 1,
+                // Never wider than its column, whatever is on it.
+                min_width: 0,
+                radius: 30,
+                smooth: 0.125,
+                bg: t.paper000.alpha(0.86),
+                light: l.pure,
+                light_look: clear,
+                hand_light: true,
+            ] {
+                Column #[grow: 1, p: (24, edge), align: center, justify: center] { content }
+                when foot != none {
+                    Row #[justify: center, gap: 8, p: (0, 16, 24, 16)] { foot }
+                }
+            }
+        }
+    }
+}

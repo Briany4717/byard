@@ -32,6 +32,21 @@ fn a_grouping_spec_in_an_interpolation_is_kept_as_written() {
     );
 }
 
+/// The `?` of a function that may not be there is its type's, and the one after a call
+/// is a choice.
+#[test]
+fn an_optional_functions_type_is_written_together() {
+    let out = fmt_stable(
+        "View M(done: Fn()?=none, pick: Fn(Int,Fn()?)? = none){\nvar keep: Fn()? = none\nText(f(1)? \"a\":\"b\")\n}",
+    );
+    assert!(
+        out.contains("View M(done: Fn()? = none, pick: Fn(Int, Fn()?)? = none) {"),
+        "{out}"
+    );
+    assert!(out.contains("var keep: Fn()? = none"), "{out}");
+    assert!(out.contains("Text(f(1) ? \"a\" : \"b\")"), "{out}");
+}
+
 #[test]
 fn a_keyed_for_is_printed_and_stable() {
     // RFC-0068 §4b.

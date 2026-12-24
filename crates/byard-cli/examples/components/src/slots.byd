@@ -1,0 +1,99 @@
+// A `Slot` parameter is elements that the caller writes: `leading: { … }`. It can be
+// left out, and the view asks with `!= none`. The braces after a call are the slot
+// named `content`. What is in one keeps the scope of where it was written, so the
+// switch below is bound to a `var` of the page and not of the row.
+//
+// An element named with `as` lends its state to others in the same view: the label
+// of the field goes up `on field.focused`.
+use kit as k
+
+View Slots() {
+    inject Theme as t
+    var wifi = true
+    var opened = 0
+    var name = ""
+
+    Column #[gap: 16, align_self: stretch] {
+        Column #[radius: 24, bg: t.paper200, align_self: stretch] {
+            Line(
+                "Wi-Fi",
+                leading: { Dot(colour: t.light1) },
+                trailing: { Toggle #[bind: wifi, bg: t.light2, a11y_label: "Wi-Fi"] },
+            )
+            Line("Bluetooth", leading: { Dot(colour: t.light2) })
+            Line(
+                "About",
+                trailing: { Text("Opened {opened}") #[typo: t.note, color: t.ink200] },
+                on_tap: { opened += 1 },
+            )
+        }
+        Floating(label: "Name", bind text: name)
+        Text(name == "" ? "Nobody yet" : "Hello, {name}") #[typo: t.note, color: t.ink200]
+    }
+}
+
+// With something to do it is a button, and without it is only a row.
+private View Line(label: Str, leading: Slot = none, trailing: Slot = none, on_tap: Fn() = none) {
+    inject Theme as t
+
+    let line = style { height: 60, p: (0, 18), gap: 14, align: center }
+
+    when on_tap != none {
+        Row #[
+            ..line,
+            radius: 24,
+            hand_light: true,
+            a11y_role: button,
+            a11y_label: label,
+            tap => on_tap(),
+        ] {
+            on hover { bg: t.surface3 }
+            when leading != none { leading }
+            Text(label) #[typo: t.action, color: t.ink100, grow: 1]
+            when trailing != none { trailing }
+        }
+    } else {
+        Row #[..line] {
+            when leading != none { leading }
+            Text(label) #[typo: t.action, color: t.ink100, grow: 1]
+            when trailing != none { trailing }
+        }
+    }
+}
+
+private View Dot(colour: Color) {
+    Box #[width: 12, height: 12, radius: 6, bg: colour]
+}
+
+private View Floating(label: Str, bind text: Str) {
+    inject Theme as t
+
+    let up = text != ""
+
+    ZStack #[height: 60, align_self: stretch, alignment: top_start] {
+        TextField #[
+            bind: text,
+            a11y_label: label,
+            align_self: stretch,
+            height: 60,
+            radius: 20,
+            p: (26, 18, 8, 18),
+            indicator: none,
+            bg: t.paper200,
+            typo: t.action,
+            color: t.ink100,
+        ] as field
+        Text(label) #[
+            typo: t.action,
+            color: t.ink200 with t.springSettle,
+            m: (20, 0, 0, 18),
+            origin: top_left,
+            interactive: false,
+            a11y_hidden: true,
+            translate: (0, up ? -12 : 0) with t.springSettle,
+            scale: up ? 0.8 : 1.0 with t.springSettle,
+        ] {
+            on field.focused { color: t.glowText2, translate: (0, -12), scale: 0.8 }
+        }
+    }
+}

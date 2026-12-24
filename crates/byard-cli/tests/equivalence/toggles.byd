@@ -1,8 +1,10 @@
-// `Toggle` and `Checkbox`, enabled, disabled, mixed and in a branch.
+// `Toggle` and `Checkbox`, enabled, disabled, mixed and in a branch, whose view
+// starts again when the branch comes back.
 //# toggle: 0
 //# toggle: 1
 //# toggle: 2
 //# toggle: 3
+//# toggle: 0
 //# toggle: 0
 type Prefs = { sound: Bool }
 

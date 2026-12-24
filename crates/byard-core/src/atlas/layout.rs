@@ -114,6 +114,13 @@ impl LayoutFingerprint {
         self
     }
 
+    fn f32s(&mut self, values: impl Iterator<Item = f32>) -> &mut Self {
+        for v in values {
+            self.f32(v);
+        }
+        self
+    }
+
     fn opt_f32(&mut self, v: Option<f32>) -> &mut Self {
         match v {
             Some(x) => {
@@ -299,6 +306,11 @@ pub struct TextLeaf<T = String> {
     /// Typographic weight on the CSS axis, `100..=900` (RFC-0034). Part of the
     /// leaf because it changes the shaped width, so it changes layout.
     pub weight: u16,
+    /// The spacing of its lines and letters, which change its size as well.
+    pub spacing: crate::text::TypeSpacing,
+    /// Its font's other axes that move its letters
+    /// ([`Axes::to_keep`](crate::text::Axes::to_keep)).
+    pub axes: Option<Box<crate::text::Axes>>,
     /// Resolved font family, or `None` for the system sans-serif (RFC-0034).
     /// Part of the leaf for the same reason `weight` is: two faces set the
     /// same string to different widths, so the family is a layout input.
@@ -309,16 +321,27 @@ pub struct TextLeaf<T = String> {
     pub fallback: (f32, f32),
     /// The most lines the leaf is tall (RFC-0064), `None` for as many as the
     /// text takes. The measured height is capped at that many lines of the
-    /// text's line height, 1.2 times its size.
+    /// text's line height.
     pub max_lines: Option<u32>,
 }
 
 impl<T> TextLeaf<T> {
+    /// What its text is measured in.
+    fn face(&self) -> crate::text::TextFace {
+        crate::text::TextFace {
+            weight: self.weight,
+            spacing: self.spacing,
+            axes: crate::text::Axes::kept_by(self.axes.as_deref()),
+        }
+    }
+
     fn map_content<U>(self, convert: impl FnOnce(T) -> U) -> TextLeaf<U> {
         TextLeaf {
             content: convert(self.content),
             font_size: self.font_size,
             weight: self.weight,
+            spacing: self.spacing,
+            axes: self.axes,
             family: self.family,
             width: self.width,
             fallback: self.fallback,
@@ -717,6 +740,8 @@ impl ContainerStyle {
 
     /// Builds the Taffy `Style` this container maps to.
     fn to_taffy(self) -> Style {
+        let from_nothing =
+            |size: Option<f32>| self.grow > 0.0 && size.is_some_and(|size| size <= 0.0);
         Style {
             size: Size {
                 width: self.width.map_or(Dimension::auto(), Dimension::from_length),
@@ -796,14 +821,22 @@ impl ContainerStyle {
             // natural size and lets it overflow the fixed viewport on the
             // scrolling axes, instead of flex-shrinking children to fit. The
             // renderer clips and scrolls the overflow.
+            //
+            // A child that starts from nothing and grows (`width: 0, grow: 1`)
+            // takes what is left, so what is in it asks no room of the parent,
+            // or a long line in a clip would make the whole window that wide.
             overflow: Point {
                 x: if self.scroll_x {
                     Overflow::Scroll
+                } else if from_nothing(self.width) {
+                    Overflow::Hidden
                 } else {
                     Overflow::Visible
                 },
                 y: if self.scroll_y {
                     Overflow::Scroll
+                } else if from_nothing(self.height) {
+                    Overflow::Hidden
                 } else {
                     Overflow::Visible
                 },
@@ -1568,6 +1601,36 @@ impl LayoutAtlas {
         self.place(NodeKind::Leaf, fp.finish(), style, &[], None)
     }
 
+    /// Adds a leaf of no size that is out of its parent's flow (RFC-0017): it
+    /// takes no `gap`, no share of the free space and no cell of a grid, so
+    /// what is drawn elsewhere (an overlay, a menu of the system) moves none
+    /// of its siblings when it comes or goes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the atlas is in the `Computed` state. Call [`Self::clear`]
+    /// before adding new nodes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AtlasError::Backend`] if the backend refuses the node.
+    pub fn add_aside(&mut self) -> Result<AtlasNodeId, AtlasError> {
+        self.assert_building("add_aside");
+
+        let style = Style {
+            position: Position::Absolute,
+            size: Size {
+                width: Dimension::from_length(0.0_f32),
+                height: Dimension::from_length(0.0_f32),
+            },
+            ..Default::default()
+        };
+
+        let mut fp = LayoutFingerprint::new(NodeKind::Leaf);
+        fp.bool(true);
+        self.place(NodeKind::Leaf, fp.finish(), style, &[], None)
+    }
+
     /// Adds a leaf with an explicit size that also takes a share of its
     /// parent's free main-axis space: a text field or a slider written with
     /// `grow: 1`. `size` is what it measures before growing, and it never
@@ -1635,6 +1698,36 @@ impl LayoutAtlas {
         self.place(NodeKind::Leaf, fp.finish(), style, &[], None)
     }
 
+    /// Adds a leaf that is at least `size` wide and as wide as its parent when it
+    /// is stretched across one: a text field or a slider written with
+    /// `align_self: stretch` and no `width`. In a row, where a stretch is of the
+    /// height, it is `size` wide.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the atlas is in the `Computed` state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AtlasError::Backend`] if the backend refuses the node.
+    pub fn add_stretched_leaf(&mut self, size: LeafSize) -> Result<AtlasNodeId, AtlasError> {
+        self.assert_building("add_stretched_leaf");
+        let style = Style {
+            size: Size {
+                width: Dimension::auto(),
+                height: Dimension::from_length(size.height),
+            },
+            min_size: Size {
+                width: Dimension::from_length(size.width),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        };
+        let mut fp = LayoutFingerprint::new(NodeKind::Leaf);
+        fp.f32(size.width).f32(size.height).u8(2);
+        self.place(NodeKind::Leaf, fp.finish(), style, &[], None)
+    }
+
     /// Adds a **flexible leaf**, a node with no intrinsic size that absorbs the
     /// free space of its parent's main axis (RFC-0005 `Spacer`: "flexible gap",
     /// `grow` / `basis`).
@@ -1660,11 +1753,72 @@ impl LayoutAtlas {
             flex_basis: Dimension::from_length(basis.max(0.0)),
             flex_grow: grow.max(0.0),
             flex_shrink: 0.0,
+            // Its basis is all it asks for. Taffy 0.10 takes a flexible item that
+            // does not cut what is in it to need at least the padding of its
+            // container, which made a padded column that nearly fills its window
+            // as much taller than the window.
+            overflow: Point {
+                x: Overflow::Hidden,
+                y: Overflow::Hidden,
+            },
             ..Default::default()
         };
 
         let mut fp = LayoutFingerprint::new(NodeKind::FlexLeaf);
         fp.f32(basis.max(0.0)).f32(grow.max(0.0));
+        self.place(NodeKind::FlexLeaf, fp.finish(), style, &[], None)
+    }
+
+    /// Adds a leaf that takes the room its parent has: all of it across, a `grow`
+    /// share of what is left along, and all of a `ZStack` both ways. Along an axis
+    /// with a size of its own, `width` or `height`, it is that big. A view that
+    /// draws itself is one, when it leaves an axis free (RFC-0039).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the atlas is in the `Computed` state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AtlasError::Backend`] if the backend refuses the node.
+    pub fn add_filling_leaf(
+        &mut self,
+        width: Option<f32>,
+        height: Option<f32>,
+        grow: f32,
+    ) -> Result<AtlasNodeId, AtlasError> {
+        self.assert_building("add_filling_leaf");
+        // Which axis is the parent's main one is not known here, so a size is a
+        // bound on what growing may do as well.
+        let bound = |size: Option<f32>| size.map_or(Dimension::auto(), Dimension::from_length);
+        let extent =
+            |size: Option<f32>| size.map_or(Dimension::percent(1.0), Dimension::from_length);
+        let bounds = Size {
+            width: bound(width),
+            height: bound(height),
+        };
+        let style = Style {
+            size: Size {
+                width: extent(width),
+                height: extent(height),
+            },
+            min_size: bounds,
+            max_size: bounds,
+            flex_basis: Dimension::from_length(0.0_f32),
+            flex_grow: grow.max(0.0),
+            flex_shrink: 0.0,
+            // As a flexible gap: see `add_flex_leaf`.
+            overflow: Point {
+                x: Overflow::Hidden,
+                y: Overflow::Hidden,
+            },
+            ..Default::default()
+        };
+        let mut fp = LayoutFingerprint::new(NodeKind::FlexLeaf);
+        fp.u8(1).f32(grow.max(0.0));
+        for size in [width, height] {
+            fp.u8(u8::from(size.is_some())).f32(size.unwrap_or(0.0));
+        }
         self.place(NodeKind::FlexLeaf, fp.finish(), style, &[], None)
     }
 
@@ -1748,6 +1902,9 @@ impl LayoutAtlas {
             // fingerprint it would keep last frame's line breaks at the new
             // weight: the silent staleness this fingerprint exists to stop.
             .f32(f32::from(spec.weight))
+            .f32(spec.spacing.line)
+            .f32(spec.spacing.tracking)
+            .f32s(spec.axes.iter().flat_map(|axes| axes.numbers()))
             // RFC-0034: and the family, for exactly the same reason. A leaf
             // that changed face and kept its fingerprint keeps last frame's
             // measurement, which is the whole class of staleness digest
@@ -2371,7 +2528,7 @@ impl LayoutAtlas {
                 _: &str,
                 _: f32,
                 _: Option<f32>,
-                _: u16,
+                _: crate::text::TextFace,
                 _: Option<&str>,
             ) -> (f32, f32) {
                 (0.0, 0.0)
@@ -3096,7 +3253,7 @@ fn measure_text_node(
             s.min_content(
                 &spec.content,
                 spec.font_size,
-                spec.weight,
+                spec.face(),
                 spec.family.as_deref(),
             )
         }
@@ -3104,7 +3261,7 @@ fn measure_text_node(
             &spec.content,
             spec.font_size,
             wrap_w,
-            spec.weight,
+            spec.face(),
             spec.family.as_deref(),
         ),
         None => spec.fallback,
@@ -3112,9 +3269,9 @@ fn measure_text_node(
     // RFC-0064: the leaf is no taller than `max_lines` lines; the paint pass
     // cuts the run to the same count.
     let height = match spec.max_lines {
-        Some(n) => {
-            height.min(f32::from(u16::try_from(n).unwrap_or(u16::MAX)) * spec.font_size * 1.2)
-        }
+        Some(n) => height.min(
+            f32::from(u16::try_from(n).unwrap_or(u16::MAX)) * spec.spacing.line_px(spec.font_size),
+        ),
         None => height,
     };
     // Reserve a **whole pixel** of width for the glyphs. Taffy rounds resolved

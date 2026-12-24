@@ -72,6 +72,17 @@ pub(super) struct ActionCache {
 }
 
 impl ActionCache {
+    /// The frame lowerings are being kept for.
+    pub(super) fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// Whether every lowering that was in use in frame `since` or before it has
+    /// gone, unless it was asked for later too.
+    pub(super) fn has_forgotten(&self, since: u64) -> bool {
+        self.frame > since + UNUSED_FRAMES
+    }
+
     /// How many actions have been lowered and kept so far.
     pub(super) fn lowered(&self) -> u64 {
         self.lowered

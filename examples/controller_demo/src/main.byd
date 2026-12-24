@@ -1,4 +1,4 @@
-// RFC-0028, the controller boundary: a view that asks Rust a question.
+// A view that asks Rust a question.
 //
 // Run it (from the repo root):
 //   cargo run -p controller-demo
@@ -17,7 +17,7 @@
 //   1. The status reads "ready" as soon as the screen appears: `on mount`
 //      ran with no input.
 //   2. Press Greet: the status says "waiting" for half a second, the window
-//      keeps responding, and the answer arrives in the bracket below.
+//      keeps responding, and the answer arrives below.
 //   3. Clear the field and press Greet: the controller answers with an error,
 //      and the `err` arm is what runs.
 //   4. Press Count down: a stream, one value every 150 ms, then "liftoff".
@@ -36,23 +36,34 @@ View Main() {
     var answer: Str = ""
     var detail: Str = ""
 
-    // The screen introduces itself the moment it appears (RFC-0028 §4b): no
-    // input needed, which is exactly what a data-backed screen wants.
+    // The screen introduces itself the moment it appears: no input needed,
+    // which is what a screen that shows data wants.
     on mount => { status = "ready" }
 
-    let field = style {
-        bg: t.paper000, color: t.ink100, typo: t.bodyMd, radius: t.radius0, height: 44
-        p: (horizontal: 12), border: t.line200, border_width: 1.5
-        on focused { border: t.ink100 }
-    }
+    k.Example(
+        title: "A view calling Rust",
+        lead: "It asks, and goes on while it waits.",
+        light: 2,
+    ) {
+        Column #[align_self: stretch, gap: 18] {
+            Text("status: {status}") #[typo: t.lead, color: t.ink200]
 
-    k.Page(title: "A view calling Rust", name: "controller_demo") {
-        Column #[p: 32, gap: 16, grow: 1] {
-            k.Readout(value: "status: {status}")
-
-            Row #[gap: 8, max_width: 560, align: center] {
-                TextField #[..field, bind: name, placeholder: "Name to greet", grow: 1]
-                k.Button(label: "Greet", primary: true, on_tap: {
+            Row #[gap: 10, align: center] {
+                TextField #[
+                    bind: name,
+                    placeholder: "Name to greet",
+                    placeholder_color: t.ink200,
+                    a11y_label: "Name to greet",
+                    grow: 1,
+                    height: 48,
+                    radius: 24,
+                    p: (0, 20),
+                    indicator: none,
+                    bg: t.paper200,
+                    typo: t.row,
+                    color: t.ink100,
+                ]
+                k.Action("Greet", look: "lit", on_tap: {
                     status = "waiting"
                     answer = ""
                     detail = ""
@@ -71,10 +82,10 @@ View Main() {
                 })
             }
 
-            Row #[gap: 16, align: center] {
+            Row #[gap: 10, align: center] {
                 // `save_note` in Rust is `saveNote` here. The file lands beside
                 // the app's Store, in the directory `byard::data_dir` names.
-                k.Button(label: "Save the answer", on_tap: {
+                k.Action("Save the answer", on_tap: {
                     notes.saveNote(answer)
                         ok path => { detail = "saved to {path}" }
                         err e => { detail = "could not save: {e}" }
@@ -84,7 +95,7 @@ View Main() {
                 // returns. `each` runs once per value, `done` when the stream
                 // ends, `err` if it fails. The subscription ends with the
                 // block it is written in.
-                k.Button(label: "Count down", on_tap: {
+                k.Action("Count down", on_tap: {
                     status = "counting"
                     greeter.countdown(5)
                     each n => { status = "countdown {n}" }
@@ -94,14 +105,14 @@ View Main() {
             }
 
             // Clear the field and press Greet: the controller answers with an
-            // error, and the `err` arm is what runs.
-            when answer != "" {
-                Box #[max_width: 560] {
-                    k.Bracket {
-                        Text("{answer}") #[typo: t.headlineSm, color: t.ink100]
-                        Text("{detail}") #[typo: t.bodySm, color: t.ink200]
-                    }
-                }
+            // error, and the `err` arm is what runs. The answer has its place from
+            // the start, so no button moves when it comes.
+            k.Piece(label: "What Rust said") {
+                Text(answer == "" ? "Nothing yet" : answer) #[
+                    typo: t.headlineSm,
+                    color: answer == "" ? t.ink300 : t.ink100,
+                ]
+                Text(detail == "" ? " " : detail) #[typo: t.note, color: t.ink200]
             }
         }
     }

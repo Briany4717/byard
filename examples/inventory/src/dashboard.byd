@@ -1,5 +1,6 @@
 // The first screen: five numbers, the value of the stock by category, what is
 // running out, and what moved last.
+use kit as k
 
 View Dashboard(
     products: List<Product>,
@@ -8,6 +9,7 @@ View Dashboard(
     on_low: Fn() = {},
 ) {
     inject Theme as t
+    inject k.Lamp as l
 
     let units = products.reduce(0, (sum, p) => sum + p.qty)
     let value = products.reduce(0.0, (sum, p) => sum + p.qty * p.price)
@@ -21,69 +23,89 @@ View Dashboard(
     let biggest = totals.max() ?? 0.0
     let recent = movements.slice(0, 10)
 
-    ScrollView #[grow: 1] {
-        Column #[p: 32, gap: 24] {
-            Heading(title: "Dashboard") {}
+    Page {
+        Row #[gap: 16] {
+            Tile(label: "SKUs", value: "{products.len}")
+            Tile(label: "Units on hand", value: "{units:,}")
+            Tile(label: "Stock value", value: money(value))
+            Tile(
+                label: "Low stock",
+                value: "{low.len}",
+                tone: low.len > 0 ? t.warning500 : none,
+            )
+            Tile(
+                label: "Out of stock",
+                value: "{out.len}",
+                tone: out.len > 0 ? t.danger500 : none,
+            )
+        }
 
-            Row #[gap: 16] {
-                Tile(label: "SKUs", value: "{products.len}")
-                Tile(label: "Units on hand", value: "{units:,}")
-                Tile(label: "Stock value", value: money(value))
-                Tile(label: "Low stock", value: "{low.len}", tone: low.len > 0 ? t.warning500 : 0)
-                Tile(label: "Out of stock", value: "{out.len}", tone: out.len > 0 ? t.danger500 : 0)
-            }
-
-            Row #[gap: 16, align: start] {
-                Column #[gap: 16, grow: 1, width: 0] {
-                    Card {
-                        Text("Stock value by category") #[typo: t.headlineSm, color: t.ink100]
-                        for i, c in categories() {
-                            Row #[gap: 12, align: center] {
-                                Text(c) #[typo: t.bodyMd, color: t.ink200, width: 96]
-                                // The biggest category is the one amber bar; the rest
-                                // are ink, quieter, so the eye lands on one bar.
-                                Box #[
-                                    bg: totals[i] == biggest ? t.signal500 : t.ink300,
-                                    radius: t.radius0,
-                                    height: 18,
-                                    width: biggest > 0.0 ? 2.0 + totals[i] / biggest * 260.0 : 2.0,
-                                ]
-                                Text(money(totals[i])) #[typo: t.monoSm, color: t.ink100]
-                            }
-                        }
-                    }
-                    Card {
-                        Text("Last movements") #[typo: t.headlineSm, color: t.ink100]
-                        when recent.len == 0 {
-                            Text("Nothing has moved yet") #[typo: t.bodyMd, color: t.ink200]
-                        }
-                        for m in recent {
-                            MovementLine(m: m, products: products)
+        Row #[gap: 16, align: start] {
+            Column #[gap: 16, grow: 1, width: 0] {
+                Card(title: "Stock value by category") {
+                    for i, c in categories() {
+                        // The biggest is the one that is lit, so the eye lands
+                        // on one bar.
+                        Row #[gap: 14, align: center, height: 30] {
+                            Text(c) #[typo: t.lead, color: t.ink200, width: 92]
+                            Bar(
+                                share: biggest > 0.0 ? totals[i] / biggest : 0.0,
+                                tone: totals[i] == biggest ? l.own : l.lit,
+                            )
+                            Text(money(totals[i])) #[
+                                typo: t.lead,
+                                color: t.ink100,
+                                width: 92,
+                                align: end,
+                            ]
                         }
                     }
                 }
-                Column #[gap: 16, grow: 1, width: 0] {
-                    Card {
-                        Text("Needs attention") #[typo: t.headlineSm, color: t.ink100]
-                        when attention.len == 0 {
-                            Text("Everything is above its minimum") #[
-                                typo: t.bodyMd,
-                                color: t.ink200,
+                Card(title: "Last movements") {
+                    when recent.len == 0 {
+                        Text("Nothing has moved yet") #[typo: t.lead, color: t.ink200]
+                    }
+                    for m in recent {
+                        MovementLine(m: m, products: products)
+                    }
+                }
+            }
+            Column #[width: 440] {
+                Card(title: "Needs attention") {
+                    when attention.len == 0 {
+                        Text("Everything is above its minimum") #[typo: t.lead, color: t.ink200]
+                    }
+                    for p in attention.slice(0, 8) {
+                        Row #[
+                            gap: 12,
+                            height: 40,
+                            align: center,
+                            m: (0, -10),
+                            p: (0, 10),
+                            radius: 12,
+                            a11y_role: button,
+                            a11y_label: "{p.name}, {p.qty} of at least {p.min}",
+                            tap => on_open(p.id),
+                        ] {
+                            on hover { bg: t.surface3 }
+                            StockBadge(qty: p.qty, min: p.min)
+                            Text(p.name) #[
+                                typo: t.lead,
+                                color: t.ink100,
+                                grow: 1,
+                                basis: 0,
+                                max_lines: 1,
                             ]
+                            Text("{p.qty} / {p.min}") #[typo: t.lead, color: t.ink200]
                         }
-                        for p in attention.slice(0, 8) {
-                            Row #[gap: 10, align: center, p: (vertical: 4), tap => on_open(p.id)] {
-                                StockBadge(qty: p.qty, min: p.min)
-                                Text(p.name) #[typo: t.bodyMd, color: t.ink100, grow: 1, basis: 0]
-                                Text("{p.qty} / {p.min}") #[typo: t.monoSm, color: t.ink200]
-                            }
-                        }
-                        when attention.len > 8 {
-                            Text("and {attention.len - 8} more, see them in Products") #[
-                                typo: t.labelMd,
-                                color: t.signal600,
-                                tap => on_low(),
-                            ]
+                    }
+                    when attention.len > 8 {
+                        Row #[ml: -20] {
+                            k.Action(
+                                "And {attention.len - 8} more",
+                                look: "bare",
+                                on_tap: on_low,
+                            )
                         }
                     }
                 }
@@ -92,22 +114,28 @@ View Dashboard(
     }
 }
 
+// A share of a whole, from 0 to 1, as a line that fills.
+View Bar(share: Float, tone: Color) {
+    inject Theme as t
+    Row #[grow: 1, height: 12, radius: 6, bg: t.paper200] {
+        Box #[grow: share, basis: 0, min_width: 12, height: 12, radius: 6, bg: tone]
+        Box #[grow: 1.0 - share, basis: 0]
+    }
+}
+
 // One line of the movement log: what happened, to what, and when.
 View MovementLine(m: Movement, products: List<Product>) {
     inject Theme as t
     let product = products.find(p => p.id == m.productId)
-    Row #[gap: 10, align: center] {
-        Text(signed(m.kind, m.qty)) #[
-            typo: t.monoSm,
-            width: 40,
-            color: m.kind == "out" ? t.warning500 : m.kind == "in" ? t.success500 : t.ink200,
-        ]
+    Row #[gap: 12, align: center, height: 32] {
+        Moved(m: m, width: 44)
         Text(product.name ?? "Deleted product #{m.productId}") #[
-            typo: t.bodyMd,
+            typo: t.lead,
             color: t.ink100,
-            wrap: false,
+            max_lines: 1,
             grow: 1,
+            basis: 0,
         ]
-        Text(stamp(m.at)) #[typo: t.monoLabel, color: t.ink200, wrap: false]
+        Text(stamp(m.at)) #[typo: t.note, color: t.ink200, wrap: false]
     }
 }

@@ -174,7 +174,7 @@ fn a_double_click_enters_tile_from_the_dashboard_and_back_selects_it_again() {
     let root: PathBuf = inventory_copy("ui-enter");
     let mut glow = design("ui-enter", &root, "src/dashboard.byd");
     // The first tile of the dashboard: under its heading, inside its padding.
-    let label = glow.place_of("440 × 880, light");
+    let label = glow.place_of("1280 × 720, light");
     let at = (label.0 + 66.0, label.1 + 140.0);
     select(&mut glow, at, "in Tile");
     glow.double_tap_at(at);

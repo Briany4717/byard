@@ -1,9 +1,9 @@
 //! Every example renders the view it was written to show.
 //!
 //! The runner used to render whichever view a file declared first, so an
-//! example with a helper view above `Main` (`clip_mask`, `anchored_overlay`)
-//! showed that helper alone: four coloured tiles instead of the clip masks,
-//! a bare panel instead of the overlay demo. Their own tests rendered `Main`
+//! example with a helper view above `Main` showed that helper alone: four
+//! coloured tiles instead of the clip masks, a bare panel instead of the
+//! overlay demo. Their own tests rendered `Main`
 //! by name and passed, which is how it went unnoticed. This checks the choice
 //! the runner actually makes, for every example in the tree.
 

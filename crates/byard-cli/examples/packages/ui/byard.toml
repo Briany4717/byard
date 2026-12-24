@@ -1,0 +1,20 @@
+# A package: views, a typeface and a theme, and nothing about where they are used. The
+# font's path is from this folder.
+[package]
+name = "ui"
+version = "0.1.0"
+
+[assets.fonts]
+Display = "fonts/SpaceGrotesk-Variable.ttf"
+
+# Every colour is made from this one.
+[theme]
+name = "ui"
+seed = "#4C8DFF"
+
+[theme.typography]
+headline = { size = 32, line_height = 36, family = "Display", weight = "bold" }
+title = { size = 18, line_height = 24, family = "Display", weight = "medium" }
+
+[theme.shape]
+corner_lg = 22

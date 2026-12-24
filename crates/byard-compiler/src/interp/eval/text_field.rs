@@ -8,6 +8,8 @@
 
 use super::paint::{dim_alpha, push_fill};
 use super::{Interpreter, editing, floor_char_boundary};
+use byard_core::text::TypeSpacing;
+
 use crate::interp::edit::{FieldFont, Multi, line_of};
 use crate::interp::env::Value;
 use crate::parser::ast::{Attr, AttrKind};
@@ -46,7 +48,8 @@ impl Composition {
 /// no padding.
 const FIELD_PAD_X: f32 = 10.0;
 
-/// A placeholder is drawn in the field's `color:` at this share of its alpha.
+/// A placeholder with no `placeholder_color:` is drawn in the field's `color:` at
+/// this share of its alpha.
 const PLACEHOLDER_ALPHA: f32 = 0.55;
 
 /// Where the caret's left edge sits relative to the boundary it is at, in
@@ -201,7 +204,7 @@ impl Interpreter {
                 measurer
                     .borrow_mut()
                     .get_or_insert_with(byard_core::text::TextMeasurer::new)
-                    .wrap_lines(t, font.size, view_w, font.weight, font.family.as_deref())
+                    .wrap_lines(t, font.size, view_w, font.face, font.family.as_deref())
             };
             let mut ctx = Multi {
                 font,
@@ -318,9 +321,10 @@ impl Interpreter {
             align: byard_core::frame::TextAlign::Start,
             max_lines: 0,
             ellipsis: false,
-            weight: font.weight,
+            weight: font.face.weight,
             family: font.family.clone(),
             variations: paint.variations.clone(),
+            spacing: font.face.spacing,
             x,
             y,
             text: text.to_string(),
@@ -498,7 +502,11 @@ impl Interpreter {
         );
         let mut text_rgba = value_rgba;
         if is_placeholder {
-            text_rgba[3] *= PLACEHOLDER_ALPHA;
+            if let Some(own) = self.eval_color_prop(attrs, "placeholder_color") {
+                text_rgba = super::intrinsics::color_rgba_auto(own);
+            } else {
+                text_rgba[3] *= PLACEHOLDER_ALPHA;
+            }
         }
         // `size:` first, then the `typo:` token's size, as a `Text` does.
         let typo_size = self.eval_typo_size(attrs);
@@ -541,7 +549,10 @@ impl Interpreter {
             FIELD_PAD_X
         };
         let text_x = rect.x + pad_x;
+        // The caret and the selection are as tall as the letters' size; the line
+        // the letters stand in is taller. Both are centred in the field.
         let text_y = rect.y + (rect.h - font_size) / 2.0;
+        let line_y = rect.y + (rect.h - TypeSpacing::default().line_px(font_size)) / 2.0;
         // The content box the text lives in; a longer text scrolls inside it.
         let view_w = (rect.w - pad_x * 2.0).max(1.0);
         // NOTE: `TextLine` carries no `Transform` field (RFC-0011 engine slice:
@@ -552,12 +563,12 @@ impl Interpreter {
         // intrinsic catalogue and, until now, ignored: a field set in a
         // declared family rendered in the system font, which is the shape of
         // defect this whole change exists to remove.
-        let weight = self.resolve_weight(attrs);
+        let face = self.field_face(attrs);
         let family = self.resolve_family(attrs);
         let variations = self.resolve_variations(attrs);
         let font = super::edit::FieldFont {
             size: font_size,
-            weight,
+            face,
             family: family.clone(),
         };
 
@@ -709,11 +720,12 @@ impl Interpreter {
                         align: byard_core::frame::TextAlign::Start,
                         max_lines: 0,
                         ellipsis: false,
-                        weight,
+                        weight: face.weight,
                         family: family.clone(),
                         variations: variations.clone(),
+                        spacing: face.spacing,
                         x,
-                        y: text_y,
+                        y: line_y,
                         text: text.to_string(),
                         font_size,
                         color: dim_alpha(text_rgba, opacity),
@@ -741,11 +753,12 @@ impl Interpreter {
                         align: byard_core::frame::TextAlign::Start,
                         max_lines: 0,
                         ellipsis: false,
-                        weight,
+                        weight: face.weight,
                         family: family.clone(),
                         variations: variations.clone(),
+                        spacing: face.spacing,
                         x: start,
-                        y: text_y,
+                        y: line_y,
                         text: text.clone(),
                         font_size,
                         color,
@@ -753,7 +766,7 @@ impl Interpreter {
                     });
                     // §5: the whole preedit thinly underlined, the IME's cursor
                     // range, the active clause on IMEs that use it, thickly.
-                    let underline_y = text_y + font_size + 1.0;
+                    let underline_y = line_y + font_size + 1.0;
                     let mut bar = |x: f32, w: f32, h: f32| {
                         frame.push_instance(byard_core::BoxInstance {
                             rect: [x, underline_y, w, h],

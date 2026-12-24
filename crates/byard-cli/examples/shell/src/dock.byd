@@ -1,0 +1,36 @@
+// The dock is a panel as wide as the screen with an island in the middle. Only the
+// island takes the pointer, and the rest lets it through.
+View Dock(s: Screen, on_open: Fn(Str)) {
+    inject Theme as t
+
+    Panel #[screen: s, edge: bottom, height: 72, mb: 8, namespace: "dock"] as dock {
+        Row #[justify: center, align: center, grow: 1] {
+            Row #[bg: t.paper000, radius: 28, p: 10, gap: 8] {
+                Program("Files", colour: t.light1, on_tap: { on_open("Files") })
+                Program("Web", colour: t.light2, on_tap: { on_open("Web") })
+                Program("Terminal", colour: t.light3, on_tap: { on_open("Terminal") })
+                Program("Music", colour: t.light4, on_tap: { on_open("Music") })
+            }
+        }
+    }
+}
+
+private View Program(name: Str, colour: Color, on_tap: Fn()) {
+    inject Theme as t
+
+    Box #[
+        bg: t.paper200,
+        radius: 18,
+        width: 48,
+        height: 48,
+        align: center,
+        justify: center,
+        a11y_role: button,
+        a11y_label: name,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.surface3, radius: 24 with t.springForm }
+        on pressed { scale: 0.92 with t.springPress }
+        Text(name.slice(0, 1)) #[typo: t.headlineSm, color: colour, a11y_hidden: true]
+    }
+}

@@ -1,0 +1,43 @@
+// `windowed: true` lays out and draws only the rows that can be seen, and
+// `row_height` is how it knows which. Ten thousand cost what fifteen do.
+//
+// `max_lines: 1` keeps a text on one line and ends what does not fit with three
+// dots, so every column stays where its heading is.
+use kit as k
+
+let rows = 10000
+
+View Table() {
+    inject Theme as t
+    var y = 0.0
+
+    let cell = style { typo: t.note, color: t.ink100, max_lines: 1 }
+    let head = style { typo: t.note, color: t.ink200 }
+
+    Column #[gap: 8, align_self: stretch] {
+        Row #[p: (0, 14), gap: 12] {
+            Text("Code") #[..head, width: 88]
+            Text("Name") #[..head, grow: 1, width: 0]
+            Text("Stock") #[..head, width: 44, align: end]
+        }
+        ScrollView #[
+            height: 420,
+            windowed: true,
+            row_height: 42,
+            offset: (0, y),
+            radius: 20,
+            bg: t.paper200,
+        ] {
+            Column {
+                for i in 0..rows {
+                    Row #[height: 42, p: (0, 14), gap: 12, align: center] {
+                        Text("SKU-{i}-LONG-CODE") #[..cell, width: 88]
+                        Text("Item number {i}, with a long name") #[..cell, grow: 1, width: 0]
+                        Text("{i * 37 % 97}") #[..cell, width: 44, align: end]
+                    }
+                }
+            }
+        }
+        Text("Row {(y / 42).round()} of {rows}") #[typo: t.note, color: t.ink200]
+    }
+}

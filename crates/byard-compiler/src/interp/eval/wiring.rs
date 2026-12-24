@@ -1106,6 +1106,12 @@ impl Interpreter {
                         self.set_system_dark(dark);
                     }
                 }
+                CoreKind::ReducedMotion => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Bool(reduced)) = ev.payload {
+                        self.set_reduced_motion(reduced);
+                    }
+                }
                 CoreKind::Open => {
                     consumed[i] = true;
                     if let Some(InputPayload::Open(item)) = ev.payload.as_ref() {
@@ -1271,6 +1277,7 @@ impl Interpreter {
                     | CoreKind::CompositionCommit
                     | CoreKind::CompositionEnd
                     | CoreKind::SystemScheme
+                    | CoreKind::ReducedMotion
                     | CoreKind::WindowFocus
                     | CoreKind::AccessFocus
                     | CoreKind::AccessScrollIntoView

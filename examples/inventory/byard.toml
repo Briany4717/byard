@@ -2,7 +2,6 @@
 name = "stockroom"
 entry = "src/main.byd"
 # The window's icon, and the app's icon once packaged: Byard's own.
-icon = "../../logo.png"
 
 [bundle]
 name = "Stockroom"
@@ -12,9 +11,7 @@ categories = ["Office"]
 summary = "A small stock-keeping app: products, movements, low-stock alerts"
 license = "MIT OR Apache-2.0"
 
-# The look is Byard's own, from the examples' kit: a quiet ground, ink,
-# light where something happens, Mona Sans, and figures in Geist Mono. The scheme follows
-# the system's appearance.
+# The look is Byard's own, from the examples' kit. The scheme follows the system's.
 [dependencies]
 kit = { path = "../../crates/byard-cli/examples/assets" }
 

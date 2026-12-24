@@ -6,6 +6,7 @@ use byard_compiler::infer::check_views;
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_compiler::parser::parse;
+use byard_compiler::resolve::{PackageProvider, SourceFile, resolve_program};
 use byard_compiler::symbol::Symbol;
 use byard_core::frame::RenderFrame;
 use byard_core::{EventKind, InputEvent, KeyModifiers, SurfaceChange, SurfaceId};
@@ -26,11 +27,32 @@ impl Windows {
     fn new(src: &str) -> Self {
         let parsed = parse(src);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        Self::of(parsed.views)
+    }
+
+    /// A program resolved as a project's is, which is what makes a `match` branches.
+    fn resolved(src: &str) -> Self {
+        struct NoPackages;
+        impl PackageProvider for NoPackages {
+            fn package_files(&mut self, _: &str, _: &str) -> Result<Vec<SourceFile>, String> {
+                Err("no packages in this test".to_string())
+            }
+        }
+        let main = SourceFile {
+            name: "main.byd".to_string(),
+            source: src.to_string(),
+        };
+        let program = resolve_program(vec![main], &mut NoPackages);
+        assert!(program.errors.is_empty(), "{:?}", program.errors);
+        Self::of(program.views)
+    }
+
+    fn of(views: Vec<byard_compiler::parser::ast::ViewDecl>) -> Self {
         let mut interp = Interpreter::new();
         interp.enable_surfaces();
-        interp.load_views(&parsed.views);
-        let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-        let main = parsed.views.iter().find(|v| v.name.as_str() == "Main");
+        interp.load_views(&views);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let main = views.iter().find(|v| v.name.as_str() == "Main");
         let tree = interp.lower_view(main.unwrap(), &known);
         assert!(interp.errors().is_empty(), "{:?}", interp.errors());
         let mut w = Self {
@@ -39,7 +61,7 @@ impl Windows {
             frames: Vec::new(),
             changes: Vec::new(),
             t: 0,
-            views: parsed.views,
+            views,
         };
         w.step(&[]);
         w
@@ -274,6 +296,10 @@ View Main() {
     for n in names key n {
         Window #[title: n] { Text(n) }
     }
+    match open {
+        true => { Settings() }
+        else => { Window #[title: "B"] { Text("b") } }
+    }
 }
 View Settings() {
     Window #[title: "Settings"] { Text("x") }
@@ -281,6 +307,23 @@ View Settings() {
 "#,
     );
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn loose_content_in_an_arm_of_a_match_is_outside_every_window() {
+    let errors = errors_of(
+        r#"
+View Main() {
+    var part = 0
+    Window #[title: "A"] { Text("x") }
+    match part {
+        0 => { Window #[title: "B"] { Text("b") } }
+        else => { Text("loose") }
+    }
+}
+"#,
+    );
+    assert_eq!(kinds(&errors), ["ContentOutsideSurface"], "{errors:?}");
 }
 
 #[test]
@@ -451,6 +494,33 @@ fn a_when_opens_and_closes_a_window_and_ids_are_not_reused() {
 }
 
 #[test]
+fn an_arm_of_a_match_opens_and_closes_its_window() {
+    let mut w = Windows::resolved(
+        r#"
+View Main() {
+    var part = 0
+    Window #[title: "Notes", width: 400, height: 300] {
+        Button("next") #[width: 100, height: 100] => part = part + 1
+    }
+    match part {
+        1 => { Window #[title: "One", width: 200, height: 200] { Text("one") } }
+        2 => { Window #[title: "Two", width: 200, height: 200] { Text("two") } }
+        else => {}
+    }
+}
+"#,
+    );
+    assert_eq!(w.interp.surface_ids().len(), 1);
+    w.tap("Notes", 50.0, 50.0);
+    assert_eq!(w.texts("One"), ["one"]);
+    w.tap("Notes", 50.0, 50.0);
+    assert_eq!(w.texts("Two"), ["two"]);
+    assert_eq!(w.destroyed(), [SurfaceId::new(2)]);
+    w.tap("Notes", 50.0, 50.0);
+    assert_eq!(w.interp.surface_ids().len(), 1);
+}
+
+#[test]
 fn close_runs_the_windows_close_action() {
     let mut w = Windows::new(TOGGLE);
     w.tap("Notes", 50.0, 50.0);
@@ -564,6 +634,45 @@ View Gauge() {
     assert_eq!(w.texts("Wide"), ["w=640"]);
     assert_eq!(w.texts("Narrow"), ["w=300"]);
     assert_eq!(w.paints("Narrow"), 1);
+}
+
+/// An attribute is evaluated when it is laid out, after the `Window` it is in was
+/// left: it still reads that window's `window`, and two windows of two sizes do
+/// not take turns writing one.
+#[test]
+fn an_attribute_that_reads_window_reads_its_own() {
+    let src = r#"
+View Main() {
+    Window #[title: "Narrow", titlebar: .hidden, width: 300, height: 200] { Gauge() }
+    Window #[title: "Wide", width: 900, height: 200] { Gauge() }
+}
+View Gauge() {
+    Row #[p: (left: window.safe_insets.left + 12)] {
+        Box #[bg: 0xFF0000FF, width: window.width / 10, height: 20]
+    }
+}
+"#;
+    let mut w = Windows::new(src);
+    w.settle();
+    let bar = |w: &Windows, title: &str| w.frame(title).instances()[0].rect;
+    assert_eq!(bar(&w, "Narrow"), [12.0, 0.0, 30.0, 20.0]);
+    assert_eq!(bar(&w, "Wide"), [12.0, 0.0, 90.0, 20.0]);
+
+    let narrow = w.surface("Narrow");
+    let mut event = w.event(narrow, EventKind::SafeInsets, (0.0, 0.0));
+    event.payload = Some(byard_core::InputPayload::Insets(byard_core::SafeInsets {
+        left: 78.0,
+        ..byard_core::SafeInsets::ZERO
+    }));
+    w.step(&[event]);
+    w.settle();
+    assert_eq!(bar(&w, "Narrow"), [90.0, 0.0, 30.0, 20.0]);
+    assert_eq!(bar(&w, "Wide"), [12.0, 0.0, 90.0, 20.0]);
+
+    let drawn = (w.paints("Narrow"), w.paints("Wide"));
+    assert_eq!(drawn.1, 1, "nothing the wide one reads has changed");
+    w.settle();
+    assert_eq!((w.paints("Narrow"), w.paints("Wide")), drawn);
 }
 
 /// The host tells the program the size the platform gave a window as an event
@@ -767,7 +876,7 @@ View Main() {
 }
 
 #[test]
-fn a_window_that_opens_again_has_the_state_its_when_kept() {
+fn a_window_that_opens_again_starts_again() {
     let src = r#"
 View Main() {
     var open = true
@@ -799,10 +908,12 @@ View Pad() {
             .any(|id| w.interp.surface_spec(*id).unwrap().title == "Pad")
     );
     w.tap("Host", 20.0, 20.0);
-    // A new surface (a new id) showing what the `when` kept of its content,
-    // as an element under a `when` always does.
+    // A new surface (a new id) with a new instance in it, as any view under a
+    // `when` that comes back.
     assert_eq!(w.surface("Pad"), SurfaceId::new(3));
-    assert_eq!(w.texts("Pad"), ["tap", "taps=2"]);
+    assert_eq!(w.texts("Pad"), ["tap", "taps=0"]);
+    w.tap("Pad", 20.0, 20.0);
+    assert_eq!(w.texts("Pad"), ["tap", "taps=1"]);
 }
 
 #[test]

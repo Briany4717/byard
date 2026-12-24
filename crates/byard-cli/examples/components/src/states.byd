@@ -1,0 +1,83 @@
+// A block `on <state>` in a style or in an element holds while the state does:
+//   - from the pointer and the keyboard, `hover`, `pressed`, `focused`,
+//     `focus_visible`, which is the focus that Tab brings
+//   - from what the element says of itself, `checked`, `selected`, `invalid`,
+//     `disabled`
+// Two together, `on selected+hover`, win over one, and otherwise the last written.
+//
+// A value `with` a curve goes there and back by it. The label is lit by the state
+// of the whole, which it reads by its name.
+use kit as k
+
+View States() {
+    inject Theme as t
+    var picked = 0
+    var accept = true
+    var code = "A-12"
+
+    let card = style {
+        radius: 22, p: 18, grow: 1, basis: 0, bg: t.paper200 with t.springSettle
+        border: t.line200.alpha(0.0), border_width: 1.5
+        on hover { bg: t.surface3 }
+        on pressed { scale: 0.97 with t.springPress }
+        on focus_visible { outline: t.light1, outline_width: 3, outline_offset: 3 }
+        on selected { bg: t.lit2, border: t.light2 }
+        on selected+hover { border: t.pure2 }
+        on disabled { opacity: 0.4, bg: t.paper200 }
+    }
+
+    Column #[gap: 14, align_self: stretch] {
+        Row #[gap: 12] {
+            for i, name in ["By hand", "By rule", "Not yet"] {
+                Box #[
+                    ..card,
+                    a11y_role: radio,
+                    a11y_label: name,
+                    selected: picked == i,
+                    disabled: i == 2,
+                    tap => picked = i,
+                ] {
+                    Text(name) #[typo: t.chip, color: t.ink100, wrap: false]
+                }
+            }
+        }
+        Row #[gap: 14, align: center] {
+            Checkbox #[
+                bind: accept,
+                width: 26,
+                height: 26,
+                radius: 9,
+                bg: t.paper200,
+                border: t.ink300,
+                border_width: 2,
+                a11y_label: "Accept",
+            ] {
+                on checked { bg: t.light2, border: t.light2 }
+                on hover { border: t.ink100 }
+            }
+            Text(accept ? "Accepted" : "Not accepted") #[typo: t.lead, color: t.ink100]
+        }
+        TextField #[
+            bind: code,
+            a11y_label: "Code",
+            align_self: stretch,
+            height: 52,
+            radius: 18,
+            p: (0, 18),
+            indicator: none,
+            bg: t.paper200,
+            border: t.line200,
+            border_width: 1.5,
+            color: t.ink100,
+            typo: t.action,
+            invalid: !code.startsWith("A-"),
+        ] {
+            on focused { border: t.light2 }
+            on invalid { border: t.light4, color: t.glowText4 }
+        }
+        Text(code.startsWith("A-") ? "A code starts with A-" : "It has to start with A-") #[
+            typo: t.note,
+            color: code.startsWith("A-") ? t.ink200 : t.glowText4,
+        ]
+    }
+}

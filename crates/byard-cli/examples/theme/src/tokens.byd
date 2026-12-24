@@ -1,0 +1,28 @@
+// `inject Theme as t` reads the tokens of the scheme that is on. `t.dark` is a
+// value like any other, so a `Toggle` can bind it, and writing it recolours the
+// whole tree. `.alpha(0.16)` is a tint that follows the token and the scheme.
+use kit as k
+
+View Tokens() {
+    inject Theme as t
+    let chip = style { radius: 18, height: 36, p: (0, 16), align: center, shrink: 0 }
+
+    Column #[gap: 16, align_self: stretch] {
+        Column #[bg: t.plumContainer, radius: 26, p: 22, gap: 14] {
+            Text("Plum container") #[typo: t.headlineSm, color: t.onPlumContainer]
+            Row #[gap: 8] {
+                Row #[..chip, bg: t.plum] {
+                    Text("Plum") #[typo: t.chip, color: t.onPlum]
+                }
+                Row #[..chip, bg: t.plum.alpha(0.16)] {
+                    Text("Plum at 16%") #[typo: t.chip, color: t.onPlumContainer]
+                }
+            }
+        }
+        Row #[gap: 12, align: center, p: (0, 20)] {
+            Text("Dark") #[typo: t.row, color: t.ink100, grow: 1]
+            Toggle #[bind: t.dark, width: 52, height: 30, a11y_label: "Dark"]
+        }
+        Text("The scheme is {t.mode}") #[typo: t.note, color: t.ink200, p: (0, 20)]
+    }
+}

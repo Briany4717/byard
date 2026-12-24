@@ -342,7 +342,7 @@ fn a_square_clip_stays_square() {
     }
 }
 
-/// Renders the shipped `clip_mask` example and, with `BYARD_DUMP_PNG=1`,
+/// Renders the clips of the `surfaces` example and, with `BYARD_DUMP_PNG=1`,
 /// writes it out so the arcs can be looked at rather than only asserted.
 ///
 /// The assertion stands on its own without the dump: the example must render
@@ -356,7 +356,7 @@ fn the_shipped_example_renders_through_the_interpreter() {
         return;
     };
 
-    let (mut interp, tree) = crate::example::start("clip_mask");
+    let (mut interp, tree) = crate::example::start("surfaces", "Clips");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     interp.tick();
 

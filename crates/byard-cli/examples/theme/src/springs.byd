@@ -1,0 +1,30 @@
+// A motion with a name is retuned in one place: `[theme.motion]` of byard.toml.
+// `t.springBounce` is written there; the other two come with the base theme.
+use kit as k
+
+View Springs() {
+    inject Theme as t
+    var slid = false
+    var w: Float = 300.0
+
+    let far = slid ? w - 56.0 : 0.0
+    let track = style { height: 56, radius: 28, bg: t.paper200, align_self: stretch }
+    let ball = style { width: 56, height: 56, radius: 28 }
+
+    Column #[gap: 10, align_self: stretch] {
+        on measure => w = it.w
+        Row #[..track] {
+            Box #[..ball, bg: t.light1, translate.x: far with t.springSpatialFast]
+        }
+        Row #[..track] {
+            Box #[..ball, bg: t.light3, translate.x: far with t.springSpatialSlow]
+        }
+        Row #[..track] {
+            Box #[..ball, bg: t.light4, translate.x: far with t.springBounce]
+        }
+        Row #[justify: between, align: center, p: (6, 0, 0, 0)] {
+            Text("Fast, slow, and one that bounces") #[typo: t.note, color: t.ink200]
+            k.Action("Slide", look: "lit", on_tap: { slid = !slid })
+        }
+    }
+}

@@ -61,12 +61,13 @@ pub(crate) struct FilledPath {
     stroke: Option<PathStroke>,
 }
 
-/// A stroked path's line: colour, width in logical pixels, and the shape of
-/// its ends (`butt` 0, `round` 1, `square` 2) and corners (`miter` 0, `round`
-/// 1, `bevel` 2).
+/// A stroked path's line: colour or ramp, width in logical pixels, and the
+/// shape of its ends (`butt` 0, `round` 1, `square` 2) and corners (`miter` 0,
+/// `round` 1, `bevel` 2).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PathStroke {
     color: [f32; 4],
+    gradient: Option<byard_core::frame::Gradient>,
     width: f32,
     cap: u8,
     join: u8,
@@ -75,7 +76,7 @@ pub(crate) struct PathStroke {
 impl ShapeGroupSink {
     /// Adds one shape as a member, unioning its bounds into the head's quad.
     fn push(&mut self, shape: &byard_core::frame::CanvasShape) {
-        let b = shape.bounds();
+        let b = shape.outline_bounds();
         self.bounds = Some(match self.bounds {
             Some(u) => union_rect(u, b),
             None => b,
@@ -258,6 +259,18 @@ pub(super) fn transformed_rrect_outline(
     out
 }
 
+/// How far the straight pieces of a curve may stray from it, in the path's own
+/// units, when it is drawn at `scale`.
+///
+/// A twentieth of a pixel on screen, whatever the path's size: a small corner of a
+/// wide panel is looked at as closely as one of an icon. The scale counts in powers
+/// of two, so a path that grows under an animation is cut again when it has doubled
+/// and not in every frame.
+pub(super) fn flatness(scale: f32) -> f32 {
+    const SEEN: f32 = 0.05;
+    SEEN / scale.clamp(1.0 / 16.0, 64.0).log2().ceil().exp2()
+}
+
 pub(super) fn path_fingerprint(commands: &[PathCommand], tolerance: f32, even_odd: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -295,77 +308,18 @@ pub(super) fn path_fingerprint(commands: &[PathCommand], tolerance: f32, even_od
     hasher.finish()
 }
 
-/// Turns a tessellated position into the vertex the pipeline reads: the
-/// position it already had, plus where it sits inside the path's box.
-///
-/// The `uv` is what a gradient is measured in, so it is computed here, once
-/// per vertex, rather than in the shader from bounds it would have to be told
-/// separately (RFC-0037).
-struct WithUv {
-    bounds: [f32; 4],
-}
-
-impl lyon_tessellation::FillVertexConstructor<byard_core::encoder::canvas_fill::FillVertex>
-    for WithUv
-{
-    fn new_vertex(
-        &mut self,
-        vertex: lyon_tessellation::FillVertex<'_>,
-    ) -> byard_core::encoder::canvas_fill::FillVertex {
-        let p = vertex.position();
-        byard_core::encoder::canvas_fill::FillVertex {
-            pos: [p.x, p.y],
-            uv: [
-                (p.x - self.bounds[0]) / self.bounds[2],
-                (p.y - self.bounds[1]) / self.bounds[3],
-            ],
-        }
-    }
-}
-
-impl lyon_tessellation::StrokeVertexConstructor<byard_core::encoder::canvas_fill::FillVertex>
-    for WithUv
-{
-    fn new_vertex(
-        &mut self,
-        vertex: lyon_tessellation::StrokeVertex<'_, '_>,
-    ) -> byard_core::encoder::canvas_fill::FillVertex {
-        let p = vertex.position();
-        byard_core::encoder::canvas_fill::FillVertex {
-            pos: [p.x, p.y],
-            uv: [
-                (p.x - self.bounds[0]) / self.bounds[2],
-                (p.y - self.bounds[1]) / self.bounds[3],
-            ],
-        }
-    }
-}
-
-/// Tessellates a path into the triangles the `CanvasFill` pipeline draws
-/// (RFC-0037).
-///
-/// An unclosed fill is closed back to its subpath's start rather than
-/// refused: an open filled path is almost always an oversight, and closing it
-/// produces the obviously-intended shape (the RFC's resolved question). `lyon`
-/// closes it for us, which is why there is no special case here to get wrong.
-pub(super) fn tessellate_path(
-    commands: &[PathCommand],
-    tolerance: f32,
-    even_odd: bool,
-) -> byard_core::frame::FillMesh {
+/// The path `commands` write, for a tessellator. A subpath that is left open is ended
+/// open, or closed back to its start with `close`.
+fn lyon_path(commands: &[PathCommand], close: bool) -> lyon_tessellation::path::Path {
     use lyon_tessellation::geom::point;
-    use lyon_tessellation::path::Path;
-    use lyon_tessellation::{
-        BuffersBuilder, FillOptions, FillRule, FillTessellator, VertexBuffers,
-    };
 
-    let mut builder = Path::builder();
+    let mut builder = lyon_tessellation::path::Path::builder();
     let mut open = false;
     for command in commands {
         match command {
             PathCommand::Move(p) => {
                 if open {
-                    builder.end(true);
+                    builder.end(close);
                 }
                 builder.begin(point(p[0], p[1]));
                 open = true;
@@ -391,61 +345,60 @@ pub(super) fn tessellate_path(
         }
     }
     if open {
-        builder.end(true);
+        builder.end(close);
     }
-    let path = builder.build();
+    builder.build()
+}
 
-    // The bounds `uv` is normalised against: the path's own box, so a
-    // gradient across a fill runs from its top to its bottom rather than from
-    // the canvas' (RFC-0035 reused verbatim).
-    let (mut min_x, mut min_y) = (f32::MAX, f32::MAX);
-    let (mut max_x, mut max_y) = (f32::MIN, f32::MIN);
-    for command in commands {
-        let points: &[[f32; 2]] = match command {
-            PathCommand::Move(p) | PathCommand::Line(p) => std::slice::from_ref(p),
-            PathCommand::Quad(c, p) => &[*c, *p],
-            PathCommand::Cubic(a, b, p) => &[*a, *b, *p],
-            PathCommand::Close => &[],
-        };
-        for p in points {
-            min_x = min_x.min(p[0]);
-            min_y = min_y.min(p[1]);
-            max_x = max_x.max(p[0]);
-            max_y = max_y.max(p[1]);
-        }
-    }
-    let bounds = [
-        min_x,
-        min_y,
-        (max_x - min_x).max(1e-3),
-        (max_y - min_y).max(1e-3),
-    ];
+/// The box a gradient along the path is measured across: the path's own, so it runs
+/// from its top to its bottom rather than from the canvas' (RFC-0035).
+fn ramp_box(commands: &[PathCommand]) -> [f32; 4] {
+    let points: Vec<[f32; 2]> = commands
+        .iter()
+        .flat_map(|command| match *command {
+            PathCommand::Move(p) | PathCommand::Line(p) => [Some(p), None, None],
+            PathCommand::Quad(c, p) => [Some(c), Some(p), None],
+            PathCommand::Cubic(a, b, p) => [Some(a), Some(b), Some(p)],
+            PathCommand::Close => [None; 3],
+        })
+        .flatten()
+        .collect();
+    byard_core::frame::box_of(&points)
+}
 
-    let mut buffers: VertexBuffers<byard_core::encoder::canvas_fill::FillVertex, u32> =
-        VertexBuffers::new();
+/// Tessellates a path into the triangles the `CanvasFill` pipeline draws
+/// (RFC-0037).
+///
+/// An unclosed fill is closed back to its subpath's start rather than
+/// refused: an open filled path is almost always an oversight, and closing it
+/// produces the obviously-intended shape (the RFC's resolved question).
+///
+/// A path the tessellator could not make sense of gives an empty mesh, which draws
+/// nothing; the alternative is garbage triangles.
+pub(super) fn tessellate_path(
+    commands: &[PathCommand],
+    tolerance: f32,
+    even_odd: bool,
+) -> byard_core::frame::FillMesh {
+    use lyon_tessellation::{
+        BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
+    };
+
     let options = FillOptions::tolerance(tolerance).with_fill_rule(if even_odd {
         FillRule::EvenOdd
     } else {
         FillRule::NonZero
     });
-    let ok = FillTessellator::new()
-        .tessellate_path(
-            &path,
-            &options,
-            &mut BuffersBuilder::new(&mut buffers, WithUv { bounds }),
-        )
-        .is_ok();
-    if !ok {
-        // A tessellation failure is a path the tessellator could not make
-        // sense of. An empty mesh draws nothing, which is what a shape nobody
-        // could triangulate looks like; the alternative is garbage triangles.
+    let mut buffers: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    let done = FillTessellator::new().tessellate_path(
+        &lyon_path(commands, true),
+        &options,
+        &mut BuffersBuilder::new(&mut buffers, |v: FillVertex<'_>| v.position().to_array()),
+    );
+    if done.is_err() {
         return byard_core::frame::FillMesh::default();
     }
-    byard_core::frame::FillMesh {
-        vertices: buffers.vertices,
-        indices: buffers.indices,
-        bounds,
-    }
+    byard_core::frame::FillMesh::new(&buffers.vertices, &buffers.indices, ramp_box(commands))
 }
 
 /// Tessellates a path's outline, `width` thick, into the same triangles a fill
@@ -456,68 +409,11 @@ pub(super) fn tessellate_stroke(
     tolerance: f32,
     stroke: PathStroke,
 ) -> byard_core::frame::FillMesh {
-    use lyon_tessellation::geom::point;
-    use lyon_tessellation::path::Path;
     use lyon_tessellation::{
-        BuffersBuilder, LineCap, LineJoin, StrokeOptions, StrokeTessellator, VertexBuffers,
+        BuffersBuilder, LineCap, LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex,
+        VertexBuffers,
     };
 
-    let mut builder = Path::builder();
-    let mut open = false;
-    for command in commands {
-        match command {
-            PathCommand::Move(p) => {
-                if open {
-                    builder.end(false);
-                }
-                builder.begin(point(p[0], p[1]));
-                open = true;
-            }
-            PathCommand::Line(p) if open => {
-                builder.line_to(point(p[0], p[1]));
-            }
-            PathCommand::Quad(c, p) if open => {
-                builder.quadratic_bezier_to(point(c[0], c[1]), point(p[0], p[1]));
-            }
-            PathCommand::Cubic(a, b, p) if open => {
-                builder.cubic_bezier_to(point(a[0], a[1]), point(b[0], b[1]), point(p[0], p[1]));
-            }
-            PathCommand::Close if open => {
-                builder.end(true);
-                open = false;
-            }
-            _ => {}
-        }
-    }
-    if open {
-        builder.end(false);
-    }
-    let path = builder.build();
-
-    // The stroke reaches half its width past the points: the bounds `uv` is
-    // normalised against include that.
-    let (mut min_x, mut min_y) = (f32::MAX, f32::MAX);
-    let (mut max_x, mut max_y) = (f32::MIN, f32::MIN);
-    for command in commands {
-        let points: &[[f32; 2]] = match command {
-            PathCommand::Move(p) | PathCommand::Line(p) => std::slice::from_ref(p),
-            PathCommand::Quad(c, p) => &[*c, *p],
-            PathCommand::Cubic(a, b, p) => &[*a, *b, *p],
-            PathCommand::Close => &[],
-        };
-        for p in points {
-            min_x = min_x.min(p[0]);
-            min_y = min_y.min(p[1]);
-            max_x = max_x.max(p[0]);
-            max_y = max_y.max(p[1]);
-        }
-    }
-    let bounds = [
-        min_x,
-        min_y,
-        (max_x - min_x).max(1e-3),
-        (max_y - min_y).max(1e-3),
-    ];
     let cap = match stroke.cap {
         1 => LineCap::Round,
         2 => LineCap::Square,
@@ -528,26 +424,40 @@ pub(super) fn tessellate_stroke(
         2 => LineJoin::Bevel,
         _ => LineJoin::Miter,
     };
+    let width = stroke.width.max(0.0);
     let options = StrokeOptions::tolerance(tolerance)
-        .with_line_width(stroke.width.max(0.0))
+        .with_line_width(width)
         .with_line_cap(cap)
         .with_line_join(join);
-    let mut buffers: VertexBuffers<byard_core::encoder::canvas_fill::FillVertex, u32> =
-        VertexBuffers::new();
-    let ok = StrokeTessellator::new()
-        .tessellate_path(
-            &path,
-            &options,
-            &mut BuffersBuilder::new(&mut buffers, WithUv { bounds }),
-        )
-        .is_ok();
-    if !ok {
+    let mut buffers: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    let done = StrokeTessellator::new().tessellate_path(
+        &lyon_path(commands, false),
+        &options,
+        &mut BuffersBuilder::new(&mut buffers, |v: StrokeVertex<'_, '_>| {
+            v.position().to_array()
+        }),
+    );
+    if done.is_err() {
         return byard_core::frame::FillMesh::default();
     }
+    let mesh =
+        byard_core::frame::FillMesh::new(&buffers.vertices, &buffers.indices, ramp_box(commands));
     byard_core::frame::FillMesh {
-        vertices: buffers.vertices,
-        indices: buffers.indices,
-        bounds,
+        line: width,
+        ..mesh
+    }
+}
+
+/// `transform` for what is measured from the corner of `canvas`.
+pub(super) fn from_corner(
+    transform: byard_core::frame::Transform,
+    canvas: crate::interp::intrinsics::Rect,
+) -> byard_core::frame::Transform {
+    let ([x, y], [ox, oy]) = (transform.translate, transform.origin);
+    byard_core::frame::Transform {
+        translate: [x + canvas.x, y + canvas.y],
+        origin: [ox - canvas.x, oy - canvas.y],
+        ..transform
     }
 }
 
@@ -823,6 +733,11 @@ impl Interpreter {
             .map(|a| &a.value)
     }
 
+    /// A shape's own `opacity`, kept between 0 and 1 as an element's is.
+    fn shape_opacity(&mut self, el: &ElementNode) -> f32 {
+        self.shape_num(el, "opacity").unwrap_or(1.0).clamp(0.0, 1.0)
+    }
+
     /// Evaluates a numeric shape parameter (reactive + `with`-animatable via
     /// `eval_pure`'s animation chokepoint, RFC-0010).
     fn shape_num(&mut self, el: &ElementNode, name: &str) -> Option<f32> {
@@ -896,6 +811,9 @@ impl Interpreter {
         canvas: crate::interp::intrinsics::Rect,
         opacity: f32,
         transform: byard_core::frame::Transform,
+        // Where the canvas starts in the frame, so that a shape over one before it is
+        // drawn over it.
+        start: byard_core::frame::LayerMark,
         // `Some` while a grouped `Canvas` is collecting its members
         // (RFC-0031 §S4); `None` for the ordinary one-instance-per-shape path.
         group: Option<&mut ShapeGroupSink>,
@@ -907,6 +825,7 @@ impl Interpreter {
         for item in items {
             match item {
                 CanvasItem::Shape(el) => {
+                    let at = frame.cursor();
                     self.emit_canvas_shape(
                         el,
                         canvas,
@@ -915,6 +834,9 @@ impl Interpreter {
                         group.as_deref_mut(),
                         frame,
                     );
+                    if at != start {
+                        frame.layer_if_over(start, at);
+                    }
                 }
                 CanvasItem::For {
                     var,
@@ -944,6 +866,7 @@ impl Interpreter {
                             canvas,
                             opacity,
                             transform,
+                            start,
                             group.as_deref_mut(),
                             frame,
                         );
@@ -962,6 +885,7 @@ impl Interpreter {
                         canvas,
                         opacity,
                         transform,
+                        start,
                         group.as_deref_mut(),
                         frame,
                     );
@@ -1017,7 +941,7 @@ impl Interpreter {
                 .and_then(|sink| sink.morph_paths.as_mut())
             {
                 if !el.children.is_empty() {
-                    if let Some(path) = self.eval_filled_path(el, canvas) {
+                    if let Some(path) = self.eval_filled_path(el) {
                         paths.push(path);
                     }
                     return;
@@ -1034,16 +958,20 @@ impl Interpreter {
         // RFC-0035 §"Canvas arc strokes": a ramp along the stroke, read by the
         // same parser a box gradient and a filled path use, so there is one
         // spelling of a gradient rather than three that agree today.
-        let stroke_gradient = Self::shape_arg(el, "stroke_gradient")
-            .cloned()
-            .and_then(|expr| self.resolve_gradient_expr(&expr, 0.0));
+        let mut ramp =
+            |name| Self::shape_arg(el, name).and_then(|expr| self.resolve_gradient_expr(expr, 0.0));
+        let (stroke_gradient, fill_gradient) = (ramp("stroke_gradient"), ramp("gradient"));
         // A shape with neither stroke nor fill paints nothing; skip it
         // entirely. A stroke *gradient* counts as a stroke: writing one and
         // no `stroke:` is a reasonable thing to do, and dropping the shape
         // because the flat colour it never set is transparent would be the
         // silent failure this check exists to avoid, wearing the check's own
         // clothes.
-        if stroke_color[3] <= 0.0 && fill_color[3] <= 0.0 && stroke_gradient.is_none() {
+        if stroke_color[3] <= 0.0
+            && fill_color[3] <= 0.0
+            && stroke_gradient.is_none()
+            && fill_gradient.is_none()
+        {
             return;
         }
         let stroke_width = self.shape_num(el, "stroke_width").unwrap_or(1.0);
@@ -1054,7 +982,7 @@ impl Interpreter {
         };
         let dash = self.shape_vec2(el, "dash").unwrap_or([0.0, 0.0]);
         let dash_offset = self.shape_num(el, "dash_offset").unwrap_or(0.0);
-        let shape_opacity = opacity * self.shape_num(el, "opacity").unwrap_or(1.0);
+        let shape_opacity = opacity * self.shape_opacity(el);
         let (ox, oy) = (canvas.x, canvas.y);
 
         let base = CanvasShape {
@@ -1069,6 +997,8 @@ impl Interpreter {
             opacity: shape_opacity,
             transform,
             stroke_gradient,
+            fill_gradient,
+            halo: self.shape_num(el, "halo").unwrap_or(0.0).max(0.0),
             dirty: true,
             ..CanvasShape::default()
         };
@@ -1179,7 +1109,7 @@ impl Interpreter {
                             // Already canonicalized to radians by the lexer.
                             self.shape_num(el, "rotate").unwrap_or(0.0),
                             n,
-                            0.0,
+                            self.shape_num(el, "notch").unwrap_or(0.0).max(0.0),
                         ],
                         ..base
                     },
@@ -1286,7 +1216,7 @@ impl Interpreter {
         let Some(d) = self.shape_string(el, "d") else {
             return;
         };
-        let shape_opacity = opacity * self.shape_num(el, "opacity").unwrap_or(1.0);
+        let shape_opacity = opacity * self.shape_opacity(el);
         let (w, h) = (canvas.w.max(1.0), canvas.h.max(1.0));
 
         let key = {
@@ -1339,19 +1269,16 @@ impl Interpreter {
         transform: byard_core::frame::Transform,
         frame: &mut byard_core::frame::RenderFrame,
     ) {
-        if let Some(path) = self.eval_filled_path(el, canvas) {
-            self.push_filled_path(&path, canvas, opacity, transform, frame);
+        if let Some(path) = self.eval_filled_path(el) {
+            self.push_filled_path(&path, opacity, from_corner(transform, canvas), frame);
         }
     }
 
     /// Evaluates a body path's commands and paint; `None` when there is
-    /// nothing to draw.
-    fn eval_filled_path(
-        &mut self,
-        el: &ElementNode,
-        canvas: crate::interp::intrinsics::Rect,
-    ) -> Option<FilledPath> {
-        let commands = self.eval_path_commands(&el.children, canvas);
+    /// nothing to draw. Its points are measured from the canvas' corner, so a canvas
+    /// that moves, or two that draw the same, need one mesh.
+    fn eval_filled_path(&mut self, el: &ElementNode) -> Option<FilledPath> {
+        let commands = self.eval_path_commands(&el.children, [0.0; 2]);
         if commands.len() < 2 {
             // One point is not a shape. Silent rather than an error, because
             // an empty `for` over an empty series is a perfectly ordinary
@@ -1359,11 +1286,14 @@ impl Interpreter {
             return None;
         }
         let fill = self.shape_color(el, "fill").unwrap_or([0.0; 4]);
-        let gradient = Self::shape_arg(el, "gradient")
-            .cloned()
-            .and_then(|expr| self.resolve_gradient_expr(&expr, 0.0));
-        let stroke = self.shape_color(el, "stroke").map(|color| PathStroke {
+        let mut ramp =
+            |name| Self::shape_arg(el, name).and_then(|expr| self.resolve_gradient_expr(expr, 0.0));
+        let (gradient, stroke_gradient) = (ramp("gradient"), ramp("stroke_gradient"));
+        let color = self.shape_color(el, "stroke").unwrap_or([0.0; 4]);
+        let painted = stroke_gradient.is_some() || color[3] > 0.0;
+        let stroke = painted.then(|| PathStroke {
             color,
+            gradient: stroke_gradient,
             width: self.shape_num(el, "stroke_width").unwrap_or(1.0),
             cap: match Self::shape_token(el, "cap").as_deref() {
                 Some("round") => 1,
@@ -1376,7 +1306,7 @@ impl Interpreter {
                 _ => 0,
             },
         });
-        let stroke = stroke.filter(|s| s.color[3] > 0.0 && s.width > 0.0);
+        let stroke = stroke.filter(|s| s.width > 0.0);
         if gradient.is_none() && fill[3] <= 0.0 && stroke.is_none() {
             return None; // nothing to paint
         }
@@ -1385,7 +1315,7 @@ impl Interpreter {
             fill,
             gradient,
             even_odd: Self::shape_token(el, "winding").as_deref() == Some("even_odd"),
-            alpha: self.shape_num(el, "opacity").unwrap_or(1.0),
+            alpha: self.shape_opacity(el),
             span: el.span,
             stroke,
         })
@@ -1396,20 +1326,11 @@ impl Interpreter {
     fn push_filled_path(
         &mut self,
         path: &FilledPath,
-        canvas: crate::interp::intrinsics::Rect,
         opacity: f32,
         transform: byard_core::frame::Transform,
         frame: &mut byard_core::frame::RenderFrame,
     ) {
-        // The flattening tolerance is derived from the path's on-screen size:
-        // a sparkline in a 40px card and a chart across a 4K window are the
-        // same commands and want very different triangle counts (RFC-0037).
-        let scale = transform.scale[0]
-            .abs()
-            .max(transform.scale[1].abs())
-            .max(0.01);
-        let extent = (canvas.w.max(canvas.h) * scale).max(1.0);
-        let tolerance = (extent / 800.0).clamp(0.05, 0.5);
+        let tolerance = flatness(transform.scale[0].abs().max(transform.scale[1].abs()));
 
         if let Some(stroke) = path.stroke {
             self.push_stroked_path(path, stroke, tolerance, transform, opacity, frame);
@@ -1447,7 +1368,7 @@ impl Interpreter {
         });
     }
 
-    /// The outline of a path, as one more mesh drawn with the stroke's colour.
+    /// The outline of a path, as one more mesh drawn with the stroke's paint.
     /// Cached like the fill's, under a key that includes the line.
     fn push_stroked_path(
         &mut self,
@@ -1490,7 +1411,7 @@ impl Interpreter {
         frame.push_fill(byard_core::frame::CanvasFill {
             mesh,
             color: stroke.color,
-            gradient: None,
+            gradient: stroke.gradient,
             transform,
             opacity: opacity * path.alpha,
             dirty: true,
@@ -1507,13 +1428,11 @@ impl Interpreter {
     /// changed: once per frame while the phase moves, and not at all once it
     /// settles, because a settled phase produces the same numbers and the
     /// mesh cache answers.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn push_morph_paths(
         &mut self,
         paths: &[FilledPath],
         phase: f32,
         resample: bool,
-        canvas: crate::interp::intrinsics::Rect,
         opacity: f32,
         transform: byard_core::frame::Transform,
         frame: &mut byard_core::frame::RenderFrame,
@@ -1523,7 +1442,7 @@ impl Interpreter {
         };
         let (a, b) = (&paths[i0], &paths[i1]);
         if i0 == i1 || t <= 0.0 {
-            self.push_filled_path(a, canvas, opacity, transform, frame);
+            self.push_filled_path(a, opacity, transform, frame);
             return;
         }
         let blended = if resample {
@@ -1542,7 +1461,7 @@ impl Interpreter {
                     span: a.span,
                     stroke: a.stroke,
                 };
-                self.push_filled_path(&blended, canvas, opacity, transform, frame);
+                self.push_filled_path(&blended, opacity, transform, frame);
             }
             Err(mismatch) => {
                 // The check pass refuses this for a body of literal paths; a
@@ -1581,24 +1500,20 @@ impl Interpreter {
                     });
                 }
                 let nearer = if t < 0.5 { a } else { b };
-                self.push_filled_path(nearer, canvas, opacity, transform, frame);
+                self.push_filled_path(nearer, opacity, transform, frame);
             }
         }
     }
 
-    /// Evaluates a path body into absolute points (RFC-0037).
-    ///
-    /// Absolute, and offset by the canvas' own origin, because everything
-    /// downstream of here works in the frame's logical-pixel space and a mesh
-    /// that remembered it was relative would have to be re-tessellated every
-    /// time its canvas moved.
+    /// Evaluates a path body into points (RFC-0037), from `corner`, where what it
+    /// writes as `0, 0` is.
     pub(super) fn eval_path_commands(
         &mut self,
         members: &[Member],
-        canvas: crate::interp::intrinsics::Rect,
+        corner: [f32; 2],
     ) -> Vec<PathCommand> {
         let mut out = Vec::new();
-        self.push_path_commands(members, canvas, &mut out);
+        self.push_path_commands(members, corner, &mut out);
         out
     }
 
@@ -1609,7 +1524,7 @@ impl Interpreter {
     fn push_path_commands(
         &mut self,
         members: &[Member],
-        canvas: crate::interp::intrinsics::Rect,
+        corner: [f32; 2],
         out: &mut Vec<PathCommand>,
     ) {
         for member in members {
@@ -1637,7 +1552,7 @@ impl Interpreter {
                             );
                         }
                         self.env.push(var.clone(), value);
-                        self.push_path_commands(body, canvas, out);
+                        self.push_path_commands(body, corner, out);
                     }
                     self.env.truncate(base);
                     continue;
@@ -1647,9 +1562,9 @@ impl Interpreter {
                 } => {
                     let base = self.env.len();
                     if self.eval_pure(cond).as_bool().unwrap_or(false) {
-                        self.push_path_commands(then, canvas, out);
+                        self.push_path_commands(then, corner, out);
                     } else if let Some(els) = els {
-                        self.push_path_commands(els, canvas, out);
+                        self.push_path_commands(els, corner, out);
                     }
                     self.env.truncate(base);
                     continue;
@@ -1675,7 +1590,7 @@ impl Interpreter {
                 }
                 values
             };
-            let at = |i: usize| [canvas.x + coords[i], canvas.y + coords[i + 1]];
+            let at = |i: usize| [corner[0] + coords[i], corner[1] + coords[i + 1]];
             match cmd.name.as_str() {
                 "move" => out.push(PathCommand::Move(at(0))),
                 "line" => out.push(PathCommand::Line(at(0))),
@@ -1736,12 +1651,12 @@ impl Interpreter {
                 span: a.value.span(),
             })
             .collect();
-        let (typo_size, weight, family) = if typo.is_empty() {
-            (None, 400, None)
+        let (typo_size, face, family) = if typo.is_empty() {
+            (None, 400.into(), None)
         } else {
             (
                 self.eval_typo_size(&typo),
-                self.resolve_weight(&typo),
+                self.resolve_face(&typo),
                 self.resolve_family(&typo),
             )
         };
@@ -1757,9 +1672,8 @@ impl Interpreter {
             .unwrap_or_else(|| super::intrinsics::color_to_rgba(self.theme.on_surface(), false));
         let x = canvas.x + self.shape_num(el, "x").unwrap_or(0.0);
         let y = canvas.y + self.shape_num(el, "y").unwrap_or(0.0);
-        let measured = self
-            .measure_text_wrapped(&text, size, None, weight, family.as_deref())
-            .0;
+        let (measured, tall) =
+            self.measure_text_wrapped(&text, size, None, face, family.as_deref());
         let tx = match Self::shape_token(el, "align").as_deref() {
             Some("center") => x - measured / 2.0,
             Some("end") => x - measured,
@@ -1777,12 +1691,19 @@ impl Interpreter {
             y: anchor[1],
             text,
             font_size: size * transform.uniform_scale(),
-            weight,
+            weight: face.weight,
             family,
             variations: None,
+            // One line, placed by its middle: only its letters are spaced.
+            spacing: byard_core::text::TypeSpacing {
+                tracking: face.spacing.tracking,
+                ..Default::default()
+            },
             color: dim_alpha(color, opacity),
             dirty: true,
         });
+        let scale = transform.uniform_scale();
+        frame.size_last_text(measured * scale, tall * scale);
     }
 
     /// The combine mode a `Canvas` declares, and its parameter (RFC-0031 §S4).
@@ -1882,6 +1803,9 @@ impl Interpreter {
                 stroke_color: paint.stroke_color,
                 fill_color: paint.fill_color,
                 stroke_width: paint.stroke_width,
+                stroke_gradient: paint.stroke_gradient,
+                fill_gradient: paint.fill_gradient,
+                halo: paint.halo,
                 cap: paint.cap,
                 dash: paint.dash,
                 dash_offset: paint.dash_offset,

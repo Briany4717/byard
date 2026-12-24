@@ -1,154 +1,138 @@
 # Byard's components
 
-How the shapes and motion in [identity.md](identity.md) become a UI
-framework's components. Each entry says what it looks like at rest, what
-changes with state, and which identity ideas it uses. The demo page these were
-chosen from is where to see them move; this page is the rule.
+How [identity.md](identity.md) becomes a UI framework's components: what each
+one looks like at rest, and what a hand changes.
 
-Colours, type and spacing follow [identity.md](identity.md). "Ink" is
-`ink-100`, "amber" is `signal-500`, "paper" is `paper-100`.
+The approved design is a page you can use, in [`reference`](reference). It has
+44 components to press and drag, six example windows, their measures and what the
+engine can draw of them. **It is what the engine has to match, one to one.**
+Where this page and the reference disagree, the reference wins and this page is
+a bug. To open it, serve the repository's root and visit the folder:
 
-## Button
+```sh
+python3 -m http.server 8000
+# http://localhost:8000/docs/design/reference/
+```
 
-A body between two stems, one at each end, so the button is the same from
-either side. The stems are 8 px wide, the body holds the label, all three 44 px
-tall, 4 px apart.
+The reference is drawn by a browser. No component in it is built in byld yet:
+see [What the engine needs](#what-the-engine-needs).
 
-- **Primary:** stems and body in ink, label in paper.
-- **Secondary:** all three outlined in ink, 1.5 px.
-- **Quiet:** no fill, the label underlined 4 px below its baseline.
-- **Pressed and busy:** the stems turn amber. When the work ends they dry back
-  to ink.
-- **Focus:** crop marks.
-- **Disabled:** a dashed outline in `line-200`, label in `ink-300`.
+## The rule of the light
 
-Uses: stem and body, crop marks, fresh ink, dashed outline.
+- **At rest a piece has one light**, its theme's, and only if it is lit: the
+  main action, what is chosen, a value, work going on. Everything else is an
+  opaque surface.
+- **The five lights answer a hand.** They show on the edge near the pointer, on
+  the edge of what has the keyboard's focus, and on a press. They go when the
+  hand goes.
+- **They stay in two places only**, the loader and the aurora, because both mean
+  that something is working.
+- **Glass is for what frames or floats:** the stage of an example, a menu, a
+  dialog, a sheet, a toolbar, a message.
+- **No monospace**, and no figure of the mark as a thumb, a handle or a tick.
+  A control is an instrument, not a toy.
 
-## Button group: tone strip
+## How a lit piece glows
 
-A row of options in one frame. The chosen option is solid ink; its neighbours
-fade toward paper by distance: 34%, 18%, then 9% of ink mixed into the ground.
+A flat coloured line looks painted. Light is four things together:
 
-- **Choosing:** the new option prints amber, then dries to ink, and the tones
-  of the others move by steps.
-- **Several choices:** each chosen option is solid ink, with no tones.
+| Part | Value |
+|------|-------|
+| Edge | 1.5 px, from almost white on the two corners that face the light (top left, bottom right) to 42% of the light between them |
+| Body | 27% of the light over `surface-1` in dark, 26% in light |
+| Inwards | 14 px of blur, the light at 40% |
+| Outwards | 7 px of blur at 34%, and 26 px of its more saturated halo at 38% |
 
-Uses: tone strip, fresh ink, steps.
+A line of light (a slider's value, a switch, the place in a bar) is 22% of the
+light in white, with three halos of 4, 12 and 30 px.
 
-## Navigation bar
+## The press
 
-An ink bar along the bottom with paper icons. Two variants:
+The piece gives to 96.5% of its size, and its corners do not change. Light
+enters where the finger is, in the theme's colour, and the five lights run
+round the edge from there, in 820 ms. From the keyboard it starts in the middle.
+Reduced motion leaves out the light and keeps the state.
 
-- **Protractor:** a small protractor arc rises from the bar's top edge over the
-  active tab, with tick marks. The active icon lifts into a paper disc. The arc
-  moves to a new tab in 3 steps.
-- **Dimension tag:** the active tab becomes a paper dimension tag that shows
-  its label; the others are icons only.
+## Actions
 
-Uses: protractor D, dimension tag, steps.
+- **Button:** a pill 44 tall, 36 small and 56 large. Lit for the main action, one
+  per screen; tinted, plain, outlined and bare for the rest.
+- **IconButton:** 44 round. One that stays on is lit while it is on.
+- **SplitButton, Fab:** the usual action, and the others out of it.
+- **Stepper:** less, the value, more, in one piece. Less and more are actions,
+  never a choice, and holding one repeats it faster and faster.
+- **ButtonGroup:** one piece 46 tall with options of one width. There is no second
+  capsule inside: the light of the body and of its edge gathers at the chosen
+  one and travels to the next in 460 ms.
+- **Toolbar:** glass, radius 28 with 6 of padding, so its buttons are 22.
 
-## Toolbar
+## Selection and values
 
-A row of tools on paper.
+- **Checkbox:** 24, radius 8. On, it fills with its light and glows.
+- **RadioButton:** 24 round, with a lit point.
+- **Switch:** a slot 52 by 30, radius 10, with a light 4 by 14. Off, the light is
+  grey and on the left. On, it crosses 26 px and lights the glass.
+- **Slider, RangeSlider, TimePicker:** a strip of glass 40 tall (52 for the
+  time), radius 12, with a line of light 3 wide at the value. The line lights
+  what is behind it and the edge beside it. While it is held it grows to 4 and
+  the ticks appear.
+- **DatePicker:** the chosen day is a lit cell, radius 12.
+- **Chip:** 36 tall, lit while it is on.
 
-- **Active tool:** set-square handles on its four corners.
-- **Tooltip:** a dimension tag with the tool's name, on hover or focus.
-- **Shortcuts:** hold Alt and each tool shows its key as a keycap.
+## Fields
 
-Uses: set square, dimension tag, shortcut types.
+Opaque, 52 tall, radius 16 and 22 with the focus, which also brings the five
+lights to the edge. The name stays outside, above. An error is a coral edge and a
+sentence that says how to fix it.
 
-## Text field
+## Navigation
 
-A square field (`radius_0`), 44 px tall, outlined in `line-200`, filled with
-`paper-000`.
+A bar's place is a line of light 44 by 2 on the edge the bar sits on, with a
+soft light over it. It travels to the next place in 460 ms. The bar for a phone
+has it below, the rail on the left. The drawer lights the whole row.
 
-- **Focus:** crop marks.
-- **Changed, not saved:** the top right corner folds over (a dog-ear) until it
-  is saved.
-- **Error:** a short note in the margin in `danger-500`, with a word, not only
-  colour.
+## Containers
 
-Uses: crop marks, dog-ear, notes in the margin.
+- **Card:** `surface-2`, radius 26. One that can be pressed rises 4 px on hover.
+- **List and Accordion:** separate pieces 6 px apart, radius 18. The chosen row
+  goes to 30 and lights up. Rows never join or bend.
+- **Dialog:** glass, 304 wide, radius 36 with 14 of padding, so its buttons are 22.
+  The button that opens it becomes it, on one spring of 175 / 0.84: place, size,
+  corners, tint and words move together. Closing takes it back to that button.
+- **Sheets:** glass, radius 30 below and 24 at the side.
 
-## Switch and slider
+## Feedback
 
-Two switch variants:
+- **Aurora:** something works on the whole screen. A soft field falls from the
+  top edge: a fifth is left at 40% of the height and nothing at 60%. Its lower
+  edge drifts, and its colour crosses on the diagonal, from the theme's light
+  through the other four and back, and then it goes out. No rays and no lines.
+  Text sits low, where the light has ended.
+- **Loader:** one light runs round the outline of the mark in 1.9 s and leaves its
+  five colours behind it.
+- **ProgressBar, ProgressRing:** a line of light with a hot head. The ring has its
+  figure inside.
+- **Snackbar:** glass. The light on its edge is the time left to undo.
+- **Banner, Badge, Skeleton:** opaque, in one colour.
 
-- **Washer:** a ring that fills with ink when on.
-- **Registration mark:** a circle with a cross that turns 90° when on, in 2
-  steps.
+## What the engine needs
 
-The slider has an ink fill on a `paper-200` track, labelled stops (XS to XL),
-and a live preview of what it changes ("Aa" for text size). While you drag, a
-dimension tag above the thumb shows the value. The thumb moves to stops by
-steps.
+Checked against the source, effect by effect.
 
-Uses: washer, registration mark, measure visible, detent.
+| Effect | Today | Who needs it |
+|--------|-------|--------------|
+| An edge that is light: a ramp, hot on two corners, or gathered at a point | Missing. `border` is one flat colour | Every lit piece, glass, the selector, the value strip |
+| Light inwards | Missing. A `shadow` only goes outwards | Every lit piece |
+| Light on the edge near the pointer | Missing. `pointer_move` reports it, no material receives it | Every piece |
+| A press that runs round the edge | Missing. `ripple` is one colour, growing inside | Every action |
+| The aurora | Missing. A gradient has three colours, and a shader needs an app with Rust | Aurora |
+| The halo of an outline | Missing. A `Canvas` shape gives no light around it | Loader, ProgressRing |
+| A button that becomes a dialog | Missing. The size and position springs it needs are there | Dialog |
+| Reduced motion | Missing. The system's setting is not read | Everything that moves |
+| Five colours in one gradient | Partly. The conic kind and the ramp along a stroke have three | The edge, the loader |
+| Frosted glass | Partly. It does not follow a shape while it changes | Dialog |
+| Halos, springs, colour, scheme, type | Ready | |
 
-## Snackbar
-
-A message at the bottom. A struck-through line shows what was undone or
-removed, and the snackbar's stem is fresh ink. Undo stays available for 5 ticks
-that count down by steps.
-
-Uses: stem and body, correction marks, fresh ink, steps.
-
-## Progress
-
-- **Bar:** a control bar of squares. Each new square prints amber and dries;
-  while work runs the squares' tones pulse; when it is done the bar is solid
-  ink.
-- **Ring:** a washer that fills with the same squares and tones.
-- **Indeterminate:** the moving bar with no figure.
-
-Uses: tone strip, fresh ink, washer, steps.
-
-## Menu
-
-Unfolds from a crease at the edge nearest its button. Each item shows its
-shortcut as a keycap. A destructive item sits last, below a dashed rule, in
-`danger-500`.
-
-Uses: crease, shortcut types, dashed outline.
-
-## List
-
-Rows with a stem that carries the row's state (ink, amber while busy, dashed
-when not ready). Durations and sizes sit at the right as dimension tags, in
-Space Mono. A list that adds up ends in a double rule and the total.
-
-Uses: stem and body, dimension tag, double rule.
-
-## Stem button (floating action)
-
-Byard's floating action. Closed, it is a stem and body like a button, the stem
-the same height as the body. Opened, a panel of actions unfolds from the stem's crease
-in steps, uncovered by a clip that moves, never by animating the panel's height.
-The body gives way to a 44 px disc that closes it: the disc scales in from the
-body's centre while the body fades, so no box changes size.
-
-Uses: stem and body, morphing by steps.
-
-## Sheet island
-
-Byard's live-activity surface, like a dynamic island. At rest it is a capsule
-inside crop marks. When work starts it expands by steps; the plotter draws its
-content, a dimension tag shows the time, and it offers Stop. When the work
-ends its stem dries to ink and it closes.
-
-Uses: crop marks, plotter, dimension tag, fresh ink, steps.
-
-## Fine adjust
-
-Press and hold a value to bring up a loupe (the cuentahilos, a printer's
-magnifier) that shows the value enlarged. While it is up, dragging moves at a
-quarter of the speed, for precise values.
-
-Uses: loupe, measure visible.
-
-## Not chosen
-
-These were tried and left out, so do not reintroduce them without a new
-decision: the folio navigation, a stem and body as the active nav shape (it is
-already the button), the first button-group designs (a jumping piece, joined
-toggles, a dimension tag over a ruler), and a stem as the switch's thumb.
+The first four are one material: an edge that knows where the light is. It
+belongs in the engine's core, because `byard dev` cannot link a shader from a
+package.

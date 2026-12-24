@@ -1,11 +1,29 @@
 # How the examples look
 
 Every program in `crates/byard-cli/examples` and in `examples/` wears Byard's
-identity, so a screenshot of any of them reads as Byard: the firefly at the
-top, paper and ink, one amber signal, Gantari over Manrope, square boxes. The
-rules behind the look are in [identity.md](identity.md) and
+identity, so a screenshot of any of them reads as Byard: the mark at the top, a
+quiet ground, ink, light only where something happens, Mona Sans and Geist
+Mono, round controls. The rules behind the look are in [identity.md](identity.md) and
 [components.md](components.md). This page says how an example applies them,
 and what an example may keep of its own.
+
+## Where the examples are going
+
+The approved design of the examples is in [`reference`](reference), with six of
+them drawn: the template, a control, a whole app, a style, a dialog and shapes.
+The programs have not moved to it yet, because the engine cannot draw all of it:
+[components.md](components.md#what-the-engine-needs) says what is missing. The
+rest of this page describes the kit as it is today. When the kit moves, these
+change:
+
+- **The masthead is the mark and the scheme button.** The title says what the
+  example shows, and the folder's name is not on screen.
+- **The page is a window** of 440 by 720 with its theme's light falling from the top
+  left, and one stage of clear glass, radius 30. From 760 px wide the text goes to
+  the left and the stage takes the rest.
+- **The main action is lit**, not ink.
+- **No Geist Mono** and no `k.Readout`: figures are in Mona Sans.
+- **Nothing under the stage** that explains it in tags or capsules.
 
 ## The kit
 
@@ -15,13 +33,16 @@ It ships:
 | Part | What it is |
 |------|------------|
 | The theme | Every identity token (`paper_100`, `ink_100`, `signal_500`...), light and dark, and the `byard-base` roles mapped onto them, so a `Toggle` or a `TextField` follows without being told |
-| The fonts | Gantari for headings, Manrope for text, Space Mono for code and figures |
-| `k.Page` | The frame of an example: paper from edge to edge, the masthead on top, the example below |
-| `k.Masthead` | The firefly, the example's title and its folder name, over a hairline |
-| `k.Mark` | The firefly on its own, at any size. Drawn from the repository's `assets/brand/byard-mark-light.svg` by `make_mark.py` |
-| `k.Button` | The button from components.md: a body between two stems, primary in ink or outlined |
-| `k.Bracket` | The container: a plate between two stems with arms |
-| `k.Readout` | A figure people compare, in Space Mono on an ink tag |
+| The fonts | Mona Sans for headings and text, Geist Mono for code and figures |
+| `k.Page` | The frame of an example: the ground from edge to edge, the masthead on top, the example below |
+| `k.Masthead` | The mark, the example's title and its folder name, over a hairline |
+| `k.Mark` | The mark on its own, at any size. `make_mark.py` writes it from the repository's `assets/brand/draw.py` |
+| `k.Button` | The button from components.md: a pill that turns into a cell and gives light while pressed, primary in ink or on a surface |
+| `k.Bracket` | The container: a flat plate with large corners |
+| `k.Readout` | A figure people compare, in Geist Mono on an ink tag |
+
+The tokens' names are older than their values: `paper` is the ground and its
+surfaces, `signal` is azure and `cobalt` is focus. identity.md has the table.
 
 Change the look here and every example follows. Never copy a token's value
 into an example.
@@ -43,7 +64,7 @@ extends = "kit"
 
 - **`name` is the folder's name.** The window's title is made from it
   (`Byard dev, todo`), and the masthead shows the same name.
-- **`icon` is Byard's app icon**, the dark tile with the firefly, from the
+- **`icon` is Byard's app icon**, the dark tile with the mark, from the
   repository's root. From `examples/` the path is `../../logo.png`.
 - **`extends = "kit"`, and nothing else in `[theme]`**, unless the example is
   about a theme feature. Then it adds only the tokens it teaches: a breakpoint
@@ -83,13 +104,12 @@ navigation and puts `k.Mark` in its own top bar.
 
 ## Colour
 
-- **Tokens only.** `t.paper100`, never `0xF3F1EC`. The ground is the page's
+- **Tokens only.** `t.paper100`, never `0xFFFFFF`. The ground is the page's
   `paper-100`; rows, cards and fields are `paper-000`; wells, tracks and code
   are `paper-200`. Text is `ink-100`, secondary text `ink-200`, captions and
   disabled text `ink-300`.
-- **One amber fill per screen**: the main action or the thing that is live.
-  Amber as text on paper is `signal-600`; text on an amber fill is
-  `on-signal`.
+- **The main action is ink**, one per screen. `signal-500` is for what is live or
+  being touched; as text it is `signal-600`, and text on it is `on-signal`.
 - **Status with a word.** `danger-500`, `warning-500` and `success-500` always
   sit beside a word or an icon.
 - **When colour is the subject** (`gradient_kinds`, `colour_motion`,
@@ -102,16 +122,16 @@ navigation and puts `k.Mark` in its own top bar.
   or `weight:` on its own, unless type is the subject (`typography`,
   `font_families`, `text_wrap`).
 - So does every `TextField`. Without one it falls back to the system face.
-- A number someone reads or compares (a count, a size, a time) is set in Space
+- A number someone reads or compares (a count, a size, a time) is set in Geist
   Mono: `t.monoSm`, `t.monoNumeral`, or a `k.Readout`.
-- Sentence case for every label. No capitals, italics or bold.
+- Sentence case for every label. No capitals or italics.
 
 ## Shape
 
-- Containers and controls are `t.radius0` or `t.radius1`. A plain
-  `radius: 12` is off identity.
-- Round only as a whole form: a disc, a ring, a thumb (`t.radiusFull`).
-- Shadows are hard, in ink, with no blur.
+- Fields and pictures are `t.radius0`, small controls and tags `t.radius1`,
+  cards `t.radius3`. A plain `radius: 12` is off identity.
+- Buttons, discs, rings and thumbs are fully round (`t.radiusFull`).
+- Flat surfaces have no shadow and need no border.
 - **When a shape or an effect is the subject** (`corner_smoothing`,
   `organic_fusion`, `shape_morph`, `frosted_glass`, `shadows`,
   `gradient_kinds`), the example keeps what it demonstrates. The frame
@@ -132,8 +152,8 @@ builds that control as it needs to and dresses it in tokens.
 
 ## Motion
 
-- Springs never overshoot: `t.springPress` for a press, `t.springSettle` for
-  things that enter and leave.
+- `t.springPress` for colour and light, which never overshoot, and
+  `t.springSettle` for corners and for things that travel.
 - Nothing loops unless work runs, except in an example about loops
   (`looping_animations`), which stops them when asked.
 
@@ -146,12 +166,12 @@ builds that control as it needs to and dresses it in tokens.
 
 ## Pictures
 
-`byard shot` draws an example without a window. The site's gallery pictures
-are 520 by 400, light, in `site/shots/gal-<name>.png`:
+`byard shot` draws an example without a window. The site's gallery pictures are
+light, 440 wide, in `site/shots/ex-<name>.png`:
 
 ```sh
-cargo run -p byard-cli -- shot crates/byard-cli/examples/<name> \
-  --size 520x400 --light -o site/shots/gal-<name>.png
+cargo run -p byard -- shot crates/byard-cli/examples/<name> \
+  --size 440x720 --light -o site/shots/ex-<name>.png
 ```
 
 Check `--dark` too before calling an example done.
@@ -161,8 +181,8 @@ Check `--dark` too before calling an example done.
 - [ ] It depends on `kit`, extends its theme, and names `logo.png` as its icon.
 - [ ] `Main` starts with `k.Page`, with a sentence-case title and the folder's name.
 - [ ] No colour value outside an area that is about colour.
-- [ ] Every `Text` has a type style; figures are in Space Mono.
-- [ ] Boxes are square; round only as a whole form.
-- [ ] One amber fill per screen, with ink text on it.
+- [ ] Every `Text` has a type style; figures are in Geist Mono.
+- [ ] Corners are tokens.
+- [ ] One primary action per screen, in ink.
 - [ ] It looks right in `--light` and `--dark`.
 - [ ] `byard check` is clean and the example's tests pass.

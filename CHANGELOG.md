@@ -120,8 +120,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Deprecated
 
 - **`RenderCtx::upload_texture` and `TextureHandle`**, the one-frame texture path; use `RenderCtx::texture` for anything shown more than once (RFC-0069 §10a).
+
 ### Changed
 
+- **Byard has a new visual identity.** The mark is Aurora, five lights in one body, and the slogan is "Alive in every frame". Screens are quiet at rest, light shows what happens and shape shows state. The logos, the app icon, the README, the home page, the guide and the examples' `kit` wear it, with Mona Sans and Geist Mono, and `docs/design` has the new rules. On the home page the mark is alive: it draws only while it moves, and an idle page draws nothing.
 - In every edition, `#[byard(complete)]` writes to one controller run one at a time in call order. Unmounting, `latest` and reloading leave queued writes in place. Other methods and controllers can still run.
 
 - **A native view registered again is no longer refused.** `byard_core::render::registry::register` answered `false` and kept the first entry whenever the name was taken, so a second `App` in one process (as tests make) could not register its views, and a view declared from a manifest as a stand-in (`declare`) could not be replaced by its Rust when that was linked after. Registering the same Rust type again is now `true` and changes nothing, and registering over a declared stand-in replaces it; two different Rust types under one name are still refused.

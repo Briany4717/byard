@@ -1,5 +1,5 @@
-// A figure people compare, such as a count, a size or a time: Space Mono in a
-// square ink tag, so the digits line up from one value to the next. The row
+// A figure people compare, such as a count, a size or a time: Space Mono in an
+// ink tag, so the digits line up from one value to the next. The row
 // around the tag keeps it its own width in a column and centred in a row.
 View Readout(value: Str) {
     inject Theme as t

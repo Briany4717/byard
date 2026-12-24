@@ -100,7 +100,8 @@ fn the_field_reads_its_type_and_its_padding() {
         .clone();
     assert!((hint.font_size - 15.0).abs() < 0.01, "{}", hint.font_size);
     assert!((hint.x - (24.0 + 18.0)).abs() < 0.01, "{}", hint.x);
-    assert_eq!(hint.family.as_deref(), Some("Manrope"));
+    let family = hint.family.as_deref().unwrap_or_default();
+    assert!(family.starts_with("Mona Sans"), "{family}");
 }
 
 /// One letter is not a search: nothing is asked and nothing opens.

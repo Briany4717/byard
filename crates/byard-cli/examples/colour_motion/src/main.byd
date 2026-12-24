@@ -11,7 +11,7 @@
 //      its own curve: the chip's fill, outline and label, and the translucent
 //      state layer over it.
 //   2. The square on the white surface fades in from transparent black with
-//      no grey fringe: the amber is the amber the whole way.
+//      no grey fringe: the azure is the azure the whole way.
 //   3. A gradient moves stop by stop to another gradient of the same kind.
 //   4. A hard shadow's colour and a canvas shape's fill move too.
 //

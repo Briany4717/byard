@@ -107,7 +107,7 @@ View Main() {
             // Deliberately colourful and structured: a blurred field of one flat
             // colour would prove nothing about whether the view is really behind
             // the overlay. The colours are the point, so they are written as
-            // values inside the bracket.
+            // values inside the container.
             k.Bracket {
                 Row #[gap: 8] {
                     Box #[width: 90, height: 72, radius: t.radius1, bg: 0x6750A4] {}
@@ -128,8 +128,8 @@ View Main() {
             //
             // Press and HOLD here, save a structure-incompatible change, and watch
             // the statusline rather than the window. The reload waits behind the
-            // gate for as long as the pointer is down. The button's stems turn
-            // amber while it is held, so you can see that it is.
+            // gate for as long as the pointer is down. The button gives light
+            // while it is held, so you can see that it is.
             k.Button(label: "Hold me, then save a structural change", primary: true, on_tap: {
                 drags++
             })

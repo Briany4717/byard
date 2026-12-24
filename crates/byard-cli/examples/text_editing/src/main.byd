@@ -25,7 +25,7 @@
 //   7. Press the button: the value is written from outside, so the caret goes
 //      to the end and undo starts over.
 //   8. The third field paints its selection in its own colour (`selection:`),
-//      the amber signal at 40%.
+//      azure at 40%.
 //
 // To see a selection without a window:
 //   cargo run -p byard-cli -- shot crates/byard-cli/examples/text_editing \

@@ -7,7 +7,7 @@
 //   1. Press anywhere on the ink button: a pale circle grows from the exact
 //      point of the press and fades over about 300 ms. Press near a corner and
 //      the ink still covers the whole surface (the radius is worked out).
-//   2. The amber chip is round at both ends. Press next to an end and the ink
+//   2. The azure chip is round at both ends. Press next to an end and the ink
 //      stays inside the curve.
 //   3. The label stays sharp above the ink (background, then ripple, then
 //      children).

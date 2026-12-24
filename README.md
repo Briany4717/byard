@@ -7,8 +7,8 @@
 
 # Byard
 
-A UI framework for native apps, written in Rust and rendered straight to the
-GPU.
+**Alive in every frame.** A UI framework for native apps, written in Rust and
+rendered straight to the GPU.
 
 [![CI](https://github.com/Briany4717/byard/actions/workflows/ci.yml/badge.svg)](https://github.com/Briany4717/byard/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
@@ -26,7 +26,7 @@ View Counter() {
 
     Column #[gap: 20, p: 32, align: center] {
         Text("{count} taps") #[size: 24]
-        Button("+") #[bg: 0x101114, color: 0xF3F1EC, radius: 2] => count++
+        Button("+") #[bg: 0x0E1217, color: 0xF6F7F8, radius: 8] => count++
     }
 }
 ```

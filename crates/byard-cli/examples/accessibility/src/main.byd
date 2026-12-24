@@ -32,7 +32,7 @@
 //   6. The values: the Toggle is `on`, the Slider `0.5 in 0..1 step 0.25`, the
 //      Checkbox is not checked, the "Pro" radio button is.
 //   7. The first two lines are the page's masthead: the title as a Heading
-//      and the folder's name. The firefly beside them is decoration, so a
+//      and the folder's name. The mark beside them is decoration, so a
 //      reader never hears it.
 use kit as k
 

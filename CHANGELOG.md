@@ -155,9 +155,11 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Deprecated
 
 - **`RenderCtx::upload_texture` and `TextureHandle`**, the one-frame texture path; use `RenderCtx::texture` for anything shown more than once (RFC-0069 §10a).
+
 ### Changed
 
 - **Following the desktop's light or dark setting on Linux takes no process.** On Wayland an app started `dbus-send`, and then kept `dbus-monitor` running with a thread to read it for as long as it lived. It now asks the settings portal over its own connection to the session bus, on a task that sleeps until the portal speaks, so neither program has to be installed, and an app whose theme has a scheme of its own asks nobody. A `PlatformHost` of one's own runs the work that the new `follow_system_scheme` gives it, and is told as before through `on_system_scheme`, which now comes before `on_resume` or `on_start` when the setting is known.
+- **Byard has a new visual identity.** The mark is Aurora, five lights in one body, and the slogan is "Alive in every frame". Screens are quiet at rest, light shows what happens and shape shows state. The logos, the app icon, the README, the home page, the guide and the examples' `kit` wear it, with Mona Sans and Geist Mono, and `docs/design` has the new rules. On the home page the mark is alive: it draws only while it moves, and an idle page draws nothing.
 - In every edition, `#[byard(complete)]` writes to one controller run one at a time in call order. Unmounting, `latest` and reloading leave queued writes in place. Other methods and controllers can still run.
 
 - **Smaller programs.** What runs a controller's stream is compiled once and not again for each stream method. The five services of `byard-desktop` take 60 KB less for it.

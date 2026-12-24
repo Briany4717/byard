@@ -123,7 +123,7 @@ def main():
     shutil.copytree(ROOT / "site", out)
     # The page highlights its byld with the guide's highlighter.
     shutil.copy(ROOT / "docs" / "guide" / "byld.js", out / "byld.js")
-    shutil.copytree(ROOT / "assets" / "brand", out / "brand")
+    shutil.copytree(ROOT / "assets" / "brand", out / "brand", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     shutil.copytree(ROOT / "assets" / "icons", out / "icons", ignore=shutil.ignore_patterns("*.py"))
     for icon in ("favicon.svg", "favicon.png"):
         shutil.copy(ROOT / "docs" / "guide" / "theme" / icon, out / icon)

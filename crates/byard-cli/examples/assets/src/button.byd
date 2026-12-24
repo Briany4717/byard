@@ -1,48 +1,27 @@
-// The button: a body between two stems, 8 px each, 4 px apart and 44 px tall
-// (components.md). The primary one is solid ink with a paper label; the other
-// is outlined in ink. The stems carry the state: they turn amber while the
-// button is held and dry back to ink over 1.6 s when it is let go.
+// The button: a pill 44 px tall that turns into a cell and gives azure light
+// while it is held (components.md). The primary one is solid ink; the other
+// sits on the second surface. At rest neither has any colour.
 View Button(label: Str, primary: Bool = false, on_tap: Fn() = {}) {
     inject Theme as t
-    let ground = primary ? t.ink100 : t.paper100
-    let edge = primary ? 0.0 : 1.5
 
-    Row #[gap: 4, height: 44, a11y_role: button, a11y_label: label, tap => on_tap()] as button {
+    Row #[
+        height: 44,
+        p: (0, 20),
+        align: center,
+        justify: center,
+        radius: 22 with t.springSettle,
+        bg: primary ? t.ink100 : t.paper200,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] {
+        on hover { shadow: (blur: 20, color: t.signal500.alpha(0.3)) }
         on pressed {
-            translate: (0, 2) with t.springPress
+            radius: 14
+            scale: 0.96 with t.springPress
+            shadow: (blur: 24, color: t.signal500.alpha(0.6))
         }
-        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 4 }
-        Box #[
-            width: 8,
-            height: 44,
-            radius: t.shapeStem,
-            bg: ground with anim.easeIn(t.durationDry),
-            border: t.ink100,
-            border_width: edge,
-        ] {
-            on button.pressed { bg: t.signal500 with anim.linear(t.durationSnap) }
-        }
-        Box #[
-            height: 44,
-            radius: t.radius1,
-            bg: ground,
-            border: t.ink100,
-            border_width: edge,
-            p: (0, 16),
-            align: center,
-            justify: center,
-        ] {
-            Text(label) #[typo: t.labelLg, color: primary ? t.paper100 : t.ink100]
-        }
-        Box #[
-            width: 8,
-            height: 44,
-            radius: (2, 4, 4, 2),
-            bg: ground with anim.easeIn(t.durationDry),
-            border: t.ink100,
-            border_width: edge,
-        ] {
-            on button.pressed { bg: t.signal500 with anim.linear(t.durationSnap) }
-        }
+        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 3 }
+        Text(label) #[typo: t.labelLg, color: primary ? t.paper100 : t.ink100]
     }
 }

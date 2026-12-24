@@ -34,7 +34,7 @@ fn shape_morph_example_checks_clean() {
 ///
 /// Read off the frame's fills: the example has two body-path morphs, this one
 /// and the resampled heart and star below it, and each draws one fill, so the
-/// upper fill is this morph. The firefly in the page's masthead, above the
+/// upper fill is this morph. The mark in the page's masthead, above the
 /// example, is drawn with fills too, and is left out. The triangle's tip reaches x = 92 on the canvas
 /// and the bars stop at 90, which is how the two ends are told apart.
 #[test]

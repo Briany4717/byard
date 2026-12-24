@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Byard's examples</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="lib.css">
+</head>
+<body>
+<nav class="site" aria-label="Parts"><img src="../../../assets/brand/byard-mark-dark.svg" alt="Byard" width="30" height="30"><a href="#examples">Examples</a><a href="#components">Components</a><button class="ib" aria-label="Light or dark" data-scheme id="scheme"></button></nav>
+<main id="components-view" hidden>
+  <header class="top lib-top"><div><h1>Byard's components</h1>
+  <p>At rest each piece has one light. Touch it, and that light breaks into five and runs round the edge from your finger.</p></div>
+  <div class="lights" id="lights" role="radiogroup" aria-label="The theme's light"></div></header>
+  <div id="library"></div>
+</main>
+<main id="examples-view">
+<header class="top">
+  <h1>Byard's examples</h1>
+  <p>The design the engine has to match, made with the library's components.</p>
+</header>
+  <section class="windows" id="windows" aria-label="Windows of 440 by 720"></section>
+  <section class="band">
+    <h2>In a wide window</h2>
+    <p>From 760 px the text moves to the left and the stage takes the rest. Here, 960 by 600.</p>
+    <div class="scroll" id="wide"></div>
+  </section>
+  <section class="band">
+    <h2>Measures</h2>
+    <p>In logical pixels. Springs are written as stiffness and damping.</p>
+    <div class="scroll"><table id="sizes"><thead><tr><th>Piece</th><th>Shape</th><th>At rest</th><th>When touched</th></tr></thead><tbody></tbody></table></div>
+  </section>
+  <section class="band">
+    <h2>What the engine can draw</h2>
+    <p>Checked against the source, effect by effect.</p>
+    <ul id="gaps"></ul>
+  </section>
+</main>
+<script src="aurora.js"></script>
+<script src="lib.js"></script>
+<script src="app.js"></script>
+<script src="glass.js"></script>
+</body>
+</html>

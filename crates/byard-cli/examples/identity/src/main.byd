@@ -1,19 +1,19 @@
-// Byard's own identity, built from the kit's theme: paper, ink and one amber
-// signal, three typefaces, and shapes from print and drafting. The rules are in
-// docs/design/identity.md and docs/design/components.md, and how every example
-// wears them is in docs/design/examples.md.
+// Byard's own identity, built from the kit's theme: a quiet ground, ink, and
+// light only where something happens. The rules are in docs/design/identity.md
+// and docs/design/components.md, and how every example wears them is in
+// docs/design/examples.md.
 //
 // Run it (from the repo root):
 //   cargo run -p byard-cli -- dev crates/byard-cli/examples/identity
 //
 // What to look for:
-//   1. The buttons are the kit's: a body between two stems, 4 px apart, whose
-//      outer corners are round (`[theme.shape] shape_stem = [4, 2, 2, 4]`).
-//   2. Press one: its stems turn amber at once and the button sinks 2 px on
-//      the critically damped `press` spring. Let go and the amber dries back
-//      to ink over 1.6 s, like fresh ink.
-//   3. The count sits in a square ink tag in Space Mono, because it is a figure.
-//   4. The cards are square. Nothing lifts, bounces or loops.
+//   1. At rest there is no colour but the mark's: the primary button is ink and
+//      the other one is a surface.
+//   2. Press one: the pill turns into a cell with tighter corners and gives
+//      azure light. Let go and it springs back.
+//   3. The count sits in an ink tag in Geist Mono, because it is a figure.
+//   4. The cards are flat and opaque, one step off the ground, with large
+//      corners. Text never sits on glass.
 //   5. The toggle flips the scheme; every colour cross-fades in 260 ms.
 //
 // Or render it without a window, at rest and with the pointer held on the button:
@@ -62,18 +62,10 @@ View Main() {
     }
 }
 
-// A feature card: square paper with a hairline edge.
+// A feature card: a flat plate with large corners and no edge.
 View Feature(title: Str, body: Str) {
     inject Theme as t
-    Column #[
-        bg: t.paper000,
-        border: t.line100,
-        border_width: 1,
-        radius: t.radius0,
-        p: 24,
-        gap: 8,
-        width: 280,
-    ] {
+    Column #[bg: t.paper000, radius: t.radius3, p: 24, gap: 8, width: 280] {
         Text(title) #[typo: t.headlineSm, color: t.ink100]
         Text(body) #[typo: t.bodySm, color: t.ink200]
     }

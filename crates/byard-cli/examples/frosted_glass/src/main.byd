@@ -14,7 +14,7 @@
 //      cheapest, visibly softer/blockier); the bottom-right forces `high`
 //      (0.75x resolution, the finest frost). Same Gaussian, different cost.
 //   5. Text on every pane stays crisp, children render above the glass.
-//   6. Tint without blur (the amber wash) is just a translucent overlay,
+//   6. Tint without blur (the azure wash) is just a translucent overlay,
 //      no frost, no extra GPU cost.
 //
 // The glass is the subject here, so the panes keep their rounded corners.
@@ -65,7 +65,7 @@ View Main() {
                             Box #[..tile, bg: t.success500, width: 187] {}
                             Box #[..tile, bg: t.ink100, width: 187] {}
                         }
-                        // Tint-only: a translucent amber wash, no frost (cheap path).
+                        // Tint-only: a translucent azure wash, no frost (cheap path).
                         Box #[
                             backdrop_tint: t.signal500.alpha(0.35),
                             radius: 12,

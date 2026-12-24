@@ -9,7 +9,7 @@
 // no atlas churn, just new per-instance data on the analytic-SDF pipeline.
 //
 // What to verify visually:
-//   1. The amber progress arc grows clockwise from 12 o'clock as the slider
+//   1. The azure progress arc grows clockwise from 12 o'clock as the slider
 //      moves; the track ring stays complete beneath it.
 //   2. The centre percentage label tracks the slider value.
 //   3. The gauge (middle) sweeps its arc across a dashed 270° dial.

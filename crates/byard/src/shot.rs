@@ -709,7 +709,7 @@ fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>, Probe), ByardEr
         // passes; nothing else depends on it.
         required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
         required_limits: byard_core::engine::device_limits(&adapter),
-        memory_hints: wgpu::MemoryHints::Performance,
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
         ..Default::default()
     };
     let (device, queue) = pollster::block_on(

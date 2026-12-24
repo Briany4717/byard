@@ -583,9 +583,9 @@ pub struct EncoderSubsystem {
     arena: instance_arena::InstanceArena,
     /// Reused per-frame staging bookkeeping for that arena.
     staging: FrameStaging,
-    /// Async GPU pass timing (RFC-0013 §"GPU timing"), or `None` if the
-    /// device lacks `wgpu::Features::TIMESTAMP_QUERY` (P5), checked once at
-    /// construction, never re-probed per frame.
+    /// Async GPU pass timing (RFC-0013 §"GPU timing"), or `None` until
+    /// [`time_gpu`](Self::time_gpu) asks for it, and if the device lacks
+    /// `wgpu::Features::TIMESTAMP_QUERY` (P5).
     gpu_timer: Option<GpuTimer>,
     /// This frame's `Gpu`-tagged samples, drained from `gpu_timer` at the
     /// start of the next [`encode_frame_with_decorations`](Self::encode_frame_with_decorations)
@@ -977,7 +977,6 @@ impl EncoderSubsystem {
 
         let persistent = PersistentTarget::new(&device, surface_format, width, height);
 
-        let gpu_timer = GpuTimer::new(&device, &queue, &[GPU_UI_PASS_SCOPE]);
         let arena = instance_arena::InstanceArena::new(&device);
         let canvas_records =
             canvas_records::CanvasRecords::new(&device, canvas_records_layout, &arena);
@@ -1080,7 +1079,7 @@ impl EncoderSubsystem {
             surface_format,
             arena,
             staging: FrameStaging::default(),
-            gpu_timer,
+            gpu_timer: None,
             gpu_samples_scratch: Vec::new(),
             gpu_timing_pending: false,
             t: TargetState {
@@ -1452,13 +1451,31 @@ impl EncoderSubsystem {
         &self.arena
     }
 
-    /// Whether this encoder's GPU pass timing is active (RFC-0013 **P5**),
+    /// Times the passes from the next frame on, or stops. A timer reads its
+    /// figures back through memory the CPU and the GPU share, of which a driver
+    /// gives no less than a whole block, so there is none until a tool that
+    /// shows them asks.
+    pub fn time_gpu(&mut self, on: bool) {
+        if on == self.gpu_timer.is_some() {
+            return;
+        }
+        self.gpu_timing_pending = false;
+        self.gpu_timer = if on {
+            GpuTimer::new(&self.device, &self.queue, &[GPU_UI_PASS_SCOPE])
+        } else {
+            None
+        };
+    }
+
+    /// Whether this encoder can time its GPU passes (RFC-0013 **P5**),
     /// `false` when the device lacks `wgpu::Features::TIMESTAMP_QUERY`. Used
     /// by the overlay/CLI to show a clear "GPU timing unavailable" notice
     /// instead of a silently empty GPU section.
     #[must_use]
     pub fn gpu_timing_available(&self) -> bool {
-        self.gpu_timer.is_some()
+        self.device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
     }
 
     /// How many text lines the last encoded frame actually re-shaped

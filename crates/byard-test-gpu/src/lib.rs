@@ -158,7 +158,7 @@ pub fn device(
                 label: Some("Byard - Shared Test Device"),
                 required_features: wgpu::Features::empty(),
                 required_limits: limits(&shared.adapter),
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             }))
             .ok()

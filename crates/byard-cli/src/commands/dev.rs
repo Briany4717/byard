@@ -1945,6 +1945,8 @@ impl App {
     /// trace and the HUD's reading.
     fn after_render(&mut self) {
         if let Some(e) = self.engine.as_mut() {
+            // The statusline, the HUD and a trace show what the GPU took.
+            e.time_gpu(true);
             // Drained every redraw (see `last_render_telemetry`'s doc comment),
             // independent of any print throttle.
             self.last_render_telemetry = byard_core::telemetry::drain_samples();

@@ -1220,8 +1220,9 @@ impl Engine {
         // `TIMESTAMP_QUERY` is requested opportunistically (intersected with
         // what the adapter actually supports, never a hard requirement) so
         // `EncoderSubsystem`'s `GpuTimer` (RFC-0013 "GPU timing") can activate
-        // when the backend allows it; `GpuTimer::new` checks the resulting
-        // `device.features()` and degrades to unavailable otherwise (P5).
+        // when somebody asks for it and the backend allows it; `GpuTimer::new`
+        // checks the resulting `device.features()` and degrades to unavailable
+        // otherwise (P5).
         let mut optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         if cfg!(unix)
             && std::env::var_os("BYARD_PIPELINE_CACHE").as_deref()
@@ -1233,7 +1234,11 @@ impl Engine {
             label: Some("ByardCore - Engine Device"),
             required_features: optional_features,
             required_limits: device_limits(&adapter),
-            memory_hints: wgpu::MemoryHints::Performance,
+            // Blocks that begin small and grow with what the app draws. The
+            // other hint takes 128 MB of the GPU's memory and 64 of the
+            // computer's for the first buffer of each kind, for a window with
+            // a button too.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         };
         let (device, queue) = request_device_with_external_textures(&adapter, &desc)
@@ -2352,7 +2357,16 @@ impl Engine {
         }
     }
 
-    /// Whether GPU pass timing is active for this engine (RFC-0013 **P5**),
+    /// Times the passes the GPU runs from the next frame on, or stops. It is
+    /// off until a tool that shows the figures asks, since reading them back
+    /// takes memory an app has no use for.
+    pub fn time_gpu(&mut self, on: bool) {
+        if let Some(r) = self.render.as_mut() {
+            r.gpu.encoder.time_gpu(on);
+        }
+    }
+
+    /// Whether this engine's GPU can time its passes (RFC-0013 **P5**),
     /// see [`crate::encoder::EncoderSubsystem::gpu_timing_available`].
     #[must_use]
     pub fn gpu_timing_available(&self) -> bool {

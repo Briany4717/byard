@@ -5,7 +5,7 @@
 //!
 //! The record lives here, not in the dev runner, so that an app's own binary
 //! can fill it for a tool, and so that every surface that shows these numbers
-//! (the statusline, the HUD, Glowjar) computes them with the same functions
+//! (the statusline, the HUD, Iris) computes them with the same functions
 //! from the same samples. Two readouts of one session that disagree are worse
 //! than either being wrong.
 //!

@@ -115,6 +115,8 @@ pub(crate) struct Devices {
     /// The surface that has the keyboard.
     keyboard_focus: Option<SurfaceId>,
     modifiers: KeyModifiers,
+    /// The keys pressed as part of a chord, by the name they had in it.
+    chord_keys: byard_core::ChordKeys,
     /// The finger that is acting as the pointer, and the surface it is on.
     touch: Option<ActiveTouch>,
     /// The seat and the serial of the last press of a button, a key or a
@@ -1069,19 +1071,18 @@ impl Shell {
         code: u32,
         repeat: bool,
     ) {
-        let name = keys::key_name(info.keysym, &info.character);
         let mods = self.seat.modifiers;
+        let physical = byard_core::PhysicalKey::Code(code);
+        let typed = keys::key_name(info.keysym, &info.character);
+        let name = self
+            .seat
+            .chord_keys
+            .name(physical, pressed, mods, typed, || info.written);
         if !name.is_empty() && self.host.on_chord(surface, &name, pressed, mods) {
             return;
         }
         if !name.is_empty() {
-            self.host.on_key(
-                surface,
-                &name,
-                pressed,
-                byard_core::PhysicalKey::Code(code),
-                repeat,
-            );
+            self.host.on_key(surface, &name, pressed, physical, repeat);
         }
         if pressed {
             if let Some(text) = keys::typed_text(&info.text) {

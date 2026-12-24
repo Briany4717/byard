@@ -310,6 +310,9 @@ pub struct EditState {
     /// Whether a press began in this field and has not been released: the
     /// pointer is dragging a selection.
     pub dragging: bool,
+    /// When a double press last selected a word, for the press that makes it
+    /// a triple one.
+    pub word_pressed: Option<u64>,
     /// Whether the field is multiline (RFC-0064): Enter inserts a line break,
     /// and typed and pasted text keeps its own. Set by whoever hands the state
     /// an event, from the field's attributes.
@@ -334,6 +337,9 @@ pub struct EditState {
     /// rendered any more is dropped.
     pub seen: u64,
 }
+
+/// Presses this close in time are one gesture: a double or a triple press.
+pub const MULTI_PRESS_MS: u64 = 400;
 
 /// Which keys are the shortcut, word and line modifiers on this platform
 /// (RFC-0041 §Q5). A value rather than a `cfg!` so both platforms' mapping is
@@ -1205,6 +1211,36 @@ impl EditState {
         let to = self.widths.nearest(x, value, measure);
         self.dragging = true;
         self.move_to(value, to, extend)
+    }
+
+    /// The press at `now` when it is the third of a triple press: it selects
+    /// the whole text, or in a multiline field the paragraph the word is in,
+    /// up to its line break. `None` when it is a press of its own.
+    pub fn third_press(&mut self, value: &str, now: u64) -> Option<Outcome> {
+        let at = self.word_pressed.take()?;
+        if now.saturating_sub(at) > MULTI_PRESS_MS {
+            return None;
+        }
+        self.check(value);
+        let (lo, hi) = if self.multiline {
+            let from = self.anchor.min(self.caret);
+            (
+                value[..from].rfind('\n').map_or(0, |i| i + 1),
+                value[from..].find('\n').map_or(value.len(), |i| from + i),
+            )
+        } else {
+            (0, value.len())
+        };
+        let before = (self.caret, self.anchor);
+        (self.anchor, self.caret) = (lo, hi);
+        self.typing = None;
+        self.goal_x = None;
+        self.dragging = false;
+        Some(if before == (self.caret, self.anchor) {
+            Outcome::None
+        } else {
+            Outcome::Moved
+        })
     }
 
     /// The pointer moved with the press held: the caret follows it and the

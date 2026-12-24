@@ -12,6 +12,11 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A shot of a program with windows.** `App::shot` draws an app that writes its own `Window`s as the first of them that is open, at its own size unless `size` says another, and the shot's gestures are that window's.
+- **The title bar may be a condition.** `titlebar: framed ? visible : hidden` is followed while the window is open. It had to be written as one or the other.
+- **A name on a view of yours.** `SaveButton() as save` names the element at that view's root, for an `anchor_to` or an `on save.hover`. A name may be inside a `when`, and `anchor_to: small ? few : more` picks between two.
+- **The lint `shadowed-shortcut`.** The warning about a shortcut that a field being typed in keeps can be switched off in `[lints]`, for a program that wants it so.
+
 - **An edge of light (RFC-0085).** `light` makes the edge of an element glow, with a bright rim, light inwards and a halo, and `hand_light` makes it answer the pointer, the keyboard's focus and a press with the theme's five lights. `light_look: clear` is the edge of glass, and `light_at` gathers the light at one place, for a selector. A window at rest draws no frames for it.
 - **`aurora`, light while something works (RFC-0085).** `aurora: busy` on a container fills it with a soft light that falls from its top edge, drifts, and travels through the theme's five colours. It comes up and goes out by itself, and draws nothing once it is out. `aurora_light` is the colour it starts at.
 - **Up to eight colours in a gradient.** `gradient: (stops: [a, b, c, d], at: [0, 0.2, 0.7, 1])` works wherever a gradient does: a box of any kind, a canvas shape's fill and stroke, and an `overlay`. Without `at` they are spread evenly.
@@ -176,6 +181,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **The layout engine is taffy 0.17**, from 0.10. It answers a question about a size only with what was measured for that same question, and lays out grids and deep trees faster. Nothing changes in how a program is written.
+- **A program's views are kept once.** The host, the interpreter and what a reload is compared with share one copy of them, where each had its own. So is what is in sight where an element is written, which every callback written there copied.
+- **An app takes 33 MB less of graphics memory, and more on a Mac.** The atlas its icons are drawn from is as large as they need, from 32 KB, where every app had one of 33.5 MB. And on a GPU that draws in tiles, as Apple's do, the buffer that puts what is drawn in order takes no memory, where it took as much as the window's picture: 14.7 MB for one of 1280 by 720 on a Retina screen, and as much again while something fades.
+- **For Rust code: `ViewTable::build`, `Interpreter::load_views` and `apply_program` take `impl Into<SharedViews>`**, which a borrowed list, a `Vec` or an `Arc` of one is.
+- **For Rust code: `RenderFrame::reserve_platform_texture` and `fill_platform_texture`** take the place of `reserve_depth` and `insert_platform_texture_at`.
 - **For Rust code: a mesh for `CanvasFill` is made with `FillMesh::new`**, from points and triangles, which gives it the strip its soft edge is. A `FillVertex` has no `uv`: the box a gradient runs across is the mesh's `ramp`.
 - **For Rust code: a shader knows the screen's scale.** `viewport.z` in a `Shader`'s WGSL is how many of the screen's pixels a logical one is. It was 0.
 - **For Rust code: `WinitHost::with_icon` takes the picture as its file has it**, a PNG or a JPEG, and not its pixels. It keeps no decoded copy, and macOS shows it in the Dock.
@@ -208,6 +217,18 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **A column was sometimes far taller than what is in it.** One with a chart as wide as its room and a text of more than a line took the height the text has at a word a line, from its second frame on.
+- **A `shortcut` with Shift works in a window.** `mod+shift+t` was never matched: with Shift held the system names the key `T`, and `}` for the `]` of `mod+shift+]`. The key of a chord is now the one written on it, with Caps Lock on too.
+- **A `let` reads what is declared under it.** The members of a view may come in any order, but a `let`, or the first value of a `var`, that read a name declared on a later line got nothing for it, and nothing said so.
+- **The window's buttons on macOS stay where `titlebar_buttons_offset` puts them.** They went back to the system's own place when the window's title or size changed.
+- **An icon goes where its ancestors go.** A `VectorIcon` stayed where layout had put it when an element round it was moved or scaled, or opened from an anchor, and so did the text of a field and of a `CodeEditor`.
+- **A fade takes less memory.** A box that only fades the one element in it is drawn without a picture of its own, and the picture a fade needs, as large as the window, is dropped when the fade is over.
+- **A web page or a video drawn by the app fades with what holds it and no more.** One that came after something fading could be drawn in its picture, and fade with it.
+- **A new window is drawn at once on macOS.** One could stay blank until something in it changed, since macOS gives it nothing to draw on until it shows it.
+- **An icon on macOS has the shape and the margin of the others.** A picture that fills its square was shown smaller, on a grey plate.
+- **A preview keeps its controllers through an edit** that leaves its view the shape it had.
+- **Three presses in a field select all of it**, or the paragraph in one of many lines.
+- **A length read from a parameter checks.** `width: spec.width`, with a record for a parameter, was refused as no length.
+- **An app no longer looks for `.svg`.** `"icons/{name}.svg"` with an empty name was looked for as a file, and told as missing.
 - **What is written later is painted on top.** Something translucent, with a border or with a gradient was painted under an image, a `Canvas`, a text or a Rust view it covered: in a `ZStack`, with a negative margin, moved by a `translate`, or as the header of a `ScrollView`. So was a circle or a line over a filled `path` of the same `Canvas`. A screen where nothing covers anything is drawn as before, and one where something does still takes a single pass.
 - **A Rust view fills the room it has.** Without a `width` it had none in a `ZStack` or in a parent that centres, and one given a `width` or a `height` alone was not that size.
 - **A long list that appears builds what shows.** One in a `when` or a screen that opens made every row in its first frame, and not only those in its window.

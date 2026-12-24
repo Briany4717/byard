@@ -238,7 +238,8 @@ impl VectorJit {
     /// is already pending does not spawn another) and returns `None`, so the
     /// caller emits a placeholder this tick and the frame never waits.
     pub fn lookup_or_dispatch(&mut self, handle: &str) -> Option<ResidentGlyph> {
-        if handle.is_empty() {
+        // `"icons/{name}.svg"` of no name is no icon either.
+        if handle.is_empty() || handle.ends_with("/.svg") {
             return None;
         }
         match self.entries.get_mut(handle) {
@@ -726,6 +727,15 @@ mod tests {
         let path = write_gear_fixture();
         let mut jit = VectorJit::new();
         assert!(jit.lookup_or_dispatch(&path).is_none());
+    }
+
+    #[test]
+    fn an_icon_with_no_name_is_not_looked_for() {
+        let mut jit = VectorJit::new();
+        for handle in ["", "assets/icons/.svg"] {
+            assert!(jit.lookup_or_dispatch(handle).is_none());
+            assert!(!jit.is_generating(), "{handle}");
+        }
     }
 
     #[test]

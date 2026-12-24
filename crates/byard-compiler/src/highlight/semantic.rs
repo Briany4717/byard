@@ -2,7 +2,7 @@
 //!
 //! A walk of the syntax tree that says, for every name it can place, whether
 //! it is a keyword, a view, an element, an attribute, a variable and so on.
-//! The language server encodes these as LSP semantic tokens; Glowjar paints
+//! The language server encodes these as LSP semantic tokens; Iris paints
 //! its code view with them. One walk, so the two cannot disagree.
 
 use crate::Symbol;

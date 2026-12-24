@@ -28,6 +28,7 @@ use byard_core::render::Layout;
 
 use super::{Attr, Interpreter, RenderNode, SignalId, Value};
 
+use crate::interp::env::Captured;
 use crate::interp::events::EventKind as RouterKind;
 use crate::interp::intrinsics::Rect;
 
@@ -242,7 +243,7 @@ impl Interpreter {
                     children,
                     ..
                 } => {
-                    let hidden = under || self.written_hidden(attrs, env_snapshot);
+                    let hidden = under || self.written_hidden(attrs, env_snapshot.as_ref());
                     if hidden {
                         out.push((overlay_key(concrete.node), concrete.slot));
                     }
@@ -254,14 +255,14 @@ impl Interpreter {
                     children,
                     ..
                 } => {
-                    let hidden = under || self.written_hidden(attrs, env_snapshot);
+                    let hidden = under || self.written_hidden(attrs, env_snapshot.as_ref());
                     self.overlays_under_hidden(children, pools, concrete.slot, hidden, out);
                 }
                 RenderNode::Nav { pool, .. } => {
                     let Some(p) = pools.navs.get(*pool) else {
                         continue;
                     };
-                    let hidden = under || self.written_hidden(&p.attrs, &[]);
+                    let hidden = under || self.written_hidden(&p.attrs, None);
                     for screen in &p.live {
                         let screen = &p.entries[screen.entry].nodes;
                         self.overlays_under_hidden(screen, pools, concrete.slot, hidden, out);
@@ -274,11 +275,9 @@ impl Interpreter {
 
     /// Whether `a11y_hidden: true` is among `attrs`, read in the names they were
     /// written among.
-    fn written_hidden(&mut self, attrs: &[Attr], env_snapshot: &[(Symbol, Value)]) -> bool {
+    fn written_hidden(&mut self, attrs: &[Attr], env_snapshot: Option<&Captured>) -> bool {
         let env_base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot);
         let hidden = self.eval_bool_prop(attrs, "a11y_hidden") == Some(true);
         self.env.truncate(env_base);
         hidden

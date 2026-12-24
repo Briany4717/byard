@@ -39,12 +39,7 @@ fn a_file_opens_once_and_keeps_what_was_typed() {
     assert!(info.outline.iter().any(|r| r.name == "Main"));
     let doc = buffers.documents().get(&info.key).unwrap();
     assert_eq!(doc.read(Buffer::selection).head, Pos::new(1, 4));
-    doc.update(|b| {
-        b.edit(
-            &[(Pos::new(1, 4), Pos::new(1, 4), "// x\n    ".into())],
-            None,
-        )
-    });
+    doc.update(|b| b.edit(&[(Pos::new(1, 4), Pos::new(1, 4), "// x\n    ")], None));
     let again = buffers
         .open(root.to_str().unwrap(), "src/main.byd", 1, 1)
         .unwrap();
@@ -61,7 +56,7 @@ fn saving_writes_the_file_and_closing_saves_what_is_modified() {
         .open(root.to_str().unwrap(), "src/main.byd", 1, 1)
         .unwrap();
     let doc = buffers.documents().get(&info.key).unwrap();
-    doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "// a\n".into())], None));
+    doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "// a\n")], None));
     assert!(buffers.save(&info.key).unwrap());
     let file = root.join("src/main.byd");
     assert!(
@@ -70,7 +65,7 @@ fn saving_writes_the_file_and_closing_saves_what_is_modified() {
             .starts_with("// a\n")
     );
     assert!(!doc.read(Buffer::modified));
-    doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "// b\n".into())], None));
+    doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "// b\n")], None));
     buffers.close(&info.key).unwrap();
     assert!(
         std::fs::read_to_string(&file)
@@ -102,12 +97,7 @@ fn saving_an_already_analysed_edit_clears_the_tab_and_the_preview_buffer() {
     let info = buffers.info();
     let (sent, heard) = std::sync::mpsc::channel();
     let _listener = buffers.listen(Arc::new(move |_, text| sent.send(text.is_some()).unwrap()));
-    doc.update(|b| {
-        b.edit(
-            &[(Pos::default(), Pos::default(), "// edit\n".into())],
-            None,
-        )
-    });
+    doc.update(|b| b.edit(&[(Pos::default(), Pos::default(), "// edit\n")], None));
     settle(&buffers.shared, &key);
     assert!(info.borrow().modified);
     assert!(heard.try_recv().unwrap());
@@ -137,10 +127,7 @@ fn a_change_is_read_again_once_typing_pauses() {
     let doc = buffers.documents().get(&opened.key).unwrap();
     doc.update(|b| {
         let end = b.text().end();
-        b.edit(
-            &[(end, end, "\npreview \"two\" {\n    Main()\n}\n".into())],
-            None,
-        )
+        b.edit(&[(end, end, "\npreview \"two\" {\n    Main()\n}\n")], None)
     });
     until("the change is read", || {
         info.has_changed().unwrap_or(false) && info.borrow().previews.len() == 2
@@ -163,12 +150,7 @@ fn the_canvas_edits_an_open_file_in_its_document_as_one_undo_step() {
         .open(root.to_str().unwrap(), "src/main.byd", 1, 1)
         .unwrap();
     let doc = buffers.documents().get(&info.key).unwrap();
-    doc.update(|b| {
-        b.edit(
-            &[(Pos::new(0, 0), Pos::new(0, 0), "// typed\n".into())],
-            None,
-        )
-    });
+    doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "// typed\n")], None));
     let sink = sink::BufferSink::new(&root, Arc::clone(&buffers), Box::new(DiskSink::new(&root)));
     let before = sink.read("src/main.byd").unwrap();
     assert!(before.starts_with("// typed\n"), "read from the document");
@@ -248,7 +230,7 @@ fn a_file_the_editor_has_open_is_its_to_change_and_to_save() {
     assert_eq!(doc.snapshot().text, editors);
 
     // What is typed in Glowjar goes to the editor's buffer as an edit.
-    doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "// g\n".into())], None));
+    doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "// g\n")], None));
     let (id, params) = server.request(methods::APPLY_EDIT);
     let edits = &params["edit"]["documentChanges"][0]["edits"];
     assert_eq!(edits[0]["newText"], "// g\n");

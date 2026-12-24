@@ -20,6 +20,7 @@
 pub mod aot;
 mod clipboard;
 pub mod cursor;
+pub mod icon;
 #[cfg(target_os = "macos")]
 mod macos_dnd;
 #[cfg(target_os = "macos")]
@@ -79,6 +80,12 @@ mod chrome {
         pub(crate) fn apply(&mut self, _window: &Window, spec: &SurfaceSpec) {
             self.titlebar = spec.titlebar;
         }
+
+        #[allow(
+            clippy::unused_self,
+            reason = "macOS alone moves the buttons of a window"
+        )]
+        pub(crate) fn keep_buttons(&mut self, _window: &Window) {}
 
         pub(crate) fn insets(&self, window: &Window) -> SafeInsets {
             let fullscreen = window.fullscreen().is_some();
@@ -152,6 +159,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 #[cfg(target_os = "linux")]
 use winit::platform::x11::ActiveEventLoopExtX11;
 use winit::window::{Window, WindowId};
@@ -370,7 +378,8 @@ impl WinitHost {
     /// title bar and the taskbar on Windows and on X11 (the Linux backend
     /// `WinitHost` runs on; Wayland apps take their icon from their `.desktop`
     /// file via `app_id`). macOS takes an app's icon from its bundle, and shows
-    /// this one in the Dock for an app that runs outside of one.
+    /// this one in the Dock, in the shape of its own icons
+    /// ([`icon::MacIcon`]), for an app that runs outside of one.
     #[must_use]
     pub fn with_icon(mut self, picture: impl Into<Cow<'static, [u8]>>) -> Self {
         self.icon = Some(picture.into());
@@ -545,6 +554,7 @@ impl WinitHost {
             poll: self.poll,
             waker,
             modifiers: KeyModifiers::default(),
+            chord_keys: byard_core::ChordKeys::default(),
             wheel_phases: WheelPhases::default(),
             swipe: SwipeAccum::default(),
             clock: std::time::Instant::now(),
@@ -937,6 +947,8 @@ struct WinitApp<H: PlatformHost> {
     /// Latest modifier state, tracked so a key event can be offered to the host
     /// as a chord before it reaches the router (RFC-0030 §V3).
     modifiers: KeyModifiers,
+    /// The keys pressed as part of a chord, by the name they had in it.
+    chord_keys: byard_core::ChordKeys,
     /// The wheel stream's phase, so a wheel's own end is told from the
     /// platform's momentum after it (RFC-0073 §3).
     wheel_phases: WheelPhases,
@@ -1685,11 +1697,16 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 // OS views pause with their window (RFC-0069 §2), beside the
                 // visibility the program sees (RFC-0072 §3).
                 self.views.occluded(surface, occluded);
-                if let Some(vis) =
-                    self.visibility
-                        .on_occluded(surface, occluded, window.is_minimized())
-                {
+                let changed = self
+                    .visibility
+                    .on_occluded(surface, occluded, window.is_minimized());
+                if let Some(vis) = changed {
                     self.apply_visibility(surface, vis);
+                } else if !self.visibility.is_hidden(surface) {
+                    // A window that opens is taken for visible before macOS shows
+                    // it, and gives it no texture to draw on until it does: what
+                    // was drawn before this is drawn now.
+                    window.request_redraw();
                 }
             }
 
@@ -1707,7 +1724,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 // RFC-0073 §1: entering or leaving full screen moves the
                 // traffic lights away and back, and resizing can change their
                 // place in a taller bar.
-                if let Some(slot) = self.slots.get(surface) {
+                if let Some(slot) = self.slots.get_mut(surface) {
+                    slot.chrome.keep_buttons(&slot.window);
                     let insets = slot.chrome.insets(&slot.window);
                     self.host.on_safe_insets(surface, insets);
                 }
@@ -2032,7 +2050,17 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 if is_synthetic && pressed {
                     return;
                 }
-                let key_str = key_to_str(&event.logical_key);
+                let physical = to_physical_key(event.physical_key);
+                let key_str = self.chord_keys.name(
+                    physical,
+                    pressed,
+                    self.modifiers,
+                    key_to_str(&event.logical_key),
+                    || match event.key_without_modifiers() {
+                        Key::Character(written) => byard_core::only_char(&written),
+                        _ => None,
+                    },
+                );
                 // The host gets first refusal with the modifier state. A dev
                 // chord that reached the router would be indistinguishable from
                 // the user typing, so a consumed chord stops here, no
@@ -2046,13 +2074,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     return;
                 }
                 if !key_str.is_empty() {
-                    self.host.on_key(
-                        surface,
-                        &key_str,
-                        pressed,
-                        to_physical_key(event.physical_key),
-                        event.repeat,
-                    );
+                    self.host
+                        .on_key(surface, &key_str, pressed, physical, event.repeat);
                 }
                 // Typed text, on press. Read from `text` rather than the logical
                 // key: it is what carries a dead-key combination on Windows.
@@ -2184,6 +2207,11 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
             #[cfg(not(target_os = "macos"))]
             let _ = req;
+        }
+        // What the turn changed, a title say, may have had AppKit lay a title bar
+        // out, which it has done by now.
+        for (_, slot) in self.slots.iter_mut() {
+            slot.chrome.keep_buttons(&slot.window);
         }
         // While a file drag hovers an X11 window, follow the pointer; the
         // flow set below keeps the loop waking on a timer only while the

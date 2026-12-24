@@ -133,13 +133,18 @@ pub struct NativeBatch {
 }
 
 impl NativeBatch {
+    /// The pipeline of a batch that draws nothing.
+    fn no_pipeline() -> PipelineKey {
+        PipelineKey {
+            type_id: TypeId::of::<()>(),
+            name: "",
+        }
+    }
+
     /// An empty batch, ready to be refilled for another pipeline.
     fn blank() -> Self {
         Self {
-            pipeline: PipelineKey {
-                type_id: TypeId::of::<()>(),
-                name: "",
-            },
+            pipeline: Self::no_pipeline(),
             bytes: Vec::new(),
             instance_size: 0,
             count: 0,
@@ -241,10 +246,20 @@ impl NativeBatches {
         }
     }
 
-    /// Moves the last `count` batches to a reserved position in draw order.
+    /// Takes a place in the draw order for a batch that is known later, and says
+    /// which. Until [`fill`](Self::fill) puts it there, nothing is drawn.
     #[cfg(feature = "platform-textures")]
-    pub(crate) fn insert_tail(&mut self, at: usize, count: usize) {
-        self.entries[at..self.live].rotate_right(count);
+    pub(crate) fn reserve(&mut self) -> usize {
+        self.push_with(NativeBatch::no_pipeline(), 0, 0, None, 0.0, |_| {});
+        self.live - 1
+    }
+
+    /// Moves the last batch to a place taken by [`reserve`](Self::reserve).
+    #[cfg(feature = "platform-textures")]
+    pub(crate) fn fill(&mut self, reserved: usize) {
+        let last = self.live - 1;
+        self.entries.swap(reserved, last);
+        self.live = last;
     }
 }
 
@@ -374,6 +389,28 @@ mod tests {
             |b| b.extend_from_slice(&[1, 2, 3, 4]),
         );
         assert_eq!(pool.batches()[0].texture, None);
+    }
+
+    #[test]
+    #[cfg(feature = "platform-textures")]
+    fn a_reserved_place_is_filled_without_moving_the_others() {
+        let mut pool = NativeBatches::new();
+        let push = |pool: &mut NativeBatches, byte: u8| {
+            let key = PipelineKey::of::<crate::encoder::SolidBoxPipeline>();
+            pool.push_with(key, 1, 1, None, 0.0, |b| b.push(byte));
+        };
+        push(&mut pool, 1);
+        let first = pool.reserve();
+        push(&mut pool, 2);
+        let second = pool.reserve();
+        push(&mut pool, 3);
+        assert!(pool.batches()[first].count == 0 && pool.batches()[second].count == 0);
+        push(&mut pool, 8);
+        pool.fill(first);
+        push(&mut pool, 9);
+        pool.fill(second);
+        let bytes: Vec<u8> = pool.batches().iter().map(|b| b.bytes[0]).collect();
+        assert_eq!(bytes, [1, 8, 2, 9, 3]);
     }
 
     #[test]

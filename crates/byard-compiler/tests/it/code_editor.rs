@@ -429,6 +429,27 @@ fn an_input_method_composes_at_the_caret_and_commits_there() {
 }
 
 #[test]
+fn the_text_follows_the_editor_wherever_it_is_drawn() {
+    let app = App::new("let a = 1");
+    let moved = App::with_source(
+        &SRC.replace("    Column {", "    Column #[translate: (30, 50)] {"),
+        "let a = 1",
+    );
+    let (still, moved) = (app.frame.texts(), moved.frame.texts());
+    assert_eq!(still.len(), moved.len());
+    for (a, b) in still.iter().zip(moved) {
+        assert_eq!(a.text, b.text);
+        assert!(
+            (b.x - a.x - 30.0).abs() < 0.01 && (b.y - a.y - 50.0).abs() < 0.01,
+            "{}: {:?} from {:?}",
+            a.text,
+            (b.x, b.y),
+            (a.x, a.y)
+        );
+    }
+}
+
+#[test]
 fn an_edit_from_the_apps_rust_asks_for_a_frame_and_is_drawn() {
     let mut app = App::new("a\n");
     assert!(!app.interp.has_pending_wake());

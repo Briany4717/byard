@@ -27,6 +27,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use byard_core::edit::MULTI_PRESS_MS;
 use byard_core::frame::{RenderFrame, TextAlign, Transform};
 use byard_core::{BoxInstance, KeyModifiers, TextLine};
 
@@ -43,10 +44,6 @@ use crate::interp::events::{
 use crate::interp::intrinsics::{Rect, SYNTAX_KINDS, color_rgba_auto, color_to_rgba};
 use crate::parser::ast::{Attr, AttrKind, Expr};
 use crate::symbol::Symbol;
-
-/// Presses this close in time and place are one gesture: a double or a
-/// triple press.
-const MULTI_PRESS_MS: u64 = 400;
 
 /// How far from the line numbers the text starts, in logical pixels.
 const TEXT_GAP: f32 = 6.0;
@@ -931,7 +928,10 @@ impl Interpreter {
             .filter(|c| is_focused && elem_idx == Some(c.owner()) && !c.text().is_empty())
             .map(|c| c.text().to_string());
 
-        frame.begin_clip(byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h));
+        let cut = frame
+            .upright(transform)
+            .bounds_of(byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h));
+        frame.begin_clip(cut);
         let state = Rc::clone(&self.code);
         let measurer = Rc::clone(&self.text_measurer);
         let (observed, sticky) = doc.update_in_view(|b| {
@@ -982,6 +982,28 @@ impl Interpreter {
             let found = b.found().to_vec();
             let current = b.found_current();
 
+            // Glyphs carry no transform of their own: they are put where it
+            // takes them, as every other text is.
+            let scale = transform.uniform_scale();
+            let write = |frame: &mut RenderFrame, at: [f32; 2], text, size, color| {
+                let [x, y] = transform.apply_point(at);
+                frame.push_text(TextLine {
+                    align: TextAlign::Start,
+                    max_lines: 0,
+                    ellipsis: false,
+                    weight: font.face.weight,
+                    family: font.family.clone(),
+                    variations: None,
+                    spacing: font.face.spacing,
+                    x,
+                    y,
+                    text,
+                    font_size: size * scale,
+                    color,
+                    dirty: true,
+                });
+            };
+
             // The line numbers, in the gutter, which does not scroll sideways.
             if numbers {
                 let mut digits = [0u8; 20];
@@ -996,30 +1018,25 @@ impl Interpreter {
                         palette.gutter
                     };
                     let text = frame.copy_text(label);
-                    frame.push_text(TextLine {
-                        align: TextAlign::Start,
-                        max_lines: 0,
-                        ellipsis: false,
-                        weight: font.face.weight,
-                        family: font.family.clone(),
-                        variations: None,
-                        spacing: font.face.spacing,
-                        x,
-                        y: y + (line_h - number_size) / 2.0,
+                    write(
+                        frame,
+                        [x, y + (line_h - number_size) / 2.0],
                         text,
-                        font_size: number_size,
+                        number_size,
                         color,
-                        dirty: true,
-                    });
+                    );
                 }
             }
 
-            frame.begin_clip(byard_core::frame::Rect::new(
-                text_x - TEXT_GAP / 2.0,
-                rect.y,
-                view_w + TEXT_GAP / 2.0,
-                view_h,
-            ));
+            let cut = frame
+                .upright(transform)
+                .bounds_of(byard_core::frame::Rect::new(
+                    text_x - TEXT_GAP / 2.0,
+                    rect.y,
+                    view_w + TEXT_GAP / 2.0,
+                    view_h,
+                ));
+            frame.begin_clip(cut);
             let fill =
                 |frame: &mut RenderFrame, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]| {
                     if w > 0.0 {
@@ -1110,21 +1127,13 @@ impl Interpreter {
                     }
                     let start_col = motion::visual_col(line, s, tab);
                     let text = frame.copy_text(&expand_tabs(piece, start_col, tab));
-                    frame.push_text(TextLine {
-                        align: TextAlign::Start,
-                        max_lines: 0,
-                        ellipsis: false,
-                        weight: font.face.weight,
-                        family: font.family.clone(),
-                        variations: None,
-                        spacing: font.face.spacing,
-                        x: origin_x + x0,
-                        y: y + text_y_pad,
+                    write(
+                        frame,
+                        [origin_x + x0, y + text_y_pad],
                         text,
-                        font_size: size,
-                        color: palette.of(style),
-                        dirty: true,
-                    });
+                        size,
+                        palette.of(style),
+                    );
                 }
                 // Marks, as a wavy line under their text.
                 for mark in b.marks_on(i) {
@@ -1164,21 +1173,13 @@ impl Interpreter {
                 let w = m.measure(text);
                 fill(frame, caret_x, caret_y, w, line_h, palette.selection);
                 let shown = frame.copy_text(text);
-                frame.push_text(TextLine {
-                    align: TextAlign::Start,
-                    max_lines: 0,
-                    ellipsis: false,
-                    weight: font.face.weight,
-                    family: font.family.clone(),
-                    variations: None,
-                    spacing: font.face.spacing,
-                    x: caret_x,
-                    y: caret_y + text_y_pad,
-                    text: shown,
-                    font_size: size,
-                    color: palette.plain,
-                    dirty: true,
-                });
+                write(
+                    frame,
+                    [caret_x, caret_y + text_y_pad],
+                    shown,
+                    size,
+                    palette.plain,
+                );
                 fill(
                     frame,
                     caret_x,
@@ -1226,25 +1227,20 @@ impl Interpreter {
                     let x =
                         rect.x + gutter_w - extra - GUTTER_PAD - label.len() as f32 * number_adv;
                     let text = frame.copy_text(label);
-                    frame.push_text(TextLine {
-                        align: TextAlign::Start,
-                        max_lines: 0,
-                        ellipsis: false,
-                        weight: font.face.weight,
-                        family: font.family.clone(),
-                        variations: None,
-                        spacing: font.face.spacing,
-                        x,
-                        y: y + (line_h - number_size) / 2.0,
+                    write(
+                        frame,
+                        [x, y + (line_h - number_size) / 2.0],
                         text,
-                        font_size: number_size,
-                        color: palette.gutter,
-                        dirty: true,
-                    });
+                        number_size,
+                        palette.gutter,
+                    );
                 }
                 b.line_runs(h, runs);
                 let line = b.text().line(h);
-                frame.begin_clip(byard_core::frame::Rect::new(text_x, y, view_w, line_h));
+                let cut = frame
+                    .upright(transform)
+                    .bounds_of(byard_core::frame::Rect::new(text_x, y, view_w, line_h));
+                frame.begin_clip(cut);
                 for &(s, e, style) in runs.iter() {
                     let piece = &line[s..e];
                     let lead = piece.len() - piece.trim_start().len();
@@ -1259,21 +1255,13 @@ impl Interpreter {
                     }
                     let start_col = motion::visual_col(line, s, tab);
                     let text = frame.copy_text(&expand_tabs(piece, start_col, tab));
-                    frame.push_text(TextLine {
-                        align: TextAlign::Start,
-                        max_lines: 0,
-                        ellipsis: false,
-                        weight: font.face.weight,
-                        family: font.family.clone(),
-                        variations: None,
-                        spacing: font.face.spacing,
-                        x: origin_x + x0,
-                        y: y + text_y_pad,
+                    write(
+                        frame,
+                        [origin_x + x0, y + text_y_pad],
                         text,
-                        font_size: size,
-                        color: palette.of(style),
-                        dirty: true,
-                    });
+                        size,
+                        palette.of(style),
+                    );
                 }
                 frame.end_clip();
             }

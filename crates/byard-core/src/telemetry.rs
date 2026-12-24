@@ -71,7 +71,7 @@ pub enum Owner {
     /// An inspect tool attached to the app (RFC-0077 §6): the record of what
     /// it draws, the work the server asks of the logic thread, and the
     /// telemetry and trace sent to it. Kept apart from [`Owner::DevTools`] so
-    /// that the cost of watching an app from Glowjar is shown as its own
+    /// that the cost of watching an app from Iris is shown as its own
     /// figure and never added to the app's or to the HUD's.
     Inspect = 2,
 }

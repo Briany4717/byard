@@ -9,8 +9,21 @@
 //! Everything else (a paste, a line break, an indent, a cut) is a step of
 //! its own.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::Selection;
 use super::text::Change;
+
+/// Where the next step of any document goes in the order of them all.
+static STEPS: AtomicU64 = AtomicU64::new(1);
+
+/// The next place in the order of every document's steps. An app that keeps
+/// an undo of its own beside the documents numbers its steps with it, so that
+/// what is undone is what was done last, wherever it was done.
+#[must_use]
+pub fn next_step() -> u64 {
+    STEPS.fetch_add(1, Ordering::Relaxed)
+}
 
 /// How many steps a document keeps; the oldest drops.
 pub const UNDO_LIMIT: usize = 1000;
@@ -51,7 +64,6 @@ pub struct Step {
 pub struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
-    next_id: u64,
     /// Where the history stood when the text was saved.
     clean: Clean,
 }
@@ -72,7 +84,6 @@ impl Default for History {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
-            next_id: 1,
             clean: Clean::Empty,
         }
     }
@@ -137,10 +148,8 @@ impl History {
             }
             top.open = false;
         }
-        let id = self.next_id;
-        self.next_id += 1;
         self.undo.push(Step {
-            id,
+            id: next_step(),
             changes,
             before,
             after,
@@ -176,6 +185,20 @@ impl History {
     #[must_use]
     pub fn can_undo_redo(&self) -> (bool, bool) {
         (!self.undo.is_empty(), !self.redo.is_empty())
+    }
+
+    /// The step undo would take back: its place in the order of
+    /// [`next_step`], and what made it.
+    #[must_use]
+    pub fn undo_step(&self) -> Option<(u64, StepKind)> {
+        self.undo.last().map(|s| (s.id, s.kind))
+    }
+
+    /// The step redo would make again, as [`undo_step`](Self::undo_step)
+    /// gives it.
+    #[must_use]
+    pub fn redo_step(&self) -> Option<(u64, StepKind)> {
+        self.redo.last().map(|s| (s.id, s.kind))
     }
 
     /// The selection the top step leaves, to correct it when an edit

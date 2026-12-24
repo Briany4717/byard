@@ -45,6 +45,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::interp::views::SharedViews;
 use byard_compiler::parser::ast::ViewDecl;
 use byard_core::RegistrationError;
 use byard_core::bridge::{Controller, ControllerRegistry};
@@ -65,6 +66,9 @@ use byard_core::{
 /// Callback registered with [`App::on_memory_pressure`].
 pub(crate) type MemoryPressureHook = Box<dyn FnMut(MemoryPressure) + Send + 'static>;
 
+/// The size of the window of an app that gives none, in logical pixels.
+pub(crate) const DEFAULT_SIZE: (u32, u32) = (1280, 720);
+
 /// A Byard application: a `.byd` entry view, the controllers it may `inject`,
 /// and the window it runs in.
 pub struct App {
@@ -83,8 +87,9 @@ pub struct App {
         reason = "`app_id` is the domain term an app author writes; bare `id` would read as a handle"
     )]
     pub(crate) app_id: String,
-    title: String,
-    pub(crate) size: (u32, u32),
+    pub(crate) title: String,
+    /// The window's, when the program said it.
+    pub(crate) size: Option<(u32, u32)>,
     /// Whether the framework's own capabilities are registered
     /// ([`without_default_capabilities`](App::without_default_capabilities)).
     defaults: bool,
@@ -189,7 +194,7 @@ impl App {
             stands_in: None,
             app_id,
             title,
-            size: (1280, 720),
+            size: None,
             reserved: Vec::new(),
             duplicate_views: Vec::new(),
             shared: byard_core::render::Shared::new(),
@@ -289,7 +294,7 @@ impl App {
         self
     }
 
-    /// Lets a tool attach to the running app (RFC-0077): Glowjar, a test or a
+    /// Lets a tool attach to the running app (RFC-0077): Iris, a test or a
     /// script sees what the app draws, where each element is written and
     /// which view instance drew it, and what changes from frame to frame.
     /// The app listens on a local endpoint only the user who started it can
@@ -355,7 +360,7 @@ impl App {
     /// Sets the initial window size in logical pixels.
     #[must_use]
     pub fn size(mut self, width: u32, height: u32) -> Self {
-        self.size = (width, height);
+        self.size = Some((width, height));
         self
     }
 
@@ -685,7 +690,7 @@ impl App {
         byard_core::cap::configure_system(&mut registry, &system.open_schemes);
         let trace = self.trace.as_deref().map(trace_to).transpose()?;
 
-        let (width, height) = self.size;
+        let (width, height) = self.size.unwrap_or(DEFAULT_SIZE);
         // Wait mode: a shipped app redraws when something changed, and the
         // frame waker is what tells it that something did, including a
         // controller reply arriving with no input behind it (RFC-0029 §2).
@@ -1935,6 +1940,7 @@ impl Host {
                 interp.set_inspect_sources(&faults.source_map, &source_dir);
                 source_dir
             });
+            let views = SharedViews::from(views);
             interp.load_views(&views);
             let root = root_name
                 .as_deref()
@@ -2091,7 +2097,7 @@ struct AppRuntime {
     /// The size the last frame was drawn at, as [`Self::size_bits`] has it.
     drawn: (u32, u32),
     /// The program running now, which a reload is diffed against.
-    views: Vec<ViewDecl>,
+    views: SharedViews,
     /// Where a re-read program arrives, when the app follows its project.
     reloads: Option<Reloads>,
     /// Whether a reload changed the frame since it was last asked for, with
@@ -2180,23 +2186,22 @@ impl AppRuntime {
             self.interp.set_inspect_sources(&parsed.source_map, dir);
         }
         let started = std::time::Instant::now();
-        if let Some(tree) = byard_compiler::interp::reload::apply_program(
-            &mut self.interp,
-            &self.views,
-            &parsed.views,
-        ) {
+        let views = SharedViews::from(parsed.views);
+        if let Some(tree) =
+            byard_compiler::interp::reload::apply_program(&mut self.interp, &self.views, &views)
+        {
             self.tree = tree;
         }
         // RFC-0077 §6: a tool that watches telemetry is told what changed.
         self.interp.inspect_note_reload(
             &self.views,
-            &parsed.views,
+            &views,
             byard_compiler::interp::eval::AppliedReload {
                 started,
                 deferred: false,
             },
         );
-        self.views = parsed.views;
+        self.views = views;
         self.faults.source_map = parsed.source_map;
         self.reloaded.set(true);
     }
@@ -2653,7 +2658,7 @@ mod tests {
             width_bits: Arc::new(AtomicU32::new(400.0_f32.to_bits())),
             height_bits: Arc::new(AtomicU32::new(300.0_f32.to_bits())),
             drawn: (0, 0),
-            views,
+            views: views.into(),
             reloads: Some(Arc::clone(reloads)),
             reloaded: std::cell::Cell::new(false),
             errors_told: 0,

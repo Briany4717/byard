@@ -564,12 +564,12 @@ fn static_layout_skips_capture_but_each_child_keeps_its_instance() {
         else {
             panic!("expected Row");
         };
-        assert_eq!(env_snapshot.as_slice(), []);
+        assert!(env_snapshot.is_none());
         assert!(
-            matches!(&children[0], RenderNode::Text {env_snapshot, ..} if env_snapshot.is_empty())
+            matches!(&children[0], RenderNode::Text {env_snapshot, ..} if env_snapshot.is_none())
         );
         assert!(
-            matches!(&children[1], RenderNode::Text {env_snapshot, ..} if !env_snapshot.is_empty())
+            matches!(&children[1], RenderNode::Text {env_snapshot, ..} if env_snapshot.is_some())
         );
     }
     let mut frame = byard_core::frame::RenderFrame::new();

@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::super::env::{Env, EnvSnapshot, Segments};
+use super::super::env::{Env, EnvSnapshot};
 use super::super::events::Action;
 use crate::diagnostics::Span;
 use crate::parser::ast::Expr;
@@ -66,8 +66,6 @@ pub(super) struct ActionCache {
     kept: HashMap<(usize, Span), Vec<Kept>>,
     /// How many actions have been lowered rather than handed out again.
     lowered: u64,
-    /// The binding segments the kept snapshots share.
-    segments: Segments,
     frame: u64,
 }
 
@@ -91,11 +89,9 @@ impl ActionCache {
     /// Forgets every lowering, when what they read may have changed.
     pub(super) fn clear(&mut self) {
         self.kept.clear();
-        self.segments.clear();
     }
 
-    /// Starts a frame: what was not asked for in the last ones goes, and the
-    /// segments no kept lowering shares any more with it.
+    /// Starts a frame: what was not asked for in the last ones goes.
     pub(super) fn next_frame(&mut self) {
         self.frame += 1;
         let oldest = self.frame.saturating_sub(UNUSED_FRAMES);
@@ -103,8 +99,6 @@ impl ActionCache {
             kept.retain(|k| k.used >= oldest);
             !kept.is_empty()
         });
-        self.segments
-            .retain(|(_, seg)| std::sync::Arc::strong_count(seg) > 1);
     }
 
     /// A handle to the action lowered last time from `expr` at `place` among
@@ -130,7 +124,7 @@ impl ActionCache {
         action: Action,
     ) -> Action {
         self.lowered += 1;
-        let Some(snapshot) = env.lowering_snapshot(&mut self.segments) else {
+        let Some(snapshot) = env.lowering_snapshot() else {
             return action;
         };
         let action = Rc::new(RefCell::new(action));

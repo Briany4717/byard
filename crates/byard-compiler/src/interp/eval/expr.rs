@@ -2429,7 +2429,7 @@ impl Interpreter {
         let captured = match &origin {
             super::FnOrigin::Function => {
                 self.inlining.push(name.clone());
-                Some(super::env::Captured::from([]))
+                Some(super::env::Captured::default())
             }
             super::FnOrigin::Callback(env) | super::FnOrigin::Argument(env, _) => Some(env.clone()),
             super::FnOrigin::Action { .. } => None,
@@ -2563,7 +2563,7 @@ impl Interpreter {
         let closure_frame = match origin {
             super::FnOrigin::Callback(captured) => Some(self.env.enter_closure(captured.clone())),
             super::FnOrigin::Function => {
-                Some(self.env.enter_closure(super::env::Captured::from([])))
+                Some(self.env.enter_closure(super::env::Captured::default()))
             }
             super::FnOrigin::Action { .. } | super::FnOrigin::Argument(..) => None,
         };

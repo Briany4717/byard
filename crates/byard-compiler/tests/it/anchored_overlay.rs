@@ -301,6 +301,119 @@ fn a_computed_anchor_name_resolves() {
     );
 }
 
+/// A button that has two shapes has two names, and what opens from it picks the
+/// one that is there.
+#[test]
+fn an_anchor_is_chosen_between_two_names() {
+    for (small, width) in [("true", 60.0), ("false", 120.0)] {
+        let src = format!(
+            "View Main() {{
+    let small = {small}
+    Column #[bg: 0x101010, p: 20, width: 400, height: 300] {{
+        when small {{
+            Box #[bg: 0x223344, width: 60, height: 30] as few {{}}
+        }} else {{
+            Box #[bg: 0x223344, width: 120, height: 30] as more {{}}
+        }}
+        Overlay #[modal: false] {{
+            Box #[bg: 0xAA3344, width: 80, height: 40, anchor_to: small ? few : more,
+                  anchor_edge: below, anchor_gap: 6] {{}}
+        }}
+    }}
+}}"
+        );
+        let rects = boxes(&src);
+        let anchor = find(&rects, width, 30.0);
+        let panel = find(&rects, 80.0, 40.0);
+        assert!(
+            (panel[1] - (anchor[1] + anchor[3] + 6.0)).abs() < 0.5
+                && (panel[0] - anchor[0]).abs() < 0.5,
+            "small {small}: anchor {anchor:?} panel {panel:?}"
+        );
+    }
+}
+
+/// A name given in the block of another view is the element of the first place
+/// the view puts it, seen from outside the block too.
+#[test]
+fn a_name_in_the_block_of_a_view_is_seen_outside_it() {
+    let rects = boxes(
+        "View Main() {
+    Column #[bg: 0x101010, p: 20, width: 400, height: 300] {
+        Twice() { Box #[bg: 0x223344, width: 120, height: 30] as save {} }
+        Overlay #[modal: false] {
+            Box #[bg: 0xAA3344, width: 80, height: 40, anchor_to: save,
+                  anchor_edge: below, anchor_gap: 6] {}
+        }
+    }
+}
+View Twice(content) { Column #[gap: 100] { content() content() } }",
+    );
+    let anchor = find(&rects, 120.0, 30.0);
+    let panel = find(&rects, 80.0, 40.0);
+    assert!(
+        (anchor[1] - 20.0).abs() < 0.5,
+        "the first one is found first"
+    );
+    assert!(
+        (panel[1] - (anchor[1] + anchor[3] + 6.0)).abs() < 0.5,
+        "anchor {anchor:?} panel {panel:?}"
+    );
+}
+
+/// `Save() as save` names what the view is drawn as, so what opens from a
+/// button of one's own lands beside it, whatever shape the view's body has.
+#[test]
+fn a_call_of_a_view_is_an_anchor() {
+    let views = "
+View Plain() { Box #[bg: 0x223344, width: 120, height: 30] {} }
+View Named() { Box #[bg: 0x223344, width: 120, height: 30] as mine {} }
+View Nested() { Plain() }
+View Either(yes: Bool = true) {
+    when yes { Named() } else { Plain() }
+}
+View Several() {
+    Box #[bg: 0x223344, width: 120, height: 30] {}
+    Box #[bg: 0x445566, width: 50, height: 30] {}
+}
+View Bar(content) { Row #[p: 9] { content() } }
+";
+    for call in [
+        "Plain()",
+        "Named()",
+        "Nested()",
+        "Either()",
+        "Either(yes: false)",
+        "Several()",
+    ] {
+        for (open, close) in [
+            ("Row {", "}"),
+            ("Bar() {", "}"),
+            ("Row { when true {", "} }"),
+        ] {
+            let src = format!(
+                "View Main() {{
+    Column #[bg: 0x101010, p: 20, width: 400, height: 300] {{
+        {open} {call} as save {close}
+        Overlay #[modal: false] {{
+            Box #[bg: 0xAA3344, width: 80, height: 40, anchor_to: save,
+                  anchor_edge: below, anchor_gap: 6] {{}}
+        }}
+    }}
+}}{views}"
+            );
+            let rects = boxes(&src);
+            let anchor = find(&rects, 120.0, 30.0);
+            let panel = find(&rects, 80.0, 40.0);
+            assert!(
+                (panel[1] - (anchor[1] + anchor[3] + 6.0)).abs() < 0.5
+                    && (panel[0] - anchor[0]).abs() < 0.5,
+                "{open} {call}: anchor {anchor:?} panel {panel:?}"
+            );
+        }
+    }
+}
+
 // ── `width: match(ref)`: a panel as wide as the element it hangs from ──────
 
 /// Errors reported for `src`, without asserting the frame.

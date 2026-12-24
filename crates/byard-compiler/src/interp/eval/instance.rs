@@ -100,15 +100,24 @@ enum SlotArg {
     Forward(Option<std::rc::Rc<SlotSource>>),
 }
 
+/// The name the root element of a view goes by inside it when the call is
+/// tagged `as name`. No program can write it.
+const CALLED: &str = "$called";
+
 /// `members` with `attrs` appended to every root element (RFC-0062 §4): into
 /// both branches of a root `when` and the body of a root `for`, and onto a user
 /// view called at the root as its own layout attributes. A slot placed at the
 /// root has no element to take them and is left alone. An attribute the root
 /// already wrote under the same name is replaced: the caller knows the
 /// neighbours, and the callee does not.
+///
+/// When the call is `named`, its first root element gets [`CALLED`] unless it
+/// has a name of its own, so it is declared with the ones that have one. Of a
+/// root `when`, that is the first of each branch.
 fn with_layout(
     members: &[crate::parser::ast::Member],
     attrs: &[crate::parser::ast::Attr],
+    mut named: bool,
     params: &[Param],
 ) -> Vec<crate::parser::ast::Member> {
     use crate::parser::ast::Member;
@@ -128,6 +137,9 @@ fn with_layout(
                         .is_some_and(|n| attrs.iter().any(|x| &x.name == n))
                 });
                 e.attrs.extend(attrs.iter().cloned());
+                if std::mem::take(&mut named) {
+                    e.anchor_name.get_or_insert_with(|| Symbol::intern(CALLED));
+                }
                 Member::Element(e)
             }
             Member::When {
@@ -136,13 +148,16 @@ fn with_layout(
                 then,
                 els,
                 span,
-            } => Member::When {
-                binding: binding.clone(),
-                cond: cond.clone(),
-                then: with_layout(then, attrs, params),
-                els: els.as_deref().map(|e| with_layout(e, attrs, params)),
-                span: *span,
-            },
+            } => {
+                let named = std::mem::take(&mut named);
+                Member::When {
+                    binding: binding.clone(),
+                    cond: cond.clone(),
+                    then: with_layout(then, attrs, named, params),
+                    els: els.as_deref().map(|e| with_layout(e, attrs, named, params)),
+                    span: *span,
+                }
+            }
             Member::For {
                 var,
                 index,
@@ -155,7 +170,8 @@ fn with_layout(
                 index: index.clone(),
                 iter: iter.clone(),
                 key: key.clone(),
-                body: with_layout(body, attrs, params),
+                // Each row would be the element the name is for.
+                body: with_layout(body, attrs, false, params),
                 span: *span,
             },
             other => other.clone(),
@@ -211,6 +227,7 @@ impl Interpreter {
                         inst: self.cur_inst,
                         outer: self.slot_stack.last().cloned(),
                         known_views: known_views.iter().map(|s| (*s).to_string()).collect(),
+                        placed: std::cell::Cell::new(false),
                     }))
                 }
                 None => None,
@@ -268,7 +285,8 @@ impl Interpreter {
         let known: Vec<&str> = source.known_views.iter().map(String::as_str).collect();
         // The block's `let`s are defined first, as a `when` or `for` body's
         // are, among the names of the call and gone with them.
-        let nodes = self.lower_body_members(&source.members, &known, false);
+        let first = !source.placed.replace(true);
+        let nodes = self.lower_body_members(&source.members, &known, first);
         self.slot_stack.pop();
         self.cur_inst = enclosing;
         self.env.leave_closure(frame);
@@ -615,7 +633,7 @@ impl Interpreter {
         self.register_callback(
             &params,
             &Expr::Block(Vec::new(), span),
-            super::env::Captured::from([]),
+            super::env::Captured::default(),
         )
     }
 
@@ -655,7 +673,7 @@ impl Interpreter {
                 // `on_tap: none`, given on purpose: not given (RFC-0062).
                 Expr::Ident(word, _)
                     if word.as_str() == "none"
-                        && call_site.captured(&self.env).iter().all(|(k, _)| k != word) =>
+                        && call_site.captured(&self.env).find(word).is_none() =>
                 {
                     self.env.push(param.name.clone(), Value::Unit);
                 }
@@ -685,11 +703,7 @@ impl Interpreter {
                     // The name is looked up where the call is written, not
                     // among the callee's parameters pushed so far.
                     let captured = call_site.captured(&self.env);
-                    let found = captured
-                        .iter()
-                        .rev()
-                        .find(|(k, _)| k == other)
-                        .map(|(_, v)| v.clone());
+                    let found = captured.find(other).cloned();
                     if matches!(found, Some(Value::Unit)) {
                         // Forwarded from a view that was not given one.
                         self.env.push(param.name.clone(), Value::Unit);
@@ -756,11 +770,10 @@ impl Interpreter {
     }
 
     /// Captures the instance environment for a box being lowered (RFC-0019 §2),
-    /// or an empty snapshot at the top level. Only boxes lowered *inside* a
+    /// or none at the top level. Only boxes lowered *inside* a
     /// user-view instance need one, a top-level box's event actions re-lower
-    /// against the persistent root env, exactly as before, so its snapshot stays
-    /// empty and render behaviour is unchanged.
-    pub(super) fn capture_env_snapshot(&self) -> Vec<(Symbol, Value)> {
+    /// against the persistent root env, exactly as before.
+    pub(super) fn capture_env_snapshot(&self) -> Option<super::env::Captured> {
         if self.views.is_none()
             && self.for_depth == 0
             && self.nav_depth == 0
@@ -771,9 +784,9 @@ impl Interpreter {
             // inside it is lowered later.
             && !self.state_uses.names
         {
-            Vec::new()
+            None
         } else {
-            self.env.snapshot()
+            Some(self.env.snapshot())
         }
     }
 
@@ -888,6 +901,11 @@ impl Interpreter {
         // instances, and a reload lowering the same call again gets the same one.
         let caller_inst = self.cur_inst;
         self.cur_inst = self.instances.enter(caller_inst, el.span);
+        // `Save() as save` names what the view is drawn as: its root element.
+        let tagged = el
+            .anchor_name
+            .as_ref()
+            .and_then(|name| self.declared_uid(name));
 
         // 2) Open the per-instance lexical frame (D-D): push each
         //    parameter in declaration order, a bound argument's memo, else a
@@ -992,10 +1010,10 @@ impl Interpreter {
             })
             .collect();
         let laid_out;
-        let body: &[crate::parser::ast::Member] = if layout.is_empty() {
+        let body: &[crate::parser::ast::Member] = if layout.is_empty() && tagged.is_none() {
             &callee.body
         } else {
-            laid_out = with_layout(&callee.body, &layout, &callee.params);
+            laid_out = with_layout(&callee.body, &layout, tagged.is_some(), &callee.params);
             &laid_out
         };
         // A view sees its own slots and no caller's: one with none has an
@@ -1003,7 +1021,8 @@ impl Interpreter {
         self.slot_stack.push(frame.unwrap_or_default());
         // RFC-0077 §2: the body's elements are named from this call.
         let path = self.inspect_enter_instance(self.cur_inst, caller_inst, &el.name, el.span);
-        let nodes = self.lower_scope(body, known_views);
+        self.declare_state_names(body, false, tagged);
+        let nodes = self.lower_members(body, known_views);
         self.inspect_restore(path);
         self.inspect_note_bindings(self.cur_inst, snapshot, &callee.params);
         self.slot_stack.pop();

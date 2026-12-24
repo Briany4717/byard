@@ -201,11 +201,13 @@ impl Page {
             page.key_down(dom);
         });
         self.hear(target, "keyup", |page, dom: &KeyboardEvent| {
-            if let Some(key) = input::key_name(dom) {
+            let mods = input::key_modifiers(dom);
+            let key = page.input.borrow_mut().key(dom, false, mods);
+            if let Some(key) = key {
                 page.send([input::plain(
                     EventKind::KeyUp,
                     Some(InputPayload::Key(key)),
-                    input::key_modifiers(dom),
+                    mods,
                 )]);
             }
         });
@@ -294,10 +296,10 @@ impl Page {
         if dom.is_composing() || dom.key_code() == 229 {
             return;
         }
-        let Some(key) = input::key_name(dom) else {
+        let mods = input::key_modifiers(dom);
+        let Some(key) = self.input.borrow_mut().key(dom, true, mods) else {
             return;
         };
-        let mods = input::key_modifiers(dom);
         let plain = !(mods.ctrl || mods.alt || mods.meta);
         // Past the last stop the focus goes on to the rest of the page: a
         // program one cannot leave with the keyboard is a trap.

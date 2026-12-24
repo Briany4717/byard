@@ -1,6 +1,6 @@
 //! Frames drawn into native views' persistent textures (RFC-0077 §7).
 //!
-//! A view that shows another program's picture, as Glowjar's preview canvas
+//! A view that shows another program's picture, as Iris's preview canvas
 //! shows a preview of a view, hands the engine that program's
 //! [`RenderFrame`] with [`RenderCtx::draw_frame`](crate::render::RenderCtx::draw_frame).
 //! The encoder draws it here, before the window's own frame: each texture

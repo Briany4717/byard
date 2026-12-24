@@ -44,17 +44,18 @@ pub struct GroupCompositor {
     /// centres. An unrotated one is read texel for texel and never filtered.
     sampler: wgpu::Sampler,
     target: Option<Target>,
+    /// Whether a frame asked for the target since the last trim.
+    used: bool,
 }
 
 /// The offscreen colour and depth the group's primitives are drawn into.
 struct Target {
     size: (u32, u32),
     color_view: wgpu::TextureView,
-    depth_view: wgpu::TextureView,
+    depth: super::DepthTarget,
     bind_group: wgpu::BindGroup,
-    // Held so the views stay valid; never read directly.
+    // Held so the view stays valid; never read directly.
     _color: crate::gpu::Tracked<wgpu::Texture>,
-    _depth: crate::gpu::Tracked<wgpu::Texture>,
 }
 
 impl GroupCompositor {
@@ -168,6 +169,7 @@ impl GroupCompositor {
             layout,
             sampler,
             target: None,
+            used: false,
         })
     }
 
@@ -177,9 +179,19 @@ impl GroupCompositor {
         self.target = None;
     }
 
+    /// Drops the target when no frame has had a group since the last trim: it
+    /// is a colour and a depth buffer the size of the frame, for a fade that is
+    /// over.
+    pub fn trim(&mut self) {
+        if !std::mem::take(&mut self.used) {
+            self.target = None;
+        }
+    }
+
     /// Makes sure a target of `size` exists, allocating it on the first frame
     /// with a group and again only when the frame changes size.
     pub fn ensure(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) {
+        self.used = true;
         if self.target.as_ref().is_some_and(|t| t.size == size) {
             return;
         }
@@ -203,22 +215,13 @@ impl GroupCompositor {
                 view_formats: &[],
             },
         );
-        let depth = crate::gpu::Tracked::texture(
+        let depth = super::DepthTarget::new(
             device,
             crate::gpu::Kind::Layers,
-            &wgpu::TextureDescriptor {
-                label: Some("ByardCore - Group Depth"),
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: super::DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            },
+            size,
+            device.adapter_info().transient_saves_memory,
         );
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
-        let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ByardCore - Group Bind Group"),
             layout: &self.layout,
@@ -236,10 +239,9 @@ impl GroupCompositor {
         self.target = Some(Target {
             size,
             color_view,
-            depth_view,
+            depth,
             bind_group,
             _color: color,
-            _depth: depth,
         });
     }
 
@@ -247,7 +249,7 @@ impl GroupCompositor {
     /// has run.
     #[must_use]
     pub fn views(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
-        self.target.as_ref().map(|t| (&t.color_view, &t.depth_view))
+        self.target.as_ref().map(|t| (&t.color_view, &t.depth.view))
     }
 
     /// Whether a target is currently allocated. Read by the fast-path

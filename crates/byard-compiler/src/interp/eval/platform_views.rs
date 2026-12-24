@@ -38,7 +38,7 @@ pub(super) struct PendingTextureView {
     pub(super) has_transform: bool,
     pub(super) has_shaped_clip: bool,
     pub(super) start_mark: byard_core::frame::LayerMark,
-    pub(super) depth: f32,
+    pub(super) place: byard_core::frame::ReservedTexture,
     pub(super) texture: byard_core::render::PlatformTexture,
 }
 
@@ -596,7 +596,7 @@ impl Interpreter {
             } else {
                 Vec::new()
             };
-            let depth = frame.reserve_depth();
+            let place = frame.reserve_platform_texture();
             let start_mark = frame.current_layer_mark();
             let active_clip_shape = frame.current_clip_shape();
             self.platform_mut()
@@ -617,7 +617,7 @@ impl Interpreter {
                     has_transform,
                     has_shaped_clip,
                     start_mark,
-                    depth,
+                    place,
                     texture,
                 });
         } else {
@@ -857,9 +857,8 @@ impl Interpreter {
                         ptv.drawn.height,
                     ]);
                     let drew = ptv.shown
-                        && frame.insert_platform_texture_at(
-                            ptv.start_mark.native as usize,
-                            ptv.depth,
+                        && frame.fill_platform_texture(
+                            ptv.place,
                             ptv.active_clip_shape,
                             ptv.view_id,
                             &ptv.texture,

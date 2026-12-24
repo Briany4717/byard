@@ -392,7 +392,7 @@ mod tests {
     fn every_example_and_guide_sample_colours_the_same_by_line() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
-        let mut dirs = vec![root.join("examples"), root.join("crates/glowjar/src")];
+        let mut dirs = vec![root.join("examples"), root.join("crates/iris/src")];
         while let Some(dir) = dirs.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;

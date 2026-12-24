@@ -20,7 +20,7 @@ use super::scroll::{
 use super::states::{resolve_state_attrs, viewport_holds};
 use super::wiring::NativeTarget;
 use super::{Interpreter, RenderNode, access};
-use crate::interp::env::Value;
+use crate::interp::env::{Captured, Value};
 use crate::parser::ast::{Attr, AttrKind, Expr, StyleStateKind};
 use crate::symbol::Symbol;
 use byard_core::access::AccessRole;
@@ -367,9 +367,7 @@ impl Interpreter {
                 // The scope the run was written in: a `size:` or `color:` that
                 // reads a view parameter resolves against it (empty: no-op).
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 if let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node) {
                     // RFC-0016: overlay any active `on <state>` block against the
                     // live engine mask before reading paint properties. RFC-0024:
@@ -638,9 +636,7 @@ impl Interpreter {
                 // or any param reference in `attrs`) resolve against the scope
                 // this box was instantiated in. Empty at the top level (no-op).
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 // A `?:` between keywords is read now that the scope is back.
                 let attrs = self.pick_keywords(std::borrow::Cow::Borrowed(attrs.as_slice()));
                 let attrs: &[Attr] = &attrs;
@@ -835,12 +831,17 @@ impl Interpreter {
                     // with it. Scale and translate stay per primitive, where
                     // text is already shaped at its scaled size, so a rotated
                     // label is as sharp as an upright one of the same size.
+                    //
+                    // A box that draws nothing of its own round one element has
+                    // nothing to overlap either: the opacity goes down to that
+                    // element, which decides for itself.
                     let rotated = transform.rotate.abs() > f32::EPSILON;
+                    let only_carries = draws_one_element(name.as_str(), paint_attrs, children);
                     let pivot = [
                         transform.origin[0] + transform.translate[0],
                         transform.origin[1] + transform.translate[1],
                     ];
-                    grouped = ((opacity - 1.0).abs() > f32::EPSILON || rotated)
+                    grouped = ((opacity - 1.0).abs() > f32::EPSILON && !only_carries || rotated)
                         && !children.is_empty()
                         && frame.begin_group_rotated(
                             opacity,
@@ -1965,9 +1966,7 @@ impl Interpreter {
                 ..
             } => {
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 if let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node) {
                     // RFC-0016: overlay active `on <state>` blocks before reading
                     // paint properties (fit/radius/opacity). RFC-0024: fold in the
@@ -2086,7 +2085,7 @@ impl Interpreter {
                     name,
                     attrs,
                     state_blocks,
-                    env_snapshot,
+                    env_snapshot.as_ref(),
                     *slot,
                     parent_rect,
                     scroll_shift,
@@ -2126,9 +2125,7 @@ impl Interpreter {
                     // RFC-0019 §2: prop expressions resolve against the scope
                     // the element was written in.
                     let env_base = self.env.len();
-                    for (k, v) in env_snapshot {
-                        self.env.push(k.clone(), v.clone());
-                    }
+                    self.env.restore(env_snapshot.as_ref());
                     self.apply_native_props(name.as_str(), *slot, paint_attrs);
                     let view_rect = crate::interp::intrinsics::Rect::new(
                         rect.x,
@@ -2265,9 +2262,7 @@ impl Interpreter {
                         || action.is_some();
                     if has_events {
                         let env_base = self.env.len();
-                        for (k, v) in env_snapshot {
-                            self.env.push(k.clone(), v.clone());
-                        }
+                        self.env.restore(env_snapshot.as_ref());
                         self.register_event_attrs(
                             attrs,
                             hit_rect,
@@ -2297,9 +2292,7 @@ impl Interpreter {
                 ..
             } => {
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 if let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node) {
                     if self.access.on {
                         let elem = self.atlas.node_index(atlas_node);
@@ -2349,8 +2342,18 @@ impl Interpreter {
                         };
                     let rgb = [base_rgb[0], base_rgb[1], base_rgb[2], alpha];
 
+                    // It goes where its ancestors' transform puts it, as a
+                    // picture does: a menu is moved to its anchor, and a card
+                    // that slides takes its icons along. A rotation is its
+                    // group's, which turns the whole picture.
+                    let at = inherited_transform.apply_point([rect.x, rect.y]);
                     frame.push_vector(byard_core::frame::VectorInstance::new(
-                        byard_core::frame::Rect::new(rect.x, rect.y, rect.width, rect.height),
+                        byard_core::frame::Rect::new(
+                            at[0],
+                            at[1],
+                            rect.width * inherited_transform.scale[0],
+                            rect.height * inherited_transform.scale[1],
+                        ),
                         uv_rect,
                         rgb,
                         px_range,
@@ -2414,9 +2417,7 @@ impl Interpreter {
                     // parameter expressions and event actions resolve against
                     // the scope the canvas was instantiated in.
                     let env_base = self.env.len();
-                    for (k, v) in env_snapshot {
-                        self.env.push(k.clone(), v.clone());
-                    }
+                    self.env.restore(env_snapshot.as_ref());
 
                     let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
                     let canvas_rect = crate::interp::intrinsics::Rect::new(
@@ -2900,7 +2901,7 @@ impl Interpreter {
         name: &Symbol,
         attrs: &[Attr],
         state_blocks: &[crate::parser::ast::StateBlock],
-        env_snapshot: &[(Symbol, Value)],
+        env_snapshot: Option<&Captured>,
         slot: usize,
         parent_rect: crate::interp::intrinsics::Rect,
         scroll_shift: (f32, f32),
@@ -2924,9 +2925,7 @@ impl Interpreter {
             });
         let paint_attrs = paint_attrs.as_ref();
         let env_base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot);
         self.apply_platform_props(name.as_str(), slot, paint_attrs);
         let view_rect =
             crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
@@ -2997,6 +2996,22 @@ impl Interpreter {
         }
         self.env.truncate(env_base);
     }
+}
+
+/// Whether a box named `name` draws nothing but the one element inside it.
+fn draws_one_element(name: &str, attrs: &[Attr], children: &[RenderNode]) -> bool {
+    matches!(name, "Box" | "Row" | "Column" | "Stack" | "ZStack")
+        && matches!(
+            children,
+            [RenderNode::Box { .. }
+                | RenderNode::Text { .. }
+                | RenderNode::Image { .. }
+                | RenderNode::Vector { .. }
+                | RenderNode::Canvas { .. }]
+        )
+        && !attrs
+            .iter()
+            .any(|a| crate::interp::intrinsics::draws_itself(a.name.as_str()))
 }
 
 /// The name a painted node is warned about under (RFC-0069 §6), or `None` for

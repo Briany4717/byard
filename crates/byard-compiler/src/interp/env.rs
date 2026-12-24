@@ -1,8 +1,9 @@
 //! Per-`View` binding environment and `inject` resolution (RFC-0002 §"Dev-mode
 //! interpreter, values").
 //!
-//! [`Env`] is a flat `Vec<(Symbol, Value)>` walked in **reverse** so shadowing
-//! is free. It is allocated once per `View` instance and never truncated until
+//! [`Env`] is a flat list of bindings walked in **reverse** so shadowing is
+//! free. What was in sight at a place is kept as a [`Scope`], shared by all that
+//! was written there, and put back as one entry. It is allocated once per `View` instance and never truncated until
 //! the View's `ViewArena` drops, nothing below the `View` level introduces a
 //! scope (nested elements share the View's single `Env`), so a binding pushed
 //! while evaluating one element stays visible to the next.
@@ -12,7 +13,11 @@
 //! ambient value provided for `T`, or [`CompileError::UnresolvedInject`] if no
 //! ancestor provides one.
 
+use std::cell::RefCell;
 use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use smallvec::SmallVec;
 
 use super::reactive::ScopeId;
 use crate::diagnostics::{CompileError, Span};
@@ -189,80 +194,184 @@ impl Value {
 /// constructed (and outlives) the descendants that look up through it.
 #[derive(Debug, Default)]
 pub struct Env<'p> {
-    /// Ordinary bindings (`var`/`let`/`fn`/params), in push order; shadowing is
-    /// resolved by reverse scan.
-    bindings: Vec<(Symbol, Value)>,
+    /// Ordinary bindings (`var`/`let`/`fn`/params) and the scopes put back, in
+    /// push order; shadowing is resolved by reverse scan.
+    entries: Vec<Entry>,
     /// Ambient values provided to descendants, keyed by their type name, the
     /// provider side of `inject` (React-Context).
     ambient: Vec<(Symbol, Value)>,
     /// The enclosing View's environment, if any.
     parent: Option<&'p Env<'p>>,
     /// The bindings a callback body was written among, searched after
-    /// `bindings` while the body is being lowered (see [`Env::enter_closure`]).
+    /// `entries` while the body is being lowered (see [`Env::enter_closure`]).
     base: Option<Captured>,
+    /// The scopes taken here that still hold, the longest last: what is taken
+    /// again at the same place is the same one.
+    taken: RefCell<Vec<Taken>>,
 }
 
-/// The bindings visible where a callback was written, shared by every
-/// invocation of it.
-pub type Captured = std::sync::Arc<[(Symbol, Value)]>;
+/// The bindings visible at one place, kept once however many elements,
+/// callbacks and kept actions were written there: what was bound last, what
+/// the scope around it holds, and what is found in neither.
+#[derive(Debug, Default)]
+pub struct Scope {
+    own: Box<[(Symbol, Value)]>,
+    under: Option<Captured>,
+    /// What was in sight beneath the scope last put back and is not part of
+    /// it: a name bound after that scope was taken.
+    beyond: Option<Captured>,
+}
+
+/// A [`Scope`] and a share in it.
+pub type Captured = Arc<Scope>;
+
+/// Fewer bindings than this are copied into the scope made over them rather
+/// than linked to, so a run of small additions does not become a long chain.
+const LINK_MIN: usize = 8;
+
+impl Scope {
+    /// A scope that adds `own` to `under`.
+    #[must_use]
+    pub fn over(under: Captured, own: Box<[(Symbol, Value)]>) -> Self {
+        Self {
+            own,
+            under: Some(under),
+            beyond: None,
+        }
+    }
+
+    /// What `name` is bound to, by the last binding of it.
+    #[must_use]
+    pub fn find(&self, name: &Symbol) -> Option<&Value> {
+        self.newest().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+
+    /// Its bindings, the last bound first.
+    fn newest(&self) -> Newest<'_> {
+        Newest {
+            own: self.own.iter().rev(),
+            next: self.under.as_deref(),
+            later: SmallVec::from_iter(self.beyond.as_deref()),
+        }
+    }
+
+    /// Whether `scope` is part of this one.
+    fn has(&self, scope: &Self) -> bool {
+        std::ptr::eq(self, scope)
+            || [&self.under, &self.beyond]
+                .into_iter()
+                .flatten()
+                .any(|s| s.has(scope))
+    }
+
+    /// Whether both hold the same bindings, made up in the same way.
+    fn made_like(&self, other: &Self) -> bool {
+        let same = |a: &Option<Captured>, b: &Option<Captured>| match (a, b) {
+            (Some(a), Some(b)) => a.made_like(b),
+            (None, None) => true,
+            _ => false,
+        };
+        std::ptr::eq(self, other)
+            || self.own == other.own
+                && same(&self.under, &other.under)
+                && same(&self.beyond, &other.beyond)
+    }
+}
+
+/// Whether both hold the same bindings in the same order, however they are
+/// made up. Two shares in one scope are equal at a glance.
+impl PartialEq for Scope {
+    fn eq(&self, other: &Self) -> bool {
+        self.made_like(other) || self.newest().eq(other.newest())
+    }
+}
+
+/// The bindings of a [`Scope`] and of all it stands on, the last bound first.
+struct Newest<'a> {
+    own: std::iter::Rev<std::slice::Iter<'a, (Symbol, Value)>>,
+    next: Option<&'a Scope>,
+    later: SmallVec<[&'a Scope; 4]>,
+}
+
+impl<'a> Iterator for Newest<'a> {
+    type Item = &'a (Symbol, Value);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(binding) = self.own.next() {
+                return Some(binding);
+            }
+            let scope = self.next.take().or_else(|| self.later.pop())?;
+            self.own = scope.own.iter().rev();
+            self.next = scope.under.as_deref();
+            self.later.extend(scope.beyond.as_deref());
+        }
+    }
+}
+
+/// One thing an [`Env`] holds, in the order it was put there.
+#[derive(Debug)]
+enum Entry {
+    /// A name bound to a value.
+    One((Symbol, Value)),
+    /// Everything that was in sight where an element was written.
+    All(Captured),
+}
 
 /// Everything a lowering could find in an [`Env`]: two environments with
 /// equal snapshots lower the same expression to the same closures.
-///
-/// The bindings are kept as segments shared with other snapshots: the
-/// handlers of a screen are lowered among the same bindings, nested a block
-/// or a `for` row deeper or shallower, so most of what one snapshot holds,
-/// the next one holds too.
 #[derive(Debug)]
 pub struct EnvSnapshot {
-    segments: Vec<Captured>,
+    scope: Captured,
     ambient: Vec<(Symbol, Value)>,
-    base: Option<Captured>,
 }
 
-/// Binding segments shared by snapshots, each with the place in the
-/// bindings it starts at.
-pub type Segments = Vec<(usize, Captured)>;
-
-/// The fewest bindings a segment is split off for; a shorter match is not
-/// worth a segment of its own.
-const SHARED_SEGMENT_MIN: usize = 16;
+/// A scope taken while the environment held `len` entries, and where the
+/// ones of its own start.
+#[derive(Debug)]
+struct Taken {
+    start: usize,
+    len: usize,
+    scope: Captured,
+}
 
 /// What [`Env::enter_closure`] set aside, to be handed back to
 /// [`Env::leave_closure`].
 #[derive(Debug)]
 pub struct ClosureFrame {
-    bindings: Vec<(Symbol, Value)>,
+    entries: Vec<Entry>,
     base: Option<Captured>,
+    taken: Vec<Taken>,
 }
 
 impl<'p> Env<'p> {
     /// Creates a root environment with no parent.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            bindings: Vec::new(),
-            ambient: Vec::new(),
-            parent: None,
-            base: None,
-        }
+        Self::default()
     }
 
     /// Creates a child environment linked to `parent` for `inject` resolution.
     #[must_use]
     pub fn child(parent: &'p Env<'p>) -> Self {
         Self {
-            bindings: Vec::new(),
-            ambient: Vec::new(),
             parent: Some(parent),
-            base: None,
+            ..Self::default()
         }
     }
 
     /// Pushes a binding. Re-pushing a name shadows the previous one (the later
     /// push wins on lookup); the environment is never truncated below a View.
     pub fn push(&mut self, name: Symbol, value: Value) {
-        self.bindings.push((name, value));
+        self.entries.push(Entry::One((name, value)));
+    }
+
+    /// Puts back everything that was in sight where `scope` was taken, until
+    /// the environment is truncated below it. `None` leaves it as it is.
+    pub fn restore(&mut self, scope: Option<&Captured>) {
+        if let Some(scope) = scope {
+            self.entries.push(Entry::All(Arc::clone(scope)));
+        }
     }
 
     /// Looks up `name` in this View's bindings, most-recent first (shadowing).
@@ -270,12 +379,35 @@ impl<'p> Env<'p> {
     /// boundaries (RFC-0003 §6: no shared mutable state across Views).
     #[must_use]
     pub fn lookup(&self, name: &Symbol) -> Option<&Value> {
-        self.bindings
+        for entry in self.entries.iter().rev() {
+            match entry {
+                Entry::One((k, v)) if k == name => return Some(v),
+                Entry::One(_) => {}
+                Entry::All(scope) => {
+                    if let Some(v) = scope.find(name) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        self.base.as_ref()?.find(name)
+    }
+
+    /// The names in sight, the last bound first.
+    pub fn names(&self) -> impl Iterator<Item = &Symbol> {
+        let base = self.base.as_deref().map(Scope::newest);
+        self.entries
             .iter()
             .rev()
-            .chain(self.base.iter().flat_map(|b| b.iter().rev()))
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v)
+            .flat_map(|entry| {
+                let (one, all) = match entry {
+                    Entry::One(binding) => (Some(binding), None),
+                    Entry::All(scope) => (None, Some(scope.newest())),
+                };
+                one.into_iter().chain(all.into_iter().flatten())
+            })
+            .chain(base.into_iter().flatten())
+            .map(|(name, _)| name)
     }
 
     /// Makes `base` the only bindings in sight, until [`Env::leave_closure`]:
@@ -284,15 +416,17 @@ impl<'p> Env<'p> {
     /// left alone, `inject` is not a name.
     pub fn enter_closure(&mut self, base: Captured) -> ClosureFrame {
         ClosureFrame {
-            bindings: std::mem::take(&mut self.bindings),
+            entries: std::mem::take(&mut self.entries),
             base: self.base.replace(base),
+            taken: std::mem::take(self.taken.get_mut()),
         }
     }
 
     /// Puts back what [`Env::enter_closure`] set aside.
     pub fn leave_closure(&mut self, frame: ClosureFrame) {
-        self.bindings = frame.bindings;
+        self.entries = frame.entries;
         self.base = frame.base;
+        *self.taken.get_mut() = frame.taken;
     }
 
     /// The first `len` of this environment's own bindings, as a callback
@@ -300,12 +434,60 @@ impl<'p> Env<'p> {
     /// parameters pushed after it).
     #[must_use]
     pub fn capture(&self, len: usize) -> Captured {
-        self.base
+        self.take(len.min(self.entries.len()), &mut self.taken.borrow_mut())
+    }
+
+    fn take(&self, len: usize, taken: &mut Vec<Taken>) -> Captured {
+        let known = |taken: &[Taken]| taken.partition_point(|t| t.len <= len);
+        let last = taken[..known(taken)].last();
+        if let Some(t) = last.filter(|t| t.len == len) {
+            return Arc::clone(&t.scope);
+        }
+        let put_back = self.entries[..len]
             .iter()
-            .flat_map(|b| b.iter())
-            .chain(self.bindings[..len.min(self.bindings.len())].iter())
-            .cloned()
-            .collect()
+            .enumerate()
+            .rev()
+            .find_map(|(at, entry)| match entry {
+                Entry::All(scope) => Some((at, scope)),
+                Entry::One(_) => None,
+            });
+        let from = put_back.map_or(0, |(at, _)| at + 1);
+        let (start, under, beyond) = match (last, put_back) {
+            (Some(t), _) if t.len > from && t.len - t.start >= LINK_MIN => {
+                (t.len, Some(Arc::clone(&t.scope)), None)
+            }
+            (Some(t), _) if t.len > from => (
+                t.start,
+                t.scope.under.as_ref().map(Arc::clone),
+                t.scope.beyond.as_ref().map(Arc::clone),
+            ),
+            (_, Some((at, scope))) => {
+                let beneath = self.take(at, taken);
+                let beyond = (!scope.has(&beneath)).then_some(beneath);
+                (from, Some(Arc::clone(scope)), beyond)
+            }
+            _ => (from, self.base.as_ref().map(Arc::clone), None),
+        };
+        let own: Box<[_]> = self.entries[start..len]
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::One((name, value)) => Some((name.clone(), value.clone())),
+                Entry::All(_) => None,
+            })
+            .collect();
+        let scope = match under {
+            Some(under) if own.is_empty() && beyond.is_none() => under,
+            under => Arc::new(Scope { own, under, beyond }),
+        };
+        taken.insert(
+            known(taken),
+            Taken {
+                start,
+                len,
+                scope: Arc::clone(&scope),
+            },
+        );
+        scope
     }
 
     /// Provides an ambient `ty` value to descendant Views (the provider side of
@@ -350,120 +532,66 @@ impl<'p> Env<'p> {
 
     /// What a lowering could find here, or `None` when this environment
     /// reaches into a parent's, which a snapshot does not follow.
-    ///
-    /// The bindings are taken from the front, a segment of `shared` at a
-    /// time: the longest one that starts at this place and matches them
-    /// whole. When one matches only part of the way, that part becomes a
-    /// segment of its own, and what follows a new one.
     #[must_use]
-    pub fn lowering_snapshot(&self, shared: &mut Segments) -> Option<EnvSnapshot> {
+    pub fn lowering_snapshot(&self) -> Option<EnvSnapshot> {
         if self.parent.is_some() {
             return None;
         }
-        let mut segments = Vec::new();
-        let mut at = 0;
-        while at < self.bindings.len() {
-            let rest = &self.bindings[at..];
-            let common = |seg: &Captured| seg.iter().zip(rest).take_while(|(a, b)| a == b).count();
-            let here = shared
-                .iter()
-                .filter(|(start, _)| *start == at)
-                .map(|(_, seg)| seg);
-            let (mut whole, mut part): (Option<&Captured>, usize) = (None, 0);
-            for seg in here {
-                let matched = common(seg);
-                if matched == seg.len() && whole.is_none_or(|w| w.len() < seg.len()) {
-                    whole = Some(seg);
-                }
-                part = part.max(matched);
-            }
-            let segment = if let Some(seg) = whole {
-                std::sync::Arc::clone(seg)
-            } else {
-                let len = if part >= SHARED_SEGMENT_MIN {
-                    part
-                } else {
-                    rest.len()
-                };
-                let made: Captured = rest[..len].iter().cloned().collect();
-                shared.push((at, std::sync::Arc::clone(&made)));
-                made
-            };
-            at += segment.len();
-            segments.push(segment);
-        }
         Some(EnvSnapshot {
-            segments,
+            scope: self.snapshot(),
             ambient: self.ambient.clone(),
-            base: self.base.clone(),
         })
     }
 
     /// Whether a lowering here would find exactly what `snapshot` holds.
-    ///
-    /// The newest bindings are compared first: a `for` row or an inlined
-    /// parameter is pushed last, and it is what differs most often.
     #[must_use]
     pub fn lowers_like(&self, snapshot: &EnvSnapshot) -> bool {
-        let len: usize = snapshot.segments.iter().map(|seg| seg.len()).sum();
-        let held = snapshot
-            .segments
-            .iter()
-            .rev()
-            .flat_map(|seg| seg.iter().rev());
         self.parent.is_none()
-            && self.bindings.len() == len
-            && self.bindings.iter().rev().eq(held)
+            && *self.snapshot() == *snapshot.scope
             && self.ambient == snapshot.ambient
-            && match (&self.base, &snapshot.base) {
-                (None, None) => true,
-                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
-                _ => false,
-            }
     }
 
-    /// The number of bindings currently in this environment (not counting
-    /// ancestors).
+    /// The number of entries currently in this environment (not counting
+    /// ancestors): its bindings, and one for each scope put back.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.bindings.len()
+        self.entries.len()
     }
 
     /// The bindings pushed since the environment held `len` of its own, in
     /// the order they were pushed.
-    #[must_use]
-    pub fn since(&self, len: usize) -> &[(Symbol, Value)] {
-        self.bindings.get(len..).unwrap_or(&[])
+    pub fn since(&self, len: usize) -> impl Iterator<Item = &(Symbol, Value)> {
+        self.entries.iter().skip(len).filter_map(|e| match e {
+            Entry::One(binding) => Some(binding),
+            Entry::All(_) => None,
+        })
     }
 
     /// Whether this environment has no bindings of its own.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty()
+        self.entries.is_empty()
     }
 
     /// Truncates the binding list to `len`, discarding any bindings pushed
     /// after that snapshot. Used by `for`-loop lowering to restore scope
     /// boundaries.
     pub fn truncate(&mut self, len: usize) {
-        self.bindings.truncate(len);
+        self.entries.truncate(len);
+        let taken = self.taken.get_mut();
+        let kept = taken.partition_point(|t| t.len <= len);
+        taken.truncate(kept);
     }
 
-    /// A cheap clone of this environment's own bindings (not ancestors), the
-    /// `EnvSnapshot` of RFC-0019 §2. Every [`Value`] is an id (`SignalId`/
-    /// `ScopeId`/`AstId`) or a small scalar, so the clone is shallow and `Send`.
+    /// Everything in sight here, the `EnvSnapshot` of RFC-0019 §2: taken again
+    /// with nothing bound since, it is the same scope and copies nothing.
     /// A user-view instance captures this at lower time and restores it during
     /// render, so an event action lowered inside the instance body (a forwarded
     /// callback, or any param reference) resolves against the bindings that were
     /// live at instantiation, not the truncated post-instantiation env.
     #[must_use]
-    pub fn snapshot(&self) -> Vec<(Symbol, Value)> {
-        self.base
-            .iter()
-            .flat_map(|b| b.iter())
-            .chain(self.bindings.iter())
-            .cloned()
-            .collect()
+    pub fn snapshot(&self) -> Captured {
+        self.capture(self.entries.len())
     }
 }
 
@@ -537,6 +665,108 @@ mod tests {
             err,
             CompileError::UnresolvedInject { ref name, .. } if name == "Missing"
         ));
+    }
+
+    /// The values `name` was bound to in `scope`, the last first.
+    fn seen(scope: &Scope, names: &[&str]) -> Vec<Option<Value>> {
+        names.iter().map(|n| scope.find(&sym(n)).cloned()).collect()
+    }
+
+    #[test]
+    fn elements_written_at_one_place_share_one_scope() {
+        let mut env = Env::new();
+        for i in 0..12 {
+            env.push(sym(&format!("v{i}")), Value::Int(i));
+        }
+        let first = env.snapshot();
+        assert!(Arc::ptr_eq(&first, &env.snapshot()));
+
+        // What is bound next stands on it, and it is the same one after.
+        let base = env.len();
+        env.push(sym("row"), Value::Int(1));
+        let row = env.snapshot();
+        assert!(row.has(&first));
+        assert_eq!(row.own.len(), 1);
+        env.truncate(base);
+        assert!(Arc::ptr_eq(&first, &env.snapshot()));
+        env.push(sym("row"), Value::Int(2));
+        assert_ne!(*env.snapshot(), *row);
+        assert_eq!(
+            seen(&row, &["row", "v3"]),
+            [Some(Value::Int(1)), Some(Value::Int(3))]
+        );
+    }
+
+    #[test]
+    fn a_scope_put_back_is_found_before_what_is_beneath_it() {
+        let mut env = Env::new();
+        env.push(sym("x"), Value::Int(1));
+        env.push(sym("y"), Value::Int(2));
+        let there = env.snapshot();
+        let mut other = Env::new();
+        other.push(sym("x"), Value::Int(9));
+        other.push(sym("later"), Value::Int(3));
+        let base = other.len();
+        other.restore(Some(&there));
+        assert_eq!(other.lookup(&sym("x")), Some(&Value::Int(1)));
+        assert_eq!(other.lookup(&sym("later")), Some(&Value::Int(3)));
+
+        // A callback written there keeps both, in the same order.
+        other.push(sym("y"), Value::Int(5));
+        let captured = other.snapshot();
+        assert_eq!(
+            seen(&captured, &["x", "y", "later", "none"]),
+            [
+                Some(Value::Int(1)),
+                Some(Value::Int(5)),
+                Some(Value::Int(3)),
+                None
+            ]
+        );
+        let names: Vec<&str> = other.names().map(Symbol::as_str).collect();
+        assert_eq!(names, ["y", "y", "x", "later", "x"]);
+        other.truncate(base);
+        assert_eq!(other.lookup(&sym("x")), Some(&Value::Int(9)));
+        assert_eq!(other.lookup(&sym("y")), None);
+        other.restore(None);
+        assert_eq!(other.len(), base);
+    }
+
+    #[test]
+    fn scopes_with_the_same_bindings_are_equal_however_they_are_made_up() {
+        let mut whole = Env::new();
+        let mut parts = Env::new();
+        for i in 0..20 {
+            whole.push(sym(&format!("v{i}")), Value::Int(i));
+            parts.push(sym(&format!("v{i}")), Value::Int(i));
+            let _ = parts.snapshot();
+        }
+        assert_eq!(*whole.snapshot(), *parts.snapshot());
+        let kept = whole.lowering_snapshot().unwrap();
+        assert!(parts.lowers_like(&kept));
+        parts.push(sym("more"), Value::Unit);
+        assert!(!parts.lowers_like(&kept));
+    }
+
+    #[test]
+    fn a_closure_keeps_its_own_scopes_apart() {
+        let mut env = Env::new();
+        env.push(sym("a"), Value::Int(1));
+        let outside = env.snapshot();
+        let written = Arc::new(Scope {
+            own: Box::new([(sym("b"), Value::Int(2))]),
+            ..Scope::default()
+        });
+        let frame = env.enter_closure(Arc::clone(&written));
+        assert_eq!(env.lookup(&sym("a")), None);
+        assert!(Arc::ptr_eq(&env.snapshot(), &written));
+        env.push(sym("c"), Value::Int(3));
+        assert_eq!(
+            seen(&env.snapshot(), &["a", "b", "c"]),
+            [None, Some(Value::Int(2)), Some(Value::Int(3))]
+        );
+        env.leave_closure(frame);
+        assert!(Arc::ptr_eq(&env.snapshot(), &outside));
     }
 
     #[test]

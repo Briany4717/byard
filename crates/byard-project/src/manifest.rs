@@ -3519,6 +3519,10 @@ mod tests {
             lints_of("[lints]\nunused-variable = \"allow\"\nunused-view = \"warn\"\n"),
             Ok(vec!["UnusedVariable".to_string()])
         );
+        assert_eq!(
+            lints_of("[lints]\nshadowed-shortcut = \"allow\"\n"),
+            Ok(vec!["ShortcutShadowedByTextEditing".to_string()])
+        );
         let err = lints_of("[lints]\nunused-varible = \"allow\"\n").expect_err("a typo");
         assert!(err.contains("did you mean `unused-variable`"), "{err}");
         let err = lints_of("[lints]\nunused-view = \"deny\"\n").expect_err("not a level");

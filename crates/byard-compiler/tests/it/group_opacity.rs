@@ -61,8 +61,8 @@ fn a_translucent_card_with_children_is_one_group_drawn_opaque_inside() {
     }
 }
 
-/// The group's opacity is the *effective* one: a translucent ancestor that is
-/// not itself a group still counts.
+/// A box that only fades the one element inside it opens no group: that
+/// element is faded by both, as the one picture it is.
 #[test]
 fn the_group_carries_the_effective_opacity() {
     let frame = frame_of(
@@ -72,10 +72,33 @@ fn the_group_carries_the_effective_opacity() {
             }
         } } }",
     );
-    // The outer box has a child, so it opens the group at 0.5; the inner one
-    // is inside it and falls back, drawing at its own relative 0.5.
     assert_eq!(frame.groups().len(), 1);
-    assert!((frame.groups()[0].opacity - 0.5).abs() < 1e-6);
+    assert!((frame.groups()[0].opacity - 0.25).abs() < 1e-6);
+}
+
+/// A faded icon in a box of its own is a leaf, so it needs no picture the size
+/// of the window. One on a background, or two, still do.
+#[test]
+fn a_box_with_nothing_of_its_own_round_one_element_opens_no_group() {
+    let groups = |attrs: &str, inside: &str| {
+        let frame = frame_of(&format!(
+            "View Main() {{ Column {{ Box #[opacity: 0.5, width: 40, height: 40{attrs}] {{
+                {inside}
+            }} }} }}"
+        ));
+        frame.groups().len()
+    };
+    let one = "Box #[width: 20, height: 20, bg: 0xFF0000] {}";
+    assert_eq!(groups("", one), 0);
+    assert_eq!(groups(", radius: 8", "Text(\"a\")"), 0);
+    assert_eq!(groups(", bg: 0x00FF00", one), 1);
+    assert_eq!(groups(", border: 0x00FF00", one), 1);
+    assert_eq!(groups("", &format!("{one} {one}")), 1);
+
+    let frame = frame_of(&format!(
+        "View Main() {{ Column {{ Box #[opacity: 0.5] {{ {one} }} }} }}"
+    ));
+    assert!(alphas(&frame).iter().any(|a| (a - 0.5).abs() < 1e-6));
 }
 
 #[test]

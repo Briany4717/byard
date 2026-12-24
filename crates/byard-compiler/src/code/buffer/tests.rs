@@ -386,10 +386,8 @@ fn presses_place_select_words_and_lines_and_drag() {
 fn an_edit_from_outside_is_one_step_of_the_same_history() {
     let mut e = Ed::new("Row {}|");
     e.typ(" //");
-    let out = e.b.edit(
-        &[(Pos::new(0, 0), Pos::new(0, 3), "Column".to_string())],
-        None,
-    );
+    let out =
+        e.b.edit(&[(Pos::new(0, 0), Pos::new(0, 3), "Column")], None);
     assert_eq!(out, Outcome::Edited);
     assert_eq!(e.show(), "Column {} //|");
     e.key("z", ctrl());
@@ -414,6 +412,20 @@ fn saving_marks_the_state_and_undo_back_to_it_is_clean() {
     assert!(e.b.modified());
     e.key("z", ctrl());
     assert!(!e.b.modified());
+}
+
+#[test]
+fn an_edit_replayed_changes_the_text_and_leaves_no_step() {
+    let mut b = Buffer::new("Row {}", None);
+    b.mark_saved();
+    let columns = [(Pos::new(0, 0), Pos::new(0, 3), "Column")];
+    assert!(matches!(b.replay(&columns), Outcome::Edited));
+    assert_eq!(b.to_text(), "Column {}");
+    assert_eq!(b.can_undo_redo(), (false, false));
+    assert!(b.modified());
+    // One that changes nothing is none.
+    let same = [(Pos::new(0, 0), Pos::new(0, 6), "Column")];
+    assert!(matches!(b.replay(&same), Outcome::None));
 }
 
 #[test]
@@ -506,4 +518,38 @@ fn sticky_headers_follow_the_lines_they_name() {
     // A layer worked out before the newline is carried over it.
     assert!(b.set_sticky(v, vec![vec![], vec![0], vec![0, 1], vec![0, 1], vec![0]]));
     assert_eq!(b.sticky_of(4), &[1, 2]);
+}
+
+/// A file read again changes what differs in it, and the caret stays where the
+/// person had it.
+#[test]
+fn replacing_the_whole_text_keeps_the_caret_and_the_lines_that_are_the_same() {
+    // The text, the caret, what replaces it, and where the caret is then.
+    let cases = [
+        ("a\nb\nc", (2, 1), "a\nx\ny\nc", (3, 1)),
+        ("a\nb\nc", (0, 1), "a\nx\ny\nc", (0, 1)),
+        ("a\nb\nc", (1, 1), "a\nc", (1, 1)),
+        ("a\nb", (1, 1), "a\nb\nc", (1, 1)),
+        ("a\nb", (1, 1), "x\na\nb", (2, 1)),
+        ("a\na", (1, 0), "a\na\na", (1, 0)),
+        ("a\nlong line\nc", (1, 9), "a\nl\nc", (1, 1)),
+        ("a\nb", (1, 1), "", (0, 0)),
+        ("", (0, 0), "a\nb\n", (0, 0)),
+        ("a\nb", (1, 1), "a\r\nb\r\n", (1, 1)),
+    ];
+    for (text, (line, col), source, (to, at)) in cases {
+        let mut b = Buffer::new(text, None);
+        b.set_selection(Selection::caret(Pos::new(line, col)));
+        b.replace_all(source);
+        assert_eq!(b.to_text(), source, "{text:?} to {source:?}");
+        assert_eq!(
+            b.selection().head,
+            Pos::new(to, at),
+            "{text:?} to {source:?}"
+        );
+        b.undo();
+        assert_eq!(b.to_text().replace("\r\n", "\n"), text);
+    }
+    let mut same = Buffer::new("a\nb", None);
+    assert_eq!(same.replace_all("a\nb"), Outcome::None);
 }

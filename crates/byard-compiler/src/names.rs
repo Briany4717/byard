@@ -81,6 +81,7 @@ pub const LINTS: &[(&str, &str)] = &[
     ("unused-parameter", "UnusedParam"),
     ("unused-view", "UnusedView"),
     ("untyped-reply", "UntypedReply"),
+    ("shadowed-shortcut", "ShortcutShadowedByTextEditing"),
 ];
 
 fn check_view(view: &ViewDecl, out: &mut Vec<CompileError>) {

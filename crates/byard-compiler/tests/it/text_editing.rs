@@ -734,6 +734,28 @@ fn a_double_press_selects_the_word_under_the_pointer() {
     assert_eq!(app.shown(), "big red [dog]");
 }
 
+#[test]
+fn a_triple_press_selects_it_all_and_the_next_press_is_a_caret() {
+    let mut app = App::with("big red dog");
+    let at = (x_after("big r") + 2.0, FIRST.1);
+    app.double_tap(at);
+    let down = app.event(EventKind::PointerDown, at, None, none());
+    let up = app.event(EventKind::PointerUp, at, None, none());
+    app.send(&[down, up]);
+    assert_eq!(app.shown(), "[big red dog]");
+    app.tap(at);
+    assert_eq!(app.shown(), "big r|ed dog");
+}
+
+#[test]
+fn a_press_long_after_a_double_one_is_a_caret() {
+    let mut app = App::with("big red dog");
+    let at = (x_after("big r") + 2.0, FIRST.1);
+    app.double_tap(at);
+    app.tap(at);
+    assert_eq!(app.shown(), "big r|ed dog");
+}
+
 // ── composition keeps its priority ───────────────────────────────────────
 
 #[test]

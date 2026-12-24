@@ -241,24 +241,61 @@ struct PersistentTarget {
     /// Cached view of `color`.
     view: wgpu::TextureView,
     /// Frame-local draw-order depth buffer (RFC-0011), sized to match `color`
-    /// and counted with it. Kept for its accounting; the view is what draws.
-    _depth: crate::gpu::Tracked<wgpu::Texture>,
-    /// View of the depth buffer.
-    depth_view: wgpu::TextureView,
+    /// and counted with it.
+    depth: DepthTarget,
+    /// Whether a depth buffer that lives for one pass takes no memory here: a
+    /// GPU that draws in tiles keeps it in the tile.
+    tiled: bool,
+}
+
+/// A draw-order depth buffer.
+pub(super) struct DepthTarget {
+    texture: crate::gpu::Tracked<wgpu::Texture>,
+    view: wgpu::TextureView,
+    /// Whether it has no memory of its own, but for what a pass draws in the
+    /// GPU's tiles.
+    brief: bool,
 }
 
 impl PersistentTarget {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat, phys_w: u32, phys_h: u32) -> Self {
         let (color, view) = create_persistent_target(device, format, phys_w, phys_h);
-        let (depth, depth_view) = create_depth_target(device, phys_w, phys_h);
+        let tiled = device.adapter_info().transient_saves_memory;
         Self {
             color,
             view,
-            _depth: depth,
-            depth_view,
+            depth: DepthTarget::new(
+                device,
+                crate::gpu::Kind::RedrawTarget,
+                (phys_w, phys_h),
+                tiled,
+            ),
+            tiled,
         }
     }
+
+    /// Has the depth buffer the next frame needs: one with memory when the frame
+    /// has more geometry than a tile is sure to take.
+    fn ready_depth(&mut self, device: &wgpu::Device, brief: bool) {
+        let brief = brief && self.tiled;
+        if self.depth.brief != brief {
+            let size = (self.color.width(), self.color.height());
+            self.depth = DepthTarget::new(device, crate::gpu::Kind::RedrawTarget, size, brief);
+        }
+    }
+
+    /// The bytes it holds.
+    fn bytes(&self) -> u64 {
+        self.color.bytes() + self.depth.texture.bytes()
+    }
 }
+
+/// The most things and vertices of paths a frame draws for its depth buffer to
+/// stay in the tiles. A GPU that runs out of room for the geometry of a pass
+/// draws it in parts, and cannot when that buffer has no memory
+/// (`MTLCommandBufferErrorMemoryless`). Far from where that is, and far over
+/// what an interface draws.
+const BRIEF_DEPTH_GEOMETRY: usize = 1 << 17;
 
 /// Everything one surface keeps between frames: the persistent target
 /// incremental redraw draws into, what the last frame drew (so the next one can
@@ -513,8 +550,8 @@ pub struct EncoderSubsystem {
     /// directly, this is the only place `Queue::write_texture` is called for
     /// it).
     vector_atlas: VectorAtlas,
-    /// Kept so [`VectorAtlas`] can rebuild its bind group when compacted on
-    /// critical memory pressure or expanded again on new uploads.
+    /// Kept so [`VectorAtlas`] can rebuild its bind group when it grows with new
+    /// uploads, or shrinks on critical memory pressure.
     vector_atlas_layout: wgpu::BindGroupLayout,
     vector_sampler: wgpu::Sampler,
     /// `VectorInstance`s from the most recently encoded frame, used on critical
@@ -928,8 +965,8 @@ impl EncoderSubsystem {
 
         // The atlas is an *array* texture (`vector_msdf::ATLAS_LAYERS` layers):
         // it must be a real `GL_TEXTURE_2D_ARRAY` on the GL backend, so a single
-        // layer is not an option, see `ATLAS_LAYERS`. The dev allocator
-        // grows layers on top of this on demand.
+        // layer is not an option, see `ATLAS_LAYERS`. It starts small and
+        // grows with the icons a program shows.
         let vector_atlas = VectorAtlas::new(
             &device,
             &vector_atlas_layout,
@@ -1306,8 +1343,9 @@ impl EncoderSubsystem {
         }
     }
 
-    /// Bytes currently held by `key`'s incremental redraw target (colour plus
-    /// depth, 8 bytes per physical pixel), or `0` when released.
+    /// Bytes currently held by `key`'s incremental redraw target, or `0` when
+    /// released: 4 for each physical pixel of colour, and as many of depth
+    /// where the GPU does not keep that in its tiles.
     #[must_use]
     pub fn redraw_target_bytes(&self, key: TargetKey) -> u64 {
         let state = if self.t.key == key {
@@ -1318,10 +1356,7 @@ impl EncoderSubsystem {
         let Some(state) = state else {
             return 0;
         };
-        if state.persistent.is_none() {
-            return 0;
-        }
-        u64::from(state.phys_w) * u64::from(state.phys_h) * 8
+        state.persistent.as_ref().map_or(0, PersistentTarget::bytes)
     }
 
     /// Opens a round: the frames of every surface that draws before the next
@@ -1351,6 +1386,7 @@ impl EncoderSubsystem {
         self.text_pipeline.set_defer_atlas_trim(false);
         self.text_pipeline.trim_atlas();
         self.texture_cache.trim();
+        self.groups.trim();
         self.trim_persistent_textures();
     }
 
@@ -1904,10 +1940,12 @@ impl EncoderSubsystem {
                 self.trim_persistent_textures();
             }
             let applied = self.vector_atlas.apply_uploads(
-                &self.device,
-                &self.queue,
-                &self.vector_atlas_layout,
-                &self.vector_sampler,
+                vector_msdf::AtlasGpu {
+                    device: &self.device,
+                    queue: &self.queue,
+                    layout: &self.vector_atlas_layout,
+                    sampler: &self.vector_sampler,
+                },
                 atlas_uploads,
             );
             if let Some(tx) = &self.vector_ack_tx {
@@ -2173,6 +2211,18 @@ impl EncoderSubsystem {
             )
         });
         if should_draw {
+            let geometry = instances.len()
+                + decorated.len()
+                + textures.len()
+                + vectors.len()
+                + canvas_shapes.len()
+                + fills.iter().map(|f| f.mesh.vertices.len()).sum::<usize>()
+                + native
+                    .batches
+                    .iter()
+                    .map(|b| b.count as usize)
+                    .sum::<usize>();
+            persistent.ready_depth(&self.device, geometry <= BRIEF_DEPTH_GEOMETRY);
             let mut backdrop_draw = BackdropDraw {
                 pipes: &self.backdrop_pipelines,
                 scratch: &mut self.blur_scratch,
@@ -2184,7 +2234,7 @@ impl EncoderSubsystem {
             draw_ui_pass(
                 &mut encoder,
                 &persistent.view,
-                &persistent.depth_view,
+                &persistent.depth.view,
                 &self.device,
                 &DrawPipelines {
                     registry: &self.pipelines,
@@ -2722,10 +2772,12 @@ impl EncoderSubsystem {
 
         if level == crate::MemoryPressure::Critical {
             self.vector_atlas.rebuild_to_working_set(
-                &self.device,
-                &self.queue,
-                &self.vector_atlas_layout,
-                &self.vector_sampler,
+                vector_msdf::AtlasGpu {
+                    device: &self.device,
+                    queue: &self.queue,
+                    layout: &self.vector_atlas_layout,
+                    sampler: &self.vector_sampler,
+                },
                 &self.last_vectors,
             );
             self.last_vectors.shrink_to_fit();
@@ -3232,7 +3284,7 @@ fn stage_segment(
         sub_slice(primitives.canvas_depths, &seg.canvas),
         record_base,
     );
-    out.vector = if primitives.vector_atlas.is_compacted() {
+    out.vector = if primitives.vector_atlas.is_packed() {
         let slice = &primitives.vectors[seg.vector.clone()];
         scratch.vectors.clear();
         scratch.vectors.extend(
@@ -3689,8 +3741,8 @@ fn draw_ui_pass(
     // region copy + blur passes, and the next segment's pass opens by
     // compositing the pane before drawing its own primitives. Within any
     // pass the shared depth buffer keeps resolving paint order exactly as
-    // before; across passes the depth buffer is stored and re-loaded so
-    // occlusion still spans the whole frame.
+    // before; across passes nothing has to, since a pass draws only what was
+    // emitted after all of the pass before it.
     // ── Staging (RFC-0033 §G1) ───────────────────────────────────────────────
     //
     // Every pipeline's instance data for every segment is appended to the one
@@ -3792,14 +3844,13 @@ fn draw_ui_pass(
             )
         });
         // RFC-0011 T4: a group's pieces are drawn into the group's offscreen
-        // target and every other segment into the frame. "First" and "last"
-        // are therefore asked of the frame's own segments, because those are
-        // the ones that clear and discard the frame's depth, and a group's
-        // first piece is the one that clears the group's.
+        // target and every other segment into the frame. "First" is therefore
+        // asked of the frame's own segments, because that is the one that wipes
+        // what the frame draws again, and a group's first piece is the one that
+        // clears the group's picture.
         let group = seg.group;
         let first = segments.iter().position(|s| s.group.is_none()) == Some(i);
         let ends = pass_end(segments, i);
-        let last = segments.iter().rposition(|s| s.group.is_none()) <= Some(ends);
         let group_first = group.is_some_and(|g| segments[..i].iter().all(|s| s.group != Some(g)));
         let (color_view, pass_depth_view) = match (group, groups.compositor.views()) {
             (Some(_), Some(views)) => views,
@@ -3821,16 +3872,6 @@ fn draw_ui_pass(
         } else {
             wgpu::LoadOp::Load
         };
-        let depth_load = if (group.is_some() && group_first) || (group.is_none() && first) {
-            wgpu::LoadOp::Clear(crate::frame::DRAW_DEPTH_CLEAR)
-        } else {
-            wgpu::LoadOp::Load
-        };
-        let depth_store = if group.is_none() && last {
-            wgpu::StoreOp::Discard
-        } else {
-            wgpu::StoreOp::Store
-        };
         // Composite prepared between the previous segment and this one; held
         // in a local so it outlives this pass's recording.
         let taken = pending.take();
@@ -3848,15 +3889,14 @@ fn draw_ui_pass(
                         // wgpu 29: new field; None = standard 2-D rendering.
                         depth_slice: None,
                     })],
-                    // The draw-order depth buffer is frame-local scratch: cleared to
-                    // the far plane at the first pass of every frame, carried across
-                    // backdrop pass-splits (Store + Load) so occlusion spans the
-                    // whole frame, and discarded after the last segment.
+                    // The draw-order depth buffer is a pass's own scratch. Passes are cut in
+                    // emission order, so all that one draws is nearer than all that was
+                    // drawn before it, and no pass has to know how near that was.
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: pass_depth_view,
                         depth_ops: Some(wgpu::Operations {
-                            load: depth_load,
-                            store: depth_store,
+                            load: wgpu::LoadOp::Clear(crate::frame::DRAW_DEPTH_CLEAR),
+                            store: wgpu::StoreOp::Discard,
                         }),
                         stencil_ops: None,
                     }),
@@ -4111,36 +4151,46 @@ fn create_persistent_target(
     (texture, view)
 }
 
-/// Creates the frame-local draw-order depth target's view (RFC-0011). Sized to
-/// match [`create_persistent_target`]; `RENDER_ATTACHMENT` only (never copied to
-/// the swapchain, depth is scratch, discarded at the end of each pass).
-fn create_depth_target(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-) -> (crate::gpu::Tracked<wgpu::Texture>, wgpu::TextureView) {
-    let width = width.max(1);
-    let height = height.max(1);
-    let texture = crate::gpu::Tracked::texture(
-        device,
-        crate::gpu::Kind::RedrawTarget,
-        &wgpu::TextureDescriptor {
+impl DepthTarget {
+    /// The draw-order depth buffer (RFC-0011) of a colour target of this size;
+    /// `RENDER_ATTACHMENT` only, as it is each pass's own scratch and is never
+    /// read after one. A `brief` one stays in the GPU's tiles.
+    fn new(
+        device: &wgpu::Device,
+        kind: crate::gpu::Kind,
+        (width, height): (u32, u32),
+        brief: bool,
+    ) -> Self {
+        let desc = wgpu::TextureDescriptor {
             label: Some("ByardCore - Draw-Order Depth Target"),
             size: wgpu::Extent3d {
-                width,
-                height,
+                width: width.max(1),
+                height: height.max(1),
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: if brief {
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT
+            } else {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            },
             view_formats: &[],
-        },
-    );
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    (texture, view)
+        };
+        let texture = if brief {
+            crate::gpu::Tracked::new(kind, device.create_texture(&desc), 0)
+        } else {
+            crate::gpu::Tracked::texture(device, kind, &desc)
+        };
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self {
+            texture,
+            view,
+            brief,
+        }
+    }
 }
 
 /// Estimates where a [`TextLine`] is painted, in logical pixels, for the

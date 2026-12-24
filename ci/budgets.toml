@@ -10,7 +10,7 @@
 # nothing in flight. A ratchet that does not move: an idle app sleeps.
 # crates/byard/src/app.rs counts each return from park, including timeouts.
 # Read by examples/aura_weather/tests/it/budgets.rs, and by
-# crates/glowjar/tests/it/idle.rs for Glowjar with nothing attached.
+# crates/iris/tests/it/idle.rs for Iris with nothing attached.
 logic_wakes_per_second = 0
 
 [startup]
@@ -95,7 +95,7 @@ aura_weather_stripped_bytes = 21_500_000
 # 26_697_208 to 21_898_264 bytes locally, and 1% over that, rounded up.
 web_shell_stripped_bytes = 22_120_000
 
-# Bytes of the stripped release `glowjar` (G17): 27_853_184 bytes on Linux
+# Bytes of the stripped release `iris` (G17): 27_853_184 bytes on Linux
 # on 2026-12-19, plus 5%, rounded up. Its views are read beside it, so this
 # is the Rust half: the engine, the compiler, the canvas and the clients of
 # the inspect protocol and the language server's channel.
@@ -106,7 +106,7 @@ web_shell_stripped_bytes = 22_120_000
 #
 # Raised from 29_660_000 on 2026-12-22 for the D-Bus core, for the reason given
 # at `aura_weather_stripped_bytes`: 29_558_560 to 29_697_216 bytes locally. It
-# is 138_656 more and not 199_072 because Glowjar already had the client that
+# is 138_656 more and not 199_072 because Iris already had the client that
 # posts notifications, whose own D-Bus reader and writer went away. The new
 # ceiling is that measured size plus 1%, rounded up. Read by the `size` job
 # in .github/workflows/ci.yml.
@@ -114,7 +114,7 @@ web_shell_stripped_bytes = 22_120_000
 # Lowered from 30_350_000 on 2026-12-23, for the reason given above:
 # 30_104_464 to 24_540_168 bytes locally. The new ceiling is that measured size
 # plus 1%, rounded up.
-glowjar_stripped_bytes = 24_790_000
+iris_stripped_bytes = 24_790_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of
@@ -225,23 +225,26 @@ leak_heap_bytes.linux = 1_024
 leak_heap_bytes.macos = 1_024
 
 # Tracked GPU memory (byard_core::gpu::total_bytes()) for the frame_budget
-# reference scene (640x480), idle: measured 36_409_397 bytes on 2026-12-07
-# (redraw_target 2_457_600, instance_arena 65_536, glyph_atlas 327_680,
-# vector_atlas 33_554_432, layers 5, staging 4_144), plus 10%, rounded up.
+# reference scene (640x480), idle: measured 2_887_733 bytes on Linux on
+# 2026-12-24 (redraw_target 2_457_600, instance_arena 65_536, glyph_atlas
+# 327_680, vector_atlas 32_768, layers 5, staging 4_144), plus 10%, rounded up.
+# It was 36_409_397 while every app had an icon atlas of 33_554_432. Half the
+# redraw target is its depth, which takes nothing where the GPU draws in tiles:
+# 1_658_933 bytes on an M2.
 # Read by crates/byard-platform/tests/it/frame_budget.rs.
-gpu_idle_bytes = 40_100_000
+gpu_idle_bytes = 3_180_000
 
 # Tracked GPU memory for Aura Weather idle, Aura Weather after tour, and a
-# second 640x480 window. Measured on 2026-12-24, in the 1280x720 window the app
-# opens in since then (it was 440x852): idle 41_324_597 bytes, after tour
-# 42_438_709 bytes. The map's tiles take memory as they arrive, and none does in
+# second 640x480 window. Measured on Linux on 2026-12-24, in the 1280x720 window
+# the app opens in: idle 7_802_933 bytes, after tour 8_917_045 bytes (4_116_533
+# and 5_230_645 on an M2). The map's tiles take memory as they arrive, and none does in
 # the test: the 24 of that window are 8_388_608 bytes more. Per window 4_915_200
 # bytes (swapchain 2_457_600 plus redraw_target 2_457_600) on 2026-12-07. Each
 # plus 10%, rounded up.
 # Read by examples/aura_weather/tests/it/memory.rs and
 # crates/byard-platform/tests/it/memory.rs.
-gpu_bytes.idle = 45_500_000
-gpu_bytes.after_tour = 46_700_000
+gpu_bytes.idle = 8_600_000
+gpu_bytes.after_tour = 9_900_000
 gpu_bytes.per_window = 5_500_000
 
 [external_texture]
@@ -317,21 +320,21 @@ binary_symbols = 0
 # Read by crates/byard-inspect/tests/it/telemetry.rs.
 telemetry_frame_percent = 1
 
-[glowjar]
+[iris]
 # Milliseconds from a save of a `.byd` file to every preview of the view it
-# changed drawn again on Glowjar's canvas (RFC-0077 §7, G09): Stockroom's
+# changed drawn again on Iris's canvas (RFC-0077 §7, G09): Stockroom's
 # parts.byd, Tile's padding, eight previews. Read by
-# crates/glowjar/tests/it/budgets.rs, the median of nine saves, in the
+# crates/iris/tests/it/budgets.rs, the median of nine saves, in the
 # debug build the test suite uses. About 40 ms where it was set.
 preview_redraw_ms = 50
 
-# Private resident bytes of the `glowjar` program on its start screen, in a
+# Private resident bytes of the `iris` program on its start screen, in a
 # window, once settled (G17): resident less file-backed, as
 # `byard_core::telemetry::resident_bytes` counts. Measured on Linux under
 # Xvfb with Mesa's software renderer, as CI runs it, on 2026-12-19, in the
 # debug build the test suite uses: 128_643_072 to 130_158_592 bytes over
 # five runs, plus 10%, rounded up. Held on Linux only, where it was measured.
-# Read by crates/glowjar/tests/it/budgets.rs, run on a virtual display by
+# Read by crates/iris/tests/it/budgets.rs, run on a virtual display by
 # the `check` job's window step in ci.yml.
 idle_rss_bytes.linux = 144_000_000
 

@@ -46,7 +46,7 @@ use byard_core::{InputEvent, ScreenInfo, SurfaceChange, SurfaceId, SurfaceSpec};
 
 use super::layout::{Pools, SharedFrame};
 use super::{Interpreter, RenderNode};
-use crate::interp::env::{SignalId, Value};
+use crate::interp::env::{Captured, SignalId, Value};
 use crate::interp::events::Action;
 use crate::interp::reactive::ReadSet;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member};
@@ -1461,7 +1461,7 @@ impl Interpreter {
                     .iter()
                     .find(|(u, _)| u == uid)
                     .map(|(_, signals)| *signals);
-                let close = self.lower_close(attrs, env_snapshot);
+                let close = self.lower_close(attrs, env_snapshot.as_ref());
                 if let Some(l) = self.surfaces.as_mut().map(|s| &mut s.live[index]) {
                     l.uid = *uid;
                     if let Some(win) = win {
@@ -1509,7 +1509,7 @@ impl Interpreter {
                 .and_then(|s| s.live.iter().position(|l| l.uid == *uid));
             match existing {
                 Some(index) if node_is_panel(node) => {
-                    let ask = self.panel_ask(attrs, anchor_name.as_ref(), env_snapshot);
+                    let ask = self.panel_ask(attrs, anchor_name.as_ref(), env_snapshot.as_ref());
                     let Some(s) = self.surfaces.as_mut() else {
                         continue;
                     };
@@ -1536,8 +1536,12 @@ impl Interpreter {
                 }
                 Some(index) => {
                     let prev = self.surfaces.as_ref().map(|s| s.live[index].spec.clone());
-                    let spec =
-                        self.window_spec(attrs, anchor_name.as_ref(), env_snapshot, prev.as_ref());
+                    let spec = self.window_spec(
+                        attrs,
+                        anchor_name.as_ref(),
+                        env_snapshot.as_ref(),
+                        prev.as_ref(),
+                    );
                     if let Some(s) = self.surfaces.as_mut() {
                         let l = &mut s.live[index];
                         if l.spec != spec {
@@ -1591,7 +1595,7 @@ impl Interpreter {
             unreachable!("a window is a box");
         };
         let panel = node_is_panel(node)
-            .then(|| self.panel_ask(attrs, anchor_name.as_ref(), env_snapshot))
+            .then(|| self.panel_ask(attrs, anchor_name.as_ref(), env_snapshot.as_ref()))
             .map(|ask| PanelLive {
                 ask,
                 measured: (0.0, 0.0),
@@ -1600,9 +1604,9 @@ impl Interpreter {
             });
         let spec = match &panel {
             Some(p) => compose_panel_spec(p),
-            None => self.window_spec(attrs, anchor_name.as_ref(), env_snapshot, None),
+            None => self.window_spec(attrs, anchor_name.as_ref(), env_snapshot.as_ref(), None),
         };
-        let close = self.lower_close(attrs, env_snapshot);
+        let close = self.lower_close(attrs, env_snapshot.as_ref());
         let win = self
             .window_pairs
             .iter()
@@ -1684,16 +1688,14 @@ impl Interpreter {
     fn lower_close(
         &mut self,
         attrs: &[Attr],
-        env_snapshot: &[(Symbol, Value)],
+        env_snapshot: Option<&Captured>,
     ) -> Option<Rc<RefCell<Action>>> {
         let attr = attrs.iter().find(|a| a.name.as_str() == "close")?;
         let AttrKind::Event { payload, action } = &attr.kind else {
             return None;
         };
         let env_base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot);
         let lowered = self.lower_action(action, payload.clone()).ok();
         self.env.truncate(env_base);
         lowered.map(|a| Rc::new(RefCell::new(a)))
@@ -1706,13 +1708,13 @@ impl Interpreter {
         &mut self,
         attrs: &[Attr],
         name: Option<&Symbol>,
-        env_snapshot: &[(Symbol, Value)],
+        env_snapshot: Option<&Captured>,
         prev: Option<&SurfaceSpec>,
     ) -> SurfaceSpec {
         let env_base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot);
+        let attrs = self.pick_keywords(std::borrow::Cow::Borrowed(attrs));
+        let attrs = attrs.as_ref();
         let title = self
             .eval_str_prop(attrs, "title")
             .unwrap_or_else(|| self.default_window_title.clone());
@@ -1868,12 +1870,10 @@ impl Interpreter {
         &mut self,
         attrs: &[Attr],
         name: Option<&Symbol>,
-        env_snapshot: &[(Symbol, Value)],
+        env_snapshot: Option<&Captured>,
     ) -> PanelAsk {
         let env_base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot);
         let find = |n: &str| {
             attrs.iter().find_map(|a| match &a.kind {
                 AttrKind::Prop { value } if a.name.as_str() == n => Some(value.clone()),

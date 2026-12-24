@@ -10,7 +10,7 @@
 
 use super::{Interpreter, Lowered, PerfWarning, RenderNode, members_span};
 use crate::diagnostics::{CompileError, Span};
-use crate::interp::env::{SignalId, Value};
+use crate::interp::env::{Captured, SignalId, Value};
 use crate::interp::reactive::ScopeId;
 use crate::parser::ast::{Arg, Attr, ElementNode, Expr, Member, RouteKind, StateBlock, StrPart};
 use crate::symbol::Symbol;
@@ -156,7 +156,7 @@ pub(super) struct NavPool {
     known_views: Vec<String>,
     /// The instance env captured at lower time (RFC-0019), restored when a new
     /// entry's body is lowered.
-    env_snapshot: Vec<(Symbol, Value)>,
+    env_snapshot: Option<Captured>,
     /// The slots of the view instance the container was written in (see
     /// `WhenPool::slots`).
     slots: Option<std::rc::Rc<super::SlotFrame>>,
@@ -207,7 +207,7 @@ impl NavPool {
         self.attrs = Vec::new();
         self.state_blocks = Vec::new();
         self.known_views = Vec::new();
-        self.env_snapshot = Vec::new();
+        self.env_snapshot = None;
         self.slots = None;
         self.live = Vec::new();
         self.anim = None;
@@ -656,9 +656,7 @@ impl Interpreter {
         let env_snap = self.nav_pools[pool].env_snapshot.clone();
 
         let env_base = self.env.len();
-        for (k, v) in &env_snap {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snap.as_ref());
         let enclosing = std::mem::replace(&mut self.cur_inst, self.nav_pools[pool].inst);
         let params_record = Value::Record(
             params

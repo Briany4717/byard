@@ -1,8 +1,8 @@
 //! DOM events as the engine's own (RFC-0082 §6).
 
 use byard_core::{
-    ClickCount, EventKind, GesturePhase, InputEvent, InputPayload, KeyModifiers, PointerButton,
-    PointerId, SurfaceId,
+    ChordKeys, ClickCount, EventKind, GesturePhase, InputEvent, InputPayload, KeyModifiers,
+    PhysicalKey, PointerButton, PointerId, SurfaceId,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -46,6 +46,8 @@ const NOWHERE: (f32, f32) = (-1.0e6, -1.0e6);
 #[derive(Default)]
 pub(crate) struct Input {
     clicks: ClickCount,
+    /// The keys pressed as part of a chord, by the name they had in it.
+    chord_keys: ChordKeys,
     /// Where the pointer was last.
     at: (f32, f32),
     /// Where the last press began.
@@ -267,11 +269,61 @@ fn notches(dom: &WheelEvent) -> Option<(f32, f32)> {
     Some((px(-dom.delta_x() / lines), px(-dom.delta_y() / lines)))
 }
 
+impl Input {
+    /// [`key_name`], or for a key of a chord the one the chord is written with.
+    pub(crate) fn key(
+        &mut self,
+        dom: &KeyboardEvent,
+        pressed: bool,
+        mods: KeyModifiers,
+    ) -> Option<String> {
+        let typed = key_name(dom)?;
+        // The browser's number for the key, the same whatever is held.
+        let physical = PhysicalKey::Code(dom.key_code());
+        let name = self.chord_keys.name(physical, pressed, mods, typed, || {
+            unshifted(&dom.code(), &dom.key())
+        });
+        Some(name)
+    }
+}
+
+/// What the key at `code` types without Shift, if with it it types `key`, as on
+/// a US keyboard. A page is not told what is written on a key of any other.
+fn unshifted(code: &str, key: &str) -> Option<char> {
+    const KEYS: [(&str, &str, char); 21] = [
+        ("Digit1", "!", '1'),
+        ("Digit2", "@", '2'),
+        ("Digit3", "#", '3'),
+        ("Digit4", "$", '4'),
+        ("Digit5", "%", '5'),
+        ("Digit6", "^", '6'),
+        ("Digit7", "&", '7'),
+        ("Digit8", "*", '8'),
+        ("Digit9", "(", '9'),
+        ("Digit0", ")", '0'),
+        ("Minus", "_", '-'),
+        ("Equal", "+", '='),
+        ("BracketLeft", "{", '['),
+        ("BracketRight", "}", ']'),
+        ("Backslash", "|", '\\'),
+        ("Semicolon", ":", ';'),
+        ("Quote", "\"", '\''),
+        ("Backquote", "~", '`'),
+        ("Comma", "<", ','),
+        ("Period", ">", '.'),
+        ("Slash", "?", '/'),
+    ];
+    let known = KEYS
+        .iter()
+        .find(|(at, typed, _)| *at == code && *typed == key);
+    known.map(|(_, _, written)| *written)
+}
+
 /// The name a program knows the key of `dom` by, or `None` for one it is not
 /// told of: a modifier on its own, a dead key, a key an input method took.
 ///
 /// The names are the DOM's to begin with, so this only leaves some out.
-pub(crate) fn key_name(dom: &KeyboardEvent) -> Option<String> {
+fn key_name(dom: &KeyboardEvent) -> Option<String> {
     let key = dom.key();
     let mut chars = key.chars();
     let one = chars.next().is_some() && chars.next().is_none();

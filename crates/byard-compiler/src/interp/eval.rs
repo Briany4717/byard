@@ -252,7 +252,7 @@ pub enum RenderNode {
         /// user-view instance this snapshot restores the callee's `Fn` params
         /// and argument bindings, so a forwarded callback (`tap => on_tap()`)
         /// resolves against the scope it was instantiated in.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// `as <name>`, this element's anchor tag (RFC-0036), carried through
         /// lowering so the overlay pass can find its laid-out rect.
         anchor_name: Option<Symbol>,
@@ -297,7 +297,7 @@ pub enum RenderNode {
         /// that reads a view parameter resolves against the instance it was
         /// written in. Empty at the top level and for a `Text` with no
         /// attributes, which read nothing.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -334,7 +334,7 @@ pub enum RenderNode {
         /// The instance environment captured at lower time, restored while the
         /// image is sized and painted so `width: w` or `opacity: o` reading a
         /// view parameter resolves in the instance it was written in.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -363,7 +363,7 @@ pub enum RenderNode {
         /// The instance environment captured at lower time (RFC-0019 §2), so a
         /// prop expression resolves against the scope the element was written
         /// in even though it is re-evaluated every tick.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// This element's view instance, as an index into the interpreter's
         /// live views.
         ///
@@ -395,7 +395,7 @@ pub enum RenderNode {
         /// `on <state> { … }` blocks (RFC-0016) overlaid at render time.
         state_blocks: Vec<StateBlock>,
         /// The instance environment captured at lower time (RFC-0019 §2).
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The platform-view table slot this element owns.
         slot: usize,
         /// The view instance this node was lowered inside, as on `Native`.
@@ -412,7 +412,7 @@ pub enum RenderNode {
         /// The reactive scope evaluating to the asset handle (a `Str` path).
         src: ScopeId,
         /// The instance environment captured at lower time, as on `Image`.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -443,7 +443,7 @@ pub enum RenderNode {
         /// The instance environment captured at lower time (RFC-0019 §2), so
         /// shape parameters and event actions referencing instance vars
         /// resolve against the scope the canvas was instantiated in.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -467,7 +467,7 @@ pub enum RenderNode {
         /// The instance environment captured at lower time (RFC-0019 §2), so a
         /// `dismiss` action or a child's forwarded callback resolves against the
         /// scope the overlay was instantiated in. Empty at the top level.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -612,6 +612,9 @@ pub(crate) struct SlotSource {
     /// The slots of the view that wrote the block, for a slot it passes on.
     pub(crate) outer: Option<std::rc::Rc<SlotFrame>>,
     pub(crate) known_views: Vec<String>,
+    /// Whether it was placed once already. What the calling view named in the
+    /// block is the element of the first place.
+    pub(crate) placed: std::cell::Cell<bool>,
 }
 
 /// The RFC-0062 state features lowering found in use.
@@ -1873,7 +1876,15 @@ impl Interpreter {
     /// Returns the load-time diagnostics, `IntrinsicShadowed` and any
     /// unguarded-cycle `RecursiveView` (RFC-0007 §4), which are also
     /// recorded in [`Interpreter::errors`].
-    pub fn load_views(&mut self, views: &[ViewDecl]) -> Vec<CompileError> {
+    ///
+    /// The interpreter keeps the views: [`SharedViews`](super::views::SharedViews)
+    /// are shared with it, and a borrowed list is copied.
+    pub fn load_views(&mut self, views: impl Into<super::views::SharedViews>) -> Vec<CompileError> {
+        self.load_shared_views(views.into())
+    }
+
+    fn load_shared_views(&mut self, shared: super::views::SharedViews) -> Vec<CompileError> {
+        let views: &[ViewDecl] = &shared;
         self.action_cache.clear();
         self.deferred_names = std::rc::Rc::default();
         self.fn_cache.clear();
@@ -1973,7 +1984,7 @@ impl Interpreter {
             }
             self.env = caller;
         }
-        let (table, mut diags) = super::views::ViewTable::build(views);
+        let (table, mut diags) = super::views::ViewTable::build(shared);
         // Static cycle detection over the call graph.
         let graph = super::views::CallGraph::build(&table);
         if let Some((view, path)) = graph.unguarded_cycle(&table) {

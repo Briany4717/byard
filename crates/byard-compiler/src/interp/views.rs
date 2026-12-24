@@ -3,14 +3,15 @@
 //!
 //! Lowering needs more than the names-only `known_views: &[&str]` slice the
 //! interpreter historically threaded for validation, to *instantiate* a call it
-//! needs the callee's [`ViewDecl`]. [`ViewTable`] owns its `ViewDecl`s (so it is
-//! `Send`), maps each name to a dense [`ViewId`], and is built once per program
+//! needs the callee's [`ViewDecl`]. [`ViewTable`] shares its `ViewDecl`s with whoever
+//! loaded them ([`SharedViews`]), maps each name to a dense [`ViewId`], and is built once per program
 //! load from `ParsedFile::views`. The intrinsic catalog (RFC-0005) stays closed
 //! and takes precedence: a `ViewDecl` named like an intrinsic is reported as
 //! [`CompileError::IntrinsicShadowed`] and is never reachable, because
 //! intrinsic dispatch runs first.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::intrinsics::lookup_shared;
 use crate::diagnostics::CompileError;
@@ -21,24 +22,69 @@ use crate::symbol::Symbol;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u32);
 
-/// A resolved registry of the user `View`s declared in one `.byd` file
-/// (RFC-0007 §1). Owns its `ViewDecl`s so the table is fully `Send`.
+/// The views of a program, shared and never copied: by the interpreters that
+/// run it, and by a host that keeps them to compare with the next reload.
+///
+/// `From` a borrowed list copies it once, for a caller that keeps its own.
+#[derive(Clone, Debug, Default)]
+pub struct SharedViews(Arc<Vec<ViewDecl>>);
+
+impl std::ops::Deref for SharedViews {
+    type Target = [ViewDecl];
+
+    fn deref(&self) -> &[ViewDecl] {
+        &self.0
+    }
+}
+
+impl From<Vec<ViewDecl>> for SharedViews {
+    fn from(views: Vec<ViewDecl>) -> Self {
+        Self(Arc::new(views))
+    }
+}
+
+impl From<&Vec<ViewDecl>> for SharedViews {
+    fn from(views: &Vec<ViewDecl>) -> Self {
+        views.as_slice().into()
+    }
+}
+
+impl From<&[ViewDecl]> for SharedViews {
+    fn from(views: &[ViewDecl]) -> Self {
+        Self(Arc::new(views.to_vec()))
+    }
+}
+
+impl From<&Arc<Vec<ViewDecl>>> for SharedViews {
+    fn from(views: &Arc<Vec<ViewDecl>>) -> Self {
+        Self(Arc::clone(views))
+    }
+}
+
+impl From<&SharedViews> for SharedViews {
+    fn from(views: &SharedViews) -> Self {
+        Self(Arc::clone(&views.0))
+    }
+}
+
+/// A resolved registry of the user `View`s of a program (RFC-0007 §1). A view
+/// an intrinsic shadows has no name here, so nothing reaches it.
 #[derive(Clone, Debug, Default)]
 pub struct ViewTable {
     by_name: HashMap<Symbol, ViewId>,
-    decls: Vec<ViewDecl>,
+    decls: SharedViews,
 }
 
 impl ViewTable {
-    /// Builds the table from a file's views, returning it alongside the
+    /// Builds the table of `views`, returning it alongside the
     /// [`CompileError::IntrinsicShadowed`] diagnostics for any view that
     /// collides with an RFC-0005 intrinsic.
     #[must_use]
-    pub fn build(views: &[ViewDecl]) -> (Self, Vec<CompileError>) {
-        let mut by_name = HashMap::with_capacity(views.len());
-        let mut decls = Vec::with_capacity(views.len());
+    pub fn build(views: impl Into<SharedViews>) -> (Self, Vec<CompileError>) {
+        let decls = views.into();
+        let mut by_name = HashMap::with_capacity(decls.len());
         let mut errors = Vec::new();
-        for view in views {
+        for (at, view) in decls.iter().enumerate() {
             if lookup_shared(view.name.as_str()).is_some() {
                 // The intrinsic always wins; the view is unreachable.
                 errors.push(CompileError::IntrinsicShadowed {
@@ -47,9 +93,8 @@ impl ViewTable {
                 });
                 continue;
             }
-            let id = ViewId(u32::try_from(decls.len()).unwrap_or(u32::MAX));
+            let id = ViewId(u32::try_from(at).unwrap_or(u32::MAX));
             by_name.insert(view.name.clone(), id);
-            decls.push(view.clone());
         }
         (Self { by_name, decls }, errors)
     }
@@ -81,19 +126,22 @@ impl ViewTable {
     /// The number of user views registered.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.decls.len()
+        self.by_name.len()
     }
 
     /// Whether the table holds no user views.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.decls.is_empty()
+        self.by_name.is_empty()
     }
 
     /// The names of all registered views (for deriving the `known_views`
     /// validation slice without re-walking `ParsedFile`).
     pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
-        self.decls.iter().map(|v| v.name.as_str())
+        self.decls
+            .iter()
+            .filter(|v| self.contains(&v.name))
+            .map(|v| v.name.as_str())
     }
 }
 
@@ -137,9 +185,11 @@ impl CallGraph {
     /// Builds the call graph for `table`.
     #[must_use]
     pub fn build(table: &ViewTable) -> Self {
-        let mut edges = vec![Vec::new(); table.len()];
-        for (idx, edge_list) in edges.iter_mut().enumerate() {
-            let decl = &table.decls[idx];
+        let mut edges = vec![Vec::new(); table.decls.len()];
+        for (decl, edge_list) in table.decls.iter().zip(&mut edges) {
+            if !table.contains(&decl.name) {
+                continue;
+            }
             let mut refs = Vec::new();
             collect_refs(&decl.body, false, &mut refs);
             for (name, guarded) in refs {
@@ -280,6 +330,33 @@ mod tests {
         let (table, errs) = ViewTable::build(&vs);
         assert!(matches!(errs[0], CompileError::IntrinsicShadowed { .. }));
         assert!(!table.contains(&Symbol::intern("Column")));
+    }
+
+    #[test]
+    fn a_table_shares_the_views_and_names_none_that_is_shadowed() {
+        let shared: SharedViews = views(
+            "View Column() { Text(\"x\") }\nView Main() { Card() }\nView Card() { Text(\"y\") }",
+        )
+        .into();
+        let (table, _) = ViewTable::build(&shared);
+        let (again, _) = ViewTable::build(&shared);
+        let main = Symbol::intern("Main");
+        assert!(std::ptr::eq(
+            table.get(&main).unwrap(),
+            again.get(&main).unwrap()
+        ));
+        assert!(std::ptr::eq(
+            table.get(&main).unwrap(),
+            &raw const shared[1]
+        ));
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.names().collect::<Vec<_>>(), ["Main", "Card"]);
+        // The graph reaches by a view's place, which the shadowed one keeps.
+        let graph = CallGraph::build(&table);
+        let main = table.resolve(&main).unwrap();
+        let card = table.resolve(&Symbol::intern("Card")).unwrap();
+        assert_eq!(graph.callees(main), [(card, false)]);
+        assert_eq!(graph.affected_by(card), [main, card]);
     }
 
     #[test]

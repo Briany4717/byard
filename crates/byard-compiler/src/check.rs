@@ -262,7 +262,9 @@ mod tests {
             let source = format!(
                 "type P = {{ x: Int, y: Float }}\n\
                  View Main() {{ One({{ x: 3, y: 4.0 }}) }}\n\
-                 View One(p: P) {{ Box #[width: 9, height: 9, {place}] {{}} }}"
+                 View One(p: P) {{\n\
+                 Text(\"{{p.x}}\")\n\
+                 Box #[width: 9, height: 9, {place}] {{}}\n}}"
             );
             let files = vec![SourceFile {
                 name: "main.byd".to_string(),
@@ -281,10 +283,45 @@ mod tests {
             "translate: (x: p.x, y: p.y)",
             "translate.y: p.y",
             "scale: p.y",
+            "p: p.x",
+            "p: 4 + p.x * 14",
+            "p: (left: 4 + p.x * 14, right: p.y)",
+            "p: (p.x, 4)",
+            "radius: p.x",
+            "radius: (p.x, 4, 4, p.x)",
         ] {
             assert_eq!(errors(place), [] as [String; 0], "{place}");
         }
-        assert_eq!(errors("translate: (p.x, \"a\")"), ["AttributeTypeMismatch"]);
+        for place in [
+            "translate: (p.x, \"a\")",
+            "p: (left: \"a\")",
+            "radius: \"a\"",
+        ] {
+            let errors = errors(place);
+            assert!(!errors.is_empty(), "{place}");
+            assert!(
+                errors.iter().all(|e| e == "AttributeTypeMismatch"),
+                "{place}: {errors:?}"
+            );
+        }
+    }
+
+    /// The columns may be as many as a list given to the view has.
+    #[test]
+    fn a_grid_can_have_a_column_for_each_of_a_parameter() {
+        let grid = |columns: &str| {
+            kinds_of(&format!(
+                "View Main() {{ Cells([\"a\", \"b\"]) }}\n\
+                 View Cells(names: List<Str>) {{\n\
+                 let all = names.map(n => \"1fr\").join(\" \")\n\
+                 Grid #[columns: {columns}] {{ for n in names {{ Text(n) }} }}\n\
+                 Text(all) }}"
+            ))
+        };
+        assert_eq!(grid("\"repeat({names.len}, 1fr)\""), [] as [&str; 0]);
+        assert_eq!(grid("all"), [] as [&str; 0]);
+        assert_eq!(grid("\"repeat(2, 1fx)\""), ["InvalidGridTemplate"]);
+        assert_eq!(grid("\"\""), ["InvalidGridTemplate"]);
     }
 
     struct NoPackages;

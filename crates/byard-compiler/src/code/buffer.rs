@@ -390,6 +390,20 @@ impl Buffer {
         self.history.can_undo_redo()
     }
 
+    /// The step undo would take back, in the order of
+    /// [`next_step`](super::history::next_step), and what made it.
+    #[must_use]
+    pub fn undo_step(&self) -> Option<(u64, StepKind)> {
+        self.history.undo_step()
+    }
+
+    /// The step redo would make again, as [`undo_step`](Self::undo_step)
+    /// gives it.
+    #[must_use]
+    pub fn redo_step(&self) -> Option<(u64, StepKind)> {
+        self.history.redo_step()
+    }
+
     /// The marks, in the order they were given.
     #[must_use]
     pub fn marks(&self) -> &[Mark] {
@@ -710,41 +724,99 @@ impl Buffer {
     /// (mapped through the edits otherwise). The ranges must not overlap.
     /// What every edit from outside the editor goes through: a canvas, a
     /// formatter, a replace of every match.
-    pub fn edit(&mut self, edits: &[(Pos, Pos, String)], after: Option<Selection>) -> Outcome {
-        let mut sorted: Vec<&(Pos, Pos, String)> = edits.iter().collect();
-        sorted.sort_by_key(|(a, b, _)| std::cmp::Reverse(order(*a, *b).0));
+    pub fn edit<S: AsRef<str>>(
+        &mut self,
+        edits: &[(Pos, Pos, S)],
+        after: Option<Selection>,
+    ) -> Outcome {
         let before = self.sel;
+        let changes = self.make(edits, after);
+        if changes.is_empty() {
+            return Outcome::None;
+        }
+        self.history
+            .record(changes, before, self.sel, StepKind::Other, 0, true);
+        Outcome::Edited
+    }
+
+    /// Makes `edits` as [`edit`](Self::edit) does and keeps no step of them:
+    /// they are the undo or the redo of a step that is kept somewhere else,
+    /// made when this document had none newer.
+    pub fn replay<S: AsRef<str>>(&mut self, edits: &[(Pos, Pos, S)]) -> Outcome {
+        if self.make(edits, None).is_empty() {
+            return Outcome::None;
+        }
+        self.history.mark_unsaved();
+        Outcome::Edited
+    }
+
+    /// Changes the text by `edits` and gives the changes made, last first.
+    fn make<S: AsRef<str>>(
+        &mut self,
+        edits: &[(Pos, Pos, S)],
+        after: Option<Selection>,
+    ) -> Vec<Change> {
+        let mut sorted: Vec<&(Pos, Pos, S)> = edits.iter().collect();
+        sorted.sort_by_key(|(a, b, _)| std::cmp::Reverse(order(*a, *b).0));
         let mut sel = self.sel;
         let mut changes = Vec::with_capacity(sorted.len());
         for (a, b, text) in sorted {
             let (a, b) = (self.text.clamp(*a), self.text.clamp(*b));
-            if self.text.slice(a, b) == *text {
+            let text = text.as_ref();
+            if self.text.slice(a, b) == text {
                 continue;
             }
             let c = self.change(a, b, text);
             sel = sel.map(&c);
             changes.push(c);
         }
-        if changes.is_empty() {
-            return Outcome::None;
+        if !changes.is_empty() {
+            self.sel = after.map_or(sel, |s| {
+                Selection::new(self.text.clamp(s.anchor), self.text.clamp(s.head))
+            });
+            self.goal = None;
         }
-        self.sel = after.map_or(sel, |s| {
-            Selection::new(self.text.clamp(s.anchor), self.text.clamp(s.head))
-        });
-        self.history
-            .record(changes, before, self.sel, StepKind::Other, 0, true);
-        self.goal = None;
-        Outcome::Edited
+        changes
     }
 
-    /// Replaces the whole text with `source`, as one step that undo can take
-    /// back: what reloading a file changed on disk does. The caret stays on
-    /// its line.
+    /// Makes the whole text `source`, as one step that undo can take back:
+    /// what reloading a file changed on disk does. Only the lines from the
+    /// first to the last that differ are replaced, and the caret stays on its
+    /// line, or on the place in the text it had among the new ones.
     pub fn replace_all(&mut self, source: &str) -> Outcome {
         let ending = Text::new(source).line_ending();
-        let end = self.text.end();
         let normal = source.replace("\r\n", "\n");
-        let outcome = self.edit(&[(Pos::default(), end, normal)], None);
+        let new: Vec<&str> = normal.split('\n').collect();
+        let (was, is) = (self.text.len_lines(), new.len());
+        let most = was.min(is);
+        let mut top = (0..most)
+            .take_while(|&i| self.text.line(i) == new[i])
+            .count();
+        let mut bottom = (1..=most - top)
+            .take_while(|&i| self.text.line(was - i) == new[is - i])
+            .count();
+        // Lines that only came or went are replaced with one beside them, so
+        // that there is a line on both sides.
+        if top + bottom == most {
+            if top > 0 {
+                top -= 1;
+            } else {
+                bottom -= 1;
+            }
+        }
+        let last = was - bottom - 1;
+        let place = |at: Pos| {
+            let line = if at.line > last {
+                at.line + is - was
+            } else {
+                at.line
+            };
+            Pos::new(line, at.col)
+        };
+        let sel = Selection::new(place(self.sel.anchor), place(self.sel.head));
+        let (from, to) = (Pos::new(top, 0), Pos::new(last, self.text.line(last).len()));
+        let put = new[top..is - bottom].join("\n");
+        let outcome = self.edit(&[(from, to, put)], Some(sel));
         self.text.set_line_ending(ending);
         outcome
     }

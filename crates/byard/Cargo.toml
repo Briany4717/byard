@@ -75,7 +75,7 @@ system = ["byard-platform/system"]
 # app shares with it. An app that shows no code does not carry it:
 # `byard = { version = "0.2", features = ["code-editor"] }`.
 code-editor = ["byard-compiler/code-editor"]
-# RFC-0077: `App::inspect`, a server a tool (Glowjar, a test, a script)
+# RFC-0077: `App::inspect`, a server a tool (Iris, a test, a script)
 # attaches to, to see what the app draws and where each element is written.
 # Opt-in, and meant for development: an app built without it has no inspect
 # code in its binary, and `App::inspect` does not exist. `byard dev` always

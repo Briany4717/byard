@@ -318,7 +318,7 @@ mod tests {
     fn opening_twice_keeps_what_was_typed() {
         let docs = Documents::new();
         let a = docs.open("a.byd", "one", None);
-        a.update(|b| b.edit(&[(Pos::new(0, 3), Pos::new(0, 3), "!".to_string())], None));
+        a.update(|b| b.edit(&[(Pos::new(0, 3), Pos::new(0, 3), "!")], None));
         let again = docs.open("a.byd", "something else", None);
         assert_eq!(again.snapshot().text, "one!");
         assert!(again.snapshot().modified);
@@ -333,7 +333,7 @@ mod tests {
             let docs = Arc::clone(&docs);
             std::thread::spawn(move || docs.wait(seen, None))
         };
-        doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "a".to_string())], None));
+        doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "a")], None));
         let (serial, keys) = waiter.join().unwrap().unwrap();
         assert!(serial > seen);
         assert_eq!(keys, vec![Arc::from("x")]);

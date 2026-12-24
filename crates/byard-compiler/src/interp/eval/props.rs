@@ -119,6 +119,7 @@ const KEYWORD_ATTRS: &[&str] = &[
     "overflow",
     "blur_quality",
     "morph_mode",
+    "titlebar",
 ];
 
 /// A preset shadow (`sm`, `md`, `lg`, `xl`, `2xl`): Material's elevation levels 1 to 5,
@@ -156,6 +157,9 @@ fn elevation(level: u8) -> Vec<ShadowSpec> {
 /// Default drop-shadow colour (`0xAARRGGBB`, ~33% black) when a shadow omits its
 /// own `color`.
 const DEFAULT_SHADOW_COLOR: i64 = 0x5500_0000;
+
+/// What an attribute that takes a length says it takes.
+const LENGTH: &str = "a length (an integer)";
 
 /// Renders a value for string interpolation (`"Count: {count}"`).
 /// Coerces a spacing side/scalar value to `f32`; only numeric values are valid
@@ -348,25 +352,29 @@ impl Interpreter {
     /// two instances of a view each reach their own element. `None` when the
     /// attribute is absent or is not a bare name an `as` declared, which is
     /// the string form.
-    pub(super) fn element_ref(&self, attrs: &[Attr], name: &str) -> Option<u32> {
+    /// A `?:` picks between two names.
+    pub(super) fn element_ref(&mut self, attrs: &[Attr], name: &str) -> Option<u32> {
         attrs.iter().find_map(|a| {
             if a.name.as_str() != name {
                 return None;
             }
-            let AttrKind::Prop {
-                value: Expr::Ident(sym, _),
-            } = &a.kind
-            else {
+            let AttrKind::Prop { value } = &a.kind else {
                 return None;
             };
-            match self
-                .env
-                .lookup(&Symbol::intern(&format!("@{}", sym.as_str())))
-            {
-                Some(Value::Int(uid)) => u32::try_from(*uid).ok(),
-                _ => None,
-            }
+            let Expr::Ident(sym, _) = self.pick_gradient_leaf(value) else {
+                return None;
+            };
+            self.declared_uid(sym)
         })
+    }
+
+    /// The identity an `as name` declared, where the name is read.
+    pub(super) fn declared_uid(&self, name: &Symbol) -> Option<u32> {
+        let key = Symbol::intern(&format!("@{}", name.as_str()));
+        match self.env.lookup(&key) {
+            Some(Value::Int(uid)) => u32::try_from(*uid).ok(),
+            _ => None,
+        }
     }
 
     /// The element's own `opacity:`, 1 when it has none. A spring that overshoots,
@@ -802,10 +810,7 @@ impl Interpreter {
                     // forms, read from the value instead of from the syntax.
                     self.resolve_spacing(&tuple, prop)
                 } else {
-                    self.errors.push(CompileError::AttributeTypeMismatch {
-                        span: other.span(),
-                        expected: "a length (an integer)".to_string(),
-                    });
+                    self.not_a(&val, other.span(), LENGTH);
                     Spacing::default()
                 }
             }
@@ -824,10 +829,7 @@ impl Interpreter {
             let span = arg.value.span();
             let val = self.eval_pure(&arg.value);
             let Some(v) = spacing_value(&val) else {
-                self.errors.push(CompileError::AttributeTypeMismatch {
-                    span,
-                    expected: "a length (an integer)".to_string(),
-                });
+                self.not_a(&val, span, LENGTH);
                 continue;
             };
             match name.as_str() {
@@ -877,10 +879,7 @@ impl Interpreter {
             if let Some(v) = spacing_value(&val) {
                 vals.push(v);
             } else {
-                self.errors.push(CompileError::AttributeTypeMismatch {
-                    span: arg.value.span(),
-                    expected: "a length (an integer)".to_string(),
-                });
+                self.not_a(&val, arg.value.span(), LENGTH);
                 vals.push(0.0);
             }
         }
@@ -1423,10 +1422,7 @@ impl Interpreter {
                     if let Some(v) = spacing_value(&val) {
                         *slot = v;
                     } else {
-                        self.errors.push(CompileError::AttributeTypeMismatch {
-                            span: arg.value.span(),
-                            expected: "a length (an integer)".to_string(),
-                        });
+                        self.not_a(&val, arg.value.span(), LENGTH);
                     }
                 }
                 radii
@@ -1438,10 +1434,7 @@ impl Interpreter {
                 } else if let Some(tuple) = tuple_expr_of(&val, other.span()) {
                     self.radii_of(&tuple, name)
                 } else {
-                    self.errors.push(CompileError::AttributeTypeMismatch {
-                        span: other.span(),
-                        expected: "a length (an integer)".to_string(),
-                    });
+                    self.not_a(&val, other.span(), LENGTH);
                     [0.0; 4]
                 }
             }
@@ -1608,7 +1601,7 @@ impl Interpreter {
                     // blends component-wise and arrives here as a tuple value).
                     pair
                 } else {
-                    self.not_a_number(&val, other.span());
+                    self.not_a(&val, other.span(), "a number");
                     default
                 }
             }
@@ -1620,21 +1613,21 @@ impl Interpreter {
         let val = self.eval_pure(value);
         let number = spacing_value(&val);
         if number.is_none() {
-            self.not_a_number(&val, value.span());
+            self.not_a(&val, value.span(), "a number");
         }
         number
     }
 
-    /// Says that `val`, written at `span`, is no number. A view is checked with
-    /// no arguments, so what a parameter's field is worth is nothing then: its
-    /// type is what the checker goes by.
-    fn not_a_number(&mut self, val: &Value, span: Span) {
+    /// Says that `val`, written at `span`, is not the `expected` number. A view
+    /// is checked with no arguments, so what a parameter's field is worth is
+    /// nothing then: its type is what the checker goes by.
+    fn not_a(&mut self, val: &Value, span: Span, expected: &str) {
         if self.expanded_calls.is_some() && matches!(val, Value::Unit) {
             return;
         }
         self.errors.push(CompileError::AttributeTypeMismatch {
             span,
-            expected: "a number".to_string(),
+            expected: expected.to_string(),
         });
     }
 

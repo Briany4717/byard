@@ -159,9 +159,7 @@ impl Interpreter {
                     .any(|a| matches!(a.name.as_str(), "autofocus" | "focused"));
                 if may_ask {
                     let env_base = self.env.len();
-                    for (k, v) in env_snapshot {
-                        self.env.push(k.clone(), v.clone());
-                    }
+                    self.env.restore(env_snapshot.as_ref());
                     // A bound `focused:` that is true, or an `autofocus`.
                     found.asks = self.eval_bool_prop(attrs, "autofocus") == Some(true)
                         || self

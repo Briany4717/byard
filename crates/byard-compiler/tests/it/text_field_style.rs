@@ -86,3 +86,77 @@ fn size_is_read_and_the_default_stays() {
     assert!(close(field("abc", "").font_size, 16.0));
     assert!(close(field("abc", ", size: 22").font_size, 22.0));
 }
+
+/// Where a field that holds `value` draws its text inside `around`, with the
+/// size it draws it at.
+fn placed(value: &str, extra: &str, open: &str, close: &str) -> (f32, f32, f32) {
+    let src = format!(
+        "View Main() {{
+    var q: Str = \"{value}\"
+    {open} TextField #[bind: q, width: 200, height: 40, size: 14{extra}] {close}
+}}"
+    );
+    let parsed = parse(&src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let mut frame = RenderFrame::new();
+    for _ in 0..2 {
+        interp.tick();
+        frame.clear();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+    }
+    let text = frame.texts().iter().find(|t| t.text == value).unwrap();
+    (text.x, text.y, text.font_size)
+}
+
+/// The text of a field is where its box is drawn: moved, scrolled, scaled, or
+/// in a panel that opens from another element.
+#[test]
+fn the_text_follows_the_field_wherever_it_is_drawn() {
+    for extra in ["", ", lines: 2"] {
+        let still = placed("abc", extra, "Column {", "}");
+        let near = |got: (f32, f32, f32), dx: f32, dy: f32, around: &str| {
+            assert!(
+                close(got.0, still.0 + dx) && close(got.1, still.1 + dy),
+                "{around}{extra}: {got:?} from {still:?}"
+            );
+        };
+        near(
+            placed("abc", extra, "Column #[translate: (30, 50)] {", "}"),
+            30.0,
+            50.0,
+            "moved",
+        );
+        near(
+            placed(
+                "abc",
+                extra,
+                "ScrollView #[width: 300, height: 60, offset: (0, 20)] { Column {",
+                "Box #[width: 10, height: 200] } }",
+            ),
+            0.0,
+            -20.0,
+            "scrolled",
+        );
+        near(
+            placed(
+                "abc",
+                extra,
+                "Column { Box #[width: 60, height: 30, m: (left: 25)] as button {} \
+                 Overlay #[modal: false] { Column #[anchor_to: button, anchor_edge: below] {",
+                "} } }",
+            ),
+            25.0,
+            30.0,
+            "anchored",
+        );
+        let twice = placed("abc", extra, "Column #[scale: 2.0, origin: (0, 0)] {", "}");
+        assert!(
+            close(twice.0, still.0 * 2.0) && close(twice.2, still.2 * 2.0),
+            "scaled{extra}: {twice:?} from {still:?}"
+        );
+    }
+}

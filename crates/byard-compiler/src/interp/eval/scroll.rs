@@ -12,7 +12,7 @@ use super::animation::pack_curve;
 use super::{Interpreter, RenderNode};
 use crate::Symbol;
 use crate::diagnostics::Span;
-use crate::interp::env::{SignalId, Value};
+use crate::interp::env::{Captured, Scope, SignalId, Value};
 use crate::parser::ast::{Attr, AttrKind, Expr, Member};
 
 /// RFC-0021 pull-to-refresh geometry, in logical px. The pull region resists with
@@ -296,7 +296,7 @@ impl Interpreter {
     pub(super) fn own_offset(
         &mut self,
         attrs: &mut Vec<Attr>,
-        scope: &mut Vec<(Symbol, Value)>,
+        scope: &mut Option<Captured>,
         span: Span,
     ) {
         let (x, y) = scroll_axes(attrs);
@@ -322,7 +322,9 @@ impl Interpreter {
                 },
                 span,
             });
-            scope.push((name, Value::Signal(sig)));
+            let under = scope.take().unwrap_or_else(|| self.env.snapshot());
+            let own = Box::new([(name, Value::Signal(sig))]);
+            *scope = Some(Captured::new(Scope::over(under, own)));
         }
     }
 
@@ -477,9 +479,7 @@ impl Interpreter {
             return inherited;
         }
         let env_base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot.as_ref());
         let own = self.resolve_transform(
             attrs,
             crate::interp::intrinsics::Rect::new(r.x, r.y, r.width, r.height),
@@ -1324,7 +1324,7 @@ impl Interpreter {
         &mut self,
         attrs: &[Attr],
         children: &[RenderNode],
-        env: &[(Symbol, Value)],
+        env: Option<&Captured>,
     ) -> bool {
         let [RenderNode::Box { children: rows, .. }] = children else {
             return false;
@@ -1343,9 +1343,7 @@ impl Interpreter {
         {
             let count = items.len();
             let base = self.env.len();
-            for (name, v) in env {
-                self.env.push(name.clone(), v.clone());
-            }
+            self.env.restore(env);
             let window = self.scroll_window(attrs, count).map(|w| WindowSpec {
                 recycled: true,
                 ..w

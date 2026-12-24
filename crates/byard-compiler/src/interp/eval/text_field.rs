@@ -289,13 +289,16 @@ impl Interpreter {
         }
 
         let top = text_top - scroll_y;
-        frame.begin_clip(byard_core::frame::Rect::new(
-            text_x - 2.0,
-            text_top,
-            view_w + 4.0,
-            // A pixel more than the lines, for the rounding layout does.
-            view_h + 1.0,
-        ));
+        // A pixel more than the lines, for the rounding layout does.
+        let cut = frame
+            .upright(paint.transform)
+            .bounds_of(byard_core::frame::Rect::new(
+                text_x - 2.0,
+                text_top,
+                view_w + 4.0,
+                view_h + 1.0,
+            ));
+        frame.begin_clip(cut);
         if !selection.is_empty() {
             let color = self.eval_color_prop(paint.attrs, "selection").map_or_else(
                 || {
@@ -317,7 +320,8 @@ impl Interpreter {
                 );
             }
         }
-        let line_at = |text: &str, x: f32, y: f32, color: [f32; 4]| byard_core::TextLine {
+        let scale = paint.transform.uniform_scale();
+        let line_at = |text: &str, [x, y]: [f32; 2], color: [f32; 4]| byard_core::TextLine {
             align: byard_core::frame::TextAlign::Start,
             max_lines: 0,
             ellipsis: false,
@@ -328,7 +332,7 @@ impl Interpreter {
             x,
             y,
             text: text.to_string(),
-            font_size: font.size,
+            font_size: font.size * scale,
             color,
             dirty: true,
         };
@@ -337,11 +341,10 @@ impl Interpreter {
             frame.push_text_wrapped(
                 line_at(
                     shown,
-                    text_x,
-                    top,
+                    paint.transform.apply_point([text_x, top]),
                     dim_alpha(paint.text_rgba, paint.opacity),
                 ),
-                Some(view_w),
+                Some(view_w * scale),
             );
         }
         if paint.is_focused {
@@ -555,10 +558,10 @@ impl Interpreter {
         let line_y = rect.y + (rect.h - TypeSpacing::default().line_px(font_size)) / 2.0;
         // The content box the text lives in; a longer text scrolls inside it.
         let view_w = (rect.w - pad_x * 2.0).max(1.0);
-        // NOTE: `TextLine` carries no `Transform` field (RFC-0011 engine slice:
-        // only box primitives were given one), so the field's *text* does not
-        // follow `translate`/`scale`/`rotate`, the box visuals below (underline,
-        // caret) and its `bg` fill do. Same limitation as the `Text` intrinsic.
+        // Glyphs carry no transform of their own (RFC-0011), so the field's text
+        // and its clip are put where the transform takes them, as a `Text` is:
+        // it follows a scroll, an anchored overlay and a scale with its box.
+        let glyphs = font_size * transform.uniform_scale();
         // The field's own type properties, which it accepts from the
         // intrinsic catalogue and, until now, ignored: a field set in a
         // declared family rendered in the system font, which is the shape of
@@ -683,7 +686,10 @@ impl Interpreter {
                 !display_text.is_empty() && self.measure_in(&display_text, &font) > view_w
             };
             if clipped {
-                frame.begin_clip(byard_core::frame::Rect::new(text_x, rect.y, view_w, rect.h));
+                let cut = frame
+                    .upright(transform)
+                    .bounds_of(byard_core::frame::Rect::new(text_x, rect.y, view_w, rect.h));
+                frame.begin_clip(cut);
             }
 
             // The selection, behind the text: the theme's `primary` at 30 %, or the
@@ -716,6 +722,7 @@ impl Interpreter {
             let split = preedit.is_some() && caret_at < value.len();
             let push_value = |frame: &mut byard_core::frame::RenderFrame, x: f32, text: &str| {
                 if !text.is_empty() {
+                    let at = transform.apply_point([x, line_y]);
                     frame.push_text(byard_core::TextLine {
                         align: byard_core::frame::TextAlign::Start,
                         max_lines: 0,
@@ -724,10 +731,10 @@ impl Interpreter {
                         family: family.clone(),
                         variations: variations.clone(),
                         spacing: face.spacing,
-                        x,
-                        y: line_y,
+                        x: at[0],
+                        y: at[1],
                         text: text.to_string(),
-                        font_size,
+                        font_size: glyphs,
                         color: dim_alpha(text_rgba, opacity),
                         dirty: true,
                     });
@@ -749,6 +756,7 @@ impl Interpreter {
                 if let Some((text, _)) = &preedit {
                     let color = dim_alpha(text_rgba, opacity);
                     let start = origin_x + caret_rel;
+                    let at = transform.apply_point([start, line_y]);
                     frame.push_text(byard_core::TextLine {
                         align: byard_core::frame::TextAlign::Start,
                         max_lines: 0,
@@ -757,10 +765,10 @@ impl Interpreter {
                         family: family.clone(),
                         variations: variations.clone(),
                         spacing: face.spacing,
-                        x: start,
-                        y: line_y,
+                        x: at[0],
+                        y: at[1],
                         text: text.clone(),
-                        font_size,
+                        font_size: glyphs,
                         color,
                         dirty: true,
                     });

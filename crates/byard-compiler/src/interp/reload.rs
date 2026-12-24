@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 
-use super::views::{CallGraph, ViewTable};
+use super::views::{CallGraph, SharedViews, ViewTable};
 use crate::parser::ast::{Member, Type, ViewDecl};
 use crate::parser::span_eq::SpanEq;
 use crate::symbol::Symbol;
@@ -511,19 +511,20 @@ pub fn is_raster(path: &std::path::Path) -> bool {
 pub fn apply_program(
     interp: &mut super::eval::Interpreter,
     old: &[ViewDecl],
-    new: &[ViewDecl],
+    new: impl Into<SharedViews>,
 ) -> Option<Vec<super::eval::RenderNode>> {
+    let new = new.into();
     let (old_root, new_root) = (
         crate::parser::ast::root_view(old)?,
-        crate::parser::ast::root_view(new)?,
+        crate::parser::ast::root_view(&new)?,
     );
-    let relower = affected_views(old, new).contains(&new_root.name);
+    let relower = affected_views(old, &new).contains(&new_root.name);
     if relower {
         interp.reload(new_root, diff_view(old_root, new_root));
     }
     // Rebuild the user-`View` registry so reloaded sibling views resolve and
     // expand (RFC-0007 §1/§5).
-    interp.load_views(new);
+    interp.load_views(&new);
     relower.then(|| {
         let known: Vec<&str> = new.iter().map(|v| v.name.as_str()).collect();
         interp.lower_view(new_root, &known)

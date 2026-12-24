@@ -1058,6 +1058,28 @@ View Main() {
 
 // ── RFC-0073 §1: the title bar, drag regions and safe insets ──────────
 
+/// A window that keeps the platform's title bar on one platform and not on
+/// another chooses between the two.
+#[test]
+fn a_titlebar_may_depend_on_a_condition() {
+    for (own, titlebar) in [
+        ("true", byard_core::Titlebar::Hidden),
+        ("false", byard_core::Titlebar::Visible),
+    ] {
+        let w = Windows::new(&format!(
+            r#"
+View Main() {{
+    let own = {own}
+    Window #[title: "Chrome", titlebar: own ? hidden : visible,
+            width: 300, height: 200] {{ Text("x") }}
+}}
+"#
+        ));
+        let spec = w.interp.surface_spec(w.surface("Chrome")).unwrap();
+        assert_eq!(spec.titlebar, titlebar);
+    }
+}
+
 #[test]
 fn a_hidden_titlebar_and_a_button_offset_reach_the_spec() {
     let mut w = Windows::new(

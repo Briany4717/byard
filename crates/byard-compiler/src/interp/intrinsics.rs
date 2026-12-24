@@ -370,6 +370,16 @@ const EFFECTS: &[(&str, PropDef)] = &[
     ("aurora", pnt(PropType::Bool)),
     ("aurora_light", pnt(PropType::Int)),
 ];
+/// Whether the property `name` draws something of the element's own, over or
+/// under what is inside it. How opaque or how round it is does not.
+pub(crate) fn draws_itself(name: &str) -> bool {
+    !matches!(name, "opacity" | "radius")
+        && DECORATION
+            .iter()
+            .chain(EFFECTS)
+            .any(|(property, _)| *property == name)
+}
+
 /// The text properties that reach nothing but a `Button`'s label. `align` and
 /// `wrap` arrange the button's own content as well.
 const LABEL_PROPS: &[&str] = &["typo", "color", "size", "weight", "font", "variations"];

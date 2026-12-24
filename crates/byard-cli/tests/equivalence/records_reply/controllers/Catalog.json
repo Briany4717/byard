@@ -1,0 +1,9 @@
+{
+  "format": [1, 0],
+  "name": "Catalog",
+  "types": {"Item": {"record": {"name":"Str","qty":"Int"}}},
+  "methods": {
+    "list": {"params": [], "ok":"List<Item>"},
+    "save": {"params": [], "ok":"Int","mode":"complete"}
+  }
+}

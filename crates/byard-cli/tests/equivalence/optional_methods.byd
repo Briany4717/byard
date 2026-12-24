@@ -1,0 +1,14 @@
+//# tap: Clear
+View Main() {
+    var query: Str? = " 12 "
+    var items: List<Int>? = [2, 3]
+    Column {
+        Button("Clear") => {
+            query = none
+            items = none
+        }
+        Text("{items?.find(|n| n > 2) ?? -1}")
+        Text(query?.trim() ?? "empty")
+        Text("{query?.toInt() ?? -1} {items?.get(1) ?? -1} {items?.sum() ?? -1}")
+    }
+}

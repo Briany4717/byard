@@ -92,7 +92,7 @@ fn compile_native(
     manifest: &Manifest,
     program: &byard_compiler::resolve::ResolvedProgram,
 ) -> Result<PathBuf, String> {
-    let source = byard_compiler::aot::emit_window(program)?;
+    let source = byard_compiler::aot::compile(program)?.executable()?;
     if manifest.name.is_empty()
         || !manifest
             .name

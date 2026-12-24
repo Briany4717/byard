@@ -1,0 +1,64 @@
+/// One descriptor required by the view.
+pub struct Contract {
+    /// Controller name.
+    pub name: &'static str,
+    /// Digest of the canonical descriptor.
+    pub digest: &'static str,
+    /// Full descriptor file.
+    pub text: &'static str,
+}
+/// Failure delivered to a waiting call.
+pub struct Failure {
+    /// Error kind.
+    pub kind: String,
+    /// Explanation from the controller or dispatcher.
+    pub message: String,
+}
+/// A stream delivery.
+pub enum Step<T> {
+    /// Next value.
+    Item(T),
+    /// Normal end of the stream.
+    Done,
+}
+/// Work for the host, in action order.
+pub enum Order {
+    /// Start a method.
+    Start {
+        /// Use this id for all replies.
+        id: u64,
+        /// Method and owned arguments.
+        call: Call,
+    },
+    /// Stop a method whose owner has gone.
+    Cancel {
+        /// Id from the start order.
+        id: u64,
+    },
+}
+
+struct Waiting { id: u64, site: Resume, owner: Option<usize>, complete: bool }
+#[derive(Default)]
+struct Bridge { next: u64, waiting: Vec<Waiting>, orders: Vec<Order> }
+
+impl Bridge {
+    fn cancel(&mut self, remove: impl Fn(&Waiting) -> bool) {
+        self.waiting.retain(|w| {
+            if !remove(w) { return true; }
+            if !w.complete { self.orders.push(Order::Cancel { id: w.id }); }
+            false
+        });
+    }
+    #[allow(dead_code)]
+    fn retire(&mut self, token: usize) {
+        self.cancel(|w| w.owner == Some(token));
+    }
+    fn start(&mut self, site: Resume, owner: Option<usize>, latest: bool, complete: bool, call: Call) {
+        if latest { self.cancel(|w| w.owner == owner && std::mem::discriminant(&w.site) == std::mem::discriminant(&site)); }
+        assert!(self.next < u64::MAX, "controller id exhausted");
+        self.next += 1;
+        let id = self.next;
+        self.waiting.push(Waiting { id, site, owner, complete });
+        self.orders.push(Order::Start { id, call });
+    }
+}

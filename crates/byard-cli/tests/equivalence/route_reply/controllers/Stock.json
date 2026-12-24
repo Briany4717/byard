@@ -1,0 +1,9 @@
+{
+  "format": [1, 0],
+  "name": "Stock",
+  "types": {"Issue":{"error":{"short":{"left":"Int"}}}},
+  "methods":{
+    "buy":{"params":[],"ok":"Int","err":"Issue"},
+    "load":{"params":[],"ok":"Int"}
+  }
+}

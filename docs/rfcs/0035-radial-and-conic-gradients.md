@@ -28,12 +28,18 @@
   cannot live in `misc.w`, and the surface it extends is the existing
   `gradient:` property rather than a `gradient(…)` value inside `bg:`.
 
+  **From three stops to eight (2026-12-23).** The ramp was `from`, `mid` and `to`.
+  `stops: [..]` with an optional `at: [..]` takes up to eight colours in any kind,
+  on a box, a canvas fill and a stroke. They are packed in the instance the box
+  already had, eight colours of four bytes and eight places of two, so the record
+  is no larger and the three-stop spelling draws what it drew.
+
   **The case it was written for, built (2026-10-16).** Aura Weather's hero card
   and the glow behind its air-quality gauge are radial gradients, asserted as
   radial in its tests (`the_glow_behind_the_gauge_is_radial`).
 - **Author(s):** Briany4717
 - **Created:** 2026-08-04
-- **Last updated:** 2026-09-04
+- **Last updated:** 2026-12-23
 
 ---
 

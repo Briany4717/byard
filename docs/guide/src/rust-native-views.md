@@ -448,7 +448,6 @@ The app refuses to start when a declaration stops matching the Rust view, as it 
 fn app() -> byard::App {
     byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Sparkline, a native view")
-        .size(760, 560)
         .shader::<GlowShader>()
         .native_view::<Glow>()
         .native_view::<Sparkline>()

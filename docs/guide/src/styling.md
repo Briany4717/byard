@@ -187,6 +187,15 @@ its rounded corners, and `gradient_offset` slides the ramp, which is how a
 [shimmer](motion.md#looping) works. The same descriptor is used on canvas strokes
 and filled paths, see [drawing](drawing.md).
 
+More than three colours go in a list, up to eight. `at` says where each one is, from 0 to 1
+and in order; without it they are spread evenly:
+
+```byld,fragment
+Box #[width: 240, height: 24, radius: 12,
+      gradient: (stops: [0x2E9BFF, 0x1BE67E, 0xFFC02E, 0xFF5169, 0xA45CFF],
+                 at: [0, 0.2, 0.5, 0.8, 1])] {}
+```
+
 A gradient moves with [`with`](motion.md#colours-and-gradients), and a conditional of
 gradients is the one its condition picks.
 
@@ -227,7 +236,8 @@ you would for a shadow.
 (spaces stretched to both edges, the last line of a paragraph left at the start). It is not what
 `align` means on a `Row` or `Column`, where it places the children across the axis; on a `Text` there
 are no children, so it is the text's own. It needs a width to align within, which a `Text` has unless it
-says `wrap: false`, and it can be chosen with `?:`.
+says `wrap: false` and is as wide as its words: a `width`, or a `grow` that gives it more, is the room it
+is aligned in. It can be chosen with `?:`.
 
 ```byld
 View Main() {
@@ -242,8 +252,8 @@ View Main() {
 
 An attribute that takes a word (`align`, `justify`, `direction`, `align_self`, `alignment`, `fit`,
 `axis`, `snap`, `transition`, `blur_quality`, `a11y_role`) can be chosen with `?:`, nested as deep as
-you like. The word the condition picks is the one used, and it follows the condition as it changes.
-Every word in the conditional is checked, so a misspelt one is an error naming it.
+you like, or with a `match`. The word picked is the one used, and it follows the value as it changes.
+Every word is checked, so a misspelt one is an error naming it.
 
 ```byld
 View Main() {
@@ -331,6 +341,26 @@ View Main() {
   Byard's own. With no `light` it paints nothing until a hand is near.
 
 Like a shadow, the halo is cut by an ancestor's `Clip`. It reaches 39 pixels.
+
+### Light while something works
+
+`aurora: true` fills an element with a soft light that falls from its top edge and is gone by
+60% of its height. Its lower edge drifts and its colour travels. Put it on the root of a
+screen while the screen waits for something, and let words sit in the lower half:
+
+```byld
+View Main() {
+    var busy = false
+
+    Column #[grow: 1, bg: 0x0B0E13, aurora: busy, justify: end, align: center, p: 40] {
+        Button(busy ? "Stop" : "Work") => busy = !busy
+    }
+}
+```
+
+It comes up when it turns true, and when it turns false it goes back to its first colour and
+out. `aurora_light`, from 1 to 5, is that first colour. The five are the theme's `aurora_1`
+to `aurora_5`, or Byard's own. It draws every frame while it is up, and nothing once it is out.
 
 ## `style`: a name for a set of attributes
 
@@ -515,7 +545,7 @@ tagged with is `UnknownStateTarget`, with the closest name. A block on another e
 (`width`, `height`, `p`, `m`, `grow`, ...) is `LayoutInStateBlock`: a label that floats moves with
 `translate` and `scale`. The states are this frame's whichever is written first, pointer, focus and value states (`checked`,
 `selected`, `invalid`, `disabled`) alike. Two calls of one view keep their own
-names. See `examples/composing_components`.
+names. See `slots.byd` in `crates/byard-cli/examples/components`.
 
 ## Responsive styles
 
@@ -611,7 +641,8 @@ Beside `window.width` or `window.height` in a comparison, a bare name is a break
 `when window.width >= md`, `when window.height < lg`, `when md <= window.width`. One that is not
 declared is the same `UnknownBreakpoint`, and the comparison never holds. The rule is for that one
 place: `md + 1` is an unknown name. It is how a component such as a scaffold picks a navigation
-bar or a rail by itself, without the app passing a flag. See `crates/byard-cli/examples/window_and_roles`.
+bar or a rail by itself, without the app passing a flag. See `widths.byd` in
+`crates/byard-cli/examples/layout`.
 
 ## Text
 

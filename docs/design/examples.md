@@ -2,69 +2,67 @@
 
 Every program in `crates/byard-cli/examples` and in `examples/` wears Byard's
 identity, so a screenshot of any of them reads as Byard: the mark at the top, a
-quiet ground, ink, light only where something happens, Mona Sans and Geist
-Mono, round controls. The rules behind the look are in [identity.md](identity.md) and
-[components.md](components.md). This page says how an example applies them,
+quiet ground lit from one corner, a stage of clear glass, light where something
+happens, Mona Sans, round controls. The rules behind the look are in
+[identity.md](identity.md) and [components.md](components.md), and the approved
+drawings in [`reference`](reference). This page says how an example applies them,
 and what an example may keep of its own.
 
-## Where the examples are going
+## One example, one subject
 
-The approved design of the examples is in [`reference`](reference), with six of
-them drawn: the template, a control, a whole app, a style, a dialog and shapes.
-Those six (`my_example`, `checkbox`, `todo`, `shadows`, `modal_dialog` and
-`shape_morph`) are programs already, and the engine draws them as the reference
-does. They are made of the new parts of the kit:
+An example is about a subject someone looks for (`layout`, `text`, `motion`), not
+about one attribute. When a subject has several parts, each part is a view of its
+own, in a file of its own:
 
-| Part | What it is |
-|------|------------|
-| `k.Example` | The window: its title, a sentence, one of the five lights, a stage and a foot |
-| `k.Lamp` | The light of the window, in every tone a piece needs. A piece reads it with `inject` |
-| `k.Action` | The button: `lit`, `main`, `quiet`, `tone`, `plain`, `line` or `bare` |
-| `k.CheckRow` | A row that is on or off |
-| `k.Selector` | One of a few, whose light travels to the chosen one |
-| `k.Icon` | The icons, by name |
+```text
+layout/
+  byard.toml
+  src/main.byd       says what there is, and shows one part at a time
+  src/cards.byd      View Cards()
+  src/stack.byd      View Stack()
+  tests/layout.toml  what a press has to do
+```
 
-The other examples still use the first kit, which the rest of this page
-describes. As they move, these change:
-
-- **The masthead is the mark and the scheme button.** The title says what the
-  example shows, and the folder's name is not on screen.
-- **The page is a window** of 440 by 720 with its theme's light falling from the top
-  left, and one stage of clear glass, radius 30. From 760 px wide the text goes to
-  the left and the stage takes the rest.
-- **The main action is lit**, not ink.
-- **No Geist Mono** and no `k.Readout`: figures are in Mona Sans.
-- **Nothing under the stage** that explains it in tags or capsules.
+- `main.byd` lists its parts at the top, with a few words on each.
+- A part's file starts with what it teaches, and can be read alone.
+- A part has no required parameter, so it can be drawn alone:
+  `byard shot crates/byard-cli/examples/layout --view Cards`.
+- A new feature goes into the example of its subject. A folder of its own is for a
+  new subject, or for a small app.
 
 ## The kit
 
 The look comes from one package, `kit`, in `crates/byard-cli/examples/assets`.
-It ships:
 
 | Part | What it is |
 |------|------------|
-| The theme | Every identity token (`paper_100`, `ink_100`, `signal_500`...), light and dark, and the `byard-base` roles mapped onto them, so a `Toggle` or a `TextField` follows without being told |
-| The fonts | Mona Sans for headings and text, Geist Mono for code and figures |
-| `k.Page` | The frame of an example: the ground from edge to edge, the masthead on top, the example below |
-| `k.Masthead` | The mark, the example's title and its folder name, over a hairline |
-| `k.Mark` | The mark on its own, at any size. `make_mark.py` writes it from the repository's `assets/brand/draw.py` |
-| `k.Button` | The button from components.md: a pill that turns into a cell and gives light while pressed, primary in ink or on a surface |
-| `k.Bracket` | The container: a flat plate with large corners |
-| `k.Readout` | A figure people compare, in Geist Mono on an ink tag |
+| The theme | Every identity token (`ink_100`, `light_1`, `surface_3`...), light and dark, and the `byard-base` roles mapped onto them, so a `Toggle` or a `TextField` follows without being told |
+| The fonts | Mona Sans, with its weight and width axes, for everything |
+| `k.Example` | The window: the mark and the scheme button, a title, a sentence, and a stage |
+| `k.Tour` | The same window for several parts, with a chip for each |
+| `k.Light` | Which of the five lights lights what is inside, for a window with no `k.Example` |
+| `k.Lamp` | That light in every tone a piece needs. A piece reads it with `inject` |
+| `k.Action` | The button: `lit`, `main`, `quiet`, `tone`, `plain`, `line` or `bare` |
+| `k.CheckRow`, `k.Switch` | On or off, as a row and as a control |
+| `k.Selector`, `k.Chip` | One of a few, in one piece whose light travels, or loose |
+| `k.Strip`, `k.Stepper` | A value by dragging a line of light, and by steps |
+| `k.Field`, `k.PillField` | A text field with its name and its error, and a round one with no name over it, for a search |
+| `k.Piece`, `k.Fact` | A label over what it names, and a name with its value |
+| `k.Dialog`, `k.Sheet`, `k.Entry` | What opens over the rest: a dialog with its title, the ground under one, and a row of a menu |
+| `k.Icon`, `k.Mark`, `k.Loader` | The icons by name, the mark, and its outline with a light that runs |
+| `k.Shell`, `k.Pane` | The window of an app: its mark, its name, its bar and its screens, and one surface of a screen |
+| `k.IconButton`, `k.SchemeButton` | A round button with an icon, and the one that turns the scheme over |
 
-The tokens' names are older than their values: `paper` is the ground and its
-surfaces, `signal` is azure and `cobalt` is focus. identity.md has the table.
-
-Change the look here and every example follows. Never copy a token's value
-into an example.
+`paper` is the ground and its surfaces, `ink` is text, `light_1` to `light_5` are
+azure, green, amber, coral and violet. Change the look in the kit and every example
+follows. Never copy a token's value into an example.
 
 ## The manifest
 
 ```toml
 [project]
-name = "todo"
+name = "layout"
 entry = "src/main.byd"
-icon = "../../../../logo.png"
 
 [dependencies]
 kit = { path = "../assets" }
@@ -73,127 +71,138 @@ kit = { path = "../assets" }
 extends = "kit"
 ```
 
-- **`name` is the folder's name.** The window's title is made from it
-  (`Byard dev, todo`), and the masthead shows the same name.
-- **`icon` is Byard's app icon**, the dark tile with the mark, from the
-  repository's root. From `examples/` the path is `../../logo.png`.
+- **`name` is the folder's name.** The window's title is made from it.
+- **No `icon`.** An app that names none has Byard's.
 - **`extends = "kit"`, and nothing else in `[theme]`**, unless the example is
-  about a theme feature. Then it adds only the tokens it teaches: a breakpoint
-  in `responsive`, a seed in `seed_scheme`, a text style in `typography`.
-- **No `[assets.fonts]`** unless fonts are the subject, as in `font_families`.
+  about a theme feature. Then it adds only the tokens it teaches: a breakpoint in
+  `layout`, a seed in `theme`, a step of the type scale in `text`.
+- **No `[assets.fonts]`** unless fonts are the subject, as in `text`.
 
-## The page
+## The window
+
+A window is 16:9 on a desktop, so an example is made for that first: 1280 by 720,
+which is what `byard shot`, a preview and a scenario draw. From 760 px wide the
+words are on the left and the stage takes the rest; under that they go above it. An
+example has to look right at 440 by 880 too.
+
+A small one:
 
 ```byld
 use kit as k
 
 View Main() {
-    inject Theme as t
+    var wifi = true
 
-    k.Page(title: "Todo", name: "todo") {
-        Column #[p: 32, gap: 24, grow: 1] {
-            ...
+    k.Example(title: "Checkbox", lead: "Press the row, or Tab to it and press Space.") {
+        k.CheckRow("Wi-Fi", on: wifi, on_tap: { wifi = !wifi })
+    }
+}
+```
+
+One with parts:
+
+```byld
+use kit as k
+
+View Main() {
+    var part = 0
+
+    k.Tour(
+        title: "Layout",
+        parts: ["Cards", "Stack"],
+        leads: ["Two of them span.", "Pick where it goes."],
+        bind part: part,
+        light: 2,
+    ) {
+        match part {
+            0 => Cards()
+            else => Stack()
         }
     }
 }
 ```
 
-- `k.Page` is the root of `Main`. Inside it goes one `Column` (or `Row`, or
-  `ScrollView`) with `p: 32` and gaps from the spacing scale: 8 inside a group,
-  16 or 24 between groups. It has no background: the page is the ground.
-- **`title`** says what the example shows, in a few words and sentence case:
-  `Canvas paths and shapes`, not `RFC-0020 demo`.
-- **`name`** is the folder's name, so a screenshot says where the code is.
-- Text runs to about 640 px wide (`max_width: 640`).
-- `inject Theme as t` names the theme `t`. A loop or a lambda that also
-  calls its value `t` hides the theme: name it for what it holds (`task`,
-  `row`).
+- **`title`** says what the example shows, in a few words and sentence case.
+- **`lead`** is one sentence on what to try. Nothing under the stage explains it.
+- **`light`** is one of the five, from 1 to 5. Neighbours in the list of examples
+  take different ones.
+- **`widest`** is for what is too long to read from side to side, a list or a field:
+  the most it takes of a wide stage. What is drawn to be wide goes without it, and
+  measures itself (`on measure`).
+- What is on the stage takes its width (`align_self: stretch`) or sits in the middle
+  of it. Gaps are 8 inside a group, 14 to 24 between groups.
+- `inject Theme as t` names the theme `t`. A loop or a lambda that also calls its
+  value `t` hides the theme: name it for what it holds (`task`, `row`).
 
-A program with several windows puts `k.Page` in each window it draws. A
-reference app with screens of its own (`aura_weather`, `inventory`) keeps its
-navigation and puts `k.Mark` in its own top bar.
+A program with several windows puts `k.Light` in each window it draws. An app with
+screens of its own (the ones in `examples/`) is a `k.Shell` with a `k.Selector` or a
+menu in its bar, and its screens are made of `k.Pane`.
 
 ## Colour
 
-- **Tokens only.** `t.paper100`, never `0xFFFFFF`. The ground is the page's
-  `paper-100`; rows, cards and fields are `paper-000`; wells, tracks and code
-  are `paper-200`. Text is `ink-100`, secondary text `ink-200`, captions and
-  disabled text `ink-300`.
-- **The main action is ink**, one per screen. `signal-500` is for what is live or
-  being touched; as text it is `signal-600`, and text on it is `on-signal`.
-- **Status with a word.** `danger-500`, `warning-500` and `success-500` always
-  sit beside a word or an icon.
-- **When colour is the subject** (`gradient_kinds`, `colour_motion`,
-  `seed_scheme`, `theme`), the colours it demonstrates may be written as
-  values, inside one framed area. Everything around that area uses tokens.
+- **Tokens only.** `t.card`, never `0x11151B`. Text is `ink100`, and secondary text
+  `ink200`.
+- **At rest a piece has one light**, its window's, and only if it is lit: the main
+  action, what is chosen, a value. The five answer a hand (`hand_light: true`) and go
+  when it goes.
+- **One lit action per screen.** The others are `quiet` or `bare`.
+- **Status with a word.** A colour that means something always sits beside a word or
+  an icon.
+- **When colour is the subject** (`colour`, `theme`), the colours it demonstrates may
+  be written as values. Everything around them uses tokens.
 
 ## Type
 
-- Every `Text` takes a style: `typo: t.bodyMd`, `typo: t.labelLg`. No `size:`
-  or `weight:` on its own, unless type is the subject (`typography`,
-  `font_families`, `text_wrap`).
-- So does every `TextField`. Without one it falls back to the system face.
-- A number someone reads or compares (a count, a size, a time) is set in Geist
-  Mono: `t.monoSm`, `t.monoNumeral`, or a `k.Readout`.
+- Every `Text` and every `TextField` takes a style: `typo: t.row`, `typo: t.note`. No
+  `size:` or `weight:` on its own, unless type is the subject.
+- No monospace. A figure is in Mona Sans, as large as it is important.
 - Sentence case for every label. No capitals or italics.
 
 ## Shape
 
-- Fields and pictures are `t.radius0`, small controls and tags `t.radius1`,
-  cards `t.radius3`. A plain `radius: 12` is off identity.
-- Buttons, discs, rings and thumbs are fully round (`t.radiusFull`).
-- Flat surfaces have no shadow and need no border.
-- **When a shape or an effect is the subject** (`corner_smoothing`,
-  `organic_fusion`, `shape_morph`, `frosted_glass`, `shadows`,
-  `gradient_kinds`), the example keeps what it demonstrates. The frame
-  around it does not borrow the effect.
-
-## Components
-
-| For | Use |
-|-----|-----|
-| An action | `k.Button(label:, primary:, on_tap:)`. One primary per screen |
-| A group that belongs together | `k.Bracket { ... }` |
-| A figure | `k.Readout(value:)` |
-| A switch, a slider, a field, a checkbox | The built-in control, which takes its colours from the theme's roles |
-| A small secondary action in a list row | A built-in `Button` with `bg: t.paper000`, `color: t.ink200`, `radius: t.radius1` |
-
-An example about one control (`checkbox`, `radio_button`, `composed_slider`)
-builds that control as it needs to and dresses it in tokens.
+- Buttons and chips are pills. A stage is 30, a card 22 to 26, a row 18.
+- Glass is for what frames or floats. Everything else is opaque.
+- **When a shape or an effect is the subject** (`surfaces`, `shadows`, `drawing`,
+  `shape_morph`), the example keeps what it demonstrates, and the frame does not
+  borrow the effect.
 
 ## Motion
 
-- `t.springPress` for colour and light, which never overshoot, and
-  `t.springSettle` for corners and for things that travel.
-- Nothing loops unless work runs, except in an example about loops
-  (`looping_animations`), which stops them when asked.
+- `t.springPress` for colour and light, which never overshoot, and `t.springSettle`
+  for corners and for things that travel.
+- Nothing repeats unless work runs. The part about loops stops them when asked, and
+  the loader is on screen only while something loads.
+- With reduced motion on, it is all still there and nothing travels.
 
 ## Writing
 
-- The comment at the top of `main.byd` says what the example shows in a
-  sentence, how to run it, and what to look for, as a numbered list.
-- Labels say what they do (`Add task`, not `Submit`). Sentence case, no
-  em dashes, and commas rather than a middle dot between parts of a line.
+- The comment at the top of `main.byd` says what the example shows in a sentence,
+  how to run it, and what to look for, as a numbered list.
+- Labels say what they do (`Add`, not `Submit`). No em dashes, and commas rather than
+  a middle dot between parts of a line.
 
-## Pictures
+## Scenarios and pictures
 
-`byard shot` draws an example without a window. The site's gallery pictures are
-light, 440 wide, in `site/shots/ex-<name>.png`:
+Every example that answers a hand has scenarios in `tests/`, run by `byard test` with
+no window. They say in words what a press has to do, so they are the example's
+contract. A step names an element and not a point, so it holds at any size.
+
+The site's pictures of the examples are dark and 16:9, in `site/shots`:
 
 ```sh
-cargo run -p byard -- shot crates/byard-cli/examples/<name> \
-  --size 440x720 --light -o site/shots/ex-<name>.png
+cargo run -p byard-cli -- shot crates/byard-cli/examples/<name> \
+  --size 1024x576 --scale 2 --dark -o ex-<name>.png
+cwebp -q 88 ex-<name>.png -o site/shots/ex-<name>.webp
 ```
-
-Check `--dark` too before calling an example done.
 
 ## Checking an example against this page
 
-- [ ] It depends on `kit`, extends its theme, and names `logo.png` as its icon.
-- [ ] `Main` starts with `k.Page`, with a sentence-case title and the folder's name.
-- [ ] No colour value outside an area that is about colour.
-- [ ] Every `Text` has a type style; figures are in Geist Mono.
-- [ ] Corners are tokens.
-- [ ] One primary action per screen, in ink.
-- [ ] It looks right in `--light` and `--dark`.
-- [ ] `byard check` is clean and the example's tests pass.
+- [ ] It belongs to no subject there is an example of already.
+- [ ] It depends on `kit` and extends its theme.
+- [ ] `Main` is one `k.Example` or one `k.Tour`, and each part can be drawn alone.
+- [ ] No colour value outside a part that is about colour.
+- [ ] Every `Text` has a type style.
+- [ ] One lit action per screen.
+- [ ] It looks right at 1280 by 720 and at 440 by 880, in `--light` and `--dark`.
+- [ ] `byard check` and `byard fmt --check` have nothing to say, and `byard test`
+      passes.

@@ -69,7 +69,26 @@ A window at rest costs nothing: a held light asks for no frames, and neither
 does a pointer that has stopped. An element is remembered only while it
 answers.
 
-### 3. How it is drawn
+For someone who asked their system for less motion, a press lights its edge and
+the light does not run.
+
+### 3. The aurora
+
+`aurora: true` on a container is light for the whole of it, while something works.
+A soft field falls from the top edge, with a fifth of it left at 40% of the height
+and nothing at 60%. Its lower edge drifts, and its colour crosses it on the
+diagonal through five colours. Turned off, it goes back to its first colour and out.
+
+| Property | Type | Meaning |
+|----------|------|---------|
+| `aurora` | `Bool` | Whether it is up |
+| `aurora_light` | `1` to `5` | Which of the five it starts at and goes back to |
+
+The colours are the theme's `aurora_1` to `aurora_5`, and Byard's own when a theme
+names none. It is drawn by the same pipeline as an edge, as another kind of light,
+and asks for frames only while it shows.
+
+### 4. How it is drawn
 
 A light is an entry of the decorated pass with its own pipeline. It takes the
 place its element has in the paint order, with its clips, its opacity groups
@@ -112,5 +131,5 @@ element.
 
 ## Future possibilities
 
-- The system's setting for reduced motion, which would leave out the run of a
-  press and keep the state.
+- An aurora whose shape an app chooses, where its lower edge is and how fast it
+  drifts.

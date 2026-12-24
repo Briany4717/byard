@@ -150,7 +150,8 @@ by default), `cap` the ends (`butt`, `round`, `square`) and `join` the corners (
 or a wave is drawn. `dash` is not available on a path, nor any stroke on `path(d: …)`.
 
 A body path is turned into a mesh, remembered, and not worked out again while its
-numbers stay the same. A path whose data moved is redone. A path that does not
+numbers stay the same, wherever its canvas goes, and canvases that draw the same share
+it. Its edge is soft at any size, and a line thinner than a pixel is drawn fainter. A path whose data moved is redone. A path that does not
 start with `move` is an error.
 
 ### Fills and fades
@@ -173,6 +174,22 @@ View Main() {
         }
         bezier(x1: 0, y1: 90, cx1: 70, cy1: 20, cx2: 150, cy2: 110, x2: 220, y2: 60,
                stroke: 0xFFF9A8A8, stroke_width: 3, cap: round)
+    }
+}
+```
+
+`stroke_gradient` is a ramp along a path's stroke, from where it starts to where it ends, and
+a path may have both. Its colours follow the line round every corner:
+
+```byld
+View Main() {
+    Canvas #[width: 300, height: 80] {
+        path(stroke: 0xFFFFFF, stroke_width: 6, cap: round,
+             stroke_gradient: (stops: [0x2E9BFF, 0x1BE67E, 0xFFC02E, 0xFF5169])) {
+            move(10, 60)
+            cubic(80, 0, 120, 80, 180, 40)
+            line(290, 20)
+        }
     }
 }
 ```

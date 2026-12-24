@@ -59,8 +59,8 @@ load (411 ms against 400 ms) and blocks unrelated work.
 ## Guide-level explanation
 
 ```
-byard shot examples/ripple --hold 200,80 --at 120 -o pressed.png
-byard shot examples/ripple --hover 200,80 -o hovered.png
+byard shot examples/surfaces --view Ink --hold 200,40 --at 120 -o pressed.png
+byard shot examples/surfaces --view Ink --hover 200,40 -o hovered.png
 ```
 
 `--hold` moves the pointer to the point and presses it, and does not release.

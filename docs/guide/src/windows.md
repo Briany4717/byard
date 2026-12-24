@@ -116,8 +116,9 @@ closed, as the one window of a program does. The program also ends when its last
 closes.
 
 A window whose `when` becomes false is closed, and one that opens again is a new window
-showing what the `when` kept of its content: the `var`s inside it keep their values, as
-they do for any element under a `when`.
+with its content as new: the views inside it start from their first values, as any view
+under a `when` does. What has to outlive the window goes in a `var` of the view that opens
+it, or in a [store](state.md).
 
 ## `window` is the window's own
 
@@ -142,6 +143,10 @@ View Page() {
     }
 }
 ```
+
+It is the same in an attribute: `pt: window.safe_insets.top` in a view used by two windows is
+each one's own, so the one with a [title bar of its own](#the-title-bar) makes room and the
+other does not.
 
 ## A window for every item
 
@@ -242,8 +247,7 @@ alone.
 (the taps and keys of the shot are for it too), and without a name the command lists them:
 
 ```sh
-byard shot crates/byard-cli/examples/two_windows --surface counter -o counter.png
-byard shot crates/byard-cli/examples/two_windows --surface inspector -o inspector.png
+byard shot crates/byard-cli/examples/windows --surface main -o main.png
 ```
 
 `byard test` sees every window. Its accessibility dump starts each window with a

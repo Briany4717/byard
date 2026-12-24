@@ -14,8 +14,9 @@ python3 -m http.server 8000
 # http://localhost:8000/docs/design/reference/
 ```
 
-The reference is drawn by a browser. No component in it is built in byld yet:
-see [What the engine needs](#what-the-engine-needs).
+The reference is drawn by a browser. The engine draws all it needs, see
+[What the engine has](#what-the-engine-has), and the examples' kit, in
+`crates/byard-cli/examples/assets`, has the components they use written in byld.
 
 ## The rule of the light
 
@@ -115,24 +116,25 @@ has it below, the rail on the left. The drawer lights the whole row.
 - **Snackbar:** glass. The light on its edge is the time left to undo.
 - **Banner, Badge, Skeleton:** opaque, in one colour.
 
-## What the engine needs
+## What the engine has
 
-Checked against the source, effect by effect.
+Effect by effect, and what writes it.
 
-| Effect | Today | Who needs it |
-|--------|-------|--------------|
-| An edge that is light: a ramp, hot on two corners, or gathered at a point | Ready: `light`, `light_look`, `light_at` | Every lit piece, glass, the selector, the value strip |
-| Light inwards | Ready: part of `light` | Every lit piece |
-| Light on the edge near the pointer | Ready: `hand_light` | Every piece |
-| A press that runs round the edge | Ready: `hand_light` | Every action |
-| The aurora | Missing. A gradient has three colours, and a shader needs an app with Rust | Aurora |
-| The halo of an outline | Ready: `halo` on a `Canvas` shape | Loader, ProgressRing |
-| A button that becomes a dialog | Ready: the `modal_dialog` example has it, on one spring | Dialog |
-| Reduced motion | Missing. The system's setting is not read | Everything that moves |
-| Five colours in one gradient | Partly. The conic kind and the ramp along a stroke have three | The edge, the loader |
-| Frosted glass | Partly. It does not follow a shape while it changes | Dialog |
-| Halos, springs, colour, scheme, type | Ready | |
+| Effect | Written with | Who needs it |
+|--------|--------------|--------------|
+| An edge that is light: a ramp, hot on two corners, or gathered at a point | `light`, `light_look`, `light_at` | Every lit piece, glass, the selector, the value strip |
+| Light inwards | Part of `light` | Every lit piece |
+| Light on the edge near the pointer | `hand_light` | Every piece |
+| A press that runs round the edge | `hand_light` | Every action |
+| The aurora | `aurora`, `aurora_light` | Aurora |
+| The halo of an outline | `halo` on a `Canvas` shape | Loader, ProgressRing |
+| A button that becomes a dialog | One spring over its place, its size and its corners, as in the `modal_dialog` example | Dialog |
+| Reduced motion | Nothing to write. `window.reduced_motion` reads it | Everything that moves |
+| Five colours in one gradient | `stops`, up to eight, in every kind and along a stroke | The edge, the loader |
+| Frosted glass that follows a shape while it changes | `blur`, `backdrop_tint`, `blur_saturation` | Dialog |
+| A path's soft edge, at any size | Nothing to write | The mark, every line and area of a chart |
+| Halos, springs, colour, scheme, type | `shadow`, `with`, the theme | |
 
-The first four are one material, [RFC-0085](../rfcs/0085-edge-light.md): an edge
-that knows where the light is. It is in the engine's core, because `byard dev`
-cannot link a shader from a package.
+The lights are one material, [RFC-0085](../rfcs/0085-edge-light.md): an edge that
+knows where the light is. It is in the engine's core, because `byard dev` cannot
+link a shader from a package.

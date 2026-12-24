@@ -283,7 +283,8 @@ plus intrinsic-specific props, **reflected** two-way props, **events**, and the
 - **Props:** Layout + Decoration + `axis: (vertical|horizontal|both)` (default
   `vertical`).
 - **Reflected (two-way):** `offset: Vec2` (read current scroll; set to scroll
-  programmatically, RFC-0003 §3, no ref).
+  programmatically, RFC-0003 §3, no ref). An axis that `axis` names and `offset`
+  leaves out is kept by the view itself: it starts at 0 and the pointer moves it.
 - **Events:** `scroll(e: ScrollEvent)`, `wheel`, all pointer.
 - **Pipeline:** clips children via scissor (§3.3); content drawn at `-offset`.
 

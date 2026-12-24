@@ -337,12 +337,12 @@ the font does not know draws as its letters.
 both is an error (`VariationWeightConflict`), because two numbers would fight for one axis. A
 `typo:` token's weight gives way to an explicit `wght`.
 
-Two things to know. The axes are applied when the glyphs are drawn, and the text is measured
-at the weight alone, so an axis that changes advances (`wdth`) is drawn but does not resize
-the box; icon fonts keep their advances fixed, and `FILL`, `GRAD` and `opsz` do not move them.
-And a moving axis draws its glyphs again for each new value, 1/16 apart, which is a small
-outline per icon and nothing once the value settles; it never relays out the screen. A line with `variations` is drawn glyph by glyph as small
-images, unhinted and placed on whole pixels: right for icons, so keep body text on `weight:`.
+A text is measured with its axes, so a wider `wdth` takes more room and wraps where its own
+letters say. Two things to know. A moving axis draws its glyphs again for each new value, 1/16
+apart, which is a small outline per letter and nothing once the value settles; `FILL` and `GRAD`
+never lay the screen out again, and an axis that changes widths does. And a line with
+`variations` is drawn glyph by glyph as small images, unhinted and placed on whole pixels: right
+for icons and titles, so keep body text on `weight:`.
 
 Declare a font as an icon font to have `byard bundle` keep only the icons the program uses:
 
@@ -359,14 +359,13 @@ whole unless the manifest lists them:
 symbols = { path = "fonts/MaterialSymbolsRounded.ttf", icons = true, icons_include = ["favorite", "home"] }
 ```
 
-`byard dev` and `byard shot` load the whole font. The sample `examples/icon_font` uses a 3 KB
-stand-in and says how to point it at the real one.
+`byard dev` and `byard shot` load the whole font. The `text` example draws with a 3 KB one.
 
 ## The window's icon
 
 `icon = "assets/icon.png"` in `[project]` sets the window's icon in the title bar and
-taskbar on Windows and Linux. macOS takes its icon from the app bundle. See
-[shipping](shipping.md). A path that is not there is a manifest error.
+taskbar on Windows and Linux, and the app's in the macOS Dock. Without it the app has
+Byard's. See [shipping](shipping.md). A path that is not there is a manifest error.
 
 ## Themes in packages
 

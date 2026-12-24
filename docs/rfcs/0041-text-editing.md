@@ -200,8 +200,8 @@ shift+Left`, `--key mod+a`) and `--type "text"`, applied in order with the
 existing `--tap`. With them a selection can be drawn to a PNG without a window:
 
 ```bash
-cargo run -p byard-cli -- shot crates/byard-cli/examples/text_editing \
-  --tap 200,120 --type "hello wrold" --key Left --key Left --key Left \
+cargo run -p byard-cli -- shot crates/byard-cli/examples/forms --view Writing \
+  --tap 200,50 --type "hello wrold" --key Left --key Left --key Left \
   --key shift+Left --key shift+Left -o editing.png
 ```
 
@@ -279,9 +279,9 @@ split `KeyModifiers::mod_held` already makes.
   the glyphs and the caret is drawn at the caret's x, not the end.
 - Cost: a frame-budget assertion that a focused idle field wakes the logic
   thread at most 2 times per simulated second, and an unfocused field 0.
-- **For a person to check:** a new example `crates/byard-cli/examples/text_editing`
-  whose `main.byd` says what to try, and the `byard shot` command above writing
-  a PNG with a visible selection.
+- **For a person to check:** the example `crates/byard-cli/examples/forms`, whose
+  `writing.byd` says what to try, and the `byard shot` command above writing a PNG
+  with a visible selection.
 
 ## Future possibilities
 

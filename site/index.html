@@ -417,12 +417,12 @@ View Tag(label: Str, tint: Int = 0x0B5CC4) {
   <section id="examples" aria-labelledby="examples-title">
     <div class="head">
       <h2 id="examples-title">From the examples folder</h2>
-      <p>The repository holds 79 small programs, each one you can open with
+      <p>The repository holds about thirty programs, one for each subject. Open any of them with
         <code>byard dev</code>. These six were drawn by <code>byard shot</code>.</p>
     </div>
     <figure class="ex-stage" id="ex-stage" role="tabpanel" aria-labelledby="ex-t-todo">
       <div class="ex-frame" data-glass="4">
-        <img class="on" src="shots/ex-todo.png" width="880" height="1120" loading="lazy" decoding="async" alt="A todo list of three tasks, one of them done, under a count that reads 2 of 3 left">
+        <img class="on" src="shots/ex-todo.webp" width="2048" height="1152" loading="lazy" decoding="async" alt="Three tasks, the first done and lit in green, over a field that says New task and a button that says Add">
         <img alt="">
       </div>
       <figcaption>
@@ -446,271 +446,259 @@ View Tag(label: Str, tint: Int = 0x0B5CC4) {
 
 View Main() {
     inject Theme as t
-    var todos: List = []
+    var todos: List = [
+        { id: 0, text: "Buy coffee", done: true },
+        { id: 1, text: "Review the pull request", done: false },
+        { id: 2, text: "Water the plants", done: false },
+    ]
     var draft: Str = ""
-    var nextId = 0
+    var nextId = 3
 
-    // Derived, memoized counts, re-pulled only when `todos` changes.
-    let remaining = todos.filter(x =&gt; !x.done).len
-    let done = todos.filter(x =&gt; x.done).len
-
-    let field = style {
-        bg: t.paper000, radius: t.radius0, p: (horizontal: 12), height: 44
-        color: t.ink100, typo: t.bodyMd, border: t.line200, border_width: 1.5
-        on focused { border: t.ink100 }
+    let add = () =&gt; {
+        if draft.trim() != "" {
+            todos = todos.push({ id: nextId, text: draft.trim(), done: false })
+            nextId = nextId + 1
+            draft = ""
+        }
     }
 
-    k.Page(title: "Todo", name: "todo") {
-        Column #[p: 32, gap: 24, grow: 1] {
-            k.Readout(value: "{remaining} of {todos.len} left, {done} done")
-
-            Row #[gap: 8, max_width: 560, align: center] {
-                TextField #[..field, value: draft, placeholder: "New task", grow: 1]
-                    =&gt; draft = it
-                k.Button(label: "Add", primary: true, on_tap: {
-                    todos = todos.push({ id: nextId, text: draft, done: false })
-                    nextId = nextId + 1
-                    draft = ""
-                })
-            }
-
-            Column #[gap: 4, max_width: 560] {
-                for task in todos {
-                    Row #[bg: t.paper000, p: (8, 12), gap: 12, align: center] {
-                        // A box that is a checkbox: filled with ink when done.
-                        Box #[
-                            a11y_role: checkbox,
-                            a11y_checked: task.done,
-                            a11y_label: task.text,
-                            width: 20,
-                            height: 20,
-                            radius: t.radius1,
-                            align: center,
-                            justify: center,
-                            bg: task.done ? t.ink100 : t.paper000,
-                            border: t.ink100,
-                            border_width: 1.5,
-                            tap =&gt; {
+    k.Example(title: "Todo", lead: "A whole app in byld, with no Rust.", light: 2) {
+        Column #[grow: 1, align_self: stretch, justify: between, gap: 12] {
+            ScrollView #[grow: 1, m: -24, p: 24] {
+                Column #[gap: 6] {
+                    for task in todos key task.id {
+                        Task(
+                            text: task.text,
+                            done: task.done,
+                            flip: {
                                 todos = todos.map(x =&gt; x.id == task.id ? { ..x, done: !x.done } : x)
                             },
-                        ] {}
-                        Text(task.text) #[
-                            typo: t.bodyMd,
-                            color: task.done ? t.ink300 : t.ink100,
-                            grow: 1,
-                        ]
-                        Button("Delete") #[
-                            bg: t.paper000,
-                            color: t.ink200,
-                            radius: t.radius1,
-                            height: 32,
-                            p: (horizontal: 8),
-                        ]
-                            =&gt; { todos = todos.filter(x =&gt; x.id != task.id) }
+                            remove: { todos = todos.filter(x =&gt; x.id != task.id) },
+                        )
                     }
                 }
             }
+            Row #[p: 6, gap: 6, radius: 28, bg: t.paper200, align: center, hand_light: true] {
+                TextField #[
+                    bind: draft,
+                    placeholder: "New task",
+                    placeholder_color: t.ink200,
+                    grow: 1,
+                    height: 44,
+                    p: (horizontal: 16),
+                    typo: t.row,
+                    color: t.ink100,
+                    indicator: none,
+                    submit =&gt; add(),
+                ]
+                k.Action("Add", look: "lit", on_tap: { add() })
+            }
         }
     }
+}
+
+View Task(text: Str, done: Bool, flip: Fn(), remove: Fn()) {
+    inject Theme as t
+
+    k.CheckRow(text, on: done, round: 12, on_tap: flip, end: {
+        Box #[
+            width: 36,
+            height: 36,
+            mr: -8,
+            radius: 18,
+            align: center,
+            justify: center,
+            opacity: 0.0 with t.springPress,
+            a11y_role: button,
+            a11y_label: "Remove {text}",
+            tap =&gt; remove(),
+        ] {
+            on hover { opacity: 1.0 }
+            on focus_visible { opacity: 1.0 }
+            k.Icon("x", color: t.ink200, size: 16.0)
+        }
+    })
 }</code></pre>
 <pre hidden><code class="language-byld" id="ex-c-navigation">use kit as k
 
 View Main() {
-    inject Theme as t
-    var tab = "library"
+    var tab = 0
 
-    // One navigation `var` per stack. Each is independent history, the
-    // standard mobile shape (a tab bar over a stack per tab).
-    var libraryPath = "/"
-    var profilePath = "/"
-    var settingsPath = "/"
-
-    // Ordinary app state living *on* a screen, to prove preservation.
+    // One `var` for each stack, so each has a history of its own.
+    var library = "/"
+    var profile = "/"
+    var settings = "/"
     var likes = 0
 
-    let screen = style { bg: t.paper100, p: 32, gap: 16, grow: 1 }
-    let title = style { typo: t.headlineMd, color: t.ink100 }
-    let body = style { typo: t.bodySm, color: t.ink200, wrap: true }
-    let row = style {
-        bg: t.paper000,
-        radius: t.radius0,
-        p: (12, 16),
+    let tabs = ["Library", "Profile", "Settings"]
+
+    k.Example(
+        title: "Navigation",
+        lead: "Each tab keeps where you were.",
+        light: 5,
+        widest: 600.0,
+    ) {
+        Column #[grow: 1, align_self: stretch, gap: 18] {
+            NavHost(active: tabs[tab]) #[grow: 1, transition: fade] {
+                tab "Library" {
+                    NavStack(path: library) #[
+                        grow: 1,
+                        transition: slide,
+                        swipe_back: true,
+                        deep_link: true,
+                    ] {
+                        route "/" {
+                            Screen(
+                                name: "Library",
+                                says: "The list stays alive under what it opens.",
+                            ) {
+                                Book("Great Expectations", on_tap: { library = "/detail/1" })
+                                Book("The Left Hand of Darkness", on_tap: { library = "/detail/2" })
+                                Book("Piranesi", on_tap: { library = "/detail/3" })
+                                k.Chip(
+                                    likes == 1 ? "1 like" : "{likes} likes",
+                                    on: likes &gt; 0,
+                                    on_tap: { likes += 1 },
+                                ) #[align_self: start, mt: 6]
+                            }
+                        }
+                        route "/detail/:id" {|params|
+                            Screen(
+                                name: "Book {params.id}",
+                                says: "Opened by {route.path}.",
+                                over: true,
+                            ) {
+                                Spacer
+                                Steps(on_back: { back(library) }, next: "Its notes", on_next: {
+                                    library = "/detail/{params.id}/notes"
+                                })
+                            }
+                        }
+                        route "/detail/:id/notes" {|params|
+                            Screen(
+                                name: "Notes on {params.id}",
+                                says: "Three deep. Home goes all the way at once.",
+                                over: true,
+                            ) {
+                                Spacer
+                                Steps(on_back: { back(library) }, next: "Home", on_next: {
+                                    library = "/"
+                                })
+                            }
+                        }
+                        route "*" {
+                            Screen(
+                                name: "Not found",
+                                says: "No route is {route.path}.",
+                                over: true,
+                            ) {
+                                k.Action("Home", on_tap: { library = "/" }) #[align_self: start]
+                            }
+                        }
+                    }
+                }
+                tab "Profile" {
+                    NavStack(path: profile) #[grow: 1, transition: slide, swipe_back: true] {
+                        route "/" {
+                            Screen(name: "Profile", says: "This stack has a history of its own.") {
+                                k.Action("Edit it", on_tap: { profile = "/edit" }) #[
+                                    align_self: start,
+                                ]
+                            }
+                        }
+                        route "/edit" {
+                            Screen(
+                                name: "Edit",
+                                says: "Saving takes the place of this.",
+                                over: true,
+                            ) {
+                                Spacer
+                                Steps(on_back: { back(profile) }, next: "Save", on_next: {
+                                    replace(profile, "/saved")
+                                })
+                            }
+                        }
+                        route "/saved" {
+                            Screen(
+                                name: "Saved",
+                                says: "Back is the profile, not the form.",
+                                over: true,
+                            ) {
+                                Spacer
+                                Steps(on_back: { back(profile) })
+                            }
+                        }
+                    }
+                }
+                tab "Settings" {
+                    NavStack(path: settings) #[grow: 1, transition: slide_up] {
+                        route "/" {
+                            Screen(name: "Settings", says: "What it opens rises over it.") {
+                                k.Action("About", on_tap: { settings = "/about" }) #[
+                                    align_self: start,
+                                ]
+                            }
+                        }
+                        route "/about" {
+                            Screen(
+                                name: "About",
+                                says: "No controller, and no route object.",
+                                over: true,
+                            ) {
+                                Spacer
+                                Steps(on_back: { back(settings) })
+                            }
+                        }
+                    }
+                }
+            }
+            k.Selector(names: tabs, picked: tab, label: "Tab", on_pick: i =&gt; { tab = i })
+        }
+    }
+}
+
+// What every screen is. One that comes `over` another is opaque.
+private View Screen(name: Str, says: Str, over: Bool = false, content) {
+    inject Theme as t
+
+    Column #[
+        grow: 1,
+        p: over ? 20 : 0,
+        gap: 10,
+        radius: 22,
+        bg: t.paper200.alpha(over ? 1.0 : 0.0),
+    ] {
+        Text(name) #[typo: t.headlineLg, color: t.ink100, a11y_role: heading]
+        Text(says) #[typo: t.lead, color: t.ink200, mb: 8]
+        content
+    }
+}
+
+private View Book(name: Str, on_tap: Fn()) {
+    inject Theme as t
+
+    Row #[
+        height: 52,
+        p: (0, 18),
         gap: 12,
-        border: t.line100,
-        border_width: 1
+        align: center,
+        radius: 26,
+        bg: t.paper200,
+        hand_light: true,
+        a11y_role: button,
+        a11y_label: name,
+        tap =&gt; on_tap(),
+    ] {
+        on hover { bg: t.surface3 }
+        Text(name) #[typo: t.action, color: t.ink100, grow: 1]
+        Text("›") #[typo: t.lead, color: t.ink200]
     }
-    let chip = style {
-        bg: t.paper100, color: t.ink100, typo: t.labelLg, radius: t.radius1, height: 40, p: (0, 16)
-        border: t.ink100, border_width: 1.5
-    }
+}
 
-    // A tab button: `selected:` drives the engine-owned `selected` state
-    // (RFC-0024), so the active tab paints itself paper on the ink bar. A
-    // button's label does not take `color` from a state yet, so each tab
-    // picks its ink from `tab` itself.
-    let tabButton = style {
-        radius: t.radius1, height: 40, p: (0, 20), bg: t.ink100, typo: t.labelLg
-        on selected { bg: t.paper100 }
-    }
-
-    k.Page(title: "Stacks, tabs and transitions", name: "navigation") {
-        // ── content: one tab at a time, each tab's state preserved ──────────
-        NavHost(active: tab) #[grow: 1, transition: fade] {
-            tab "library" {
-                // `deep_link: true` accepts OS URL intents: `byard://detail/7`
-                // lands on the detail screen with `id = "7"`.
-                NavStack(path: libraryPath) #[
-                    grow: 1,
-                    transition: slide,
-                    swipe_back: true,
-                    deep_link: true,
-                ] {
-                    route "/" {
-                        Column #[..screen] {
-                            Text("Library") #[..title]
-                            Text("Tap a row to push a detail screen. The list stays alive underneath it.")
-                                #[..body]
-
-                            Row #[..row, tap =&gt; libraryPath = "/detail/1"] {
-                                Text("Great Expectations") #[typo: t.bodyMd, color: t.ink100]
-                                Spacer
-                                Text("›") #[typo: t.bodyLg, color: t.ink200]
-                            }
-                            Row #[..row, tap =&gt; libraryPath = "/detail/2"] {
-                                Text("The Left Hand of Darkness") #[typo: t.bodyMd, color: t.ink100]
-                                Spacer
-                                Text("›") #[typo: t.bodyLg, color: t.ink200]
-                            }
-                            Row #[..row, tap =&gt; libraryPath = "/detail/3"] {
-                                Text("Piranesi") #[typo: t.bodyMd, color: t.ink100]
-                                Spacer
-                                Text("›") #[typo: t.bodyLg, color: t.ink200]
-                            }
-
-                            Row #[gap: 12, align: center] {
-                                Button("Likes {likes}") #[..chip] =&gt; likes++
-                                Text("this counter survives a push and pop") #[..body]
-                            }
-                        }
-                    }
-
-                    // `:id` is a dynamic segment; `{|params| … }` binds the
-                    // extracted parameters (all `Str` in v1).
-                    route "/detail/:id" {|params|
-                        Column #[..screen, bg: t.paper000] {
-                            Text("Book #{params.id}") #[..title]
-                            Text("This screen was instantiated for `{route.path}`. Pushing `/detail/2` while `/detail/1` is open creates a second entry, each concrete path is its own screen.")
-                                #[..body]
-                            Spacer
-                            Row #[gap: 12] {
-                                Button("Back") #[..chip] =&gt; back(libraryPath)
-                                Button("Deeper") #[..chip] =&gt; libraryPath = "/detail/{params.id}/notes"
-                            }
-                        }
-                    }
-
-                    route "/detail/:id/notes" {|params|
-                        Column #[..screen, bg: t.paper000] {
-                            Text("Notes on #{params.id}") #[..title]
-                            Text("Three deep. `back(…)` walks the history one step; setting the path straight to `/` pops all the way and discards what it skipped.")
-                                #[..body]
-                            Spacer
-                            Row #[gap: 12] {
-                                Button("Back") #[..chip] =&gt; back(libraryPath)
-                                Button("Home") #[..chip] =&gt; libraryPath = "/"
-                            }
-                        }
-                    }
-
-                    // A catch-all: anything the routes above do not match.
-                    route "*" {
-                        Column #[..screen] {
-                            Text("Not found") #[..title]
-                            Text("No route matched `{route.path}`.") #[..body]
-                            Button("Home") #[..chip] =&gt; libraryPath = "/"
-                        }
-                    }
-                }
-            }
-
-            tab "profile" {
-                NavStack(path: profilePath) #[grow: 1, transition: slide, swipe_back: true] {
-                    route "/" {
-                        Column #[..screen] {
-                            Text("Profile") #[..title]
-                            Text("This stack's history is its own. Push into Edit, switch to Library, come back, you are still on Edit.")
-                                #[..body]
-                            Button("Edit profile") #[..chip] =&gt; profilePath = "/edit"
-                        }
-                    }
-                    route "/edit" {
-                        Column #[..screen, bg: t.paper000] {
-                            Text("Edit profile") #[..title]
-                            Text("`Save` uses `replace(profilePath, \"/saved\")`: the saved screen takes this one's slot rather than stacking on it, so Back skips straight to the root.")
-                                #[..body]
-                            Spacer
-                            Row #[gap: 12] {
-                                Button("Back") #[..chip] =&gt; back(profilePath)
-                                Button("Save") #[..chip] =&gt; replace(profilePath, "/saved")
-                            }
-                        }
-                    }
-                    route "/saved" {
-                        Column #[..screen, bg: t.paper000] {
-                            Text("Saved") #[..title]
-                            Text("One Back from here returns to the profile root, the edit screen is gone, not buried.")
-                                #[..body]
-                            Spacer
-                            Button("Back") #[..chip] =&gt; back(profilePath)
-                        }
-                    }
-                }
-            }
-
-            tab "settings" {
-                NavStack(path: settingsPath) #[grow: 1, transition: slide_up] {
-                    route "/" {
-                        Column #[..screen] {
-                            Text("Settings") #[..title]
-                            Text("This stack uses `transition: slide_up`, a modal presentation that rises over a screen which stays put.")
-                                #[..body]
-                            Button("About") #[..chip] =&gt; settingsPath = "/about"
-                        }
-                    }
-                    route "/about" {
-                        Column #[..screen, bg: t.paper000] {
-                            Text("About") #[..title]
-                            Text("Byard, navigation with no controllers, no route objects, and no widget references. Just a `var`.")
-                                #[..body]
-                            Spacer
-                            Button("Close") #[..chip] =&gt; back(settingsPath)
-                        }
-                    }
-                }
-            }
-        }
-
-        // ── the tab bar: ordinary buttons writing an ordinary `var` ─────────
-        Row #[bg: t.ink100, p: 8, gap: 8, justify: center] {
-            Button("Library") #[
-                ..tabButton,
-                selected: tab == "library",
-                color: tab == "library" ? t.ink100 : t.paper200,
-            ]
-                =&gt; tab = "library"
-            Button("Profile") #[
-                ..tabButton,
-                selected: tab == "profile",
-                color: tab == "profile" ? t.ink100 : t.paper200,
-            ]
-                =&gt; tab = "profile"
-            Button("Settings") #[
-                ..tabButton,
-                selected: tab == "settings",
-                color: tab == "settings" ? t.ink100 : t.paper200,
-            ]
-                =&gt; tab = "settings"
-        }
+private View Steps(on_back: Fn(), next: Str = "", on_next: Fn() = {}) {
+    Row #[gap: 10] {
+        k.Action("Back", look: "line", on_tap: on_back)
+        when next != "" { k.Action(next, look: "lit", on_tap: on_next) }
     }
 }</code></pre>
 <pre hidden><code class="language-byld" id="ex-c-controller_demo">use kit as k
@@ -728,23 +716,34 @@ View Main() {
     var answer: Str = ""
     var detail: Str = ""
 
-    // The screen introduces itself the moment it appears (RFC-0028 §4b): no
-    // input needed, which is exactly what a data-backed screen wants.
+    // The screen introduces itself the moment it appears: no input needed,
+    // which is what a screen that shows data wants.
     on mount =&gt; { status = "ready" }
 
-    let field = style {
-        bg: t.paper000, color: t.ink100, typo: t.bodyMd, radius: t.radius0, height: 44
-        p: (horizontal: 12), border: t.line200, border_width: 1.5
-        on focused { border: t.ink100 }
-    }
+    k.Example(
+        title: "A view calling Rust",
+        lead: "It asks, and goes on while it waits.",
+        light: 2,
+    ) {
+        Column #[align_self: stretch, gap: 18] {
+            Text("status: {status}") #[typo: t.lead, color: t.ink200]
 
-    k.Page(title: "A view calling Rust", name: "controller_demo") {
-        Column #[p: 32, gap: 16, grow: 1] {
-            k.Readout(value: "status: {status}")
-
-            Row #[gap: 8, max_width: 560, align: center] {
-                TextField #[..field, bind: name, placeholder: "Name to greet", grow: 1]
-                k.Button(label: "Greet", primary: true, on_tap: {
+            Row #[gap: 10, align: center] {
+                TextField #[
+                    bind: name,
+                    placeholder: "Name to greet",
+                    placeholder_color: t.ink200,
+                    a11y_label: "Name to greet",
+                    grow: 1,
+                    height: 48,
+                    radius: 24,
+                    p: (0, 20),
+                    indicator: none,
+                    bg: t.paper200,
+                    typo: t.row,
+                    color: t.ink100,
+                ]
+                k.Action("Greet", look: "lit", on_tap: {
                     status = "waiting"
                     answer = ""
                     detail = ""
@@ -763,10 +762,10 @@ View Main() {
                 })
             }
 
-            Row #[gap: 16, align: center] {
+            Row #[gap: 10, align: center] {
                 // `save_note` in Rust is `saveNote` here. The file lands beside
                 // the app's Store, in the directory `byard::data_dir` names.
-                k.Button(label: "Save the answer", on_tap: {
+                k.Action("Save the answer", on_tap: {
                     notes.saveNote(answer)
                         ok path =&gt; { detail = "saved to {path}" }
                         err e =&gt; { detail = "could not save: {e}" }
@@ -776,7 +775,7 @@ View Main() {
                 // returns. `each` runs once per value, `done` when the stream
                 // ends, `err` if it fails. The subscription ends with the
                 // block it is written in.
-                k.Button(label: "Count down", on_tap: {
+                k.Action("Count down", on_tap: {
                     status = "counting"
                     greeter.countdown(5)
                     each n =&gt; { status = "countdown {n}" }
@@ -788,11 +787,9 @@ View Main() {
             // Clear the field and press Greet: the controller answers with an
             // error, and the `err` arm is what runs.
             when answer != "" {
-                Box #[max_width: 560] {
-                    k.Bracket {
-                        Text("{answer}") #[typo: t.headlineSm, color: t.ink100]
-                        Text("{detail}") #[typo: t.bodySm, color: t.ink200]
-                    }
+                k.Piece(label: "What Rust said") {
+                    Text(answer) #[typo: t.headlineSm, color: t.ink100]
+                    Text(detail) #[typo: t.note, color: t.ink200]
                 }
             }
         }
@@ -802,147 +799,263 @@ View Main() {
 
 View Main() {
     inject Theme as t
-    var open = true
-    var text = ""
+    var open = false
+    var grown = false
+    var leaving = false
+    var shipped = false
+    // The page and the button, as laid out: where the dialog comes from.
+    var page_w: Float = 0.0
+    var page_h: Float = 0.0
+    var ship_w: Float = 0.0
 
-    let field = style {
-        bg: t.paper000, color: t.ink100, typo: t.bodyMd, radius: t.radius0, p: (horizontal: 12)
-        border: t.line200, border_width: 1.5, indicator: none
-        on focused { border: t.ink100 }
-    }
-    let order = style {
-        bg: t.paper000,
-        radius: t.radius0,
-        p: (12, 16),
-        gap: 2,
-        border: t.line100,
-        border_width: 1
+    let close = () =&gt; {
+        grown = false
+        leaving = true
     }
 
-    k.Page(title: "Modal dialog", name: "modal_dialog") {
-        Column #[grow: 1, p: 32, gap: 8] {
-            Text("open={open} text={text}") #[typo: t.monoSm, color: t.ink200]
-            Column #[..order] {
-                Text("Order 1042") #[typo: t.labelLg, color: t.ink100]
-                Text("2 items, packed") #[typo: t.bodySm, color: t.ink200]
+    k.Example(
+        title: "Modal dialog",
+        lead: "The button opens into the dialog, and the dialog closes into it.",
+        light: 4,
+    ) {
+        Column #[gap: 8, grow: 1, align_self: stretch] as page {
+            on measure =&gt; {
+                page_w = it.w
+                page_h = it.h
             }
-            Column #[..order] {
-                Text("Order 1043") #[typo: t.labelLg, color: t.ink100]
-                Text("1 item, waiting for stock") #[typo: t.bodySm, color: t.ink200]
+            Order(name: "Order 1042", note: shipped ? "2 items, on the way" : "2 items, packed") {
+                Box #[opacity: open ? 0.0 : 1.0] {
+                    on measure =&gt; { ship_w = it.w }
+                    k.Action("Ship", look: "main", on_tap: { open = true })
+                }
             }
-            when open {
-                Overlay #[dismiss =&gt; { open = false }] {
-                    Column #[
-                        anchor: center,
-                        bg: t.paper000,
-                        radius: t.radius0,
-                        border: t.ink100,
-                        border_width: 1.5,
-                        p: 24,
-                        gap: 16,
-                        width: 300,
-                    ] {
-                        Text("Ship order") #[typo: t.headlineSm, color: t.ink100]
-                        TextField #[
-                            bind: text,
-                            width: 252,
-                            height: 44,
-                            ..field,
-                            placeholder: "Order number, delivery, reason",
+            Order(name: "Order 1043", note: "1 item, waiting") {}
+        }
+        when open {
+            Opening(on_drawn: {
+                grown = true
+                leaving = false
+            })
+            Overlay #[scrim: 0x00000000, dismiss =&gt; close()] {
+                // Over the stage and not the window: the page and its margins.
+                Box #[
+                    anchor_to: page,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -page_h - 22.0,
+                ] {
+                    ZStack #[align: center, justify: center] {
+                        // What is behind, out of focus.
+                        Box #[
+                            width: page_w + 44.0,
+                            height: page_h + 44.0,
+                            radius: 28,
+                            blur: grown ? 14.0 : 0.0 with t.springBecome,
+                            backdrop_tint: (t.dark ? 0x05070A : 0xFFFFFF).alpha(
+                                (grown ? 0.42 : 0.0) with t.springBecome
+                            ),
+                            blur_saturation: 1.5,
+                            tap =&gt; close(),
                         ]
-                        Row #[justify: end] {
-                            k.Button(label: "Ship", primary: true, on_tap: { open = false })
-                        }
+                        ShipDialog(
+                            grown: grown,
+                            leaving: leaving,
+                            from_w: ship_w,
+                            from_x: page_w / 2.0 - 14.0 - ship_w / 2.0,
+                            from_y: 36.0 - page_h / 2.0,
+                            on_close: ship =&gt; {
+                                shipped = shipped || ship
+                                close()
+                            },
+                            on_gone: { open = false },
+                        )
                     }
                 }
             }
         }
     }
+}
+
+// The dialog is drawn once as the button before it grows, or there would be
+// nothing to grow from.
+View Opening(on_drawn: Fn()) {
+    after 1ms =&gt; on_drawn()
+}
+
+View Order(name: Str, note: Str, content) {
+    inject Theme as t
+
+    Row #[
+        height: 72,
+        p: (0, 14, 0, 26),
+        radius: 36,
+        bg: t.paper200,
+        align: center,
+        justify: between,
+        hand_light: true,
+    ] {
+        Column {
+            Text(name) #[typo: t.labelLg, color: t.ink100]
+            Text(note) #[typo: t.bodySm, color: t.ink200]
+        }
+        content
+    }
+}
+
+// The button and the dialog, in one piece of glass. The one spring says how far along
+// it is; an opacity that starts below 0 or ends above 1 comes in, or goes, during
+// a part of the way, so the two texts are never read together.
+View ShipDialog(
+    grown: Bool,
+    leaving: Bool,
+    from_w: Float,
+    from_x: Float,
+    from_y: Float,
+    on_close: Fn(Bool),
+    on_gone: Fn(),
+) {
+    inject Theme as t
+    inject k.Lamp as l
+
+    ZStack #[
+        width: grown ? 304.0 : from_w with t.springBecome,
+        height: grown ? 180.0 : 44.0 with t.springBecome,
+        radius: grown ? 36 : 22 with t.springBecome,
+        translate: (grown ? 0.0 : from_x, grown ? 0.0 : from_y) with t.springBecome,
+        bg: grown ? t.paper000 : l.main with t.springBecome,
+        light: l.pure,
+        light_look: clear,
+        light_rest: grown ? 0.0 : 0.55 with t.springBecome,
+        shrink: 0,
+        a11y_role: dialog,
+        a11y_label: "Ship order 1042",
+    ] {
+        on measure =&gt; { if leaving &amp;&amp; it.w &lt; from_w + 0.5 { on_gone() } }
+        Layer(grown: grown, from_w: from_w) {
+            Text("Ship") #[
+                typo: t.action,
+                color: t.ink100,
+                wrap: false,
+                a11y_hidden: true,
+                opacity: grown ? -1.97 : 1.06 with t.springBecome,
+            ]
+        }
+        Layer(grown: grown, from_w: from_w) {
+            Column #[
+                width: 304,
+                height: 180,
+                p: (24, 14, 14, 14),
+                gap: 6,
+                shrink: 0,
+                origin: center,
+                opacity: grown ? 1.64 : -0.64 with t.springBecome,
+                scale: grown ? 1.0 : from_w / 304.0 with t.springBecome,
+            ] {
+                Text("Ship order 1042") #[typo: t.headlineSm, color: t.ink100, m: (0, 12)]
+                Text("The buyer gets a message with the tracking number.")
+                    #[typo: t.lead, color: t.ink200, m: (0, 12)]
+                Row #[gap: 8, mt: 16] {
+                    k.Action("Not yet", look: "quiet", wide: true, on_tap: { on_close(false) })
+                    k.Action("Ship it", look: "main", wide: true, on_tap: { on_close(true) })
+                }
+            }
+        }
+    }
+}
+
+// As big as the panel is right now, with what it holds in the middle.
+View Layer(grown: Bool, from_w: Float, content) {
+    inject Theme as t
+
+    Row #[
+        width: grown ? 304.0 : from_w with t.springBecome,
+        height: grown ? 180.0 : 44.0 with t.springBecome,
+        align: center,
+        justify: center,
+    ] {
+        content
+    }
 }</code></pre>
-<pre hidden><code class="language-byld" id="ex-c-number_input">use kit as k
+<pre hidden><code class="language-byld" id="ex-c-shape_morph">use kit as k
 
 View Main() {
     inject Theme as t
-    var qty = "1234567"
-    var price = "12,50"
-    let n = qty.toInt() ?? 0
-    let unit = price.toFloat() ?? 0.0
-    // A field is invalid when it holds text that is not a number, or a
-    // negative one: `?? -1` stands for nothing, and nothing is below zero.
-    let badQty = qty != "" &amp;&amp; (qty.toInt() ?? -1) &lt; 0
-    let badPrice = price != "" &amp;&amp; (price.toFloat() ?? -1.0) &lt; 0.0
+    var shape = 2
 
-    let field = style {
-        bg: t.paper000, radius: t.radius0, p: 12, border: t.line200, border_width: 1.5
-        color: t.ink100, typo: t.bodyMd
-        on focused { border: t.ink100, border_width: 2 }
-        on invalid { border: t.danger500, border_width: 2 }
-    }
-    let label = style { typo: t.labelMd, color: t.ink200, width: 352 }
-    let note = style { typo: t.labelMd, color: t.danger500, width: 352 }
-    let figure = style { typo: t.monoMd, color: t.ink100, width: 352 }
-
-    k.Page(title: "Numbers from text", name: "number_input") {
-        Column #[p: 32, gap: 8, grow: 1] {
-            Text("Quantity") #[..label]
-            TextField #[..field, bind: qty, invalid: badQty, width: 352, height: 44]
-            when badQty {
-                Text("Not a number") #[..note]
+    k.Example(
+        title: "Shapes that morph",
+        lead: "Pick a shape, and it flows from the one before.",
+        light: 5,
+        foot: {
+            k.Selector(
+                ["Star", "Hexagon", "Flower"],
+                picked: shape,
+                label: "Shape",
+                on_pick: i =&gt; { shape = i },
+            )
+        },
+    ) {
+        ZStack #[width: 280, height: 280] {
+            // Its own light round it, softer on white.
+            Box #[opacity: t.dark ? 1.0 : 0.64, interactive: false, a11y_hidden: true] {
+                Body(shape, halo: 34.0)
             }
-            Text("doubled: {n * 2:,}") #[..figure, mb: 16]
-
-            Text("Unit price") #[..label]
-            TextField #[..field, bind: price, invalid: badPrice, width: 352, height: 44]
-            when badPrice {
-                Text("Not a number") #[..note]
-            }
-            Text("total: {n.toFloat() * unit:,.2}") #[..figure, mb: 16]
-
-            Text("{" -3 ".toInt() ?? 0} {"1_000".toInt() ?? 0} {(-2.5).round()} {(-2.5).abs():.1}")
-                #[..figure]
+            Box #[a11y_role: image, a11y_label: "The shape"] { Body(shape) }
+            // The light the edge gives back, from a wide faint band to a line.
+            Rim(shape, width: 13.0, light: 0.06)
+            Rim(shape, width: 8.0, light: 0.08)
+            Rim(shape, width: 4.0, light: 0.13)
+            Rim(shape, width: 1.2, light: 0.6)
         }
+    }
+}
+
+View Body(shape: Int, halo: Float = 0.0) {
+    inject Theme as t
+
+    Canvas #[width: 280, height: 280, morph: shape with t.springShape] {
+        ngon(cx: 140, cy: 140, r: 94.3, n: 5, corner: 12.1, inner: 0.58, notch: 4.2,
+            fill: 0x8B2EFF, halo: halo,
+            gradient: (angle: 45deg, from: 0xB87BFF, mid: 0x8B2EFF, to: 0x6A14D8))
+        ngon(cx: 140, cy: 140, r: 99.6, n: 6, corner: 31.7, fill: 0x8B2EFF)
+        ngon(cx: 140, cy: 140, r: 99, n: 8, corner: 15.6, inner: 0.72, notch: 6.4, fill: 0x8B2EFF)
+    }
+}
+
+// A line inside the outline, brightest at the top left. It is the same shape,
+// smaller all round by half the line, and moves by the same spring.
+View Rim(shape: Int, width: Float, light: Float) {
+    inject Theme as t
+    let half = width / 2.0
+
+    Canvas #[
+        width: 280,
+        height: 280,
+        interactive: false,
+        a11y_hidden: true,
+        morph: shape with t.springShape,
+    ] {
+        ngon(cx: 140, cy: 140, r: 94.3 - half, n: 5, corner: 12.1 - half, inner: 0.58,
+            notch: 4.2 + half, stroke: 0xFFFFFF, stroke_width: width,
+            stroke_gradient: (angle: 45deg, from: (0xFFFFFF).alpha(light),
+                mid: (0xFFFFFF).alpha(light * 0.12), to: (0xFFBEFF).alpha(light * 0.75)))
+        ngon(cx: 140, cy: 140, r: 99.6 - half, n: 6, corner: 31.7 - half, stroke: 0xFFFFFF)
+        ngon(cx: 140, cy: 140, r: 99.0 - half, n: 8, corner: 15.6 - half, inner: 0.72,
+            notch: 6.4 + half, stroke: 0xFFFFFF)
     }
 }</code></pre>
 <pre hidden><code class="language-byld" id="ex-c-checkbox">use kit as k
 
 View Main() {
-    inject Theme as t
     var wifi = true
     var bluetooth = false
-    var location = false
+    var location = true
 
-    let label = style { typo: t.bodyMd, color: t.ink100 }
-
-    k.Page(title: "Checkbox", name: "checkbox") {
-        Column #[p: 32, gap: 16, grow: 1] {
-            // A standalone sample of the mixed ("indeterminate") visual state.
-            // No `bind:`, so it is a display sample rather than a control.
-            Row #[gap: 12, align: center] {
-                Checkbox #[indeterminate: true, bg: t.ink300, width: 22, height: 22]
-                Text("Mixed state (sample)") #[typo: t.bodyMd, color: t.ink300]
-            }
-
-            Row #[gap: 12, align: center] {
-                Checkbox #[bind: wifi, bg: t.cobalt500, width: 22, height: 22]
-                Text("Wi-Fi") #[..label]
-            }
-            Row #[gap: 12, align: center] {
-                Checkbox #[bind: bluetooth, width: 22, height: 22]
-                Text("Bluetooth") #[..label]
-            }
-            Row #[gap: 12, align: center] {
-                Checkbox #[bind: location, width: 22, height: 22]
-                Text("Location") #[..label]
-            }
-
-            // Reactive status: a live `when` re-derives the line each frame.
-            when wifi {
-                Text("Wi-Fi is on, tap the blue box to turn it off")
-                    #[typo: t.bodySm, color: t.ink100, wrap: true, width: 316, mt: 8]
-            } else {
-                Text("Wi-Fi is off, tap the blue box to turn it on")
-                    #[typo: t.bodySm, color: t.ink300, wrap: true, width: 316, mt: 8]
-            }
+    k.Example(title: "Checkbox", lead: "Press a row, or Tab to it and press Space.") {
+        Column #[gap: 6, width: 320] {
+            k.CheckRow("Wi-Fi", on: wifi, on_tap: { wifi = !wifi })
+            k.CheckRow("Bluetooth", on: bluetooth, on_tap: { bluetooth = !bluetooth })
+            k.CheckRow("Location", on: location, on_tap: { location = !location })
         }
     }
 }</code></pre>
@@ -950,34 +1063,34 @@ View Main() {
     </div>
     <div class="ex-strip" role="tablist" aria-label="Examples">
             <button type="button" role="tab" id="ex-t-todo" aria-controls="ex-stage" aria-selected="true"
-                data-src="shots/ex-todo.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/todo"
-                data-code="ex-c-todo" data-desc="A whole todo app in byld with no Rust: a list that grows and a count that follows it." data-alt="A todo list of three tasks, one of them done, under a count that reads 2 of 3 left">
-                <img src="shots/th-todo.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>todo</span>
+                data-src="shots/ex-todo.webp" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/todo"
+                data-code="ex-c-todo" data-desc="A whole todo app in byld with no Rust: a list that grows and a count that follows it." data-alt="Three tasks, the first done and lit in green, over a field that says New task and a button that says Add">
+                <img src="shots/th-todo.webp" width="324" height="228" loading="lazy" decoding="async" alt=""><span>todo</span>
             </button>
             <button type="button" role="tab" id="ex-t-navigation" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-navigation.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/navigation"
-                data-code="ex-c-navigation" data-desc="Stacks and tabs where the route is one var. Setting it is the push." data-alt="A library of three books with a likes counter and a tab bar at the bottom">
-                <img src="shots/th-navigation.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>navigation</span>
+                data-src="shots/ex-navigation.webp" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/navigation"
+                data-code="ex-c-navigation" data-desc="Stacks and tabs where the route is one var. Setting it is the push." data-alt="A library of three books and a count of likes, over a selector with Library, Profile and Settings">
+                <img src="shots/th-navigation.webp" width="324" height="228" loading="lazy" decoding="async" alt=""><span>navigation</span>
             </button>
             <button type="button" role="tab" id="ex-t-controller_demo" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-controller_demo.png" data-href="https://github.com/Briany4717/byard/tree/main/examples/controller_demo"
-                data-code="ex-c-controller_demo" data-desc="A view that asks a Rust controller a question and keeps responding while it waits." data-alt="A text field that reads world, three buttons named Greet, Save the answer and Count down, and the status ready">
-                <img src="shots/th-controller_demo.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>controller demo</span>
+                data-src="shots/ex-controller_demo.webp" data-href="https://github.com/Briany4717/byard/tree/main/examples/controller_demo"
+                data-code="ex-c-controller_demo" data-desc="A view that asks a Rust controller a question and keeps responding while it waits." data-alt="The status ready, a field that reads world, and three buttons: Greet, Save the answer and Count down">
+                <img src="shots/th-controller_demo.webp" width="324" height="228" loading="lazy" decoding="async" alt=""><span>controller demo</span>
             </button>
             <button type="button" role="tab" id="ex-t-modal_dialog" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-modal_dialog.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/modal_dialog"
-                data-code="ex-c-modal_dialog" data-desc="A scrim over the page and a field that keeps working inside the dialog." data-alt="A Ship order dialog with a text field and a Ship button, over a dimmed list of orders">
-                <img src="shots/th-modal_dialog.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>modal dialog</span>
+                data-src="shots/ex-modal_dialog.webp" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/modal_dialog"
+                data-code="ex-c-modal_dialog" data-desc="The button opens into the dialog, and the dialog closes into the button." data-alt="A dialog of glass that says Ship order 1042, with the buttons Not yet and Ship it, over a blurred list">
+                <img src="shots/th-modal_dialog.webp" width="324" height="228" loading="lazy" decoding="async" alt=""><span>modal dialog</span>
             </button>
-            <button type="button" role="tab" id="ex-t-number_input" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-number_input.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/number_input"
-                data-code="ex-c-number_input" data-desc="Numbers read from text, with an error when the text is not one." data-alt="A quantity and a unit price typed as text. The price reads 12,50 and is marked Not a number">
-                <img src="shots/th-number_input.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>number input</span>
+            <button type="button" role="tab" id="ex-t-shape_morph" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
+                data-src="shots/ex-shape_morph.webp" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/shape_morph"
+                data-code="ex-c-shape_morph" data-desc="A star, a hexagon and a flower that turn into each other, with their light." data-alt="A violet flower with eight petals that glows, over a selector with Star, Hexagon and Flower">
+                <img src="shots/th-shape_morph.webp" width="324" height="228" loading="lazy" decoding="async" alt=""><span>shape morph</span>
             </button>
             <button type="button" role="tab" id="ex-t-checkbox" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-checkbox.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/checkbox"
-                data-code="ex-c-checkbox" data-desc="Checked, unchecked and mixed, with a status line that follows them." data-alt="Boxes for a mixed state, Wi-Fi, Bluetooth and Location, some checked, with a status line under them">
-                <img src="shots/th-checkbox.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>checkbox</span>
+                data-src="shots/ex-checkbox.webp" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/checkbox"
+                data-code="ex-c-checkbox" data-desc="Rows that are on or off. The box, its words and the light are one piece." data-alt="Wi-Fi and Location lit in blue, and Bluetooth off between them">
+                <img src="shots/th-checkbox.webp" width="324" height="228" loading="lazy" decoding="async" alt=""><span>checkbox</span>
             </button>
     </div>
     <p class="foot-note"><a href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples">All the examples</a>,

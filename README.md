@@ -74,11 +74,12 @@ cargo run -p byard-cli -- check crates/byard-cli/examples/todo
 cargo run -p byard-cli -- shot examples/aura_weather -o aura.png
 ```
 
-There are about eighty small examples under
-[`crates/byard-cli/examples`](crates/byard-cli/examples), one per feature:
-`todo`, `navigation`, `theme`, `font_families`, `icon_font`, `text_input`, `text_editing`,
-`shape_morph`, `frosted_glass` and so on. Each one's `main.byd` starts with
-what to look for when you run it.
+There are about thirty examples under
+[`crates/byard-cli/examples`](crates/byard-cli/examples), one per subject:
+`layout`, `text`, `forms`, `motion`, `drawing`, `surfaces`, `components`,
+`theme`, `windows`, `shell` and so on, and small apps such as `todo` and `weather`.
+Each one's `main.byd` starts with what to look for when you run it, and says
+which file each part is in.
 
 ## What you get
 

@@ -173,9 +173,9 @@ the panels left, and popups are positioned and flipped by the same rules a compo
 (`byard_core::surface::placement` and `positioner`).
 
 ```sh
-byard shot crates/byard-cli/examples/shell_demo --screens "DP-1:1600x900, HDMI-A-1:1280x720" --scale 1 -o screens.png
-byard shot crates/byard-cli/examples/shell_demo --screens "DP-1:1600x900, HDMI-A-1:1280x720" --surface bar --screen DP-1 -o bar.png
-byard shot crates/byard-cli/examples/shell_demo --screens "DP-1:1600x900, HDMI-A-1:1280x720" --scale 1 --tap 40,30 -o menu.png
+byard shot crates/byard-cli/examples/shell --screens "DP-1:1600x900, HDMI-A-1:1280x720" --scale 1 -o screens.png
+byard shot crates/byard-cli/examples/shell --screens "DP-1:1600x900, HDMI-A-1:1280x720" --surface bar --screen DP-1 -o bar.png
+byard shot crates/byard-cli/examples/shell --screens "DP-1:1600x900, HDMI-A-1:1280x720" --scale 1 --tap 40,30 -o menu.png
 ```
 
 `--surface` draws one surface alone, by its `as` name, else its `namespace`, at the size it
@@ -183,7 +183,9 @@ was given, with transparent pixels where nothing was drawn; `--screen` says whic
 instance of a bar made once per screen. Without `--surface`, `--tap` and the others take
 points of the screens and go to the topmost surface whose input region holds the point. A
 tap on a panel's transparent part reaches the window below it, and a tap outside the popup
-that has the grab closes it, as the compositor would. See [the CLI reference](cli-reference.md#screens).
+that has the grab closes it, as the compositor would. Keys go to the panel that has the
+keyboard whole while there is one (`keyboard: exclusive`), else to the surface last tapped
+that takes it. See [the CLI reference](cli-reference.md#screens).
 
 `byard test` sees every surface. Its dump has a `Panel "namespace" @ DP-1` line (a `Popup
 "name" @ DP-1` line for a popup) with the tree indented below, and a step that names an
@@ -196,7 +198,7 @@ element.
 ## Running a panel
 
 ```sh
-byard dev crates/byard-cli/examples/simple_bar
+byard dev crates/byard-cli/examples/shell
 ```
 
 A program with a `Panel` runs on the Wayland shell backend, in `byard dev` with hot reload

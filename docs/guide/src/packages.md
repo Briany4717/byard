@@ -98,7 +98,7 @@ runs `gallery/tests/*.toml`, which tap, hover and type into the page and check t
 [the dev loop](dev-loop.md#byard-test)). Neither opens a window; the tests need no GPU, so the same
 two commands are a CI job on Linux, macOS and Windows with no Rust toolchain. `byard test gallery
 --shots pictures/` also writes each test's picture where there is a GPU. The repository's
-`crates/byard-cli/examples/package_testing` is a small one.
+`crates/byard-cli/examples/packages` is a small one: a package, `ui`, and an app beside it.
 
 ## What a package shares, and what it keeps
 
@@ -254,7 +254,7 @@ View Pair() {
 - **In an app**, a view named like a built-in is still an error (`IntrinsicShadowed`): an app has no
   name to keep the two apart.
 
-The `builtin_names` example has the package and an app that uses both.
+In the `packages` example the package has a `Button` of its own, and the app uses both.
 
 ### Fonts and themes from a package
 
@@ -290,7 +290,7 @@ extends = "brand"
 The palette, type scale, shapes and typefaces all arrive. A package's views read the package's tokens, so
 an app that uses them without `extends` gets an error saying which package's theme declares the token and
 that `[theme] extends = "brand"` brings it (or declare the token yourself). See
-[theming](theming.md). The `package_theme` example shows a package that declares only a seed colour
+[theming](theming.md). The `packages` example shows a package that declares only a seed colour
 and one font, and an app that has no colours or fonts of its own.
 
 ## `byard add`

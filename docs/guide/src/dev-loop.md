@@ -215,7 +215,7 @@ picture. Every test of a screen can pass while the screen is wrong.
 | `--preview <VIEW/NAME>` | none | Draw this [preview](language-reference.md#previews) instead of a view |
 | `--previews <DIR>` | none | Draw every preview of the project into `DIR`, one PNG each |
 | `-o`, `--out <PNG>` | `shot.png` | Where to write the picture |
-| `--size <SIZE>` | `440x880`, or a preview's own | The logical size of the window, as `WIDTHxHEIGHT` |
+| `--size <SIZE>` | `1280x720`, or a preview's own | The logical size of the window, as `WIDTHxHEIGHT` |
 | `--scale <SCALE>` | `2` | Device pixels per logical pixel |
 | `--at <MS>` | `1500` | Milliseconds of app time to run first, so animations settle |
 | `--now <ISO>` | the real clock | Fix the time `now()` reads, such as `2026-11-05T09:00:00`. `--at` advances it |
@@ -258,18 +258,18 @@ a typo in it, steps back three characters and selects two, so the picture shows 
 selection in a text field:
 
 ```sh
-byard shot crates/byard-cli/examples/text_editing \
-  --tap 200,120 --type "hello wrold" --key Left --key Left --key Left \
+byard shot crates/byard-cli/examples/forms --view Writing \
+  --tap 200,50 --type "hello wrold" --key Left --key Left --key Left \
   --key shift+Left --key shift+Left -o editing.png
 ```
 
-`--hover` and `--hold` draw what a pointer does without a click finishing it. `--hover 200,90`
-shows `on hover`. `--hold 200,90 --at 120` presses at that point and never lets go, so the picture
+`--hover` and `--hold` draw what a pointer does without a click finishing it. `--hover 200,40`
+shows `on hover`. `--hold 200,40 --at 120` presses at that point and never lets go, so the picture
 is 120 ms into a press: `on pressed`, a press morph and a ripple are all live. A `--tap` presses
 and releases in one frame, which is why it cannot show them.
 
 ```sh
-byard shot crates/byard-cli/examples/ripple --hold 200,90 --at 120 -o pressed.png
+byard shot crates/byard-cli/examples/surfaces --view Ink --hold 200,40 --at 120 -o pressed.png
 ```
 
 A key is a single character or one of `Left`, `Right`, `Up`, `Down`, `Home`, `End`,
@@ -354,7 +354,8 @@ not = ['(unnamed)']
 ```
 
 A file's top-level `view`, `size`, `scheme` (`"light"` or `"dark"`), `at`, `now` and `desktop` are
-defaults for its tests, and a test can set any of them. `view` is `Main` and `size` `"440x880"` unless said.
+defaults for its tests, and a test can set any of them. `view` is `Main` and `size` is
+`"1280x720"`, as a window opens, unless said.
 A test can start from a [preview](language-reference.md#previews) instead, with
 `preview = "ProductList/empty"`: the preview's call is drawn with its answers, and its size and
 scheme are the defaults. A test names a `view` or a `preview`, not both. `at` is the app time, in

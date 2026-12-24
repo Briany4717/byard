@@ -84,9 +84,13 @@ shaped and cached with it; a steady frame looks nothing up. A line without `vari
 takes the unchanged path at no cost. The id space is 65 535 distinct glyphs; past it a
 glyph is not drawn.
 
-**Layout.** Shaping uses the face at the line's `weight`. Axes that move advances
-(`wdth`) are drawn but not re-measured; icon fonts keep their advances fixed. The
-guide says so.
+**Layout.** The shaper takes the face at the line's `weight` and no other axis. What
+an axis that moves advances (`wdth`, `opsz`) adds to each letter is read from the
+font's own metrics and given to the shaper as that letter's spacing, so a line
+breaks, wraps and aligns by the letters that are drawn. Measuring and painting shape
+a run through the one function, so both have the same letters in the same places.
+`FILL` and `GRAD` change no advance by definition and are left out, so an icon that
+fills up is not laid out again. The first six axes of a run besides these count.
 
 **`wght` and `weight:`.** If `variations` has `wght` and `weight:` is absent, the
 line's weight is that value rounded, so measuring and drawing agree.
@@ -122,5 +126,4 @@ font in the bundle. A font without `icons = true` is copied as is.
 
 ## Unresolved
 
-- Re-measuring text for advance-changing axes.
 - Pruning ligatures that are not used even when their letters are kept.

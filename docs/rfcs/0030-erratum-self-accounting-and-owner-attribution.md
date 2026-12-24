@@ -6,7 +6,7 @@
 - **Applies to:** RFC-0030 §V4 (the observer effect), §I1 (the scope set), §I2b
   (self-time), §V1 (the expanded block), and the status line at the head of
   RFC-0030 that reports §V4's acceptance condition as met.
-- **Authority:** measurements taken from `crates/byard-cli/examples/profiling`
+- **Authority:** measurements taken from `crates/byard-cli/examples/performance`
   and from the permanent test this erratum adds
   (`hud::self_accounting` in `crates/byard-cli/src/hud/mod.rs`), in **both**
   build profiles.

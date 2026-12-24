@@ -130,7 +130,7 @@ one the view keeps for itself.
 
 The message names the fix: declare it `bind value: Str`. A view that wants to keep a
 copy of what it was given, to edit it and hand the result up when the user is done,
-still takes a value and a callback. `examples/reusable_field` does.
+still takes a value and a callback, as `FormField` does in `examples/inventory`.
 
 ## Button
 
@@ -187,8 +187,9 @@ fainter. `p` sets where the text starts, and a `typo` gives its size.
 
 A field's width follows what you write. With `width` it is that wide. With `grow: 1` and no
 `width` it has no width of its own and takes whatever room is left, so a field between two
-24 wide icons in a `Row` leaves them 24 wide, and in a `Column` it spans the column. With neither, a
-field falls back to 200. Its height is 36 unless `height` says otherwise. The text sits 10 from the
+24 wide icons in a `Row` leaves them 24 wide, and in a `Column` it spans the column. With
+`align_self: stretch` it spans the column too, and is never under 200 wide; a `Slider` does the same.
+With none of them, a field falls back to 200. Its height is 36 unless `height` says otherwise. The text sits 10 from the
 left edge unless `p` or `pl` says otherwise; that inset is part of the field and stays at 10,
 so a design that wants none writes `p: (horizontal: 0)`.
 
@@ -395,9 +396,9 @@ not shows no ring. `focus_visible` is the state for a ring: it is set when the k
 moved focus and not when a mouse press did, so clicking a button does not leave a ring on it
 and pressing Tab draws one. A `TextField` is always focus-visible, since you are typing in
 it. `on focused` is the state for every kind of focus, a click included, and still works as
-it did. `examples/keyboard_focus` draws the ring, and
-`byard shot crates/byard-cli/examples/keyboard_focus --key Tab --key Space -o after.png`
-draws it with the first button focused and pressed.
+it did. The `controls` example draws the ring, and
+`byard shot crates/byard-cli/examples/controls --view Boxes --key Tab --key Space -o after.png`
+draws it round the first box, focused and pressed.
 
 ### A control you build from a Box
 

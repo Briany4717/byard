@@ -297,8 +297,8 @@ View Main() {
 ```
 
 The stops, `angle`, `center`, `radius` and `mid_pos` move; `gradient_offset` has its own
-`with`. The two gradients have to be the same shape, the same `kind` and both with a `mid`
-or neither. `byard check` says when they are not (`GradientShapeMismatch`), and if the
+`with`. The two gradients have to be the same shape, the same `kind` and as many colours.
+`byard check` says when they are not (`GradientShapeMismatch`), and if the
 shape ever changes under a running animation, the gradient jumps to the new one instead of
 blending. A gradient takes a curve alone: `repeat`, `delay`, `from`, `restart` and
 `reverse` are for numbers and colours, and a looping ramp is a `gradient_offset`. Animate
@@ -494,6 +494,29 @@ Box #[..grows, width: 50, height: 50, bg: 0x3B82F6] {}
 
 The frosted-glass example does the same with `blur: 0 with anim.spring()` beside
 `on hover { blur: 16 }`.
+
+## Someone who asked for less motion
+
+Every system has a setting for less motion, and Byard follows it, also when it changes while
+the app runs. You write nothing for it. What would travel, grow or turn is at its goal at once,
+and what repeats without end stays still. Colours and opacity still fade, since they move
+nothing, and a press lights its edge without running round it.
+
+`window.reduced_motion` says whether it is on, for a screen that wants another picture then:
+
+```byld
+View Main() {
+    when window.reduced_motion {
+        Text("Loading")
+    } else {
+        Box #[width: 24, height: 24, radius: 12, bg: 0x2E9BFF, m: 20,
+              scale: 1.4 with anim.spring(from: 1.0, repeat: infinite, reverse: true)] {}
+    }
+}
+```
+
+`byard shot --reduced-motion` draws the app as that person sees it, and a scenario of
+`byard test` says `reduced_motion = true`.
 
 ## Why this is cheap
 

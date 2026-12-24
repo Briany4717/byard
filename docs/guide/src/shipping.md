@@ -139,7 +139,7 @@ What is in it:
   name, which is looked up on `PATH`, and carries the icon, the categories and, if you wrote one,
   the summary as its comment. The file is named for the id,
 - the **icon**, from `[project] icon`, at 16, 32, 48, 64, 128, 256 and 512 pixels, up to the size of
-  your own picture, so a 256 pixel icon gives six files. Without an icon there are none,
+  your own picture, so a 256 pixel icon gives six files,
 - the **AppStream file**, which software centres read, with the id, the name, the summary, the
   licence and the homepage.
 
@@ -262,8 +262,11 @@ icon = "assets/icon.png"
 
 `icon` is a square PNG. On Windows and Linux the window shows it in the title bar and the taskbar.
 macOS takes an app's icon from its bundle, so `byard bundle` makes an `.icns` from it, with the
-picture at every size up to its own. A path that is not there is a manifest error, and a picture
-that is not square is a bundle error.
+picture at every size up to its own; an app that runs outside a bundle, as with `cargo run`, has it in
+the Dock. A path that is not there is a manifest error, and a picture that is not square is a bundle
+error.
+
+Until you name one, your app has Byard's.
 
 ## Saved data
 

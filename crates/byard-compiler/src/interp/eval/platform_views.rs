@@ -965,15 +965,17 @@ impl Interpreter {
             self.pending_snapshots.insert(src, image);
             return;
         }
+        // Both in the theme's ink, so they show on a light window and a dark one.
+        let ink = super::intrinsics::color_rgba_auto(self.theme.on_surface());
+        let panel = [ink[0], ink[1], ink[2], ink[3] * 0.06 * opacity];
         frame.push_instance(byard_core::frame::BoxInstance {
             rect: [rect.x, rect.y, rect.w, rect.h],
-            color: [1.0, 1.0, 1.0, 0.008 * opacity],
+            color: panel,
             radii: [8.0; 4],
             transform: byard_core::frame::Transform::IDENTITY,
             smooth: 0.0,
         });
-        let mut color = super::intrinsics::color_rgba_auto(self.theme.on_surface());
-        color[3] *= 0.6 * opacity;
+        let color = [ink[0], ink[1], ink[2], ink[3] * 0.6 * opacity];
         let family = self.resolve_family(&[]);
         frame.begin_clip(byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h));
         let mut y = rect.y + 6.0;

@@ -39,6 +39,12 @@ fn field(value: &str, attrs: &str) -> TextLine {
         .clone()
 }
 
+/// The colour text has in the theme when none is written.
+fn ink() -> [f32; 4] {
+    let ink = Theme::default().on_surface();
+    byard_compiler::interp::intrinsics::color_to_rgba(ink, false)
+}
+
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
 }
@@ -55,8 +61,7 @@ fn the_text_starts_at_the_left_padding() {
 
 #[test]
 fn the_text_is_drawn_in_the_fields_color() {
-    let white = field("abc", "").color;
-    assert!(close(white[0], 1.0) && close(white[1], 1.0) && close(white[2], 1.0));
+    assert_eq!(field("abc", "").color, ink(), "the theme's, as a Text has");
     let red = field("abc", ", color: 0xFF0000").color;
     assert!(
         close(red[0], 1.0) && close(red[1], 0.0) && close(red[2], 0.0) && close(red[3], 1.0),
@@ -70,12 +75,10 @@ fn the_placeholder_is_the_same_color_fainter() {
     let hint = field("", ", color: 0xFF0000").color;
     assert!(close(hint[0], value[0]) && close(hint[1], value[1]) && close(hint[2], value[2]));
     assert!(hint[3] < value[3] * 0.7 && hint[3] > 0.3, "{hint:?}");
-    // With no colour written it is the grey it always was.
-    let grey = field("", "").color;
-    assert!(
-        close(grey[0], grey[1]) && grey[0] < 0.5 && close(grey[3], 1.0),
-        "{grey:?}"
-    );
+    // With no colour written it is the theme's, fainter too.
+    let (hint, ink) = (field("", "").color, ink());
+    assert_eq!(hint[..3], ink[..3]);
+    assert!(hint[3] < ink[3] * 0.7 && hint[3] > 0.3, "{hint:?}");
 }
 
 #[test]

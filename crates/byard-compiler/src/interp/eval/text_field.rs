@@ -490,18 +490,16 @@ impl Interpreter {
         let value: &str = if is_placeholder { "" } else { &display_text };
 
         // The field's own `color:` for what is typed, and the same colour
-        // fainter for the placeholder. Unwritten, the field keeps the white
-        // on grey it always had.
-        let written = self
-            .eval_color_prop(attrs, "color")
-            .map(super::intrinsics::color_rgba_auto);
-        let value_rgba =
-            written.unwrap_or_else(|| super::intrinsics::color_to_rgba(0x00ff_ffff, false));
-        let text_rgba = match (is_placeholder, written) {
-            (false, _) => value_rgba,
-            (true, Some(c)) => [c[0], c[1], c[2], c[3] * PLACEHOLDER_ALPHA],
-            (true, None) => super::intrinsics::color_to_rgba(0x0088_8888, false),
-        };
+        // fainter for the placeholder. Unwritten, it is the theme's, as a
+        // `Text`'s is.
+        let value_rgba = super::intrinsics::color_rgba_auto(
+            self.eval_color_prop(attrs, "color")
+                .unwrap_or(self.theme.on_surface()),
+        );
+        let mut text_rgba = value_rgba;
+        if is_placeholder {
+            text_rgba[3] *= PLACEHOLDER_ALPHA;
+        }
         // `size:` first, then the `typo:` token's size, as a `Text` does.
         let typo_size = self.eval_typo_size(attrs);
         let font_size = self

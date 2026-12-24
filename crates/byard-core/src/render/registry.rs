@@ -195,7 +195,8 @@ impl NativeView for StandIn {
             pipeline,
             &[crate::frame::BoxInstance {
                 rect: layout.rect,
-                color: [1.0, 1.0, 1.0, 0.008],
+                // A mid grey: nothing here knows whether the window is light.
+                color: [0.22, 0.22, 0.22, 0.16],
                 radii: [8.0; 4],
                 transform: crate::frame::Transform::IDENTITY,
                 smooth: 0.0,

@@ -388,10 +388,9 @@ fn headless_draws_the_placeholder_at_the_elements_rect() {
     assert!((panel.rect[1] - 20.0).abs() < 0.5, "{:?}", panel.rect);
     assert!((panel.rect[2] - 100.0).abs() < 0.5, "{:?}", panel.rect);
     assert!((panel.rect[3] - 50.0).abs() < 0.5, "{:?}", panel.rect);
-    assert_eq!(
-        panel.color[3], 0.008,
-        "the faint panel native stand-ins draw"
-    );
+    let ink = crate::interp::intrinsics::color_to_rgba(interp.theme.on_surface(), false);
+    assert_eq!(panel.color[..3], ink[..3], "in the colour of the text");
+    assert!(panel.color[3] > 0.0 && panel.color[3] < 0.1, "and faint");
     let texts: Vec<&str> = frame.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.contains(&"Probe"), "{texts:?}");
     assert!(texts.contains(&"label: hello"), "{texts:?}");

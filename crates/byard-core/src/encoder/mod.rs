@@ -2182,6 +2182,7 @@ impl EncoderSubsystem {
                 scissor,
                 (self.t.scale_factor, self.t.phys_w, self.t.phys_h),
                 &DrawPrimitives {
+                    ground: dirty.ground,
                     instances,
                     decorated,
                     textures,
@@ -2389,6 +2390,7 @@ impl EncoderSubsystem {
                     // A rotated group's changed regions are known upright, not
                     // where its rotation puts them on screen: draw such a frame whole.
                     full: frame.wants_full_redraw() || frame.has_rotated_group(),
+                    ground: frame.ground(),
                     damage: frame.damage(),
                 },
                 frame.layer_marks(),
@@ -3018,6 +3020,8 @@ pub struct FrameDirty<'a> {
     pub full: bool,
     /// Where what has no dirty bit changed ([`RenderFrame::damage`]).
     pub damage: Option<Rect>,
+    /// What the picture is cleared to ([`RenderFrame::ground`]).
+    pub ground: [f32; 4],
 }
 
 /// A frame's content-clip table plus the parallel per-pool clip slices
@@ -3085,6 +3089,8 @@ fn frame_draw_depths(frame: &RenderFrame) -> DrawDepths<'_> {
 /// The per-frame primitive lists `draw_ui_pass` draws, similarly bundled.
 #[derive(Clone, Copy)]
 struct DrawPrimitives<'a> {
+    /// What the picture is cleared to (`RenderFrame::ground`).
+    ground: [f32; 4],
     instances: &'a [BoxInstance],
     decorated: &'a [crate::frame::DecoratedBox],
     textures: &'a [crate::frame::TextureSampler],
@@ -3692,7 +3698,7 @@ fn draw_ui_pass(
         // in segment 3 may index records appended while walking segment 1.
         let record_base = records.stage(arena, primitives.shape_records);
         if let Some((bounds, ..)) = scissor {
-            staging.clear_quad = Some(stage_clear_quad(arena, bounds));
+            staging.clear_quad = Some(stage_clear_quad(arena, bounds, primitives.ground));
         }
         // Two halves, split at the dev boundary, running identical code, the
         // second under `Owner::DevTools`, so a dev overlay's instance staging
@@ -3791,7 +3797,13 @@ fn draw_ui_pass(
             first && full_redraw
         };
         let color_load = if clears_color {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            // A group is drawn over nothing, and laid on the frame after.
+            let [r, g, b, a] = if group.is_some() {
+                [0.0; 4]
+            } else {
+                primitives.ground.map(f64::from)
+            };
+            wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a })
         } else {
             wgpu::LoadOp::Load
         };
@@ -5014,10 +5026,11 @@ fn load_wgpu_pipeline_cache(
 fn stage_clear_quad(
     arena: &mut instance_arena::InstanceArena,
     bounds: Rect,
+    ground: [f32; 4],
 ) -> (instance_arena::Region, instance_arena::Region) {
     let clear_instance = BoxInstance {
         rect: [bounds.x, bounds.y, bounds.width, bounds.height],
-        color: [0.0, 0.0, 0.0, 0.0],
+        color: ground,
         radii: [0.0; 4],
         transform: Transform::IDENTITY,
         smooth: 0.0,
@@ -5032,7 +5045,7 @@ fn stage_clear_quad(
     (instance, depth)
 }
 
-/// Draws a single fully transparent quad covering the staged bounds using
+/// Draws a single quad of the frame's ground covering the staged bounds using
 /// `pipeline`'s no-blend state, so the fragment shader's output
 /// unconditionally **replaces** the destination instead of blending with
 /// it, see [`EncoderSubsystem::clear_pipeline`]'s doc comment for why this

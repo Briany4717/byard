@@ -591,6 +591,25 @@ fn theme_render(interp: &mut Interpreter, src: &str) -> byard_core::frame::Rende
 }
 
 #[test]
+fn a_window_with_no_background_has_the_theme_s_behind_it_in_either_scheme() {
+    let mut interp = Interpreter::new();
+    interp.set_theme(super::super::theme::Theme::byard_base());
+    let light = theme_render(&mut interp, "View C() { Text(\"hi\") }").ground();
+    interp.set_theme_dark(true);
+    let dark = theme_render(&mut interp, "View C() { Text(\"hi\") }").ground();
+    for (ground, is_dark) in [(light, false), (dark, true)] {
+        let hex = interp.theme.color("background", is_dark).unwrap();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let seen = ground.map(|c| (c * 255.0).round() as i64);
+        assert_eq!(
+            seen,
+            [hex >> 16 & 0xFF, hex >> 8 & 0xFF, hex & 0xFF, 255],
+            "{is_dark}"
+        );
+    }
+}
+
+#[test]
 fn injected_theme_color_token_paints_and_flips_with_scheme() {
     let mut interp = Interpreter::new();
     interp.set_theme(super::super::theme::Theme::byard_base());

@@ -105,12 +105,14 @@ View Main() {
             }
 
             // Clear the field and press Greet: the controller answers with an
-            // error, and the `err` arm is what runs.
-            when answer != "" {
-                k.Piece(label: "What Rust said") {
-                    Text(answer) #[typo: t.headlineSm, color: t.ink100]
-                    Text(detail) #[typo: t.note, color: t.ink200]
-                }
+            // error, and the `err` arm is what runs. The answer has its place from
+            // the start, so no button moves when it comes.
+            k.Piece(label: "What Rust said") {
+                Text(answer == "" ? "Nothing yet" : answer) #[
+                    typo: t.headlineSm,
+                    color: answer == "" ? t.ink300 : t.ink100,
+                ]
+                Text(detail == "" ? " " : detail) #[typo: t.note, color: t.ink200]
             }
         }
     }

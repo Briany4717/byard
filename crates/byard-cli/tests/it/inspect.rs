@@ -257,11 +257,10 @@ fn a_pressed_row_is_picked_and_typing_shows_in_product_lists_state() {
         tool.until("ProductList's state", |_, m| query(m)).unwrap(),
         ""
     );
+    // The box is a view of the kit, and the one field on this screen.
     let search = tool
-        .find(|t, e| {
-            t.view_of(e.handle) == Some("ProductList") && t.kind_of(e.handle) == Some("TextField")
-        })
-        .expect("ProductList's search box");
+        .find(|t, e| t.kind_of(e.handle) == Some("TextField"))
+        .unwrap();
     let (x, y) = tool.centre(search).unwrap();
     window.press(x, y).unwrap();
     // The first key right after the press gives the window the focus: it

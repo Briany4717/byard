@@ -785,12 +785,14 @@ View Main() {
             }
 
             // Clear the field and press Greet: the controller answers with an
-            // error, and the `err` arm is what runs.
-            when answer != "" {
-                k.Piece(label: "What Rust said") {
-                    Text(answer) #[typo: t.headlineSm, color: t.ink100]
-                    Text(detail) #[typo: t.note, color: t.ink200]
-                }
+            // error, and the `err` arm is what runs. The answer has its place from
+            // the start, so no button moves when it comes.
+            k.Piece(label: "What Rust said") {
+                Text(answer == "" ? "Nothing yet" : answer) #[
+                    typo: t.headlineSm,
+                    color: answer == "" ? t.ink300 : t.ink100,
+                ]
+                Text(detail == "" ? " " : detail) #[typo: t.note, color: t.ink200]
             }
         }
     }
@@ -1074,7 +1076,7 @@ View Main() {
             </button>
             <button type="button" role="tab" id="ex-t-controller_demo" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
                 data-src="shots/ex-controller_demo.webp" data-href="https://github.com/Briany4717/byard/tree/main/examples/controller_demo"
-                data-code="ex-c-controller_demo" data-desc="A view that asks a Rust controller a question and keeps responding while it waits." data-alt="The status ready, a field that reads world, and three buttons: Greet, Save the answer and Count down">
+                data-code="ex-c-controller_demo" data-desc="A view that asks a Rust controller a question and keeps responding while it waits." data-alt="The status ready, a field that reads world, three buttons, Greet, Save the answer and Count down, and a place for what Rust says that reads Nothing yet">
                 <img src="shots/th-controller_demo.webp" width="324" height="228" loading="lazy" decoding="async" alt=""><span>controller demo</span>
             </button>
             <button type="button" role="tab" id="ex-t-modal_dialog" aria-controls="ex-stage" aria-selected="false" tabindex="-1"

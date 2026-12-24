@@ -95,10 +95,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.half_size = vec2<f32>(w, h) * 0.5;
 
     // Inflate the quad to cover the shape, its anti-alias fringe, and the full
-    // shadow extent (offset + blur + positive spread), so no shadow fragment is
+    // shadow extent (offset + 1.5 blur + positive spread), so no shadow fragment is
     // clipped away. `misc.z` is the shadow spread.
     let shadow_margin = abs(vec2<f32>(instance.params.y, instance.params.z))
-        + vec2<f32>(instance.params.w)
+        + vec2<f32>(instance.params.w * 1.5)
         + vec2<f32>(max(instance.misc.z, 0.0));
     let margin = vec2<f32>(QUAD_PADDING) + shadow_margin;
     let padded = vec2<f32>(w, h) + margin * 2.0;
@@ -204,26 +204,33 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // `(0, 0)` and would have read as "no gradient".
     let has_gradient = in.grad_kind != GRAD_NONE;
 
+    let fdist = sd_rounded_box(in.local_pos, in.half_size, in.radii, corner_n);
+    let edge_softness = max(length(vec2<f32>(dpdx(fdist), dpdy(fdist))), 1e-5);
+    let fill_cov = smoothstep(edge_softness, 0.0, fdist);
+    // An opaque surface hides its own shadow, which is then not worked out.
+    let covered = in.color.a >= 1.0 && fill_cov >= 1.0;
+
     // ── Drop shadow (drawn beneath the surface) ───────────────────────────
     // `spread` grows/shrinks the shadow shape (and its corner radii) before the
     // blur, matching CSS `box-shadow` spread; clamp to non-negative extents.
     var shadow_a = 0.0;
-    if (in.shadow_color.a > 0.0 && (shadow_blur > 0.0 || shadow_spread != 0.0
+    if (!covered && in.shadow_color.a > 0.0 && (shadow_blur > 0.0 || shadow_spread != 0.0
         || abs(shadow_offset.x) > 0.0 || abs(shadow_offset.y) > 0.0)) {
         let s_half = max(in.half_size + vec2<f32>(shadow_spread), vec2<f32>(0.0));
         let s_radii = max(in.radii + vec4<f32>(shadow_spread), vec4<f32>(0.0));
-        // §Q2: a shadow uses the same `n` as its caster, a shadow with a
-        // different corner profile than the shape casting it reads as a bug.
-        let sdist = sd_rounded_box(in.local_pos - shadow_offset, s_half, s_radii, corner_n);
-        let soft = max(shadow_blur, 0.5);
-        shadow_a = (1.0 - smoothstep(0.0, soft, sdist)) * in.shadow_color.a;
+        if (shadow_blur > 0.5) {
+            // As CSS blurs a `box-shadow`: a Gaussian of half the blur, which is
+            // at half its strength on the edge of the shape.
+            shadow_a = blurred(in.local_pos - shadow_offset, s_half, s_radii, shadow_blur * 0.5)
+                * in.shadow_color.a;
+        } else {
+            // A hard shadow has the corners of the shape that casts it.
+            let sdist = sd_rounded_box(in.local_pos - shadow_offset, s_half, s_radii, corner_n);
+            shadow_a = (1.0 - smoothstep(0.0, 0.5, sdist)) * in.shadow_color.a;
+        }
     }
 
     // ── Surface fill + inner border ───────────────────────────────────────
-    let fdist = sd_rounded_box(in.local_pos, in.half_size, in.radii, corner_n);
-    let edge_softness = max(length(vec2<f32>(dpdx(fdist), dpdy(fdist))), 1e-5);
-    let fill_cov = smoothstep(edge_softness, 0.0, fdist);
-
     // The border occupies the band `-border_width < fdist < 0` (inside the outer
     // edge). Blend interior→border across the *inner* edge with the same
     // screen-space `edge_softness` used for the outer edge, so both edges of the

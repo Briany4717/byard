@@ -60,9 +60,32 @@ pub struct CanvasShapeInstance {
     /// The four gradient control floats, meaning per kind
     /// ([`Gradient::axis`](crate::frame::Gradient::axis)).
     pub grad_axis: [f32; 4],
-    /// Which shape the stroke gradient paints, or
-    /// [`GRADIENT_NONE`](crate::frame::GRADIENT_NONE) for a flat stroke.
+    /// Which shape the gradient paints, or
+    /// [`GRADIENT_NONE`](crate::frame::GRADIENT_NONE), in the low byte; whether
+    /// it paints the fill and not the stroke, in the next bit; and the halo in
+    /// eighths of a pixel, in the high half (`ramp_word`).
     pub grad_kind: u32,
+}
+
+/// The bit of [`CanvasShapeInstance::grad_kind`] that says the gradient paints
+/// the fill.
+const RAMP_ON_FILL: u32 = 1 << 8;
+
+/// The gradient's kind, what it paints and the halo, in one attribute: the
+/// other fifteen are taken.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn ramp_word(s: &CanvasShape) -> u32 {
+    let kind = s
+        .stroke_gradient
+        .or(s.fill_gradient)
+        .map_or(crate::frame::GRADIENT_NONE, |g| g.kind as u32);
+    let on_fill = if s.stroke_gradient.is_none() && s.fill_gradient.is_some() {
+        RAMP_ON_FILL
+    } else {
+        0
+    };
+    let halo = (s.halo * 8.0).round().clamp(0.0, 65535.0) as u32;
+    kind | on_fill | (halo << 16)
 }
 
 impl CanvasShapeInstance {
@@ -72,6 +95,7 @@ impl CanvasShapeInstance {
     #[allow(clippy::cast_precision_loss)]
     pub fn new(s: &CanvasShape, depth: f32) -> Self {
         let b = s.bounds();
+        let ramp = s.stroke_gradient.or(s.fill_gradient);
         Self {
             rect: [b.x, b.y, b.width, b.height],
             params0: [s.params[0], s.params[1], s.params[2], s.params[3]],
@@ -90,13 +114,11 @@ impl CanvasShapeInstance {
                 s.group_first as f32,
                 s.group_count as f32,
             ],
-            grad_from: s.stroke_gradient.map_or([0.0; 4], |g| g.from),
-            grad_mid: s.stroke_gradient.map_or([0.0; 4], |g| g.mid),
-            grad_to: s.stroke_gradient.map_or([0.0; 4], |g| g.to),
-            grad_axis: s.stroke_gradient.map_or([0.0; 4], |g| g.axis()),
-            grad_kind: s
-                .stroke_gradient
-                .map_or(crate::frame::GRADIENT_NONE, |g| g.kind as u32),
+            grad_from: ramp.map_or([0.0; 4], |g| g.from),
+            grad_mid: ramp.map_or([0.0; 4], |g| g.mid),
+            grad_to: ramp.map_or([0.0; 4], |g| g.to),
+            grad_axis: ramp.map_or([0.0; 4], |g| g.axis()),
+            grad_kind: ramp_word(s),
         }
     }
 
@@ -188,9 +210,11 @@ pub(crate) async fn build_pipeline_with_cache(
             "{}
 {}
 {}
+{}
 {}",
             super::clip_block(),
             include_str!("gradient.wgsl"),
+            include_str!("shadow.wgsl"),
             super::canvas_records::shader(device),
             include_str!("canvas_shape.wgsl")
         ))),
@@ -563,9 +587,10 @@ mod tests {
             include_str!("canvas_records_texture.wgsl"),
         ] {
             let source = format!(
-                "{}\n{}\n{records}\n{}",
+                "{}\n{}\n{}\n{records}\n{}",
                 super::super::clip_block(),
                 include_str!("gradient.wgsl"),
+                include_str!("shadow.wgsl"),
                 include_str!("canvas_shape.wgsl")
             );
             let module = match naga::front::wgsl::parse_str(&source) {

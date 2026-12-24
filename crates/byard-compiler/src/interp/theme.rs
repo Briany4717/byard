@@ -113,7 +113,13 @@ pub struct TypoToken {
 }
 
 impl TypoToken {
-    /// A plain token: a size, regular weight, and a line height ≈ 1.25× size.
+    /// The spacing of its lines and letters, as parts of its size.
+    #[must_use]
+    pub fn spacing(&self) -> byard_core::text::TypeSpacing {
+        byard_core::text::TypeSpacing::of_style(self.size, self.line_height, self.tracking)
+    }
+
+    /// A plain token: a size, regular weight, and the usual line height.
     #[must_use]
     pub fn plain(size: f32) -> Self {
         Self {
@@ -121,7 +127,7 @@ impl TypoToken {
             size,
             weight: FontWeight::Regular,
             tracking: 0.0,
-            line_height: (size * 1.25).round(),
+            line_height: byard_core::text::TypeSpacing::default().line_px(size),
         }
     }
 }
@@ -628,7 +634,7 @@ impl Theme {
                         size,
                         weight,
                         tracking,
-                        line_height: (size * 1.25).round(),
+                        line_height: byard_core::text::TypeSpacing::default().line_px(size),
                     },
                 )
             })

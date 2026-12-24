@@ -64,7 +64,7 @@ fn the_boxes_are_a_switch_a_checkbox_and_a_link_named_for_a_reader() {
     let tree = dump("roles", &[]);
     assert_eq!(
         line(&tree, "Switch"),
-        "Switch \"Wi-Fi\" = on [focusable] @ 32,123 52x32"
+        "Switch \"Wi-Fi\" = on [focusable] @ 32,129 52x32"
     );
     assert!(
         line(&tree, "CheckBox").starts_with("CheckBox \"I agree\" [focusable]"),

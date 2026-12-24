@@ -254,6 +254,33 @@ fn the_pane_blurs_the_edge_behind_it_and_only_there() {
     );
 }
 
+/// Thin things behind a wide blur are averaged and not skipped over: a grid of
+/// lines one pixel wide becomes one flat grey, with no stripes in it.
+#[test]
+fn a_wide_blur_reads_every_pixel() {
+    let Some((device, queue, _is_warp, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping backdrop readback");
+        return;
+    };
+    let (w, h) = (240.0_f32, 240.0_f32);
+    let mut frame = RenderFrame::new();
+    frame.push_instance(solid([0.0, 0.0, w, h], [0.0, 0.0, 0.0, 1.0]));
+    // One white pixel in five, which shares no factor with the powers of two
+    // the picture is shrunk by.
+    for i in 0..96_u8 {
+        let x = f32::from(i) * 2.5;
+        frame.push_instance(solid([x, 0.0, 0.5, h], [1.0; 4]));
+    }
+    frame.push_backdrop(pane([0.0, 0.0, w, h], [0.0; 4], 14.0, [0.0; 4]));
+    let picture = render(&device, &queue, &frame, w, h);
+    let row: Vec<u8> = (0..160_u8)
+        .map(|i| picture.at(80.0 + f32::from(i) * 0.5, 120.0).2)
+        .collect();
+    let (low, high) = (row.iter().min().unwrap(), row.iter().max().unwrap());
+    assert!(high - low <= 3, "stripes from {low} to {high}");
+    assert!(*low > 20 && *high < 160, "neither black nor white: {low}");
+}
+
 /// `backdrop_tint` lightens the blurred sample, the rounded corner clips the
 /// glass, and a child emitted after the pane stays crisp above it.
 #[test]

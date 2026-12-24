@@ -202,9 +202,10 @@ pub(crate) async fn build_pipeline_with_cache(
     // paints the same ramps, and two copies of a colour interpolation agree
     // exactly until somebody improves one of them (RFC-0037).
     let source = format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         super::clip_block(),
         include_str!("gradient.wgsl"),
+        include_str!("shadow.wgsl"),
         include_str!("decorated_box.wgsl")
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

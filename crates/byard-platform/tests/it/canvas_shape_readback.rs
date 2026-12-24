@@ -245,6 +245,139 @@ fn an_ngon_reaches_its_circumradius_at_its_points_and_its_inner_ratio_between() 
     assert!(star.at(100.0, 100.0 - 57.0).3 > 200);
 }
 
+/// Half way through a morph the outline is that of the shape in between, whole:
+/// from a circle of 30 to one of 60 it is a ring at 45.
+#[test]
+fn a_morph_keeps_its_outline_on_the_way() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping canvas-shape readback");
+        return;
+    };
+    let circle = |r: f32| CanvasShape {
+        kind: CANVAS_SHAPE_CIRCLE,
+        params: [100.0, 100.0, r, 0.0, 0.0, 0.0, 0.0, 0.0],
+        fill_color: [0.0; 4],
+        stroke_color: [1.0; 4],
+        stroke_width: 4.0,
+        ..CanvasShape::default()
+    };
+    let mut frame = RenderFrame::new();
+    frame.push_shape_group(
+        CanvasShape {
+            group_mode: byard_core::frame::GROUP_MORPH,
+            group_param: 0.5,
+            // The head is where the group may paint.
+            ..circle(60.0)
+        },
+        &[30.0, 60.0].map(|r| byard_core::frame::ShapeRecord::from_shape(&circle(r))),
+    );
+    let picture = render(&device, &queue, &frame, 200.0, 200.0);
+    assert!(picture.at(145.0, 100.0).3 > 200, "the ring is at 45");
+    for x in [130.0, 138.0, 152.0, 160.0] {
+        assert!(picture.at(x, 100.0).3 < 20, "and nowhere else, not at {x}");
+    }
+}
+
+/// `notch` rounds what is between the points of a star: the corner fills with an
+/// arc that touches both sides, and the points stay where they were.
+#[test]
+fn a_notch_fills_the_corner_between_two_points() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping canvas-shape readback");
+        return;
+    };
+    let star = |notch: f32| {
+        let mut frame = RenderFrame::new();
+        frame.push_canvas_shape(CanvasShape {
+            kind: byard_core::frame::CANVAS_SHAPE_NGON,
+            params: [100.0, 100.0, 80.0, 0.0, 0.5, 0.0, 5.0, notch],
+            fill_color: [1.0; 4],
+            stroke_color: [0.0; 4],
+            ..CanvasShape::default()
+        });
+        render(&device, &queue, &frame, 200.0, 200.0)
+    };
+    // The notch is 0.5 * 80 * cos(36°) = 32.4 from the centre, at 36°.
+    let angle = 36.0_f32.to_radians();
+    let past = [100.0 + angle.sin() * 35.0, 100.0 - angle.cos() * 35.0];
+    let (sharp, round) = (star(0.0), star(12.0));
+    assert!(
+        sharp.at(past[0], past[1]).3 < 20,
+        "a corner is empty past it"
+    );
+    assert!(round.at(past[0], past[1]).3 > 200, "an arc fills it");
+    for picture in [&sharp, &round] {
+        assert!(picture.at(100.0, 24.0).3 > 200, "the point is where it was");
+        assert!(picture.at(100.0, 17.0).3 < 20);
+    }
+}
+
+/// `halo` is light outside the outline, in the fill's colour, that fades with the
+/// distance; the shape itself is drawn as it is without one.
+#[test]
+fn a_halo_fades_away_from_the_outline() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping canvas-shape readback");
+        return;
+    };
+    let circle = |halo: f32| {
+        let mut frame = RenderFrame::new();
+        frame.push_canvas_shape(CanvasShape {
+            kind: CANVAS_SHAPE_CIRCLE,
+            params: [100.0, 100.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            fill_color: [1.0; 4],
+            stroke_color: [0.0; 4],
+            halo,
+            ..CanvasShape::default()
+        });
+        render(&device, &queue, &frame, 200.0, 200.0)
+    };
+    let (plain, lit) = (circle(0.0), circle(30.0));
+    let across: Vec<u8> = [142.0, 150.0, 160.0, 195.0]
+        .into_iter()
+        .map(|x| lit.at(x, 100.0).3)
+        .collect();
+    assert!(
+        across.windows(2).all(|w| w[0] > w[1]) && across[0] > 40 && across[3] < 3,
+        "{across:?}"
+    );
+    assert!(plain.at(150.0, 100.0).3 < 3);
+    assert_eq!(plain.at(100.0, 100.0), lit.at(100.0, 100.0));
+}
+
+/// A `gradient` ramps across the fill, from one side of the shape to the other.
+#[test]
+fn a_fill_ramps_across_the_shape() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping canvas-shape readback");
+        return;
+    };
+    let mut frame = RenderFrame::new();
+    frame.push_canvas_shape(CanvasShape {
+        kind: CANVAS_SHAPE_CIRCLE,
+        params: [100.0, 100.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        fill_color: [1.0; 4],
+        stroke_color: [0.0; 4],
+        fill_gradient: Some(byard_core::frame::Gradient {
+            kind: byard_core::frame::GradientKind::Linear,
+            angle: 0.0,
+            center: [0.5, 0.5],
+            radius: 0.5,
+            from: [0.0, 0.0, 0.0, 1.0],
+            mid: [0.5, 0.5, 0.5, 1.0],
+            to: [1.0; 4],
+            mid_pos: 0.5,
+            offset: 0.0,
+        }),
+        ..CanvasShape::default()
+    });
+    let picture = render(&device, &queue, &frame, 200.0, 200.0);
+    let row = [50.0, 100.0, 150.0].map(|x| picture.at(x, 100.0).2);
+    let column = [50.0, 100.0, 150.0].map(|y| picture.at(100.0, y).2);
+    let rises = |v: [u8; 3]| v[0] < v[1] && v[1] < v[2];
+    assert!(rises(row) || rises(column), "{row:?} {column:?}");
+}
+
 /// §S10: `morph` blends the *fields* of two members, and its phase **wraps**.
 ///
 /// Three claims in one frame each, because they are the three ways the feature

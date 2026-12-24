@@ -230,6 +230,7 @@ fn encode_one_frame() -> Option<SampleBlock> {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 1.0, 1.0, 1.0],
         dirty: true,
     });
@@ -379,6 +380,7 @@ fn a_steady_state_frame_creates_no_gpu_buffers() {
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: true,
         });

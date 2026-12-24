@@ -119,6 +119,9 @@ View Main() {
 }
 ```
 
+`blur` is as in CSS: the shadow fades over that many pixels outside its shape and as many
+inside, and is at half its strength on the edge.
+
 The presets are the elevations of Material, level 0 being no shadow at all. Each is
 Material's pair, a key shadow at 30% black on top and an ambient one at 15% black, with the
 same numbers as Material on the web, so they look the same:

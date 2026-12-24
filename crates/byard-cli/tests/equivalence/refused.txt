@@ -149,7 +149,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/bindable_params
     crates/byard-cli/examples/callbacks
     crates/byard-cli/examples/canvas_shapes
-    crates/byard-cli/examples/checkbox
     crates/byard-cli/examples/collapse_header
     crates/byard-cli/examples/colour_motion
     crates/byard-cli/examples/component_layout
@@ -178,6 +177,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/list_animations
     crates/byard-cli/examples/looping_animations
     crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/my_example
     crates/byard-cli/examples/navigation
     crates/byard-cli/examples/notifications
     crates/byard-cli/examples/number_input
@@ -236,6 +236,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     examples/web_shell
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `k`
+    crates/byard-cli/examples/checkbox
     crates/byard-cli/examples/clip_mask
     crates/byard-cli/examples/keyed_list
 
@@ -468,6 +469,9 @@ unsupported native property: `fuse`
 
 unsupported native property: `gradient`
     docs/guide/src/styling.md#gradients
+
+unsupported native property: `light`
+    docs/guide/src/styling.md#an-edge-of-light
 
 unsupported native property: `max_lines`
     docs/guide/src/layout.md#grow-1-takes-the-room-left-in-its-row-after-its-own-size-as-a-box-does-so

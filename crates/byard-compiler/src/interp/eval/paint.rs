@@ -401,10 +401,7 @@ impl Interpreter {
                     let size = self.text_font_size(attrs, typo_size);
                     // The run's own `opacity`, folded with what it inherited.
                     #[allow(clippy::cast_possible_truncation)]
-                    let text_opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let text_opacity = inherited_opacity * self.eval_opacity(attrs);
                     let mut rgba = super::intrinsics::color_rgba_auto(color);
                     rgba[3] *= text_opacity;
                     // RFC-0011: the run's own transform, composed with its
@@ -467,7 +464,7 @@ impl Interpreter {
                     // `wrap: false` opts out to a single-line run. This mirrors the
                     // atlas's measure pass, so the rendered line breaks match the
                     // laid-out height.
-                    let weight = self.resolve_weight(attrs);
+                    let face = self.resolve_face(attrs);
                     let family = self.resolve_family(attrs);
                     let variations = self.resolve_variations(attrs);
                     // RFC-0059: `align` sits the run's lines inside its wrap width.
@@ -548,7 +545,8 @@ impl Interpreter {
                             y: anchor[1],
                             text,
                             font_size: scaled_size,
-                            weight,
+                            weight: face.weight,
+                            spacing: face.spacing,
                             family,
                             variations,
                             color: rgba,
@@ -802,10 +800,7 @@ impl Interpreter {
                     // folded with whatever it inherited (RFC-0011 T4). Used for
                     // this box's own fill and passed down so children (a Button's
                     // label, a widget's visuals) dim with it.
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(paint_attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
                     if let Some(probe) = self.root_opacity.as_mut().filter(|p| p.is_nan()) {
                         *probe = opacity;
                     }
@@ -1811,10 +1806,7 @@ impl Interpreter {
                 let paint_attrs = paint_attrs.as_ref();
                 let own_transform = self.resolve_transform(paint_attrs, nav_rect);
                 let transform = inherited_transform.compose(&own_transform);
-                let opacity = inherited_opacity
-                    * self
-                        .eval_float_prop(paint_attrs, "opacity")
-                        .map_or(1.0, |v| v as f32);
+                let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
                 if let Some(bg) = self.eval_color_prop(paint_attrs, "bg") {
                     push_fill(
                         frame,
@@ -1964,10 +1956,7 @@ impl Interpreter {
                     let fit = self.eval_fit_prop(attrs);
                     let radii = self.resolve_radii(attrs, "radius");
                     let smooth = self.resolve_smooth(attrs);
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let opacity = inherited_opacity * self.eval_opacity(attrs);
                     // RFC-0011 group transforms: an `Image` carries no transform
                     // field, so an ancestor's scale/translate is baked into its
                     // rect (top-left through the transform, extents scaled per
@@ -2299,10 +2288,7 @@ impl Interpreter {
                         self.eval_color_prop(attrs, "color")
                             .unwrap_or(self.theme.on_surface()),
                     );
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let opacity = inherited_opacity * self.eval_opacity(attrs);
 
                     // Cache hit: a resident glyph, tinted and opacity-applied.
                     // Cache miss: a zero-opacity placeholder so the frame ships
@@ -2395,10 +2381,7 @@ impl Interpreter {
                         self.env.push(k.clone(), v.clone());
                     }
 
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(paint_attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
+                    let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
                     let canvas_rect = crate::interp::intrinsics::Rect::new(
                         rect.x,
                         rect.y,
@@ -2910,10 +2893,7 @@ impl Interpreter {
         self.apply_platform_props(name.as_str(), slot, paint_attrs);
         let view_rect =
             crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
-        let opacity = inherited_opacity
-            * self
-                .eval_float_prop(paint_attrs, "opacity")
-                .map_or(1.0, |v| v as f32);
+        let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
         let own = self.resolve_transform(paint_attrs, view_rect);
         let transform = inherited_transform.compose(&own);
         // Events: the same hit-rect rules an intrinsic follows, so a standard

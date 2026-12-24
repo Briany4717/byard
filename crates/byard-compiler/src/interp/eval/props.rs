@@ -29,6 +29,8 @@ pub(super) struct ShadowSpec {
 /// The attributes whose value is a bare keyword (the `PropType::Enum` ones), which
 /// [`Interpreter::pick_keywords`] resolves when a `?:` chooses between words.
 const KEYWORD_ATTRS: &[&str] = &[
+    "text_align",
+    "light_look",
     "align",
     "justify",
     "direction",
@@ -294,6 +296,15 @@ impl Interpreter {
                 _ => None,
             }
         })
+    }
+
+    /// The element's own `opacity:`, 1 when it has none. A spring that overshoots,
+    /// or a value written to come in during a part of its motion, goes past the
+    /// ends, and past them there is nothing more to show or to hide.
+    pub(super) fn eval_opacity(&mut self, attrs: &[Attr]) -> f32 {
+        #[allow(clippy::cast_possible_truncation)]
+        self.eval_float_prop(attrs, "opacity")
+            .map_or(1.0, |v| v.clamp(0.0, 1.0) as f32)
     }
 
     pub(super) fn eval_float_prop(&mut self, attrs: &[Attr], name: &str) -> Option<f64> {

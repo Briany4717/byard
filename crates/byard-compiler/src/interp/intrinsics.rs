@@ -1088,6 +1088,8 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
         "TextField" => {
             let mut props = props_from(&[LAYOUT, DECORATION, EFFECTS, TEXT_PROPS, TRANSFORM]);
             props.insert("placeholder", lay(PropType::Str));
+            // The words in place of a value; unwritten, `color` fainter.
+            props.insert("placeholder_color", pnt(PropType::Color));
             // RFC-0064: more than one line. `lines` is a fixed count; the
             // other two let the field grow with its content between them.
             for k in ["lines", "min_lines", "max_lines"] {
@@ -2785,6 +2787,11 @@ const SHAPE_PAINT_PARAMS: &[(&str, PropType)] = &[
     // here for the same reason `path`'s is: the value is a named tuple that
     // the lowering parses and reports on.
     ("stroke_gradient", PropType::Str),
+    // The fill's, as on a `path`. An instance holds one ramp, so a shape takes
+    // one or the other.
+    ("gradient", PropType::Str),
+    // The shape's own light round it, as the blur of a shadow.
+    ("halo", PropType::Float),
     ("stroke_width", PropType::Float),
     ("cap", PropType::Enum(CAP)),
     ("join", PropType::Enum(JOIN)),
@@ -2852,6 +2859,7 @@ fn shape_geometry(name: &str) -> (ShapeParams, ShapeParams) {
             &[
                 ("corner", PropType::Float),
                 ("inner", PropType::Float),
+                ("notch", PropType::Float),
                 ("rotate", PropType::Angle),
             ],
         ),
@@ -3472,7 +3480,10 @@ pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileErr
         };
         let pname = name.as_str();
         let known = param_type(pname)
-            .is_some_and(|_| paint_allowed || !SHAPE_PAINT_PARAMS.iter().any(|(k, _)| *k == pname));
+            .is_some_and(|_| paint_allowed || !SHAPE_PAINT_PARAMS.iter().any(|(k, _)| *k == pname))
+            // A mesh and an MSDF have no distance for a halo to follow, and a
+            // curve is many short lines whose halos would add up.
+            && !(pname == "halo" && matches!(shape, "path" | "bezier"));
         if !known {
             let candidates =
                 required
@@ -3555,6 +3566,20 @@ pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileErr
             shape: shape.to_string(),
             name: "content".to_string(),
         });
+    }
+
+    // A shape's instance carries one ramp. A `path` is a mesh for its fill and
+    // another for its outline, so it may have both.
+    if shape != "path" && named_has("stroke_gradient") {
+        let fill_ramp = el
+            .content
+            .iter()
+            .find(|a| a.name.as_ref().is_some_and(|n| n.as_str() == "gradient"));
+        if let Some(arg) = fill_ramp {
+            errs.push(CompileError::ConflictingGradients {
+                span: arg.value.span(),
+            });
+        }
     }
 
     // RFC-0020 §2 Tier 2 is fill-only in v1: stroking a `path` is rejected

@@ -40,10 +40,26 @@ fn linear(byte: u8) -> f32 {
     crate::interp::intrinsics::srgb_to_linear(f32::from(byte) / 255.0)
 }
 
+/// Lowers the view `V` of `src` under `theme`.
+fn lower_themed(src: &str, theme: crate::interp::theme::Theme) -> (Interpreter, Vec<RenderNode>) {
+    lower_with(src, "V", Some(theme))
+}
+
 fn lower_named(src: &str, name: &str) -> (Interpreter, Vec<RenderNode>) {
+    lower_with(src, name, None)
+}
+
+fn lower_with(
+    src: &str,
+    name: &str,
+    theme: Option<crate::interp::theme::Theme>,
+) -> (Interpreter, Vec<RenderNode>) {
     let parsed = parse(src);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut interp = Interpreter::new();
+    if let Some(theme) = theme {
+        interp.set_theme(theme);
+    }
     interp.load_views(&parsed.views);
     let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
     let view = parsed

@@ -75,7 +75,7 @@ pub(crate) struct PathStroke {
 impl ShapeGroupSink {
     /// Adds one shape as a member, unioning its bounds into the head's quad.
     fn push(&mut self, shape: &byard_core::frame::CanvasShape) {
-        let b = shape.bounds();
+        let b = shape.outline_bounds();
         self.bounds = Some(match self.bounds {
             Some(u) => union_rect(u, b),
             None => b,
@@ -823,6 +823,11 @@ impl Interpreter {
             .map(|a| &a.value)
     }
 
+    /// A shape's own `opacity`, kept between 0 and 1 as an element's is.
+    fn shape_opacity(&mut self, el: &ElementNode) -> f32 {
+        self.shape_num(el, "opacity").unwrap_or(1.0).clamp(0.0, 1.0)
+    }
+
     /// Evaluates a numeric shape parameter (reactive + `with`-animatable via
     /// `eval_pure`'s animation chokepoint, RFC-0010).
     fn shape_num(&mut self, el: &ElementNode, name: &str) -> Option<f32> {
@@ -1037,13 +1042,20 @@ impl Interpreter {
         let stroke_gradient = Self::shape_arg(el, "stroke_gradient")
             .cloned()
             .and_then(|expr| self.resolve_gradient_expr(&expr, 0.0));
+        let fill_gradient = Self::shape_arg(el, "gradient")
+            .cloned()
+            .and_then(|expr| self.resolve_gradient_expr(&expr, 0.0));
         // A shape with neither stroke nor fill paints nothing; skip it
         // entirely. A stroke *gradient* counts as a stroke: writing one and
         // no `stroke:` is a reasonable thing to do, and dropping the shape
         // because the flat colour it never set is transparent would be the
         // silent failure this check exists to avoid, wearing the check's own
         // clothes.
-        if stroke_color[3] <= 0.0 && fill_color[3] <= 0.0 && stroke_gradient.is_none() {
+        if stroke_color[3] <= 0.0
+            && fill_color[3] <= 0.0
+            && stroke_gradient.is_none()
+            && fill_gradient.is_none()
+        {
             return;
         }
         let stroke_width = self.shape_num(el, "stroke_width").unwrap_or(1.0);
@@ -1054,7 +1066,7 @@ impl Interpreter {
         };
         let dash = self.shape_vec2(el, "dash").unwrap_or([0.0, 0.0]);
         let dash_offset = self.shape_num(el, "dash_offset").unwrap_or(0.0);
-        let shape_opacity = opacity * self.shape_num(el, "opacity").unwrap_or(1.0);
+        let shape_opacity = opacity * self.shape_opacity(el);
         let (ox, oy) = (canvas.x, canvas.y);
 
         let base = CanvasShape {
@@ -1069,6 +1081,8 @@ impl Interpreter {
             opacity: shape_opacity,
             transform,
             stroke_gradient,
+            fill_gradient,
+            halo: self.shape_num(el, "halo").unwrap_or(0.0).max(0.0),
             dirty: true,
             ..CanvasShape::default()
         };
@@ -1179,7 +1193,7 @@ impl Interpreter {
                             // Already canonicalized to radians by the lexer.
                             self.shape_num(el, "rotate").unwrap_or(0.0),
                             n,
-                            0.0,
+                            self.shape_num(el, "notch").unwrap_or(0.0).max(0.0),
                         ],
                         ..base
                     },
@@ -1286,7 +1300,7 @@ impl Interpreter {
         let Some(d) = self.shape_string(el, "d") else {
             return;
         };
-        let shape_opacity = opacity * self.shape_num(el, "opacity").unwrap_or(1.0);
+        let shape_opacity = opacity * self.shape_opacity(el);
         let (w, h) = (canvas.w.max(1.0), canvas.h.max(1.0));
 
         let key = {
@@ -1385,7 +1399,7 @@ impl Interpreter {
             fill,
             gradient,
             even_odd: Self::shape_token(el, "winding").as_deref() == Some("even_odd"),
-            alpha: self.shape_num(el, "opacity").unwrap_or(1.0),
+            alpha: self.shape_opacity(el),
             span: el.span,
             stroke,
         })
@@ -1736,12 +1750,12 @@ impl Interpreter {
                 span: a.value.span(),
             })
             .collect();
-        let (typo_size, weight, family) = if typo.is_empty() {
-            (None, 400, None)
+        let (typo_size, face, family) = if typo.is_empty() {
+            (None, 400.into(), None)
         } else {
             (
                 self.eval_typo_size(&typo),
-                self.resolve_weight(&typo),
+                self.resolve_face(&typo),
                 self.resolve_family(&typo),
             )
         };
@@ -1758,7 +1772,7 @@ impl Interpreter {
         let x = canvas.x + self.shape_num(el, "x").unwrap_or(0.0);
         let y = canvas.y + self.shape_num(el, "y").unwrap_or(0.0);
         let measured = self
-            .measure_text_wrapped(&text, size, None, weight, family.as_deref())
+            .measure_text_wrapped(&text, size, None, face, family.as_deref())
             .0;
         let tx = match Self::shape_token(el, "align").as_deref() {
             Some("center") => x - measured / 2.0,
@@ -1777,9 +1791,14 @@ impl Interpreter {
             y: anchor[1],
             text,
             font_size: size * transform.uniform_scale(),
-            weight,
+            weight: face.weight,
             family,
             variations: None,
+            // One line, placed by its middle: only its letters are spaced.
+            spacing: byard_core::text::TypeSpacing {
+                tracking: face.spacing.tracking,
+                ..Default::default()
+            },
             color: dim_alpha(color, opacity),
             dirty: true,
         });
@@ -1882,6 +1901,9 @@ impl Interpreter {
                 stroke_color: paint.stroke_color,
                 fill_color: paint.fill_color,
                 stroke_width: paint.stroke_width,
+                stroke_gradient: paint.stroke_gradient,
+                fill_gradient: paint.fill_gradient,
+                halo: paint.halo,
                 cap: paint.cap,
                 dash: paint.dash,
                 dash_offset: paint.dash_offset,

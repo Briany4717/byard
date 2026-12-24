@@ -102,6 +102,7 @@ impl PlatformHost for App {
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [0.1, 0.05, 0.0, 1.0],
             dirty: false,
         }];

@@ -937,14 +937,14 @@ impl Interpreter {
                 vec![0]
             } else {
                 let size = self.field_font_size(b.paint_attrs);
-                let weight = self.resolve_weight(b.paint_attrs);
+                let face = self.field_face(b.paint_attrs);
                 let family = self.resolve_family(b.paint_attrs);
                 let (pad_x, _, _) = self.field_pads(b.paint_attrs);
                 let width = (b.rect.w - pad_x * 2.0).max(1.0);
                 self.text_measurer
                     .borrow_mut()
                     .get_or_insert_with(byard_core::text::TextMeasurer::new)
-                    .wrap_lines(value, size, width, weight, family.as_deref())
+                    .wrap_lines(value, size, width, face, family.as_deref())
                     .into_iter()
                     .map(|(start, _)| start)
                     .collect()

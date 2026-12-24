@@ -299,6 +299,8 @@ pub struct TextLeaf<T = String> {
     /// Typographic weight on the CSS axis, `100..=900` (RFC-0034). Part of the
     /// leaf because it changes the shaped width, so it changes layout.
     pub weight: u16,
+    /// The spacing of its lines and letters, which change its size as well.
+    pub spacing: crate::text::TypeSpacing,
     /// Resolved font family, or `None` for the system sans-serif (RFC-0034).
     /// Part of the leaf for the same reason `weight` is: two faces set the
     /// same string to different widths, so the family is a layout input.
@@ -309,16 +311,25 @@ pub struct TextLeaf<T = String> {
     pub fallback: (f32, f32),
     /// The most lines the leaf is tall (RFC-0064), `None` for as many as the
     /// text takes. The measured height is capped at that many lines of the
-    /// text's line height, 1.2 times its size.
+    /// text's line height.
     pub max_lines: Option<u32>,
 }
 
 impl<T> TextLeaf<T> {
+    /// What its text is measured in.
+    fn face(&self) -> crate::text::TextFace {
+        crate::text::TextFace {
+            weight: self.weight,
+            spacing: self.spacing,
+        }
+    }
+
     fn map_content<U>(self, convert: impl FnOnce(T) -> U) -> TextLeaf<U> {
         TextLeaf {
             content: convert(self.content),
             font_size: self.font_size,
             weight: self.weight,
+            spacing: self.spacing,
             family: self.family,
             width: self.width,
             fallback: self.fallback,
@@ -1748,6 +1759,8 @@ impl LayoutAtlas {
             // fingerprint it would keep last frame's line breaks at the new
             // weight: the silent staleness this fingerprint exists to stop.
             .f32(f32::from(spec.weight))
+            .f32(spec.spacing.line)
+            .f32(spec.spacing.tracking)
             // RFC-0034: and the family, for exactly the same reason. A leaf
             // that changed face and kept its fingerprint keeps last frame's
             // measurement, which is the whole class of staleness digest
@@ -2371,7 +2384,7 @@ impl LayoutAtlas {
                 _: &str,
                 _: f32,
                 _: Option<f32>,
-                _: u16,
+                _: crate::text::TextFace,
                 _: Option<&str>,
             ) -> (f32, f32) {
                 (0.0, 0.0)
@@ -3096,7 +3109,7 @@ fn measure_text_node(
             s.min_content(
                 &spec.content,
                 spec.font_size,
-                spec.weight,
+                spec.face(),
                 spec.family.as_deref(),
             )
         }
@@ -3104,7 +3117,7 @@ fn measure_text_node(
             &spec.content,
             spec.font_size,
             wrap_w,
-            spec.weight,
+            spec.face(),
             spec.family.as_deref(),
         ),
         None => spec.fallback,
@@ -3112,9 +3125,9 @@ fn measure_text_node(
     // RFC-0064: the leaf is no taller than `max_lines` lines; the paint pass
     // cuts the run to the same count.
     let height = match spec.max_lines {
-        Some(n) => {
-            height.min(f32::from(u16::try_from(n).unwrap_or(u16::MAX)) * spec.font_size * 1.2)
-        }
+        Some(n) => height.min(
+            f32::from(u16::try_from(n).unwrap_or(u16::MAX)) * spec.spacing.line_px(spec.font_size),
+        ),
         None => height,
     };
     // Reserve a **whole pixel** of width for the glyphs. Taffy rounds resolved

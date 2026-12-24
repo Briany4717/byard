@@ -118,13 +118,13 @@ impl Interpreter {
         text: &str,
         font_size: f32,
         max_width: Option<f32>,
-        weight: u16,
+        face: impl Into<byard_core::text::TextFace>,
         family: Option<&str>,
     ) -> (f32, f32) {
         self.text_measurer
             .borrow_mut()
             .get_or_insert_with(byard_core::text::TextMeasurer::new)
-            .measure_wrapped(text, font_size, max_width, weight, family)
+            .measure_wrapped(text, font_size, max_width, face, family)
     }
 
     /// The `weight:` of a text-bearing element on the CSS axis (RFC-0034).
@@ -171,6 +171,27 @@ impl Interpreter {
             Some(n) => (n.round().clamp(100.0, 900.0)) as u16,
             None => 400,
         }
+    }
+
+    /// The weight and the spacing a text-bearing element is set in. The spacing
+    /// is its `typo:` token's, as parts of the token's size, so an inline
+    /// `size:` keeps the style's proportions.
+    pub(super) fn resolve_face(&mut self, attrs: &[Attr]) -> byard_core::text::TextFace {
+        let weight = self.resolve_weight(attrs);
+        let spacing = self
+            .typo_token_name(attrs)
+            .and_then(|token| self.theme.typo(&token))
+            .map(crate::interp::theme::TypoToken::spacing)
+            .unwrap_or_default();
+        byard_core::text::TextFace { weight, spacing }
+    }
+
+    /// The [`resolve_face`](Self::resolve_face) of a field, whose lines are the
+    /// height its caret and its selection are drawn to.
+    pub(super) fn field_face(&mut self, attrs: &[Attr]) -> byard_core::text::TextFace {
+        let mut face = self.resolve_face(attrs);
+        face.spacing.line = byard_core::text::TypeSpacing::default().line;
+        face
     }
 
     /// The `variations:` of a text-bearing element (RFC-0054), sorted by tag,

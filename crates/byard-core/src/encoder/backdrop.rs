@@ -9,13 +9,12 @@
 //!
 //! 1. copy the region behind the pane (its on-screen AABB + the ±2.5σ
 //!    kernel halo) out of the persistent colour target,
-//! 2. blur it into a downsampled scratch target with a two-pass separable
-//!    21-tap Gaussian (`σ` = the `blur` prop, the CSS `backdrop-filter`
-//!    convention the RFC cites). The quality tiers differ only in *base
-//!    resolution*, high 0.75×, auto-on-capable-GPUs 0.5×, low (and auto on
-//!    software adapters) 0.25×, and the downsample deepens **adaptively**
-//!    with σ so tap spacing never exceeds the kernel's clean coverage: the
-//!    anti-ghosting guarantee (see `blur.wgsl`),
+//! 2. shrink it into a scratch target, reading every pixel, and blur that with
+//!    a two-pass separable 21-tap Gaussian (`σ` = the `blur` prop, the CSS
+//!    `backdrop-filter` convention the RFC cites). The quality tiers differ
+//!    only in *base resolution*, high 0.75×, auto-on-capable-GPUs 0.5×, low
+//!    (and auto on software adapters) 0.25×, which is halved until the taps
+//!    are at most a texel apart (see `blur.wgsl`),
 //! 3. composite the result back inside the resumed main pass, clipped to
 //!    the element's rounded rect, saturation-boosted and tinted
 //!    (`backdrop.wgsl`).
@@ -88,12 +87,15 @@ struct BlurParams {
     texel: [f32; 2],
     dir: [f32; 2],
     sigma: f32,
-    _pad: [f32; 3],
+    reads: f32,
+    _pad: [f32; 2],
 }
 
 /// The compiled backdrop pipelines plus their shared bind-group layouts and
 /// sampler, built once at encoder init.
 pub struct BackdropPipelines {
+    /// Shrinks the region behind a pane (`blur.wgsl`, `fs_down`).
+    down: wgpu::RenderPipeline,
     /// Off-screen blur pass pipeline (fullscreen triangle, `blur.wgsl`).
     blur: wgpu::RenderPipeline,
     /// Bind-group layout of a blur pass: source texture + sampler + params.
@@ -126,10 +128,13 @@ impl BackdropPipelines {
     }
 }
 
-/// Adaptive-downsample cap: the largest Gaussian σ, in destination-scaled
-/// texels, that the 21-tap kernel covers cleanly (σ/4 tap spacing ≤ 2
-/// texels, see `blur.wgsl`'s anti-ghosting contract).
-const SIGMA_CAP: f32 = 8.0;
+/// The largest Gaussian σ, in texels of the shrunk picture, that the 21-tap
+/// kernel covers with no gap: its taps are σ/4 apart.
+const SIGMA_CAP: f32 = 4.0;
+
+/// The least a region is shrunk to. σ stops growing past `SIGMA_CAP` times
+/// its inverse: 128 physical pixels.
+const SMALLEST: f32 = 1.0 / 32.0;
 
 /// The per-slot scratch cache: backdrop pool index → its blur textures.
 pub type ScratchCache = std::collections::HashMap<usize, BlurScratch>;
@@ -147,19 +152,19 @@ pub struct BlurScratch {
     b_view: wgpu::TextureView,
     /// Format the textures were created in.
     format: wgpu::TextureFormat,
-    /// Group 1 of the composite: the blurred texture (`b_view`) and the
+    /// Group 1 of the composite: the blurred texture (`a_view`) and the
     /// sampler. Depends on nothing but the textures, so it lives and dies
     /// with them.
     composite_bg: wgpu::BindGroup,
-    /// The two blur-pass bind groups, built against the arena's buffer.
+    /// The off-screen passes' bind groups, built against the arena's buffer.
     blur_bgs: Option<BlurBindGroups>,
     /// Keep the ping/pong textures alive alongside their views.
     _a: crate::gpu::Tracked<wgpu::Texture>,
     _b: crate::gpu::Tracked<wgpu::Texture>,
 }
 
-/// The bind groups of the two blur passes (horizontal reads `src`, vertical
-/// reads `a`) and what they were built against.
+/// The bind groups of the three off-screen passes (the shrink reads `src`, the
+/// horizontal blur `a` and the vertical one `b`) and what they were built against.
 ///
 /// They bind the arena's buffer whole, with the parameters selected by dynamic
 /// offset at draw time, so there is exactly one thing that can make them stale
@@ -171,6 +176,7 @@ struct BlurBindGroups {
     arena_buffers: u32,
     /// The bytes of one parameter block as bound; the padded region length.
     binding_len: u64,
+    down: wgpu::BindGroup,
     horizontal: wgpu::BindGroup,
     vertical: wgpu::BindGroup,
 }
@@ -200,6 +206,8 @@ pub struct PreparedBackdrop {
 pub struct BackdropRegions {
     /// The composite quad's single vertex instance.
     pub instance: super::instance_arena::Region,
+    /// Parameters of the pass that shrinks the region.
+    pub down: super::instance_arena::Region,
     /// Blur parameters for the horizontal pass.
     pub blur_h: super::instance_arena::Region,
     /// Blur parameters for the vertical pass.
@@ -210,6 +218,7 @@ pub struct BackdropRegions {
 pub fn reserve(arena: &mut super::instance_arena::InstanceArena) -> BackdropRegions {
     BackdropRegions {
         instance: arena.reserve_vertex(std::mem::size_of::<CompositeQuad>() as u64),
+        down: arena.reserve_uniform(std::mem::size_of::<BlurParams>() as u64),
         blur_h: arena.reserve_uniform(std::mem::size_of::<BlurParams>() as u64),
         blur_v: arena.reserve_uniform(std::mem::size_of::<BlurParams>() as u64),
     }
@@ -259,12 +268,13 @@ fn texture_bgl(device: &wgpu::Device, with_uniform: bool) -> wgpu::BindGroupLayo
     })
 }
 
-/// Assembles the off-screen blur pipeline (`blur.wgsl`, fullscreen
+/// Assembles an off-screen pipeline (`blur.wgsl`, its `entry_point`, fullscreen
 /// triangle, no depth). Called inside [`build_pipelines`]'s validation
 /// error scope, so any GPU-side failure is captured there (RFC-0001 §8).
 fn blur_pipeline(
     device: &wgpu::Device,
     blur_bgl: &wgpu::BindGroupLayout,
+    entry_point: &str,
     surface_format: wgpu::TextureFormat,
     pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
@@ -288,7 +298,7 @@ fn blur_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(entry_point),
             targets: &[Some(wgpu::ColorTargetState {
                 format: surface_format,
                 blend: None,
@@ -409,7 +419,8 @@ pub(crate) async fn build_pipelines_with_cache(
         ..Default::default()
     });
 
-    let blur = blur_pipeline(device, &blur_bgl, surface_format, pipeline_cache);
+    let down = blur_pipeline(device, &blur_bgl, "fs_down", surface_format, pipeline_cache);
+    let blur = blur_pipeline(device, &blur_bgl, "fs_main", surface_format, pipeline_cache);
     let composite = composite_pipeline(
         device,
         viewport_layout,
@@ -428,6 +439,7 @@ pub(crate) async fn build_pipelines_with_cache(
     }
 
     Ok(BackdropPipelines {
+        down,
         blur,
         blur_bgl,
         composite,
@@ -521,7 +533,7 @@ fn ensure_scratch(
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&b_view),
+                    resource: wgpu::BindingResource::TextureView(&a_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -559,9 +571,11 @@ fn ensure_scratch(
         s.blur_bgs = Some(BlurBindGroups {
             arena_buffers: arena.buffer_creations(),
             binding_len,
-            horizontal: create_blur_bind_group(device, arena, binding_len, pipes, &s.src_view),
-            vertical: create_blur_bind_group(device, arena, binding_len, pipes, &s.a_view),
+            down: create_blur_bind_group(device, arena, binding_len, pipes, &s.src_view),
+            horizontal: create_blur_bind_group(device, arena, binding_len, pipes, &s.a_view),
+            vertical: create_blur_bind_group(device, arena, binding_len, pipes, &s.b_view),
         });
+        pipes.count_bind_group();
         pipes.count_bind_group();
         pipes.count_bind_group();
     }
@@ -615,7 +629,7 @@ fn blur_pass(
     queue: &wgpu::Queue,
     arena: &super::instance_arena::InstanceArena,
     region: super::instance_arena::Region,
-    pipes: &BackdropPipelines,
+    pipeline: &wgpu::RenderPipeline,
     bind: &wgpu::BindGroup,
     dst: &wgpu::TextureView,
     params: BlurParams,
@@ -638,7 +652,7 @@ fn blur_pass(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    pass.set_pipeline(&pipes.blur);
+    pass.set_pipeline(pipeline);
     // The blur pass binds its own group 0 (the source texture and sampler),
     // not the shared viewport group, so it takes no clip offset.
     pass.set_bind_group(0, bind, &[dynamic_offset(region)]);
@@ -683,6 +697,72 @@ fn sample_region(
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
 }
 
+/// The three off-screen passes of one pane: shrinks the copied region into `a` by
+/// `ds`, blurs it along x into `b` and along y back into `a`, by `sigma` of its
+/// texels.
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+fn blur_region(
+    encoder: &mut wgpu::CommandEncoder,
+    queue: &wgpu::Queue,
+    arena: &super::instance_arena::InstanceArena,
+    regions: BackdropRegions,
+    pipes: &BackdropPipelines,
+    s: &BlurScratch,
+    ds: f32,
+    sigma: f32,
+) {
+    let bgs = s
+        .blur_bgs
+        .as_ref()
+        .expect("ensure_scratch always leaves the blur bind groups built");
+    let params = BlurParams {
+        texel: [1.0 / s.scaled_size.0 as f32, 1.0 / s.scaled_size.1 as f32],
+        dir: [0.0, 0.0],
+        sigma,
+        reads: (0.5 / ds).ceil(),
+        _pad: [0.0; 2],
+    };
+    blur_pass(
+        encoder,
+        queue,
+        arena,
+        regions.down,
+        &pipes.down,
+        &bgs.down,
+        &s.a_view,
+        params,
+        "ByardCore - Backdrop Shrink",
+    );
+    blur_pass(
+        encoder,
+        queue,
+        arena,
+        regions.blur_h,
+        &pipes.blur,
+        &bgs.horizontal,
+        &s.b_view,
+        BlurParams {
+            dir: [1.0, 0.0],
+            ..params
+        },
+        "ByardCore - Backdrop Blur H",
+    );
+    blur_pass(
+        encoder,
+        queue,
+        arena,
+        regions.blur_v,
+        &pipes.blur,
+        &bgs.vertical,
+        &s.a_view,
+        BlurParams {
+            dir: [0.0, 1.0],
+            ..params
+        },
+        "ByardCore - Backdrop Blur V",
+    );
+}
+
 /// Records the whole between-segments blur job for one backdrop: region
 /// copy out of `persistent`, the tier's blur pass(es) into the slot's
 /// scratch targets, and returns the [`PreparedBackdrop`] the resumed main
@@ -717,17 +797,14 @@ pub fn prepare(
     let (x0, y0, x1, y1) = sample_region(b, scale, phys, 2.5 * sigma_phys)?;
     let src_size = (x1 - x0, y1 - y0);
 
-    // Adaptive downsample (the anti-ghosting guarantee): deepen the tier's
-    // base factor until σ, expressed in destination texels, fits the 21-tap
-    // kernel's clean coverage ([`SIGMA_CAP`] keeps the σ/4 tap spacing ≤ 2
-    // texels). Sparse taps at high resolution read as ghosted copies, not
-    // blur; the composite's bilinear upscale hides the reduced resolution
-    // (the RFC's own resolution rationale).
+    // Halve the tier's base factor until σ, in texels of the shrunk picture,
+    // is one the kernel covers with no gap. By halves, so that a `blur` that
+    // moves keeps one resolution for most of its way.
     let mut ds = base_downsample(b, auto_capable);
-    if sigma_phys * ds > SIGMA_CAP {
-        ds *= SIGMA_CAP / (sigma_phys * ds);
+    while sigma_phys * ds > SIGMA_CAP && ds > SMALLEST {
+        ds *= 0.5;
     }
-    let ds = ds.max(1.0 / 16.0);
+    let ds = ds.max(SMALLEST);
     let sigma_scaled = (sigma_phys * ds).min(SIGMA_CAP);
     let scaled_size = (
         ((src_size.0 as f32) * ds).ceil().max(1.0) as u32,
@@ -745,10 +822,6 @@ pub fn prepare(
         scaled_size,
     );
     let s = &scratch[&slot];
-    let bgs = s
-        .blur_bgs
-        .as_ref()
-        .expect("ensure_scratch always leaves the blur bind groups built");
 
     // 1. Copy the region behind the pane.
     encoder.copy_texture_to_texture(
@@ -771,44 +844,8 @@ pub fn prepare(
         },
     );
 
-    // 2. Blur into the scaled scratch (`b_view` ends holding the final
-    //    result). Offsets are uniform in destination-scaled texels for both
-    //    passes (`blur.wgsl` contract): the first pass samples the
-    //    full-resolution copy at scaled-grid positions, the bilinear
-    //    minification is the downsample.
-    let scaled_texel = [1.0 / scaled_size.0 as f32, 1.0 / scaled_size.1 as f32];
-    blur_pass(
-        encoder,
-        queue,
-        arena,
-        regions.blur_h,
-        pipes,
-        &bgs.horizontal,
-        &s.a_view,
-        BlurParams {
-            texel: scaled_texel,
-            dir: [1.0, 0.0],
-            sigma: sigma_scaled,
-            _pad: [0.0; 3],
-        },
-        "ByardCore - Backdrop Blur H",
-    );
-    blur_pass(
-        encoder,
-        queue,
-        arena,
-        regions.blur_v,
-        pipes,
-        &bgs.vertical,
-        &s.b_view,
-        BlurParams {
-            texel: scaled_texel,
-            dir: [0.0, 1.0],
-            sigma: sigma_scaled,
-            _pad: [0.0; 3],
-        },
-        "ByardCore - Backdrop Blur V",
-    );
+    // 2. Blur it into `a`.
+    blur_region(encoder, queue, arena, regions, pipes, s, ds, sigma_scaled);
 
     // 3. Everything the resumed main pass needs to composite.
     Some(composite_resources(

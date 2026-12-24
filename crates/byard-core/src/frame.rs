@@ -1459,6 +1459,13 @@ pub struct CanvasShape {
     /// of segments. A gradient *fill* of an arbitrary shape already has a
     /// home in the Tier-2 `path`, which carries the same descriptor.
     pub stroke_gradient: Option<Gradient>,
+    /// A gradient painting this shape's **fill**, over `fill_color`. An
+    /// instance has room for one ramp, so it is read only when
+    /// `stroke_gradient` is `None`.
+    pub fill_gradient: Option<Gradient>,
+    /// How far the shape's own light goes round its outline, as the blur of a
+    /// shadow with no offset: `0` for none. In a group it is the head's.
+    pub halo: f32,
     /// Fill colour `[r, g, b, a]`; `a == 0` disables the fill. A filled arc
     /// paints the circular sector (pie wedge) swept by `start..start+sweep`.
     pub fill_color: [f32; 4],
@@ -1521,6 +1528,8 @@ impl Default for CanvasShape {
         Self {
             kind: CANVAS_SHAPE_CIRCLE,
             stroke_gradient: None,
+            fill_gradient: None,
+            halo: 0.0,
             params: [0.0; 8],
             stroke_color: [0.0; 4],
             fill_color: [0.0; 4],
@@ -1549,6 +1558,15 @@ impl CanvasShape {
     /// leans generous.
     #[must_use]
     pub fn bounds(&self) -> Rect {
+        let b = self.outline_bounds();
+        // A Gaussian is out at three deviations, and a blur is two.
+        let m = self.halo.max(0.0) * 1.5;
+        Rect::new(b.x - m, b.y - m, b.width + m * 2.0, b.height + m * 2.0)
+    }
+
+    /// [`bounds`](Self::bounds) without the halo.
+    #[must_use]
+    pub fn outline_bounds(&self) -> Rect {
         // Round/square caps overhang endpoints by half the stroke width; the
         // stroke body itself extends half the width to each side. A full
         // stroke width of margin covers both plus the AA fringe.
@@ -1820,6 +1838,9 @@ pub struct TextLine {
     /// `None` for the face as `weight` sets it. Drawn by the rasteriser; the
     /// line is not re-measured for them.
     pub variations: Option<Variations>,
+    /// The height of its lines and the space between its letters. Part of the
+    /// shape: a change re-shapes the run.
+    pub spacing: crate::text::TypeSpacing,
     /// Text colour: `[r, g, b, a]` in linear space, each component 0–1.
     pub color: [f32; 4],
     /// How the run's lines sit inside its wrap width (RFC-0059). Part of the
@@ -3309,7 +3330,7 @@ impl RenderFrame {
                     (text.text.chars().count() as f32 * text.font_size).max(text.font_size)
                 });
             #[allow(clippy::cast_precision_loss)]
-            let h = text.font_size * 1.4 * f32::from(text.max_lines.max(1));
+            let h = text.font_size * text.spacing.line.max(1.4) * f32::from(text.max_lines.max(1));
             let bounds = Rect::new(text.x, text.y, w, h);
             let clip = self.text_clips.get(text_start + i).copied().flatten();
             if overlaps(bounds, clip) {
@@ -4745,6 +4766,7 @@ mod paint_hash {
         // without this and family arrived the same way; the omission is the
         // same one twice, which is why they are hashed together.
         t.weight.hash(&mut h);
+        t.spacing.hash_into(&mut h);
         t.family.hash(&mut h);
         t.align.hash(&mut h);
         t.max_lines.hash(&mut h);
@@ -4905,8 +4927,9 @@ mod paint_hash {
         f32s(&mut h, &s.stroke_color);
         f32s(&mut h, &s.fill_color);
         f32s(&mut h, &s.dash);
-        f32s(&mut h, &[s.stroke_width, s.dash_offset, s.opacity]);
+        f32s(&mut h, &[s.stroke_width, s.dash_offset, s.opacity, s.halo]);
         gradient(&mut h, s.stroke_gradient.as_ref());
+        gradient(&mut h, s.fill_gradient.as_ref());
         transform(&mut h, &s.transform);
         // Digest completeness (RFC-0031): the group members live outside this primitive and
         // the shader reads them, so they are part of what decides its pixels.
@@ -5824,6 +5847,7 @@ mod motion_tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: true,
         });
@@ -6200,6 +6224,7 @@ mod motion_tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: true,
         }
@@ -6287,6 +6312,7 @@ mod paint_digest_tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0; 4],
             dirty: true,
         }

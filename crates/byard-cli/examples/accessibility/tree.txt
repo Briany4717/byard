@@ -1,5 +1,5 @@
-Heading "What a screen reader hears" @ 68,16 218x24
-Label "accessibility" @ 306,21 94x14
+Heading "What a screen reader hears" @ 68,15 218x26
+Label "accessibility" @ 306,19 94x18
 Button "Save" [focusable] @ 32,153 90x36
 Button "Close" [focusable] @ 130,153 36x36
 Button (unnamed) [focusable] @ 174,153 36x36
@@ -10,4 +10,4 @@ RadioGroup @ 32,291 24x64
   RadioButton "Pro" [focusable checked] @ 32,331 24x24
 Slider "Volume" = 0.5 in 0..1 step 0.25 [focusable] @ 32,371 352x28
 TextInput "Search" = "" [focusable] @ 32,415 352x36
-Label "0 saved" @ 32,467 352x14
+Label "0 saved" @ 32,467 352x18

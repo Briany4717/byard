@@ -544,6 +544,12 @@ pub enum CompileError {
         /// Source range of the second mode attribute.
         span: Span,
     },
+    /// A `Canvas` shape has both `gradient:` and `stroke_gradient:`. A shape
+    /// carries one ramp, for its fill or for its outline.
+    ConflictingGradients {
+        /// Source range of the shape's fill ramp.
+        span: Span,
+    },
     /// Two neighbouring paths in a `morph:` sequence do not have the same
     /// command structure (RFC-0031 §S11).
     ///
@@ -2167,6 +2173,7 @@ impl CompileError {
             | Self::CanvasMissingSize { span }
             | Self::TooManyGroupMembers { span, .. }
             | Self::ConflictingGroupMode { span }
+            | Self::ConflictingGradients { span }
             | Self::MorphPathMismatch { span, .. }
             | Self::MorphMemberKind { span, .. }
             | Self::MorphSubpathMismatch { span, .. }
@@ -2367,6 +2374,7 @@ impl CompileError {
             | Self::CanvasMissingSize { span }
             | Self::TooManyGroupMembers { span, .. }
             | Self::ConflictingGroupMode { span }
+            | Self::ConflictingGradients { span }
             | Self::MorphPathMismatch { span, .. }
             | Self::MorphMemberKind { span, .. }
             | Self::MorphSubpathMismatch { span, .. }
@@ -2592,6 +2600,7 @@ impl CompileError {
             Self::CanvasMissingSize { .. } => "CanvasMissingSize",
             Self::TooManyGroupMembers { .. } => "TooManyGroupMembers",
             Self::ConflictingGroupMode { .. } => "ConflictingGroupMode",
+            Self::ConflictingGradients { .. } => "ConflictingGradients",
             Self::MorphPathMismatch { .. } => "MorphPathMismatch",
             Self::MorphMemberKind { .. } => "MorphMemberKind",
             Self::MorphSubpathMismatch { .. } => "MorphSubpathMismatch",
@@ -3182,6 +3191,11 @@ impl CompileError {
             Self::ConflictingGroupMode { .. } => {
                 "`fuse` and `morph` are mutually exclusive on one `Canvas`; a \
                  morph between fused sub-groups would need nested groups"
+                    .to_string()
+            }
+            Self::ConflictingGradients { .. } => {
+                "a shape has one ramp, `gradient` or `stroke_gradient`; draw the outline as \
+                 a second shape"
                     .to_string()
             }
             Self::MorphPathMismatch {

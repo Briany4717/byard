@@ -834,6 +834,7 @@ fn line(x: f32, y: f32, text: &str, font_size: f32, dirty: bool) -> TextLine {
         weight: 400,
         family: None,
         variations: None,
+        spacing: crate::text::TypeSpacing::default(),
         x,
         y,
         text: text.to_string(),

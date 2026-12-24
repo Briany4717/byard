@@ -313,6 +313,7 @@ fn mark_dirty_since_marks_forward_and_leaves_everything_before_it_alone() {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0; 4],
         dirty: false,
     };
@@ -376,6 +377,7 @@ fn mark_dirty_since_a_cursor_past_the_end_is_a_no_op() {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0; 4],
         dirty: false,
     });

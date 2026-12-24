@@ -12,7 +12,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **An edge of light (RFC-0085).** `light` makes the edge of an element glow, with a bright rim, light inwards and a halo, and `hand_light` makes it answer the pointer, the keyboard's focus and a press with the theme's five lights. `light_look: clear` is the edge of glass, and `light_at` gathers the light at one place, for a selector. A window at rest draws no frames for it. The `my_example`, `checkbox`, `todo` and `shadows` examples wear it.
+- **An edge of light (RFC-0085).** `light` makes the edge of an element glow, with a bright rim, light inwards and a halo, and `hand_light` makes it answer the pointer, the keyboard's focus and a press with the theme's five lights. `light_look: clear` is the edge of glass, and `light_at` gathers the light at one place, for a selector. A window at rest draws no frames for it. The `my_example`, `checkbox`, `todo`, `shadows`, `modal_dialog` and `shape_morph` examples wear it.
+
+- **Light and ramps on a `Canvas` shape.** `halo` puts light round the outline of a shape, in its own colour, and `gradient` is a ramp across its fill, as a `path` already had. Both follow a `morph` and a `fuse`. A shape has one ramp, so `gradient` beside `stroke_gradient` is `ConflictingGradients`. `ngon` takes `notch`, which rounds what is between its points.
+- **`placeholder_color` on a `TextField`.** The words of an empty field can have a colour of their own instead of a fainter `color`.
 
 - **Byld in the browser (RFC-0082).** `byard build --web` writes a project as a page any static host can serve: the same views and the same engine on a canvas, with WebGPU or, where a browser has none, WebGL2. The program is checked when it is built and the page refuses one of another version. Text fields work with input methods and phone keyboards, screen readers find every element, keys the program does not use stay the browser's, and a page at rest runs nothing. `Http` is the browser's `fetch` and `Store` is kept in the browser. A first visit downloads 1.9 MB with WebGPU and 2.6 MB with WebGL2. `byard` downloads the module once, so no Rust is needed. The guide has a chapter, *The web*. For a playground, `ci/playground.py` builds a module that also checks byld written in the page: `check(source)` says what `byard check` would and gives a program to run, and `replace` goes on with an edited one as `byard dev` does.
 
@@ -166,6 +169,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Shadows are as strong as in CSS.** A shadow is now a Gaussian whose deviation is half its `blur`, at half strength on the edge of its shape. It was at full strength there and faded only outwards, about twice as dark as the same numbers in a browser. Shadows are lighter everywhere, and one written by eye may need more alpha.
+- **A type style's `line_height` and `tracking` are used.** They were read from the theme and ignored. Text set in a style now has its line height and its letter spacing, Material's built-in styles included, so blocks of text may be a little taller or wider. A line with no `line_height` is 1.2 times its size.
+- **The sides of a star with a round `corner` go straight to the notch.** `corner` also pulled the notches of an `ngon` in, so a polygon with round corners had sides that bent inwards. They are straight now.
+
 - **Following the desktop's light or dark setting on Linux takes no process.** On Wayland an app started `dbus-send`, and then kept `dbus-monitor` running with a thread to read it for as long as it lived. It now asks the settings portal over its own connection to the session bus, on a task that sleeps until the portal speaks, so neither program has to be installed, and an app whose theme has a scheme of its own asks nobody. A `PlatformHost` of one's own runs the work that the new `follow_system_scheme` gives it, and is told as before through `on_system_scheme`, which now comes before `on_resume` or `on_start` when the setting is known.
 - **byld has a mark of its own.** Square brackets with a caret of light between them, in Aurora's five lights: an attribute list while you write it. The VS Code extension and the `.byd` file icons wear it.
 - **Byard has a new visual identity.** The mark is Aurora, five lights in one body, and the slogan is "Alive in every frame". Screens are quiet at rest, light shows what happens and shape shows state. The logos, the app icon, the README, the home page, the guide and the examples' `kit` wear it, with Mona Sans and Geist Mono, and `docs/design` has the new rules. On the home page the mark is alive: it draws only while it moves, and an idle page draws nothing.
@@ -188,6 +195,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A morph keeps its outline.** Half way between two shapes the `stroke` of a `morph` faded where they differ, because the two outlines were blended and not the shape between them.
+- **`opacity` stops at 0 and 1.** A spring that overshot drew colours brighter than written.
+- **No stripes in a wide backdrop blur.** `blur` read one pixel of every few when its radius was large, so text behind a pane became vertical stripes. The picture is now shrunk by averaging every pixel and blurred after.
+- **The words of a `TextField` are in its middle.** They were a tenth of their size too low, and so were those of a `CodeEditor` and of a compiled window.
 - **What a frame repaints covers what changed.** Between whole redraws the engine draws only the box around what changed, and that box was wrong for several things: a rotated, scaled or moved element was measured where its layout put it, an opacity group that faded, a recoloured vector icon and a filled path that moved were not measured at all, and a shadow, a wrapped paragraph or a last ripple that went away left its old pixels behind. They showed as rows that never faded in, or parts of an element cut off or left on screen, until something else redrew the window.
 - **A vector icon shows as soon as it is ready.** Its distance field is generated on another thread, and nothing asked for the frame it landed in to be drawn: in a program at rest the icon stayed blank until the pointer moved, and in one with several windows until something else in each of them changed.
 - **A photo comes the way up its camera was held.** `Image` drew a JPEG as its pixels are stored and ignored the orientation the camera writes beside them, so a photo taken with the phone upright was on its side. The decoder now turns it, for `Image` and for `byard::image::decode`, and the size it reports is that of the picture as shown.

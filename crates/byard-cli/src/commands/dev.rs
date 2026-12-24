@@ -1149,6 +1149,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 0.42, 0.42, 1.0],
         dirty: true,
     });
@@ -1167,6 +1168,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: true,
         });
@@ -1186,6 +1188,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [0.6, 0.6, 0.6, 1.0],
             dirty: true,
         });
@@ -1203,6 +1206,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [0.55, 0.55, 0.58, 1.0],
         dirty: true,
     });

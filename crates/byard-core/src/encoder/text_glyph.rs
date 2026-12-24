@@ -232,7 +232,7 @@ fn shape_line(
         );
         return;
     }
-    let metrics = Metrics::new(line.font_size, line.font_size * 1.2);
+    let metrics = Metrics::new(line.font_size, line.spacing.line_px(line.font_size));
     buffer.set_metrics(font_system, metrics);
     // RFC-0018 text wrap: a `Some(w)` bound shapes the line onto multiple
     // lines within `w` logical pixels; `None` keeps the natural single-line
@@ -244,6 +244,7 @@ fn shape_line(
     let attrs = Attrs::new()
         .family(crate::text::family_of(line.family.as_deref()))
         .weight(glyphon::Weight(line.weight))
+        .letter_spacing(line.spacing.tracking)
         .metadata(metadata);
     // RFC-0059: `Start` hands the shaper nothing, the path every run took
     // before alignment existed.
@@ -297,7 +298,7 @@ fn cap_lines(
     align: Option<glyphon::cosmic_text::Align>,
 ) {
     let n = usize::from(line.max_lines);
-    let lh = line.font_size * 1.2;
+    let lh = line.spacing.line_px(line.font_size);
     if buffer.layout_runs().count() <= n {
         return;
     }
@@ -360,6 +361,7 @@ fn shape_key(line: &TextLine, wrap: Option<f32>) -> u64 {
     // a line that changes face and keeps last frame's buffer, which looks like
     // the prop doing nothing at all.
     h.write_u16(line.weight);
+    line.spacing.hash_into(&mut h);
     h.write(line.family.as_deref().unwrap_or("").as_bytes());
     // RFC-0059: where the lines sit in the wrap width moves every glyph.
     h.write_u8(line.align as u8);
@@ -1388,6 +1390,7 @@ mod tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: false,
         }
@@ -1930,6 +1933,7 @@ mod tests {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: [0.0, 0.0, 0.0, 1.0],
             dirty: true,
         };

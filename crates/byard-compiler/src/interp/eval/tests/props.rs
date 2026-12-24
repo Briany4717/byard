@@ -1227,3 +1227,77 @@ fn theme_shadow_in_a_stored_list_keeps_its_colour() {
         crate::interp::intrinsics::color_rgba_auto(interp.theme.primary())
     );
 }
+
+/// A `typo:` token's `line_height` and `tracking` reach the layout and the
+/// glyphs, and an inline `size` keeps their proportions.
+#[test]
+fn a_type_style_spaces_its_lines_and_letters() {
+    let mut theme = crate::interp::theme::Theme::byard_base();
+    theme.set_typo(
+        "lead",
+        crate::interp::theme::TypoToken {
+            tracking: 1.0,
+            line_height: 30.0,
+            ..crate::interp::theme::TypoToken::plain(20.0)
+        },
+    );
+    let src = "View V() { Column #[align: start] {
+        Text(\"one\\ntwo\") #[typo: lead]
+        Text(\"one\\ntwo\") #[typo: lead, size: 10]
+        Text(\"end\")
+    } }";
+    let (mut interp, tree) = lower_themed(src, theme);
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let lines = frame.texts();
+    let want = byard_core::text::TypeSpacing {
+        line: 1.5,
+        tracking: 0.05,
+    };
+    assert_eq!([lines[0].spacing, lines[1].spacing], [want; 2]);
+    assert!((lines[1].y - 60.0).abs() < 0.5, "two lines of 30");
+    assert!((lines[2].y - 90.0).abs() < 0.5, "and two of 15");
+}
+
+/// A field's words stand at the height a `Text` of their size has beside it, and
+/// a placeholder takes a colour of its own.
+#[test]
+fn a_field_centres_its_line_as_a_text_does() {
+    let src = "View V() {
+        var a = \"\"
+        Row #[height: 44, align: center] {
+            TextField #[bind: a, placeholder: \"field\", placeholder_color: 0xFF0000, size: 16,
+                        width: 100, height: 44]
+            Text(\"text\") #[size: 16]
+        }
+    }";
+    let (mut interp, tree) = lower_named(src, "V");
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let find = |words: &str| frame.texts().iter().find(|t| t.text == words).unwrap();
+    let (field, text) = (find("field"), find("text"));
+    assert!((field.y - text.y).abs() < 0.5, "{} and {}", field.y, text.y);
+    let [r, g, b, a] = field.color;
+    assert!(
+        r > 0.9 && g < 0.1 && b < 0.1 && a > 0.99,
+        "{:?}",
+        field.color
+    );
+}
+
+/// An opacity past its ends is at its end, so a spring that overshoots does not
+/// draw a colour brighter than it is.
+#[test]
+fn an_opacity_stays_between_nothing_and_whole() {
+    for (written, want) in [("1.6", 1.0), ("-0.4", 0.0), ("0.5", 0.5)] {
+        let src = format!("View V() {{ Text(\"a\") #[color: 0xFFFFFF, opacity: {written}] }}");
+        let (mut interp, tree) = lower_named(&src, "V");
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 100.0, 100.0);
+        let alpha = frame.texts().first().map_or(0.0, |t| t.color[3]);
+        assert!((alpha - want).abs() < 1e-3, "{written}: {alpha}");
+    }
+}

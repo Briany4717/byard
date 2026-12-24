@@ -122,6 +122,7 @@ fn text(x: f32, y: f32, s: &str, color: [f32; 4]) -> TextLine {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color,
         dirty: true,
     }

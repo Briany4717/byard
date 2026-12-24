@@ -112,6 +112,5 @@ element.
 
 ## Future possibilities
 
-- The halo of a stroke on a `Canvas`, for a loader or a shape.
 - The system's setting for reduced motion, which would leave out the run of a
   press and keep the state.

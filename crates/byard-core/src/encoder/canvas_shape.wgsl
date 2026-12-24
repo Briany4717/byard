@@ -345,7 +345,7 @@ fn eval_shape(p: vec2<f32>, kind: u32, cap: u32, half_w: f32,
 
         if (kind == KIND_NGON) {
         // KIND_NGON (RFC-0031 §"`ngon`"): an n-fold symmetric rounded polygon
-        // or star. params0 = (cx, cy, r, corner), params1 = (inner, rotate, n).
+        // or star. params0 = (cx, cy, r, corner), params1 = (inner, rotate, n, notch).
         //
         // Built by folding the angle into one 2·an sector and mirroring it, so
         // the whole boundary is a single segment: from the outer point at the
@@ -376,9 +376,10 @@ fn eval_shape(p: vec2<f32>, kind: u32, cap: u32, half_w: f32,
 
         // `corner` is applied by building the sharp shape one `corner`
         // smaller and inflating the field by the same amount, so the outer
-        // point lands back at exactly `r`, whatever the rounding.
+        // point lands back at exactly `r`, whatever the rounding. The notch is
+        // a part of that smaller shape, so the sides of a polygon stay straight.
         let r_out = max(r - corner, 0.0);
-        let r_in = max(r * inner * cos(an) - corner, 0.0);
+        let r_in = r_out * inner * cos(an);
         let a_pt = vec2<f32>(0.0, r_out);
         let b_pt = vec2<f32>(r_in * sin(an), r_in * cos(an));
         let e = b_pt - a_pt;
@@ -387,7 +388,20 @@ fn eval_shape(p: vec2<f32>, kind: u32, cap: u32, half_w: f32,
         // The origin is always on the negative side of this edge (`e.x >= 0`
         // and `a_pt.y >= 0`), so a negative cross product is "inside".
         let cross = e.x * w.y - e.y * w.x;
-        let sd_ngon = length(w - e * h) * sign(cross) - corner;
+        var sd_ngon = length(w - e * h) * sign(cross) - corner;
+
+        // params1.w rounds the notches: a circle that touches this edge and
+        // the next sector's, which is this one mirrored in the notch's axis.
+        let round = max(params1.w, 0.0);
+        if (round > 0.0) {
+            let axis = vec2<f32>(sin(an), cos(an));
+            let m = 2.0 * dot(q, axis) * axis - q - a_pt;
+            let own = cross / max(length(e), 1e-6) - corner;
+            let next = (e.x * m.y - e.y * m.x) / max(length(e), 1e-6) - corner;
+            let sharp = min(own, next);
+            let near = max(vec2<f32>(round) - vec2<f32>(own, next), vec2<f32>(0.0));
+            sd_ngon -= sharp - (max(round, sharp) - length(near));
+        }
 
         out.stroke = abs(sd_ngon) - half_w;
         out.fill = sd_ngon;
@@ -477,6 +491,12 @@ fn smin(a: f32, b: f32, k: f32) -> vec2<f32> {
 }
 
 /// One member record, evaluated at `p`.
+/// Whether a member's stroke is the boundary of its fill.
+fn is_closed(rec: ShapeRecord) -> bool {
+    let kind = u32(rec.misc.x + 0.5);
+    return kind != KIND_ARC && kind != KIND_LINE;
+}
+
 fn eval_record(rec: ShapeRecord, p: vec2<f32>, half_w: f32) -> ShapeDist {
     return eval_shape(
         p,
@@ -585,8 +605,15 @@ fn resolve(in: VertexOutput, kind: u32, cap: u32, half_w: f32) -> Resolved {
         let rb = shape_record(first + i1);
         let da = eval_record(ra, in.world_pos, half_w);
         let db = eval_record(rb, in.world_pos, half_w);
-        out.stroke = mix(da.stroke, db.stroke, t);
         out.fill = mix(da.fill, db.fill, t);
+        // The outline between two closed shapes is where the blended distance
+        // is zero. Blending their two outlines would leave none where they are
+        // apart. An open stroke has no inside to take it from.
+        if (is_closed(ra) && is_closed(rb)) {
+            out.stroke = abs(out.fill) - half_w;
+        } else {
+            out.stroke = mix(da.stroke, db.stroke, t);
+        }
         out.t = mix(da.t, db.t, t);
         // Colour rides the same scalar, so a morph that also changes colour is
         // one animation rather than two that can desynchronise.
@@ -723,19 +750,21 @@ fn arc_conic_t(params0: vec4<f32>, params1: vec4<f32>, axis: vec4<f32>, world: v
     return rel / span;
 }
 
-/// This fragment's stroke colour: the flat one, or the gradient's.
+/// This fragment's stroke or fill colour: the flat one, or the gradient's.
 ///
 /// Every kind but a conic-on-an-arc resolves through the *shared*
 /// `gradient_color`, in the quad's box space, so a ring and the card behind it
 /// ramp by the same instructions rather than by two implementations that
 /// agree today.
-fn stroke_paint(in: VertexOutput, kind: u32, flat_color: vec4<f32>) -> vec4<f32> {
-    if (in.grad_kind == GRAD_NONE) {
+///
+/// The box is the shape's, without the room its halo takes.
+fn ramp_paint(in: VertexOutput, kind: u32, ramp: u32, halo: f32, flat_color: vec4<f32>) -> vec4<f32> {
+    if (ramp == GRAD_NONE) {
         return flat_color;
     }
     let half_size = max(in.rect.zw * 0.5, vec2<f32>(1e-5));
     let local = in.world_pos - (in.rect.xy + half_size);
-    if (in.grad_kind == GRAD_CONIC && kind == KIND_ARC) {
+    if (ramp == GRAD_CONIC && kind == KIND_ARC) {
         let t = arc_conic_t(in.params0, in.params1, in.grad_axis, in.world_pos);
         return gradient_stops(
             t,
@@ -746,13 +775,13 @@ fn stroke_paint(in: VertexOutput, kind: u32, flat_color: vec4<f32>) -> vec4<f32>
         );
     }
     return gradient_color(
-        in.grad_kind,
+        ramp,
         in.grad_from,
         in.grad_mid,
         in.grad_to,
         in.grad_axis,
         local,
-        half_size,
+        max(half_size - vec2<f32>(halo * 1.5), vec2<f32>(1e-5)),
     );
 }
 
@@ -793,7 +822,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // RFC-0035 §"Canvas arc strokes": the stroke's colour, from a gradient if
     // this shape carries one. `GRAD_NONE` is the flat stroke every shape drew
     // before this and takes no branch beyond the test.
-    let stroke_rgba = stroke_paint(in, kind, d.stroke_color);
+    let ramp = in.grad_kind & 0xffu;
+    let on_fill = (in.grad_kind & 0x100u) != 0u;
+    let halo = f32(in.grad_kind >> 16u) * 0.125;
+    var stroke_rgba = d.stroke_color;
+    var fill_rgba = d.fill_color;
+    if (on_fill) {
+        let g = ramp_paint(in, kind, ramp, halo, fill_rgba);
+        let a = g.a + fill_rgba.a * (1.0 - g.a);
+        fill_rgba = vec4<f32>(mix(fill_rgba.rgb, g.rgb, g.a / max(a, 1e-5)), a);
+    } else {
+        stroke_rgba = ramp_paint(in, kind, ramp, halo, stroke_rgba);
+    }
 
     // ── Coverages ─────────────────────────────────────────────────────────
     var stroke_cov = 1.0 - smoothstep(0.0, aa, d.stroke);
@@ -810,11 +850,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // ── Composite: stroke over fill ───────────────────────────────────────
     let a_stroke = stroke_cov * stroke_rgba.a * thin_alpha;
-    let a_fill = fill_cov * d.fill_color.a * (1.0 - a_stroke);
-    let out_a = a_stroke + a_fill;
+    let a_fill = fill_cov * fill_rgba.a * (1.0 - a_stroke);
+    // The shape's own light, under it: a Gaussian of half the halo, by the
+    // distance to the outline, at 70%.
+    var a_halo = 0.0;
+    var halo_rgb = d.fill_color.rgb;
+    if (halo > 0.0) {
+        var away = d.fill;
+        var own = d.fill_color.a;
+        if (own <= 0.0) {
+            away = d.stroke;
+            own = stroke_rgba.a;
+            halo_rgb = stroke_rgba.rgb;
+        }
+        let e = erf2(vec2<f32>(max(away, 0.0) * 1.41421356 / halo, 0.0)).x;
+        a_halo = 0.35 * (1.0 - e) * own * (1.0 - a_stroke) * (1.0 - a_fill / max(1.0 - a_stroke, 1e-5));
+    }
+    let out_a = a_stroke + a_fill + a_halo;
     if (out_a <= 0.001) {
         discard;
     }
-    let rgb = (stroke_rgba.rgb * a_stroke + d.fill_color.rgb * a_fill) / out_a;
+    let rgb = (stroke_rgba.rgb * a_stroke + fill_rgba.rgb * a_fill + halo_rgb * a_halo) / out_a;
     return byard_out(vec4<f32>(rgb, out_a * opacity * clip_coverage(in.position.xy)));
 }

@@ -1,28 +1,29 @@
-// Off-screen blur passes for the RFC-0023 backdrop pipeline: one 21-tap 1-D
-// Gaussian along `dir`, run twice (horizontal then vertical, the classic
-// separable pair) into a downsampled scratch target.
+// Off-screen passes of the RFC-0023 backdrop pipeline. `fs_down` shrinks the
+// region behind a pane, and `fs_main`, run along x and then along y, is one
+// 21-tap 1-D Gaussian of the shrunk picture.
 //
 // `sigma` follows the CSS `backdrop-filter: blur(N)` convention the RFC cites
 // as its inspiration: the `blur` prop *is* the Gaussian σ. Taps span ±2.5σ
-// (99% of the kernel's mass) at a spacing of σ/4; the encoder adaptively
-// deepens the downsample until σ, expressed in destination texels, keeps
-// that spacing ≤ 2, sparse taps at high resolution read as N overlaid
-// copies of the image ("double vision"), not a blur, so resolution is
-// traded instead: the composite's bilinear upscale hides it (the RFC's own
-// resolution rationale). Weights are computed in-shader and normalised, so
-// one pipeline covers every radius with a constant tap count. The first
-// pass also performs the downsample for free (its destination is the scaled
-// target; the filtering sampler minifies the source).
+// (99% of the kernel's mass) at a spacing of σ/4. The encoder halves the
+// picture until σ is at most 4 of its texels, so the taps are at most one
+// texel apart: none is skipped, and the bilinear upscale of the composite
+// has nothing finer than the kernel to miss.
+//
+// Shrinking is its own pass because it must read every pixel. A Gaussian that
+// reads the full-size picture at the small one's spacing passes over what is
+// between its taps, and thin things, such as letters, come out as stripes.
 
 struct BlurParams {
     // 1 / destination (scaled) texture size.
     texel: vec2<f32>,
     // Blur direction: (1,0) or (0,1).
     dir: vec2<f32>,
-    // Gaussian σ in destination-scaled texels (encoder-capped ≤ 8).
+    // Gaussian σ in destination texels (encoder-capped ≤ 4).
     sigma: f32,
-    _pad0: f32,
-    _pad1: vec2<f32>,
+    // `fs_down`: bilinear reads per side of a destination texel, one for
+    // every two source texels.
+    reads: f32,
+    _pad: vec2<f32>,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -59,4 +60,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         wsum = wsum + w;
     }
     return acc / wsum;
+}
+
+// The mean of the source texels under a destination texel.
+@fragment
+fn fs_down(in: VertexOutput) -> @location(0) vec4<f32> {
+    let reads = max(i32(params.reads), 1);
+    let step = params.texel / f32(reads);
+    let first = in.uv - 0.5 * params.texel + 0.5 * step;
+    var acc = vec4<f32>(0.0);
+    for (var y = 0; y < reads; y = y + 1) {
+        for (var x = 0; x < reads; x = x + 1) {
+            let at = first + step * vec2<f32>(f32(x), f32(y));
+            acc = acc + textureSampleLevel(src_tex, src_smp, at, 0.0);
+        }
+    }
+    return acc / f32(reads * reads);
 }

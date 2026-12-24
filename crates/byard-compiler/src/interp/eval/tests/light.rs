@@ -144,3 +144,15 @@ fn the_keyboard_s_focus_lights_the_whole_edge() {
     let light = only(&at(&mut interp, &tree, 20));
     assert!((light.ring - 1.0).abs() < f32::EPSILON);
 }
+
+#[test]
+fn a_look_can_be_chosen_by_a_condition() {
+    for (glass, look) in [("true", LightLook::Clear), ("false", LightLook::Lit)] {
+        let (mut interp, tree) = start(&format!(
+            "View V() {{
+                Box #[light: 0x2E9BFF, light_look: {glass} ? clear : lit, width: 200, height: 100] {{}}
+            }}"
+        ));
+        assert_eq!(only(&at(&mut interp, &tree, 10)).look, look);
+    }
+}

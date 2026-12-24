@@ -162,6 +162,7 @@ fn frame_in_text(fonts: &FontTable, family: Option<&str>, text: &str) -> RenderF
         weight: 400,
         family: family.map(Arc::from),
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 1.0, 1.0, 1.0],
         dirty: true,
     });

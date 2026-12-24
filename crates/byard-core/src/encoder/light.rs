@@ -155,8 +155,9 @@ pub(crate) async fn build_pipeline_with_cache(
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - Light WGSL Shader"),
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             super::clip_block(),
+            include_str!("shadow.wgsl"),
             include_str!("light.wgsl")
         ))),
     });

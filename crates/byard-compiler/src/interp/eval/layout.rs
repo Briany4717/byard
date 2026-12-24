@@ -1670,7 +1670,7 @@ impl Interpreter {
         // explicit `width` fixes the wrap width; `wrap: false` opts out to
         // a fixed natural single-line leaf (may overflow, the caller's
         // choice). `fallback` is the natural size for the no-sizer path.
-        let weight = self.resolve_weight(attrs);
+        let face = self.resolve_face(attrs);
         let family = self.resolve_family(attrs);
 
         // The layout attributes an element in a `Row` or `Column`
@@ -1695,9 +1695,9 @@ impl Interpreter {
             self.text_measurer
                 .borrow_mut()
                 .get_or_insert_with(byard_core::text::TextMeasurer::new)
-                .measure_intrinsic(&text, font_size, weight, family.as_deref())
+                .measure_intrinsic(&text, font_size, face, family.as_deref())
         } else {
-            self.measure_text_wrapped(&text, font_size, None, weight, family.as_deref())
+            self.measure_text_wrapped(&text, font_size, None, face, family.as_deref())
         };
         if !wrap {
             // A single line is never reshaped to a width, so `width`
@@ -1721,7 +1721,8 @@ impl Interpreter {
             byard_core::atlas::TextLeaf {
                 content: text,
                 font_size,
-                weight,
+                weight: face.weight,
+                spacing: face.spacing,
                 family,
                 width: explicit_w,
                 fallback: (nat_w + pad_w, nat_h + pad_h),
@@ -2236,7 +2237,7 @@ impl Interpreter {
                         _ => String::new(),
                     };
                     let font_size = self.field_font_size(attrs);
-                    let weight = self.resolve_weight(attrs);
+                    let face = self.field_face(attrs);
                     let family = self.resolve_family(attrs);
                     let pad = byard_core::atlas::Spacing {
                         top: pad_top,
@@ -2259,7 +2260,8 @@ impl Interpreter {
                         byard_core::atlas::TextLeaf {
                             content: text,
                             font_size,
-                            weight,
+                            weight: face.weight,
+                            spacing: face.spacing,
                             family,
                             width: (!fill).then_some(w),
                             fallback: (w, line_h + pad_top + pad_bottom),

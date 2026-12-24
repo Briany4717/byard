@@ -59,7 +59,9 @@ Every shape that can be painted also takes these:
 | `stroke`, `stroke_width` | An outline, and how thick it is |
 | `cap` | The ends of a stroke: `butt`, `round` or `square` |
 | `dash`, `dash_offset` | A dashed stroke: `dash: (12, 8)` is 12 on and 8 off, and the offset slides it |
-| `stroke_gradient` | A ramp along the stroke. Same tuple as [a box's gradient](styling.md#gradients) |
+| `gradient` | A ramp across the fill. Same tuple as [a box's gradient](styling.md#gradients) |
+| `stroke_gradient` | The same along the stroke. A shape has one of the two; a `path` may have both |
+| `halo` | Light round the outline, in the shape's colour, over this many pixels |
 | `opacity` | Of that shape |
 
 An argument is any expression. It follows your `var`s, and it can animate with `with`:
@@ -259,7 +261,8 @@ Tap the clip and the notch changes.
 
 `ngon` is one shape that covers polygons, rounded squares, scallops and bursts:
 `n` is its number of sides, `corner` rounds them, and `inner` pulls alternate points
-in to make a star (`inner: 0.42` with `n: 5` is a burst).
+in to make a star (`inner: 0.42` with `n: 5` is a burst). `notch` rounds what is between
+the points, as `corner` does the points, so a star with both is a flower.
 
 A canvas can turn one shape into the next. Give it `morph: <number>`, and its shapes
 become a sequence the number indexes, wrapping at the end. Animate the number and

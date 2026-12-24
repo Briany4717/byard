@@ -987,6 +987,7 @@ impl Interpreter {
                 weight: 400,
                 family: family.clone(),
                 variations: None,
+                spacing: byard_core::text::TypeSpacing::default(),
                 x: rect.x + 8.0,
                 y,
                 text: line,

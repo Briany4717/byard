@@ -2104,10 +2104,10 @@ fn parse_typo_token(token: &str, value: &toml::Value) -> Result<TypoToken, Strin
     #[allow(clippy::cast_possible_truncation)]
     let tracking = tbl.get("tracking").and_then(as_number).unwrap_or(0.0) as f32;
     #[allow(clippy::cast_possible_truncation)]
-    let line_height = tbl
-        .get("line_height")
-        .and_then(as_number)
-        .map_or_else(|| (size * 1.25).round(), |lh| lh as f32);
+    let line_height = tbl.get("line_height").and_then(as_number).map_or_else(
+        || byard_core::text::TypeSpacing::default().line_px(size),
+        |lh| lh as f32,
+    );
     Ok(TypoToken {
         family,
         size,
@@ -2475,8 +2475,8 @@ mod tests {
         assert!((tok.size - 22.0).abs() < f32::EPSILON);
         assert_eq!(tok.weight, FontWeight::Medium);
         assert!((tok.tracking - 0.1).abs() < 1e-6);
-        // Derived line height ≈ 1.25× size when unset.
-        assert!((tok.line_height - 28.0).abs() < f32::EPSILON);
+        // Unset, a line is 1.2 times its size, as for a text with no style.
+        assert!((tok.line_height - 26.4).abs() < 1e-4);
     }
 
     #[test]

@@ -279,3 +279,34 @@ fn a_shadow_follows_its_casters_corner_profile() {
          one ({circular:.2})"
     );
 }
+
+/// A shadow's `blur` is that of CSS: a Gaussian whose deviation is half of it. On
+/// the edge of its shape it is at half its strength, and a deviation away at 16 %
+/// outside and 84 % inside.
+#[test]
+fn a_shadow_fades_as_a_gaussian_of_half_its_blur() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping the shadow readback");
+        return;
+    };
+    let mut frame = RenderFrame::new();
+    frame.push_decorated(DecoratedBox {
+        base: BoxInstance {
+            rect: [BOX_X, BOX_Y, BOX_SIDE, BOX_SIDE],
+            color: [0.0; 4],
+            radii: [0.0; 4],
+            transform: Transform::IDENTITY,
+            smooth: 0.0,
+        },
+        shadow_color: [1.0; 4],
+        shadow_blur: 12.0,
+        opacity: 1.0,
+        dirty: true,
+        ..DecoratedBox::default()
+    });
+    let picture = render(&device, &queue, &frame);
+    for (out, want) in [(0.0, 0.5), (6.0, 0.159), (12.0, 0.023), (-6.0, 0.841)] {
+        let got = picture.alpha(BOX_X - out, BOX_Y + BOX_SIDE / 2.0);
+        assert!((got - want).abs() < 0.04, "{out} px out: {got}, not {want}");
+    }
+}

@@ -163,7 +163,9 @@ error that names it and suggests the closest one, not something quietly ignored.
   `#RGB`. A token you leave out keeps the built-in value, and a dark scheme falls back
   to the light one.
 - **`[theme.typography]`** declares text styles: `{ size, family, weight, tracking,
-  line_height }`. Only `size` is required. `weight` is `thin`, `light`, `regular`,
+  line_height }`. Only `size` is required. `tracking` and `line_height` are in pixels at
+  that size and grow with it where a `size:` replaces the token's; with no `line_height` a
+  line is 1.2 times the size. A `TextField` keeps that height and takes the tracking. `weight` is `thin`, `light`, `regular`,
   `medium`, `semibold`, `bold` or `black`, and `family` names one of your fonts.
 - **`[theme.shape]`** declares corner radii: a number for all four corners, or a list
   of four for a shape that is round in some corners and sharp in others. See

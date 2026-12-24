@@ -498,6 +498,7 @@ fn content_clip_scissors_overflow_to_the_viewport() {
             weight: 400,
             family: None,
             variations: None,
+            spacing: byard_core::text::TypeSpacing::default(),
             color: [1.0, 1.0, 1.0, 1.0],
             dirty: true,
         });

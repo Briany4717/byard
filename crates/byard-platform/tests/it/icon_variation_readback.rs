@@ -137,6 +137,7 @@ fn frame(fill: Option<f32>) -> RenderFrame {
         weight: 400,
         family: Some(Arc::from(family.as_str())),
         variations: fill.map(|v| -> byard_core::frame::Variations { Arc::from([(*b"FILL", v)]) }),
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 1.0, 1.0, 1.0],
         dirty: true,
     });

@@ -928,6 +928,7 @@ impl ReactiveLabel {
             weight: 400,
             family: None,
             variations: None,
+            spacing: crate::text::TypeSpacing::default(),
             color: self.color,
             dirty,
         })

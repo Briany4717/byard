@@ -21,6 +21,7 @@ mod controllers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
 mod scene;
+use byard_core::text::TypeSpacing;
 pub use scene::{Align, Column, Justify, Style};
 use scene::{BUTTON_INSET, FIELD_INSET, GLYPH, Kind, Scene};
 
@@ -135,7 +136,7 @@ fn control_access_id(control: usize) -> Option<AccessId> {
 fn field_font(size: f32) -> FieldFont {
     FieldFont {
         size,
-        weight: 400,
+        face: 400.into(),
         family: None,
     }
 }
@@ -474,12 +475,13 @@ impl Painter<'_> {
         frame.push_text_wrapped(
             TextLine {
                 x: x + inset,
-                y: y + ((height - size) / 2.0).max(0.0),
+                y: y + ((height - TypeSpacing::default().line_px(size)) / 2.0).max(0.0),
                 text,
                 font_size: size,
                 weight: if action.is_some() { 600 } else { 400 },
                 family: None,
                 variations: None,
+                spacing: TypeSpacing::default(),
                 color: if let Some(color) = item.style.color {
                     color
                 } else if action.is_some() {
@@ -674,6 +676,7 @@ impl Painter<'_> {
         let text_x = x + FIELD_INSET;
         let origin_x = text_x - scroll_x;
         let text_y = y + ((height - font_size) / 2.0).max(0.0);
+        let line_y = y + ((height - TypeSpacing::default().line_px(font_size)) / 2.0).max(0.0);
         frame.begin_clip(Rect::new(text_x, y, view_w, height));
         if let Some((x0, x1)) = selection.filter(|(a, b)| b > a) {
             frame.push_instance(BoxInstance {
@@ -705,12 +708,13 @@ impl Painter<'_> {
                 buf.push_str(content);
                 frame.push_text(TextLine {
                     x: run_x,
-                    y: text_y,
+                    y: line_y,
                     text: buf,
                     font_size,
                     weight: 400,
                     family: None,
                     variations: None,
+                    spacing: TypeSpacing::default(),
                     color,
                     align: TextAlign::Start,
                     max_lines: 1,
@@ -728,7 +732,7 @@ impl Painter<'_> {
             frame.push_instance(BoxInstance {
                 rect: [
                     origin_x + caret_rel,
-                    text_y + font_size + 1.0,
+                    line_y + font_size + 1.0,
                     preedit_w,
                     1.0,
                 ],
@@ -741,7 +745,7 @@ impl Painter<'_> {
                 frame.push_instance(BoxInstance {
                     rect: [
                         origin_x + caret_rel + b,
-                        text_y + font_size + 1.0,
+                        line_y + font_size + 1.0,
                         e - b,
                         2.0,
                     ],

@@ -209,6 +209,7 @@ fn later_box_occludes_earlier_text() {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 0.0, 0.0, 1.0],
         dirty: true,
     };
@@ -310,6 +311,7 @@ fn transparent_geometry_over_text_does_not_cull_it() {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 0.0, 0.0, 1.0],
         dirty: true,
     };
@@ -391,6 +393,7 @@ fn scrim_in_a_later_layer_dims_text_beneath_it() {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 0.0, 0.0, 1.0],
         dirty: true,
     };
@@ -461,6 +464,7 @@ fn wrapped_text_renders_multiple_lines() {
         weight: 400,
         family: None,
         variations: None,
+        spacing: byard_core::text::TypeSpacing::default(),
         color: [1.0, 0.0, 0.0, 1.0],
         dirty: true,
     };

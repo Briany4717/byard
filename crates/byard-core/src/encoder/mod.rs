@@ -4182,7 +4182,7 @@ fn text_line_bounds(line: &TextLine, wrap: Option<f32>) -> Rect {
         line.x,
         line.y,
         width,
-        lines * line.font_size * LINE_HEIGHT_FACTOR,
+        lines * line.font_size * line.spacing.line.max(LINE_HEIGHT_FACTOR),
     )
 }
 
@@ -4216,7 +4216,7 @@ fn decorated_bounds(d: &crate::frame::DecoratedBox) -> Rect {
     } else if d.shadow_color[3] <= 0.0 {
         rect
     } else {
-        let reach = d.shadow_blur.max(0.0) + d.shadow_spread.max(0.0);
+        let reach = d.shadow_blur.max(0.0) * 1.5 + d.shadow_spread.max(0.0);
         let x0 = (rect.x + d.shadow_dx.min(0.0)) - reach;
         let y0 = (rect.y + d.shadow_dy.min(0.0)) - reach;
         let x1 = (rect.x + rect.width + d.shadow_dx.max(0.0)) + reach;

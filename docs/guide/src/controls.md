@@ -213,6 +213,9 @@ TextField #[bind: query, grow: 1, height: 24, p: (horizontal: 0), indicator: non
             color: 0xFFFFFF]
 ```
 
+The `placeholder` is drawn in the field's own `color`, fainter. `placeholder_color` says
+another, for a ground on which faint is hard to read.
+
 Its events are `input` and `change`, which run after each edit, and `submit`, which
 runs on Enter. Each can name the text, as `input(text) => …`. See
 [events](events-and-actions.md#handlers-that-take-a-value). An edit that changes nothing,

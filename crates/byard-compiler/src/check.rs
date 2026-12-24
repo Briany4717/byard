@@ -2,12 +2,12 @@
 //! the check `byard check` runs and the editor's language server shares, so
 //! the two cannot disagree about what is wrong with a project.
 
-use byard_compiler::CompileError;
-use byard_compiler::diagnostics::Span;
-use byard_compiler::interp::eval::Interpreter;
-use byard_compiler::interp::theme::Theme;
-use byard_compiler::parser::ast::ViewDecl;
-use byard_compiler::resolve::ResolvedProgram;
+use crate::CompileError;
+use crate::diagnostics::Span;
+use crate::interp::eval::Interpreter;
+use crate::interp::theme::Theme;
+use crate::parser::ast::ViewDecl;
+use crate::resolve::ResolvedProgram;
 
 /// Validates `program` against `theme` (RFC-0022), the design-token set
 /// `inject Theme as t` resolves to, so a custom manifest token is not flagged
@@ -250,7 +250,7 @@ fn settled_by_the_element(error: &CompileError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use byard_compiler::resolve::{PackageProvider, SourceFile, resolve_program};
+    use crate::resolve::{PackageProvider, SourceFile, resolve_program};
 
     use super::*;
 

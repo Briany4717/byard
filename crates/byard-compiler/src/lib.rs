@@ -18,6 +18,7 @@
 )]
 
 pub mod aot;
+pub mod check;
 #[cfg(feature = "code-editor")]
 pub mod code;
 pub mod consts;

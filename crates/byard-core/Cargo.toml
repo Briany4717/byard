@@ -12,7 +12,14 @@ rust-version.workspace = true
 [dependencies]
 byard-shared.workspace = true
 bumpalo = "3"
-taffy = "0.10"
+# Flex and grid are all the layouts a byld element has.
+taffy = { version = "0.17", default-features = false, features = [
+    "std",
+    "taffy_tree",
+    "flexbox",
+    "grid",
+    "content_size",
+] }
 rustc-hash.workspace = true
 smallvec.workspace = true
 unicode-segmentation = "1"

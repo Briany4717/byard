@@ -175,6 +175,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The layout engine is taffy 0.17**, from 0.10. It answers a question about a size only with what was measured for that same question, and lays out grids and deep trees faster. Nothing changes in how a program is written.
 - **For Rust code: a mesh for `CanvasFill` is made with `FillMesh::new`**, from points and triangles, which gives it the strip its soft edge is. A `FillVertex` has no `uv`: the box a gradient runs across is the mesh's `ramp`.
 - **For Rust code: a shader knows the screen's scale.** `viewport.z` in a `Shader`'s WGSL is how many of the screen's pixels a logical one is. It was 0.
 - **For Rust code: `WinitHost::with_icon` takes the picture as its file has it**, a PNG or a JPEG, and not its pixels. It keeps no decoded copy, and macOS shows it in the Dock.
@@ -206,6 +207,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A column was sometimes far taller than what is in it.** One with a chart as wide as its room and a text of more than a line took the height the text has at a word a line, from its second frame on.
 - **What is written later is painted on top.** Something translucent, with a border or with a gradient was painted under an image, a `Canvas`, a text or a Rust view it covered: in a `ZStack`, with a negative margin, moved by a `translate`, or as the header of a `ScrollView`. So was a circle or a line over a filled `path` of the same `Canvas`. A screen where nothing covers anything is drawn as before, and one where something does still takes a single pass.
 - **A Rust view fills the room it has.** Without a `width` it had none in a `ZStack` or in a parent that centres, and one given a `width` or a `height` alone was not that size.
 - **A long list that appears builds what shows.** One in a `when` or a screen that opens made every row in its first frame, and not only those in its window.

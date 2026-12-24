@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::frame::{Rect, RenderFrame, TargetId, TargetKind, Viewport};
 use taffy::style_helpers::{FromFr, FromLength, TaffyAuto, TaffyGridLine, TaffyGridSpan};
 use taffy::{
-    AlignItems, AvailableSpace, Dimension, Display, FlexDirection, GridPlacement,
+    AlignContent, AlignItems, AvailableSpace, Dimension, Display, FlexDirection, GridPlacement,
     GridTemplateComponent, JustifyContent, LengthPercentage, LengthPercentageAuto, Line, NodeId,
     Overflow, Point, Position, Rect as TaffyRect, Size, Style, TaffyError, TaffyTree,
     TraversePartialTree,
@@ -386,23 +386,23 @@ impl TextBox {
             return;
         }
         if let Some(h) = self.height {
-            style.size.height = Dimension::from_length(h);
+            style.size.height = extent(h);
         }
         style.flex_grow = self.grow;
         if let Some(h) = self.min_height {
-            style.min_size.height = Dimension::from_length(h);
+            style.min_size.height = bound(Some(h));
         }
         if let Some(h) = self.max_height {
-            style.max_size.height = Dimension::from_length(h);
+            style.max_size.height = bound(Some(h));
         }
         if let Some(b) = self.basis {
-            style.flex_basis = Dimension::from_length(b.max(0.0));
+            style.flex_basis = extent(b);
         }
         style.padding = TaffyRect {
-            left: LengthPercentage::from_length(self.padding.left),
-            right: LengthPercentage::from_length(self.padding.right),
-            top: LengthPercentage::from_length(self.padding.top),
-            bottom: LengthPercentage::from_length(self.padding.bottom),
+            left: LengthPercentage::from_length(self.padding.left.max(0.0)),
+            right: LengthPercentage::from_length(self.padding.right.max(0.0)),
+            top: LengthPercentage::from_length(self.padding.top.max(0.0)),
+            bottom: LengthPercentage::from_length(self.padding.bottom.max(0.0)),
         };
         style.margin = TaffyRect {
             left: LengthPercentageAuto::length(self.margin.left),
@@ -457,17 +457,19 @@ impl StackAlign {
     /// Maps to `(justify_items, align_items)`, the inline (x) and block (y)
     /// grid-item alignment within the single stacking cell.
     fn to_items(self) -> (AlignItems, AlignItems) {
-        use taffy::AlignItems::{Center, End, Start};
+        const START: AlignItems = AlignItems::START;
+        const CENTER: AlignItems = AlignItems::CENTER;
+        const END: AlignItems = AlignItems::END;
         match self {
-            Self::Center => (Center, Center),
-            Self::TopStart => (Start, Start),
-            Self::TopEnd => (End, Start),
-            Self::BottomStart => (Start, End),
-            Self::BottomEnd => (End, End),
-            Self::Top => (Center, Start),
-            Self::Bottom => (Center, End),
-            Self::Start => (Start, Center),
-            Self::End => (End, Center),
+            Self::Center => (CENTER, CENTER),
+            Self::TopStart => (START, START),
+            Self::TopEnd => (END, START),
+            Self::BottomStart => (START, END),
+            Self::BottomEnd => (END, END),
+            Self::Top => (CENTER, START),
+            Self::Bottom => (CENTER, END),
+            Self::Start => (START, CENTER),
+            Self::End => (END, CENTER),
         }
     }
 }
@@ -499,10 +501,10 @@ pub enum Align {
 impl Align {
     fn to_taffy(self) -> AlignItems {
         match self {
-            Self::Start => AlignItems::FlexStart,
-            Self::Center => AlignItems::Center,
-            Self::End => AlignItems::FlexEnd,
-            Self::Stretch => AlignItems::Stretch,
+            Self::Start => AlignItems::FLEX_START,
+            Self::Center => AlignItems::CENTER,
+            Self::End => AlignItems::FLEX_END,
+            Self::Stretch => AlignItems::STRETCH,
         }
     }
 }
@@ -549,8 +551,8 @@ struct FlexItemEntry {
     base_shrink: f32,
     base_align_self: Option<AlignItems>,
     base_justify_self: Option<AlignItems>,
-    base_min: Size<Dimension>,
-    base_max: Size<Dimension>,
+    base_min: Size<LengthPercentageAuto>,
+    base_max: Size<LengthPercentageAuto>,
 }
 
 /// Main-axis distribution of a flex container's children.
@@ -744,18 +746,12 @@ impl ContainerStyle {
             |size: Option<f32>| self.grow > 0.0 && size.is_some_and(|size| size <= 0.0);
         Style {
             size: Size {
-                width: self.width.map_or(Dimension::auto(), Dimension::from_length),
-                height: self
-                    .height
-                    .map_or(Dimension::auto(), Dimension::from_length),
+                width: self.width.map_or(Dimension::auto(), extent),
+                height: self.height.map_or(Dimension::auto(), extent),
             },
             min_size: Size {
-                width: self
-                    .min_width
-                    .map_or(Dimension::auto(), Dimension::from_length),
-                height: self
-                    .min_height
-                    .map_or(Dimension::auto(), Dimension::from_length),
+                width: bound(self.min_width),
+                height: bound(self.min_height),
             },
             flex_direction: match self.direction {
                 FlexDir::Row => FlexDirection::Row,
@@ -772,7 +768,11 @@ impl ContainerStyle {
             },
             // Wrapped lines pack at the start instead of stretching to a
             // height the row was given: a chip set is as tall as its chips.
-            align_content: self.wrap.then_some(taffy::AlignContent::FlexStart),
+            align_content: if self.wrap {
+                AlignContent::FLEX_START
+            } else {
+                AlignContent::NORMAL
+            },
             padding: TaffyRect {
                 left: LengthPercentage::from_length(self.padding.left),
                 right: LengthPercentage::from_length(self.padding.right),
@@ -785,19 +785,17 @@ impl ContainerStyle {
                 top: LengthPercentageAuto::length(self.margin.top),
                 bottom: LengthPercentageAuto::length(self.margin.bottom),
             },
-            align_items: Some(self.align.to_taffy()),
-            justify_content: Some(match self.justify {
-                Justify::Start => JustifyContent::FlexStart,
-                Justify::Center => JustifyContent::Center,
-                Justify::End => JustifyContent::FlexEnd,
-                Justify::Between => JustifyContent::SpaceBetween,
-                Justify::Around => JustifyContent::SpaceAround,
-                Justify::Evenly => JustifyContent::SpaceEvenly,
-            }),
+            align_items: self.align.to_taffy(),
+            justify_content: match self.justify {
+                Justify::Start => JustifyContent::FLEX_START,
+                Justify::Center => JustifyContent::CENTER,
+                Justify::End => JustifyContent::FLEX_END,
+                Justify::Between => JustifyContent::SPACE_BETWEEN,
+                Justify::Around => JustifyContent::SPACE_AROUND,
+                Justify::Evenly => JustifyContent::SPACE_EVENLY,
+            },
             flex_grow: self.grow,
-            flex_basis: self
-                .basis
-                .map_or_else(Dimension::auto, |b| Dimension::from_length(b.max(0.0))),
+            flex_basis: self.basis.map_or_else(Dimension::auto, extent),
             // RFC-0017 overlay layer: an absolute node leaves its parent's flex
             // flow and is pinned to the containing block's edges (inset 0), so it
             // stretches to fill the viewport and stacks over siblings without
@@ -841,9 +839,32 @@ impl ContainerStyle {
                     Overflow::Visible
                 },
             },
-            ..Default::default()
+            ..base_style()
         }
     }
+}
+
+/// What the style of every node starts from. A node is positioned, so what is
+/// absolute in it is placed against its edges, and not against those of one
+/// further out.
+fn base_style() -> Style {
+    Style {
+        position: Position::Relative,
+        ..Style::default()
+    }
+}
+
+/// A width, a height or a basis. A program can work out one that is less than
+/// nothing (`width: w - 40` before `w` is measured), and that is nothing.
+fn extent(size: f32) -> Dimension {
+    Dimension::from_length(size.max(0.0))
+}
+
+/// A minimum or a maximum, `auto` for none and never less than nothing.
+fn bound(size: Option<f32>) -> LengthPercentageAuto {
+    size.map_or(LengthPercentageAuto::auto(), |s| {
+        LengthPercentageAuto::length(s.max(0.0))
+    })
 }
 
 /// Declarative description of a layout (sub)tree.
@@ -1474,9 +1495,13 @@ impl LayoutAtlas {
         };
 
         // Default-deny: anything about this slot that is not exactly what the
-        // last build left here aborts the retained pass.
+        // last build left here aborts the retained pass. From then on nothing
+        // more is compared or restyled: the children of a slot that was refused
+        // are missing from their parent's list, and the tree is cleared anyway.
+        let lost = self.retained.as_ref().is_some_and(|r| r.mismatch);
         let reusable = self.nodes_by_index.get(cursor).copied().filter(|_| {
-            self.node_kinds.get(cursor) == Some(&kind)
+            !lost
+                && self.node_kinds.get(cursor) == Some(&kind)
                 && self.layout_fingerprints.len() > cursor
                 && self.tree.child_count(self.nodes_by_index[cursor].node_id) == children.len()
         });
@@ -1590,10 +1615,10 @@ impl LayoutAtlas {
 
         let style = Style {
             size: Size {
-                width: Dimension::from_length(size.width),
-                height: Dimension::from_length(size.height),
+                width: extent(size.width),
+                height: extent(size.height),
             },
-            ..Default::default()
+            ..base_style()
         };
 
         let mut fp = LayoutFingerprint::new(NodeKind::Leaf);
@@ -1623,7 +1648,7 @@ impl LayoutAtlas {
                 width: Dimension::from_length(0.0_f32),
                 height: Dimension::from_length(0.0_f32),
             },
-            ..Default::default()
+            ..base_style()
         };
 
         let mut fp = LayoutFingerprint::new(NodeKind::Leaf);
@@ -1656,12 +1681,12 @@ impl LayoutAtlas {
 
         let style = Style {
             size: Size {
-                width: Dimension::from_length(size.width),
-                height: Dimension::from_length(size.height),
+                width: extent(size.width),
+                height: extent(size.height),
             },
             flex_grow: grow,
             flex_shrink: 0.0,
-            ..Default::default()
+            ..base_style()
         };
 
         let mut fp = LayoutFingerprint::new(NodeKind::Leaf);
@@ -1687,11 +1712,11 @@ impl LayoutAtlas {
         let style = Style {
             size: Size {
                 width: Dimension::auto(),
-                height: Dimension::from_length(height),
+                height: extent(height),
             },
             flex_grow: grow.max(0.0),
             flex_shrink: 0.0,
-            ..Default::default()
+            ..base_style()
         };
         let mut fp = LayoutFingerprint::new(NodeKind::Leaf);
         fp.f32(height).f32(grow.max(0.0)).u8(1);
@@ -1715,13 +1740,13 @@ impl LayoutAtlas {
         let style = Style {
             size: Size {
                 width: Dimension::auto(),
-                height: Dimension::from_length(size.height),
+                height: extent(size.height),
             },
             min_size: Size {
-                width: Dimension::from_length(size.width),
-                height: Dimension::auto(),
+                width: bound(Some(size.width)),
+                height: bound(None),
             },
-            ..Default::default()
+            ..base_style()
         };
         let mut fp = LayoutFingerprint::new(NodeKind::Leaf);
         fp.f32(size.width).f32(size.height).u8(2);
@@ -1750,18 +1775,10 @@ impl LayoutAtlas {
         self.assert_building("add_flex_leaf");
 
         let style = Style {
-            flex_basis: Dimension::from_length(basis.max(0.0)),
+            flex_basis: extent(basis),
             flex_grow: grow.max(0.0),
             flex_shrink: 0.0,
-            // Its basis is all it asks for. Taffy 0.10 takes a flexible item that
-            // does not cut what is in it to need at least the padding of its
-            // container, which made a padded column that nearly fills its window
-            // as much taller than the window.
-            overflow: Point {
-                x: Overflow::Hidden,
-                y: Overflow::Hidden,
-            },
-            ..Default::default()
+            ..base_style()
         };
 
         let mut fp = LayoutFingerprint::new(NodeKind::FlexLeaf);
@@ -1790,9 +1807,7 @@ impl LayoutAtlas {
         self.assert_building("add_filling_leaf");
         // Which axis is the parent's main one is not known here, so a size is a
         // bound on what growing may do as well.
-        let bound = |size: Option<f32>| size.map_or(Dimension::auto(), Dimension::from_length);
-        let extent =
-            |size: Option<f32>| size.map_or(Dimension::percent(1.0), Dimension::from_length);
+        let extent = |size: Option<f32>| size.map_or(Dimension::percent(1.0), extent);
         let bounds = Size {
             width: bound(width),
             height: bound(height),
@@ -1812,7 +1827,7 @@ impl LayoutAtlas {
                 x: Overflow::Hidden,
                 y: Overflow::Hidden,
             },
-            ..Default::default()
+            ..base_style()
         };
         let mut fp = LayoutFingerprint::new(NodeKind::FlexLeaf);
         fp.u8(1).f32(grow.max(0.0));
@@ -1878,14 +1893,14 @@ impl LayoutAtlas {
 
         let mut style = Style {
             size: Size {
-                width: spec.width.map_or(Dimension::auto(), Dimension::from_length),
+                width: spec.width.map_or(Dimension::auto(), extent),
                 height: Dimension::auto(),
             },
-            ..Default::default()
+            ..base_style()
         };
         // A word wider than the whole container still wraps inside it.
         if spec.width.is_none() {
-            style.max_size.width = Dimension::percent(1.0);
+            style.max_size.width = LengthPercentageAuto::percent(1.0);
         }
         boxed.apply(&mut style);
 
@@ -1943,10 +1958,10 @@ impl LayoutAtlas {
         self.assert_building("add_fixed_text_leaf");
         let mut style = Style {
             size: Size {
-                width: Dimension::from_length(size.width),
-                height: Dimension::from_length(size.height),
+                width: extent(size.width),
+                height: extent(size.height),
             },
-            ..Default::default()
+            ..base_style()
         };
         boxed.apply(&mut style);
         let mut fp = LayoutFingerprint::new(NodeKind::Leaf);
@@ -2217,8 +2232,8 @@ impl LayoutAtlas {
                 style.max_size,
             ),
         };
-        let limit = |v: Option<f32>, base: Dimension| {
-            v.map_or(base, |v| Dimension::from_length(v.max(0.0)))
+        let limit = |v: Option<f32>, base: LengthPercentageAuto| {
+            v.map_or(base, |v| LengthPercentageAuto::length(v.max(0.0)))
         };
         style.min_size = Size {
             width: limit(item.min_width, base_min.width),
@@ -2297,7 +2312,7 @@ impl LayoutAtlas {
             .style(node.node_id)
             .map_err(|e| AtlasError::from_taffy(&e))?
             .clone();
-        let wanted = Dimension::from_length(width);
+        let wanted = extent(width);
         if style.size.width == wanted {
             return Ok(false);
         }
@@ -2341,8 +2356,8 @@ impl LayoutAtlas {
         taffy_style.grid_template_rows = core::iter::once(GridTemplateComponent::AUTO).collect();
         // Position children within the cell rather than stretching them to fill
         // it (the ZStack keeps each child at its natural size).
-        taffy_style.justify_items = Some(justify);
-        taffy_style.align_items = Some(align_items);
+        taffy_style.justify_items = justify;
+        taffy_style.align_items = align_items;
         // The cell is the whole stack, not as wide as the widest child packed at
         // the start: otherwise `alignment: center` or `top_end` has nowhere to
         // move a smaller child, and a stretching empty box (`align_self:
@@ -2350,9 +2365,9 @@ impl LayoutAtlas {
         let fills = children.iter().any(|c| {
             self.tree
                 .style(c.node_id)
-                .is_ok_and(|s| s.justify_self == Some(AlignItems::Stretch))
+                .is_ok_and(|s| s.justify_self == Some(AlignItems::STRETCH))
         });
-        taffy_style.justify_content = Some(JustifyContent::Stretch);
+        taffy_style.justify_content = JustifyContent::STRETCH;
 
         let mut fp = LayoutFingerprint::new(NodeKind::Stack);
         fp.container(&style)
@@ -2549,13 +2564,20 @@ impl LayoutAtlas {
         let sizer: &mut dyn crate::text::TextSizer = sizer.unwrap_or(&mut noop);
         let tree = &mut self.tree;
         let specs = &self.text_specs;
-        tree.compute_layout_with_measure(root, available, |known, avail, node_id, _ctx, _style| {
-            measure_text_node(
-                specs,
-                has_sizer.then_some(&mut *sizer),
-                node_id,
-                known,
-                avail,
+        tree.compute_layout_with_measure(root, available, |inputs, node_id, _ctx, style| {
+            taffy::compute_leaf_layout(
+                inputs,
+                style,
+                |_, _| 0.0,
+                |known, avail| {
+                    measure_text_node(
+                        specs,
+                        has_sizer.then_some(&mut *sizer),
+                        node_id,
+                        known,
+                        avail,
+                    )
+                },
             )
         })
         .map_err(|e| AtlasError::from_taffy(&e))
@@ -2625,11 +2647,7 @@ impl LayoutAtlas {
         if self.state != AtlasState::Computed {
             return Ok(None);
         }
-        Ok(self
-            .tree
-            .layout(node.node_id)
-            .ok()
-            .map(|l| (l.content_size.width, l.content_size.height)))
+        Ok(self.tree.layout(node.node_id).ok().map(content_extent))
     }
 
     /// What the layout engine was given for `node` and what it worked out,
@@ -2650,7 +2668,7 @@ impl LayoutAtlas {
             inputs: describe::inputs(style),
             location: [layout.location.x, layout.location.y],
             size: [layout.size.width, layout.size.height],
-            content: [layout.content_size.width, layout.content_size.height],
+            content: content_extent(layout).into(),
             padding: sides(layout.padding),
             border: sides(layout.border),
             margin: sides(layout.margin),
@@ -3170,6 +3188,12 @@ impl LayoutAtlas {
         self.rebuild_grid();
         Ok(())
     }
+}
+
+/// How far a node's content reaches from its own corner.
+fn content_extent(layout: &taffy::Layout) -> (f32, f32) {
+    let reach = layout.scrollable_overflow_rect;
+    (reach.right(), reach.bottom())
 }
 
 /// Visits every node under `root` in pre-order with its rectangle in the

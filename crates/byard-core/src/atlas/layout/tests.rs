@@ -249,7 +249,7 @@ fn orphan_node_returns_zero_rect() {
 fn flex_row_layout_positions_children_at_known_offsets() {
     // Pixel-perfect layout contract for Phase 1.
     //
-    // Taffy 0.10 with `Style::default()` uses Display::Flex and
+    // Taffy with `Style::default()` uses Display::Flex and
     // FlexDirection::Row. A container of 200x200 with two 50x50 children
     // lays them out left-to-right at y=0:
     //
@@ -464,6 +464,103 @@ fn text_leaf_wraps_to_parent_width() {
         "wrapped onto multiple lines, got {}",
         r.height
     );
+}
+
+/// A column whose widest child is as wide as its room, which a chart drawn at
+/// its measured width is, holding a text that wraps.
+#[test]
+fn a_column_is_as_tall_as_its_text_at_the_width_it_has() {
+    let mut atlas = LayoutAtlas::new();
+    let chart = atlas.add_leaf(LeafSize::new(256.0, 72.0)).unwrap();
+    let text = atlas
+        .add_text_leaf(TextLeaf {
+            content: "ab ".repeat(20), // 600 px natural, three lines of 256
+            font_size: 20.0,
+            weight: 400,
+            spacing: crate::text::TypeSpacing::default(),
+            axes: None,
+            family: None,
+            width: None,
+            fallback: (600.0, 24.0),
+            max_lines: None,
+        })
+        .unwrap();
+    let column = ContainerStyle::new(None, None).with_direction(FlexDir::Column);
+    let card = atlas
+        .add_container(column.with_padding(Spacing::all(16.0)), &[chart, text])
+        .unwrap();
+    let pane = atlas.add_container(column, &[card]).unwrap();
+    let side = atlas
+        .add_container(
+            ContainerStyle::new(Some(288.0), None).with_direction(FlexDir::Column),
+            &[pane],
+        )
+        .unwrap();
+    let root = atlas
+        .add_container(ContainerStyle::new(Some(700.0), Some(700.0)), &[side])
+        .unwrap();
+    atlas.set_root(root).unwrap();
+    atlas
+        .compute_with_text(Viewport::new(700.0, 700.0), &mut WordSizer)
+        .unwrap();
+    let at = |node| atlas.resolved_rect(node).unwrap().unwrap();
+    assert_f32_eq(at(text).height, 72.0);
+    assert_f32_eq(at(card).height, 16.0 + 72.0 + 72.0 + 16.0);
+}
+
+/// What a program works out before it has measured anything can be less than
+/// nothing, as `width: w - 40` is while `w` is 0: it takes no room.
+#[test]
+fn a_size_less_than_nothing_is_nothing() {
+    let mut atlas = LayoutAtlas::new();
+    let chart = atlas.add_leaf(LeafSize::new(-40.0, 40.0)).unwrap();
+    let text = atlas
+        .add_text_leaf(TextLeaf {
+            content: "ab".to_string(),
+            font_size: 20.0,
+            weight: 400,
+            spacing: crate::text::TypeSpacing::default(),
+            axes: None,
+            family: None,
+            width: Some(-8.0),
+            fallback: (20.0, 24.0),
+            max_lines: None,
+        })
+        .unwrap();
+    let column = atlas
+        .add_container(
+            ContainerStyle {
+                direction: FlexDir::Column,
+                min_width: Some(-1.0),
+                ..ContainerStyle::new(Some(300.0), None)
+            },
+            &[chart, text],
+        )
+        .unwrap();
+    atlas.set_root(column).unwrap();
+    atlas
+        .compute_with_text(Viewport::new(300.0, 200.0), &mut WordSizer)
+        .unwrap();
+    let chart = atlas.resolved_rect_internal(chart).unwrap();
+    assert_eq!((chart.width, chart.height), (0.0, 40.0));
+    assert_eq!(atlas.resolved_rect_internal(text).unwrap().width, 0.0);
+}
+
+/// [`StubSizer`] with words of two letters: at its narrowest a text is a word
+/// a line.
+struct WordSizer;
+impl crate::text::TextSizer for WordSizer {
+    fn measure(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        max_width: Option<f32>,
+        face: crate::text::TextFace,
+        family: Option<&str>,
+    ) -> (f32, f32) {
+        let width = max_width.map(|w| w.max(font_size));
+        StubSizer.measure(text, font_size, width, face, family)
+    }
 }
 
 /// A sizer whose natural width is deliberately fractional, to exercise the

@@ -3,8 +3,8 @@
 //! where it differs from the engine's default.
 
 use taffy::{
-    AlignItems, CompactLength, Dimension, Display, FlexDirection, FlexWrap, JustifyContent,
-    LengthPercentage, LengthPercentageAuto, Overflow, Position, Style,
+    AlignContentKeyword, AlignItems, AlignItemsKeyword, CompactLength, Display, FlexDirection,
+    FlexWrap, JustifyContent, LengthPercentage, LengthPercentageAuto, Overflow, Position, Style,
 };
 
 /// A length as byld writes it: `12`, `50%`, `auto`, or what sizes it to its
@@ -30,10 +30,6 @@ fn number(value: f32) -> String {
     }
 }
 
-fn dimension(d: Dimension) -> String {
-    length(d.into_raw())
-}
-
 fn sides<T: Copy>(rect: taffy::Rect<T>, raw: impl Fn(T) -> CompactLength) -> Option<String> {
     let [top, right, bottom, left] = [rect.top, rect.right, rect.bottom, rect.left].map(raw);
     let zero = |l: CompactLength| l.tag() == CompactLength::LENGTH_TAG && l.value() == 0.0;
@@ -52,26 +48,32 @@ fn sides<T: Copy>(rect: taffy::Rect<T>, raw: impl Fn(T) -> CompactLength) -> Opt
     ))
 }
 
-const fn align(a: AlignItems) -> &'static str {
-    match a {
-        AlignItems::Start | AlignItems::FlexStart => "start",
-        AlignItems::End | AlignItems::FlexEnd => "end",
-        AlignItems::Center => "center",
-        AlignItems::Baseline => "baseline",
-        AlignItems::Stretch => "stretch",
-    }
+/// How items are aligned, none for as the engine does by default.
+const fn align(a: AlignItems) -> Option<&'static str> {
+    use AlignItemsKeyword as Keyword;
+    Some(match a.keyword() {
+        Keyword::Normal => return None,
+        Keyword::Start | Keyword::FlexStart | Keyword::SelfStart => "start",
+        Keyword::End | Keyword::FlexEnd | Keyword::SelfEnd => "end",
+        Keyword::Center => "center",
+        Keyword::Baseline => "baseline",
+        Keyword::Stretch => "stretch",
+    })
 }
 
-const fn justify(j: JustifyContent) -> &'static str {
-    match j {
-        JustifyContent::Start | JustifyContent::FlexStart => "start",
-        JustifyContent::End | JustifyContent::FlexEnd => "end",
-        JustifyContent::Center => "center",
-        JustifyContent::Stretch => "stretch",
-        JustifyContent::SpaceBetween => "space between",
-        JustifyContent::SpaceAround => "space around",
-        JustifyContent::SpaceEvenly => "space evenly",
-    }
+/// How the free room is shared out, none for as the engine does by default.
+const fn justify(j: JustifyContent) -> Option<&'static str> {
+    use AlignContentKeyword as Keyword;
+    Some(match j.keyword() {
+        Keyword::Normal => return None,
+        Keyword::Start | Keyword::FlexStart => "start",
+        Keyword::End | Keyword::FlexEnd => "end",
+        Keyword::Center => "center",
+        Keyword::Stretch => "stretch",
+        Keyword::SpaceBetween => "space between",
+        Keyword::SpaceAround => "space around",
+        Keyword::SpaceEvenly => "space evenly",
+    })
 }
 
 /// The inputs of `style` that differ from the engine's defaults, as
@@ -94,20 +96,19 @@ pub(super) fn inputs(style: &Style) -> Vec<(&'static str, String)> {
             }
         }
         Display::Grid => out.push(("display", "grid".to_owned())),
-        Display::Block => out.push(("display", "block".to_owned())),
         Display::None => out.push(("display", "none".to_owned())),
     }
     if style.position == Position::Absolute {
         out.push(("position", "absolute".to_owned()));
     }
-    if let Some(a) = style.align_items {
-        out.push(("align", align(a).to_owned()));
+    if let Some(a) = align(style.align_items) {
+        out.push(("align", a.to_owned()));
     }
-    if let Some(j) = style.justify_content {
-        out.push(("justify", justify(j).to_owned()));
+    if let Some(j) = justify(style.justify_content) {
+        out.push(("justify", j.to_owned()));
     }
-    if let Some(a) = style.align_self {
-        out.push(("align_self", align(a).to_owned()));
+    if let Some(a) = style.align_self.and_then(align) {
+        out.push(("align_self", a.to_owned()));
     }
     if style.flex_grow.to_bits() != default.flex_grow.to_bits() {
         out.push(("grow", number(style.flex_grow)));
@@ -116,19 +117,19 @@ pub(super) fn inputs(style: &Style) -> Vec<(&'static str, String)> {
         out.push(("shrink", number(style.flex_shrink)));
     }
     if style.flex_basis != default.flex_basis {
-        out.push(("basis", dimension(style.flex_basis)));
+        out.push(("basis", length(style.flex_basis.into_raw())));
     }
     let sizes = [
-        ("width", style.size.width, default.size.width),
-        ("height", style.size.height, default.size.height),
-        ("min_width", style.min_size.width, default.min_size.width),
-        ("min_height", style.min_size.height, default.min_size.height),
-        ("max_width", style.max_size.width, default.max_size.width),
-        ("max_height", style.max_size.height, default.max_size.height),
+        ("width", style.size.width.into_raw()),
+        ("height", style.size.height.into_raw()),
+        ("min_width", style.min_size.width.into_raw()),
+        ("min_height", style.min_size.height.into_raw()),
+        ("max_width", style.max_size.width.into_raw()),
+        ("max_height", style.max_size.height.into_raw()),
     ];
-    for (name, value, unset) in sizes {
-        if value != unset {
-            out.push((name, dimension(value)));
+    for (name, value) in sizes {
+        if value.tag() != CompactLength::AUTO_TAG {
+            out.push((name, length(value)));
         }
     }
     if let Some(ratio) = style.aspect_ratio {
@@ -166,6 +167,7 @@ pub(super) fn inputs(style: &Style) -> Vec<(&'static str, String)> {
 
 #[cfg(test)]
 mod tests {
+    use taffy::Dimension;
     use taffy::prelude::{Size, percent};
     use taffy::style_helpers::length as px;
 
@@ -190,7 +192,7 @@ mod tests {
                 width: px(4.0_f32),
                 height: px(4.0_f32),
             },
-            align_items: Some(AlignItems::Center),
+            align_items: AlignItems::CENTER,
             ..Style::default()
         };
         assert_eq!(

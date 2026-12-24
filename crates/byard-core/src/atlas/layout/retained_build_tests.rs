@@ -116,6 +116,37 @@ fn a_kind_mismatch_aborts_the_retained_build() {
 }
 
 #[test]
+fn nothing_is_compared_once_a_slot_was_refused() {
+    // Three leaves in a column, walked as a leaf in a column of its own first:
+    // what follows would fit its slot, and nothing it says can be used.
+    let leaf = LeafSize::new(40.0, 20.0);
+    let mut atlas = LayoutAtlas::new();
+    let a = atlas.add_leaf(leaf).unwrap();
+    let b = atlas.add_leaf(leaf).unwrap();
+    let c = atlas.add_leaf(leaf).unwrap();
+    let two = atlas
+        .add_container(ContainerStyle::default(), &[a, b, c])
+        .unwrap();
+    atlas.set_root(two).unwrap();
+    atlas.compute(Viewport::new(200.0, 200.0)).unwrap();
+
+    atlas.begin_retained_build();
+    let a = atlas.add_leaf(leaf).unwrap();
+    assert!(
+        atlas
+            .add_container(ContainerStyle::default(), &[a])
+            .is_err()
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            atlas.add_leaf(leaf),
+            Err(AtlasError::RetainedSlotMismatch { .. })
+        ));
+    }
+    assert!(!atlas.end_retained_build());
+}
+
+#[test]
 fn a_short_walk_aborts_the_retained_build() {
     // The other direction: the walk produced fewer nodes than the retained
     // tree holds, so some slot is stale. Nothing about that is repairable

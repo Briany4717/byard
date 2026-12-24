@@ -10,6 +10,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The themes' files.
+toml = { workspace = true }
 # `system` for the folder picker; the `byard` command is not linked.
 byard          = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["system", "code-editor"] }
 # The lexer, the parser and the highlighting the editor colours with, and
@@ -59,8 +61,6 @@ rustix = { workspace = true, features = ["process"] }
 byld-channel = { workspace = true, features = ["testing"] }
 # A real inspect server for Iris to attach to, fed records by the test.
 byard-inspect = { workspace = true }
-# The budget test reads its ceilings from ci/budgets.toml.
-toml       = { workspace = true }
 # The shot test reads the picture it took.
 image      = { workspace = true, features = ["png"] }
 

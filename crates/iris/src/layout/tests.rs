@@ -103,6 +103,8 @@ fn settings_are_kept_and_unknown_values_fall_back() {
     assert_eq!(shelf.settings(), Settings::default());
     let settings = Settings {
         scheme: "light".to_string(),
+        theme_light: "Iris Paper".to_string(),
+        theme_dark: "Nord".to_string(),
         density: "compact".to_string(),
         code_size: 17,
         editor_command: "code --goto {file}:{line}:{column}".to_string(),

@@ -15,27 +15,79 @@ use crate::programs;
 use crate::running::{AppSource, DiscoverySource, Listing};
 use crate::runs::{Ended, Runs};
 use crate::source::{self, Source};
+use crate::themes::{Themes, Wardrobe, Worn};
 use crate::tree::{self, TreeRow};
 use crate::watch::Changed;
 
-/// What a failed call tells the view: what kind of failure, and a line a
-/// person can read.
-#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
-pub struct Failure {
-    /// `not_found`, `not_text`, `io`, `changed`, `editor`, `check`, `run` or
-    /// `stop`.
-    pub kind: String,
-    /// What went wrong, in a sentence.
-    pub message: String,
+/// Declares [`Failure`]: each case with the function that makes it, all of them
+/// said to a view as their kind and a sentence a person can read.
+macro_rules! failures {
+    ($($(#[$doc:meta])* $case:ident $make:ident;)*) => {
+        /// What a failed call tells the view.
+        #[derive(Debug, Clone, PartialEq, Eq, byard::HostError)]
+        pub enum Failure {
+            $(
+                $(#[$doc])*
+                #[host(message = "{says}")]
+                $case {
+                    /// What went wrong, in a sentence.
+                    says: String,
+                },
+            )*
+        }
+
+        impl Failure {
+            $(
+                pub(crate) fn $make(says: impl Into<String>) -> Self {
+                    Self::$case { says: says.into() }
+                }
+            )*
+
+            /// What went wrong, in a sentence.
+            #[must_use]
+            pub fn says(self) -> String {
+                match self {
+                    $(Self::$case { says })|* => says,
+                }
+            }
+        }
+    };
 }
 
-impl Failure {
-    pub(crate) fn new(kind: &str, message: impl Into<String>) -> Self {
-        Self {
-            kind: kind.to_string(),
-            message: message.into(),
-        }
-    }
+failures! {
+    /// What was asked for is not there.
+    NotFound not_found;
+    /// A file that is no text, or too much of it.
+    NotText not_text;
+    /// A file could not be read or written.
+    Io io;
+    /// The file is no longer the one that was read.
+    Changed changed;
+    /// The project could not be checked.
+    Check check;
+    /// The app could not be started.
+    Run run;
+    /// The app could not be ended.
+    Stop stop;
+    /// The attached app did not answer, or refused.
+    Inspect inspect;
+    /// The editor could not be opened.
+    Editor editor;
+    /// The system could not open a file.
+    Open open;
+    /// The previews could not do it.
+    Canvas canvas;
+    /// The source could not be edited.
+    Edit edit;
+}
+
+/// A theme made to be changed.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Copied {
+    /// Its name.
+    pub name: String,
+    /// Its file, as a person reads it.
+    pub shown: String,
 }
 
 /// What Iris was started with, and what it needs before its first
@@ -52,6 +104,8 @@ pub struct Launch {
     pub protocol: String,
     /// The user's settings.
     pub settings: Settings,
+    /// The colours of the themes they name.
+    pub worn: Worn,
     /// The projects opened before, newest first.
     pub recent: Vec<Recent>,
     /// Whether shortcuts are written as on a Mac.
@@ -105,6 +159,7 @@ pub struct Start {
 /// What the controller was made with.
 struct Parts {
     shelf: Shelf,
+    wardrobe: Arc<Wardrobe>,
     apps: Arc<dyn AppSource>,
     /// The session with the attached app, which the calls that send to it
     /// share with the stream that reads it.
@@ -177,6 +232,7 @@ impl Iris {
         Self {
             parts: Arc::new(Parts {
                 editor,
+                wardrobe: Arc::new(Wardrobe::at(&data_dir)),
                 shelf: Shelf::at(data_dir),
                 apps,
                 sessions,
@@ -202,6 +258,7 @@ impl Iris {
     /// What Iris was started with, its settings and its recent projects.
     fn launch(&self) -> Launch {
         let p = &self.parts;
+        let settings = p.shelf.settings();
         Launch {
             project: p
                 .start
@@ -212,7 +269,8 @@ impl Iris {
             attach: p.start.attach.map_or(0, i64::from),
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol: byard_inspect_protocol::PROTOCOL.to_string(),
-            settings: p.shelf.settings(),
+            worn: p.wardrobe.worn(&settings.theme_light, &settings.theme_dark),
+            settings,
             recent: p.shelf.recent(),
             apple: cfg!(target_os = "macos"),
             framed: cfg!(target_os = "linux"),
@@ -225,16 +283,16 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     fn open_project(&self, path: String) -> Result<Project, Failure> {
         let given = PathBuf::from(&path);
-        let path = given.canonicalize().map_err(|e| {
-            Failure::new("not_found", format!("cannot open {}: {e}", given.display()))
-        })?;
+        let path = given
+            .canonicalize()
+            .map_err(|e| Failure::not_found(format!("cannot open {}: {e}", given.display())))?;
         let (root, name, entry, problem) = describe(&path);
         let entry_rel = entry
             .as_deref()
             .and_then(|e| e.strip_prefix(&root).ok())
             .map(Path::to_path_buf);
         let (rows, truncated) = tree::walk(&root, &name, entry_rel.as_deref())
-            .map_err(|e| Failure::new("not_found", e.to_string()))?;
+            .map_err(|e| Failure::not_found(e.to_string()))?;
         // A project that cannot be added to the recent list still opens.
         let _ = self.parts.shelf.remember(&name, &root);
         if let Some(link) = &self.parts.link {
@@ -268,9 +326,9 @@ impl Iris {
         let path = inside(Path::new(&root), &id)?;
         source::read(&path).map_err(|e| match e {
             source::SourceError::NotText | source::SourceError::TooLarge(_) => {
-                Failure::new("not_text", e.to_string())
+                Failure::not_text(e.to_string())
             }
-            source::SourceError::Unreadable(_) => Failure::new("io", e.to_string()),
+            source::SourceError::Unreadable(_) => Failure::io(e.to_string()),
         })
     }
 
@@ -281,7 +339,7 @@ impl Iris {
         self.parts
             .shelf
             .save_layout(Path::new(&root), &layout)
-            .map_err(|e| Failure::new("io", format!("cannot keep the layout: {e}")))
+            .map_err(|e| Failure::io(format!("cannot keep the layout: {e}")))
     }
 
     /// Keeps the user's settings.
@@ -291,7 +349,38 @@ impl Iris {
         self.parts
             .shelf
             .save_settings(&settings)
-            .map_err(|e| Failure::new("io", format!("cannot keep the settings: {e}")))
+            .map_err(|e| Failure::io(format!("cannot keep the settings: {e}")))
+    }
+
+    /// The colours of the themes named `light` and `dark`, one for each
+    /// scheme.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(read)]
+    fn wear(&self, light: String, dark: String) -> Worn {
+        self.parts.wardrobe.worn(&light, &dark)
+    }
+
+    /// Every theme there is, now and again whenever a file of the user's
+    /// folder of themes changes.
+    fn themes(&self) -> impl byard::Stream<Item = Themes> {
+        crate::watch::themes(Arc::clone(&self.parts.wardrobe))
+    }
+
+    /// Writes a theme of the user's with the colours of `name` in the scheme
+    /// `dark`, opens its file in their editor when there is one, and gives its
+    /// name and where it is.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn copy_theme(&self, name: String, dark: bool) -> Result<Copied, Failure> {
+        let (path, name) = (self.parts.wardrobe)
+            .copy(&name, dark)
+            .map_err(|e| Failure::io(format!("cannot write the theme: {e}")))?;
+        // The file is there to open by hand.
+        let _ = self.parts.editor.reveal(&path, 1, 1);
+        Ok(Copied {
+            name,
+            shown: tree::home_relative(&path),
+        })
     }
 
     /// Takes the project at `path` off the recent projects, and gives the
@@ -302,7 +391,7 @@ impl Iris {
         self.parts
             .shelf
             .forget(&path)
-            .map_err(|e| Failure::new("io", format!("cannot change the recent projects: {e}")))?;
+            .map_err(|e| Failure::io(format!("cannot change the recent projects: {e}")))?;
         Ok(self.parts.shelf.recent())
     }
 
@@ -550,11 +639,11 @@ impl Iris {
     #[byard(complete)]
     fn inspect_element(&self, key: String, handle: i64, layout: bool) -> Result<(), Failure> {
         let handle = u32::try_from(handle)
-            .map_err(|_| Failure::new("inspect", format!("{handle} is not an element")))?;
+            .map_err(|_| Failure::inspect(format!("{handle} is not an element")))?;
         self.parts
             .sessions
             .inspect(&key, handle, layout)
-            .map_err(|e| Failure::new("inspect", e))?;
+            .map_err(Failure::inspect)?;
         // The element is shown in the connected editor, which keeps the
         // focus where it is.
         if let (Some(link), Some((file, start, end))) =
@@ -584,7 +673,7 @@ impl Iris {
                 on,
             })
             .map(|_| ())
-            .map_err(|e| Failure::new("inspect", e))
+            .map_err(Failure::inspect)
     }
 
     /// Watches the state of view instance `inst` of the attached app `key`:
@@ -593,11 +682,11 @@ impl Iris {
     #[byard(complete)]
     fn watch_state(&self, key: String, inst: i64) -> Result<(), Failure> {
         let inst = u32::try_from(inst)
-            .map_err(|_| Failure::new("inspect", format!("{inst} is not a view instance")))?;
+            .map_err(|_| Failure::inspect(format!("{inst} is not a view instance")))?;
         self.parts
             .sessions
             .watch_state(&key, inst)
-            .map_err(|e| Failure::new("inspect", e))
+            .map_err(Failure::inspect)
     }
 
     /// Writes `text` to the `var` `name` of view instance `inst` of the
@@ -608,7 +697,7 @@ impl Iris {
     #[byard(complete)]
     fn write_var(&self, key: String, inst: i64, name: String, text: String) -> Result<(), Failure> {
         let instance = u32::try_from(inst)
-            .map_err(|_| Failure::new("inspect", format!("{inst} is not a view instance")))?;
+            .map_err(|_| Failure::inspect(format!("{inst} is not a view instance")))?;
         let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
         self.parts
             .sessions
@@ -619,7 +708,7 @@ impl Iris {
                 value,
             })
             .map(|_| ())
-            .map_err(|e| Failure::new("inspect", e))
+            .map_err(Failure::inspect)
     }
 
     /// Turns the attached app `key`'s call log on or off.
@@ -645,7 +734,7 @@ impl Iris {
                 }
             })
             .map(|_| ())
-            .map_err(|e| Failure::new("inspect", e))
+            .map_err(Failure::inspect)
     }
 
     /// Turns the attached app `key`'s telemetry on or off: its frames,
@@ -653,8 +742,7 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn watch_telemetry(&self, key: String, on: bool) -> Result<(), Failure> {
-        crate::live::telemetry::watch(&self.parts.sessions, &key, on)
-            .map_err(|e| Failure::new("inspect", e))
+        crate::live::telemetry::watch(&self.parts.sessions, &key, on).map_err(Failure::inspect)
     }
 
     /// Starts or stops the attached app `key`'s trace; the file it writes
@@ -662,8 +750,7 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn trace(&self, key: String, on: bool) -> Result<(), Failure> {
-        crate::live::telemetry::trace(&self.parts.sessions, &key, on)
-            .map_err(|e| Failure::new("inspect", e))
+        crate::live::telemetry::trace(&self.parts.sessions, &key, on).map_err(Failure::inspect)
     }
 
     /// The attached app `key`'s Frames pane with its chart ending `back`
@@ -674,16 +761,14 @@ impl Iris {
         key: String,
         back: i64,
     ) -> Result<crate::live::telemetry::LiveTelemetry, Failure> {
-        crate::live::telemetry::view_at(&self.parts.sessions, &key, back)
-            .map_err(|e| Failure::new("inspect", e))
+        crate::live::telemetry::view_at(&self.parts.sessions, &key, back).map_err(Failure::inspect)
     }
 
     /// Opens the attached app `key`'s trace at `path` with the system's
     /// handler for it, and says what it ran.
     #[allow(clippy::needless_pass_by_value)]
     fn open_trace(&self, key: String, path: String) -> Result<String, Failure> {
-        crate::live::telemetry::open(&self.parts.sessions, &key, &path)
-            .map_err(|e| Failure::new("open", e))
+        crate::live::telemetry::open(&self.parts.sessions, &key, &path).map_err(Failure::open)
     }
 
     /// Opens byte `start` of the file `path` of the project at `root` (or of
@@ -700,19 +785,19 @@ impl Iris {
         let mut sources = crate::live::sources::Sources::new(Path::new(&root));
         let file = sources
             .locate(&path, editable)
-            .ok_or_else(|| Failure::new("not_found", format!("cannot find {path}")))?;
+            .ok_or_else(|| Failure::not_found(format!("cannot find {path}")))?;
         let at = u32::try_from(start).unwrap_or(0);
         let (line, column) = sources.position(&path, editable, at).unwrap_or((1, 1));
         self.parts
             .editor
             .reveal(&file, line, column)
-            .map_err(|e| Failure::new("editor", e))
+            .map_err(Failure::editor)
     }
 
     /// What `byard check` says about the project at `root`.
     #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
     fn problems(&self, root: String) -> Result<Vec<Problem>, Failure> {
-        problems::check(Path::new(&root)).map_err(|e| Failure::new("check", e))
+        problems::check(Path::new(&root)).map_err(Failure::check)
     }
 
     /// Starts the project at `root` with `byard dev`, and gives its process
@@ -724,23 +809,19 @@ impl Iris {
         let root = PathBuf::from(&root);
         let trace_file = trace.then(|| self.parts.shelf.trace_file(&root));
         if let Some(parent) = trace_file.as_deref().and_then(Path::parent) {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                Failure::new("run", format!("cannot make {}: {e}", parent.display()))
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| Failure::run(format!("cannot make {}: {e}", parent.display())))?;
         }
         let argv = dev_argv(&root, trace_file.as_deref());
         // What is shown is the command as a person would write it.
         let program = programs::find("byard").ok_or_else(|| {
-            Failure::new(
-                "run",
-                "`byard` is not installed: `cargo install byard` gets it",
-            )
+            Failure::run("`byard` is not installed: `cargo install byard` gets it")
         })?;
         let child = self
             .parts
             .runs
             .start(&program, &argv[1..], &root)
-            .map_err(|e| Failure::new("run", e))?;
+            .map_err(Failure::run)?;
         Ok(Started {
             pid: i64::from(child),
             command: argv.join(" "),
@@ -772,8 +853,8 @@ impl Iris {
                 self.parts.runs.is_going(*pid)
                     || listed.apps.iter().any(|a| a.pid == i64::from(*pid))
             })
-            .ok_or_else(|| Failure::new("stop", format!("no running app has process {pid}")))?;
-        terminate(pid).map_err(|e| Failure::new("stop", e))
+            .ok_or_else(|| Failure::stop(format!("no running app has process {pid}")))?;
+        terminate(pid).map_err(Failure::stop)
     }
 
     /// Opens the file `id` of the project at `root` in the user's editor, at
@@ -791,7 +872,7 @@ impl Iris {
         self.parts
             .editor
             .reveal(&path, at(line), at(column))
-            .map_err(|e| Failure::new("editor", e))
+            .map_err(Failure::editor)
     }
 }
 
@@ -910,10 +991,9 @@ pub(crate) fn inside(root: &Path, id: &str) -> Result<PathBuf, Failure> {
             || part.contains('\\')
             || part.contains(':')
         {
-            return Err(Failure::new(
-                "not_found",
-                format!("`{id}` is not a file of the project"),
-            ));
+            return Err(Failure::not_found(format!(
+                "`{id}` is not a file of the project"
+            )));
         }
         path.push(part);
     }

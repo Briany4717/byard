@@ -116,6 +116,43 @@ is there now, and undo takes a file back to what it said before.
 A file with changes you have not saved keeps them. When you save it, Iris asks whether to keep
 your text or to take the one on disk.
 
+## Themes
+
+**Choose a theme**, in the list of actions and in **Settings**, opens a panel beside the window.
+The arrows try each theme on, and so does a name you type; Enter or a press keeps it, and Escape
+goes back to the one you had. Iris keeps one theme for the light and one for the dark, and
+**Theme** in the settings says which is shown: always one of them, or the one your system asks
+for, which changes with it.
+
+Iris comes with its own look in several forms, one of high contrast among them, and with
+Catppuccin, Dracula, Everforest, Gruvbox, Nord, One, Rosé Pine, Solarized and Tokyo Night.
+
+To make one, press **Copy this one**. Iris writes a file with the colours you are seeing, opens it
+in your editor, and shows each change when you save it. Your themes are in the `themes` folder of
+Iris's data (`~/Library/Application Support/dev.byard.iris` on macOS, `~/.local/share/dev.byard.iris`
+on Linux, `%APPDATA%\byard\dev.byard.iris\data` on Windows), one file each:
+
+```toml
+name = "Fjord"
+by = "You"
+
+[dark]
+ground = "#0F1A1F"  # the window
+sheet = "#16242B"   # what the work is on
+ink = "#DCE7EA"     # what is read
+accent = "#4FB6C6"  # what is chosen, and Run
+
+[dark.code]
+keyword = "#E0A3C8"
+```
+
+Those four colours are all a look needs. The rest are mixed from them so that they can be read, and
+you write the ones you want otherwise: the copy has every name, with what each is for. A file may
+have a `[dark]` look, a `[light]` one or both. When something in it is wrong, the panel says what
+and where.
+
+A theme made for Zed works too: put its `.json` file in the folder.
+
 ## With your editor
 
 When the project is open in an editor that runs `byld-lsp` (the VS Code extension or the

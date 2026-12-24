@@ -63,7 +63,7 @@ fn shoot(
     std::thread::spawn(move || meanwhile(buffers));
     let res = iris::with_designer(iris, iris::Designer::linked(link))
         .size(1440, 900)
-        .shot(png, &Shot::after(ms).scale(1.0));
+        .shot(png, &Shot::after(ms).system_dark(true).scale(1.0));
     if let Err(ByardError::Platform(msg)) = &res {
         if msg.starts_with("no GPU") {
             println!("skipped: {msg}");

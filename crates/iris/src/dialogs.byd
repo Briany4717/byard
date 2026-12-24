@@ -16,9 +16,11 @@ fn folderOf(id: Str) -> Str =>
 
 let codeSizes = [13, 14, 15, 17]
 
-// The scheme, how tall the rows are, the size of the code and the command
+// The theme, how tall the rows are, the size of the code and the command
 // that opens a file in the user's editor. Each change is kept at once.
-View SettingsDialog(on_close: Fn() = {}) {
+let schemes = ["system", "light", "dark"]
+
+View SettingsDialog(on_close: Fn() = {}, on_themes: Fn() = {}) {
     inject Theme as t
     inject Desk as desk
     inject Do as act
@@ -59,11 +61,32 @@ View SettingsDialog(on_close: Fn() = {}) {
             }
             SettingRow(title: "Theme") {
                 Segment(
-                    names: ["Light", "Dark"],
-                    picked: t.dark ? 1 : 0,
+                    names: ["System", "Light", "Dark"],
+                    picked: schemes.indexOf(desk.scheme),
                     label: "Theme",
-                    on_pick: {|i| t.dark = i == 1 act.saveSettings() },
+                    on_pick: {|i|
+                        desk.scheme = schemes[i] ?? "system"
+                        act.wear()
+                        act.saveSettings()
+                    },
                 ) #[grow: 1, basis: 0]
+            }
+            SettingRow(title: "Colours") {
+                Text(t.dark ? desk.themeDark : desk.themeLight) #[
+                    typo: t.ui,
+                    color: t.ink2,
+                    grow: 1,
+                    basis: 0,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                Action(
+                    label: "Choose",
+                    name: "palette",
+                    height: 32,
+                    says: "Choose a theme",
+                    on_tap: { on_themes() },
+                )
             }
             SettingRow(title: "Rows") {
                 Segment(

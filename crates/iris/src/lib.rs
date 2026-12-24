@@ -27,6 +27,7 @@ pub mod running;
 pub mod runs;
 pub mod source;
 pub mod sticky;
+pub mod themes;
 pub mod tree;
 pub mod watch;
 

@@ -1,0 +1,40 @@
+name = "Rosé Pine"
+by = "Rosé Pine"
+
+[dark]
+ground = "#191724"
+sheet = "#1F1D2E"
+ink = "#E0DEF4"
+accent = "#C4A7E7"
+raised = "#26233A"
+raised_2 = "#312E47"
+good = "#9CCFD8"
+care = "#F6C177"
+bad = "#EB6F92"
+lights = ["#9CCFD8", "#31748F", "#F6C177", "#EB6F92", "#C4A7E7"]
+
+[dark.code]
+keyword = "#5FA8C4"
+name = "#9CCFD8"
+string = "#F6C177"
+number = "#EBBCBA"
+property = "#C4A7E7"
+comment = "#908CAA"
+
+# Dawn.
+[light]
+ground = "#F2E9E1"
+sheet = "#FAF4ED"
+ink = "#464261"
+accent = "#7A5C9B"
+good = "#286983"
+care = "#8F5A0A"
+bad = "#A5405F"
+lights = ["#56949F", "#286983", "#EA9D34", "#B4637A", "#907AA9"]
+
+[light.code]
+keyword = "#286983"
+name = "#356E78"
+string = "#8F5A0A"
+number = "#A3514D"
+property = "#7A5C9B"

@@ -253,7 +253,7 @@ impl Designer {
         self.inner
             .inspector
             .as_ref()
-            .ok_or_else(|| Failure::new("canvas", "the previews are not running".to_string()))
+            .ok_or_else(|| Failure::canvas("the previews are not running".to_string()))
     }
 
     /// The editor of the project open now, if one was asked for.
@@ -290,7 +290,7 @@ impl Designer {
         self.inner
             .host
             .as_ref()
-            .map_err(|e| Failure::new("canvas", e.clone()))
+            .map_err(|e| Failure::canvas(e.clone()))
     }
 
     /// The editor of the project at `root`, made the first time it is
@@ -437,7 +437,7 @@ fn first_written(text: &str, line: i64) -> Option<usize> {
 /// A refused edit, as the canvas tells it.
 impl From<Refused> for Failure {
     fn from(e: Refused) -> Self {
-        Self::new("edit", e.to_string())
+        Self::edit(e.to_string())
     }
 }
 
@@ -465,8 +465,8 @@ impl Designer {
         matrix: String,
         pinned: Vec<String>,
     ) -> Result<(), Failure> {
-        let variants = VariantSet::parse(&sizes, &schemes)
-            .map_err(|e| Failure::new("canvas", e.to_string()))?;
+        let variants =
+            VariantSet::parse(&sizes, &schemes).map_err(|e| Failure::canvas(e.to_string()))?;
         // The gestures the canvas's views end write with this project's
         // editor, so it is open before the first one.
         self.editor(&root);
@@ -517,7 +517,7 @@ impl Designer {
     fn write_preview(&self, root: String, file: String, view: String) -> Result<(), Failure> {
         let editor = self.editor(&root);
         crate::canvas::edits::write_made_up_preview(&editor, &file, &view)
-            .map_err(|e| Failure::new("edit", e.to_string()))?;
+            .map_err(|e| Failure::edit(e.to_string()))?;
         self.redraw();
         Ok(())
     }
@@ -723,7 +723,7 @@ impl Designer {
         let program = self
             .running()?
             .program()
-            .ok_or_else(|| Failure::new("canvas", "the previews have not run yet".to_string()))?;
+            .ok_or_else(|| Failure::canvas("the previews have not run yet".to_string()))?;
         Ok(structure::palette(&program))
     }
 
@@ -744,7 +744,7 @@ impl Designer {
             "Row" => Wrapper::Row,
             "Column" => Wrapper::Column,
             "Box" => Wrapper::Box,
-            other => return Err(Failure::new("edit", format!("cannot wrap in `{other}`"))),
+            other => return Err(Failure::edit(format!("cannot wrap in `{other}`"))),
         };
         self.structure(&root, |inspector, editor| inspector.wrap(editor, wrapper))
     }
@@ -784,7 +784,7 @@ impl Designer {
     fn paste(&self, root: String) -> Result<(), Failure> {
         let text = lock(&self.inner.clipboard)
             .read_text()
-            .ok_or_else(|| Failure::new("edit", "the clipboard holds no text".to_string()))?;
+            .ok_or_else(|| Failure::edit("the clipboard holds no text".to_string()))?;
         self.structure(&root, |inspector, editor| inspector.paste(editor, &text))
     }
 
@@ -815,7 +815,7 @@ impl Designer {
     fn select_element(&self, cell: String, key: String) -> Result<(), Failure> {
         let key = key
             .parse::<u64>()
-            .map_err(|_| Failure::new("canvas", format!("`{key}` names no element")))?;
+            .map_err(|_| Failure::canvas(format!("`{key}` names no element")))?;
         self.inspecting()?.selection().select(
             &cell,
             Some(byard_core::inspect::ElementKey(key)),
@@ -834,7 +834,7 @@ impl Designer {
         let text = match self.open_document(&root.to_string_lossy()) {
             Some(doc) => doc.snapshot().text,
             None => std::fs::read_to_string(&path)
-                .map_err(|e| Failure::new("canvas", format!("cannot read {file}: {e}")))?,
+                .map_err(|e| Failure::canvas(format!("cannot read {file}: {e}")))?,
         };
         let Some(offset) = first_written(&text, line) else {
             return Ok(());
@@ -853,16 +853,13 @@ impl Designer {
         let (file, at) = id
             .rsplit_once(':')
             .and_then(|(file, at)| Some((file, at.parse::<u32>().ok()?)))
-            .ok_or_else(|| Failure::new("canvas", format!("`{id}` names no `when`")))?;
+            .ok_or_else(|| Failure::canvas(format!("`{id}` names no `when`")))?;
         let take = match take.as_str() {
             "then" => Some(true),
             "else" => Some(false),
             "" => None,
             other => {
-                return Err(Failure::new(
-                    "canvas",
-                    format!("a `when` has no `{other}` branch"),
-                ));
+                return Err(Failure::canvas(format!("a `when` has no `{other}` branch")));
             }
         };
         self.inspecting()?.force_branch(&cell, file, at, take);
@@ -886,7 +883,7 @@ impl Designer {
     #[allow(clippy::needless_pass_by_value)]
     fn code(&self, root: String, file: String) -> Result<Vec<CodeLine>, Failure> {
         let text = self.editor(&root).read(&file).map_err(Failure::from)?;
-        code_lines(&text).map_err(|e| Failure::new("canvas", e))
+        code_lines(&text).map_err(Failure::canvas)
     }
 }
 

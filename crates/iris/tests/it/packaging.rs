@@ -32,3 +32,36 @@ fn an_app_of_another_protocol_major_is_refused_naming_both_versions() {
     // There is nothing to press that would attach to it.
     assert!(!glow.shows("Attach"), "{:?}", glow.texts());
 }
+
+/// `byard check` reads what the controllers can do from `controllers/`, so
+/// what is written there is what the Rust half has now.
+#[cfg(debug_assertions)]
+#[test]
+fn the_controllers_are_described_as_they_are() {
+    let fresh = crate::common::scratch("described");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let ran = std::process::Command::new(env!("CARGO_BIN_EXE_iris"))
+        .env("BYARD_DESCRIBE", &fresh)
+        .status()
+        .unwrap();
+    assert!(ran.success());
+    let read = |dir: &std::path::Path| {
+        let mut files: Vec<(String, serde_json::Value)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let text = std::fs::read_to_string(&path).unwrap();
+                (name, serde_json::from_str(&text).unwrap())
+            })
+            .collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        files
+    };
+    let kept = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("controllers");
+    let (fresh, kept) = (read(&fresh), read(&kept));
+    assert!(
+        fresh == kept,
+        "they changed: run `byard controllers crates/iris`"
+    );
+}

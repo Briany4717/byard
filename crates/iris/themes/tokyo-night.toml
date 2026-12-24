@@ -1,0 +1,40 @@
+name = "Tokyo Night"
+by = "Folke Lemaitre, enkia"
+
+[dark]
+ground = "#16161E"
+sheet = "#1A1B26"
+ink = "#C0CAF5"
+accent = "#7AA2F7"
+raised = "#212331"
+raised_2 = "#292E42"
+good = "#9ECE6A"
+care = "#E0AF68"
+bad = "#F7768E"
+lights = ["#7AA2F7", "#9ECE6A", "#E0AF68", "#F7768E", "#BB9AF7"]
+
+[dark.code]
+keyword = "#BB9AF7"
+name = "#7AA2F7"
+string = "#9ECE6A"
+number = "#FF9E64"
+property = "#7DCFFF"
+comment = "#7F89B5"
+
+# Day.
+[light]
+ground = "#D0D5E3"
+sheet = "#E1E2E7"
+ink = "#2B3A6B"
+accent = "#2459B8"
+good = "#4A6325"
+care = "#75541F"
+bad = "#B3204C"
+lights = ["#2E7DE9", "#587539", "#8C6C3E", "#F52A65", "#9854F1"]
+
+[light.code]
+keyword = "#6D3FC4"
+name = "#2459B8"
+string = "#4A6325"
+number = "#9A4517"
+property = "#0A6B80"

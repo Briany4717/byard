@@ -147,8 +147,14 @@ pub struct Recent {
 /// The user's settings.
 #[derive(Debug, Clone, PartialEq, Eq, byard::FromHostValue, byard::IntoHostValue)]
 pub struct Settings {
-    /// `dark` or `light`.
+    /// `dark`, `light` or `system`, for the one the system asks for.
     pub scheme: String,
+    /// The theme worn in the light scheme, by name.
+    #[host(rename = "themeLight")]
+    pub theme_light: String,
+    /// The one worn in the dark scheme.
+    #[host(rename = "themeDark")]
+    pub theme_dark: String,
     /// `default` or `compact`: how much room the bar, the heads of the panels
     /// and the rows take.
     pub density: String,
@@ -164,7 +170,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            scheme: "dark".to_string(),
+            scheme: "system".to_string(),
+            theme_light: crate::themes::OWN.to_string(),
+            theme_dark: crate::themes::OWN.to_string(),
             density: "default".to_string(),
             code_size: 14,
             editor_command: String::new(),
@@ -242,7 +250,9 @@ impl Shelf {
                 .unwrap_or(fallback)
         };
         Settings {
-            scheme: pick("scheme", &["dark", "light"], d.scheme),
+            scheme: pick("scheme", &["dark", "light", "system"], d.scheme),
+            theme_light: text(o, "theme_light").unwrap_or(d.theme_light),
+            theme_dark: text(o, "theme_dark").unwrap_or(d.theme_dark),
             density: pick("density", &["default", "compact"], d.density),
             code_size: o
                 .get("code_size")
@@ -276,6 +286,8 @@ impl Shelf {
             &self.settings_file(),
             &json!({
                 "scheme": settings.scheme,
+                "theme_light": settings.theme_light,
+                "theme_dark": settings.theme_dark,
                 "density": settings.density,
                 "code_size": settings.code_size,
                 "editor_command": settings.editor_command,

@@ -87,7 +87,7 @@ fn a_path_that_does_not_exist_is_not_found() {
     let err = controller(&dir)
         .open_project(dir.join("nowhere").to_string_lossy().into_owned())
         .unwrap_err();
-    assert_eq!(err.kind, "not_found");
+    assert!(matches!(err, Failure::NotFound { .. }));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -111,12 +111,12 @@ fn a_file_is_read_by_its_tree_id_and_never_outside_the_project() {
         "C:/x",
     ] {
         let err = iris.source(root.clone(), id.to_string()).unwrap_err();
-        assert_eq!(err.kind, "not_found", "{id}");
+        assert!(matches!(err, Failure::NotFound { .. }), "{id}");
     }
     let err = iris
         .source(root, "src/missing.byd".to_string())
         .unwrap_err();
-    assert_eq!(err.kind, "io");
+    assert!(matches!(err, Failure::Io { .. }));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -208,9 +208,8 @@ fn only_a_listed_app_can_be_stopped() {
     // Nothing is listed, so even this test's own process is refused.
     let own = i64::from(std::process::id());
     let refused = iris.stop_app(own).unwrap_err();
-    assert_eq!(refused.kind, "stop");
-    assert!(refused.message.contains(&own.to_string()));
-    assert_eq!(iris.stop_app(-4).unwrap_err().kind, "stop");
+    assert!(matches!(&refused, Failure::Stop { says } if says.contains(&own.to_string())));
+    assert!(matches!(iris.stop_app(-4), Err(Failure::Stop { .. })));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -233,7 +232,7 @@ fn the_problems_of_a_project_come_from_the_checker() {
         "{found:?}"
     );
     let none = iris.problems(dir.join("nowhere").to_string_lossy().into_owned());
-    assert_eq!(none.unwrap_err().kind, "check");
+    assert!(matches!(none, Err(Failure::Check { .. })));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

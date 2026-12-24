@@ -106,7 +106,7 @@ pub fn shoot_with(
     );
     let res = iris::with_designer(iris, designer)
         .size(size.0, size.1)
-        .shot(png, &Shot::after(ms).scale(1.0));
+        .shot(png, &Shot::after(ms).system_dark(true).scale(1.0));
     if let Err(ByardError::Platform(msg)) = &res {
         if msg.starts_with("no GPU") {
             println!("skipped: {msg}");

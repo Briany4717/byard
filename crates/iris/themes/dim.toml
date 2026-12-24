@@ -1,0 +1,15 @@
+# Iris with less between its darkest and its lightest, for long hours.
+name = "Iris Dim"
+by = "Byard"
+
+[dark]
+ground = "#1C2128"
+sheet = "#242A33"
+ink = "#D0D7E0"
+accent = "#4AA3F5"
+
+[light]
+ground = "#D5DAE1"
+sheet = "#E3E7EC"
+ink = "#1D2530"
+accent = "#0B66C9"

@@ -1,0 +1,79 @@
+{
+  "format": [1, 0],
+  "name": "Finder",
+  "version": 1,
+  "digest": "74d137d7076923c0da9ad26c80c9370c",
+  "needs": [],
+  "types": {
+    "Found": {
+      "record": {
+        "kind": "Str",
+        "parts": "List<Part>",
+        "name": "Str",
+        "detail": "Str",
+        "file": "Str",
+        "line": "Int",
+        "action": "Str",
+        "heading": "Str"
+      }
+    },
+    "Part": { "record": { "text": "Str", "hit": "Bool" } },
+    "Location": {
+      "record": {
+        "file": "Str",
+        "name": "Str",
+        "line": "Int",
+        "column": "Int",
+        "edited": "Bool",
+        "view": "Str",
+        "ago": "Str",
+        "lines": "List<CodeLine>"
+      }
+    },
+    "CodeLine": {
+      "record": {
+        "number": "Int",
+        "runs": "List<Run>",
+        "preview": "Str",
+        "view": "Str",
+        "element": "Str",
+        "sticky": "List<Int>"
+      }
+    },
+    "Run": { "record": { "text": "Str", "kind": "Str" } }
+  },
+  "methods": {
+    "open": {
+      "doc": "Reads the project at `root` for searching, again when its files changed since; answers how many things it holds. Search Everywhere calls it when it opens.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": "Int"
+    },
+    "search": {
+      "doc": "What `query` finds in the project at `root`, in the tab `tab` (`all`, `files`, `views`, `previews`, `tokens` or `actions`), best first. An empty query lists the files the caret was in last, then the tab's things in order.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "query", "type": "Str" },
+        { "name": "tab", "type": "Str" }
+      ],
+      "ok": "List<Found>"
+    },
+    "visited": {
+      "doc": "Notes that the caret is at `line` and `column` of `file` in the project at `root`; answers whether it was a place (a file and a line).",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "file", "type": "Str" },
+        { "name": "line", "type": "Int" },
+        { "name": "column", "type": "Int" }
+      ],
+      "ok": "Bool"
+    },
+    "recentLocations": {
+      "doc": "The places of the project at `root`, newest first, each with its lines; only the changed ones when `edited_only`.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "edited_only", "type": "Bool" }
+      ],
+      "ok": "List<Location>"
+    }
+  }
+}

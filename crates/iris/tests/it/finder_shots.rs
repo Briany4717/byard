@@ -71,7 +71,11 @@ fn search_everywhere_draws_its_ranked_results() {
     let _gpu = crate::common::shot_turn();
     let png = picture("search-everywhere");
     // The Files tab, then round to All, and a few letters of a view.
-    let mut plan = chord(Shot::after(3000).wait(1500), "mod+shift+n").wait(1000);
+    let mut plan = chord(
+        Shot::after(3000).system_dark(true).wait(1500),
+        "mod+shift+n",
+    )
+    .wait(1000);
     for _ in 0..5 {
         plan = chord(plan, "ctrl+tab").wait(100);
     }
@@ -89,7 +93,7 @@ fn search_everywhere_draws_its_ranked_results() {
 fn recent_locations_draws_the_places_with_their_lines() {
     let _gpu = crate::common::shot_turn();
     let png = picture("recent-locations");
-    let plan = open_view(Shot::after(3000).wait(1500), "ProductRow");
+    let plan = open_view(Shot::after(3000).system_dark(true).wait(1500), "ProductRow");
     let plan = open_view(plan, "StockBadge");
     let plan = open_view(plan, "Dashboard");
     let plan = chord(plan, "mod+shift+e").wait(2000).scale(1.0);
@@ -101,7 +105,11 @@ fn recent_locations_draws_the_places_with_their_lines() {
 fn the_code_view_keeps_the_blocks_of_its_first_line_at_the_top() {
     let _gpu = crate::common::shot_turn();
     let png = picture("sticky-lines");
-    let plan = chord(Shot::after(3000).wait(1500), "mod+shift+n").wait(1000);
+    let plan = chord(
+        Shot::after(3000).system_dark(true).wait(1500),
+        "mod+shift+n",
+    )
+    .wait(1000);
     let plan = chord(plan, "ctrl+tab").wait(100);
     let plan = chord(plan, "ctrl+tab").wait(100);
     let plan = plan

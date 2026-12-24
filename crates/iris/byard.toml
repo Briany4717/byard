@@ -1,6 +1,7 @@
 [project]
 name = "iris"
 entry = "src/main.byd"
+edition = "2027"
 # assets/brand/iris-icon.svg at 1024 px.
 icon = "assets/icon.png"
 

@@ -9,7 +9,7 @@ View Bar() {
     inject Do as act
 
     // Which menu or panel is open: "", "menu", "search", "recent",
-    // "settings" or "notifications".
+    // "settings", "themes" or "notifications".
     var open = ""
     // The kind the search shows, and whether Recent Locations shows the
     // changed places only.
@@ -57,6 +57,7 @@ View Bar() {
         if id == "back" { act.back() }
         if id == "forward" { act.forward() }
         if id == "settings" { open = "settings" }
+        if id == "themes" { open = "themes" }
         if id == "notifications" { open = "notifications" }
     }
 
@@ -210,9 +211,9 @@ View Bar() {
             IconButton(
                 name: "gear",
                 label: "Settings",
-                on: open == "settings",
+                on: open == "settings" || open == "themes",
                 on_tap: { open = "settings" },
-            )
+            ) as gear
             Box #[width: window.safe_insets.right, shrink: 0] {}
         }
     }
@@ -252,7 +253,19 @@ View Bar() {
             on_close: { open = "" },
         )
     } else when open == "settings" {
-        SettingsDialog(on_close: { open = "" })
+        SettingsDialog(on_close: { open = "" }, on_themes: { open = "themes" })
+    } else when open == "themes" {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: gear,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 8,
+                dismiss => { act.wear() open = "" },
+            ] {
+                ThemePicker(on_close: { open = "" })
+            }
+        }
     }
 }
 

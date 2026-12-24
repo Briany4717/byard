@@ -27,7 +27,7 @@ fn iris_with_a_project_draws_without_a_fault() {
     let png = dir.join("iris.png");
     let res = iris::with(iris)
         .size(1280, 720)
-        .shot(&png, &Shot::after(1500).scale(2.0));
+        .shot(&png, &Shot::after(1500).system_dark(true).scale(2.0));
     if let Err(ByardError::Platform(msg)) = &res {
         if msg.starts_with("no GPU") {
             println!("skipped: {msg}");
@@ -60,7 +60,7 @@ fn iris_attached_to_an_app_draws_its_tree() {
     let png = dir.join("iris-live.png");
     let res = iris::with(iris)
         .size(1280, 720)
-        .shot(&png, &Shot::after(3000).scale(2.0));
+        .shot(&png, &Shot::after(3000).system_dark(true).scale(2.0));
     if let Err(ByardError::Platform(msg)) = &res {
         if msg.starts_with("no GPU") {
             println!("skipped: {msg}");
@@ -108,7 +108,11 @@ fn iris_inspecting_an_element_draws_its_attributes() {
     let png = dir.join("iris-attributes.png");
     let res = iris::with(iris).size(1280, 720).shot(
         &png,
-        &Shot::after(4000).wait(3000).tap(line.0, line.1).scale(2.0),
+        &Shot::after(4000)
+            .system_dark(true)
+            .wait(3000)
+            .tap(line.0, line.1)
+            .scale(2.0),
     );
     if let Err(ByardError::Platform(msg)) = &res {
         if msg.starts_with("no GPU") {

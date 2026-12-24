@@ -54,6 +54,7 @@ View Workspace() {
         }
         for root in [desk.root].filter(r => r != "") key root {
             ProjectLink(root: root)
+            when desk.themeOwn { ThemeLink() }
         }
         when desk.clash != "" {
             ClashDialog()

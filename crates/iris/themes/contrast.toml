@@ -1,0 +1,49 @@
+# Everything that is read has at least seven to one with what is under it.
+name = "High contrast"
+by = "Byard"
+
+[dark]
+ground = "#000000"
+sheet = "#050505"
+ink = "#FFFFFF"
+accent = "#5BB4FF"
+read = "#FFFFFF"
+ink_2 = "#E2E6EB"
+ink_3 = "#C3CAD3"
+line = "#6B7480"
+line_strong = "#C3CAD3"
+good = "#6BE8A0"
+care = "#FFD25E"
+bad = "#FF9C92"
+
+[dark.code]
+keyword = "#D6C4FF"
+name = "#9AD4FF"
+string = "#9BEBB4"
+number = "#FFD58A"
+property = "#E2E6EB"
+comment = "#B4BCC6"
+gutter = "#A6AFBA"
+
+[light]
+ground = "#FFFFFF"
+sheet = "#FFFFFF"
+ink = "#000000"
+accent = "#0047A8"
+read = "#000000"
+ink_2 = "#23292F"
+ink_3 = "#3B434C"
+line = "#767E88"
+line_strong = "#3B434C"
+good = "#00502C"
+care = "#5E3800"
+bad = "#8E1208"
+
+[light.code]
+keyword = "#4A2A9E"
+name = "#003F80"
+string = "#00502C"
+number = "#5E3800"
+property = "#23292F"
+comment = "#4A525B"
+gutter = "#4A525B"

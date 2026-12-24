@@ -340,8 +340,14 @@ fn a_file_and_a_document_that_both_changed_are_told_apart() {
     std::fs::write(&file, "// theirs\n").unwrap();
     assert_eq!(buffers.follow_disk(&file), Followed::Kept);
     assert_eq!(doc.snapshot().text, mine);
-    assert_eq!(buffers.save(&info.key).unwrap_err().kind, "changed");
-    assert_eq!(buffers.close(&info.key).unwrap_err().kind, "changed");
+    assert!(matches!(
+        buffers.save(&info.key),
+        Err(Failure::Changed { .. })
+    ));
+    assert!(matches!(
+        buffers.close(&info.key),
+        Err(Failure::Changed { .. })
+    ));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "// theirs\n");
 
     assert!(buffers.overwrite(&info.key).unwrap());

@@ -1,0 +1,29 @@
+# Iris on paper: warm by day, and brown and not blue by night.
+name = "Iris Paper"
+by = "Byard"
+
+[dark]
+ground = "#181512"
+sheet = "#211D19"
+ink = "#EAE2D6"
+accent = "#E0A458"
+
+[dark.code]
+keyword = "#D9A0C0"
+name = "#9CC3CF"
+string = "#A9C08F"
+number = "#E0A458"
+property = "#C4B8A6"
+
+[light]
+ground = "#E9E1D3"
+sheet = "#F6F0E4"
+ink = "#2A2219"
+accent = "#B4581A"
+
+[light.code]
+keyword = "#8A3F73"
+name = "#1F5F78"
+string = "#4A6A24"
+number = "#96530E"
+property = "#5E5344"

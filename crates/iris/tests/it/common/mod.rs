@@ -223,6 +223,8 @@ impl Glow {
         interp.set_native_shared(shared);
         interp.set_asset_root(&manifest.project_root);
         interp.set_theme(manifest.theme);
+        // Iris follows the system, whose appearance is the dark one here.
+        interp.set_system_dark(true);
         interp.set_dispatcher(dispatcher);
         interp.enable_surfaces();
         interp.load_views(&program.views);
@@ -417,7 +419,8 @@ impl Glow {
             }
             assert!(
                 started.elapsed() < within,
-                "{what} did not happen within {within:?}; on screen: {:?}",
+                "{what} did not happen within {within:?}; errors: {:?}; on screen: {:?}",
+                self.interp.errors(),
                 self.texts()
             );
             std::thread::sleep(Duration::from_millis(5));

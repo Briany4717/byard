@@ -372,7 +372,7 @@ impl Buffers {
     /// [`Failure`] when the file cannot be read or is not text.
     pub fn reload(&self, key: &str) -> Result<(), Failure> {
         let Some(doc) = self.shared.docs.get(key) else {
-            return Err(Failure::new("not_found", format!("{key} is not open")));
+            return Err(Failure::not_found(format!("{key} is not open")));
         };
         let text = read_text(Path::new(key))?;
         take(&self.shared, key, &doc, &text);
@@ -387,7 +387,7 @@ impl Buffers {
 
     fn write(&self, key: &str, over: bool) -> Result<bool, Failure> {
         let Some(doc) = self.shared.docs.get(key) else {
-            return Err(Failure::new("not_found", format!("{key} is not open")));
+            return Err(Failure::not_found(format!("{key} is not open")));
         };
         if self
             .shared
@@ -401,16 +401,13 @@ impl Buffers {
         let snapshot = doc.snapshot();
         if !over && follow_disk(&self.shared, Path::new(key)) == Followed::Kept {
             let name = Path::new(key).file_name().unwrap_or_default();
-            return Err(Failure::new(
-                "changed",
-                format!(
-                    "{} changed on disk after it was opened, so it was not saved.",
-                    name.to_string_lossy()
-                ),
-            ));
+            return Err(Failure::changed(format!(
+                "{} changed on disk after it was opened, so it was not saved.",
+                name.to_string_lossy()
+            )));
         }
         write_atomically(Path::new(key), &snapshot.text)
-            .map_err(|e| Failure::new("io", format!("cannot write {key}: {e}")))?;
+            .map_err(|e| Failure::io(format!("cannot write {key}: {e}")))?;
         if let Some(file) = self.shared.lock().files.get_mut(key) {
             file.disk = Some(digest(&snapshot.text));
         }
@@ -645,21 +642,17 @@ fn take(shared: &Shared, key: &str, doc: &Document, text: &str) {
 }
 
 fn read_text(path: &Path) -> Result<String, Failure> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| Failure::new("io", format!("cannot read the file: {e}")))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| Failure::io(format!("cannot read the file: {e}")))?;
     if bytes.len() > source::MAX_BYTES {
-        return Err(Failure::new(
-            "not_text",
+        return Err(Failure::not_text(
             source::SourceError::TooLarge(bytes.len()).to_string(),
         ));
     }
     let text = String::from_utf8(bytes)
-        .map_err(|_| Failure::new("not_text", source::SourceError::NotText.to_string()))?;
+        .map_err(|_| Failure::not_text(source::SourceError::NotText.to_string()))?;
     if text.contains('\0') {
-        return Err(Failure::new(
-            "not_text",
-            source::SourceError::NotText.to_string(),
-        ));
+        return Err(Failure::not_text(source::SourceError::NotText.to_string()));
     }
     Ok(text)
 }

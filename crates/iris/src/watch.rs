@@ -21,6 +21,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::buffers::{Buffers, Followed};
 use crate::controller::{branch, describe, git_folder};
+use crate::themes::{Themes, Wardrobe, is_theme};
 use crate::tree::{self, TreeRow};
 
 /// How long a folder is quiet before what changed in it is read: a file is
@@ -84,6 +85,36 @@ pub fn changes(root: PathBuf, buffers: Arc<Buffers>) -> impl byard::Stream<Item 
             }
             on.clone_from(&changed.branch);
             if tx.send(changed).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+/// Every theme there is, now and whenever a file in the folder of `wardrobe`
+/// changes.
+pub fn themes(wardrobe: Arc<Wardrobe>) -> impl byard::Stream<Item = Themes> {
+    byard::feed(move |tx| async move {
+        let (heard, mut events) = unbounded_channel();
+        // One that is not there cannot be watched. Without a watch the themes
+        // are those there are now.
+        let _ = std::fs::create_dir_all(wardrobe.folder());
+        let watcher = notify::recommended_watcher(move |event| {
+            if let Some(mut paths) = written(event) {
+                paths.retain(|p| is_theme(p));
+                if !paths.is_empty() {
+                    let _ = heard.send(paths);
+                }
+            }
+        });
+        let _watcher = watcher.ok().and_then(|mut watcher| {
+            let folder = wardrobe.folder();
+            watcher.watch(folder, RecursiveMode::NonRecursive).ok()?;
+            Some(watcher)
+        });
+        loop {
+            // Read once what was written is there, and told whole.
+            if tx.send(wardrobe.all()).await.is_err() || gathered(&mut events).await.is_none() {
                 return;
             }
         }

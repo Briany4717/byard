@@ -149,7 +149,7 @@ fn the_chapter_shows_iris_attached_to_its_sample() {
     let png = dir.join("live.png");
     let res = iris::with(iris)
         .size(SIZE.0, SIZE.1)
-        .shot(&png, &Shot::after(3000).scale(1.0));
+        .shot(&png, &Shot::after(3000).system_dark(true).scale(1.0));
     if !taken(res) {
         return;
     }

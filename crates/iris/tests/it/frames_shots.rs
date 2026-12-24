@@ -118,6 +118,7 @@ fn iris_shows_the_frames_of_an_attached_app() {
     let res = iris::with(iris).size(1600, 1200).shot(
         &png,
         &Shot::after(4000)
+            .system_dark(true)
             .wait(3000)
             .tap(button.0, button.1)
             .wait(3000)

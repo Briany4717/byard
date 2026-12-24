@@ -1,0 +1,41 @@
+name = "Everforest"
+by = "Sainnhe Park"
+
+[dark]
+ground = "#232A2E"
+sheet = "#2D353B"
+ink = "#D9CFB8"
+accent = "#A7C080"
+raised = "#343F44"
+raised_2 = "#3D484D"
+good = "#A7C080"
+care = "#DBBC7F"
+bad = "#EE9294"
+lights = ["#7FBBB3", "#A7C080", "#DBBC7F", "#E67E80", "#D699B6"]
+
+[dark.code]
+keyword = "#EE9294"
+name = "#7FBBB3"
+string = "#A7C080"
+number = "#D699B6"
+property = "#83C092"
+selection = "#3F4E48"
+found_now = "#5A573F"
+
+[light]
+ground = "#EFEBD4"
+sheet = "#FDF6E3"
+ink = "#46535A"
+accent = "#5B7000"
+good = "#5B7000"
+care = "#8A6000"
+bad = "#C23F3C"
+lights = ["#3A94C5", "#8DA101", "#DFA000", "#F85552", "#DF69BA"]
+
+[light.code]
+keyword = "#C23F3C"
+name = "#25719B"
+string = "#5B7000"
+number = "#A63D86"
+property = "#1F7A58"
+selection = "#E3E5C0"

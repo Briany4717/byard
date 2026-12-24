@@ -167,7 +167,13 @@ pub const ACTIONS: &[Action] = &[
         id: "settings",
         name: "Settings",
         chord: "mod+,",
-        words: "preferences theme density editor",
+        words: "preferences density editor",
+    },
+    Action {
+        id: "themes",
+        name: "Choose a theme",
+        chord: "",
+        words: "colours colors dark light appearance palette",
     },
     Action {
         id: "notifications",

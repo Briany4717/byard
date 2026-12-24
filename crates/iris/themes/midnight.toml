@@ -1,0 +1,15 @@
+# Iris on a black screen, for an OLED one or a dark room.
+name = "Iris Midnight"
+by = "Byard"
+
+[dark]
+ground = "#000000"
+sheet = "#0B0E13"
+ink = "#DDE3EB"
+accent = "#2E9BFF"
+
+[light]
+ground = "#D9DEE5"
+sheet = "#EDF0F3"
+ink = "#0B0F14"
+accent = "#0A6FDB"

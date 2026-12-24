@@ -34,7 +34,7 @@ impl LinkedSink {
     }
 
     fn path(&self, id: &str) -> Result<PathBuf, String> {
-        crate::controller::inside(&self.root, id).map_err(|f| f.message)
+        crate::controller::inside(&self.root, id).map_err(crate::controller::Failure::says)
     }
 }
 

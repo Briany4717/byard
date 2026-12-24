@@ -21,7 +21,7 @@ release only, not to crates.io, where a version can be yanked and never removed.
 
 The `Release` workflow refuses a tag that is not the workspace's version or a version with no
 notes. It builds the module for the web first, then `byard`, which carries that archive's
-checksum, and `byld-lsp` for Linux, both kinds of Mac and Windows, the VS Code extension and the
+checksum, and `byld-lsp` for Linux, macOS and Windows, the VS Code extension and the
 guide, and publishes them with their checksums as a pre-release whose text is
 the version's notes followed by `ci/release-readme.md`, what a person trying it is told. The
 binaries are not signed. A pull request that changes the workflow, and a run started by hand

@@ -215,9 +215,11 @@ leak_percent = 2
 
 # Bytes the program's own heap may have more after those 50 tours of Aura
 # Weather than before them, counted at the allocator. Measured on Linux and
-# macOS on 2026-12-23: 0, in every run. The ceiling is for something made late
-# and once, as a table that doubles; a leak of 21 bytes a tour is over it. No
-# ceiling on Windows until it is measured there; the test prints it.
+# macOS on 2026-12-23: 0, in every run. A leak of 21 bytes a tour is over it.
+# Past it the test makes 60 tours more and holds those to it, since a table that
+# doubles is no leak: the one where wgpu's Vulkan allocator keeps its free chunks
+# does it in some runs, which is 2_592 bytes and once. No ceiling on Windows
+# until it is measured there; the test prints it.
 # Read by examples/aura_weather/tests/it/memory.rs.
 leak_heap_bytes.linux = 1_024
 leak_heap_bytes.macos = 1_024

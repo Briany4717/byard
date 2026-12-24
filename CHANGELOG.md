@@ -158,6 +158,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Following the desktop's light or dark setting on Linux takes no process.** On Wayland an app started `dbus-send`, and then kept `dbus-monitor` running with a thread to read it for as long as it lived. It now asks the settings portal over its own connection to the session bus, on a task that sleeps until the portal speaks, so neither program has to be installed, and an app whose theme has a scheme of its own asks nobody. A `PlatformHost` of one's own runs the work that the new `follow_system_scheme` gives it, and is told as before through `on_system_scheme`, which now comes before `on_resume` or `on_start` when the setting is known.
+- `App::shot` evaluates and draws a frame only when something can have changed it, as a window does. An app that keeps a stream open is no longer drawn whole every 16 ms while a shot waits.
 - In every edition, `#[byard(complete)]` writes to one controller run one at a time in call order. Unmounting, `latest` and reloading leave queued writes in place. Other methods and controllers can still run.
 
 - **Smaller programs.** What runs a controller's stream is compiled once and not again for each stream method. The five services of `byard-desktop` take 60 KB less for it.

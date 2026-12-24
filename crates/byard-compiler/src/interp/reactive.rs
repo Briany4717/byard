@@ -32,6 +32,7 @@
 
 use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use smallvec::SmallVec;
@@ -246,6 +247,9 @@ struct SignalCell {
     /// The [`ReactiveCtx::seq`] of the last write (RFC-0068 §5: what a surface
     /// asks to know whether something it read has changed since it drew).
     written: u64,
+    /// Bumped each time the slot is given back, so a [`SignalId`] made for an
+    /// earlier signal no longer names what is here.
+    generation: NonZeroU32,
 }
 
 /// A signal that is one field of the record in another, for a control bound to
@@ -341,6 +345,8 @@ pub struct ReactiveCtx {
     /// lowered.
     trackers: Vec<Vec<ScopeId>>,
     signals: Vec<SignalCell>,
+    /// The slots of `signals` that were given back, for the next ones made.
+    free_signals: Vec<u32>,
     dirty_bindings: Vec<ScopeId>,
     dirty_structural: Vec<ScopeId>,
     /// The bindings set aside under each guard binding that closed on them.
@@ -421,13 +427,63 @@ impl ReactiveCtx {
     /// Allocates a reactive source with `initial` value.
     pub fn create_signal(&mut self, initial: Value) -> SignalId {
         self.edits += 1;
-        let id = SignalId(self.signals.len() as u32);
+        let value = Snapshot::new(initial);
+        if let Some(index) = self.free_signals.pop() {
+            let cell = &mut self.signals[index as usize];
+            cell.value = value;
+            return SignalId {
+                index,
+                generation: cell.generation,
+            };
+        }
+        let id = SignalId {
+            index: self.signals.len() as u32,
+            generation: NonZeroU32::MIN,
+        };
         self.signals.push(SignalCell {
-            value: Snapshot::new(initial),
+            value,
             subscribers: SmallVec::new(),
             written: 0,
+            generation: id.generation,
         });
         id
+    }
+
+    /// Gives `sig` back, whose view has gone: what it holds is let go now, and
+    /// the next signal made takes its slot. An id kept of it names nothing from
+    /// here on (see [`SignalId`]). Safe to call twice.
+    pub(super) fn drop_signal(&mut self, sig: SignalId) {
+        let Some(cell) = self.cell_mut(sig) else {
+            return;
+        };
+        cell.value = Snapshot::Inline(Value::Unit);
+        cell.subscribers = SmallVec::new();
+        cell.generation = cell.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
+        self.edits += 1;
+        self.free_signals.push(sig.index);
+        // The fields a control was bound to are signals of their own.
+        while let Some(at) = self
+            .fields
+            .iter()
+            .position(|f| f.whole == sig || f.part == sig)
+        {
+            let part = self.fields.swap_remove(at).part;
+            self.drop_signal(part);
+        }
+    }
+
+    /// What `sig` names, unless it was given back.
+    fn cell(&self, sig: SignalId) -> Option<&SignalCell> {
+        self.signals
+            .get(sig.slot())
+            .filter(|cell| cell.generation == sig.generation)
+    }
+
+    /// [`Self::cell`], to write in.
+    fn cell_mut(&mut self, sig: SignalId) -> Option<&mut SignalCell> {
+        self.signals
+            .get_mut(sig.slot())
+            .filter(|cell| cell.generation == sig.generation)
     }
 
     fn push_scope(
@@ -520,29 +576,34 @@ impl ReactiveCtx {
     /// of a `for` row that left the list. Marking would dirty scopes that are
     /// not on screen, to compute a value nobody will look at.
     pub fn reset_signal_silent(&mut self, sig: SignalId, value: Value) {
-        self.signals[sig.0 as usize].value = Snapshot::new(value);
+        if let Some(cell) = self.cell_mut(sig) {
+            cell.value = Snapshot::new(value);
+        }
     }
 
     /// Swap a row into or out of the private key slot without marking readers.
     pub(super) fn swap_row(&mut self, sig: SignalId, item: &mut Snapshot) {
-        std::mem::swap(&mut self.signals[sig.0 as usize].value, item);
+        if let Some(cell) = self.cell_mut(sig) {
+            std::mem::swap(&mut cell.value, item);
+        }
     }
 
     /// A record slot is current only if it points into this projection.
     /// An equal visible window can otherwise pin a replaced list indefinitely.
     pub(super) fn row_is_current(&self, sig: SignalId, item: &Value) -> bool {
-        let slot = &self.signals[sig.0 as usize].value;
-        match slot {
-            Snapshot::Row(..) => std::ptr::eq(slot.value(), item),
-            _ => slot.value() == item,
-        }
+        self.cell(sig).is_some_and(|cell| match &cell.value {
+            row @ Snapshot::Row(..) => std::ptr::eq(row.value(), item),
+            other => other.value() == item,
+        })
     }
 
     /// A retained row must follow the new list even when its value is equal.
     /// Otherwise a single unchanged record could keep an old list alive.
     pub(super) fn update_row(&mut self, sig: SignalId, item: Snapshot) -> bool {
         if self.peek_signal_ref(sig) == item.value() {
-            self.signals[sig.0 as usize].value = item;
+            if let Some(cell) = self.cell_mut(sig) {
+                cell.value = item;
+            }
             return false;
         }
         self.write_snapshot(sig, item);
@@ -551,9 +612,10 @@ impl ReactiveCtx {
 
     /// A leaving row draws its former value until the animation completes.
     pub(super) fn detach_row(&mut self, sig: SignalId) {
-        let value = &mut self.signals[sig.0 as usize].value;
-        if matches!(value, Snapshot::Row(..)) {
-            *value = value.projection();
+        if let Some(cell) = self.cell_mut(sig) {
+            if matches!(cell.value, Snapshot::Row(..)) {
+                cell.value = cell.value.projection();
+            }
         }
     }
 
@@ -746,13 +808,17 @@ impl ReactiveCtx {
             signals.push(sig);
         }
         if self.watching.get() {
-            ReadSet::set(&mut self.reads.get_mut().signals, sig.0 as usize);
+            ReadSet::set(&mut self.reads.get_mut().signals, sig.slot());
+        }
+        // One whose view has gone reads as nothing (see [`SignalId`]).
+        if self.cell(sig).is_none() {
+            return &Snapshot::Inline(Value::Unit);
         }
         if let Some(s) = CURRENT_SCOPE.with(Cell::get) {
             self.subscribe_signal(sig, s);
             self.record_dep(s, Dep::Signal(sig));
         }
-        &self.signals[sig.0 as usize].value
+        &self.signals[sig.slot()].value
     }
 
     /// Reads a memo, subscribing the current scope to it and pulling it on
@@ -813,7 +879,8 @@ impl ReactiveCtx {
 
     /// Compare a slot without subscribing to it or copying its contents.
     pub(super) fn peek_signal_ref(&self, sig: SignalId) -> &Value {
-        self.signals[sig.0 as usize].value.value()
+        self.cell(sig)
+            .map_or(&Value::Unit, |cell| cell.value.value())
     }
 
     /// Writes a new value to a signal and runs the synchronous mark cascade
@@ -863,12 +930,16 @@ impl ReactiveCtx {
     }
 
     fn store(&mut self, sig: SignalId, value: Snapshot) {
+        // One whose view has gone is written by nobody.
+        if self.cell(sig).is_none() {
+            return;
+        }
         self.edits += 1;
         if let Some(log) = &mut self.write_log {
             log.push(sig);
         }
         self.seq += 1;
-        let cell = &mut self.signals[sig.0 as usize];
+        let cell = &mut self.signals[sig.slot()];
         if let Some((watched, changed)) = &mut self.watched {
             // Told apart by what is written of them: `-0.0` is not `0.0`, and
             // `NaN` is itself.
@@ -951,9 +1022,12 @@ impl ReactiveCtx {
 
     /// Marks every subscriber of `sig` dirty (§4).
     pub fn mark(&mut self, sig: SignalId) {
-        let subs = self.signals[sig.0 as usize].subscribers.clone();
-        for s in subs {
+        // By its place, since marking a scope reads the whole graph. It changes
+        // nobody's subscribers.
+        let mut at = 0;
+        while let Some(&s) = self.cell(sig).and_then(|cell| cell.subscribers.get(at)) {
             self.mark_scope(s);
+            at += 1;
         }
     }
 
@@ -1031,6 +1105,15 @@ impl ReactiveCtx {
             self.pull_binding(s, epoch);
         }
         self.dirty_bindings.clear();
+    }
+
+    /// Computes the binding `s` now if it never was. A branch, a row or a screen
+    /// lowered in the middle of a frame is gone into at once, and what is drawn
+    /// in it is decided by its values, not by their not being there yet.
+    pub(super) fn compute_first(&mut self, s: ScopeId) {
+        if self.projected_snapshot(s).is_none() {
+            self.pull_binding(s, self.epoch);
+        }
     }
 
     /// Computes the queued binding `s`, unless it is hidden.
@@ -1147,7 +1230,9 @@ impl ReactiveCtx {
         for dep in &deps {
             match dep {
                 Dep::Signal(sig) => {
-                    self.signals[sig.0 as usize].subscribers.retain(|x| *x != s);
+                    if let Some(cell) = self.cell_mut(*sig) {
+                        cell.subscribers.retain(|x| *x != s);
+                    }
                 }
                 Dep::Memo(m) => {
                     if let ScopeKind::Memo { subs, .. } = &mut self.scopes[m.index()].kind {
@@ -1285,9 +1370,10 @@ impl ReactiveCtx {
     // ── small helpers ───────────────────────────────────────────────────
 
     fn subscribe_signal(&mut self, sig: SignalId, s: ScopeId) {
-        let subs = &mut self.signals[sig.0 as usize].subscribers;
-        if !subs.contains(&s) {
-            subs.push(s);
+        if let Some(cell) = self.cell_mut(sig) {
+            if !cell.subscribers.contains(&s) {
+                cell.subscribers.push(s);
+            }
         }
     }
 
@@ -1353,7 +1439,7 @@ impl ReactiveCtx {
     /// Number of scopes currently subscribed to `sig` (leak check for §7/§8).
     #[must_use]
     pub fn signal_subscriber_count(&self, sig: SignalId) -> usize {
-        self.signals[sig.0 as usize].subscribers.len()
+        self.cell(sig).map_or(0, |cell| cell.subscribers.len())
     }
 
     /// The counter every write, memo evaluation and new projection moves
@@ -1450,8 +1536,9 @@ impl ReactiveCtx {
         self.scopes.len() - self.free_scopes.len()
     }
 
-    /// How many signals have been created. Signals are not recycled, so this
-    /// only grows; it is here so a test can say what a feature costs in them.
+    /// How many signals there have been at once, at most: one that is given back
+    /// leaves its slot to the next. It is here so a test can say what a feature
+    /// costs in them.
     #[must_use]
     pub fn signal_count(&self) -> usize {
         self.signals.len()

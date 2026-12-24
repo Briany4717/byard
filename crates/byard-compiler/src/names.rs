@@ -345,6 +345,7 @@ fn animated_outside_an_attribute(members: &[Member], out: &mut Vec<CompileError>
             }
             Member::Fn { name, body, .. } => animated_in(body, name.as_str(), out),
             Member::When { cond, .. } => animated_in(cond, "value", out),
+            Member::Match { scrutinee, .. } => animated_in(scrutinee, "value", out),
             Member::For { iter, key, .. } => {
                 animated_in(iter, "value", out);
                 if let Some(key) = key {

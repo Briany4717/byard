@@ -96,7 +96,7 @@ use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
 use smithay_client_toolkit::shm::Shm;
 
-use crate::system_scheme::SystemScheme;
+use crate::system_settings::SystemSettings;
 use crate::unsupported;
 use crate::windows::{Backend, Windows};
 
@@ -385,7 +385,7 @@ pub struct Shell {
     screens_told: Vec<ScreenInfo>,
     seat: seat::Devices,
     /// What the desktop says of light or dark (RFC-0071 §5).
-    scheme: SystemScheme,
+    settings: SystemSettings,
     /// The screen-reader adapter of each surface (RFC-0042).
     #[cfg(feature = "a11y")]
     a11y: a11y::Bridges,
@@ -450,7 +450,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
     let waker: FrameWaker = Arc::new(move || ping.ping());
     // Before the compositor and the graphics are spoken to, which takes longer
     // than the desktop needs to answer.
-    let scheme = SystemScheme::follow(&mut *host, Arc::clone(&waker));
+    let settings = SystemSettings::follow(&mut *host, Arc::clone(&waker));
 
     let conn = resolve_connection(cfg.connection, Connection::connect_to_env)
         .map_err(|e| wayland_err(cfg.windows_only, &e.to_string()))?;
@@ -518,7 +518,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
         screens_dirty: true,
         screens_told: Vec::new(),
         seat: seat::Devices::default(),
-        scheme,
+        settings,
         #[cfg(feature = "a11y")]
         a11y: a11y::Bridges::default(),
         #[cfg(feature = "a11y")]
@@ -611,7 +611,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
     if shell.host.is_multi_surface() {
         // A program of several surfaces opens no window until the logic
         // thread asks for one.
-        shell.scheme.tell(&mut *shell.host);
+        shell.settings.tell(&mut *shell.host);
         shell.host.on_start(waker)?;
     } else {
         // A program of one window: the backend makes its window itself, as
@@ -710,7 +710,7 @@ impl Shell {
     /// The frame waker fired: the logic thread published something. Applies
     /// what it queued about surfaces and finds the surfaces with a new frame.
     fn wake(&mut self) {
-        self.scheme.tell(&mut *self.host);
+        self.settings.tell(&mut *self.host);
         let changes = self.host.take_surface_changes();
         if !changes.is_empty() {
             if let Err(e) = self.with_windows(|w, b| w.apply(&changes, b)) {
@@ -1325,7 +1325,7 @@ impl Shell {
         if id == SurfaceId::MAIN && !self.host.is_multi_surface() {
             // The one window of a single-window program: the host starts its
             // engine on it, as the winit host does at resume.
-            self.scheme.tell(&mut *self.host);
+            self.settings.tell(&mut *self.host);
             self.host
                 .on_resume(&self.instance, wgpu_surface, size, self.waker.clone())?;
         } else {
@@ -1820,7 +1820,7 @@ impl Shell {
         #[cfg(feature = "wayland")] extensions: wayland::Extensions,
     ) -> Option<TestShell> {
         let waker: FrameWaker = Arc::new(|| {});
-        let scheme = SystemScheme::follow(&mut *host, Arc::clone(&waker));
+        let settings = SystemSettings::follow(&mut *host, Arc::clone(&waker));
         let (globals, mut queue) = registry_queue_init::<Shell>(&conn).ok()?;
         let qh = queue.handle();
         let compositor = CompositorState::bind(&globals, &qh).ok()?;
@@ -1863,7 +1863,7 @@ impl Shell {
             screens_dirty: false,
             screens_told: Vec::new(),
             seat: seat::Devices::default(),
-            scheme,
+            settings,
             #[cfg(feature = "a11y")]
             a11y: a11y::Bridges::default(),
             #[cfg(feature = "a11y")]

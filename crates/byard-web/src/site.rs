@@ -16,7 +16,7 @@ pub struct Page<'a> {
     /// One line on what it is, for a search or a link's preview.
     pub summary: Option<&'a str>,
     /// The tab's icon, beside the page.
-    pub icon: Option<&'a str>,
+    pub icon: &'a str,
     /// What is seen until the program draws, in the light and in the dark.
     pub light: Paper,
     /// See [`light`](Self::light).
@@ -43,12 +43,8 @@ pub fn index(page: Page<'_>) -> String {
         let summary = escape(summary);
         let _ = writeln!(head, "<meta name=\"description\" content=\"{summary}\">");
     }
-    // Without one a browser asks the host for `/favicon.ico`, and reports that
-    // it is missing.
-    let icon = page.icon.map_or("data:,".to_string(), |icon| {
-        format!("{}?{}", escape(icon), page.build)
-    });
-    let _ = writeln!(head, "<link rel=\"icon\" href=\"{icon}\">");
+    let (icon, build) = (escape(page.icon), page.build);
+    let _ = writeln!(head, "<link rel=\"icon\" href=\"{icon}?{build}\">");
     // One pass, so nothing in a title is taken for a place to fill.
     let mut out = String::with_capacity(INDEX.len() + head.len());
     let mut rest = INDEX;
@@ -109,7 +105,7 @@ mod tests {
         let html = index(Page {
             title: "Ink & <paper> {build}",
             summary: Some("a \"plan\""),
-            icon: Some("icon.png"),
+            icon: "icon.png",
             light: Paper {
                 background: 0x00F3_F1EC,
                 ink: 0x0010_1114,

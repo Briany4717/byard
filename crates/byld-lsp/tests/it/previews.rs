@@ -264,9 +264,7 @@ fn the_inventory_parts_outline_lists_their_previews() {
             "Tile/stock value",
             "Tile/out of stock, dark",
             "Pill/out",
-            "Pill/low, dark",
-            "Chip/off",
-            "Chip/on, dark"
+            "Pill/low, dark"
         ]
     );
 }

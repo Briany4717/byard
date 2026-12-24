@@ -43,9 +43,10 @@ use crate::diagnostics::Span;
 use crate::parser::ast::{AnswerDecl, RecordDecl, ViewDecl};
 use crate::symbol::Symbol;
 
-/// The size a preview is drawn at when it says none, logical pixels: the
-/// scenario files' default (RFC-0058).
-pub const DEFAULT_SIZE: (u32, u32) = (440, 880);
+/// The size a preview, a scenario and a shot are drawn at when they say none,
+/// logical pixels: the one a window opens at
+/// ([`SurfaceSpec::DEFAULT_SIZE`](byard_core::SurfaceSpec::DEFAULT_SIZE)).
+pub const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 
 /// The attributes a preview takes.
 pub const ATTRIBUTES: &[&str] = &["size", "scheme"];

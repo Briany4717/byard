@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use byard_core::BoxInstance;
 use byard_core::encoder::EncoderSubsystem;
-use byard_core::encoder::canvas_fill::FillVertex;
+
 use byard_core::frame::{ClipMask, FillMesh, Rect, RenderFrame, Transform, Viewport};
 
 const SIZE: u32 = 128;
@@ -189,16 +189,14 @@ fn solid() -> BoxInstance {
 /// is the only kind of edge a scissor cannot fake.
 fn triangle() -> ClipMask {
     let [x, y, w, h] = AREA;
-    let v = |px: f32, py: f32| FillVertex {
-        pos: [px, py],
-        uv: [(px - x) / w, (py - y) / h],
-    };
+    mask(&[[x, y], [x + w, y], [x, y + h]], &[0, 1, 2])
+}
+
+/// The mask of `triangles`, over the whole of `AREA`.
+fn mask(points: &[[f32; 2]], triangles: &[u32]) -> ClipMask {
+    let [x, y, w, h] = AREA;
     ClipMask {
-        mesh: Arc::new(FillMesh {
-            vertices: vec![v(x, y), v(x + w, y), v(x, y + h)],
-            indices: vec![0, 1, 2],
-            bounds: AREA,
-        }),
+        mesh: Arc::new(FillMesh::new(points, triangles, AREA)),
         bounds: Rect::new(x, y, w, h),
     }
 }
@@ -339,18 +337,8 @@ fn a_mask_equal_to_its_bounds_keeps_everything() {
         return;
     };
     let [x, y, w, h] = AREA;
-    let v = |px: f32, py: f32| FillVertex {
-        pos: [px, py],
-        uv: [(px - x) / w, (py - y) / h],
-    };
-    let full = ClipMask {
-        mesh: Arc::new(FillMesh {
-            vertices: vec![v(x, y), v(x + w, y), v(x + w, y + h), v(x, y + h)],
-            indices: vec![0, 1, 2, 0, 2, 3],
-            bounds: AREA,
-        }),
-        bounds: Rect::new(x, y, w, h),
-    };
+    let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    let full = mask(&corners, &[0, 1, 2, 0, 2, 3]);
     let mut frame = RenderFrame::new();
     frame.request_full_redraw();
     frame.begin_clip_path(full);
@@ -425,36 +413,18 @@ fn an_animated_mask_reuses_its_gpu_buffers() {
         return;
     };
     let [x, y, w, h] = AREA;
-    let v = |px: f32, py: f32| FillVertex {
-        pos: [px, py],
-        uv: [(px - x) / w, (py - y) / h],
-    };
-    let sheared = |shear: f32| ClipMask {
-        mesh: Arc::new(FillMesh {
-            vertices: vec![v(x, y), v(x + w, y), v(x + shear, y + h)],
-            indices: vec![0, 1, 2],
-            bounds: AREA,
-        }),
-        bounds: Rect::new(x, y, w, h),
-    };
+    let sheared = |shear: f32| mask(&[[x, y], [x + w, y], [x + shear, y + h]], &[0, 1, 2]);
     // A 40-sided fan around the box's centre.
     let fan = || {
         let (cx, cy, r) = (x + w / 2.0, y + h / 2.0, w / 2.0);
-        let mut vertices = vec![v(cx, cy)];
+        let mut points = vec![[cx, cy]];
         let mut indices = Vec::new();
         for i in 0..40_u32 {
             let a = i as f32 / 40.0 * std::f32::consts::TAU;
-            vertices.push(v(cx + r * a.cos(), cy + r * a.sin()));
+            points.push([cx + r * a.cos(), cy + r * a.sin()]);
             indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % 40]);
         }
-        ClipMask {
-            mesh: Arc::new(FillMesh {
-                vertices,
-                indices,
-                bounds: AREA,
-            }),
-            bounds: Rect::new(x, y, w, h),
-        }
+        mask(&points, &indices)
     };
     let frame_with = |m: ClipMask| {
         let mut frame = RenderFrame::new();

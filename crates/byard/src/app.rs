@@ -39,6 +39,7 @@
 //! the only path that can register controllers at all, since the ones a given
 //! app provides are Rust types the CLI binary has never heard of.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -729,6 +730,7 @@ impl App {
             pending_notification_clicks: click.into_iter().collect(),
             platform: self.platform,
             system_dark: None,
+            reduced_motion: false,
             early: None,
         };
         let launch = Launch {
@@ -794,7 +796,7 @@ struct Launch {
     window_id: String,
     size: (u32, u32),
     has_panel: bool,
-    icon: Option<(Vec<u8>, u32, u32)>,
+    icon: Cow<'static, [u8]>,
     views: WindowViews,
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     extensions: crate::wayland::Extensions,
@@ -863,12 +865,10 @@ impl Launch {
         }
         let mut window = byard_platform::WinitHost::new(self.title, width, height)
             .with_app_id(self.window_id)
+            .with_icon(self.icon)
             .with_window_views(self.views);
         if let Some(parts) = self.system {
             window = parts.window(window, self.lock);
-        }
-        if let Some((rgba, w, h)) = self.icon {
-            window = window.with_icon(rgba, w, h);
         }
         window.run(host)
     }
@@ -908,10 +908,20 @@ fn locate_project(entry: &Path, exe: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| entry.to_path_buf())
 }
 
+/// The picture at `path` as its file has it, once its header says it is one: its
+/// pixels are the window's to make.
+fn read_icon(path: &Path) -> image::ImageResult<Vec<u8>> {
+    let picture = std::fs::read(path)?;
+    image::ImageReader::new(std::io::Cursor::new(&picture))
+        .with_guessed_format()?
+        .into_dimensions()?;
+    Ok(picture)
+}
+
 /// What [`load_program`] reads from a project.
 pub(crate) struct Program {
-    /// The window's icon, decoded, when the project names one.
-    pub(crate) icon: Option<(Vec<u8>, u32, u32)>,
+    /// The app's icon as its file has it: the project's, or Byard's when it names none.
+    pub(crate) icon: Cow<'static, [u8]>,
     pub(crate) views: Vec<ViewDecl>,
     pub(crate) theme: byard_compiler::interp::theme::Theme,
     /// The `[http]` origins, for the built-in `Http` (RFC-0029).
@@ -1005,23 +1015,17 @@ pub(crate) fn load_program_and_previews(
         )?;
     }
     let icon = match &manifest.icon {
-        Some(path) => {
-            let image = image::open(path)
-                .map_err(|e| {
-                    ByardError::project(ProjectError::Manifest {
-                        path: manifest_path.clone(),
-                        line: None,
-                        message: format!(
-                            "byard.toml: [project] `icon` {} could not be read as an image: {e}",
-                            path.display()
-                        ),
-                    })
-                })?
-                .to_rgba8();
-            let (w, h) = image.dimensions();
-            Some((image.into_raw(), w, h))
-        }
-        None => None,
+        Some(path) => Cow::Owned(read_icon(path).map_err(|e| {
+            ByardError::project(ProjectError::Manifest {
+                path: manifest_path,
+                line: None,
+                message: format!(
+                    "byard.toml: [project] `icon` {} could not be read as an image: {e}",
+                    path.display()
+                ),
+            })
+        })?),
+        None => Cow::Borrowed(byard_project::icon::WINDOW),
     };
     // Where a tool finds the project (RFC-0077 §1). Its directory is also
     // where assets are looked for, so the place keeps a copy of its own.
@@ -1165,6 +1169,8 @@ struct Host {
     /// Whether the system is dark, when it has said so: the first frame is
     /// drawn in it.
     system_dark: Option<bool>,
+    /// Whether the person asked the system for less motion.
+    reduced_motion: bool,
     /// The engine, from when its pool was first needed until it begins.
     early: Option<Engine>,
 }
@@ -1493,22 +1499,27 @@ impl PlatformHost for Host {
         self.push_notification_click(&id);
     }
 
-    fn follow_system_scheme(&mut self, work: byard_core::bridge::BoxFuture<'static, ()>) {
-        // A theme with a scheme of its own has nothing to ask, unless an edit
-        // of the project can give the app another.
-        let follows = self
-            .theme
-            .as_ref()
-            .is_some_and(|theme| theme.follows_system);
-        if !follows && self.reloads.is_none() {
-            return;
-        }
+    fn follow_system_settings(&mut self, work: byard_core::bridge::BoxFuture<'static, ()>) {
         // The engine's pool, before there is a window for the engine to draw
         // in. When it cannot be made, making the engine again says why.
         if let Ok(engine) = Engine::without_surface() {
             engine.io_handle().spawn(work);
             self.early = Some(engine);
         }
+    }
+
+    fn on_reduced_motion(&mut self, reduced: bool) {
+        // Asked again each time a window comes to the front, so most answers
+        // are the one there was.
+        if std::mem::replace(&mut self.reduced_motion, reduced) == reduced {
+            return;
+        }
+        self.push(
+            byard_core::EventKind::ReducedMotion,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Bool(reduced)),
+        );
     }
 
     fn on_system_scheme(&mut self, dark: bool) {
@@ -1873,9 +1884,11 @@ impl Host {
         let on_memory_pressure = self.on_memory_pressure.take();
         let shared = std::mem::take(&mut self.shared);
         let system_dark = self.system_dark;
+        let reduced_motion = self.reduced_motion;
 
-        let platform_channels =
-            has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
+        // Without a host the views stay placeholders, drawn by the window.
+        let platform_channels = (has_platform && byard_platform::HOSTS_PLATFORM_VIEWS)
+            .then(|| (engine.platform_change_sender(), engine.input_sender()));
         #[cfg(feature = "inspect")]
         let inspected = self
             .inspect
@@ -1914,6 +1927,7 @@ impl Host {
             if let Some(dark) = system_dark {
                 interp.set_system_dark(dark);
             }
+            interp.set_reduced_motion(reduced_motion);
             // RFC-0077 §2: before lowering, so every element lowered is noted.
             #[cfg(feature = "inspect")]
             let inspect_source_dir = inspected.map(|(channel, source_dir)| {
@@ -2432,20 +2446,40 @@ mod tests {
     /// where it used to stop with a diagnostic.
     #[test]
     fn a_program_of_windows_is_loaded_not_refused() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../byard-cli/examples/two_windows");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../byard-cli/examples/windows");
         let program = load_program(&dir).expect("a program of windows loads");
         assert!(byard_compiler::surfaces::surface_shape(&program.views).has_window);
     }
 
-    /// A project's icon is read and decoded when the app loads it; Aura
-    /// Weather names one.
+    /// An app has the icon its project names, and Byard's when it names none. One that
+    /// is no picture is told, with the line of the manifest that asked for it.
     #[test]
-    fn a_projects_icon_is_decoded() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/aura_weather");
-        let program = load_program(&dir).unwrap();
-        let (rgba, w, h) = program.icon.expect("Aura Weather names an icon");
-        assert_eq!((w, h), (512, 512));
-        assert_eq!(rgba.len(), 512 * 512 * 4);
+    fn an_app_has_its_icon_or_byards() {
+        let dir = std::env::temp_dir().join(format!("byard-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.byd"), "View Main() { Text(\"x\") }").unwrap();
+        let manifest = |more: &str| {
+            let text = format!("[project]\nname = \"x\"\nentry = \"main.byd\"\n{more}");
+            std::fs::write(dir.join("byard.toml"), text).unwrap();
+        };
+
+        manifest("");
+        let ours = load_program(&dir).unwrap().icon;
+        assert_eq!(&*ours, byard_project::icon::WINDOW);
+        let size = image::load_from_memory(&ours).unwrap();
+        assert_eq!((size.width(), size.height()), (256, 256));
+
+        manifest("icon = \"icon.png\"\n");
+        std::fs::write(dir.join("icon.png"), byard_project::icon::BUNDLE).unwrap();
+        let theirs = load_program(&dir).unwrap().icon;
+        assert_eq!(&*theirs, byard_project::icon::BUNDLE);
+
+        std::fs::write(dir.join("icon.png"), "words").unwrap();
+        let Err(why) = load_program(&dir) else {
+            panic!("words are not a picture");
+        };
+        assert!(why.to_string().contains("could not be read as an image"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A built app run where its sources are not finds the project
@@ -2570,22 +2604,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An app whose theme follows the system runs the work of following it, on
-    /// the pool of the engine it then starts with. One whose theme has a scheme
-    /// of its own drops that work, so nothing is asked.
+    /// An app runs the work of following the system's settings on the pool of
+    /// the engine it then starts with. One whose theme has a scheme of its own
+    /// does too: whether to move less is the person's to say.
     #[test]
-    fn only_an_app_that_follows_the_system_asks_for_its_scheme() {
-        let dir = hot_project("asks-scheme", "View Main() {\n    Text(\"a\")\n}");
+    fn an_app_follows_the_system_on_the_engine_it_starts_with() {
+        let dir = hot_project("asks-settings", "View Main() {\n    Text(\"a\")\n}");
         for follows in [true, false] {
             let mut program = load_program(&dir).unwrap();
             program.theme.follows_system = follows;
             let app = App::new(&dir);
             let (_, mut host) = app.prepare(program, None).unwrap().unwrap();
             let (ran, heard) = std::sync::mpsc::channel();
-            host.follow_system_scheme(Box::pin(async move { ran.send(()).unwrap() }));
+            host.follow_system_settings(Box::pin(async move { ran.send(()).unwrap() }));
             // The sender goes with the work, so a dropped one ends the wait.
-            assert_eq!(heard.recv().is_ok(), follows);
-            assert_eq!(host.early.is_some(), follows);
+            assert!(heard.recv().is_ok());
+            assert!(host.early.is_some());
             host.on_start(Arc::new(|| {})).unwrap();
             assert!(host.early.is_none());
             host.on_exit();

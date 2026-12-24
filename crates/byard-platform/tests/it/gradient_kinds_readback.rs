@@ -27,7 +27,9 @@
 
 use byard_core::BoxInstance;
 use byard_core::encoder::EncoderSubsystem;
-use byard_core::frame::{DecoratedBox, Gradient, GradientKind, RenderFrame, Transform, Viewport};
+use byard_core::frame::{
+    DecoratedBox, Gradient, GradientKind, RenderFrame, Stops, Transform, Viewport,
+};
 use std::sync::Arc;
 
 const LOGICAL_W: f32 = 240.0;
@@ -189,10 +191,11 @@ fn radial(radius: f32) -> Gradient {
         kind: GradientKind::Radial,
         center: [0.5, 0.5],
         radius,
-        from: [0.0, 1.0, 0.0, 1.0],
-        mid: [0.0, 0.5, 0.0, 1.0],
-        to: [0.0, 0.0, 0.0, 1.0],
-        mid_pos: 0.5,
+        stops: Stops::even(&[
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.5, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]),
         ..Gradient::two_stop(0.0, [0.0; 4], [0.0; 4])
     }
 }
@@ -289,10 +292,11 @@ fn a_conic_sweep_wraps_without_a_seam() {
         kind: GradientKind::Conic,
         center: [0.5, 0.5],
         angle: -std::f32::consts::FRAC_PI_2,
-        from: [1.0, 0.0, 0.0, 1.0],
-        mid: [0.0, 1.0, 0.0, 1.0],
-        to: [1.0, 0.0, 0.0, 1.0],
-        mid_pos: 0.5,
+        stops: Stops::even(&[
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+        ]),
         ..Gradient::two_stop(0.0, [0.0; 4], [0.0; 4])
     };
     let rb = render(&device, &queue, &card(Some(sweep), 0.0));
@@ -363,10 +367,11 @@ fn a_linear_ramp_still_draws_the_profile_it_always_did() {
     let ramp = Gradient {
         kind: GradientKind::Linear,
         angle: 0.0,
-        from: [0.0, 0.0, 0.0, 1.0],
-        mid: [0.0, 0.5, 0.0, 1.0],
-        to: [0.0, 1.0, 0.0, 1.0],
-        mid_pos: 0.5,
+        stops: Stops::even(&[
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.5, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+        ]),
         ..Gradient::two_stop(0.0, [0.0; 4], [0.0; 4])
     };
     let rb = render(&device, &queue, &card(Some(ramp), 0.0));
@@ -377,6 +382,39 @@ fn a_linear_ramp_still_draws_the_profile_it_always_did() {
         assert!(
             (linear - expected).abs() < 0.06,
             "at {fraction} of the ramp the mix is {expected}, read back {linear}"
+        );
+    }
+}
+
+/// Eight colours along one card, each where it was put, and nothing between
+/// two of them but the two.
+#[test]
+fn every_one_of_eight_stops_is_where_it_was_put() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping readback");
+        return;
+    };
+    let places = [0.0, 0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1.0];
+    let stops: [_; 8] = std::array::from_fn(|i| (if i % 2 == 0 { RED } else { GREEN }, places[i]));
+    let ramp = Gradient {
+        stops: Stops::new(&stops),
+        ..Gradient::two_stop(0.0, RED, RED)
+    };
+    let rb = render(&device, &queue, &card(Some(ramp), 0.0));
+    let y = CARD[1] + CARD[3] / 2.0;
+    for (i, at) in places.iter().enumerate().take(7).skip(1) {
+        let x = CARD[0] + CARD[2] * at;
+        let (red, green) = (rb.red(x, y), rb.green(x, y));
+        let is_green = i % 2 == 1;
+        assert!(
+            if is_green {
+                green > 0.85 && red < 0.5
+            } else {
+                red > 0.85 && green < 0.5
+            },
+            "stop {i} at {at}: red {red}, green {green}"
         );
     }
 }

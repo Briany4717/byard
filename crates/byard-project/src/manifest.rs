@@ -193,7 +193,8 @@ pub struct Manifest {
     /// declared for the same reason `[native_views]` is, with the same keys.
     pub platform_views: Vec<ViewDeclaration>,
     /// `[project] icon`: the picture the app's window and taskbar show, an
-    /// absolute path. `None` when the project names none.
+    /// absolute path. `None` when the project names none, and the app has
+    /// Byard's ([`crate::icon`]).
     pub icon: Option<PathBuf>,
     /// The `[bundle]` table: what `byard bundle` writes into the package an
     /// app ships as.

@@ -10,7 +10,7 @@
 
 use super::decorated_box::DecoratedInstance;
 use crate::ByardError;
-use crate::color::linear_to_srgb;
+use crate::color::{linear_to_srgb, pack_srgb};
 use crate::frame::DecoratedBox;
 use crate::light::Light;
 
@@ -65,18 +65,12 @@ fn encoded(c: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-fn packed(c: [f32; 4]) -> u32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let bytes = encoded(c).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-    u32::from_le_bytes(bytes)
-}
-
 impl LightInstance {
     /// The record of `light` on the piece `d` describes, at `depth`.
     #[must_use]
     pub fn new(d: &DecoratedBox, light: &Light, depth: f32) -> Self {
         let t = &d.base.transform;
-        let [first, second, third, fourth, fifth] = light.hand_colors.map(packed);
+        let [first, second, third, fourth, fifth] = light.hand_colors.map(pack_srgb);
         Self {
             rect: d.base.rect,
             radii: d.base.radii,
@@ -206,7 +200,7 @@ mod tests {
     #[test]
     fn the_hand_colours_are_packed_as_the_shader_unpacks_them() {
         // `unpack4x8unorm` reads red from the lowest byte.
-        assert_eq!(packed([1.0, 0.0, 0.0, 1.0]), 0xFF00_00FF);
-        assert_eq!(packed([0.0, 0.0, 1.0, 0.0]), 0x00FF_0000);
+        assert_eq!(pack_srgb([1.0, 0.0, 0.0, 1.0]), 0xFF00_00FF);
+        assert_eq!(pack_srgb([0.0, 0.0, 1.0, 0.0]), 0x00FF_0000);
     }
 }

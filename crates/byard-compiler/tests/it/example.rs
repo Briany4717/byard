@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
-use byard_compiler::parser::ast::root_view;
+use byard_compiler::parser::ast::ViewDecl;
 use byard_compiler::resolve::ResolvedProgram;
 use byard_project::deps::resolve_project;
 use byard_project::manifest::Manifest;
@@ -20,15 +20,20 @@ pub fn load(path: &str) -> (Manifest, ResolvedProgram) {
     (manifest, program)
 }
 
+/// The view of `program` called `name`.
+pub fn view<'a>(program: &'a ResolvedProgram, name: &str) -> &'a ViewDecl {
+    let view = program.views.iter().find(|v| v.name.as_str() == name);
+    view.unwrap_or_else(|| panic!("no view {name}"))
+}
+
 /// An interpreter with the example's theme and every view it can call, and
-/// the tree of its root view, before the first tick.
-pub fn start(path: &str) -> (Interpreter, Vec<RenderNode>) {
+/// the tree of its view called `name`, before the first tick.
+pub fn start(path: &str, name: &str) -> (Interpreter, Vec<RenderNode>) {
     let (manifest, program) = load(path);
     let mut interp = Interpreter::new();
     prepare(&mut interp, &manifest, &program);
-    let root = root_view(&program.views).expect("a root view").clone();
     let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
-    let tree = interp.lower_view(&root, &known);
+    let tree = interp.lower_view(view(&program, name), &known);
     (interp, tree)
 }
 

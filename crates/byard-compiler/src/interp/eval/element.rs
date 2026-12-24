@@ -8,7 +8,7 @@
 //! a box may carry is split out of its members and lowered here too.
 
 use super::canvas::{
-    CachedMesh, PathCommand, lower_canvas_items, path_fingerprint, tessellate_path,
+    CachedMesh, PathCommand, flatness, lower_canvas_items, path_fingerprint, tessellate_path,
 };
 use super::layout::{ForPool, WhenPool};
 use super::states::attrs_with_states;
@@ -141,7 +141,7 @@ impl Interpreter {
         // RFC-0016: expand `..style` spreads into a flat attribute set *before*
         // validating or lowering, so everything downstream sees ordinary
         // resolved attributes (and a spread can never leak into the checker).
-        let (attrs, mut state_blocks) = self.expand_style_spreads(&el.attrs);
+        let (mut attrs, mut state_blocks) = self.expand_style_spreads(&el.attrs);
         // RFC-0062: `on field.focused` names another element; find it.
         self.resolve_remote_states(&mut state_blocks);
         self.check_element_refs(&attrs);
@@ -515,13 +515,16 @@ impl Interpreter {
                 }
                 // Ordinary layout containers have no commands of their own.
                 // Children capture their own bindings when lowered above.
-                let env_snapshot = if matches!(el.name.as_str(), "Row" | "Column" | "Box")
+                let mut env_snapshot = if matches!(el.name.as_str(), "Row" | "Column" | "Box")
                     && el.action.is_none()
                 {
                     self.attrs_snapshot(&attrs, &state_blocks)
                 } else {
                     self.capture_env_snapshot()
                 };
+                if el.name.as_str() == "ScrollView" {
+                    self.own_offset(&mut attrs, &mut env_snapshot, el.span);
+                }
                 RenderNode::Box {
                     name: el.name.clone(),
                     attrs,
@@ -559,14 +562,12 @@ impl Interpreter {
         rect: byard_core::frame::Rect,
         frame: &mut byard_core::frame::RenderFrame,
     ) -> bool {
-        let origin = crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
-        let commands = self.eval_path_commands(&mask.children, origin);
+        let commands = self.eval_path_commands(&mask.children, [rect.x, rect.y]);
         if commands.len() < 2 {
             return false;
         }
         let even_odd = Self::shape_token(mask, "winding").as_deref() == Some("even_odd");
-        let extent = rect.width.max(rect.height).max(1.0);
-        self.open_mask(&commands, extent, even_odd, frame)
+        self.open_mask(&commands, even_odd, frame)
     }
 
     /// Opens a path clip over commands already in absolute pixels: the
@@ -576,15 +577,7 @@ impl Interpreter {
         commands: &[PathCommand],
         frame: &mut byard_core::frame::RenderFrame,
     ) -> bool {
-        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for c in commands {
-            if let PathCommand::Move(p) | PathCommand::Line(p) | PathCommand::Cubic(_, _, p) = c {
-                lo = [lo[0].min(p[0]), lo[1].min(p[1])];
-                hi = [hi[0].max(p[0]), hi[1].max(p[1])];
-            }
-        }
-        let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
-        self.open_mask(commands, extent, false, frame)
+        self.open_mask(commands, false, frame)
     }
 
     /// Tessellates `commands` through the shared mesh cache and opens the
@@ -592,11 +585,10 @@ impl Interpreter {
     fn open_mask(
         &mut self,
         commands: &[PathCommand],
-        extent: f32,
         even_odd: bool,
         frame: &mut byard_core::frame::RenderFrame,
     ) -> bool {
-        let tolerance = (extent / 800.0).clamp(0.05, 0.5);
+        let tolerance = flatness(1.0);
         let key = path_fingerprint(commands, tolerance, even_odd);
         let mesh = if let Some(cached) = self.path_meshes.get_mut(&key) {
             cached.last_used = self.frame_seq;

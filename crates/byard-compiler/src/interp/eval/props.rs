@@ -13,6 +13,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
 use crate::parser::ast::{Arg, Attr, AttrKind, Expr, StrPart};
 use crate::symbol::Symbol;
+use byard_core::frame::{MAX_STOPS, Stops};
 
 /// One resolved drop shadow (RFC-0011 custom shadows): offset, blur, spread, and
 /// resolved RGBA colour. A box may carry several, CSS-style layered shadows,
@@ -24,6 +25,76 @@ pub(super) struct ShadowSpec {
     pub(super) blur: f32,
     pub(super) spread: f32,
     pub(super) color: [f32; 4],
+}
+
+/// A list a gradient tuple holds: its first [`MAX_STOPS`], and how many it has.
+#[derive(Clone, Copy, Default)]
+struct Few<T> {
+    items: [T; MAX_STOPS],
+    len: usize,
+}
+
+impl<T: Copy + Default> Few<T> {
+    fn of(items: impl Iterator<Item = T>) -> Self {
+        let mut few = Self::default();
+        for item in items {
+            if let Some(slot) = few.items.get_mut(few.len) {
+                *slot = item;
+            }
+            few.len += 1;
+        }
+        few
+    }
+}
+
+/// What a gradient tuple says of its colours: `from`, `mid` and `to`, or a list.
+#[derive(Default)]
+struct RampColors {
+    from: Option<[f32; 4]>,
+    mid: Option<[f32; 4]>,
+    to: Option<[f32; 4]>,
+    mid_pos: Option<f32>,
+    stops: Option<Few<[f32; 4]>>,
+    at: Option<Few<f32>>,
+}
+
+impl RampColors {
+    /// The ramp's stops, or what the tuple should have been.
+    fn stops(&self) -> Result<Stops, &'static str> {
+        let named = self.from.is_some() || self.mid.is_some() || self.to.is_some();
+        if let Some(stops) = &self.stops {
+            if named || self.mid_pos.is_some() {
+                return Err("a gradient with `stops:`, or with `from:` and `to:`, not both");
+            }
+            if !(2..=MAX_STOPS).contains(&stops.len) {
+                return Err("a gradient with two to eight colours in `stops:`");
+            }
+            let Some(at) = &self.at else {
+                return Ok(Stops::even(&stops.items[..stops.len]));
+            };
+            if at.len != stops.len {
+                return Err("a gradient whose `at:` has one place for each of its `stops:`");
+            }
+            let placed: [_; MAX_STOPS] = std::array::from_fn(|i| (stops.items[i], at.items[i]));
+            return Ok(Stops::new(&placed[..stops.len]));
+        }
+        if self.at.is_some() {
+            return Err("a gradient whose `at:` goes with `stops:`");
+        }
+        // A ramp needs two ends; a single stop is a flat wash the caller could
+        // have written as `bg`, so it is a mistake worth naming.
+        let (Some(from), Some(to)) = (self.from, self.to) else {
+            return Err("a gradient with both `from:` and `to:` colours, or with `stops:`");
+        };
+        if self.mid.is_none() && self.mid_pos.is_none() {
+            return Ok(Stops::new(&[(from, 0.0), (to, 1.0)]));
+        }
+        let mid = self
+            .mid
+            .unwrap_or_else(|| std::array::from_fn(|i| f32::midpoint(from[i], to[i])));
+        let at = self.mid_pos.unwrap_or(0.5);
+        Ok(Stops::new(&[(from, 0.0), (mid, at), (to, 1.0)]))
+    }
 }
 
 /// The attributes whose value is a bare keyword (the `PropType::Enum` ones), which
@@ -635,8 +706,8 @@ impl Interpreter {
                         }
                     }
                     "grow" => {
-                        if let Some(n) = val.as_int() {
-                            style.grow = n as f32;
+                        if let Some(n) = val_to_f32(&val) {
+                            style.grow = n.max(0.0);
                         }
                     }
                     "basis" => style.basis = val_to_f32(&val),
@@ -1056,7 +1127,8 @@ impl Interpreter {
     /// `DecoratedBox` remit).
     ///
     /// Surface (named fields, any order, all optional):
-    /// `gradient: (angle: 90deg, from: 0x00FFFFFF, mid: 0x33FFFFFF, to: 0x00FFFFFF, mid_pos: 0.5)`.
+    /// `gradient: (angle: 90deg, from: 0x00FFFFFF, mid: 0x33FFFFFF, to: 0x00FFFFFF, mid_pos: 0.5)`,
+    /// or up to eight colours at once, `gradient: (stops: [a, b, c, d], at: [0, 0.2, 0.7, 1])`.
     /// A bare `mid` is what makes a *band* (transparent → bright → transparent)
     /// expressible; omit it and the ramp is an ordinary two-stop fade. The
     /// separate `gradient_offset` prop shifts the ramp along its axis and, being
@@ -1125,8 +1197,7 @@ impl Interpreter {
             return None;
         };
         let mut angle = 0.0_f32;
-        let (mut from, mut to, mut mid) = (None, None, None);
-        let mut mid_pos = 0.5_f32;
+        let mut colors = RampColors::default();
         let mut kind = byard_core::frame::GradientKind::Linear;
         let mut center = [0.5_f32, 0.5_f32];
         let mut radius = 0.5_f32;
@@ -1137,17 +1208,19 @@ impl Interpreter {
                 self.errors.push(CompileError::ConflictingSpacingField {
                     span: *span,
                     message: "`gradient` takes named fields \
-                              (angle / from / mid / to / mid_pos)"
+                              (angle / from / mid / to / mid_pos / stops / at)"
                         .to_string(),
                 });
                 return None;
             };
             match field {
                 "angle" => angle = self.eval_num(&arg.value),
-                "from" => from = Some(self.eval_gradient_stop(&arg.value)),
-                "to" => to = Some(self.eval_gradient_stop(&arg.value)),
-                "mid" => mid = Some(self.eval_gradient_stop(&arg.value)),
-                "mid_pos" => mid_pos = self.eval_num(&arg.value).clamp(0.0, 1.0),
+                "from" => colors.from = Some(self.eval_gradient_stop(&arg.value)),
+                "to" => colors.to = Some(self.eval_gradient_stop(&arg.value)),
+                "mid" => colors.mid = Some(self.eval_gradient_stop(&arg.value)),
+                "mid_pos" => colors.mid_pos = Some(self.eval_num(&arg.value)),
+                "stops" => colors.stops = Some(self.eval_stop_list(&arg.value)),
+                "at" => colors.at = Some(self.eval_stop_places(&arg.value)),
                 // RFC-0035. `start` is the conic sweep's own name for the
                 // angle it begins at; it writes the same field, because a
                 // gradient has exactly one angle and two spellings for it
@@ -1188,8 +1261,8 @@ impl Interpreter {
                     let hint = crate::util::closest_match(
                         unknown,
                         [
-                            "angle", "from", "mid", "to", "mid_pos", "kind", "center", "radius",
-                            "start",
+                            "angle", "from", "mid", "to", "mid_pos", "stops", "at", "kind",
+                            "center", "radius", "start",
                         ],
                     )
                     .map(String::from);
@@ -1201,14 +1274,15 @@ impl Interpreter {
                 }
             }
         }
-        // A ramp needs two ends; a single stop is a flat wash the caller could
-        // have written as `bg`, so it is a mistake worth naming.
-        let (Some(from), Some(to)) = (from, to) else {
-            self.errors.push(CompileError::AttributeTypeMismatch {
-                span: *span,
-                expected: "a gradient with both `from:` and `to:` colours".to_string(),
-            });
-            return None;
+        let stops = match colors.stops() {
+            Ok(stops) => stops,
+            Err(expected) => {
+                self.errors.push(CompileError::AttributeTypeMismatch {
+                    span: *span,
+                    expected: expected.to_string(),
+                });
+                return None;
+            }
         };
         // RFC-0035 §Compiler validation, all three of it.
         if kind == byard_core::frame::GradientKind::Radial && radius <= 0.0 {
@@ -1238,12 +1312,41 @@ impl Interpreter {
             angle,
             center,
             radius,
-            from,
-            mid: mid.unwrap_or_else(|| std::array::from_fn(|i| f32::midpoint(from[i], to[i]))),
-            to,
-            mid_pos,
+            stops,
             offset,
         })
+    }
+
+    /// The colours of `stops: [...]`. A list written out is read colour by
+    /// colour, so that a `with` on one of them moves it.
+    fn eval_stop_list(&mut self, expr: &Expr) -> Few<[f32; 4]> {
+        if let Expr::Array(items, _) = expr {
+            return Few::of(items.iter().map(|c| self.eval_gradient_stop(c)));
+        }
+        let Value::List(items) = self.eval_pure(expr) else {
+            return Few::default();
+        };
+        Few::of(
+            items
+                .iter()
+                .map(|c| super::intrinsics::color_rgba_auto(c.as_int().unwrap_or(0))),
+        )
+    }
+
+    /// The places of `at: [...]`, each from 0 to 1.
+    fn eval_stop_places(&mut self, expr: &Expr) -> Few<f32> {
+        if let Expr::Array(items, _) = expr {
+            return Few::of(items.iter().map(|p| self.eval_num(p)));
+        }
+        let Value::List(items) = self.eval_pure(expr) else {
+            return Few::default();
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        Few::of(items.iter().map(|p| match p {
+            Value::Float(f) => *f as f32,
+            Value::Int(n) => *n as f32,
+            _ => 0.0,
+        }))
     }
 
     /// Evaluates one gradient stop colour to linear RGBA. A `with`-animated stop
@@ -1420,13 +1523,7 @@ impl Interpreter {
             let AttrKind::Prop { value } = &attr.kind else {
                 continue;
             };
-            let span = value.span();
-            let val = self.eval_pure(value);
-            let Some(v) = spacing_value(&val) else {
-                self.errors.push(CompileError::AttributeTypeMismatch {
-                    span,
-                    expected: "a number".to_string(),
-                });
+            let Some(v) = self.pair_number(value) else {
                 continue;
             };
             let Some(axis) = attr.axis.as_ref() else {
@@ -1469,12 +1566,7 @@ impl Interpreter {
                     for arg in args {
                         let Some(name) = &arg.name else { continue };
                         let span = arg.value.span();
-                        let val = self.eval_pure(&arg.value);
-                        let Some(v) = spacing_value(&val) else {
-                            self.errors.push(CompileError::AttributeTypeMismatch {
-                                span,
-                                expected: "a number".to_string(),
-                            });
+                        let Some(v) = self.pair_number(&arg.value) else {
                             continue;
                         };
                         match name.as_str() {
@@ -1493,23 +1585,9 @@ impl Interpreter {
                     }
                     (x.unwrap_or(default.0), y.unwrap_or(default.1))
                 } else if args.len() == 2 {
-                    let x = self.eval_pure(&args[0].value);
-                    let y = self.eval_pure(&args[1].value);
-                    let x = spacing_value(&x).unwrap_or_else(|| {
-                        self.errors.push(CompileError::AttributeTypeMismatch {
-                            span: args[0].value.span(),
-                            expected: "a number".to_string(),
-                        });
-                        default.0
-                    });
-                    let y = spacing_value(&y).unwrap_or_else(|| {
-                        self.errors.push(CompileError::AttributeTypeMismatch {
-                            span: args[1].value.span(),
-                            expected: "a number".to_string(),
-                        });
-                        default.1
-                    });
-                    (x, y)
+                    let x = self.pair_number(&args[0].value);
+                    let y = self.pair_number(&args[1].value);
+                    (x.unwrap_or(default.0), y.unwrap_or(default.1))
                 } else {
                     self.errors.push(CompileError::ArityMismatch {
                         span: *span,
@@ -1530,14 +1608,34 @@ impl Interpreter {
                     // blends component-wise and arrives here as a tuple value).
                     pair
                 } else {
-                    self.errors.push(CompileError::AttributeTypeMismatch {
-                        span: other.span(),
-                        expected: "a number".to_string(),
-                    });
+                    self.not_a_number(&val, other.span());
                     default
                 }
             }
         }
+    }
+
+    /// The number `value` is, for one half of a pair.
+    fn pair_number(&mut self, value: &Expr) -> Option<f32> {
+        let val = self.eval_pure(value);
+        let number = spacing_value(&val);
+        if number.is_none() {
+            self.not_a_number(&val, value.span());
+        }
+        number
+    }
+
+    /// Says that `val`, written at `span`, is no number. A view is checked with
+    /// no arguments, so what a parameter's field is worth is nothing then: its
+    /// type is what the checker goes by.
+    fn not_a_number(&mut self, val: &Value, span: Span) {
+        if self.expanded_calls.is_some() && matches!(val, Value::Unit) {
+            return;
+        }
+        self.errors.push(CompileError::AttributeTypeMismatch {
+            span,
+            expected: "a number".to_string(),
+        });
     }
 
     /// Resolves `rotate` (RFC-0011): the terse `rotate: 90deg` form or the

@@ -43,7 +43,7 @@ impl Shader for Swatches {
     const LAYERS: Option<Layers> = Some(Layers {
         width: 2,
         height: 2,
-        count: 2,
+        count: 40,
     });
     type Instance = Swatch;
 
@@ -267,6 +267,64 @@ fn each_instance_draws_the_layer_it_names() {
         right[1] > 240 && right[0] < 15 && right[2] < 15,
         "layer 1 is green: {right:?}"
     );
+}
+
+/// A view that writes one more layer each time it draws, and shows them side by side.
+struct Growing {
+    layers: Vec<(u32, [u8; 4])>,
+    written: usize,
+}
+
+impl NativeProps for Growing {}
+
+impl NativeView for Growing {
+    fn render(&mut self, _layout: Layout, cx: &mut RenderCtx<'_>) {
+        let (layer, colour) = self.layers[self.written];
+        cx.write_layer::<Swatches>(layer, layer_of(colour));
+        self.written += 1;
+        let handle = cx.shader::<Swatches>();
+        for (i, (layer, _)) in self.layers[..self.written].iter().enumerate() {
+            let swatch = Swatch {
+                rect: [32.0 * i as f32, 0.0, 32.0, 64.0],
+                layer: *layer,
+                fade: 1.0,
+            };
+            cx.emit(handle, &[swatch]);
+        }
+    }
+}
+
+/// The layers of a shader take the memory of those written: none in an app that never
+/// shows its view, and more as more are, with what was in them kept.
+#[test]
+fn layers_take_memory_as_they_are_written() {
+    use byard_core::gpu::{Kind, bytes};
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping package-shader readback test");
+        return;
+    };
+    let before = bytes(Kind::Package);
+    let mut enc = encoder(&device, &queue);
+    let layers_of_memory = || (bytes(Kind::Package) - before) / (2 * 2 * 4);
+    assert_eq!(layers_of_memory(), 0);
+
+    let mut view = Growing {
+        layers: vec![(0, RED), (17, GREEN)],
+        written: 0,
+    };
+    let mut draw = || {
+        let mut frame = RenderFrame::new();
+        let layout = Layout::new([0.0, 0.0, 64.0, 64.0]);
+        frame.render_native(NativeViewId::new(0), &mut view, layout);
+        frame.request_full_redraw();
+        render_image(&mut enc, &device, &queue, &frame)
+    };
+    draw();
+    assert_eq!(layers_of_memory(), 4);
+    let image = draw();
+    assert_eq!(layers_of_memory(), 32);
+    assert_eq!(pixel(&image, 16, 32), RED, "the first is still there");
+    assert_eq!(pixel(&image, 48, 32), GREEN);
 }
 
 /// The relay keeps only the latest frame. A layer is written once, so the

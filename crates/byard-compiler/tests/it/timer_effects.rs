@@ -8,7 +8,7 @@
 
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::Interpreter;
-use byard_compiler::parser::ast::{ViewDecl, root_view};
+use byard_compiler::parser::ast::ViewDecl;
 use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
 use byard_core::bridge::{ControllerRegistry, Dispatcher};
@@ -43,10 +43,10 @@ impl Harness {
 
     /// A shipped example, loaded with its `byard.toml`, its packages and its
     /// theme, as `byard dev` would.
-    fn example(path: &str) -> Self {
+    fn example(path: &str, view: &str) -> Self {
         let (manifest, program) = crate::example::load(path);
-        let root = root_view(&program.views).expect("a root view").clone();
-        Self::start(&program.views, &root, |interp| {
+        let root = crate::example::view(&program, view);
+        Self::start(&program.views, root, |interp| {
             crate::example::prepare(interp, &manifest, &program);
         })
     }
@@ -404,8 +404,8 @@ View Main() {
 // ── the shipped example ──────────────────────────────────────────────────
 
 #[test]
-fn the_timers_example_arms_its_timers_on_mount() {
-    let mut harness = Harness::example("crates/byard-cli/examples/timers");
+fn the_clock_of_the_data_example_arms_its_timers_on_mount() {
+    let mut harness = Harness::example("crates/byard-cli/examples/data", "Clock");
     let hard: Vec<&byard_compiler::CompileError> = harness
         .interp
         .errors()

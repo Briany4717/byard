@@ -17,6 +17,50 @@ fn find_solid_by_red(
         .map(|(i, b)| (i, *b))
 }
 
+/// An overlay that opens moves nothing: it takes no gap, no share of the room between
+/// and no cell, and neither does one that a `when` or a view of the program's opens.
+#[test]
+fn an_overlay_takes_no_place_among_its_siblings() {
+    let last = |attrs: &str, overlay: &str| {
+        let src = format!(
+            "View V() {{ {attrs} {{\n \
+                Box #[bg: 0x0000FF, width: 40, height: 20] {{}}\n {overlay}\n \
+                Box #[bg: 0xFF0000, width: 40, height: 20] {{}}\n \
+            }} }}\n\
+            View Choices() {{ Overlay #[modal: false] {{ Box #[width: 9, height: 9] {{}} }} }}"
+        );
+        let parsed = parse(&src);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let mut interp = Interpreter::new();
+        interp.load_views(&parsed.views);
+        let tree = interp.lower_view(&parsed.views[0], &["V", "Choices"]);
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        find_solid_by_red(&frame, 1.0).unwrap().1.rect
+    };
+    for attrs in [
+        "Column #[gap: 12]",
+        "Row #[gap: 12]",
+        "Column #[grow: 1, justify: between]",
+        "Grid #[columns: \"1fr 1fr\", gap: 8]",
+    ] {
+        let alone = last(attrs, "");
+        for overlay in [
+            "Overlay #[modal: false] { Box #[width: 9, height: 9] {} }",
+            "when true { Overlay #[modal: false] { Box #[width: 9, height: 9] {} } }",
+            "Choices()",
+        ] {
+            let beside = last(attrs, overlay);
+            assert!(
+                alone.iter().zip(beside).all(|(a, b)| (a - b).abs() < 0.01),
+                "{attrs}: {alone:?} alone, {beside:?} with {overlay}"
+            );
+        }
+    }
+}
+
 #[test]
 fn overlay_takes_no_flow_space_and_paints_above_main() {
     // A main box (red) followed by an overlay whose scrim (blue, grow:1)

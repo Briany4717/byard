@@ -37,12 +37,12 @@ struct InstanceInput {
     // takes the identical path below. `first_member` is an index for `shape_record`
     // directly, so a group's records are ordinary per-instance data.
     @location(10) group: vec4<f32>,
-    // Stroke gradient (RFC-0035 §"Canvas arc strokes"): the three stops, the
+    // Stroke gradient (RFC-0035 §"Canvas arc strokes"): the packed stops, the
     // four kind-dependent control floats, and the kind. `GRAD_NONE` is a flat
     // stroke and is what every shape written before this carries.
-    @location(11) grad_from: vec4<f32>,
-    @location(12) grad_mid: vec4<f32>,
-    @location(13) grad_to: vec4<f32>,
+    @location(11) stops_low: vec4<u32>,
+    @location(12) stops_high: vec4<u32>,
+    @location(13) stops_at: vec4<u32>,
     @location(14) grad_axis: vec4<f32>,
     @location(15) grad_kind: u32,
 };
@@ -65,9 +65,9 @@ struct VertexOutput {
     // The quad's bounds, so the gradient's box space is the same box space a
     // `DecoratedBox` gradient uses. Flat for the same reason `group` is.
     @location(8) @interpolate(flat) rect: vec4<f32>,
-    @location(9) @interpolate(flat) grad_from: vec4<f32>,
-    @location(10) @interpolate(flat) grad_mid: vec4<f32>,
-    @location(11) @interpolate(flat) grad_to: vec4<f32>,
+    @location(9) @interpolate(flat) stops_low: vec4<u32>,
+    @location(10) @interpolate(flat) stops_high: vec4<u32>,
+    @location(11) @interpolate(flat) stops_at: vec4<u32>,
     @location(12) @interpolate(flat) grad_axis: vec4<f32>,
     @location(13) @interpolate(flat) grad_kind: u32,
 };
@@ -164,9 +164,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.misc = instance.misc;
     out.group = instance.group;
     out.rect = instance.rect;
-    out.grad_from = instance.grad_from;
-    out.grad_mid = instance.grad_mid;
-    out.grad_to = instance.grad_to;
+    out.stops_low = instance.stops_low;
+    out.stops_high = instance.stops_high;
+    out.stops_at = instance.stops_at;
     out.grad_axis = instance.grad_axis;
     out.grad_kind = instance.grad_kind;
     return out;
@@ -768,17 +768,16 @@ fn ramp_paint(in: VertexOutput, kind: u32, ramp: u32, halo: f32, flat_color: vec
         let t = arc_conic_t(in.params0, in.params1, in.grad_axis, in.world_pos);
         return gradient_stops(
             t,
-            clamp(in.grad_axis.w, 0.0, 1.0),
-            in.grad_from,
-            in.grad_mid,
-            in.grad_to,
+            in.stops_low,
+            in.stops_high,
+            in.stops_at,
         );
     }
     return gradient_color(
         ramp,
-        in.grad_from,
-        in.grad_mid,
-        in.grad_to,
+        in.stops_low,
+        in.stops_high,
+        in.stops_at,
         in.grad_axis,
         local,
         max(half_size - vec2<f32>(halo * 1.5), vec2<f32>(1e-5)),

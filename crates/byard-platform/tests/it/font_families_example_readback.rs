@@ -1,5 +1,5 @@
-//! The shipped RFC-0034 example, rendered through the real interpreter from
-//! the real `.byd` on disk.
+//! The families of the `text` example (RFC-0034), rendered through the real
+//! interpreter from the real `.byd` on disk.
 //!
 //! `byard check` proves the example parses and that its manifest names font
 //! files that exist; the compiler suite proves `font:` resolves. Neither of
@@ -24,8 +24,29 @@ use std::sync::Arc;
 const W: u32 = 620;
 const H: u32 = 720;
 
+/// The kit's own family, by the name its file gives it: that of its lightest cut, where
+/// its axis starts.
+const MONA_SANS: &str = "Mona Sans ExtraLight";
+
+/// The weight axis moves inside one family, all the way to the frame.
 #[test]
-fn the_shipped_example_renders_two_families_through_the_interpreter() {
+fn the_shipped_example_spans_the_weight_axis() {
+    let (mut interp, tree) = crate::example::start("text", "Axes");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    interp.tick();
+    let mut frame = RenderFrame::new();
+    interp.render(&tree, &mut frame, W as f32, H as f32);
+    let shown = |weight: u16| {
+        let mut texts = frame.texts().iter();
+        texts.any(|t| t.weight == weight && t.family.as_deref() == Some(MONA_SANS))
+    };
+    for weight in [200, 400, 600, 800] {
+        assert!(shown(weight), "no line is drawn at {weight}");
+    }
+}
+
+#[test]
+fn the_shipped_example_renders_its_families_through_the_interpreter() {
     let Some((device, queue, _turn)) = byard_test_gpu::device(byard_core::engine::device_limits)
     else {
         return;
@@ -33,13 +54,13 @@ fn the_shipped_example_renders_two_families_through_the_interpreter() {
 
     // The example's own manifest: its two declared families and the type
     // tokens that name them, over the kit's theme.
-    let (mut interp, tree) = crate::example::start("font_families");
+    let (mut interp, tree) = crate::example::start("text", "Families");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     interp.tick();
     let mut frame = RenderFrame::new();
     frame.request_full_redraw();
     interp.render(&tree, &mut frame, W as f32, H as f32);
-    // Every line landed in a declared family, and both families are on the
+    // Every line landed in a declared family, and each of them is on the
     // screen. A screen where one of them silently went missing is exactly the
     // failure an example with no test cannot report.
     let families: Vec<&str> = frame
@@ -47,32 +68,16 @@ fn the_shipped_example_renders_two_families_through_the_interpreter() {
         .iter()
         .map(|t| t.family.as_deref().unwrap_or("<system>"))
         .collect();
-    assert!(
-        families.contains(&"Space Grotesk"),
-        "no line reached the display face: {families:?}"
-    );
-    assert!(
-        families.contains(&"Manrope"),
-        "no line reached the body face: {families:?}"
-    );
+    for declared in ["Space Grotesk", "Manrope", MONA_SANS] {
+        assert!(
+            families.contains(&declared),
+            "no line reached {declared}: {families:?}"
+        );
+    }
     assert!(
         !families.contains(&"<system>"),
         "a line fell through to the system font: {families:?}"
     );
-    // And the weight axis still moves inside one family, which is the block
-    // the example asks a reader to look at.
-    let display_weights: Vec<u16> = frame
-        .texts()
-        .iter()
-        .filter(|t| t.family.as_deref() == Some("Space Grotesk"))
-        .map(|t| t.weight)
-        .collect();
-    for w in [300, 400, 700] {
-        assert!(
-            display_weights.contains(&w),
-            "the display column must span the axis, got {display_weights:?}"
-        );
-    }
 
     let mut enc = pollster::block_on(EncoderSubsystem::init(
         Arc::clone(&device),

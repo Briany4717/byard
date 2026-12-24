@@ -7,6 +7,30 @@ use super::*;
 
 // ── RFC-0018: Grid ────────────────────────────────────────────────────
 
+/// A child that is a view reads its `col_span` with the view's own parameters,
+/// also when it holds a grid with places of its own.
+#[test]
+fn a_grid_childs_place_is_read_in_the_scope_it_was_made_in() {
+    let width = |call: &str| {
+        let parsed = parse(&format!(
+            "View Main() {{ Grid #[columns: \"1fr 1fr\", width: 200, height: 100] {{ {call} }} }}\n\
+             View Card(wide: Bool) {{\n Box #[bg: 0xFF0000, col_span: wide ? 2 : 1] {{\n \
+             Grid #[columns: \"1fr 1fr\"] {{ Box #[height: 4] }} }}\n}}"
+        ));
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let mut interp = Interpreter::new();
+        interp.load_views(&parsed.views);
+        let tree = interp.lower_view(&parsed.views[0], &["Main", "Card"]);
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 200.0, 100.0);
+        frame.instances()[0].rect[2]
+    };
+    assert!((width("Card(wide: true)") - 200.0).abs() < 0.5);
+    assert!((width("Card(wide: false)") - 100.0).abs() < 0.5);
+}
+
 #[test]
 fn grid_auto_places_children_into_columns() {
     // Two 1fr columns in a 200px-wide grid → 100px each; two auto-flowed
@@ -466,6 +490,25 @@ fn a_spacer_absorbs_the_free_space_of_its_row() {
         "the second is pushed to the far end, got {}",
         x_of(false)
     );
+}
+
+/// A share of the free space need not be whole: a bar that fills by a fraction is
+/// two boxes that grow by it and by the rest.
+#[test]
+fn a_box_takes_a_fraction_of_the_free_space() {
+    let (mut interp, tree) = lower_named(
+        "View V() {
+            Row #[width: 200, height: 10] {
+                Box #[grow: 0.25, basis: 0, height: 10, bg: 0xFF0000]
+                Box #[grow: 0.75, basis: 0, height: 10, bg: 0x0000FF]
+            }
+        }",
+        "V",
+    );
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 200.0, 100.0);
+    let widths: Vec<f32> = frame.instances().iter().map(|b| b.rect[2]).collect();
+    assert_eq!(widths, [50.0, 150.0]);
 }
 
 #[test]

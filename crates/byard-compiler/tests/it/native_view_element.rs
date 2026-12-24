@@ -220,6 +220,29 @@ fn a_view_is_laid_out_and_drawn_where_the_element_sits() {
     );
 }
 
+/// Written with no size, or with one of the two, a view has the room there is on the
+/// other axis: over the rest of a `ZStack`, and in a column that centres what it holds.
+#[test]
+fn a_view_with_no_size_fills_the_room_it_has() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let size = |source: &str| {
+        let (interp, _, _) = run(source);
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        let [_, _, width, height] = seen().rect;
+        [width, height]
+    };
+    assert_eq!(
+        size("View Main() { ZStack #[width: 200, height: 90] { TestChart #[bar: 1] } }"),
+        [200.0, 90.0]
+    );
+    assert_eq!(
+        size("View Main() { Column #[align: center] { TestChart #[bar: 1, height: 40] } }"),
+        [400.0, 40.0]
+    );
+}
+
 #[test]
 fn an_unknown_prop_is_a_compile_error_with_a_span_like_an_intrinsics() {
     let _serial = SERIAL

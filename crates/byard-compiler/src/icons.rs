@@ -81,6 +81,11 @@ pub fn dynamic_icon_texts(members: &[Member], icons: &[String], out: &mut Vec<Sp
                     dynamic_icon_texts(e, icons, out);
                 }
             }
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    dynamic_icon_texts(&arm.body, icons, out);
+                }
+            }
             _ => {}
         }
     }

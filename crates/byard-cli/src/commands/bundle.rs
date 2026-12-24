@@ -371,16 +371,9 @@ fn write_bundle(
     if layout == Layout::App {
         let resources = root.join("Contents/Resources");
         std::fs::create_dir_all(&resources).map_err(|e| io(&resources, &e))?;
-        let icon_file = match &manifest.icon {
-            Some(icon) => {
-                let icns = icns_from(icon)?;
-                let path = resources.join("icon.icns");
-                std::fs::write(&path, icns).map_err(|e| io(&path, &e))?;
-                Some("icon.icns")
-            }
-            None => None,
-        };
-        let plist = info_plist(naming, &exe.to_string_lossy(), icon_file, &manifest.bundle);
+        let icns = icns_from(&square_icon(manifest.icon.as_deref())?)?;
+        write_file(&resources.join("icon.icns"), icns)?;
+        let plist = info_plist(naming, &exe.to_string_lossy(), &manifest.bundle);
         let path = root.join("Contents/Info.plist");
         std::fs::write(&path, plist).map_err(|e| io(&path, &e))?;
     }
@@ -417,16 +410,15 @@ fn write_linux_entries(
     root: &Path,
 ) -> Result<(), String> {
     let share = root.join("share");
-    let desktop = desktop_entry(naming, &manifest.bundle, exe, manifest.icon.is_some());
+    let desktop = desktop_entry(naming, &manifest.bundle, exe);
     write_file(
         &share
             .join("applications")
             .join(format!("{}.desktop", naming.id)),
         desktop,
     )?;
-    if let Some(icon) = &manifest.icon {
-        write_hicolor_icons(icon, &share, &naming.id)?;
-    }
+    let icon = square_icon(manifest.icon.as_deref())?;
+    write_hicolor_icons(&icon, &share, &naming.id)?;
     write_file(
         &share
             .join("metainfo")
@@ -565,7 +557,7 @@ fn exec_argument(arg: &str) -> String {
 /// An app that handles URLs or files takes `%u` and lists what it handles in
 /// `MimeType`, which is what makes a desktop offer it for a link or a
 /// double-clicked file (RFC-0073 §6).
-fn desktop_entry(naming: &Naming, bundle: &BundleConfig, exe: &str, icon: bool) -> String {
+fn desktop_entry(naming: &Naming, bundle: &BundleConfig, exe: &str) -> String {
     let categories = if bundle.categories.is_empty() {
         "Utility;".to_string()
     } else {
@@ -585,9 +577,7 @@ fn desktop_entry(naming: &Naming, bundle: &BundleConfig, exe: &str, icon: bool) 
     } else {
         let _ = writeln!(out, "Exec={exec}");
     }
-    if icon {
-        let _ = writeln!(out, "Icon={}", naming.id);
-    }
+    let _ = writeln!(out, "Icon={}", naming.id);
     let _ = writeln!(out, "Terminal=false");
     let _ = writeln!(out, "Categories={categories}");
     let _ = writeln!(out, "StartupWMClass={}", naming.id);
@@ -903,8 +893,11 @@ const ICNS_SIZES: [(u32, &[u8; 4]); 10] = [
     (1024, b"ic10"),
 ];
 
-/// The project's icon, read, and square (as an icon is).
-fn square_icon(icon: &Path) -> Result<image::DynamicImage, String> {
+/// The project's icon, read, and square (as an icon is), or Byard's when it has none.
+fn square_icon(icon: Option<&Path>) -> Result<image::DynamicImage, String> {
+    let Some(icon) = icon else {
+        return image::load_from_memory(byard_project::icon::BUNDLE).map_err(|e| e.to_string());
+    };
     let picture = image::open(icon).map_err(|e| format!("{}: {e}", icon.display()))?;
     let (w, h) = (picture.width(), picture.height());
     if w != h {
@@ -933,17 +926,16 @@ fn png_at(picture: &image::DynamicImage, size: u32) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// A macOS icon file from the project's icon: the picture at every size up
-/// to its own, so none is scaled up past what it holds.
-fn icns_from(icon: &Path) -> Result<Vec<u8>, String> {
-    let picture = square_icon(icon)?;
+/// A macOS icon file from the app's icon: the picture at every size up to its own, so
+/// none is scaled up past what it holds.
+fn icns_from(picture: &image::DynamicImage) -> Result<Vec<u8>, String> {
     let w = picture.width();
     let mut chunks = Vec::new();
     for (size, kind) in ICNS_SIZES {
         if size > w.max(16) {
             break;
         }
-        chunks.push((kind, png_at(&picture, size)?));
+        chunks.push((kind, png_at(picture, size)?));
     }
     Ok(icns(&chunks))
 }
@@ -953,15 +945,18 @@ const HICOLOR_SIZES: [u32; 7] = [16, 32, 48, 64, 128, 256, 512];
 
 /// Writes the icon under `share/icons/hicolor/NxN/apps/<id>.png` at each of
 /// the [`HICOLOR_SIZES`] up to the picture's own (and never fewer than 16).
-fn write_hicolor_icons(icon: &Path, share: &Path, id: &str) -> Result<(), String> {
-    let picture = square_icon(icon)?;
+fn write_hicolor_icons(
+    picture: &image::DynamicImage,
+    share: &Path,
+    id: &str,
+) -> Result<(), String> {
     let largest = picture.width().max(16);
     for size in HICOLOR_SIZES.into_iter().take_while(|&s| s <= largest) {
         let path = share
             .join("icons/hicolor")
             .join(format!("{size}x{size}/apps"))
             .join(format!("{id}.png"));
-        write_file(&path, png_at(&picture, size)?)?;
+        write_file(&path, png_at(picture, size)?)?;
     }
     Ok(())
 }
@@ -989,21 +984,19 @@ fn xml_escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn info_plist(naming: &Naming, exe: &str, icon: Option<&str>, bundle: &BundleConfig) -> String {
+fn info_plist(naming: &Naming, exe: &str, bundle: &BundleConfig) -> String {
     let escape = xml_escape;
-    let mut keys = vec![
+    let keys = [
         ("CFBundleName", escape(&naming.name)),
         ("CFBundleDisplayName", escape(&naming.name)),
         ("CFBundleIdentifier", escape(&naming.id)),
         ("CFBundleVersion", escape(&naming.version)),
         ("CFBundleShortVersionString", escape(&naming.version)),
         ("CFBundleExecutable", escape(exe)),
+        ("CFBundleIconFile", "icon.icns".to_string()),
         ("CFBundlePackageType", "APPL".to_string()),
         ("CFBundleInfoDictionaryVersion", "6.0".to_string()),
     ];
-    if let Some(icon) = icon {
-        keys.push(("CFBundleIconFile", escape(icon)));
-    }
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -1299,7 +1292,7 @@ mod tests {
             id: "com.example.tj".to_string(),
             version: "2.0.1".to_string(),
         };
-        let plist = info_plist(&naming, "tj", Some("icon.icns"), &BundleConfig::default());
+        let plist = info_plist(&naming, "tj", &BundleConfig::default());
         assert!(
             plist.contains("<string>Tom &amp; Jerry</string>"),
             "{plist}"
@@ -1309,9 +1302,6 @@ mod tests {
         );
         assert!(plist.contains("<key>CFBundleExecutable</key>\n    <string>tj</string>"));
         assert!(plist.contains("<key>CFBundleIconFile</key>"));
-        assert!(
-            !info_plist(&naming, "tj", None, &BundleConfig::default()).contains("CFBundleIconFile")
-        );
     }
 
     fn handling_bundle() -> BundleConfig {
@@ -1341,7 +1331,7 @@ mod tests {
     #[test]
     fn the_plist_declares_the_schemes_file_types_and_browser_rank() {
         let naming = naming_of("com.example.tj");
-        let plist = info_plist(&naming, "tj", None, &handling_bundle());
+        let plist = info_plist(&naming, "tj", &handling_bundle());
         for expected in [
             "<key>CFBundleURLTypes</key>",
             "<string>myapp</string>",
@@ -1359,9 +1349,7 @@ mod tests {
         ] {
             assert!(plist.contains(expected), "{expected} missing:\n{plist}");
         }
-        assert!(
-            !info_plist(&naming, "tj", None, &BundleConfig::default()).contains("CFBundleURLTypes")
-        );
+        assert!(!info_plist(&naming, "tj", &BundleConfig::default()).contains("CFBundleURLTypes"));
     }
 
     fn naming_of(id: &str) -> Naming {
@@ -1379,7 +1367,7 @@ mod tests {
             categories: vec!["Game".to_string(), "Simulation".to_string()],
             ..BundleConfig::default()
         };
-        let entry = desktop_entry(&naming_of("com.example.tj"), &bundle, "tj", true);
+        let entry = desktop_entry(&naming_of("com.example.tj"), &bundle, "tj");
         for line in [
             "Name=Tom & Jerry",
             "Comment=Cat\\nand mouse",
@@ -1390,33 +1378,22 @@ mod tests {
         ] {
             assert!(entry.lines().any(|l| l == line), "{line}: {entry}");
         }
-        // No icon, no `Icon`; no categories, `Utility`; no summary, no comment.
-        let bare = desktop_entry(&naming_of("a.b"), &BundleConfig::default(), "tj", false);
-        assert!(!bare.contains("Icon="), "{bare}");
+        // No categories, `Utility`; no summary, no comment.
+        let bare = desktop_entry(&naming_of("a.b"), &BundleConfig::default(), "tj");
         assert!(!bare.contains("Comment="), "{bare}");
         assert!(bare.contains("Categories=Utility;\n"), "{bare}");
     }
 
     #[test]
     fn a_desktop_entry_that_handles_links_and_files_takes_urls_and_names_them() {
-        let entry = desktop_entry(
-            &naming_of("com.example.tj"),
-            &handling_bundle(),
-            "tj",
-            false,
-        );
+        let entry = desktop_entry(&naming_of("com.example.tj"), &handling_bundle(), "tj");
         for line in [
             "Exec=tj %u",
             "MimeType=x-scheme-handler/myapp;x-scheme-handler/http;x-scheme-handler/https;text/html;",
         ] {
             assert!(entry.lines().any(|l| l == line), "{line}: {entry}");
         }
-        let plain = desktop_entry(
-            &naming_of("com.example.tj"),
-            &BundleConfig::default(),
-            "tj",
-            false,
-        );
+        let plain = desktop_entry(&naming_of("com.example.tj"), &BundleConfig::default(), "tj");
         assert!(plain.lines().any(|l| l == "Exec=tj"), "{plain}");
         assert!(!plain.contains("MimeType"), "{plain}");
     }

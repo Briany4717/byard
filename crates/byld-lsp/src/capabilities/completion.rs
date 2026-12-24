@@ -97,6 +97,14 @@ const STYLE_PROPS: &[(&str, &str)] = &[
         "Bool (the edge answers the pointer, focus and a press, RFC-0085)",
     ),
     (
+        "aurora",
+        "Bool (a field of light falls from the top while something works, RFC-0085)",
+    ),
+    (
+        "aurora_light",
+        "Int (which of the five lights the aurora starts at, 1..5, RFC-0085)",
+    ),
+    (
         "blur",
         "Float (backdrop blur radius in px, max 40, RFC-0023)",
     ),
@@ -442,7 +450,7 @@ fn preview_completion(doc: &Document, offset: usize) -> Option<Vec<CompletionIte
         [
             (
                 "size",
-                "(width, height): logical pixels, 440 x 880 when unsaid",
+                "(width, height): logical pixels, 1280 x 720 when unsaid",
             ),
             ("scheme", "light | dark: the manifest's when unsaid"),
         ]

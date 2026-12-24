@@ -13,10 +13,10 @@ use super::Interpreter;
 use super::layout::collect_pools;
 use super::props::spacing_value;
 use crate::diagnostics::Span;
-use crate::interp::env::Value;
+use crate::interp::env::{SignalId, Value};
 use crate::parser::ast::Expr;
 use crate::symbol::Symbol;
-use byard_core::frame::RepeatMode;
+use byard_core::frame::{MAX_STOPS, RepeatMode, Stops};
 
 /// Settling thresholds for the CPU-sampled animation path (RFC-0010).
 ///
@@ -397,16 +397,25 @@ pub(super) fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
-/// How many colour stops a gradient tuple writes: `from` and `to`, and `mid`
-/// when it has one (`mid_pos` is a position, not a stop). RFC-0057 §3.
+/// How many colour stops a gradient tuple writes: the colours of `stops`, or
+/// `from` and `to`, and `mid` when it has one (`mid_pos` is a position, not a
+/// stop). RFC-0057 §3. Zero for a list that is not written out, whose length
+/// only the running program knows.
 pub(crate) fn gradient_stop_count(leaf: &Expr) -> u8 {
     let Expr::Tuple(args, _) = leaf else {
         return 2;
     };
-    let has_mid = args
-        .iter()
-        .any(|a| a.name.as_ref().is_some_and(|n| n.as_str() == "mid"));
-    if has_mid { 3 } else { 2 }
+    let field = |name: &str| {
+        args.iter()
+            .find(|a| a.name.as_ref().is_some_and(|n| n.as_str() == name))
+    };
+    if let Some(list) = field("stops") {
+        return match &list.value {
+            Expr::Array(items, _) => u8::try_from(items.len()).unwrap_or(u8::MAX),
+            _ => 0,
+        };
+    }
+    if field("mid").is_some() { 3 } else { 2 }
 }
 
 /// Blends two shadow lists at progress `t` (RFC-0059): geometry as numbers, the
@@ -459,10 +468,12 @@ fn blend_gradients(
             lerp(a.center[1], b.center[1]),
         ],
         radius: lerp(a.radius, b.radius),
-        from: mix_linear_rgba(a.from, b.from, t),
-        mid: mix_linear_rgba(a.mid, b.mid, t),
-        to: mix_linear_rgba(a.to, b.to, t),
-        mid_pos: lerp(a.mid_pos, b.mid_pos),
+        stops: Stops::new(&std::array::from_fn::<_, MAX_STOPS, _>(|i| {
+            (
+                mix_linear_rgba(a.stops.color(i), b.stops.color(i), t),
+                lerp(a.stops.place(i), b.stops.place(i)),
+            )
+        })),
         offset: a.offset,
     }
 }
@@ -538,6 +549,10 @@ impl Interpreter {
         // endpoints are two *colours*, so the channels are driven together off
         // one shared phase rather than each settling on its own.
         if !spec.is_plain() {
+            // A colour that comes and goes is motion too; one fade is not.
+            if self.reduced_motion {
+                return target_int;
+            }
             return self.eval_looped_color(target_int, &spec, key);
         }
         let target_ch = color_channels(target_int);
@@ -636,6 +651,13 @@ impl Interpreter {
         } else {
             blend_gradients(&record.from, &record.to, record.progress.sample(now))
         };
+        if self.reduced_motion {
+            // The colours fade; where they are does not travel.
+            shown = byard_core::frame::Gradient {
+                stops: shown.stops,
+                ..record.to
+            };
+        }
         shown.offset = offset;
         if !settled {
             self.note_active();
@@ -769,7 +791,8 @@ impl Interpreter {
         // No advancing clock (a host that never calls `set_now_ms`, e.g. a
         // non-animating test path): resolve straight to the target so an
         // animation can never latch `has_active_animations` on `t = 0` forever.
-        if !self.clock_set {
+        // The same for a person who asked for less motion.
+        if !self.moves() {
             return target_value;
         }
         let Ok(spec) = crate::interp::anim::resolve_motion_in(anim, Some(&self.theme)) else {
@@ -899,7 +922,7 @@ impl Interpreter {
     /// clock, or a curve the checker already rejected, the target is returned
     /// as is.
     pub(super) fn animate_quad(&mut self, target: [f32; 4], anim: &Expr, span: Span) -> [f32; 4] {
-        if !self.clock_set {
+        if !self.moves() {
             return target;
         }
         let Ok(spec) = crate::interp::anim::resolve_motion_in(anim, Some(&self.theme)) else {
@@ -1144,6 +1167,22 @@ impl Interpreter {
                 t: 0.0,
             });
         }
+        // With less motion a sequence that ends has ended, and one that does not
+        // rests where it starts.
+        if self.reduced_motion {
+            let phase = loop_phase(track.duration_ms, u32::MAX, track.repeat, track.reverse);
+            let at_start = !phase.finished || phase.t_secs <= 0.0;
+            let step = if at_start {
+                track.steps.first()?
+            } else {
+                track.steps.last()?
+            };
+            return Some(KeyframeBlend {
+                lo: step.value,
+                hi: step.value,
+                t: 0.0,
+            });
+        }
         let delay_ms = self.eval_delay(&track.delay);
         // A keyframe track has no endpoints to retarget: its steps *are* the
         // values, so a reactive step just re-blends where the sequence already
@@ -1238,7 +1277,7 @@ impl Interpreter {
     /// (it resumes mid-flight under whatever takes its place) or drop a live
     /// sibling's (it restarts for no reason the author can see).
     pub(super) fn drop_slot_state(&mut self, pool: usize, from: usize, to: usize) {
-        let mut dead: Vec<u32> = Vec::new();
+        let mut dead: Vec<SignalId> = Vec::new();
         let mut queue: Vec<(usize, usize, usize)> = vec![(pool, from, to)];
         while let Some((p, lo, hi)) = queue.pop() {
             let Some(entry) = self.for_pools.get(p) else {
@@ -1246,7 +1285,7 @@ impl Interpreter {
             };
             let hi = hi.min(entry.bodies.len()).min(entry.item_slots.len());
             for i in lo..hi {
-                dead.push(entry.item_slots[i].0);
+                dead.push(entry.item_slots[i]);
                 // Descend into the row's own nested pools, whole: every one of
                 // their rows is going away with it.
                 let mut nested = Vec::new();
@@ -1260,13 +1299,18 @@ impl Interpreter {
         if dead.is_empty() {
             return;
         }
+        self.forget_rows(&dead);
         // The rows are gone, but their element signals stay in the pool for the
         // next occupant of the index. What they hold goes once the rows' `on
         // unmount` has read it.
-        self.retired
-            .items
-            .extend(dead.iter().map(|&slot| crate::interp::env::SignalId(slot)));
-        let dead: std::collections::HashSet<u32> = dead.into_iter().collect();
+        self.retired.items.append(&mut dead);
+    }
+
+    /// Forgets the calls and the animations of the rows whose element signals
+    /// are `dead`: both are kept by the slot of that signal, which the next row
+    /// may have.
+    pub(super) fn forget_rows(&mut self, dead: &[SignalId]) {
+        let dead: std::collections::HashSet<u32> = dead.iter().map(|sig| sig.index).collect();
         self.cancel_for_slots(&dead);
         self.animations.retain(|k, _| !dead.contains(&k.slot));
         self.color_animations.retain(|k, _| !dead.contains(&k.slot));

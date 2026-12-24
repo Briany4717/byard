@@ -33,6 +33,7 @@ pub struct Shot {
     /// The gestures, in order: each step is one frame's input.
     gestures: Vec<Vec<InputEvent>>,
     system_dark: Option<bool>,
+    reduced_motion: bool,
     trace: Option<std::path::PathBuf>,
     access: Option<std::path::PathBuf>,
     wall_clock: Option<String>,
@@ -54,6 +55,7 @@ impl Shot {
             run_ms,
             gestures: Vec::new(),
             system_dark: None,
+            reduced_motion: false,
             trace: None,
             access: None,
             wall_clock: None,
@@ -183,6 +185,14 @@ impl Shot {
     #[must_use]
     pub const fn system_dark(mut self, dark: bool) -> Self {
         self.system_dark = Some(dark);
+        self
+    }
+
+    /// Takes the picture as for a person who asked the system for less motion
+    /// (`window.reduced_motion`): what would travel is already there.
+    #[must_use]
+    pub const fn reduced_motion(mut self) -> Self {
+        self.reduced_motion = true;
         self
     }
 
@@ -321,6 +331,7 @@ impl App {
         if let Some(dark) = plan.system_dark {
             interp.set_system_dark(dark);
         }
+        interp.set_reduced_motion(plan.reduced_motion);
         let mut trace = plan
             .trace
             .as_deref()
@@ -407,15 +418,8 @@ impl App {
             settled = u32::from(rests(&interp) && !news) * (settled + 1);
             now += 16;
             if settled >= 2 && !whole && !is_busy(&interp) {
-                // Nothing outside is awaited either: the frames up to the next
-                // gesture, or to the end, would draw what this one did.
-                while gestures.as_slice().first().is_some_and(Vec::is_empty) {
-                    gestures.next();
-                    now += 16;
-                }
-                if gestures.len() == 0 {
-                    now += plan.run_ms.saturating_sub(now).div_ceil(16) * 16;
-                }
+                // Nothing outside is awaited either.
+                now = next_change(&mut gestures, plan.run_ms, now);
             } else {
                 std::thread::sleep(STEP.saturating_sub(started.elapsed()));
             }
@@ -548,6 +552,23 @@ fn is_busy(interp: &Interpreter) -> bool {
         || interp.outstanding_continuations() > 0
         || interp.outstanding_native_requests() > 0
         || interp.has_pending_virtual_timers()
+}
+
+/// When the next frame that can differ from the last is, for a program at rest: at the
+/// next step of `gestures` with something in it, or else at the end.
+fn next_change(
+    gestures: &mut std::slice::Iter<'_, Vec<InputEvent>>,
+    run_ms: u32,
+    mut now: u32,
+) -> u32 {
+    while gestures.as_slice().first().is_some_and(Vec::is_empty) {
+        gestures.next();
+        now += 16;
+    }
+    if gestures.len() == 0 {
+        now += run_ms.saturating_sub(now).div_ceil(16) * 16;
+    }
+    now
 }
 
 /// The offscreen texture a shot is drawn into, and the encoder that draws it.

@@ -39,6 +39,45 @@ fn strs(items: &[&str]) -> Value {
     Value::List(items.iter().map(|s| Value::Str((*s).to_string())).collect())
 }
 
+/// Only what has state is lowered again when it comes back, and the functions it
+/// had go with it: their entries are used again.
+#[test]
+fn a_branch_with_no_state_is_kept_and_one_with_state_gives_all_back() {
+    let run = |view: &str| {
+        let (mut interp, tree) = lower_named(
+            &format!(
+                "{view}\nView App() {{ var on = true Column {{ when on {{ Card(done: {{ on = on }}) }} }} }}"
+            ),
+            "App",
+        );
+        interp.tick();
+        let mut functions = 0;
+        for n in 0..40 {
+            set(&mut interp, "on", Value::Bool(false));
+            assert_eq!(render(&mut interp, &tree), [] as [String; 0]);
+            let kept = interp.when_pools[0].then.is_some();
+            set(&mut interp, "on", Value::Bool(true));
+            assert_eq!(render(&mut interp, &tree), ["a card"]);
+            if n == 10 {
+                functions = interp.fn_table.len();
+            } else if n > 10 {
+                assert_eq!(interp.fn_table.len(), functions);
+            }
+            if n == 39 {
+                return kept;
+            }
+        }
+        false
+    };
+    assert!(run(
+        "View Card(done: Fn()) { Text(\"a card\") #[tap => done()] }"
+    ));
+    assert!(!run(
+        "View Card(done: Fn()) { var n = 0 let more = () => { n += 1 } \
+         Text(\"a card\") #[tap => { more() done() }] }"
+    ));
+}
+
 /// A home screen and a detail screen that opens a scope of every kind a route
 /// can: a `let`, an argument memo, a `when` and a `for` with their branches and
 /// rows, and a lifecycle effect.
@@ -65,6 +104,42 @@ View App() {
     }
 }
 "#;
+
+/// What a branch shows when it appears is decided by its conditions, which are
+/// new too: the other branch of a `when` in it is never lowered, and its
+/// `on mount` never runs.
+#[test]
+fn a_branch_that_appears_goes_straight_to_the_right_one_inside() {
+    let (mut interp, tree) = lower_named(
+        "View App() {
+    var open = false
+    var kind = 2
+    var wrongs = 0
+    Column {
+        when open {
+            when kind == 1 { Text(\"one\") } else when kind == 2 { Text(\"two\") } else {
+                on mount => { wrongs += 1 }
+                Text(\"wrong\")
+            }
+        }
+    }
+}",
+        "App",
+    );
+    interp.tick();
+    render(&mut interp, &tree);
+    set(&mut interp, "open", Value::Bool(true));
+    assert_eq!(render(&mut interp, &tree), ["two"]);
+    assert_eq!(get(&interp, "wrongs"), Value::Int(0));
+    assert!(
+        interp
+            .when_pools
+            .iter()
+            .skip(1)
+            .all(|p| p.els.is_none() || p.then.is_none()),
+        "one branch of each was lowered"
+    );
+}
 
 fn app() -> (Interpreter, Vec<RenderNode>) {
     let (mut interp, tree) = lower_named(APP, "App");

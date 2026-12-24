@@ -71,28 +71,11 @@ pub(super) fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, 
 impl<'a> Lower<'a> {
     /// A numeric property as an `f32` expression, converted like the
     /// interpreter converts an integer or float length.
-    pub(super) fn length(
-        &mut self,
-        attr: &'a Attr,
-        env: &Bindings<'a>,
-        integer_only: bool,
-    ) -> Result<String, Failure> {
+    pub(super) fn length(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
         let expr = prop(attr)?;
         let value = self.expressions.compile_in(expr, &env.values, None)?;
-        let ok = match value.kind {
-            Kind::Int => true,
-            Kind::Float => !integer_only,
-            _ => false,
-        };
-        if value.optional || !ok {
-            return Err((
-                attr.span,
-                if integer_only {
-                    "expected an integer property"
-                } else {
-                    "expected a numeric property"
-                },
-            ));
+        if value.optional || !matches!(value.kind, Kind::Int | Kind::Float) {
+            return Err((attr.span, "expected a numeric property"));
         }
         Ok(format!("({}) as f32", self.expressions.code(value)))
     }
@@ -137,7 +120,7 @@ impl<'a> Lower<'a> {
                 if !matches!(role, Role::Container(_)) {
                     return Err(unsupported);
                 }
-                let value = self.length(attr, env, false)?;
+                let value = self.length(attr, env)?;
                 let step = if mask == [true; 4] {
                     format!("s = [{value}; 4];")
                 } else {
@@ -155,29 +138,24 @@ impl<'a> Lower<'a> {
             }
             match (name, role) {
                 ("width", _) => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut fields, "width", format!("Some({value})"));
                 }
                 ("height", _) => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut fields, "height", format!("Some({value})"));
                 }
                 ("gap", Role::Container(_)) => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut fields, "gap", format!("Some({value})"));
                 }
-                ("grow", Role::Container(_)) => {
-                    let value = self.length(attr, env, true)?;
-                    put(&mut fields, "grow", value);
-                    has[0] = true;
-                }
-                ("grow", Role::Spacer) => {
-                    let value = self.length(attr, env, false)?;
+                ("grow", Role::Container(_) | Role::Spacer) => {
+                    let value = self.length(attr, env)?;
                     put(&mut fields, "grow", value);
                     has[0] = true;
                 }
                 ("basis", Role::Container(_) | Role::Spacer) => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut fields, "basis", format!("Some({value})"));
                     has[1] = true;
                 }
@@ -220,7 +198,7 @@ impl<'a> Lower<'a> {
                     put(&mut fields, "bg", format!("Some({value})"));
                 }
                 ("radius", Role::Container(_)) => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut fields, "radius", format!("[{value}; 4]"));
                 }
                 ("color", Role::Text | Role::Button) => {
@@ -228,7 +206,7 @@ impl<'a> Lower<'a> {
                     put(&mut fields, "color", format!("Some({value})"));
                 }
                 ("size", Role::Text | Role::Button) => {
-                    let value = self.length(attr, env, false)?;
+                    let value = self.length(attr, env)?;
                     put(&mut fields, "size", format!("Some({value})"));
                 }
                 _ => return Err(unsupported),

@@ -61,6 +61,7 @@ struct VertexOutput {
 const QUAD_PADDING: f32 = 2.0;
 const LOOK_CLEAR: f32 = 1.0;
 const LOOK_GATHERED: f32 = 2.0;
+const LOOK_AURORA: f32 = 3.0;
 
 fn apply_transform(
     world: vec2<f32>,
@@ -262,6 +263,43 @@ fn clear_glass(in: VertexOutput, d: f32, n: vec2<f32>, inside: f32) -> vec4<f32>
     return glass * inside + air * (1.0 - inside);
 }
 
+/// The aurora: a soft field that falls from the top of the piece. At two fifths
+/// of its height a fifth of it is left, at three fifths nothing. Its lower edge
+/// drifts, and its colour crosses on the diagonal, mixed in `OKLab`.
+///
+/// `gather` is the colour it is at and its seconds, the light's alpha how much
+/// of it is up.
+fn aurora(in: VertexOutput) -> vec4<f32> {
+    let p = in.local_pos / (in.half_size * 2.0) + vec2<f32>(0.5);
+    let time = in.gather.y;
+    let power = in.color.a;
+    let dark = in.hand.w;
+    let wide = min(in.half_size.x / max(in.half_size.y, 1e-3), 2.6);
+    let x = p.x * wide;
+    let fall = 0.34 * (1.0
+        + 0.13 * sin(x * 3.3 + time * 0.55)
+        + 0.08 * sin(x * 6.1 - time * 0.41 + 1.3)
+        + 0.04 * sin(x * 10.7 + time * 0.3));
+    var a = exp(-pow(max(p.y, 0.0) / fall, 1.6));
+    let side = min(p.x, 1.0 - p.x) * wide;
+    a *= mix(1.0, smoothstep(-0.12, 0.34, side), smoothstep(0.0, 0.5, p.y) * 0.8 + 0.2);
+    a *= 1.0 - 0.1 * sin(x * 2.1 - time * 0.6) * sin(x * 1.3 + time * 0.35);
+    // It goes up from the top edge and out the same way.
+    a *= power * smoothstep(0.0, 1.0, power + 1.0 - p.y * (1.0 - power) * 2.0);
+
+    let hue = in.gather.x + (p.x - 0.5) * 0.62 - p.y * 0.7 + 0.16 * sin(x * 2.7 + time * 0.5);
+    let turn = fract(hue / 5.0) * 5.0;
+    let i = u32(turn);
+    let f = smoothstep(0.0, 1.0, fract(turn));
+    let c = from_lab(mix(to_lab(hand_color(in, i)), to_lab(hand_color(in, i + 1u)), f));
+
+    // A field this soft shows its steps without a little noise.
+    let noise = fract(sin(dot(in.position.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5;
+    a = clamp(a * mix(0.72, 0.8, dark) + noise / 200.0 * step(0.003, a), 0.0, 1.0);
+    let veil = a * mix(1.0, 0.86, dark);
+    return vec4<f32>(min(c * a, vec3<f32>(veil)), veil);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.local_pos;
@@ -273,7 +311,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let look = in.held.x;
     var c = vec4<f32>(0.0);
 
-    if (look == LOOK_CLEAR) {
+    if (look == LOOK_AURORA) {
+        c = aurora(in) * inside;
+    } else if (look == LOOK_CLEAR) {
         c = clear_glass(in, d, o.yz, inside);
     } else if (in.color.a > 0.0) {
         let band = inside * smoothstep(-in.held.y - 0.5 * soft, -in.held.y + 0.5 * soft, d);

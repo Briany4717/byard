@@ -59,7 +59,7 @@ fn each_way_of_writing_an_axis_moves_it() {
 }
 
 #[test]
-fn an_axis_written_alone_is_the_only_one_that_moves() {
+fn an_axis_written_alone_is_the_one_its_var_follows() {
     assert_eq!(wheeled("offset: (y: y)"), (0.0, 80.0));
     assert_eq!(wheeled("offset: (x: x)"), (40.0, 0.0));
     assert_eq!(wheeled("offset.y: y"), (0.0, 80.0));

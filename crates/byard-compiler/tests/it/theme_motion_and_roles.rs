@@ -517,7 +517,7 @@ fn a_gradient_moves_with_a_motion_token_as_with_its_literal() {
         app.interp.tick();
         let mut frame = RenderFrame::new();
         app.interp.render(&app.tree, &mut frame, 400.0, 300.0);
-        frame.decorated()[0].gradient.expect("a gradient").from[0]
+        frame.decorated()[0].gradient.unwrap().stops.color(0)[0]
     };
     let _ = red_at(&mut app, 0);
     let sig = app.interp.var_signal(&Symbol::intern("on")).unwrap();

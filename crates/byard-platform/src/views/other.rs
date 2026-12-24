@@ -5,9 +5,9 @@
 //! and the byld element still lays out and draws its placeholder, so a program
 //! using one runs rather than stopping on a host that cannot embed it.
 //!
-//! The same is true of a promoted overlay (RFC-0069 §6) here: without a host
-//! above the platform views there is nowhere to composite its child surface, so
-//! it draws only in the window's surface, where the OS view covers it.
+//! No overlay is promoted (RFC-0069 §6) here either: with no OS view to cover
+//! it, an overlay above the placeholder is drawn in the window's surface like
+//! any other (`HOSTS_PLATFORM_VIEWS`).
 
 #![allow(
     clippy::unused_self,

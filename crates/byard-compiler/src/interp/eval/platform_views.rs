@@ -500,7 +500,7 @@ impl Interpreter {
         let active = frame.current_clip();
         let clip = active.map(|c| PlatformClip {
             rect: c.rect,
-            radii: c.radii,
+            radii: c.corner_radii(),
         });
         let exact_extras = cfg!(any(target_os = "macos", target_os = "windows"));
         let has_transform = transform.rotate != 0.0
@@ -1399,7 +1399,10 @@ impl Interpreter {
     /// child surface.
     ///
     /// A placement in this frame wins over what was last shown: a view that
-    /// just moved or hid is judged where it is now, not where it was.
+    /// just moved or hid is judged where it is now, not where it was. A view
+    /// drawn as its placeholder is part of the window's own surface, so an
+    /// overlay above it stays there too: with no host, a child surface would
+    /// be drawn nowhere.
     pub(super) fn overlaps_platform_view(
         &self,
         frame: &byard_core::frame::RenderFrame,
@@ -1408,8 +1411,16 @@ impl Interpreter {
         let Some(p) = &self.platform else {
             return false;
         };
+        if p.input.is_none() {
+            return false;
+        }
         for entry in p.views.iter().flatten() {
-            if entry.surface != self.current_surface {
+            if entry.surface != self.current_surface
+                || matches!(
+                    entry.contract.as_ref(),
+                    super::intrinsics::Contract::Declared(_)
+                )
+            {
                 continue;
             }
             #[cfg(feature = "platform-textures")]

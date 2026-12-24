@@ -1,12 +1,12 @@
-//! The system's light or dark setting on Linux, for `scheme = "system"`
-//! (RFC-0071 §5).
+//! The system's settings a program follows on Linux: light or dark, for
+//! `scheme = "system"` (RFC-0071 §5), and whether to move less.
 //!
-//! winit reads none here, on Wayland or on X11. The desktop's settings portal
-//! has it, as `color-scheme` of `org.freedesktop.appearance`, and says when it
-//! changes, so it is asked over the program's own connection to the session bus
-//! (RFC-0083 §10). The task that asks runs on the pool of the program's
-//! controllers and sleeps until the portal speaks: no process, no thread and no
-//! wake while nothing changes.
+//! winit reads neither here, on Wayland or on X11. The desktop's settings portal
+//! has both, as `color-scheme` and `reduced-motion` of
+//! `org.freedesktop.appearance`, and says when they change, so it is asked over
+//! the program's own connection to the session bus (RFC-0083 §10). The task that
+//! asks runs on the pool of the program's controllers and sleeps until the
+//! portal speaks: no process, no thread and no wake while nothing changes.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -22,28 +22,46 @@ const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const SETTINGS: &str = "org.freedesktop.portal.Settings";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME: &str = "color-scheme";
+const REDUCED_MOTION: &str = "reduced-motion";
+/// Where a desktop whose portal is older than `reduced-motion` keeps the same
+/// answer, the other way round.
+const INTERFACE: &str = "org.gnome.desktop.interface";
+const ANIMATIONS: &str = "enable-animations";
+
+/// One setting, and what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Setting {
+    Dark(bool),
+    ReducedMotion(bool),
+}
+
+/// Whether the portal's `value` asks for dark, or for less motion: 1 does. 0
+/// says nothing, 2 asks for light, and any other is to be taken for 0.
+fn asks(value: &Value) -> bool {
+    value.as_int() == Some(1)
+}
 
 /// What the portal has said and the program has not been told.
-pub(crate) struct SystemScheme(Receiver<bool>);
+pub(crate) struct SystemSettings(Receiver<Setting>);
 
-impl SystemScheme {
-    /// Gives `host` the work of following the setting, which calls `waker`
+impl SystemSettings {
+    /// Gives `host` the work of following the settings, which calls `waker`
     /// each time there is something to [`tell`](Self::tell).
     ///
     /// Called as early as a backend can: the answer then comes while the
     /// graphics are being started, and the first frame has it.
     pub(crate) fn follow<H: PlatformHost + ?Sized>(host: &mut H, waker: FrameWaker) -> Self {
-        let (work, scheme) = Self::work(waker);
-        host.follow_system_scheme(work);
-        scheme
+        let (work, settings) = Self::work(waker);
+        host.follow_system_settings(work);
+        settings
     }
 
     /// Apart from [`follow`](Self::follow), which is compiled once for each
     /// kind of host: the work is the same for all.
     fn work(waker: FrameWaker) -> (BoxFuture<'static, ()>, Self) {
         let (said, heard) = channel();
-        let work = follow(byard_dbus::session, move |dark| {
-            if said.send(dark).is_ok() {
+        let work = follow(byard_dbus::session, move |setting| {
+            if said.send(setting).is_ok() {
                 waker();
             }
         });
@@ -52,24 +70,38 @@ impl SystemScheme {
 
     /// Tells `host` what the portal has said since the last time.
     pub(crate) fn tell<H: PlatformHost + ?Sized>(&self, host: &mut H) {
-        if let Some(dark) = self.0.try_iter().last() {
+        let (mut dark, mut reduced) = (None, None);
+        for setting in self.0.try_iter() {
+            match setting {
+                Setting::Dark(is) => dark = Some(is),
+                Setting::ReducedMotion(is) => reduced = Some(is),
+            }
+        }
+        if let Some(dark) = dark {
             host.on_system_scheme(dark);
+        }
+        if let Some(reduced) = reduced {
+            host.on_reduced_motion(reduced);
         }
     }
 }
 
-/// Follows the setting on the bus that `open` finds, and says each new value.
+/// Follows the settings on the bus that `open` finds, and says each new value.
 /// A bus that goes is looked for again a few times; without one there is
 /// nobody to ask.
-async fn follow<F, B>(open: F, mut say: impl FnMut(bool) + Send)
+async fn follow<F, B>(open: F, mut say: impl FnMut(Setting) + Send)
 where
     F: Fn() -> B + Send,
     B: Future<Output = Result<Arc<Connection>, Error>> + Send,
 {
-    let mut last = None;
-    let mut say = |dark| {
-        if last.replace(dark) != Some(dark) {
-            say(dark);
+    let (mut scheme, mut motion) = (None, None);
+    let mut say = |setting| {
+        let last = match setting {
+            Setting::Dark(_) => &mut scheme,
+            Setting::ReducedMotion(_) => &mut motion,
+        };
+        if last.replace(setting) != Some(setting) {
+            say(setting);
         }
     };
     let mut retries = RETRIES.iter();
@@ -86,8 +118,8 @@ where
     }
 }
 
-/// Follows the setting until `bus` ends. Says whether anything was heard.
-async fn follow_on(bus: &Arc<Connection>, say: &mut (impl FnMut(bool) + Send)) -> bool {
+/// Follows the settings until `bus` ends. Says whether anything was heard.
+async fn follow_on(bus: &Arc<Connection>, say: &mut (impl FnMut(Setting) + Send)) -> bool {
     let Ok(mut changes) = bus.subscribe(
         Rule::new(SETTINGS, "SettingChanged")
             .sender(PORTAL)
@@ -110,8 +142,10 @@ async fn follow_on(bus: &Arc<Connection>, say: &mut (impl FnMut(bool) + Send)) -
             Event::Missed => true,
             Event::Signal(signal) => {
                 if let [_, key, value] = &signal.body[..] {
-                    if key.as_str() == Some(COLOR_SCHEME) {
-                        say(is_dark(value));
+                    match key.as_str() {
+                        Some(COLOR_SCHEME) => say(Setting::Dark(asks(value))),
+                        Some(REDUCED_MOTION) => say(Setting::ReducedMotion(asks(value))),
+                        _ => {}
                     }
                 }
                 false
@@ -119,30 +153,37 @@ async fn follow_on(bus: &Arc<Connection>, say: &mut (impl FnMut(bool) + Send)) -
         };
         heard = true;
         if ask {
-            if let Some((dark, portal)) = read(bus).await {
+            if let Some((scheme, portal)) = read(bus, APPEARANCE, COLOR_SCHEME).await {
                 answered = portal;
-                say(dark);
+                say(Setting::Dark(asks(&scheme)));
+            }
+            if let Some((reduced, portal)) = read_motion(bus).await {
+                answered = portal;
+                say(Setting::ReducedMotion(reduced));
             }
         }
     }
     heard
 }
 
-/// The setting now, and which connection said so. `None` when there is no
-/// portal, or the desktop has no such setting: the theme stays as it is.
-async fn read(bus: &Connection) -> Option<(bool, Option<String>)> {
-    let question = Message::call(PORTAL, PORTAL_PATH, SETTINGS, "Read")
-        .arg(APPEARANCE)
-        .arg(COLOR_SCHEME);
-    let answer = bus.call_within(question, PATIENCE).await.ok()?;
-    let dark = is_dark(answer.body.first()?);
-    Some((dark, answer.sender))
+/// Whether the desktop asks for less motion now, and which connection said so.
+async fn read_motion(bus: &Connection) -> Option<(bool, Option<String>)> {
+    if let Some((value, portal)) = read(bus, APPEARANCE, REDUCED_MOTION).await {
+        return Some((asks(&value), portal));
+    }
+    let (moves, portal) = read(bus, INTERFACE, ANIMATIONS).await?;
+    Some((!moves.as_bool()?, portal))
 }
 
-/// The portal's values: 1 asks for dark, 2 for light, 0 says nothing, and any
-/// other is to be taken for 0.
-fn is_dark(value: &Value) -> bool {
-    value.as_int() == Some(1)
+/// A setting now, and which connection said so. `None` when there is no
+/// portal, or the desktop has no such setting: the program stays as it is.
+async fn read(bus: &Connection, namespace: &str, key: &str) -> Option<(Value, Option<String>)> {
+    let question = Message::call(PORTAL, PORTAL_PATH, SETTINGS, "Read")
+        .arg(namespace)
+        .arg(key);
+    let answer = bus.call_within(question, PATIENCE).await.ok()?;
+    let value = answer.body.into_iter().next()?;
+    Some((value, answer.sender))
 }
 
 #[cfg(test)]
@@ -157,6 +198,7 @@ mod tests {
     struct Portal {
         bus: Arc<Connection>,
         scheme: Arc<AtomicU32>,
+        motion: Arc<AtomicU32>,
         asked: Arc<AtomicU32>,
         _served: Served,
         _name: OwnedName,
@@ -166,17 +208,24 @@ mod tests {
         async fn start(address: &str, scheme: u32) -> Self {
             let bus = Connection::open(address).await.unwrap();
             let scheme = Arc::new(AtomicU32::new(scheme));
+            let motion = Arc::new(AtomicU32::new(0));
             let asked = Arc::new(AtomicU32::new(0));
-            let (now, count) = (Arc::clone(&scheme), Arc::clone(&asked));
+            let (now, less, count) = (Arc::clone(&scheme), Arc::clone(&motion), Arc::clone(&asked));
             let served = bus
                 .serve(PORTAL_PATH, SETTINGS, "", move |request| {
                     let Ask::Method("Read", arguments) = request.ask else {
                         return Err(Fault::unknown());
                     };
-                    assert_eq!(arguments, [APPEARANCE.into(), COLOR_SCHEME.into()]);
-                    count.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(arguments[0], APPEARANCE.into());
+                    let setting = if arguments[1].as_str() == Some(COLOR_SCHEME) {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        &now
+                    } else {
+                        assert_eq!(arguments[1], REDUCED_MOTION.into());
+                        &less
+                    };
                     // `Read` wraps the value twice, as the portal does.
-                    let now = Value::Uint32(now.load(Ordering::Relaxed));
+                    let now = Value::Uint32(setting.load(Ordering::Relaxed));
                     Ok(vec![now.into_variant().into_variant()])
                 })
                 .unwrap();
@@ -185,6 +234,7 @@ mod tests {
             Self {
                 bus,
                 scheme,
+                motion,
                 asked,
                 _served: served,
                 _name: name,
@@ -192,7 +242,12 @@ mod tests {
         }
 
         fn change(&self, namespace: &str, key: &str, value: u32) {
-            self.scheme.store(value, Ordering::Relaxed);
+            let setting = if key == REDUCED_MOTION {
+                &self.motion
+            } else {
+                &self.scheme
+            };
+            setting.store(value, Ordering::Relaxed);
             let changed = Message::signal(PORTAL_PATH, SETTINGS, "SettingChanged")
                 .arg(namespace)
                 .arg(key)
@@ -201,13 +256,29 @@ mod tests {
         }
     }
 
-    /// Follows the setting on the private bus, on a task of its own.
+    /// Follows the scheme on the private bus, on a task of its own.
     fn following(private: &PrivateBus) -> UnboundedReceiver<bool> {
+        following_what(private, |setting| match setting {
+            Setting::Dark(dark) => Some(dark),
+            Setting::ReducedMotion(_) => None,
+        })
+    }
+
+    /// Follows the setting that `which` picks.
+    fn following_what(
+        private: &PrivateBus,
+        which: fn(Setting) -> Option<bool>,
+    ) -> UnboundedReceiver<bool> {
         let (said, heard) = unbounded_channel();
         let address = private.address();
         tokio::spawn(async move {
             let open = || Connection::open(&address);
-            follow(open, |dark| said.send(dark).unwrap()).await;
+            follow(open, |setting| {
+                if let Some(is) = which(setting) {
+                    said.send(is).unwrap();
+                }
+            })
+            .await;
         });
         heard
     }
@@ -248,6 +319,25 @@ mod tests {
             assert_eq!(heard.recv().await, Some(true));
             assert!(heard.try_recv().is_err());
             assert_eq!(portal.asked.load(Ordering::Relaxed), 1);
+        });
+    }
+
+    #[test]
+    fn less_motion_is_read_and_followed_beside_the_scheme() {
+        block_on(async {
+            let Some(private) = PrivateBus::start() else {
+                return;
+            };
+            let portal = Portal::start(&private.address(), 1).await;
+            let mut heard = following_what(&private, |setting| match setting {
+                Setting::ReducedMotion(reduced) => Some(reduced),
+                Setting::Dark(_) => None,
+            });
+            assert_eq!(heard.recv().await, Some(false));
+            for (value, reduced) in [(1, true), (0, false), (1, true), (7, false)] {
+                portal.change(APPEARANCE, REDUCED_MOTION, value);
+                assert_eq!(heard.recv().await, Some(reduced), "{value}");
+            }
         });
     }
 
@@ -307,7 +397,11 @@ mod tests {
     /// What was said between two looks is one thing to tell, the last.
     #[test]
     fn the_host_is_told_the_last_that_was_said() {
-        struct Host(Vec<bool>);
+        #[derive(Default)]
+        struct Host {
+            dark: Vec<bool>,
+            reduced: Vec<bool>,
+        }
         impl PlatformHost for Host {
             fn on_resume(
                 &mut self,
@@ -327,18 +421,23 @@ mod tests {
                 Ok(())
             }
             fn on_system_scheme(&mut self, dark: bool) {
-                self.0.push(dark);
+                self.dark.push(dark);
+            }
+            fn on_reduced_motion(&mut self, reduced: bool) {
+                self.reduced.push(reduced);
             }
         }
         let (said, heard) = channel();
-        let scheme = SystemScheme(heard);
-        let mut host = Host(Vec::new());
-        scheme.tell(&mut host);
+        let settings = SystemSettings(heard);
+        let mut host = Host::default();
+        settings.tell(&mut host);
         for dark in [true, false, true] {
-            said.send(dark).unwrap();
+            said.send(Setting::Dark(dark)).unwrap();
         }
-        scheme.tell(&mut host);
-        scheme.tell(&mut host);
-        assert_eq!(host.0, [true]);
+        said.send(Setting::ReducedMotion(false)).unwrap();
+        settings.tell(&mut host);
+        settings.tell(&mut host);
+        assert_eq!(host.dark, [true]);
+        assert_eq!(host.reduced, [false]);
     }
 }

@@ -36,6 +36,26 @@ pub(crate) fn apply_attributes(attrs: WindowAttributes, spec: &SurfaceSpec) -> W
     }
 }
 
+/// Shows `picture`, a PNG or a JPEG, as the app's icon in the Dock, for an app that
+/// runs outside a bundle: `cargo run` and `byard dev`. One in a bundle has the bundle's.
+pub(crate) fn show_in_dock(picture: &[u8]) {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{NSBundle, NSData};
+
+    if NSBundle::mainBundle().bundleIdentifier().is_some() {
+        return;
+    }
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(picture)) else {
+        return;
+    };
+    // SAFETY: the image is a whole one, and the application keeps it.
+    unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };
+}
+
 /// What a macOS window's chrome is: the title bar style and the traffic
 /// lights' offset, as requested and as applied.
 #[derive(Debug, Default)]

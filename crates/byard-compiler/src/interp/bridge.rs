@@ -302,9 +302,13 @@ mod tests {
     #[test]
     fn non_data_values_are_rejected() {
         use super::super::env::{AstId, SignalId};
-        assert!(value_to_host(&Value::Signal(SignalId(0))).is_none());
+        let sig = SignalId {
+            index: 0,
+            generation: std::num::NonZeroU32::MIN,
+        };
+        assert!(value_to_host(&Value::Signal(sig)).is_none());
         assert!(value_to_host(&Value::Fn(AstId(0))).is_none());
         // Nesting a signal inside a list still fails (recursive check).
-        assert!(value_to_host(&Value::List(vec![Value::Signal(SignalId(1))])).is_none());
+        assert!(value_to_host(&Value::List(vec![Value::Signal(sig)])).is_none());
     }
 }

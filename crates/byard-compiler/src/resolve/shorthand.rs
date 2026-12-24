@@ -155,6 +155,11 @@ fn walk(
                 }
             }
         }
+        Member::Match { arms, .. } => {
+            for m in arms.iter_mut().flat_map(|arm| &mut arm.body) {
+                walk(m, table, contexts);
+            }
+        }
         _ => {}
     }
 }

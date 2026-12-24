@@ -20,7 +20,10 @@
 //! @group(1) @binding(1) var layer_sampler: sampler;
 //! ```
 //!
-//! and the vertex stage receives the unit quad at location 0 (`vec2<f32>`,
+//! `viewport` is the window in logical pixels, its width and height, and how many of
+//! the screen's pixels one of them is, in `z`.
+//!
+//! The vertex stage receives the unit quad at location 0 (`vec2<f32>`,
 //! `(0,0)` to `(1,1)`), the instance's lanes at locations 1 and up in the
 //! order [`Shader::lanes`] lists them, and the batch's draw-order depth at
 //! location 15 (`f32`), to be passed to `to_clip` unchanged.
@@ -86,16 +89,40 @@ impl Lane {
     }
 }
 
-/// The array texture a shader samples: `count` layers of `width` by `height`
-/// physical pixels each.
+/// The array texture a shader samples: up to `count` layers of `width` by `height`
+/// physical pixels each. It takes the memory of the layers written so far, rounded up
+/// to a power of two, so a view hands them out from 0 and draws one it has written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layers {
     /// Width of every layer.
     pub width: u32,
     /// Height of every layer.
     pub height: u32,
-    /// How many layers there are.
+    /// How many layers there are at most.
     pub count: u32,
+}
+
+impl Layers {
+    /// Whether the GPU can make them, or why not: they are made when they are used.
+    fn fit(self, limits: &wgpu::Limits) -> Result<(), String> {
+        let Self {
+            width,
+            height,
+            count,
+        } = self;
+        if width == 0 || height == 0 || count == 0 {
+            return Err("its layers have a zero dimension".to_string());
+        }
+        let edge = limits.max_texture_dimension_2d;
+        let most = limits.max_texture_array_layers;
+        if width > edge || height > edge || count > most {
+            return Err(format!(
+                "its {count} layers of {width} by {height} pixels are more than the {most} of \
+                 {edge} by {edge} this GPU has"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A pipeline a package describes for the engine to build (RFC-0039).
@@ -122,6 +149,8 @@ pub trait Shader: 'static {
 /// names when it emits.
 pub struct ShaderPipeline<S: Shader> {
     pipeline: wgpu::RenderPipeline,
+    /// None until something is written in them or drawn with them, and again when
+    /// the system runs out of memory with none in use.
     layers: std::sync::Mutex<Option<LayerStore>>,
     layer_config: Option<(wgpu::Device, wgpu::BindGroupLayout, Layers)>,
     used_this_frame: std::sync::atomic::AtomicBool,
@@ -132,7 +161,12 @@ pub struct ShaderPipeline<S: Shader> {
 struct LayerStore {
     texture: crate::gpu::Tracked<wgpu::Texture>,
     bind_group: wgpu::BindGroup,
+    /// How many layers it has room for, of the most its shader may use.
+    room: u32,
 }
+
+/// The fewest layers a store is made with.
+const FEWEST_LAYERS: u32 = 4;
 
 /// The prelude every package shader is compiled with.
 const PRELUDE: &str = "\
@@ -514,9 +548,7 @@ impl<S: Shader> ShaderPipeline<S> {
             )));
         }
         if let Some(layers) = S::LAYERS {
-            if layers.width == 0 || layers.height == 0 || layers.count == 0 {
-                return Err(fail("its layers have a zero dimension".to_string()));
-            }
+            layers.fit(&cx.device.limits()).map_err(fail)?;
         }
 
         if let Err(reason) = wrap_fragment(S::wgsl()) {
@@ -577,9 +609,6 @@ impl<S: Shader> ShaderPipeline<S> {
             (Some(spec), Some(layout)) => Some((cx.device.clone(), layout, spec)),
             _ => None,
         };
-        let layers = layer_config
-            .as_ref()
-            .map(|(device, layout, spec)| LayerStore::new(device, layout, *spec, S::NAME));
 
         if let Some(error) = scope.pop().await {
             // The package wrote `fs_main`; the engine renamed it.
@@ -589,7 +618,7 @@ impl<S: Shader> ShaderPipeline<S> {
         }
         Ok(Self {
             pipeline,
-            layers: std::sync::Mutex::new(layers),
+            layers: std::sync::Mutex::new(None),
             layer_config,
             used_this_frame: std::sync::atomic::AtomicBool::new(false),
             _shader: PhantomData,
@@ -602,8 +631,10 @@ impl LayerStore {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         spec: Layers,
+        used: u32,
         name: &str,
     ) -> Self {
+        let room = used.next_power_of_two().max(FEWEST_LAYERS).min(spec.count);
         let texture = crate::gpu::Tracked::texture(
             device,
             crate::gpu::Kind::Package,
@@ -615,13 +646,15 @@ impl LayerStore {
                     // A one-layer array is still an array to the shader, and some
                     // backends only agree when it has at least two (the MSDF atlas
                     // found this first).
-                    depth_or_array_layers: spec.count.max(2),
+                    depth_or_array_layers: room.max(2),
                 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             },
         );
@@ -654,7 +687,22 @@ impl LayerStore {
         Self {
             texture,
             bind_group,
+            room,
         }
+    }
+
+    /// Takes what `old`, which has less room, holds.
+    fn copy_from(&self, old: &Self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let mut copy = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        copy.copy_texture_to_texture(
+            old.texture.as_image_copy(),
+            self.texture.as_image_copy(),
+            wgpu::Extent3d {
+                depth_or_array_layers: old.room,
+                ..old.texture.size()
+            },
+        );
+        queue.submit(std::iter::once(copy.finish()));
     }
 }
 
@@ -690,7 +738,7 @@ impl<S: Shader> RenderPipeline for ShaderPipeline<S> {
             if guard.is_none()
                 && let Some((device, layout, spec)) = &self.layer_config
             {
-                *guard = Some(LayerStore::new(device, layout, *spec, S::NAME));
+                *guard = Some(LayerStore::new(device, layout, *spec, 0, S::NAME));
             }
             if let Some(layers) = guard.as_ref() {
                 pass.set_bind_group(1, &layers.bind_group, &[]);
@@ -716,7 +764,17 @@ impl<S: Shader> RenderPipeline for ShaderPipeline<S> {
             .layers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let store = guard.get_or_insert_with(|| LayerStore::new(device, layout, *spec, S::NAME));
+        let store = match guard.take() {
+            Some(store) if layer < store.room => store,
+            old => {
+                let store = LayerStore::new(device, layout, *spec, layer + 1, S::NAME);
+                if let Some(old) = &old {
+                    store.copy_from(old, device, queue);
+                }
+                store
+            }
+        };
+        let store = guard.insert(store);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &store.texture,

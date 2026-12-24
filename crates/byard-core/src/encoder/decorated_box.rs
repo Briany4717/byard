@@ -7,7 +7,7 @@
 //! (radius alone included) stay on the cheaper `SolidBox` pipeline.
 
 use crate::ByardError;
-use crate::frame::DecoratedBox;
+use crate::frame::{DecoratedBox, Stops};
 use crate::light::Light;
 
 /// GPU-side per-instance data for the `DecoratedBox` pipeline. The field layout
@@ -46,20 +46,16 @@ pub struct DecoratedInstance {
     pub t_rotate: f32,
     /// Paint-time transform pivot (RFC-0011).
     pub t_origin: [f32; 2],
-    /// Gradient start colour (RFC-0001 §3.1); all-zero when `misc.w == 0`.
-    pub grad_from: [f32; 4],
-    /// Gradient mid colour.
-    pub grad_mid: [f32; 4],
-    /// Gradient end colour.
-    pub grad_to: [f32; 4],
+    /// The gradient's stops (RFC-0001 §3.1); all-zero without one.
+    pub grad_stops: Stops,
     /// The four gradient control floats, **whose meaning depends on
     /// `grad_kind`** (RFC-0035 §Reference):
     ///
     /// | kind   | `grad_axis`                                  |
     /// |--------|----------------------------------------------|
-    /// | linear | `[dir_x, dir_y, mid_pos, offset]`            |
-    /// | radial | `[center_x, center_y, radius, mid_pos]`      |
-    /// | conic  | `[center_x, center_y, start_angle, mid_pos]` |
+    /// | linear | `[dir_x, dir_y, 0, offset]`                  |
+    /// | radial | `[center_x, center_y, radius, 0]`            |
+    /// | conic  | `[center_x, center_y, start_angle, 0]`       |
     ///
     /// Written by [`Gradient::axis`](crate::frame::Gradient::axis), which is
     /// the single place that table exists in code.
@@ -97,9 +93,7 @@ impl From<&DecoratedBox> for DecoratedInstance {
             t_scale: d.base.transform.scale,
             t_rotate: d.base.transform.rotate,
             t_origin: d.base.transform.origin,
-            grad_from: d.gradient.map_or([0.0; 4], |g| g.from),
-            grad_mid: d.gradient.map_or([0.0; 4], |g| g.mid),
-            grad_to: d.gradient.map_or([0.0; 4], |g| g.to),
+            grad_stops: d.gradient.map(|g| g.stops).unwrap_or_default(),
             grad_axis: d.gradient.map_or([0.0; 4], |g| g.axis()),
             grad_kind: d
                 .gradient
@@ -142,9 +136,9 @@ impl DecoratedInstance {
             7 => Float32x4, // misc
             8 => Float32x4, // transform.translate ++ transform.scale
             9 => Float32x3, // transform.rotate ++ transform.origin
-            10 => Float32x4, // gradient from
-            11 => Float32x4, // gradient mid
-            12 => Float32x4, // gradient to
+            10 => Uint32x4, // gradient stops, colours 0..4
+            11 => Uint32x4, // gradient stops, colours 4..8
+            12 => Uint32x4, // gradient stops, places
             13 => Float32x4, // gradient axis (meaning per kind, see the field)
             14 => Uint32,    // gradient kind (RFC-0035)
             15 => Float32x2, // border gap (RFC-0064)

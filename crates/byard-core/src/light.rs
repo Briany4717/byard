@@ -18,6 +18,10 @@ pub enum LightLook {
     Clear = 1,
     /// The light gathers at one place of the edge and fades away from it.
     Gathered = 2,
+    /// Not the edge but the whole piece: a field of light that falls from the
+    /// top, drifts and goes through the five colours. Made by
+    /// [`Light::aurora`].
+    Aurora = 3,
 }
 
 /// The light of one piece: what it holds at rest, and how it answers a hand.
@@ -39,7 +43,8 @@ pub struct Light {
     pub edge: f32,
     /// How much of a [`LightLook::Clear`] edge shines away from its corners.
     pub rest: f32,
-    /// Where a [`LightLook::Gathered`] light is.
+    /// Where a [`LightLook::Gathered`] light is. For a [`LightLook::Aurora`],
+    /// the colour it is at and its seconds.
     pub at: [f32; 2],
     /// How far it reaches from there, on each axis.
     pub reach: [f32; 2],
@@ -89,6 +94,22 @@ impl Default for Light {
 const HALO_REACH: f32 = 39.0;
 
 impl Light {
+    /// The aurora: something works on the whole piece. `power`, `0..=1`, is how
+    /// much of it is up, `hue` how many colours it has gone through since the
+    /// first of `colors`, and `seconds` moves its lower edge.
+    #[must_use]
+    pub fn aurora(colors: [[f32; 4]; 5], dark: bool, power: f32, hue: f32, seconds: f32) -> Self {
+        let [r, g, b, _] = colors[0];
+        Self {
+            look: LightLook::Aurora,
+            color: [r, g, b, power.clamp(0.0, 1.0)],
+            at: [hue, seconds],
+            hand_colors: colors,
+            dark,
+            ..Self::default()
+        }
+    }
+
     /// Whether it changes any pixel.
     #[must_use]
     pub fn is_visible(&self) -> bool {
@@ -101,7 +122,7 @@ impl Light {
         let halo = match self.look {
             LightLook::Lit => self.color[3] > 0.0,
             LightLook::Clear => self.color[3] > 0.0 || self.heat > 0.0,
-            LightLook::Gathered => false,
+            LightLook::Gathered | LightLook::Aurora => false,
         };
         if halo { HALO_REACH } else { 0.0 }
     }
@@ -134,6 +155,14 @@ mod tests {
         };
         assert!(gathered.is_visible());
         assert!(gathered.spill().abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_aurora_stays_inside_its_piece_and_is_out_at_no_power() {
+        let sky = |power| Light::aurora([[0.2, 0.4, 1.0, 1.0]; 5], true, power, 0.0, 3.0);
+        assert!(sky(1.0).is_visible());
+        assert!(sky(1.0).spill().abs() < f32::EPSILON);
+        assert!(!sky(0.0).is_visible());
     }
 
     #[test]

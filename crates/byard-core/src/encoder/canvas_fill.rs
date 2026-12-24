@@ -11,7 +11,8 @@
 //!
 //! So a filled path is a triangle mesh: tessellated on the logic thread, where
 //! the rest of frame assembly happens, and cached by a fingerprint of the path
-//! commands so an unchanged chart never tessellates twice.
+//! commands so an unchanged chart never tessellates twice. Its edge is as soft as
+//! every other shape's, by a strip one pixel wide round it (`fill_edges`).
 //!
 //! # Why it registers instead of being wired in
 //!
@@ -21,22 +22,47 @@
 //! way a package's pipeline would, which is how a gap in the ABI shows up as a
 //! problem here rather than in somebody's chart library.
 
+use super::fill_edges::EDGE_LIMIT;
 use crate::ByardError;
-use crate::frame::{CanvasFill, Transform};
+use crate::frame::{CanvasFill, Stops, Transform};
 
 /// One tessellated vertex of a filled path.
-///
-/// `uv` is the path's normalised bounding box, `(0,0)` at its top-left and
-/// `(1,1)` at its bottom-right, which is what drives a gradient across the
-/// fill: a vertical fade under a curve is `uv.y`, exactly as a box gradient's
-/// is (RFC-0035, shared verbatim).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct FillVertex {
     /// Position in the canvas' logical-pixel space.
     pub pos: [f32; 2],
-    /// Normalised position within the path's bounds.
-    pub uv: [f32; 2],
+    /// The way the vertex goes from there, in half pixels of the screen and over
+    /// [`EDGE_LIMIT`], and how much of what is there is covered: signed and
+    /// normalised, a byte each, with one to spare.
+    edge: [i8; 4],
+}
+
+impl FillVertex {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "no part of a corner's way out is over the limit"
+    )]
+    pub(super) fn new(pos: [f32; 2], outward: [f32; 2], covered: bool) -> Self {
+        let [x, y] = outward.map(|v| (v / EDGE_LIMIT * 127.0).round() as i8);
+        Self {
+            pos,
+            edge: [x, y, if covered { 127 } else { 0 }, 0],
+        }
+    }
+
+    /// Whether the path covers what is at the vertex: all of the mesh but the outer
+    /// side of the strip round it.
+    #[cfg(test)]
+    pub(super) fn covered(&self) -> bool {
+        self.edge[2] > 0
+    }
+
+    /// The way the vertex goes, in half pixels of the screen.
+    #[cfg(test)]
+    pub(super) fn outward(&self) -> [f32; 2] {
+        [self.edge[0], self.edge[1]].map(|v| f32::from(v) / 127.0 * EDGE_LIMIT)
+    }
 }
 
 /// The per-path record: what to paint the mesh with, and where it sits.
@@ -49,16 +75,14 @@ pub struct FillVertex {
 pub struct FillInstance {
     /// Solid fill colour, linear RGBA. Ignored when a gradient is present.
     pub color: [f32; 4],
-    /// Gradient start colour (RFC-0035), all-zero without one.
-    pub grad_from: [f32; 4],
-    /// Gradient mid colour.
-    pub grad_mid: [f32; 4],
-    /// Gradient end colour.
-    pub grad_to: [f32; 4],
+    /// The gradient's stops (RFC-0035), all-zero without one.
+    pub grad_stops: Stops,
     /// The four gradient control floats, meaning per kind
     /// ([`Gradient::axis`](crate::frame::Gradient::axis)).
     pub grad_axis: [f32; 4],
-    /// `(opacity, depth, 0, 0)`.
+    /// The box the gradient is measured across.
+    pub ramp: [f32; 4],
+    /// `(opacity, depth, line width, 0)`, the width `0` for a fill.
     pub misc: [f32; 4],
     /// Paint-time transform translate (RFC-0011).
     pub t_translate: [f32; 2],
@@ -80,11 +104,10 @@ impl FillInstance {
         let t: Transform = fill.transform;
         Self {
             color: fill.color,
-            grad_from: fill.gradient.map_or([0.0; 4], |g| g.from),
-            grad_mid: fill.gradient.map_or([0.0; 4], |g| g.mid),
-            grad_to: fill.gradient.map_or([0.0; 4], |g| g.to),
+            grad_stops: fill.gradient.map(|g| g.stops).unwrap_or_default(),
             grad_axis: fill.gradient.map_or([0.0; 4], |g| g.axis()),
-            misc: [fill.opacity, depth, 0.0, 0.0],
+            ramp: fill.mesh.ramp,
+            misc: [fill.opacity, depth, fill.mesh.line, 0.0],
             t_translate: t.translate,
             t_scale: t.scale,
             t_rotate: t.rotate,
@@ -100,7 +123,7 @@ impl FillInstance {
     pub fn mesh_layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             0 => Float32x2, // pos
-            1 => Float32x2, // uv
+            1 => Snorm8x4, // edge
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<FillVertex>() as wgpu::BufferAddress,
@@ -109,22 +132,23 @@ impl FillInstance {
         }
     }
 
-    /// Vertex layout of the per-path record (locations 2..=10, per instance).
+    /// Vertex layout of the per-path record (locations 2..=11, per instance).
     ///
-    /// Eleven attributes in total with the mesh's two, inside the sixteen every
+    /// Twelve attributes in total with the mesh's two, inside the sixteen every
     /// adapter guarantees, which registration checks rather than trusts.
     #[must_use]
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4, // color
-            3 => Float32x4, // gradient from
-            4 => Float32x4, // gradient mid
-            5 => Float32x4, // gradient to
+            3 => Uint32x4, // gradient stops, colours 0..4
+            4 => Uint32x4, // gradient stops, colours 4..8
+            5 => Uint32x4, // gradient stops, places
             6 => Float32x4, // gradient axis
-            7 => Float32x4, // misc (opacity, depth, …)
-            8 => Float32x4, // transform.translate ++ transform.scale
-            9 => Float32x3, // transform.rotate ++ transform.origin
-            10 => Uint32,   // gradient kind
+            7 => Float32x4, // the box the gradient is measured across
+            8 => Float32x4, // misc (opacity, depth, …)
+            9 => Float32x4, // transform.translate ++ transform.scale
+            10 => Float32x3, // transform.rotate ++ transform.origin
+            11 => Uint32,   // gradient kind
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<FillInstance>() as wgpu::BufferAddress,
@@ -139,6 +163,8 @@ impl FillInstance {
 /// the descriptor *and* the fragment block, so a path gradient and a box
 /// gradient cannot drift).
 const GRADIENT_WGSL: &str = include_str!("gradient.wgsl");
+
+const SHAPE_WGSL: &str = include_str!("canvas_fill.wgsl");
 
 /// Compiles the shader and assembles the `CanvasFill` pipeline.
 ///
@@ -177,11 +203,7 @@ pub(crate) async fn build_pipeline_with_cache(
         immediate_size: 0,
     });
 
-    let source = format!(
-        "{}\n{GRADIENT_WGSL}\n{}",
-        super::clip_block(),
-        include_str!("canvas_fill.wgsl")
-    );
+    let source = format!("{}\n{GRADIENT_WGSL}\n{SHAPE_WGSL}", super::clip_block());
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - CanvasFill WGSL Shader"),
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(source)),
@@ -361,18 +383,20 @@ mod tests {
         reason = "exact carriage: these are the numbers that were written, not a computation"
     )]
     fn a_record_carries_the_gradient_the_fill_declared() {
+        let stops = Stops::even(&[
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+        ]);
         let mesh = std::sync::Arc::new(FillMesh::default());
         let fill = CanvasFill {
             mesh,
             color: [1.0, 0.0, 0.0, 1.0],
             gradient: Some(Gradient {
                 kind: GradientKind::Linear,
-                from: [1.0, 0.0, 0.0, 1.0],
-                mid: [0.0, 1.0, 0.0, 1.0],
-                to: [0.0, 0.0, 1.0, 1.0],
+                stops,
                 angle: std::f32::consts::FRAC_PI_2,
                 offset: 0.0,
-                mid_pos: 0.5,
                 center: [0.5, 0.5],
                 radius: 1.0,
             }),
@@ -382,7 +406,7 @@ mod tests {
         };
         let record = FillInstance::new(&fill, 0.25);
         assert_eq!(record.grad_kind, GradientKind::Linear as u32);
-        assert_eq!(record.grad_from, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(record.grad_stops, stops);
         assert!((record.misc[0] - 0.5).abs() < f32::EPSILON);
         assert!((record.misc[1] - 0.25).abs() < f32::EPSILON);
     }
@@ -410,8 +434,14 @@ mod tests {
     }
 
     #[test]
+    fn the_shader_reads_the_way_out_over_the_same_limit() {
+        let limit = format!("const EDGE_LIMIT: f32 = {EDGE_LIMIT:?};");
+        assert!(SHAPE_WGSL.contains(&limit), "{limit}");
+    }
+
+    #[test]
     fn the_vertex_state_fits_the_portable_attribute_floor() {
-        // Two per-vertex attributes and nine per-instance, which is eleven of
+        // Two per-vertex attributes and ten per-instance, which is twelve of
         // the sixteen every adapter guarantees. Registration checks the
         // instance half; this checks the pair, because the budget is per
         // pipeline (the lesson the decorated box paid for).

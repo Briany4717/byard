@@ -13,6 +13,11 @@ mod system;
 #[path = "text/page.rs"]
 mod system;
 
+mod run;
+
+pub use run::Axes;
+pub(crate) use run::Run;
+
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 use rustc_hash::{FxHashMap, FxHasher};
 use std::hash::{Hash, Hasher};
@@ -95,14 +100,17 @@ impl TypeSpacing {
     }
 }
 
-/// How a run is set in its family: its weight, on the CSS axis, and its
-/// [`TypeSpacing`]. A bare weight is one with the usual spacing.
+/// How a run is set in its family: its weight, on the CSS axis, its
+/// [`TypeSpacing`] and its other [`Axes`]. A bare weight is one with the usual
+/// spacing and no other axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextFace {
     /// `100..=900` (RFC-0034).
     pub weight: u16,
     /// The spacing of its lines and letters.
     pub spacing: TypeSpacing,
+    /// What else its font is set to that moves its letters.
+    pub axes: Axes,
 }
 
 impl From<u16> for TextFace {
@@ -110,6 +118,7 @@ impl From<u16> for TextFace {
         Self {
             weight,
             spacing: TypeSpacing::default(),
+            axes: Axes::default(),
         }
     }
 }
@@ -118,6 +127,7 @@ impl TextFace {
     fn hash_into(self, hasher: &mut impl Hasher) {
         hasher.write_u16(self.weight);
         self.spacing.hash_into(hasher);
+        self.axes.hash_into(hasher);
     }
 }
 
@@ -134,7 +144,9 @@ struct CachedMeasure {
     text: Box<str>,
     font_size_bits: u32,
     wrap_width_bits: u32,
-    face: TextFace,
+    weight: u16,
+    spacing: TypeSpacing,
+    axes: Option<Box<Axes>>,
     family: Option<Box<str>>,
     measured: (f32, f32),
     /// Word-only layout at zero width, computed from the same shaped glyphs.
@@ -149,7 +161,9 @@ impl CachedMeasure {
     fn matches(&self, key: &MeasureKey<'_>) -> bool {
         self.font_size_bits == key.font_size_bits
             && self.wrap_width_bits == key.wrap_width_bits
-            && self.face == key.face
+            && self.weight == key.face.weight
+            && self.spacing == key.face.spacing
+            && Axes::kept_by(self.axes.as_deref()) == key.face.axes
             && self.family.as_deref() == key.family
             && &*self.text == key.text
     }
@@ -434,7 +448,9 @@ impl TextMeasurer {
                 text: Box::from(key.text),
                 font_size_bits: key.font_size_bits,
                 wrap_width_bits: key.wrap_width_bits,
-                face: key.face,
+                weight: key.face.weight,
+                spacing: key.face.spacing,
+                axes: key.face.axes.to_keep(),
                 family: key.family.map(Box::from),
                 measured,
                 minimum,
@@ -612,17 +628,13 @@ impl TextMeasurer {
             Some(width),
             None,
         );
-        self.scratch.set_text(
-            fonts,
-            &shapeable(text),
-            &Attrs::new()
-                .family(family_of(family))
-                .weight(glyphon::Weight(face.weight))
-                .letter_spacing(face.spacing.tracking),
-            Shaping::Advanced,
-            None,
-        );
-        self.scratch.shape_until_scroll(fonts, false);
+        Run {
+            family,
+            face,
+            metadata: 0,
+            align: None,
+        }
+        .shape(fonts, &mut self.scratch, text);
         // The end of each visual line, per hard line, from its last glyph.
         let mut ends: Vec<Vec<usize>> = vec![Vec::new(); logical.len()];
         for run in self.scratch.layout_runs() {
@@ -706,17 +718,13 @@ impl TextMeasurer {
             max_width,
             None,
         );
-        self.scratch.set_text(
-            fonts,
-            &shapeable(text),
-            &Attrs::new()
-                .family(family_of(family))
-                .weight(glyphon::Weight(face.weight))
-                .letter_spacing(face.spacing.tracking),
-            Shaping::Advanced,
-            None,
-        );
-        self.scratch.shape_until_scroll(fonts, false);
+        Run {
+            family,
+            face,
+            metadata: 0,
+            align: None,
+        }
+        .shape(fonts, &mut self.scratch, text);
 
         let (width, lines) = self
             .scratch
@@ -1317,6 +1325,7 @@ mod tests {
         let style = TextFace {
             weight: 400,
             spacing: TypeSpacing::of_style(20.0, 30.0, 2.0),
+            axes: Axes::default(),
         };
         let spaced = m.measure("Some words", 20.0, style, None);
         assert!((plain.1 - 24.0).abs() < 1e-3, "{plain:?}");

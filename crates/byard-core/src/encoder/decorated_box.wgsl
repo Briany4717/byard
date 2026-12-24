@@ -27,14 +27,15 @@ struct InstanceInput {
     // above stays authoritative.
     @location(8) t_translate_scale: vec4<f32>,
     @location(9) t_rotate_origin: vec3<f32>,
-    // The gradient (RFC-0001 §3.1, RFC-0035): three stops, four control floats
-    // whose meaning depends on the kind, and the kind itself.
-    @location(10) grad_from: vec4<f32>,
-    @location(11) grad_mid: vec4<f32>,
-    @location(12) grad_to: vec4<f32>,
-    // linear: (dir_x, dir_y, mid_pos, offset)
-    // radial: (center_x, center_y, radius, mid_pos)
-    // conic:  (center_x, center_y, start_angle, mid_pos)
+    // The gradient (RFC-0001 §3.1, RFC-0035): the colours of its eight stops and
+    // their places (`gradient.wgsl`), four control floats whose meaning depends
+    // on the kind, and the kind itself.
+    @location(10) stops_low: vec4<u32>,
+    @location(11) stops_high: vec4<u32>,
+    @location(12) stops_at: vec4<u32>,
+    // linear: (dir_x, dir_y, 0, offset)
+    // radial: (center_x, center_y, radius, 0)
+    // conic:  (center_x, center_y, start_angle, 0)
     @location(13) grad_axis: vec4<f32>,
     // 0 = linear, 1 = radial, 2 = conic, 3 = no gradient at all.
     @location(14) grad_kind: u32,
@@ -54,9 +55,9 @@ struct VertexOutput {
     @location(5) shadow_color: vec4<f32>,
     @location(6) params: vec4<f32>,
     @location(7) misc: vec4<f32>,
-    @location(8) grad_from: vec4<f32>,
-    @location(9) grad_mid: vec4<f32>,
-    @location(10) grad_to: vec4<f32>,
+    @location(8) @interpolate(flat) stops_low: vec4<u32>,
+    @location(9) @interpolate(flat) stops_high: vec4<u32>,
+    @location(10) @interpolate(flat) stops_at: vec4<u32>,
     @location(11) grad_axis: vec4<f32>,
     // Constant across the primitive: an integer cannot be interpolated, and
     // there is nothing here to interpolate anyway.
@@ -129,9 +130,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.shadow_color = instance.shadow_color;
     out.params = instance.params;
     out.misc = instance.misc;
-    out.grad_from = instance.grad_from;
-    out.grad_mid = instance.grad_mid;
-    out.grad_to = instance.grad_to;
+    out.stops_low = instance.stops_low;
+    out.stops_high = instance.stops_high;
+    out.stops_at = instance.stops_at;
     out.grad_axis = instance.grad_axis;
     out.grad_kind = instance.grad_kind;
     out.border_gap = instance.border_gap;
@@ -243,9 +244,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (has_gradient) {
         let g = gradient_color(
             in.grad_kind,
-            in.grad_from,
-            in.grad_mid,
-            in.grad_to,
+            in.stops_low,
+            in.stops_high,
+            in.stops_at,
             in.grad_axis,
             in.local_pos,
             in.half_size,
@@ -282,7 +283,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let band = 1.0 - smoothstep(border_width + 0.5, border_width + 1.5, from_top);
             kept = 1.0 - along * band;
         }
-        surface = mix(in.color, in.border_color, border_cov * kept);
+        // Mixed premultiplied: a border alone is drawn over nothing, which has
+        // no colour to darken its inner edge with.
+        let k = border_cov * kept;
+        let a = mix(surface.a, in.border_color.a, k);
+        if (a > 0.0) {
+            let rgb = mix(surface.rgb * surface.a, in.border_color.rgb * in.border_color.a, k);
+            surface = vec4<f32>(rgb / a, a);
+        }
     }
 
     let a_top = fill_cov * surface.a;

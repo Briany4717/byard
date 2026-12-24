@@ -1,4 +1,5 @@
-//! The shipped RFC-0011 T4 example, rendered through the interpreter.
+//! `opacity` in the `surfaces` example (RFC-0011 T4), rendered through the
+//! interpreter.
 //!
 //! Two cards with the same two crossing circles: the left one faded as a card
 //! (one picture), the right one with the fade written on every piece (what the
@@ -32,7 +33,7 @@ fn the_faded_card_hides_its_overlap_and_the_per_piece_card_does_not() {
         return;
     };
 
-    let (mut interp, tree) = crate::example::start("group_opacity");
+    let (mut interp, tree) = crate::example::start("surfaces", "Fading");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     interp.tick();
     let mut frame = RenderFrame::new();
@@ -40,13 +41,13 @@ fn the_faded_card_hides_its_overlap_and_the_per_piece_card_does_not() {
     interp.render(&tree, &mut frame, W as f32, H as f32);
     assert_eq!(frame.groups().len(), 1, "exactly the left card is a group");
 
-    // The four 80×80 circles, left pair first.
+    // The four 84×84 circles, left pair first.
     let mut circles: Vec<[f32; 4]> = frame
         .instances()
         .iter()
         .map(|b| b.rect)
         .chain(frame.decorated().iter().map(|d| d.base.rect))
-        .filter(|r| (r[2] - 80.0).abs() < 0.5 && (r[3] - 80.0).abs() < 0.5)
+        .filter(|r| (r[2] - 84.0).abs() < 0.5 && (r[3] - 84.0).abs() < 0.5)
         .collect();
     circles.sort_by(|a, b| a[0].total_cmp(&b[0]));
     assert_eq!(circles.len(), 4, "{circles:?}");
@@ -146,9 +147,9 @@ fn the_faded_card_hides_its_overlap_and_the_per_piece_card_does_not() {
     // For each pair: the crossing is the midpoint between the two centres; the
     // top (blue) circle alone is its centre pushed 25px further right.
     let sample = |red: [f32; 4], blue: [f32; 4]| {
-        let cy = red[1] + 40.0;
-        let crossing = px((red[0] + 40.0 + blue[0] + 40.0) / 2.0, cy);
-        let blue_only = px(blue[0] + 65.0, cy);
+        let cy = red[1] + 42.0;
+        let crossing = px((red[0] + 42.0 + blue[0] + 42.0) / 2.0, cy);
+        let blue_only = px(blue[0] + 67.0, cy);
         (crossing, blue_only)
     };
     let (left_cross, left_blue) = sample(circles[0], circles[1]);

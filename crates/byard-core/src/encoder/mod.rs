@@ -42,7 +42,7 @@
 //! made. It was not. Measured before either RFC landed, on Apple M2, debug
 //! build with `telemetry`, steady state:
 //!
-//! | Scope | `examples/profiling` | 12 wrapping paragraphs |
+//! | Scope | the profiling example of then | 12 wrapping paragraphs |
 //! |---|---|---|
 //! | `encode.frame` (inclusive) | 6.55 ms | 45.78 ms |
 //! | ↳ `encode.glyphs` | **5.69 ms (84 %)** | **45.13 ms (98 %)** |
@@ -83,6 +83,7 @@ pub mod decorated_box;
 mod device_loss;
 #[cfg(feature = "external-textures")]
 pub mod external_texture;
+pub(crate) mod fill_edges;
 mod frame_texture;
 pub mod gpu_timer;
 pub mod group;
@@ -996,9 +997,7 @@ impl EncoderSubsystem {
             let _ = store.save(key, &data);
         }
 
-        let device_lost = Arc::new(device_loss::DeviceLoss::default());
-        let lost = Arc::clone(&device_lost);
-        device.set_device_lost_callback(move |_reason, _message| lost.happened());
+        let device_lost = device_loss::DeviceLoss::of(&device);
         #[cfg(feature = "external-textures")]
         let external_support = crate::render::ExternalSupport::from_device(&device);
 
@@ -1123,7 +1122,8 @@ impl EncoderSubsystem {
     /// the surface being drawn changes (16 bytes, and never for a program with
     /// one surface).
     fn write_viewport_uniform(&self) {
-        let size_data = [self.t.viewport.width, self.t.viewport.height, 0.0_f32, 0.0];
+        let Viewport { width, height } = self.t.viewport;
+        let size_data = [width, height, self.t.scale_factor, 0.0];
         self.queue
             .write_buffer(&self.viewport_buffer, 0, bytemuck::cast_slice(&size_data));
     }
@@ -1569,15 +1569,14 @@ impl EncoderSubsystem {
     /// `encode_frame` must repopulate it in full rather than trying to
     /// incrementally patch stale (or garbage) pixels.
     pub fn update_viewport(&mut self, viewport: Viewport, phys_w: u32, phys_h: u32, scale: f32) {
-        // SolidBox viewport uniform (logical pixels, padded to 16 bytes).
         self.t.viewport = viewport;
+        self.t.scale_factor = scale;
         self.write_viewport_uniform();
 
         // glyphon Viewport (physical pixels, glyphon always operates in physical px).
         self.text_pipeline
             .update_resolution(&self.queue, phys_w, phys_h);
 
-        self.t.scale_factor = scale;
         self.t.viewport_dirty = true;
 
         if phys_w != self.t.phys_w || phys_h != self.t.phys_h {
@@ -3457,26 +3456,18 @@ fn segment_marks(seg: &SegmentRanges) -> (LayerMark, LayerMark) {
     (at(true), at(false))
 }
 
-/// A total order on cursor snapshots from one frame.
-///
-/// Every pool only grows while a frame is built, so two cursors taken at
-/// different moments compare the same way in every field; the sum is a key
-/// that respects that order without choosing a pool to trust.
-fn mark_key(m: &LayerMark) -> u64 {
-    [
-        m.solid,
-        m.decorated,
-        m.texture,
-        m.vector,
-        m.text,
-        m.canvas,
-        m.ripple,
-        m.native,
-        m.fill,
-    ]
-    .iter()
-    .map(|v| u64::from(*v))
-    .sum()
+/// The last of the segments the pass opened for segment `i` draws. Layers of the
+/// frame share one: on a tile-based GPU each pass more is the whole picture written
+/// out and read back. A frosted pane ends it, since it reads what is drawn so far,
+/// and so does a group, which is drawn into a target of its own.
+fn pass_end(segments: &[SegmentRanges], i: usize) -> usize {
+    let goes_on = |pair: &[SegmentRanges]| {
+        pair[0].group.is_none() && pair[0].backdrop_after.is_none() && pair[1].group.is_none()
+    };
+    i + segments[i..]
+        .windows(2)
+        .take_while(|pair| goes_on(pair))
+        .count()
 }
 
 /// Splits `segments` at every opacity group's boundaries and tags each piece
@@ -3502,18 +3493,18 @@ fn split_groups(
     let mut out = Vec::with_capacity(segments.len() + groups.len() * 2);
     for seg in segments {
         let (lo, hi) = segment_marks(&seg);
-        let (klo, khi) = (mark_key(&lo), mark_key(&hi));
+        let (klo, khi) = (lo.key(), hi.key());
         // Every group boundary strictly inside this segment, in frame order.
         let mut cuts: Vec<LayerMark> = groups
             .iter()
             .flat_map(|g| [g.start, g.end])
             .map(|m| mark_clamped(&m, &lo, &hi))
             .filter(|m| {
-                let k = mark_key(m);
+                let k = m.key();
                 k > klo && k < khi
             })
             .collect();
-        cuts.sort_by_key(mark_key);
+        cuts.sort_by_key(LayerMark::key);
         cuts.dedup();
         let mut points = Vec::with_capacity(cuts.len() + 2);
         points.push(lo);
@@ -3524,10 +3515,10 @@ fn split_groups(
             let mut piece = ranges_between(&w[0], &w[1], None);
             // The piece's midpoint decides its group: a piece lies entirely
             // inside or entirely outside each group once the cuts are in.
-            let (ka, kb) = (mark_key(&w[0]), mark_key(&w[1]));
+            let (ka, kb) = (w[0].key(), w[1].key());
             piece.group = groups
                 .iter()
-                .position(|g| mark_key(&g.start) <= ka && kb <= mark_key(&g.end) && ka < kb);
+                .position(|g| g.start.key() <= ka && kb <= g.end.key() && ka < kb);
             if i + 1 == pieces {
                 piece.backdrop_after = seg.backdrop_after;
             }
@@ -3785,6 +3776,8 @@ fn draw_ui_pass(
     let mut pending: Option<(usize, backdrop::PreparedBackdrop)> = None;
     // Opacity groups whose picture is complete and not yet composited.
     let mut pending_groups: Vec<usize> = Vec::new();
+    // The pass the segments before this one were drawn in, while it goes on.
+    let mut open_pass: Option<wgpu::RenderPass<'static>> = None;
     for (i, seg) in segments.iter().enumerate() {
         // A dev surface's segment records its own pass, including, for the
         // HUD, the copy/blur/composite of its frosted pane, which is by far
@@ -3804,7 +3797,8 @@ fn draw_ui_pass(
         // first piece is the one that clears the group's.
         let group = seg.group;
         let first = segments.iter().position(|s| s.group.is_none()) == Some(i);
-        let last = segments.iter().rposition(|s| s.group.is_none()) == Some(i);
+        let ends = pass_end(segments, i);
+        let last = segments.iter().rposition(|s| s.group.is_none()) <= Some(ends);
         let group_first = group.is_some_and(|g| segments[..i].iter().all(|s| s.group != Some(g)));
         let (color_view, pass_depth_view) = match (group, groups.compositor.views()) {
             (Some(_), Some(views)) => views,
@@ -3839,41 +3833,46 @@ fn draw_ui_pass(
         // Composite prepared between the previous segment and this one; held
         // in a local so it outlives this pass's recording.
         let taken = pending.take();
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("ByardCore - UI Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: color_load,
-                    store: wgpu::StoreOp::Store,
-                },
-                // wgpu 29: new field; None = standard 2-D rendering.
-                depth_slice: None,
-            })],
-            // The draw-order depth buffer is frame-local scratch: cleared to
-            // the far plane at the first pass of every frame, carried across
-            // backdrop pass-splits (Store + Load) so occlusion spans the
-            // whole frame, and discarded after the last segment.
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: pass_depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: depth_load,
-                    store: depth_store,
-                }),
-                stencil_ops: None,
-            }),
-            // The single GPU-timed scope brackets the first segment (the
-            // whole frame when no backdrop splits the pass).
-            timestamp_writes: if i == 0 {
-                gpu_timer.and_then(|t| t.timestamp_writes(GPU_UI_PASS_SCOPE))
-            } else {
-                None
-            },
-            occlusion_query_set: None,
-            // wgpu 28: new required field; None disables multiview rendering.
-            multiview_mask: None,
-        });
+        let begin = || {
+            encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ByardCore - UI Render Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: color_load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        // wgpu 29: new field; None = standard 2-D rendering.
+                        depth_slice: None,
+                    })],
+                    // The draw-order depth buffer is frame-local scratch: cleared to
+                    // the far plane at the first pass of every frame, carried across
+                    // backdrop pass-splits (Store + Load) so occlusion spans the
+                    // whole frame, and discarded after the last segment.
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: pass_depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: depth_load,
+                            store: depth_store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    // The single GPU-timed scope brackets the first segment (the
+                    // whole frame when no backdrop splits the pass).
+                    timestamp_writes: if i == 0 {
+                        gpu_timer.and_then(|t| t.timestamp_writes(GPU_UI_PASS_SCOPE))
+                    } else {
+                        None
+                    },
+                    occlusion_query_set: None,
+                    // wgpu 28: new required field; None disables multiview rendering.
+                    multiview_mask: None,
+                })
+                .forget_lifetime()
+        };
+        let mut render_pass = open_pass.take().unwrap_or_else(begin);
 
         // Restrict fragment writes to the dirty region on an incremental
         // frame, and wipe exactly that region first (see
@@ -3957,7 +3956,7 @@ fn draw_ui_pass(
                 textures: &textures[seg.texture.clone()],
                 solid_depths: sub_slice(primitives.solid_depths, &seg.solid),
                 decorated_depths: sub_slice(primitives.decorated_depths, &seg.decorated),
-                decorated: &primitives.decorated[seg.decorated.clone()],
+                decorated: &primitives.decorated[seg.decorated.start..seg.decorated.end],
             },
         );
 
@@ -4025,6 +4024,10 @@ fn draw_ui_pass(
             pending_groups.push(g);
         }
 
+        if i < ends {
+            open_pass = Some(render_pass);
+            continue;
+        }
         // A backdrop barrier: end this pass (dropping the recorder), record
         // the region copy + blur for the pane, and let the next segment's
         // pass composite it (RFC-0023 §2 steps 2–4).
@@ -4467,7 +4470,7 @@ pub(crate) const STRAIGHT_ALPHA_OVER: wgpu::BlendState = wgpu::BlendState {
 
 /// Bytes bound for one clip entry.
 ///
-/// The payload is two `vec4`s (`rect` then `radii`, 32 bytes), but the binding
+/// The payload is six `vec4`s (see `ClipEntry` in `clip.wgsl`), but the binding
 /// is the **whole stride**, because a D3D12 constant-buffer view must be a
 /// multiple of 256 bytes in both offset and size. Asking for a 32-byte window
 /// is legal on Metal and Vulkan and is not on D3D12, and the way it failed was
@@ -4537,6 +4540,18 @@ pub(crate) fn clip_entries(
                 c.mask_bounds.height * scale,
             ]);
             out[base + 12..base + 16].copy_from_slice(&uv);
+        }
+        if let Some(outer) = c.outer {
+            let Rect {
+                x,
+                y,
+                width,
+                height,
+            } = outer.rect;
+            let entry = [x, y, width, height].into_iter().chain(outer.radii);
+            for (o, length) in entry.enumerate() {
+                out[base + 16 + o] = length * scale;
+            }
         }
     }
     out

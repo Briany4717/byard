@@ -24,9 +24,13 @@ struct ClipEntry {
     mask_rect: vec4<f32>,
     /// Where that mask was rasterised in the coverage strip, `(u0, v0, u1, v1)`.
     mask_uv: vec4<f32>,
+    /// A second rounded box this clip is cut by, an ancestor's whose corners
+    /// reach into it, or all zero. Its width says whether there is one.
+    outer: vec4<f32>,
+    outer_radii: vec4<f32>,
     /// Padding out to the 256-byte stride the entries are spaced at.
     ///
-    /// The binding is the whole stride rather than the 32 bytes of payload,
+    /// The binding is the whole stride rather than the 96 bytes of payload,
     /// which keeps it clear of D3D12's rule that a constant-buffer view be a
     /// multiple of 256 bytes in offset *and* size. This padding is what keeps
     /// the shader's idea of an entry the same size as the binding's.
@@ -35,7 +39,7 @@ struct ClipEntry {
     /// turned out to be #234, a pre-existing defect in `solid_box`, not this.
     /// So the wider binding is not known to be *required*: it is correct,
     /// it costs nothing, and the smaller one was never seen green on D3D12.
-    _pad: array<vec4<f32>, 12>,
+    _pad: array<vec4<f32>, 10>,
 };
 
 @group(0) @binding(1) var<uniform> clip_entry: ClipEntry;
@@ -46,24 +50,24 @@ struct ClipEntry {
 @group(0) @binding(2) var clip_mask_tex: texture_2d<f32>;
 @group(0) @binding(3) var clip_mask_samp: sampler;
 
-/// Signed distance to the clip's rounded rectangle: negative inside.
+/// Signed distance to a rounded rectangle: negative inside.
 ///
 /// Deliberately the same construction as `decorated_box.wgsl`'s corner SDF
 /// (a box distance with the corner's radius subtracted), so a clip's corner and
 /// a box's corner of the same radius land on the same curve. If they diverged,
 /// an image clipped to a card's radius would show a hairline of background
 /// against the card it sits in.
-fn clip_sdf(p: vec2<f32>) -> f32 {
-    let half = clip_entry.rect.zw * 0.5;
-    let centre = clip_entry.rect.xy + half;
+fn clip_box_sdf(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>) -> f32 {
+    let half = rect.zw * 0.5;
+    let centre = rect.xy + half;
     let q = p - centre;
 
     // Pick the radius belonging to the quadrant this fragment is in, in the
     // same `[tl, tr, br, bl]` order the rest of the engine uses.
-    var r = clip_entry.radii.x;
-    if (q.x > 0.0 && q.y < 0.0) { r = clip_entry.radii.y; }
-    if (q.x > 0.0 && q.y > 0.0) { r = clip_entry.radii.z; }
-    if (q.x < 0.0 && q.y > 0.0) { r = clip_entry.radii.w; }
+    var r = radii.x;
+    if (q.x > 0.0 && q.y < 0.0) { r = radii.y; }
+    if (q.x > 0.0 && q.y > 0.0) { r = radii.z; }
+    if (q.x < 0.0 && q.y > 0.0) { r = radii.w; }
 
     // A radius past half the box folds the field in on itself, so it is
     // clamped where it is consumed: the same rule, and the same reason, as
@@ -72,6 +76,16 @@ fn clip_sdf(p: vec2<f32>) -> f32 {
 
     let d = abs(q) - half + vec2<f32>(r);
     return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - r;
+}
+
+/// Signed distance to the clip: its own box, and the second one where there is
+/// one. The branch is on the uniform, so a whole draw takes the same side of it.
+fn clip_sdf(p: vec2<f32>) -> f32 {
+    let own = clip_box_sdf(p, clip_entry.rect, clip_entry.radii);
+    if (clip_entry.outer.z <= 0.0) {
+        return own;
+    }
+    return max(own, clip_box_sdf(p, clip_entry.outer, clip_entry.outer_radii));
 }
 
 /// Coverage of `p` by the clip: 1 inside, 0 outside, smoothed across roughly

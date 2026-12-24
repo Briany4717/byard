@@ -136,6 +136,10 @@ const SIGMA_CAP: f32 = 4.0;
 /// its inverse: 128 physical pixels.
 const SMALLEST: f32 = 1.0 / 32.0;
 
+/// The step a pane's copied region grows by, in physical pixels: a multiple of
+/// what the smallest shrink makes one texel of.
+const GRID: u32 = 64;
+
 /// The per-slot scratch cache: backdrop pool index → its blur textures.
 pub type ScratchCache = std::collections::HashMap<usize, BlurScratch>;
 
@@ -697,6 +701,27 @@ fn sample_region(
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
 }
 
+/// `region`, out to lines of a grid of [`GRID`] pixels on the target, and no
+/// further than the target.
+///
+/// A pane that grows, like a button that becomes a dialog, has another region
+/// every frame. On the grid it has the same one for many of them, so its
+/// textures and bind groups are made once and not once a frame, and the shrunk
+/// picture is always of the same pixels, so what is behind does not swim in it.
+/// One that moves has a cell to spare, so it is as many cells wherever it starts, and
+/// by the far edge of the target it is moved back and not cut.
+fn on_grid(region: (u32, u32, u32, u32), phys: (u32, u32)) -> (u32, u32, u32, u32) {
+    let (x0, y0, x1, y1) = region;
+    let cells = |from: u32, to: u32, most: u32| {
+        let length = ((to - from).next_multiple_of(GRID) + GRID).min(most);
+        let start = (from - from % GRID).min(most - length);
+        (start, start + length)
+    };
+    let (left, right) = cells(x0, x1, phys.0);
+    let (top, bottom) = cells(y0, y1, phys.1);
+    (left, top, right, bottom)
+}
+
 /// The three off-screen passes of one pane: shrinks the copied region into `a` by
 /// `ds`, blurs it along x into `b` and along y back into `a`, by `sigma` of its
 /// texels.
@@ -794,7 +819,8 @@ pub fn prepare(
     // The `blur` prop is the Gaussian σ (the CSS `backdrop-filter: blur(N)`
     // convention the RFC cites); the kernel samples ±2.5σ around each pixel.
     let sigma_phys = (b.blur * scale).max(0.0);
-    let (x0, y0, x1, y1) = sample_region(b, scale, phys, 2.5 * sigma_phys)?;
+    let region = sample_region(b, scale, phys, 2.5 * sigma_phys)?;
+    let (x0, y0, x1, y1) = on_grid(region, phys);
     let src_size = (x1 - x0, y1 - y0);
 
     // Halve the tier's base factor until σ, in texels of the shrunk picture,
@@ -913,4 +939,24 @@ pub fn draw_composite(
     super::for_each_clip_run(render_pass, 1, &[clip], ctx, |p, s, e| {
         p.draw(0..4, s..e);
     });
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::{GRID, on_grid};
+
+    #[test]
+    fn a_pane_that_grows_or_moves_keeps_its_size_until_the_next_line_of_the_grid() {
+        let phys = (1000, 700);
+        let small = on_grid((70, 70, 180, 180), phys);
+        assert_eq!(small, (GRID, GRID, 4 * GRID, 4 * GRID));
+        assert_eq!(on_grid((66, 65, 190, 191), phys), small);
+        for x in 0..=890 {
+            let (left, _, right, _) = on_grid((x, 70, x + 110, 180), phys);
+            assert!(left <= x && right >= x + 110, "{left} to {right} at {x}");
+            assert_eq!(right - left, 3 * GRID);
+        }
+        // It holds what it was asked for, and stays on the target.
+        assert_eq!(on_grid((0, 0, 990, 690), phys), (0, 0, 1000, 700));
+    }
 }

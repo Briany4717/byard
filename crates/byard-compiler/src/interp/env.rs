@@ -12,6 +12,8 @@
 //! ambient value provided for `T`, or [`CompileError::UnresolvedInject`] if no
 //! ancestor provides one.
 
+use std::num::NonZeroU32;
+
 use super::reactive::ScopeId;
 use crate::diagnostics::{CompileError, Span};
 use crate::symbol::Symbol;
@@ -29,8 +31,25 @@ pub struct AstId(pub u32);
 /// arena and stored in the reactive context (M8). Kept as an id rather than an
 /// embedded `Signal<'a, _>` so [`Value`] carries no arena lifetime and the
 /// environment stays simple.
+///
+/// The slot of a signal whose view has gone is handed out again, so the id says
+/// which **generation** of the slot it was made for, as a [`ScopeId`] does. One
+/// that outlived its signal reads as nothing and writes nowhere, rather than
+/// reaching whichever signal took the slot. The generation starts at one, which
+/// leaves the room an `Option` of an id needs inside the id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SignalId(pub u32);
+pub struct SignalId {
+    pub(super) index: u32,
+    pub(super) generation: NonZeroU32,
+}
+
+impl SignalId {
+    /// The slot this id names in the signal table.
+    #[inline]
+    pub(super) const fn slot(self) -> usize {
+        self.index as usize
+    }
+}
 
 /// A runtime value in the Dev interpreter.
 #[derive(Clone, Debug, PartialEq)]
@@ -523,9 +542,13 @@ mod tests {
     #[test]
     fn fn_and_signal_values_round_trip() {
         let mut env = Env::new();
+        let count = SignalId {
+            index: 0,
+            generation: NonZeroU32::MIN,
+        };
         env.push(sym("handler"), Value::Fn(AstId(3)));
-        env.push(sym("count"), Value::Signal(SignalId(0)));
+        env.push(sym("count"), Value::Signal(count));
         assert_eq!(env.lookup(&sym("handler")), Some(&Value::Fn(AstId(3))));
-        assert_eq!(env.lookup(&sym("count")), Some(&Value::Signal(SignalId(0))));
+        assert_eq!(env.lookup(&sym("count")), Some(&Value::Signal(count)));
     }
 }

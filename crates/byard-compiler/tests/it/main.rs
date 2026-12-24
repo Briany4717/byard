@@ -96,6 +96,7 @@ mod path_morph;
 mod path_morph_resample;
 mod record_shape;
 mod record_types;
+mod reduced_motion;
 mod responsive_variants;
 mod retained_across_views;
 mod runner_loop;

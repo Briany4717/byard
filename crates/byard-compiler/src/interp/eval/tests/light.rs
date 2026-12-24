@@ -156,3 +156,53 @@ fn a_look_can_be_chosen_by_a_condition() {
         assert_eq!(only(&at(&mut interp, &tree, 10)).look, look);
     }
 }
+
+const WORKING: &str = "View V() {
+        var on = true
+        Box #[bg: 0x07090D, width: 200, height: 100, aurora: on, aurora_light: 3] {}
+    }";
+
+#[test]
+fn an_aurora_comes_up_stays_and_goes_out() {
+    let (mut interp, tree) = start(WORKING);
+    assert!(
+        at(&mut interp, &tree, 0).lights().is_empty(),
+        "it starts out"
+    );
+    let up = only(&at(&mut interp, &tree, 2000));
+    assert_eq!(up.look, LightLook::Aurora);
+    assert!(up.color[3] > 0.99, "{:?}", up.color);
+    // It starts at the light it is told, goes one further each second, and its
+    // edge drifts.
+    assert!((up.at[0] - 4.0).abs() < 1e-3, "{:?}", up.at);
+    assert!((up.at[1] - 5.0).abs() < 1e-3, "{:?}", up.at);
+    assert!(interp.has_active_animations());
+
+    let on = interp.var_signal(&Symbol::intern("on")).unwrap();
+    interp.write_var(on, Value::Bool(false));
+    interp.tick();
+    at(&mut interp, &tree, 2000);
+    let leaving = only(&at(&mut interp, &tree, 2300));
+    assert!((0.05..0.95).contains(&leaving.color[3]), "{leaving:?}");
+    assert_eq!(at(&mut interp, &tree, 8000).lights(), []);
+    at(&mut interp, &tree, 8016);
+    assert!(!interp.has_active_animations(), "out, it asks for no frame");
+}
+
+#[test]
+fn an_aurora_stands_still_for_a_person_who_wants_less_motion() {
+    let (mut interp, tree) = start(WORKING);
+    interp.set_reduced_motion(true);
+    let first = only(&at(&mut interp, &tree, 0));
+    assert!((first.color[3] - 1.0).abs() < 1e-6);
+    assert_eq!(only(&at(&mut interp, &tree, 3000)), first);
+    assert!(!interp.has_active_animations());
+}
+
+#[test]
+fn an_aurora_that_never_was_paints_nothing() {
+    let (mut interp, tree) =
+        start("View V() { Box #[bg: 0x07090D, width: 200, height: 100, aurora: false] {} }");
+    assert_eq!(at(&mut interp, &tree, 10).lights(), []);
+    assert!(!interp.has_active_animations());
+}

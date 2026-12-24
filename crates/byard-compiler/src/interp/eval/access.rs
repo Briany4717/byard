@@ -902,12 +902,8 @@ impl Interpreter {
                     .ok()
                     .flatten()
                     .unwrap_or((b.rect.w, b.rect.h));
-                node.value = Some(AccessValue::Scroll {
-                    x,
-                    y,
-                    max_x: (cw - b.rect.w).max(0.0),
-                    max_y: (ch - b.rect.h).max(0.0),
-                });
+                let (max_x, max_y) = self.scroll_reach(b.attrs, (cw - b.rect.w, ch - b.rect.h));
+                node.value = Some(AccessValue::Scroll { x, y, max_x, max_y });
             }
             _ => {}
         }

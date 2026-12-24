@@ -168,12 +168,14 @@ const GRADIENT: &str = "View V() { var on: Bool = false \
 
 #[test]
 fn a_gradient_animates_stop_by_stop() {
-    let from = |ch: usize| {
-        move |f: &byard_core::frame::RenderFrame| f.decorated()[0].gradient.unwrap().from[ch]
+    let stop = |i: usize, ch: usize| {
+        move |f: &byard_core::frame::RenderFrame| {
+            let gradient = f.decorated()[0].gradient.unwrap();
+            gradient.stops.color(i)[ch]
+        }
     };
-    let to = |ch: usize| {
-        move |f: &byard_core::frame::RenderFrame| f.decorated()[0].gradient.unwrap().to[ch]
-    };
+    let from = |ch: usize| stop(0, ch);
+    let to = |ch: usize| stop(1, ch);
     // `from` goes green → red; `to` goes yellow → blue.
     let [g0, g1, g2] = ramp(GRADIENT, from(1));
     assert!(
@@ -206,7 +208,7 @@ fn a_conditional_of_gradients_is_the_one_its_condition_picks() {
     interp.render(&tree, &mut frame, 400.0, 300.0);
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     let gradient = frame.decorated()[0].gradient.expect("a gradient");
-    assert!(gradient.from[0] > 0.9 && gradient.from[1] < 0.02);
+    assert!(gradient.stops.color(0)[0] > 0.9 && gradient.stops.color(0)[1] < 0.02);
 }
 
 #[test]
@@ -219,7 +221,7 @@ fn a_gradient_reversed_in_flight_continues_from_where_it_is() {
         interp.set_now_ms(now);
         let mut frame = byard_core::frame::RenderFrame::new();
         interp.render(&tree, &mut frame, 400.0, 300.0);
-        frame.decorated()[0].gradient.unwrap().from[0]
+        frame.decorated()[0].gradient.unwrap().stops.color(0)[0]
     };
     red_at(&mut interp, 0);
     let sig = interp.var_signal(&Symbol::intern("on")).unwrap();
@@ -297,7 +299,7 @@ fn gradients_of_another_shape_jump_instead_of_blending() {
     interp.render(&tree, &mut frame, 400.0, 300.0);
     let shown = frame.decorated()[0].gradient.unwrap();
     assert!(
-        shown.from[0] > 0.99 && shown.to[2] > 0.99,
+        shown.stops.color(0)[0] > 0.99 && shown.stops.color(1)[2] > 0.99,
         "jumped to the goal"
     );
     assert!(!interp.has_active_animations());

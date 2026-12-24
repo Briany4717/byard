@@ -254,6 +254,39 @@ mod tests {
 
     use super::*;
 
+    /// A view is checked with no arguments, so a field of a parameter has no value
+    /// yet, which is not the same as not being a number.
+    #[test]
+    fn a_field_of_a_parameter_can_place_an_element() {
+        let errors = |place: &str| {
+            let source = format!(
+                "type P = {{ x: Int, y: Float }}\n\
+                 View Main() {{ One({{ x: 3, y: 4.0 }}) }}\n\
+                 View One(p: P) {{ Box #[width: 9, height: 9, {place}] {{}} }}"
+            );
+            let files = vec![SourceFile {
+                name: "main.byd".to_string(),
+                source,
+            }];
+            check_program(
+                &resolve_program(files, &mut NoPackages),
+                Theme::byard_base(),
+            )
+            .iter()
+            .map(|e| e.kind().to_string())
+            .collect::<Vec<_>>()
+        };
+        for place in [
+            "translate: (p.x, p.y)",
+            "translate: (x: p.x, y: p.y)",
+            "translate.y: p.y",
+            "scale: p.y",
+        ] {
+            assert_eq!(errors(place), [] as [String; 0], "{place}");
+        }
+        assert_eq!(errors("translate: (p.x, \"a\")"), ["AttributeTypeMismatch"]);
+    }
+
     struct NoPackages;
 
     impl PackageProvider for NoPackages {

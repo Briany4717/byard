@@ -10,6 +10,104 @@ use byard_core::access::{AccessAction, AccessNode, AccessRequest, AccessTree};
 use byard_core::frame::RenderFrame;
 use byard_core::{EventKind, InputEvent, InputPayload, KeyModifiers, SurfaceId};
 
+/// A view that says nothing of its `offset` keeps where it is: the wheel, the
+/// keyboard and a reader move it, along the axis it scrolls and no other.
+#[test]
+fn a_view_with_no_offset_scrolls_by_itself() {
+    let mut run = Run::new(
+        "View Main() {
+            var picked = 0
+            ScrollView #[width: 100, height: 100] {
+                Column #[gap: 0] {
+                    Button(\"one\") #[height: 100, width: 140] => picked = 1
+                    Button(\"two\") #[height: 100] => picked = 2
+                    Button(\"three\") #[height: 100] => picked = 3
+                }
+            }
+        }",
+        true,
+    );
+    let at = |run: &Run| run.tree().to_text().lines().next().map(str::to_owned);
+    assert_eq!(
+        at(&run).as_deref(),
+        Some("ScrollView = scroll 0,0 of 0,200 @ 0,0 100x100")
+    );
+    run.wheel(-2.0);
+    assert_eq!(
+        at(&run).as_deref(),
+        Some("ScrollView = scroll 0,80 of 0,200 @ 0,0 100x100")
+    );
+    for _ in 0..3 {
+        run.key("Tab", false);
+    }
+    assert_eq!(run.pressed(), 3);
+    assert_eq!(
+        at(&run).as_deref(),
+        Some("ScrollView = scroll 0,200 of 0,200 @ 0,0 100x100")
+    );
+}
+
+/// Two of them, and one inside a view called twice, each keep their own place.
+/// A list built by the window follows it.
+#[test]
+fn each_view_with_no_offset_has_a_place_of_its_own() {
+    let mut run = Run::new(
+        "View Main() {
+            Column { List() List() }
+        }
+        View List() {
+            ScrollView #[width: 100, height: 100, windowed: true, row_height: 50] {
+                Column { for i in 0..40 { Text(\"row {i}\") #[height: 50] } }
+            }
+        }",
+        true,
+    );
+    run.wheel(-25.0);
+    let text = run.tree().to_text();
+    let lists: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("ScrollView"))
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            "ScrollView = scroll 0,1000 of 0,1900 @ 0,0 100x100",
+            "ScrollView = scroll 0,0 of 0,1900 @ 0,100 100x100",
+        ]
+    );
+    assert!(text.contains("\"row 20\" @ 0,0 "), "{text}");
+    assert!(text.contains("\"row 0\" @ 0,100 "), "{text}");
+}
+
+/// What is right inside a view keeps the height it is written with, however
+/// little of it there is room for: that is what there is to scroll.
+#[test]
+fn a_view_does_not_squeeze_what_it_holds() {
+    let height = |held: &str| {
+        let run = Run::new(
+            &format!("View Main() {{ ScrollView #[width: 100, height: 100] {{ {held} }} }}"),
+            true,
+        );
+        let text = run.tree().to_text();
+        text.lines().next().map(str::to_owned).unwrap_or_default()
+    };
+    let to_go = |px: u32| format!("ScrollView = scroll 0,0 of 0,{px} @ 0,0 100x100");
+    assert_eq!(height("Text(\"a\") #[height: 300]"), to_go(200));
+    assert_eq!(height("Box #[height: 300] {}"), to_go(200));
+    assert_eq!(height("Box #[basis: 300] {}"), to_go(200));
+    assert_eq!(
+        height("Row #[height: 60] {} Row #[height: 60] {}"),
+        to_go(20)
+    );
+    assert_eq!(
+        height("Image(\"a.png\") Image(\"b.png\") #[height: 30]"),
+        to_go(30)
+    );
+    assert_eq!(height("for i in 0..4 { Box #[height: 50] {} }"), to_go(100));
+    // One that asks to be squeezed is.
+    assert_eq!(height("Box #[height: 300, shrink: 1] {}"), to_go(0));
+}
+
 struct Run {
     interp: Interpreter,
     tree: Vec<RenderNode>,
@@ -292,6 +390,43 @@ fn focus_reaches_into_a_scroll_view_inside_another() {
     run.key("Tab", true);
     run.assert_in_view("n5");
     assert_eq!(run.pressed(), 5);
+}
+
+/// A list that a branch brings to the screen builds only the rows in view from its
+/// first frame, however long it is.
+#[test]
+fn a_windowed_list_that_appears_builds_no_more_than_its_window() {
+    let scopes = |rows: usize| {
+        let text = vec!["row"; rows].join(",");
+        let mut run = Run::new(
+            &format!(
+                r#"View Main() {{
+                    var y = 0.0
+                    var open = false
+                    var picked = 0
+                    let rows = "{text}".split(",")
+                    Column {{
+                        Button("open") #[width: 80, height: 20] => open = true
+                        when open {{
+                            ScrollView #[width: 200, height: 100, offset: (0, y),
+                                         windowed: true, row_height: 20] {{
+                                Column {{
+                                    for r in rows {{ Text(r) #[height: 20] }}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}"#
+            ),
+            false,
+        );
+        run.key("Tab", false);
+        run.key("Enter", false);
+        let drawn = run.frame.texts().iter().filter(|t| t.text == "row").count();
+        assert!((5..12).contains(&drawn), "{drawn} rows drawn");
+        run.interp.live_scope_count()
+    };
+    assert_eq!(scopes(40), scopes(4000));
 }
 
 #[test]

@@ -25,9 +25,10 @@ use crate::interp::reactive::{ScopeId, Shown, Snapshot};
 // A label and a sibling fit inline. Wider containers spill to the heap.
 type ChildIds = smallvec::SmallVec<[byard_core::atlas::layout::AtlasNodeId; 2]>;
 
-/// Whether the element being laid out is the direct child of a `ZStack`, which
-/// places it in one grid cell where `align_self` and `grow` mean "fill the
-/// stack" (RFC-0059).
+/// What the element being laid out is a direct child of, where that changes how
+/// its attributes are read: a `ZStack` places it in one grid cell, where
+/// `align_self` and `grow` mean "fill the stack" (RFC-0059), a `Grid` where its
+/// `col` and `row` say, and a `ScrollView` has room for all of its height.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Stacked {
     /// Not a direct child of a stack.
@@ -35,9 +36,21 @@ pub(super) enum Stacked {
     No,
     /// A direct child of a stack.
     Yes,
+    /// A direct child of a `Grid`.
+    InGrid,
+    /// A direct child of a `ScrollView` that scrolls down.
+    Scrolled,
 }
 use crate::parser::ast::{Attr, AttrKind, Member};
 use crate::symbol::Symbol;
+
+/// Whether an element is written with a height, or a size to start from, which a
+/// column that runs out of room would squeeze.
+fn writes_height(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
+        matches!(a.kind, AttrKind::Prop { .. }) && matches!(a.name.as_str(), "height" | "basis")
+    })
+}
 
 /// What a container's layout needs to apply its interaction states (RFC-0061):
 /// its attributes as written, its `on <state>` blocks, and the signal a value
@@ -346,10 +359,10 @@ const fn for_group(pool: usize) -> u32 {
 impl ForPool {
     fn row_slot(&self, i: usize, slot: AnimSlot, pool: usize) -> AnimSlot {
         // Nested loops have their own element signals for each outer slot.
-        let mut row = self
-            .item_slots
-            .get(i)
-            .map_or(slot, |s| AnimSlot { row: s.0, ..slot });
+        let mut row = self.item_slots.get(i).map_or(slot, |s| AnimSlot {
+            row: s.index,
+            ..slot
+        });
         if i >= self.len && row.leave == 0 {
             row.leave = for_group(pool);
         }
@@ -439,6 +452,29 @@ fn has_leave_block(nodes: &[RenderNode], pools: &Pools<'_>) -> bool {
             .fors
             .get(*pool)
             .is_some_and(|p| p.bodies.iter().any(|b| has_leave_block(b, pools))),
+        _ => false,
+    })
+}
+
+/// Whether a view lowered in `nodes`, or in the branches and rows under them,
+/// has a `var` of its own, or a navigation its history.
+fn holds_state(nodes: &[RenderNode], pools: &Pools<'_>) -> bool {
+    nodes.iter().any(|n| match n {
+        RenderNode::Owned(owned) => owned.has_state(),
+        RenderNode::Nav { .. } => true,
+        RenderNode::Box { children, .. } | RenderNode::Overlay { children, .. } => {
+            holds_state(children, pools)
+        }
+        RenderNode::When { pool, .. } => pools.whens.get(*pool).is_some_and(|p| {
+            [&p.then, &p.els]
+                .into_iter()
+                .flatten()
+                .any(|b| holds_state(b, pools))
+        }),
+        RenderNode::For { pool, .. } => pools
+            .fors
+            .get(*pool)
+            .is_some_and(|p| p.bodies.iter().any(|b| holds_state(b, pools))),
         _ => false,
     })
 }
@@ -623,6 +659,10 @@ impl Interpreter {
                     matches!(
                         body.as_slice(),
                         [RenderNode::Box { .. } | RenderNode::Text { .. }]
+                            | [
+                                RenderNode::Box { .. } | RenderNode::Text { .. },
+                                RenderNode::Owned(_)
+                            ]
                     )
                 })
             {
@@ -715,7 +755,7 @@ impl Interpreter {
                 // 0x0 leaf instead (the `Overlay` shape) would put it in the
                 // flat-id sequence, which is the RFC-0032 retained path's
                 // identity, for a node that can never draw.
-                RenderNode::Effect { .. } => {}
+                RenderNode::Effect { .. } | RenderNode::Owned(_) => {}
                 other => out.push(Concrete {
                     node: other,
                     slot: AnimSlot {
@@ -884,13 +924,13 @@ impl Interpreter {
         }
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.when_pools[pool].ctx.clone());
         let outer_views = std::mem::replace(&mut self.views, self.when_pools[pool].views.clone());
-        // The scopes the branch opens are recorded, so a route popped with this
-        // `when` in it can retire them.
-        self.ctx.push_scope_tracker();
+        // What the branch opens is recorded, so a route popped with this `when`
+        // in it can retire it.
+        let outer_owning = self.begin_subtree();
         let path = self.inspect_enter_branch(pool, take);
-        let nodes = self.lower_body_members(&ast, &known_refs, true);
+        let mut nodes = self.lower_body_members(&ast, &known_refs, true);
         self.inspect_restore(path);
-        let scopes = self.ctx.pop_scope_tracker();
+        let scopes = self.end_subtree(outer_owning, &mut nodes);
         self.ctx
             .shown_while(&scopes, self.when_pools[pool].cond, Shown::Branch(take));
         if pushed {
@@ -951,12 +991,12 @@ impl Interpreter {
         }
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.for_pools[pool].ctx.clone());
         let outer_views = std::mem::replace(&mut self.views, self.for_pools[pool].views.clone());
-        self.ctx.push_scope_tracker();
+        let outer_owning = self.begin_subtree();
         let path = self.inspect_enter_row(pool, keyed_row, at);
-        let body_nodes = self.lower_body_members(&body_ast, &known_refs, false);
+        let mut body_nodes = self.lower_body_members(&body_ast, &known_refs, false);
         self.inspect_restore(path);
         self.inspect_mark_row(pool, at, &body_nodes);
-        let scopes = self.ctx.pop_scope_tracker();
+        let scopes = self.end_subtree(outer_owning, &mut body_nodes);
         self.ctx
             .shown_while(&scopes, self.for_pools[pool].list, Shown::Row(at));
         if pushed {
@@ -1003,6 +1043,7 @@ impl Interpreter {
         for n in nodes {
             match n {
                 RenderNode::When { cond, pool } => {
+                    self.ctx.compute_first(*cond);
                     let take = self.when_take(*cond, self.when_pools.get(*pool).and_then(|p| p.at));
                     // RFC-0025: an animation lives and dies with its element, so a
                     // branch that has just been unmounted drops its animation
@@ -1024,6 +1065,7 @@ impl Interpreter {
                             });
                         } else {
                             self.drop_animation_state(gone, self.when_pools[*pool].inst);
+                            self.retire_branch_with_state(*pool, !take);
                         }
                         dirtied = true;
                     }
@@ -1041,6 +1083,7 @@ impl Interpreter {
                             let (then_span, els_span) = self.when_pools[*pool].branch_spans;
                             let gone = if l.then { then_span } else { els_span };
                             self.drop_animation_state(gone, self.when_pools[*pool].inst);
+                            self.retire_branch_with_state(*pool, l.then);
                             dirtied = true;
                         }
                     }
@@ -1080,6 +1123,7 @@ impl Interpreter {
                     }
                 }
                 RenderNode::For { pool, list } => {
+                    self.ctx.compute_first(*list);
                     let mut items = self.changed_rows(*pool, *list);
                     if self.for_pools[*pool].keyed.is_some() {
                         dirtied |= self.reconcile_keyed_for(*pool, items.as_deref_mut());
@@ -1143,6 +1187,7 @@ impl Interpreter {
                             f.leaving_to = f.leaving_to.max(previous_len);
                         } else {
                             self.drop_slot_state(*pool, new_len, previous_len);
+                            self.retire_rows_with_state(*pool, new_len);
                         }
                         dirtied = true;
                     }
@@ -1160,6 +1205,7 @@ impl Interpreter {
                         let to = self.for_pools[*pool].leaving_to;
                         self.for_pools[*pool].leaving_to = new_len;
                         self.drop_slot_state(*pool, new_len, to);
+                        self.retire_rows_with_state(*pool, new_len);
                         dirtied = true;
                     }
                     self.trim_for_pool(*pool);
@@ -1524,6 +1570,58 @@ impl Interpreter {
         }
     }
 
+    /// Gives back the branch of `when` pool `pool` that has gone, if a view in
+    /// it has state: one that comes back starts again from its first values. A
+    /// branch with none is kept as it was lowered, since the next time it shows
+    /// it would only be lowered into the same.
+    fn retire_branch_with_state(&mut self, pool: usize, then: bool) {
+        if !self.subtree_state {
+            return;
+        }
+        let p = &self.when_pools[pool];
+        let branch = if then { &p.then } else { &p.els };
+        let pools = Pools {
+            fors: &self.for_pools,
+            whens: &self.when_pools,
+            navs: &self.nav_pools,
+        };
+        if !branch.as_ref().is_some_and(|b| holds_state(b, &pools)) {
+            return;
+        }
+        let p = &mut self.when_pools[pool];
+        let (nodes, scopes) = if then {
+            (p.then.take(), std::mem::take(&mut p.then_scopes))
+        } else {
+            (p.els.take(), std::mem::take(&mut p.els_scopes))
+        };
+        self.retire_subtree(scopes, nodes.unwrap_or_default());
+    }
+
+    /// Gives back the rows of `for` pool `pool` from `from` on, which are gone,
+    /// if a view in any of them has state (see
+    /// [`retire_branch_with_state`](Self::retire_branch_with_state)). Their
+    /// element signals stay, as when the pool is trimmed.
+    fn retire_rows_with_state(&mut self, pool: usize, from: usize) {
+        if !self.subtree_state {
+            return;
+        }
+        let pools = Pools {
+            fors: &self.for_pools,
+            whens: &self.when_pools,
+            navs: &self.nav_pools,
+        };
+        let gone = self.for_pools[pool].bodies.iter().skip(from);
+        if !gone.into_iter().any(|b| holds_state(b, &pools)) {
+            return;
+        }
+        let f = &mut self.for_pools[pool];
+        let bodies = f.bodies.split_off(from);
+        let scopes = f.slot_scopes.split_off(from);
+        for (nodes, scopes) in bodies.into_iter().zip(scopes) {
+            self.retire_subtree(scopes, nodes);
+        }
+    }
+
     /// Whether the branch of `when` pool `pool` that has just been left
     /// holds an element with an `on leave` block (RFC-0066 §3).
     fn branch_leaves(&self, pool: usize, then: bool) -> bool {
@@ -1575,11 +1673,18 @@ impl Interpreter {
         // must key to the same row there and here or the two passes drive two
         // different animations off one written clause.
         let enclosing = self.anim_slot;
+        let scrolled = self.stacked == Stacked::Scrolled;
         for c in concrete.iter() {
             self.anim_slot = c.slot;
+            if scrolled {
+                self.stacked = Stacked::Scrolled;
+            }
             if let Ok(id) = self.build_layout_tree(c.node, pools, flat_ids) {
                 ids.push(id);
             }
+        }
+        if scrolled {
+            self.stacked = Stacked::No;
         }
         // The caller's own style (`gap`, `p`, …) is evaluated *after* this
         // returns, so the walk owes it the slot it came in with rather than
@@ -1713,7 +1818,7 @@ impl Interpreter {
             } else {
                 self.atlas.add_fixed_text_leaf(size, boxed)?
             };
-            self.apply_flex_item(attrs, id, false)?;
+            self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
             flat_ids.push(id);
             return Ok(id);
         }
@@ -1723,6 +1828,7 @@ impl Interpreter {
                 font_size,
                 weight: face.weight,
                 spacing: face.spacing,
+                axes: face.axes.to_keep(),
                 family,
                 width: explicit_w,
                 fallback: (nat_w + pad_w, nat_h + pad_h),
@@ -1730,8 +1836,29 @@ impl Interpreter {
             },
             boxed,
         )?;
-        self.apply_flex_item(attrs, id, false)?;
+        let whole = self.stacked == Stacked::Scrolled && writes_height(attrs);
+        self.apply_flex_item(attrs, id, false, whole)?;
         flat_ids.push(id);
+        Ok(id)
+    }
+
+    /// The leaf of a view that draws itself, or that the system draws: as big as it
+    /// says, and along an axis it leaves free as big as the room it is given.
+    #[allow(clippy::cast_possible_truncation)]
+    fn build_view_leaf(
+        &mut self,
+        attrs: &[Attr],
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
+        let id = if let (Some(w), Some(h)) = (width, height) {
+            self.atlas
+                .add_leaf(byard_core::atlas::layout::LeafSize::new(w, h))?
+        } else {
+            let grow = self.eval_float_prop(attrs, "grow").unwrap_or(1.0) as f32;
+            self.atlas.add_filling_leaf(width, height, grow)?
+        };
+        self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
         Ok(id)
     }
 
@@ -1749,9 +1876,9 @@ impl Interpreter {
             RenderNode::When { .. } | RenderNode::For { .. } => {
                 unreachable!("when/for are expanded by build_children before build_layout_tree")
             }
-            // An effect has no layout box; `expand_concrete` drops it before
-            // the build walk can reach one.
-            RenderNode::Effect { .. } => {
+            // Neither an effect nor what a subtree owns has a layout box;
+            // `expand_concrete` drops them before the build walk can reach one.
+            RenderNode::Effect { .. } | RenderNode::Owned(_) => {
                 unreachable!("effects are dropped by expand_concrete before build_layout_tree")
             }
             // RFC-0026: a navigation container lays out one wrapper per live
@@ -1805,10 +1932,11 @@ impl Interpreter {
             }
             // RFC-0017: an `Overlay` occupies zero space in its parent's flow,
             // its children are laid out separately against the viewport in the
-            // deferred overlay phase. A 0×0 leaf keeps the parallel flat-id
-            // cursor aligned without displacing any sibling.
+            // deferred overlay phase. A leaf out of the flow keeps the parallel
+            // flat-id cursor aligned and moves no sibling: one in the flow would
+            // still take a `gap`, a share of `justify: between` or a grid cell.
             RenderNode::Overlay { .. } => {
-                let id = self.atlas.add_leaf(LeafSize::new(0.0, 0.0))?;
+                let id = self.atlas.add_aside()?;
                 flat_ids.push(id);
                 Ok(id)
             }
@@ -1824,7 +1952,7 @@ impl Interpreter {
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(100.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(100.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
-                self.apply_flex_item(attrs, id, false)?;
+                self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
                 flat_ids.push(id);
                 Ok(id)
@@ -1847,7 +1975,7 @@ impl Interpreter {
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(0.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(0.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
-                self.apply_flex_item(attrs, id, false)?;
+                self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
                 flat_ids.push(id);
                 Ok(id)
@@ -1880,18 +2008,7 @@ impl Interpreter {
                     .get(*slot)
                     .and_then(Option::as_ref)
                     .map_or(known, |e| e.view.measure(known));
-                let id = match (answer.width, answer.height) {
-                    (Some(w), Some(h)) => self.atlas.add_leaf(LeafSize::new(w, h))?,
-                    (w, h) => {
-                        // One free axis still fills the other: a fixed extent
-                        // on the axis that has one, growth on the axis that
-                        // does not.
-                        let leaf = self.atlas.add_flex_leaf(1.0, 0.0)?;
-                        let _ = (w, h);
-                        leaf
-                    }
-                };
-                self.apply_flex_item(attrs, id, false)?;
+                let id = self.build_view_leaf(attrs, answer.width, answer.height)?;
                 self.env.truncate(env_base);
                 flat_ids.push(id);
                 Ok(id)
@@ -1910,14 +2027,7 @@ impl Interpreter {
                 }
                 let w = self.eval_px_prop(attrs, "width");
                 let h = self.eval_px_prop(attrs, "height");
-                let id = match (w, h) {
-                    (Some(w), Some(h)) => self.atlas.add_leaf(LeafSize::new(w, h))?,
-                    // One free axis fills: a platform view with no size
-                    // written takes the room its parent gives it, like a
-                    // native view that answers "fill".
-                    _ => self.atlas.add_flex_leaf(1.0, 0.0)?,
-                };
-                self.apply_flex_item(attrs, id, false)?;
+                let id = self.build_view_leaf(attrs, w, h)?;
                 self.env.truncate(env_base);
                 flat_ids.push(id);
                 Ok(id)
@@ -1935,7 +2045,7 @@ impl Interpreter {
                 }
                 let s = self.eval_px_prop(attrs, "size").unwrap_or(24.0);
                 let id = self.atlas.add_leaf(LeafSize::new(s, s))?;
-                self.apply_flex_item(attrs, id, false)?;
+                self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
                 flat_ids.push(id);
                 Ok(id)
@@ -1976,10 +2086,10 @@ impl Interpreter {
                 ..
             } => {
                 // RFC-0071 §3: a host that draws the menus itself gives them
-                // no room: a 0x0 leaf keeps the flat-id cursor aligned while
-                // the paint walk skips the subtree.
+                // no room: a leaf out of the flow keeps the flat-id cursor
+                // aligned while the paint walk skips the subtree.
                 if self.host_draws_menu(name.as_str()) {
-                    let id = self.atlas.add_leaf(LeafSize::new(0.0, 0.0))?;
+                    let id = self.atlas.add_aside()?;
                     flat_ids.push(id);
                     return Ok(id);
                 }
@@ -2015,7 +2125,13 @@ impl Interpreter {
                 let attrs: &[Attr] = &attrs;
                 // Taken before the children are built, so only the direct child
                 // of a `ZStack` sees that it is one.
-                let in_stack = std::mem::take(&mut self.stacked) == Stacked::Yes;
+                let parent = std::mem::take(&mut self.stacked);
+
+                // Read here, with the scope the element was made in, and kept for
+                // the grid, which places its children once it has them all.
+                let place = (parent == Stacked::InGrid)
+                    .then(|| self.grid_child_placement(attrs))
+                    .flatten();
                 let subtree_start = flat_ids.len();
                 let out = self.build_box_layout(
                     name,
@@ -2030,9 +2146,14 @@ impl Interpreter {
                     flat_ids,
                 );
                 let out = out.and_then(|id| {
-                    self.apply_flex_item(attrs, id, in_stack)?;
+                    let whole = parent == Stacked::Scrolled && writes_height(attrs);
+                    self.apply_flex_item(attrs, id, parent == Stacked::Yes, whole)?;
                     Ok(id)
                 });
+                // After the children, which may be grids with places of their own.
+                if parent == Stacked::InGrid {
+                    self.grid_place = place;
+                }
                 if out.is_err() {
                     // A rejected subtree contributes no ids to the paint walk.
                     flat_ids.truncate(subtree_start);
@@ -2076,11 +2197,15 @@ impl Interpreter {
     /// `align_self` reaches only the vertical axis. `align_self: stretch`, and a
     /// `grow` above zero, both mean "fill the stack" there, so they stretch the
     /// horizontal axis too (RFC-0059); a child with a size of its own keeps it.
+    ///
+    /// A child that is `whole` keeps the height it has unless it says `shrink`:
+    /// it is in a `ScrollView`, where what does not fit is scrolled to.
     fn apply_flex_item(
         &mut self,
         attrs: &[Attr],
         id: byard_core::atlas::layout::AtlasNodeId,
         in_stack: bool,
+        whole: bool,
     ) -> Result<(), byard_core::atlas::AtlasError> {
         use byard_core::atlas::{Align, FlexItem};
         let writes = attrs.iter().any(|a| {
@@ -2095,7 +2220,7 @@ impl Interpreter {
                         | "max_height"
                 ) || (in_stack && a.name.as_str() == "grow"))
         });
-        if !writes && !self.atlas.has_flex_items() {
+        if !writes && !whole && !self.atlas.has_flex_items() {
             return Ok(());
         }
         let mut item = FlexItem::default();
@@ -2104,6 +2229,7 @@ impl Interpreter {
             {
                 item.shrink = self.eval_float_prop(attrs, "shrink").map(|v| v as f32);
             }
+
             // RFC-0064: static bounds on the size layout settles on.
             item.min_width = self.eval_px_prop(attrs, "min_width");
             item.max_width = self.eval_px_prop(attrs, "max_width");
@@ -2137,6 +2263,9 @@ impl Interpreter {
                     item.justify_self = (!sized("width")).then_some(Align::Stretch);
                 }
             }
+        }
+        if whole {
+            item.shrink = item.shrink.or(Some(0.0));
         }
         self.atlas.set_flex_item(id, item)
     }
@@ -2192,10 +2321,15 @@ impl Interpreter {
                 return Ok(id);
             }
             "Slider" => {
-                let w = self.eval_px_prop(attrs, "width").unwrap_or(200.0);
+                let width = self.eval_px_prop(attrs, "width");
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(24.0);
                 let grow = self.eval_float_prop(attrs, "grow").unwrap_or(0.0) as f32;
-                let id = self.atlas.add_growing_leaf(LeafSize::new(w, h), grow)?;
+                let size = LeafSize::new(width.unwrap_or(200.0), h);
+                let id = if width.is_none() && grow <= 0.0 && is_stretched(attrs) {
+                    self.atlas.add_stretched_leaf(size)?
+                } else {
+                    self.atlas.add_growing_leaf(size, grow)?
+                };
                 flat_ids.push(id);
                 return Ok(id);
             }
@@ -2245,12 +2379,12 @@ impl Interpreter {
                         bottom: pad_bottom,
                         left: pad_x,
                     };
-                    let fill = width.is_none() && grow > 0.0;
+                    let fill = width.is_none() && (grow > 0.0 || is_stretched(attrs));
                     let w = width.unwrap_or(200.0);
                     let boxed = byard_core::atlas::TextBox {
                         height: None,
                         grow,
-                        basis: fill.then_some(0.0),
+                        basis: (fill && grow > 0.0).then_some(0.0),
                         padding: pad,
                         margin: byard_core::atlas::Spacing::default(),
                         min_height: Some(min as f32 * line_h + pad_top + pad_bottom),
@@ -2262,6 +2396,7 @@ impl Interpreter {
                             font_size,
                             weight: face.weight,
                             spacing: face.spacing,
+                            axes: face.axes.to_keep(),
                             family,
                             width: (!fill).then_some(w),
                             fallback: (w, line_h + pad_top + pad_bottom),
@@ -2278,6 +2413,9 @@ impl Interpreter {
                 // a field that says neither.
                 let id = match width {
                     None if grow > 0.0 => self.atlas.add_fill_leaf(h, grow)?,
+                    None if is_stretched(attrs) => {
+                        self.atlas.add_stretched_leaf(LeafSize::new(200.0, h))?
+                    }
                     _ => self
                         .atlas
                         .add_growing_leaf(LeafSize::new(width.unwrap_or(200.0), h), grow)?,
@@ -2328,13 +2466,35 @@ impl Interpreter {
         }
         let parent = flat_ids.len();
         let opened = self.record_open();
+        if name.as_str() == "ScrollView" && super::scroll::scroll_axes(attrs).1 {
+            self.stacked = Stacked::Scrolled;
+        }
         // RFC-0018: expand reactive `when`/`for` children before layout.
         let child_ids = self.build_children(children, pools, flat_ids);
         // RFC-0061: with the children built, this container's place in the build
         // order is known, which is what names it to the router, so its `on
         // <state>` blocks can move its layout properties.
         let attrs = self.with_layout_states(name.as_str(), attrs, states);
-        let style = self.eval_container_style(name.as_str(), &attrs);
+        let mut style = self.eval_container_style(name.as_str(), &attrs);
+        // A strip told to span its column asks no more of it than a control
+        // without a width does, or its content would make the window as wide as
+        // that: it starts from nothing and grows inside a box of its own, which
+        // is what the column stretches.
+        let around = (name.as_str() == "ScrollView"
+            && style.scroll_x
+            && !style.scroll_y
+            && style.width.is_none()
+            && is_stretched(&attrs))
+        .then(|| {
+            let around = byard_core::atlas::ContainerStyle::new(None, None)
+                .with_min_size(Some(200.0), None)
+                .with_direction(byard_core::atlas::FlexDir::Row)
+                .with_grow(style.grow)
+                .with_basis(style.basis.take());
+            style.width = Some(0.0);
+            style.grow = 1.0;
+            around
+        });
         self.record_close(
             opened,
             name.as_str(),
@@ -2343,23 +2503,14 @@ impl Interpreter {
             self.atlas.next_build_slot(),
         );
         let id = self.atlas.add_container(style, &child_ids)?;
-        // A collapsing header's height is what it was written as: its measure
-        // may not squeeze it when the content below is taller than the view
-        // (the collapse distance is that height less `collapse_min`).
-        if name.as_str() == "ScrollView" && self.collapse_header_on(&attrs) {
-            if let Some(&header) = child_ids.first() {
-                let mut item = self.atlas.flex_item(header);
-                if item.shrink.is_none() {
-                    item.shrink = Some(0.0);
-                    self.atlas.set_flex_item(header, item)?;
-                }
-            }
-        }
         self.retained.recycle_children(child_ids);
         // The atlas creates parents last, but paint reads them first.
         // Shift this subtree once within the preallocated frame buffer.
         flat_ids.insert(parent, id);
-        Ok(id)
+        match around {
+            Some(around) => self.atlas.add_container(around, &[id]),
+            None => Ok(id),
+        }
     }
 
     /// `attrs` with the interaction states the container is in applied, when a
@@ -2426,13 +2577,16 @@ impl Interpreter {
         let enclosing = self.anim_slot;
         for c in concrete.iter() {
             self.anim_slot = c.slot;
+            self.stacked = Stacked::InGrid;
+            self.grid_place = None;
             if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {
-                if let Some(p) = self.grid_child_placement(c.node) {
+                if let Some(p) = self.grid_place.take() {
                     placements.push((cid, p));
                 }
                 child_ids.push(cid);
             }
         }
+        self.stacked = Stacked::No;
         self.anim_slot = enclosing;
         let attrs = self.with_layout_states("Grid", attrs, states);
         let attrs: &[Attr] = &attrs;
@@ -2457,11 +2611,8 @@ impl Interpreter {
     /// Only `Box`-family children (Box/Column/Row/Grid/…) carry placement.
     fn grid_child_placement(
         &mut self,
-        child: &RenderNode,
+        attrs: &[Attr],
     ) -> Option<byard_core::atlas::GridItemPlacement> {
-        let RenderNode::Box { attrs, .. } = child else {
-            return None;
-        };
         let col = self.eval_int_prop(attrs, "col");
         let row = self.eval_int_prop(attrs, "row");
         let col_span = self.eval_int_prop(attrs, "col_span");
@@ -2650,6 +2801,15 @@ impl Interpreter {
         flat_ids.insert(parent, id);
         Ok(id)
     }
+}
+
+/// Whether an element writes `align_self: stretch`.
+fn is_stretched(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
+        a.name.as_str() == "align_self"
+            && matches!(&a.kind, AttrKind::Prop { value }
+                if Interpreter::enum_token(value) == Some("stretch"))
+    })
 }
 
 /// Whether a `Text` attribute is one of the box ones (`height`, `grow`,

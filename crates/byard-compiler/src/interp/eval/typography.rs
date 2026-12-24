@@ -178,12 +178,17 @@ impl Interpreter {
     /// `size:` keeps the style's proportions.
     pub(super) fn resolve_face(&mut self, attrs: &[Attr]) -> byard_core::text::TextFace {
         let weight = self.resolve_weight(attrs);
+        let axes = byard_core::text::Axes::of(self.resolve_variations(attrs).as_deref());
         let spacing = self
             .typo_token_name(attrs)
             .and_then(|token| self.theme.typo(&token))
             .map(crate::interp::theme::TypoToken::spacing)
             .unwrap_or_default();
-        byard_core::text::TextFace { weight, spacing }
+        byard_core::text::TextFace {
+            weight,
+            spacing,
+            axes,
+        }
     }
 
     /// The [`resolve_face`](Self::resolve_face) of a field, whose lines are the
@@ -639,6 +644,32 @@ impl Interpreter {
         if self.theme.follows_system && self.theme_is_dark() != dark {
             self.set_theme_dark(dark);
         }
+    }
+
+    /// Takes whether the person asked the system for less motion. While they
+    /// do, a number `with` a curve is at its goal at once, a loop rests, a
+    /// screen changes without sliding and no light runs round an edge. A
+    /// colour, a gradient and a shadow still fade: nothing travels in them.
+    ///
+    /// A program reads it as `window.reduced_motion`.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        if self.reduced_motion == reduced {
+            return;
+        }
+        self.reduced_motion = reduced;
+        // What was on its way is there. What moves again later starts from its
+        // goal and not from where it was left.
+        self.animations.clear();
+        self.invalidate_retained_layout();
+        if let Some(signal) = self.reduced_motion_signal {
+            self.ctx.write_signal(signal, Value::Bool(reduced));
+        }
+    }
+
+    /// Whether things travel: there is a clock to do it by, and the person did
+    /// not ask for less.
+    pub(super) fn moves(&self) -> bool {
+        self.clock_set && !self.reduced_motion
     }
 
     /// Whether the active theme scheme is currently dark (RFC-0022 §1).

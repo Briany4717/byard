@@ -271,7 +271,11 @@ impl RenderNode {
             | Self::Vector { uid, .. }
             | Self::Canvas { uid, .. } => Some(*uid),
             Self::Text { uid, .. } => *uid,
-            Self::When { .. } | Self::For { .. } | Self::Effect { .. } | Self::Nav { .. } => None,
+            Self::When { .. }
+            | Self::For { .. }
+            | Self::Effect { .. }
+            | Self::Owned(_)
+            | Self::Nav { .. } => None,
         }
     }
 }

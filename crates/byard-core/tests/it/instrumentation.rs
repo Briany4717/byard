@@ -176,7 +176,7 @@ fn encoding_a_frame_enters_encode_frame() {
 // `present.acquire` / `present.submit` are the two scopes this file cannot
 // cover: both live in `Engine::render_latest` and need a real window surface,
 // which no test in this workspace has. They are verified by running the
-// `profiling` example and reading the block it prints, see that example's
+// `performance` example and reading the block it prints, see that example's
 // header for the exact command and what to look for.
 
 /// Encodes one frame carrying a solid box and a text line onto a 64×64 target,

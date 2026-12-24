@@ -14,6 +14,7 @@ pub mod deps;
 pub mod desktop;
 pub mod error;
 pub mod extension;
+pub mod icon;
 pub mod live;
 pub mod manifest;
 pub mod solve;

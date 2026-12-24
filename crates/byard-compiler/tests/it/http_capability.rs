@@ -250,10 +250,7 @@ fn the_shipped_weather_example_compiles_and_injects_the_provided_capability() {
         .collect();
     assert!(hard.is_empty(), "the example must render clean: {hard:?}");
     assert!(
-        harness
-            .texts()
-            .iter()
-            .any(|t| t.contains("weather over HTTP")),
+        harness.texts().iter().any(|t| t.contains("over HTTP")),
         "{:?}",
         harness.texts()
     );

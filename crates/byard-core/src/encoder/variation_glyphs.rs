@@ -505,7 +505,11 @@ fn render_text(
 /// Every axis of `font` as a setting: the ones in `named` at their value, the
 /// weight at `weight`, the rest at their defaults, all clamped to the axis.
 /// Setting all of them is what keeps a scale context's leftovers out.
-fn all_axes(font: swash::FontRef<'_>, named: &[([u8; 4], f32)], weight: u16) -> Vec<Setting<f32>> {
+pub(crate) fn all_axes(
+    font: swash::FontRef<'_>,
+    named: &[([u8; 4], f32)],
+    weight: u16,
+) -> Vec<Setting<f32>> {
     font.variations()
         .map(|axis| {
             let tag = axis.tag();

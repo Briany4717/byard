@@ -361,6 +361,23 @@ fn the_short_form_names_the_case_where_the_parameter_gives_the_type() {
 }
 
 #[test]
+fn the_short_form_is_read_in_the_arms_of_a_match() {
+    let program = resolve(&[
+        (
+            "main.byd",
+            "View Main() { let n = 2\n Column { match n { 1 => { Chip(\"a\", variant: .tonal) } else => { Column { Chip(\"b\", .outlined) } } } } }",
+        ),
+        (
+            "chip.byd",
+            "View Chip(label: Str, variant: Variant = .filled) { Text(\"{label}={variant}\") }",
+        ),
+        ("tokens.byd", VARIANT),
+    ]);
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    assert_eq!(render(&program), ["b=outlined"]);
+}
+
+#[test]
 fn the_short_form_for_a_parameter_that_is_not_the_enum_is_refused() {
     let program = resolve(&[
         (

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use byard_compiler::interp::eval::Interpreter;
-use byard_compiler::parser::ast::{ViewDecl, root_view};
+use byard_compiler::parser::ast::ViewDecl;
 use byard_compiler::parser::parse;
 use byard_core::bridge::{ControllerRegistry, Dispatcher};
 use byard_core::cap::Store;
@@ -62,10 +62,10 @@ impl Harness {
 
     /// A shipped example, loaded with its `byard.toml`, its packages and its
     /// theme, as `byard dev` would, with its `Store` writing to `path`.
-    fn example(dir: &str, path: &std::path::Path) -> Self {
+    fn example(dir: &str, view: &str, path: &std::path::Path) -> Self {
         let (manifest, program) = crate::example::load(dir);
-        let root = root_view(&program.views).expect("a root view").clone();
-        Self::start(&program.views, &root, path, |interp| {
+        let root = crate::example::view(&program, view);
+        Self::start(&program.views, root, path, |interp| {
             crate::example::prepare(interp, &manifest, &program);
         })
     }
@@ -266,9 +266,9 @@ View Main() {
 }
 
 #[test]
-fn the_persistent_todo_example_loads_on_mount() {
+fn the_kept_notes_of_the_data_example_load_on_mount() {
     let dir = TempDir::new("example");
-    let mut harness = Harness::example("crates/byard-cli/examples/persistent_todo", &dir.file());
+    let mut harness = Harness::example("crates/byard-cli/examples/data", "Kept", &dir.file());
     let hard: Vec<&byard_compiler::CompileError> = harness
         .interp
         .errors()
@@ -277,16 +277,15 @@ fn the_persistent_todo_example_loads_on_mount() {
         .collect();
     assert!(hard.is_empty(), "the example must render clean: {hard:?}");
 
-    // Two outstanding, with no input at all: the `on mount` `get`, and the
-    // `after 400ms` timer the example arms to name its own file.
-    assert_eq!(harness.interp.outstanding_continuations(), 2);
+    // One outstanding, with no input at all: the `on mount` `get`.
+    assert_eq!(harness.interp.outstanding_continuations(), 1);
     harness.pump();
     assert!(
         harness
             .frame
             .texts()
             .iter()
-            .any(|t| t.text.contains("0 of 0 left")),
+            .any(|t| t.text.contains("0 kept")),
         "an empty store renders an empty list: {:?}",
         harness
             .frame

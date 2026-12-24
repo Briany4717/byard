@@ -518,7 +518,7 @@ fn wheel_scroll_does_not_snap_while_still_moving() {
 /// RFC-0021: an enum keyword prop (`snap: page`) must keep working even when
 /// the view declares a `var` of the *same name* as the keyword, the token is
 /// read from the AST, so the variable can never shadow it. This is exactly the
-/// `scroll_snap` example's shape (`var page` + `snap: page`), which silently
+/// shape a pager has (`var page` + `snap: page`), which silently
 /// disabled snapping before enum props stopped resolving through the env.
 #[test]
 fn snap_page_keyword_is_not_shadowed_by_a_same_named_var() {

@@ -23,7 +23,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsError, JsValue, wasm_bindgen};
 use web_sys::{
     Document, HtmlCanvasElement, HtmlElement, ResizeObserver, ResizeObserverEntry,
-    ResizeObserverSize, Window,
+    ResizeObserverSize, WebGl2RenderingContext, Window,
 };
 
 use crate::bundle::Bundle;
@@ -206,6 +206,7 @@ pub async fn start(
 
     let page = Rc::new(Page {
         id,
+        context: webgl2(&canvas),
         on_turn: Closure::new(move || {
             if let Some(page) = page(id) {
                 page.coming.set(None);
@@ -239,6 +240,16 @@ pub async fn start(
     Ok(App { id })
 }
 
+/// What the engine draws on `canvas` through, in a module that draws with
+/// WebGL2.
+fn webgl2(canvas: &HtmlCanvasElement) -> Option<WebGl2RenderingContext> {
+    if !cfg!(feature = "webgl") {
+        return None;
+    }
+    let context = canvas.get_context("webgl2").ok().flatten()?;
+    context.dyn_into().ok()
+}
+
 /// Says what a panic said in the browser's console. In a page a panic ends
 /// the module, and without this all there is to read is `unreachable`.
 pub(crate) fn report_panics() {
@@ -262,6 +273,8 @@ struct Page {
     window: Window,
     document: Document,
     canvas: HtmlCanvasElement,
+    /// What it is drawn on through, in a module that draws with WebGL2.
+    context: Option<WebGl2RenderingContext>,
     /// What is edited while a text field of the program is.
     field: Option<Field>,
     /// What a screen reader finds, and when it last changed.
@@ -366,16 +379,34 @@ impl Page {
     /// Steps the logic if it has something to do, draws if there is something
     /// new, and asks for another turn if the program still moves.
     fn turn(&self) {
+        // The browser says that it took WebGL2 back a moment after it did, and
+        // that is what ends the program (`hear_context`). Until then there is
+        // nothing to draw on.
+        if self.is_context_gone() {
+            return;
+        }
         self.turning.set(true);
         self.step(false);
         let lost = self.draw();
         self.turning.set(false);
         if lost {
+            // Gone while it was drawn on: the same.
+            if self.is_context_gone() {
+                return;
+            }
             self.end();
             let _ = self.lost.call0(&JsValue::NULL);
         } else if self.step_due.get() || self.draw_due.get() {
             self.ask();
         }
+    }
+
+    /// Whether the browser took WebGL2 back. It gives it back only after it
+    /// said so.
+    fn is_context_gone(&self) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(WebGl2RenderingContext::is_context_lost)
     }
 
     /// Draws the last frame if it is not on the canvas yet. Returns whether
@@ -387,15 +418,14 @@ impl Page {
         let Some(Running { engine, .. }) = running.as_mut() else {
             return false;
         };
-        if engine.is_device_lost() {
-            return true;
-        }
-        if self.draw_due.replace(false)
+        if !engine.is_device_lost()
+            && self.draw_due.replace(false)
             && let Err(e) = engine.render_latest()
         {
             byard_core::tell!("byard: {e}");
         }
-        false
+        // It may be lost by drawing, too.
+        engine.is_device_lost()
     }
 
     /// Steps the logic if it has something to do. An event whose answer the

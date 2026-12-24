@@ -1,5 +1,6 @@
 //! The light of an element's edge: what `light` holds at rest, and how
-//! `hand_light` answers the pointer, the keyboard's focus and a press.
+//! `hand_light` answers the pointer, the keyboard's focus and a press. And the
+//! `aurora`, the light of the whole element while something works.
 //!
 //! Emitted right after the element's background, so it is over it and under the
 //! element's children. An element that writes neither property costs one scan of
@@ -34,6 +35,90 @@ const HAND_COLORS: [[i64; 5]; 2] = [
     [0x2E_9BFF, 0x1B_E67E, 0xFF_C02E, 0xFF_5169, 0xA4_5CFF],
 ];
 const HAND_TOKENS: [&str; 5] = ["light1", "light2", "light3", "light4", "light5"];
+
+/// The five colours of an aurora when the theme names none (`aurora_1` to
+/// `aurora_5`), light scheme then dark: the lights again, more saturated.
+const AURORA_COLORS: [[i64; 5]; 2] = [
+    [0x7C_C4FF, 0x7B_E3B0, 0xFF_D07A, 0xFF_9C8A, 0xC0_A8FF],
+    [0x00_50FF, 0x00_C26A, 0xFF_8A00, 0xFF_0F4B, 0x6A_00FF],
+];
+const AURORA_TOKENS: [&str; 5] = ["aurora1", "aurora2", "aurora3", "aurora4", "aurora5"];
+/// How hard an aurora is pulled up, and how hard it is let go: the stiffness of
+/// a spring that never overshoots.
+const AURORA_UP: f32 = 22.0;
+const AURORA_OUT: f32 = 9.0;
+/// Where its lower edge is on its first frame, in seconds.
+const AURORA_START: f32 = 3.0;
+/// The power it is out at.
+const AURORA_LEFT: f32 = 0.002;
+/// How many may be remembered before those that are gone are let go.
+const AURORAS_KEPT: usize = 8;
+
+/// The aurora of one element. Kept only while it shows.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Aurora {
+    on: bool,
+    /// Its power and how fast that changed when it was last turned on or off.
+    power: f32,
+    speed: f32,
+    /// The colour it was at then.
+    hue: f32,
+    turned_ms: u32,
+    started_ms: u32,
+    /// The frame it was last painted in.
+    seen: u64,
+}
+
+impl Aurora {
+    fn new(now: u32) -> Self {
+        Self {
+            on: true,
+            power: 0.0,
+            speed: 0.0,
+            hue: 0.0,
+            turned_ms: now,
+            started_ms: now,
+            seen: 0,
+        }
+    }
+
+    /// The power now and how fast it changes, on a critically damped spring.
+    fn at(&self, now: u32) -> (f32, f32) {
+        let t = elapsed(self.turned_ms, now) / 1000.0;
+        let (goal, pull) = if self.on {
+            (1.0, AURORA_UP)
+        } else {
+            (0.0, AURORA_OUT)
+        };
+        let w = pull.sqrt();
+        let a = self.power - goal;
+        let b = self.speed + w * a;
+        let left = (-w * t).exp();
+        (goal + (a + b * t) * left, (b - w * (a + b * t)) * left)
+    }
+
+    /// The colour it is at: one more each second while it is up, and on to the
+    /// next whole one while it goes out.
+    fn hue_at(&self, now: u32) -> f32 {
+        let t = elapsed(self.turned_ms, now) / 1000.0;
+        if self.on {
+            return self.hue + t;
+        }
+        let goal = (self.hue - 0.12).ceil();
+        goal + (self.hue - goal) * (-3.0 * t).exp()
+    }
+
+    /// Turns it on or off from wherever it is.
+    fn turn(&mut self, on: bool, now: u32) {
+        if self.on != on {
+            let hue = self.hue_at(now);
+            (self.power, self.speed) = self.at(now);
+            self.hue = hue;
+            self.on = on;
+            self.turned_ms = now;
+        }
+    }
+}
 
 /// How one element answers the hand. Kept only while it does.
 #[derive(Clone, Copy, Debug, Default)]
@@ -141,7 +226,8 @@ impl Interpreter {
         let writes = |name: &str| attrs.iter().any(|a| a.name.as_str() == name);
         let holds = writes("light");
         let answers = writes("hand_light");
-        if !holds && !answers {
+        let shines = writes("aurora");
+        if !holds && !answers && !shines {
             return;
         }
         let (w, h) = (piece.rect.w, piece.rect.h);
@@ -149,6 +235,21 @@ impl Interpreter {
             return;
         }
         let dark = self.theme_is_dark();
+        let shape = byard_core::BoxInstance {
+            rect: [piece.rect.x, piece.rect.y, w, h],
+            color: [0.0; 4],
+            radii: piece.radii,
+            transform: piece.transform,
+            smooth: piece.smooth,
+        };
+        if shines {
+            if let Some(light) = self.read_aurora(attrs, uid, dark) {
+                frame.push_light(shape, piece.opacity, light);
+            }
+            if !holds && !answers {
+                return;
+            }
+        }
         let mut light = Light {
             dark,
             ..Light::default()
@@ -161,17 +262,53 @@ impl Interpreter {
         } else {
             self.hand_lights.remove(&uid);
         }
-        frame.push_light(
-            byard_core::BoxInstance {
-                rect: [piece.rect.x, piece.rect.y, w, h],
-                color: [0.0; 4],
-                radii: piece.radii,
-                transform: piece.transform,
-                smooth: piece.smooth,
-            },
-            piece.opacity,
-            light,
-        );
+        frame.push_light(shape, piece.opacity, light);
+    }
+
+    /// The element's aurora now: up while `aurora` is true, and going out after.
+    #[allow(clippy::cast_precision_loss)]
+    fn read_aurora(&mut self, attrs: &[Attr], uid: u32, dark: bool) -> Option<Light> {
+        let on = self.eval_bool_prop(attrs, "aurora") == Some(true);
+        let first = self.eval_int_prop(attrs, "aurora_light").unwrap_or(1);
+        let now = self.now_ms;
+        let (power, hue, seconds) = if self.moves() {
+            let mut aurora = match self.auroras.get(&uid) {
+                Some(known) => *known,
+                None if on => Aurora::new(now),
+                None => return None,
+            };
+            aurora.turn(on, now);
+            let (power, _) = aurora.at(now);
+            if !on && power < AURORA_LEFT {
+                self.auroras.remove(&uid);
+                return None;
+            }
+            aurora.seen = self.frame_seq;
+            if self.auroras.len() > AURORAS_KEPT {
+                let last = self.frame_seq.wrapping_sub(1);
+                self.auroras.retain(|_, a| a.seen >= last);
+            }
+            self.auroras.insert(uid, aurora);
+            if on {
+                self.endless_seq = self.frame_seq;
+            } else {
+                self.any_active = true;
+            }
+            let seconds = AURORA_START + elapsed(aurora.started_ms, now) / 1000.0;
+            (power, aurora.hue_at(now), seconds)
+        } else {
+            // With no clock, or for a person who asked for less motion, it is
+            // there or it is not.
+            self.auroras.remove(&uid);
+            (f32::from(u8::from(on)), 0.0, AURORA_START)
+        };
+        let own = AURORA_COLORS[usize::from(dark)];
+        let colors = std::array::from_fn(|i| {
+            let named = self.theme.color(AURORA_TOKENS[i], dark);
+            color_rgba_auto(named.unwrap_or(own[i]))
+        });
+        let first = (first.clamp(1, 5) - 1) as f32;
+        Some(Light::aurora(colors, dark, power, first + hue, seconds))
     }
 
     /// The light at rest: `light`, `light_halo`, `light_look`, `light_rest`,
@@ -243,7 +380,9 @@ impl Interpreter {
         }
         if self.clock_set {
             hand.aim(target, now);
-            if held && !hand.held {
+            // The light of a press runs, so it stays out of a program that is
+            // asked for less motion. The edge under the hand does not travel.
+            if held && !hand.held && !self.reduced_motion {
                 let from = elem
                     .and_then(|e| self.router.press_gesture(e))
                     .map_or([0.0; 2], |(pos, _)| from_centre(pos));
@@ -315,6 +454,27 @@ mod tests {
         assert!((ease(1.0) - 1.0).abs() < 1e-3);
         // The height a browser gives `ease` half way.
         assert!((ease(0.5) - 0.8024).abs() < 2e-3, "{}", ease(0.5));
+    }
+
+    #[test]
+    fn an_aurora_comes_up_and_goes_out_without_a_jump() {
+        let mut sky = Aurora::new(1000);
+        assert!(sky.at(1000).0.abs() < 1e-6);
+        assert!(sky.at(3000).0 > 0.99);
+        // Turned off half way up, it goes on from where it is, at its speed.
+        let (power, speed) = sky.at(1300);
+        assert!((0.2..0.8).contains(&power), "{power}");
+        let hue = sky.hue_at(1300);
+        sky.turn(false, 1300);
+        assert_eq!(sky.at(1300), (power, speed));
+        assert!((sky.hue_at(1300) - hue).abs() < 1e-6);
+        assert!(sky.at(6000).0 < AURORA_LEFT);
+        // And its colour ends on a whole one.
+        assert!(
+            (sky.hue_at(9000) - 1.0).abs() < 1e-3,
+            "{}",
+            sky.hue_at(9000)
+        );
     }
 
     #[test]

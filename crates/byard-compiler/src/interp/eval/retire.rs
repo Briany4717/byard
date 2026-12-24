@@ -1,10 +1,12 @@
 //! Retiring what a discarded subtree owned (RFC-0018, RFC-0026).
 //!
 //! A route, a `when` branch and a `for` row are lowered lazily, and each lowers
-//! into reactive scopes, pools for the `when`/`for`/`NavStack` inside it, and
-//! lifecycle effects. The subtree is the unit that goes away: a route when it is
-//! popped, a row when the list shrinks a long way. This is the one place that
-//! knows what going away means, so that it is the same for all of them.
+//! into reactive scopes, pools for the `when`/`for`/`NavStack` inside it,
+//! lifecycle effects, and the `var`s and functions of the views it calls. The
+//! subtree is the unit that goes away: a route when it is popped, a row when the
+//! list shrinks a long way, and a branch or a row with state in it as soon as it
+//! is gone, since a view that comes back starts again. This is the one place
+//! that knows what going away means, so that it is the same for all of them.
 //!
 //! Nothing is dropped on the spot. A popped screen's `on unmount` still has to
 //! run, and it reads the screen's `let`s and the items of its rows, so both are
@@ -16,9 +18,11 @@
 
 use super::layout::{ForPool, WhenPool};
 use super::navigation::NavPool;
-use super::{Interpreter, RenderNode};
-use crate::interp::env::SignalId;
+use super::{FnEntry, FnOrigin, Interpreter, RenderNode};
+use crate::diagnostics::Span;
+use crate::interp::env::{AstId, SignalId};
 use crate::interp::reactive::ScopeId;
+use crate::parser::ast::Expr;
 
 /// Fewest `for` rows a pool keeps lowered however short its list gets. A list
 /// of three that is filtered down to one and back is the common case, and it
@@ -30,6 +34,23 @@ const FOR_POOL_FLOOR: usize = 16;
 /// thousand rows to a handful gives the rest back, while one that wobbles
 /// between 90 and 100 keeps every body it has lowered.
 const FOR_POOL_SLACK: usize = 4;
+
+/// What the views lowered in a branch, a row or a screen made for themselves,
+/// which goes with it (see [`RenderNode::Owned`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Owned {
+    /// Their `var`s.
+    pub(super) vars: Vec<SignalId>,
+    /// Their functions: the actions a view names, and the callbacks it is given.
+    pub(super) fns: Vec<AstId>,
+}
+
+impl Owned {
+    /// Whether a view here has a `var`, so that coming back is starting again.
+    pub(super) fn has_state(&self) -> bool {
+        !self.vars.is_empty()
+    }
+}
 
 /// What retired subtrees left to be released once the frame has settled.
 #[derive(Default)]
@@ -43,9 +64,80 @@ pub(super) struct Retired {
     /// The item and position signals of rows that are gone. The signals stay
     /// for the next rows; what they hold is let go.
     pub(super) items: Vec<SignalId>,
+    /// The same signals of the rows of a loop that is gone itself: these are
+    /// given back.
+    rows: Vec<SignalId>,
+    /// The other signals whose element or view is gone.
+    signals: Vec<SignalId>,
+    /// The functions whose view is gone.
+    fns: Vec<AstId>,
 }
 
 impl Interpreter {
+    /// Starts a subtree that goes away as one: what lowering makes from here to
+    /// [`end_subtree`](Self::end_subtree) is its own. Returns what the one
+    /// around it had made, to give back there.
+    pub(super) fn begin_subtree(&mut self) -> Option<Owned> {
+        self.ctx.push_scope_tracker();
+        self.owning.replace(Owned::default())
+    }
+
+    /// Ends the subtree lowered into `nodes`, which take what its views own,
+    /// and returns the scopes it opened.
+    pub(super) fn end_subtree(
+        &mut self,
+        outer: Option<Owned>,
+        nodes: &mut Vec<RenderNode>,
+    ) -> Vec<ScopeId> {
+        if let Some(owned) = std::mem::replace(&mut self.owning, outer) {
+            self.subtree_state |= owned.has_state();
+            if owned.has_state() || !owned.fns.is_empty() {
+                nodes.push(RenderNode::Owned(Box::new(owned)));
+            }
+        }
+        self.ctx.pop_scope_tracker()
+    }
+
+    /// Keeps a function and returns its id, which is one whose view has gone
+    /// when there is any that nothing lowered can name any more.
+    pub(super) fn keep_fn(&mut self, entry: FnEntry) -> AstId {
+        let rested = self
+            .resting_fns
+            .front()
+            .is_some_and(|&(since, _)| self.action_cache.has_forgotten(since));
+        let reused = if rested {
+            self.resting_fns.pop_front()
+        } else {
+            None
+        };
+        let id = if let Some((_, id)) = reused {
+            self.fn_table[id.0 as usize] = entry;
+            id
+        } else {
+            let id = AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
+            self.fn_table.push(entry);
+            id
+        };
+        if let Some(owning) = &mut self.owning {
+            owning.fns.push(id);
+        }
+        id
+    }
+
+    /// Lets go of a function whose view has gone. Its id is not handed out again
+    /// at once: a kept action (see `action_cache`) is told from another by the
+    /// names it was lowered among, and one of them may still say this id.
+    fn release_fn(&mut self, id: AstId) {
+        let nothing = Expr::Block(Vec::new(), Span::new(0, 0));
+        self.fn_table[id.0 as usize] = (Vec::new(), nothing, FnOrigin::Function);
+        self.pure_fns.remove(&id.0);
+        self.fn_types.remove(&id.0);
+        self.fn_rets.remove(&id.0);
+        self.fn_defaults.remove(&id.0);
+        self.fn_cache.forget(id.0);
+        self.resting_fns.push_back((self.action_cache.frame(), id));
+    }
+
     /// Queues a discarded subtree: the scopes lowering it opened, and the nodes
     /// themselves, which are walked for the pools and slots they own.
     pub(super) fn retire_subtree(&mut self, scopes: Vec<ScopeId>, nodes: Vec<RenderNode>) {
@@ -63,13 +155,23 @@ impl Interpreter {
             self.inspect_forget(&node);
             match node {
                 RenderNode::Box {
+                    name,
+                    uid,
                     children,
                     measure,
                     bound_sig,
                     ..
                 } => {
+                    // What a control shows of a value it does not write, and how
+                    // far a header has collapsed, are signals of the element.
+                    // Any other is the `var` it is bound to.
                     if let Some(sig) = bound_sig {
-                        self.controlled.remove(&sig);
+                        if self.controlled.remove(&sig).is_some() || name.as_str() == "ScrollView" {
+                            self.retired.signals.push(sig);
+                        }
+                    }
+                    if super::surfaces::is_surface_name(name.as_str()) {
+                        self.retire_window(uid);
                     }
                     self.retired.measures.extend(measure);
                     self.retire_nodes(children);
@@ -79,6 +181,10 @@ impl Interpreter {
                 RenderNode::For { pool, .. } => self.retire_for_pool(pool),
                 RenderNode::Nav { pool, .. } => self.retire_nav_pool(pool),
                 RenderNode::Effect { index } => self.retired.effects.push(index),
+                RenderNode::Owned(owned) => {
+                    self.retired.signals.extend(owned.vars);
+                    self.retired.fns.extend(owned.fns);
+                }
                 RenderNode::Native { slot, .. } => {
                     if let Some(mut entry) = self.native_views.get_mut(slot).and_then(Option::take)
                     {
@@ -95,6 +201,20 @@ impl Interpreter {
                 | RenderNode::Vector { .. }
                 | RenderNode::Canvas { .. } => {}
             }
+        }
+    }
+
+    /// Gives back the signals behind the `window` of the `Window` `uid`.
+    fn retire_window(&mut self, uid: u32) {
+        self.window_keys.remove(&uid);
+        if let Some(at) = self.window_pairs.iter().position(|(u, _)| *u == uid) {
+            let (_, (width, height)) = self.window_pairs.swap_remove(at);
+            self.retired.signals.extend([width, height]);
+        }
+        if let Some(at) = self.window_insets.iter().position(|(u, _)| *u == uid) {
+            self.retired
+                .signals
+                .extend(self.window_insets.swap_remove(at).1);
         }
     }
 
@@ -138,19 +258,24 @@ impl Interpreter {
         f.slots = None;
         f.len = 0;
         f.leaving_to = 0;
-        f.recycling = None;
+        let recycling = f.recycling.take();
         let keyed = f.keyed.take();
         self.free_for_pools.push(pool);
-        // The signals themselves stay in the table (signals are not recycled),
-        // but nothing reads them after the row's `on unmount`, so what they hold
-        // is let go then. A keyed `for` has a position signal per row as well.
-        if let Some(keyed) = keyed {
-            self.retired.items.extend(keyed.index_slots);
-            self.retired
-                .items
-                .extend(keyed.spare.into_iter().flat_map(|(a, b)| [a, b]));
+        // Nothing reads the signals after the rows' `on unmount`, so they are
+        // given back then. A keyed `for` has a position signal per row as well,
+        // and one its key is read from.
+        if let Some(rows) = recycling {
+            self.retired.signals.extend(rows.indices);
         }
-        self.retired.items.extend(slots);
+        if let Some(keyed) = keyed {
+            self.retired.signals.push(keyed.key_item);
+            self.retired.signals.extend(keyed.index_slots);
+            for (item, index) in keyed.spare {
+                self.retired.rows.push(item);
+                self.retired.signals.push(index);
+            }
+        }
+        self.retired.rows.extend(slots);
         for scopes in slot_scopes {
             self.retired.scopes.extend(scopes);
         }
@@ -173,12 +298,15 @@ impl Interpreter {
             self.nav_swipe = None;
         }
         self.nav_targets.retain(|&(_, p)| p != pool);
-        // The shared cell is keyed by the signal behind `path:`; another
-        // container driven by the same `var` keeps using it.
-        if let Some(sig) = path_sig {
-            if !self.nav_pools.iter().any(|p| p.path_signal() == Some(sig)) {
-                self.nav_shared.remove(&sig);
-            }
+        // The shared cell is keyed by the signal behind `path:` and stays while
+        // that does: a `back` lowered before holds it, and has to read the
+        // history of the container that comes back. Another one driven by the
+        // same `var` keeps what is in it.
+        if let Some(sig) = path_sig
+            && !self.nav_pools.iter().any(|p| p.path_signal() == Some(sig))
+            && let Some(shared) = self.nav_shared.get(&sig)
+        {
+            shared.take();
         }
         for entry in entries {
             self.drop_animation_state(entry.body_span, inst);
@@ -261,7 +389,8 @@ impl Interpreter {
     /// left are let go too, or a list that shrank would keep them alive behind
     /// rows nobody can see: silently, because the scopes that read them are not
     /// on screen to be recomputed, and a row that comes back is written, and so
-    /// marked, before it paints.
+    /// marked, before it paints. The signals and the functions of what is gone
+    /// for good go back to their tables.
     ///
     /// Called once the frame's effects have settled, so a screen's `on unmount`
     /// has run against scopes that were still there.
@@ -270,6 +399,9 @@ impl Interpreter {
             && self.retired.effects.is_empty()
             && self.retired.measures.is_empty()
             && self.retired.items.is_empty()
+            && self.retired.rows.is_empty()
+            && self.retired.signals.is_empty()
+            && self.retired.fns.is_empty()
         {
             return;
         }
@@ -278,6 +410,22 @@ impl Interpreter {
         }
         for item in self.retired.items.drain(..) {
             self.ctx.reset_signal_silent(item, super::Value::Unit);
+        }
+        if !self.retired.rows.is_empty() {
+            let mut rows = std::mem::take(&mut self.retired.rows);
+            self.forget_rows(&rows);
+            self.retired.signals.append(&mut rows);
+        }
+        let mut signals = std::mem::take(&mut self.retired.signals);
+        self.kept_forget(&signals);
+        for signal in signals.drain(..) {
+            self.var_types.remove(&signal);
+            self.nav_shared.remove(&signal);
+            self.ctx.drop_signal(signal);
+        }
+        self.retired.signals = signals;
+        for id in std::mem::take(&mut self.retired.fns) {
+            self.release_fn(id);
         }
         for index in std::mem::take(&mut self.retired.effects) {
             self.release_effect(index);

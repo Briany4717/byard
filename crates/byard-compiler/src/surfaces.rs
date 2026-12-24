@@ -160,6 +160,14 @@ impl<'a> Walk<'a, '_> {
                     let b = els.as_ref().is_some_and(|e| self.members_lead(e, stack));
                     a || b
                 }
+                // Every arm is looked at, so none may stop the walk.
+                Member::Match { arms, .. } => {
+                    let mut leads = false;
+                    for arm in arms {
+                        leads |= self.members_lead(&arm.body, stack);
+                    }
+                    leads
+                }
                 Member::For { body, .. } => self.members_lead(body, stack),
                 _ => false,
             };
@@ -210,6 +218,11 @@ impl<'a> Walk<'a, '_> {
                     self.level_members(then, view, stack);
                     if let Some(els) = els {
                         self.level_members(els, view, stack);
+                    }
+                }
+                Member::Match { arms, .. } => {
+                    for arm in arms {
+                        self.level_members(&arm.body, view, stack);
                     }
                 }
                 Member::For {
@@ -390,6 +403,11 @@ impl<'a> Walk<'a, '_> {
                         self.takes_keys(els, seen, stack);
                     }
                 }
+                Member::Match { arms, .. } => {
+                    for arm in arms {
+                        self.takes_keys(&arm.body, seen, stack);
+                    }
+                }
                 Member::For { body, .. } => self.takes_keys(body, seen, stack),
                 _ => {}
             }
@@ -416,6 +434,11 @@ impl<'a> Walk<'a, '_> {
                     self.misplaced(then);
                     if let Some(els) = els {
                         self.misplaced(els);
+                    }
+                }
+                Member::Match { arms, .. } => {
+                    for arm in arms {
+                        self.misplaced(&arm.body);
                     }
                 }
                 Member::For { body, .. } | Member::Route { body, .. } => {

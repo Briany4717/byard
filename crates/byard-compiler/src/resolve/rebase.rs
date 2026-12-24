@@ -10,8 +10,9 @@
 
 use crate::diagnostics::Span;
 use crate::parser::ast::{
-    AnswerPattern, Arg, Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member,
-    Param, PreviewDecl, StateBlock, StrPart, StyleRule, Type, UseDecl, ViewDecl,
+    AnswerPattern, Arg, Attr, AttrKind, Breakpoint, ConstDecl, ElementNode, ElementSpans, EnumDecl,
+    Expr, FnDecl, Member, Param, PreviewDecl, StateBlock, StrPart, StyleRule, Type, UseDecl,
+    ViewDecl, ViewportCond,
 };
 
 /// Where a span goes.
@@ -203,7 +204,7 @@ fn shift_member(member: &mut Member, delta: Move) {
             shift(span, delta);
             shift_type(ty, delta);
             for arg in fields {
-                shift_expr(&mut arg.value, delta);
+                shift_arg(arg, delta);
             }
         }
         Member::Element(el) => shift_element(el, delta),
@@ -329,6 +330,16 @@ fn shift_member(member: &mut Member, delta: Move) {
 
 fn shift_element(el: &mut ElementNode, delta: Move) {
     shift(&mut el.span, delta);
+    let ElementSpans {
+        name,
+        content,
+        attrs,
+        children,
+    } = &mut el.spans;
+    shift(name, delta);
+    for part in [content, attrs, children].into_iter().flatten() {
+        shift(part, delta);
+    }
     for arg in &mut el.content {
         shift_arg(arg, delta);
     }
@@ -352,8 +363,25 @@ fn shift_attr(attr: &mut Attr, delta: Move) {
 }
 
 fn shift_state_block(block: &mut StateBlock, delta: Move) {
-    shift(&mut block.span, delta);
-    for attr in &mut block.attrs {
+    let StateBlock {
+        states: _,
+        remote,
+        attrs,
+        viewport,
+        span,
+    } = block;
+    shift(span, delta);
+    for state in remote {
+        shift(&mut state.span, delta);
+    }
+    if let Some(ViewportCond {
+        breakpoint: Breakpoint::Named(_, name),
+        ..
+    }) = viewport
+    {
+        shift(name, delta);
+    }
+    for attr in attrs {
         shift_attr(attr, delta);
     }
 }
@@ -366,6 +394,7 @@ fn shift_style_rule(rule: &mut StyleRule, delta: Move) {
 }
 
 fn shift_arg(arg: &mut Arg, delta: Move) {
+    shift(&mut arg.span, delta);
     shift_expr(&mut arg.value, delta);
 }
 
@@ -411,9 +440,16 @@ fn shift_expr(expr: &mut Expr, delta: Move) {
             }
         }
         Expr::Lambda {
-            body, span, slot, ..
+            params: _,
+            types,
+            body,
+            span,
+            slot,
         } => {
             shift(span, delta);
+            for ty in types.iter_mut().flatten() {
+                shift_type(ty, delta);
+            }
             for m in slot.iter_mut().flatten() {
                 shift_member(m, delta);
             }
@@ -616,5 +652,28 @@ mod tests {
             panic!("expected when at body[2]");
         };
         assert_eq!(new.start, old.start + 100);
+    }
+
+    /// A tree that was moved is the tree of the same text further down its file,
+    /// position by position.
+    #[test]
+    fn a_moved_view_is_the_same_view_read_further_down() {
+        let src = "View A(on_pick: Fn(Int) = (i: Int) => {}) {\n  provide Lamp(own: 0xFF0000)\n  \
+                   let card = style {\n    p: 4\n    on width >= md { p: 8 }\n    \
+                   on field.focused+hover { p: 9 }\n  }\n  \
+                   TextField #[..card, bind: name] as field\n  \
+                   k.Card(\"x\", wide: true) #[p: 2] {\n    \
+                   match n { 0 => { Text(\"a\") } else => { Text(\"b\") } }\n    \
+                   Box #[width: 4 with anim.keyframes(0%: 1, 100%: 2 easeOut, duration: 2s)]\n    \
+                   Box #[tap => api.save(n) ok r => { n = r.id } err e => { n = 0 }]\n    \
+                   for row in rows.map((x: Int) => x + 1) key row { Text(\"{row:.2}\") }\n  }\n}";
+        let near = parse(src);
+        assert!(near.errors.is_empty(), "{:?}", near.errors);
+        let far = parse(&format!("{}{src}", " ".repeat(100)));
+        let mut views = near.views;
+        for view in &mut views {
+            shift_view(view, Move::By(100));
+        }
+        assert_eq!(views, far.views);
     }
 }

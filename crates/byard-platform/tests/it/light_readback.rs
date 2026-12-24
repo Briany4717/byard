@@ -242,3 +242,17 @@ fn lights_keep_the_paint_order() {
     let edge = shot.at(56.0, 40.75);
     assert!(edge.2 > 250 && edge.0 < 5, "the scrim is on top: {edge:?}");
 }
+
+#[test]
+fn an_aurora_falls_from_the_top_and_stays_in_its_piece() {
+    let Some(shot) = picture(Light::aurora([BLUE; 5], true, 1.0, 0.0, 3.0)) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let down = [42.0, 60.0, 80.0, 98.0].map(|y| shot.at(100.0, y).0);
+    assert!(down[0] > 150, "{down:?}");
+    assert!(down[0] > down[1] && down[1] > down[2], "{down:?}");
+    assert!(down[3] < 8, "nothing is left at the foot: {down:?}");
+    assert_eq!(shot.at(100.0, 38.0).0, 0, "above the piece");
+    assert_eq!(shot.at(41.0, 41.0).0, 0, "outside its corner");
+}

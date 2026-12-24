@@ -117,6 +117,10 @@ export async function launch(flags = []) {
   };
   const send = (method, params = {}, sessionId) =>
     new Promise((done, failed) => {
+      // One that is gone takes nothing either, and says nothing about it.
+      if (socket.readyState !== WebSocket.OPEN) {
+        return void failed(new Error(`${method}: Chrome ended`));
+      }
       waiting.set(++last, { done, failed, method });
       socket.send(JSON.stringify({ id: last, method, params, sessionId }));
     });

@@ -826,35 +826,33 @@ fn a_gradient_promotes_the_box_and_resolves_its_ramp() {
         "90deg is canonicalized to radians by the lexer, got {}",
         g.angle
     );
-    assert!((g.mid_pos - 0.25).abs() < 1e-6);
+    assert!((g.stops.place(1) - 0.25).abs() < 1e-4);
     assert!((g.offset - 0.5).abs() < 1e-6);
     // Straight-alpha stops: a transparent white end and a 25 %-alpha middle.
     assert!(
-        g.from[3] < 0.01 && g.to[3] < 0.01,
+        g.stops.color(0)[3] < 0.01 && g.stops.color(2)[3] < 0.01,
         "the ends are transparent"
     );
     assert!(
-        (g.mid[3] - 0.25).abs() < 0.01,
+        (g.stops.color(1)[3] - 0.25).abs() < 0.01,
         "the band's alpha, got {:?}",
-        g.mid
+        g.stops.color(1)
     );
-    assert!(g.mid[0] > 0.99, "…and it is white");
+    assert!(g.stops.color(1)[0] > 0.99, "…and it is white");
 }
 
 #[test]
-fn an_omitted_mid_stop_is_the_midpoint_of_the_two_ends() {
+fn a_ramp_without_a_middle_has_two_stops() {
     let (_interp, frame) = rendered_frame(
         "View V() { Box #[width: 100, height: 20, \
              gradient: (from: 0xFF000000, to: 0xFFFFFFFF)] {} }",
     );
     let g = frame.decorated()[0].gradient.unwrap();
-    // A two-stop ramp: the implicit middle is exactly halfway, so the ramp
-    // is indistinguishable from a plain linear gradient.
-    for channel in 0..3 {
-        assert!(
-            (g.mid[channel] - f32::midpoint(g.from[channel], g.to[channel])).abs() < 1e-6,
-            "channel {channel} must be the midpoint"
-        );
+    // Black at the start and white from the end on: nothing between them.
+    assert!(g.stops.color(0)[0] < 1e-6 && g.stops.place(0) < 1e-6);
+    for stop in 1..byard_core::frame::MAX_STOPS {
+        assert!(g.stops.color(stop)[0] > 0.99, "stop {stop}");
+        assert!((g.stops.place(stop) - 1.0).abs() < 1e-6, "stop {stop}");
     }
     assert!(
         !frame.decorated()[0].base.color[3].is_nan(),

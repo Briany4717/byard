@@ -15,7 +15,7 @@
 //! `VectorMSDF` (RFC-0020 §2, Tier 2).
 
 use crate::ByardError;
-use crate::frame::CanvasShape;
+use crate::frame::{CanvasShape, Stops};
 
 /// GPU-side per-instance data for the `CanvasShape` pipeline. The field
 /// layout must match `canvas_shape.wgsl`'s `InstanceInput` exactly.
@@ -51,12 +51,8 @@ pub struct CanvasShapeInstance {
     /// `misc`'s kind and cap. `[0, 0, 0, 0]` is a shape that heads no group,
     /// which is every shape the pipeline drew before RFC-0031.
     pub group: [f32; 4],
-    /// Stroke-gradient start colour (RFC-0035), all-zero without one.
-    pub grad_from: [f32; 4],
-    /// Stroke-gradient mid colour.
-    pub grad_mid: [f32; 4],
-    /// Stroke-gradient end colour.
-    pub grad_to: [f32; 4],
+    /// The gradient's stops (RFC-0035), all-zero without one.
+    pub grad_stops: Stops,
     /// The four gradient control floats, meaning per kind
     /// ([`Gradient::axis`](crate::frame::Gradient::axis)).
     pub grad_axis: [f32; 4],
@@ -114,9 +110,7 @@ impl CanvasShapeInstance {
                 s.group_first as f32,
                 s.group_count as f32,
             ],
-            grad_from: ramp.map_or([0.0; 4], |g| g.from),
-            grad_mid: ramp.map_or([0.0; 4], |g| g.mid),
-            grad_to: ramp.map_or([0.0; 4], |g| g.to),
+            grad_stops: ramp.map(|g| g.stops).unwrap_or_default(),
             grad_axis: ramp.map_or([0.0; 4], |g| g.axis()),
             grad_kind: ramp_word(s),
         }
@@ -146,9 +140,9 @@ impl CanvasShapeInstance {
             8 => Float32x4, // transform.translate ++ transform.scale
             9 => Float32x3, // transform.rotate ++ transform.origin
             10 => Float32x4, // shape group (RFC-0031 §S4)
-            11 => Float32x4, // stroke gradient from
-            12 => Float32x4, // stroke gradient mid
-            13 => Float32x4, // stroke gradient to
+            11 => Uint32x4, // gradient stops, colours 0..4
+            12 => Uint32x4, // gradient stops, colours 4..8
+            13 => Uint32x4, // gradient stops, places
             14 => Float32x4, // stroke gradient axis
             15 => Uint32,   // stroke gradient kind
         ];

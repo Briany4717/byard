@@ -104,6 +104,11 @@ impl FnCache {
         self.kept.clear();
     }
 
+    /// Forgets the body of `fn_id`, whose view has gone.
+    pub(super) fn forget(&mut self, fn_id: u32) {
+        self.kept.remove(&fn_id);
+    }
+
     /// Returns the cached [`SharedFn`] for `fn_id`, if already lowered.
     pub(super) fn get(&self, fn_id: u32) -> Option<Rc<RefCell<SharedFn>>> {
         self.kept.get(&fn_id).map(Rc::clone)

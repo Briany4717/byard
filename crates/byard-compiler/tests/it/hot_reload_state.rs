@@ -40,6 +40,33 @@ fn state_survives_a_reload_and_the_lowering_after_it() {
     assert_eq!(shown(&mut interp, &tree), ["total: 7"]);
 }
 
+/// A view the root calls may name a `var` as the root does: each is its own, and
+/// the reload keeps the root's for the root.
+#[test]
+fn the_roots_state_is_not_mistaken_for_a_views_of_the_same_name() {
+    let program = |shown: &str| {
+        parse(&format!(
+            "View Main() {{\n var count = 0\n Text(\"{shown}: {{count}}\")\n Row2()\n}}\n\
+             View Row2() {{\n var count = 50\n Text(\"row {{count}}\")\n}}"
+        ))
+    };
+    let before = program("count");
+    let mut interp = Interpreter::new();
+    interp.load_views(&before.views);
+    let tree = interp.lower_view(&before.views[0], &["Main", "Row2"]);
+    let count = interp
+        .var_signal(&byard_compiler::Symbol::intern("count"))
+        .unwrap();
+    interp.write_var(count, byard_compiler::interp::env::Value::Int(7));
+    assert_eq!(shown(&mut interp, &tree), ["count: 7", "row 50"]);
+
+    let after = program("total");
+    let Some(tree) = apply_program(&mut interp, &before.views, &after.views) else {
+        panic!("the root is lowered again");
+    };
+    assert_eq!(shown(&mut interp, &tree), ["total: 7", "row 50"]);
+}
+
 /// A reload that changes the declarations starts them afresh, as before.
 #[test]
 fn a_new_declaration_starts_afresh() {
@@ -185,6 +212,40 @@ fn an_instance_keeps_its_state_through_a_reload_when_asked() {
         ["total 0", "total 0"],
         "off, a reload starts them over"
     );
+}
+
+/// So does a list its place, though no `var` of the program holds it.
+#[test]
+fn a_list_stays_where_it_was_through_a_reload_when_asked() {
+    use byard_core::{EventKind, InputEvent};
+    let source = |colour: &str| {
+        format!(
+            "View Main() {{\n    ScrollView #[width: 100, height: 100] {{\n        \
+             Text(\"here\") #[height: 300, color: {colour}]\n    }}\n}}"
+        )
+    };
+    let top = |interp: &mut Interpreter, tree: &[byard_compiler::interp::eval::RenderNode]| {
+        let mut frame = RenderFrame::new();
+        interp.tick();
+        interp.render(tree, &mut frame, 400.0, 600.0);
+        frame.texts().last().map(|text| text.y)
+    };
+    let before = parse(&source("0xFF0000"));
+    let mut interp = Interpreter::new();
+    interp.keep_instance_state(true);
+    interp.load_views(&before.views);
+    let tree = interp.lower_view(&before.views[0], &["Main"]);
+    assert_eq!(top(&mut interp, &tree), Some(0.0));
+    interp.dispatch_events(&[InputEvent {
+        kind: EventKind::Wheel,
+        pos: (20.0, 20.0),
+        delta: (0.0, -1.0),
+        ..InputEvent::default()
+    }]);
+    assert_eq!(top(&mut interp, &tree), Some(-40.0));
+    let after = parse(&source("0x00FF00"));
+    let tree = apply_program(&mut interp, &before.views, &after.views).unwrap();
+    assert_eq!(top(&mut interp, &tree), Some(-40.0));
 }
 
 /// A reload that changes a view's shape starts its instances over, kept or

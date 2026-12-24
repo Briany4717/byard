@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::interp::theme::Theme;
 use byard_compiler::resolve::{PackageProvider, SourceFile, resolve_program};
 use byard_core::frame::RenderFrame;
 
@@ -31,6 +32,7 @@ fn texts(source: &str) -> Vec<String> {
     );
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let mut interp = Interpreter::new();
+    interp.set_theme(Theme::byard_base());
     interp.load_views(&program.views);
     let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
     let tree = interp.lower_view(&program.views[0], &known);
@@ -39,6 +41,25 @@ fn texts(source: &str) -> Vec<String> {
     let mut frame = RenderFrame::new();
     interp.render(&tree, &mut frame, 400.0, 400.0);
     frame.texts().iter().map(|t| t.text.clone()).collect()
+}
+
+/// A lambda's item is its own when the view injected something under its name.
+#[test]
+fn a_lambdas_item_hides_what_is_injected_under_its_name() {
+    let drawn = texts(
+        "type P = { id: Int, primary: Str }\n\
+         context C { id: Int = 9 }\n\
+         View Main() {\n\
+         inject Theme as t\n\
+         inject C as c\n\
+         var ps: List<P> = [{ id: 1, primary: \"a\" }, { id: 2, primary: \"b\" }]\n\
+         Column {\n\
+         Text(\"{ps.filter(t => t.id == 2).len}\")\n\
+         Text(\"{ps.map(t => t.primary).join(\"+\")}\")\n\
+         Text(\"{ps.filter(c => c.id == 1).len} {c.id}\")\n\
+         }\n}",
+    );
+    assert_eq!(drawn, ["1", "a+b", "1 9"]);
 }
 
 const PRELUDE: &str = "type P = { qty: Int, cat: Str }\n\

@@ -53,10 +53,32 @@ pub fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
+/// `c`, linear and straight alpha, as the bytes of its sRGB colour and its
+/// alpha, red in the lowest: what `unpack4x8unorm` reads.
+#[must_use]
+pub fn pack_srgb(c: [f32; 4]) -> u32 {
+    let encoded = [
+        linear_to_srgb(c[0]),
+        linear_to_srgb(c[1]),
+        linear_to_srgb(c[2]),
+        c[3],
+    ];
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let bytes = encoded.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    u32::from_le_bytes(bytes)
+}
+
+/// The linear straight-alpha colour that [`pack_srgb`] packed.
+#[must_use]
+pub fn unpack_srgb(packed: u32) -> [f32; 4] {
+    let [r, g, b, a] = packed.to_le_bytes().map(|v| f32::from(v) / 255.0);
+    [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]
+}
+
 /// The WGSL every colour-writing fragment shader ends with (RFC-0060),
 /// generated from the constants above so the curve is written once.
 ///
-/// It defines `byard_encode(c: f32) -> f32`, `byard_out(c: vec4<f32>)` (a
+/// It defines `byard_encode(c: f32) -> f32`, its inverse `byard_decode`, `byard_out(c: vec4<f32>)` (a
 /// straight-alpha colour in, the encoded one out) and `byard_out_premul`
 /// (premultiplied in, premultiplied encoded out, zero alpha kept as zero).
 /// The render targets are `Unorm`, so what a shader writes is the sRGB byte,
@@ -73,6 +95,13 @@ fn byard_encode(c: f32) -> f32 {{
         return v * {LINEAR_SLOPE:?};
     }}
     return {SCALE:?} * pow(v, {inv:?}) - {OFFSET:?};
+}}
+
+fn byard_decode(c: f32) -> f32 {{
+    if (c <= {DECODE_KNEE:?}) {{
+        return c / {LINEAR_SLOPE:?};
+    }}
+    return pow((c + {OFFSET:?}) / {SCALE:?}, {GAMMA:?});
 }}
 
 fn byard_out(c: vec4<f32>) -> vec4<f32> {{

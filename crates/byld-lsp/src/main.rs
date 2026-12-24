@@ -881,6 +881,32 @@ mod tests {
     }
 
     #[test]
+    fn an_arm_of_a_match_is_read_as_the_rest_of_the_view() {
+        let uri: Uri = "file:///test.byd".parse().unwrap();
+        let content = "enum Load { waiting, failed(message: Str) }\nView Main() {\n  var load = Load.waiting\n  \
+                       match load {\n    .failed(message) => { Column { Text(message) } }\n    \
+                       else => { Text(\"{load}\") }\n  }\n}\n"
+            .to_string();
+        let doc = Document::new(uri, Some(1), content);
+
+        let hover = capabilities::hover::handle_hover(&doc, Position::new(4, 28), &[]).unwrap();
+        let lsp_types::HoverContents::Markup(markup) = hover.contents else {
+            panic!("Expected Markup hover content");
+        };
+        assert!(markup.value.contains("Intrinsic `Column`"), "{markup:?}");
+
+        // What the case binds, the `var` the match is over, and that `var` in an arm.
+        for (line, character, declared) in [(4, 42, 4), (3, 9, 2), (5, 23, 2)] {
+            let at = Position::new(line, character);
+            let found = capabilities::definition::handle_definition(&doc, at, &[]);
+            let Some(GotoDefinitionResponse::Scalar(place)) = found else {
+                panic!("no definition at {line}:{character}: {found:?}");
+            };
+            assert_eq!(place.range.start.line, declared, "at {line}:{character}");
+        }
+    }
+
+    #[test]
     fn test_document_symbol_capabilities() {
         let uri: Uri = "file:///test.byd".parse().unwrap();
         let content = "View Main(title: Str) {\n  var count = 0\n}".to_string();

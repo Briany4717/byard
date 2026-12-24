@@ -363,10 +363,11 @@ fn a_fill_ramps_across_the_shape() {
             angle: 0.0,
             center: [0.5, 0.5],
             radius: 0.5,
-            from: [0.0, 0.0, 0.0, 1.0],
-            mid: [0.5, 0.5, 0.5, 1.0],
-            to: [1.0; 4],
-            mid_pos: 0.5,
+            stops: byard_core::frame::Stops::even(&[
+                [0.0, 0.0, 0.0, 1.0],
+                [0.5, 0.5, 0.5, 1.0],
+                [1.0; 4],
+            ]),
             offset: 0.0,
         }),
         ..CanvasShape::default()
@@ -844,10 +845,11 @@ fn a_conic_stroke_ramps_with_the_angle_and_not_with_the_radius() {
             angle: 0.0,
             center: [0.5, 0.5],
             radius: 0.5,
-            from: [1.0, 0.0, 0.0, 1.0],
-            mid: [0.0, 1.0, 0.0, 1.0],
-            to: [0.0, 0.0, 1.0, 1.0],
-            mid_pos: 0.5,
+            stops: byard_core::frame::Stops::even(&[
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+            ]),
             offset: 0.0,
         }),
         ..CanvasShape::default()
@@ -929,10 +931,11 @@ fn a_conic_on_an_arc_spans_the_arcs_own_sweep() {
             // Pure red at the arc's start, pure blue at its end, with the mid
             // stop halfway between so the ramp has no third colour to confuse
             // the reading.
-            from: [1.0, 0.0, 0.0, 1.0],
-            mid: [0.5, 0.0, 0.5, 1.0],
-            to: [0.0, 0.0, 1.0, 1.0],
-            mid_pos: 0.5,
+            stops: byard_core::frame::Stops::even(&[
+                [1.0, 0.0, 0.0, 1.0],
+                [0.5, 0.0, 0.5, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+            ]),
             offset: 0.0,
         }),
         ..CanvasShape::default()
@@ -984,10 +987,11 @@ fn a_round_cap_takes_the_colour_of_its_own_end() {
             angle: 0.0,
             center: [0.5, 0.5],
             radius: 0.5,
-            from: [1.0, 0.0, 0.0, 1.0],
-            mid: [0.5, 0.0, 0.5, 1.0],
-            to: [0.0, 0.0, 1.0, 1.0],
-            mid_pos: 0.5,
+            stops: byard_core::frame::Stops::even(&[
+                [1.0, 0.0, 0.0, 1.0],
+                [0.5, 0.0, 0.5, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+            ]),
             offset: 0.0,
         }),
         ..CanvasShape::default()

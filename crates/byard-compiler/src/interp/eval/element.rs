@@ -783,23 +783,24 @@ impl Interpreter {
                     (Ok(lowered), Ok(chord)) => {
                         // `enabled:` is reactive: a memo, read when the chord
                         // is pressed, so a change is seen on the next press.
-                        let enabled =
-                            attrs
-                                .iter()
-                                .find_map(|attr| match (&attr.kind, attr.name.as_str()) {
-                                    (crate::parser::ast::AttrKind::Prop { value }, "enabled") => {
-                                        Some(value)
-                                    }
-                                    _ => None,
-                                });
-                        let enabled = enabled.map(|value| {
+                        // So is `keys:`.
+                        let [enabled, keys] = ["enabled", "keys"].map(|name| {
+                            let value = attrs.iter().find_map(|attr| match &attr.kind {
+                                crate::parser::ast::AttrKind::Prop { value }
+                                    if attr.name.as_str() == name =>
+                                {
+                                    Some(value)
+                                }
+                                _ => None,
+                            })?;
                             let compute = self.lower_expr(value, None);
-                            self.ctx.open_memo(compute)
+                            Some(self.ctx.open_memo(compute))
                         });
                         let repeat = self.eval_bool_prop(attrs, "repeat").unwrap_or(false);
                         let index = self.register_effect(
                             controller::EffectKind::Shortcut {
                                 chord,
+                                keys,
                                 enabled,
                                 repeat,
                             },

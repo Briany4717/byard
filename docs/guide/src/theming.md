@@ -339,6 +339,11 @@ View Main() {
 error[UnknownFontFamily]: no font family `display` is declared
 ```
 
+A name that is worked out while the app runs may be a family of the computer, for an app
+that lets you choose a font. `Text("x") #[font: chosen]` with `chosen` being `"Menlo"` is set
+in Menlo where there is one, in the weight nearest to the one asked for. With `""`, or with
+one that is nowhere, it is as if there were no `font`.
+
 A token can name a family, which is the point of a type scale: a screen says `typo:
 hero` and gets the face, the size and the weight together.
 

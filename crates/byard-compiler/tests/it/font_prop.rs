@@ -306,3 +306,27 @@ fn a_family_read_from_a_var_resolves_to_that_family() {
     let lines = families_of(src, two_families());
     assert_eq!(lines[0].1.as_deref(), Some("Manrope"));
 }
+
+/// A name worked out as the app runs may be a family of the computer, in the
+/// weight nearest to the one asked for. The empty text is as if there were no
+/// `font:`, and so is one that is nowhere.
+#[test]
+fn a_name_a_person_wrote_may_be_a_family_of_the_computer() {
+    let installed = byard_core::text::installed_families(false);
+    let Some(name) = installed.first() else {
+        // A machine with no fonts has none to choose.
+        return;
+    };
+    let src = format!(
+        "View Main() {{ let chosen = [\"{}\", \"\", \"No Such Family\"]
+            Column #[width: 400] {{ for f in chosen {{ Text(f) #[size: 20, font: f] }} }} }}",
+        name.to_uppercase(),
+    );
+    let lines = families_of(&src, Theme::byard_base());
+    let families: Vec<_> = lines.iter().map(|(_, family)| family.as_deref()).collect();
+    assert_eq!(families, [Some(name.as_str()), None, None]);
+
+    let font = byard_core::text::Installed::find(name).unwrap();
+    let near = font.nearest(500);
+    assert_eq!(font.nearest(near), near, "{font:?}");
+}

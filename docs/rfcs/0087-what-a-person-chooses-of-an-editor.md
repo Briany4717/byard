@@ -6,7 +6,7 @@
 - **Last updated:** 2026-12-24
 - **Depends on:** RFC-0079 (the `CodeEditor` element).
 - **Extends:** the attributes and events of `CodeEditor`, the settings of its
-  documents, and the built-in `window`.
+  documents, the built-in `window`, `shortcut` and `font`.
 
 > **Placement:** `docs/rfcs/0087-what-a-person-chooses-of-an-editor.md`
 
@@ -136,7 +136,21 @@ app that saves when you go to another one, or pales while it is behind, reads it
 It is `true` in a picture with no window (`byard shot`, a test) until the host says
 otherwise.
 
-### 7. The cost
+### 7. Keys and fonts
+
+Two more things an app keeps for a person, and which had to be written in its
+source:
+
+- `shortcut "mod+f" #[keys: chosen]`: the chord it answers to instead. It is read
+  when a key is pressed. With the empty text the shortcut has no keys, and with a
+  text that is no chord it has the one it is written with.
+- `font: chosen`, when the name is worked out as the app runs, may be a family of
+  the computer. It is set in the weight nearest to the one asked for that the
+  family has. The empty text is as if there were no `font`. A name written in the
+  source is still one of `[assets.fonts]`, since what is installed here is not
+  what is installed there.
+
+### 8. The cost
 
 An editor with none of these attributes does the work it did: it cuts no rows,
 counts no brackets and keeps nothing more for a line. The small picture of the

@@ -213,8 +213,10 @@ pub(crate) enum EffectKind {
     /// chord is in the program-wide table, and a press runs the action. It has
     /// no mount action of its own, mounting *is* registering it.
     Shortcut {
-        /// The chord it answers to.
+        /// The chord it is written with.
         chord: byard_core::KeyChord,
+        /// The memo of `keys:`, the chord it answers to instead (RFC-0087 §7).
+        keys: Option<ScopeId>,
         /// The memo of `enabled:`, read when the chord is pressed so a change
         /// takes effect on the next press.
         enabled: Option<ScopeId>,

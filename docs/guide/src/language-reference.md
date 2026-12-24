@@ -1360,6 +1360,10 @@ shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
   is how a dialog's `Escape` overrides the window's.
 - `enabled: Bool` is reactive, read on every press. `repeat: Bool` (default
   false) lets a held chord fire again; without it a held chord fires once.
+- `keys: Str` is the chord it answers to instead of the one it is written with,
+  for one a person chose. It is reactive, read on every press. With the empty
+  text it has no keys, and with a text that is no chord it has the one it is
+  written with.
 - `byard shot --key` and `byard test`'s `{ key = … }` press the same chord.
 
 ### Menus

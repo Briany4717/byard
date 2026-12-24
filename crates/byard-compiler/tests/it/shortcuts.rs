@@ -561,3 +561,48 @@ fn nothing_is_built_when_no_shortcut_is_declared() {
     );
     assert_eq!(app.texts(), ["plain"]);
 }
+
+#[test]
+fn a_shortcut_goes_by_the_keys_a_person_chose() {
+    let mut app = App::start(
+        "View Main() {\n    var keys = \"mod+j\"\n    var hits = 0\n    var shown = true\n    \
+         when shown { shortcut \"mod+t\" #[keys: keys] => hits++ }\n    Text(\"{hits}\")\n}\n",
+    );
+    app.key("mod+t");
+    assert_eq!(app.var("hits"), Value::Int(0), "it is not its own any more");
+    app.key("mod+j");
+    assert_eq!(app.var("hits"), Value::Int(1));
+
+    app.set("keys", Value::Str("alt+j".to_string()));
+    app.key("mod+j");
+    app.key("alt+j");
+    assert_eq!(app.var("hits"), Value::Int(2), "it follows them");
+
+    app.set("keys", Value::Str(String::new()));
+    app.key("alt+j");
+    app.key("mod+t");
+    assert_eq!(app.var("hits"), Value::Int(2), "with none it has no keys");
+
+    app.set("keys", Value::Str("mod+nothing".to_string()));
+    app.key("mod+t");
+    assert_eq!(
+        app.var("hits"),
+        Value::Int(3),
+        "one nobody can press is none"
+    );
+
+    app.set("shown", Value::Bool(false));
+    app.key("mod+t");
+    assert_eq!(app.var("hits"), Value::Int(3));
+    assert!(!app.interp.has_shortcut_table(), "and it goes away whole");
+}
+
+#[test]
+fn the_keys_of_a_shortcut_are_a_text() {
+    let parsed = parse("View Main() { shortcut \"mod+t\" #[keys: 3] => print(\"\") Text(\"\") }");
+    let errors = byard_compiler::infer::check_views(&parsed.views).errors;
+    let mismatch = |e: &byard_compiler::diagnostics::CompileError| {
+        format!("{e:?}").starts_with("TypeMismatch")
+    };
+    assert!(errors.iter().any(mismatch), "{errors:?}");
+}

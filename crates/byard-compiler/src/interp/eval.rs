@@ -1475,6 +1475,10 @@ pub struct Interpreter {
     /// The signal behind `window.system_dark`, `None` until a program reads
     /// it.
     system_dark_signal: Option<SignalId>,
+    /// The families of the computer an app asked for by name, and `None` for
+    /// those it does not have.
+    installed_fonts:
+        std::collections::HashMap<String, Option<std::rc::Rc<byard_core::text::Installed>>>,
     /// Whether the host said that no window of the program has the keyboard.
     window_away: bool,
     /// The signal behind `window.focused`, `None` until a program reads it.

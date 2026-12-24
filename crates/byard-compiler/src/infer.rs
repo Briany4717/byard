@@ -3502,10 +3502,16 @@ impl Checker<'_> {
                             let found = self.read_as_it_is(value, found);
                             self.must_be_bool(&found, value.span());
                         }
+                        // The chord a person chose instead (RFC-0087 §7).
+                        AttrKind::Prop { value } if attr.name.as_str() == "keys" => {
+                            let found = self.value(value);
+                            let found = self.read_as_it_is(value, found);
+                            self.must_fit(&Ty::Str, &found, value.span());
+                        }
                         AttrKind::Prop { .. } | AttrKind::Spread { .. } => {
                             let hint = crate::util::closest_match(
                                 attr.name.as_str(),
-                                ["enabled", "repeat"],
+                                ["enabled", "keys", "repeat"],
                             )
                             .map(str::to_string);
                             self.errors.push(CompileError::UnknownAttribute {

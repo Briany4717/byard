@@ -80,6 +80,7 @@ impl Interpreter {
     /// `size:` keeps the style's proportions.
     pub(super) fn resolve_face(&mut self, attrs: &[Attr]) -> byard_core::text::TextFace {
         let weight = self.resolve_weight(attrs);
+        let weight = self.weight_there_is(attrs, weight);
         let axes = byard_core::text::Axes::of(self.resolve_variations(attrs).as_deref());
         let spacing = self
             .typo_token_name(attrs)
@@ -173,7 +174,9 @@ impl Interpreter {
     /// 1. an explicit `font:`, which names a family in `[assets.fonts]`. A
     ///    name nobody declared was already reported when the view was lowered,
     ///    so reaching here with one means the fallback below is the honest
-    ///    answer rather than a second, quieter diagnostic every frame.
+    ///    answer rather than a second, quieter diagnostic every frame. One
+    ///    that is worked out as the app runs, such as one a person wrote in
+    ///    its settings, may name a family of the computer.
     /// 2. the family of the `typo:` token the element names. The token has
     ///    carried a family since the theme runtime landed and it has been
     ///    dropped on the floor the whole time, which is exactly what made a
@@ -185,12 +188,43 @@ impl Interpreter {
     /// project that declares no fonts is not making a mistake.
     pub(super) fn resolve_family(&mut self, attrs: &[Attr]) -> Option<std::sync::Arc<str>> {
         if let Some(name) = self.font_prop(attrs) {
-            return self.theme.font(&name).map(|f| f.resolved.clone());
+            if let Some(font) = self.theme.font(&name) {
+                return Some(std::sync::Arc::clone(&font.resolved));
+            }
+            if let Some(font) = self.installed_font(&name) {
+                return Some(std::sync::Arc::clone(&font.family));
+            }
         }
         if let Some(name) = self.typo_family(attrs) {
             return self.theme.font(&name).map(|f| f.resolved.clone());
         }
         self.theme_body_family()
+    }
+
+    /// The family of the computer called `name`, looked for once.
+    fn installed_font(&mut self, name: &str) -> Option<std::rc::Rc<byard_core::text::Installed>> {
+        if name.trim().is_empty() {
+            return None;
+        }
+        if !self.installed_fonts.contains_key(name) {
+            let found = byard_core::text::Installed::find(name).map(std::rc::Rc::new);
+            self.installed_fonts.insert(name.to_owned(), found);
+        }
+        let found = self.installed_fonts.get(name)?.as_ref();
+        found.map(std::rc::Rc::clone)
+    }
+
+    /// The weight nearest to `weight` that the family of the computer an element
+    /// names comes in. A font of the app has every weight its file does.
+    fn weight_there_is(&mut self, attrs: &[Attr], weight: u16) -> u16 {
+        let Some(name) = self.font_prop(attrs) else {
+            return weight;
+        };
+        if self.theme.font(&name).is_some() {
+            return weight;
+        }
+        self.installed_font(&name)
+            .map_or(weight, |font| font.nearest(weight))
     }
 
     /// The `font:` an element names, written bare (`font: display`) or as a

@@ -431,19 +431,27 @@ for the chord runs, if it is enabled.
 A single-line field yields plain Up and Down to an enabled shortcut.
 A multiline field or an active IME composition keeps both keys.
 
-Two attributes tune one:
+Three attributes tune one:
 
 ```byld,fragment
 var zoom = 0
 var busy = false
+var findKeys = "mod+j"
+var finding = false
 shortcut "mod+=" #[enabled: !busy] => zoom++
 shortcut "mod+-" #[repeat: true] => zoom--
-Text("{zoom}")
+shortcut "mod+f" #[keys: findKeys] => finding = true
+Text(finding ? "Finding" : "{zoom}")
 ```
 
 `enabled:` is read on every press, so it follows a `var`. `repeat:` is false by
 default: holding the chord fires once. It is true for zoom and navigation,
 where holding the key should keep going.
+
+`keys:` is the chord it answers to instead of the one it is written with, for an app
+that lets you choose its keys. It follows a `var` too. With `""` the shortcut has no
+keys, and with a text that is no chord, as in a settings file with a mistake, it has
+the one it is written with.
 
 ## Pointer cursor
 

@@ -14,6 +14,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **What a person chooses of a `CodeEditor` (RFC-0087).** The shape of the caret and how it moves, numbers counted from it, guides of the indentation, brackets coloured by depth, spaces drawn, lines at a column, long lines cut in rows, a small picture of the code, marks beside the scroll bar, how far and how fast it scrolls, and text dragged to another place. A document takes how it is typed in: what goes round a selection, how far in a new line begins, whether a comment goes on and whether what is pasted fits where it is put.
 - **`window.focused`** is whether a window of the program has the keyboard, for an app that saves when you go to another one or pales while it is behind.
+- **Keys a person chooses.** `shortcut "mod+f" #[keys: chosen]` answers to the chord `chosen` says, while the app runs, and to none when it is empty.
+- **A font of the computer.** `font: chosen` with a name worked out as the app runs may be a family that is installed, in the weight nearest to the one asked for.
 - **Colours over a theme (RFC-0086).** A program puts colours over those of its theme while it runs: `t.darkColors = ["surface": "#2E3440"]`, and `t.lightColors` for the light scheme. Every token follows with the theme's cross-fade, and so does what Byard draws by itself. `[:]` puts them away.
 - **`window.system_dark`** is whether the system asks for the dark, for an app that lets you choose among light, dark and the system's.
 - **`App::data_dir`** keeps what `Store` saves in a folder you say, for an app that travels with its data, a test or a shot.

@@ -53,6 +53,7 @@ mod fault;
 mod focus;
 mod follow;
 mod forced;
+mod fusion;
 mod inspect;
 mod inspect_events;
 mod inspect_service;
@@ -1189,6 +1190,15 @@ pub struct Interpreter {
     /// How many `Overlay`s are being painted. Their content is what is allowed
     /// above a platform view, so `DrawnUnderPlatformView` does not fire inside them.
     overlay_paint_depth: u32,
+    /// How deep the paint walk is, the root's children at 1 (RFC-0084 §5): a
+    /// fusing container takes the backgrounds of the elements one level below
+    /// it, its own children, and no one else's.
+    paint_level: u32,
+    /// The fusing containers being walked, innermost last (RFC-0084 §5).
+    fusions: Vec<fusion::OpenFusion>,
+    /// The members the open fusing containers have collected, each container's
+    /// after the one outside it. One buffer, cleared rather than reallocated.
+    fusion_members: Vec<byard_core::frame::ShapeRecord>,
     /// Snapshots a platform view returned while it was drawn headless, keyed
     /// by the texture source the frame names them with. `App::shot` uploads
     /// each before it draws the frame (RFC-0069 §11).
@@ -1654,6 +1664,16 @@ pub enum PerfWarning {
         element: String,
         /// The platform view above it.
         view: String,
+    },
+    /// A fusing container had more children with a fusable background than
+    /// it fuses (RFC-0084 §4). The first ones are fused; the rest draw their
+    /// backgrounds as if the container did not fuse, which is visible, so it
+    /// is said rather than left to look like a bug.
+    TooManyFusedElements {
+        /// How many children offered a background.
+        found: usize,
+        /// How many one container fuses.
+        max: usize,
     },
 }
 
@@ -2668,6 +2688,9 @@ impl Interpreter {
             p.pending_texture_views.clear();
         }
         self.overlay_paint_depth = 0;
+        self.paint_level = 0;
+        self.fusions.clear();
+        self.fusion_members.clear();
         // Persistent textures of views that unmounted since the last frame are
         // released in this one (RFC-0069 §10a). The first surface of a
         // multi-surface tick carries them; the list is drained either way.

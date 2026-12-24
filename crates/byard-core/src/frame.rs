@@ -1254,6 +1254,12 @@ pub const CANVAS_SHAPE_RECT: u32 = 3;
 ///   leaves a partial sector, whose seam sweeps the shape *while animating*,
 ///   the only time the feature is used. Changing shape is what `morph` is for.
 pub const CANVAS_SHAPE_NGON: u32 = 4;
+/// [`CanvasShape`] kind: a box with four corner radii, the member a fused
+/// element contributes (RFC-0084 §2). `params = [x, y, w, h, top_left,
+/// top_right, bottom_right, bottom_left]`. In a [`ShapeRecord`] its `misc` is
+/// `[kind, 0, border_width, smooth]`, because a box needs all eight params for
+/// its geometry and the corner profile and border have to live somewhere.
+pub const CANVAS_SHAPE_BOX: u32 = 5;
 
 /// [`CanvasShape`] combine mode (RFC-0031 §S4): the shape stands alone. Every
 /// shape emitted before RFC-0031 is this, and this mode's rendering path is the
@@ -1268,6 +1274,12 @@ pub const GROUP_FUSE: u32 = 1;
 /// members are a *sequence*, indexed by an animatable scalar that blends
 /// `floor(phase)` into `floor(phase) + 1` and wraps at the member count.
 pub const GROUP_MORPH: u32 = 2;
+/// [`CanvasShape`] combine mode: fused elements (RFC-0084 §3). Members of one
+/// colour are unioned by a circular smooth minimum whose fillet is an arc of
+/// radius `k`; members of different colours never blend and are drawn over
+/// one another in member order. Each colour's body is outlined by the border
+/// its first member carries.
+pub const GROUP_FUSE_ALIKE: u32 = 3;
 
 /// The most members one shape group may carry (RFC-0031 §S5/§Q3).
 ///
@@ -1279,6 +1291,23 @@ pub const GROUP_MORPH: u32 = 2;
 /// written as several groups. Exceeding it is a compile-time diagnostic naming
 /// the ninth shape, never a silent truncation.
 pub const MAX_GROUP_MEMBERS: usize = 8;
+
+/// The most elements one fusing container may fuse (RFC-0084 §4).
+///
+/// Twice the shape-group cap, because a shell's frame alone is four boxes and
+/// its panels are the rest. The cost is per fragment of the union's quad and
+/// grows with the square of the count in the worst case (each colour is found
+/// by comparing against the members before it), which at sixteen box fields
+/// stays a few hundred ALU operations. A seventeenth element is drawn unfused
+/// and reported, never dropped.
+pub const MAX_FUSED_ELEMENTS: usize = 16;
+
+/// Where a fusing container's group sits in the frame (RFC-0084 §5): the
+/// position its head was pushed at, which fixes its draw order before the
+/// container's children are walked. Filled by [`RenderFrame::fill_fusion`]
+/// once they have been.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FusionSlot(usize);
 
 /// One member of a shape group (RFC-0031 §S4): exactly the fields
 /// `eval_shape` consumes, as a POD record in the per-frame shape storage
@@ -1311,6 +1340,28 @@ pub struct ShapeRecord {
 }
 
 impl ShapeRecord {
+    /// The record of one fused element's box (RFC-0084 §2): its rect and
+    /// corners in screen space, its fill, and the border its colour's body is
+    /// outlined with when it is the first of that colour.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub const fn fused_box(
+        rect: [f32; 4],
+        radii: [f32; 4],
+        smooth: f32,
+        fill_color: [f32; 4],
+        border_color: [f32; 4],
+        border_width: f32,
+    ) -> Self {
+        Self {
+            params0: rect,
+            params1: radii,
+            fill_color,
+            stroke_color: border_color,
+            misc: [CANVAS_SHAPE_BOX as f32, 0.0, border_width, smooth],
+        }
+    }
+
     /// The record form of `shape`, dropping the fields a member does not own:
     /// a group's stroke width, dashes, opacity and transform are the head's
     /// (RFC-0031 §S8), and its bounds are folded into the head's quad.
@@ -1505,7 +1556,9 @@ impl CanvasShape {
                 let (y0, y1) = (p1.min(p3), p1.max(p3));
                 Rect::new(x0 - m, y0 - m, (x1 - x0) + m * 2.0, (y1 - y0) + m * 2.0)
             }
-            CANVAS_SHAPE_RECT => Rect::new(p0 - m, p1 - m, p2 + m * 2.0, p3 + m * 2.0),
+            CANVAS_SHAPE_RECT | CANVAS_SHAPE_BOX => {
+                Rect::new(p0 - m, p1 - m, p2 + m * 2.0, p3 + m * 2.0)
+            }
             // Arc, circle and ngon: the circumscribed circle's box. An arc's
             // true box is a
             // subset, but sweep-dependent tightening is not worth the CPU per
@@ -3499,6 +3552,86 @@ impl RenderFrame {
         self.push_canvas_shape(head);
     }
 
+    /// Reserves the place of a fusing container's group (RFC-0084 §5).
+    ///
+    /// The group has to be drawn where the container's children's own
+    /// backgrounds would have been, behind everything those children draw,
+    /// but its members are only known once the children have been walked.
+    /// Pushing an empty head now stamps the draw-order depth, the clip and
+    /// the layer the group belongs to; [`fill_fusion`](Self::fill_fusion)
+    /// gives it its members afterwards. An empty head draws nothing, so a
+    /// container whose children turn out to have no fusable background costs
+    /// one discarded quad of zero size.
+    pub fn reserve_fusion(&mut self) -> FusionSlot {
+        let slot = FusionSlot(self.canvas_shapes.len());
+        self.push_canvas_shape(CanvasShape {
+            kind: CANVAS_SHAPE_RECT,
+            group_mode: GROUP_FUSE_ALIKE,
+            dirty: true,
+            ..CanvasShape::default()
+        });
+        slot
+    }
+
+    /// Gives a reserved fusion group its members (RFC-0084 §5): `k` is the
+    /// fillet radius, and `members` are the elements' boxes, in paint order.
+    ///
+    /// The head's quad is the members' union, inflated by `k` and by the
+    /// widest border, since a fillet reaches up to `k` past the boxes it
+    /// joins. Members past [`MAX_FUSED_ELEMENTS`] are not taken here: the
+    /// caller draws them unfused and reports them, and debug builds stop on
+    /// the bug of passing them anyway.
+    ///
+    /// A slot that does not name a reserved fusion head (one from another
+    /// frame) changes nothing.
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic if `members` exceeds [`MAX_FUSED_ELEMENTS`].
+    pub fn fill_fusion(&mut self, slot: FusionSlot, k: f32, members: &[ShapeRecord]) {
+        debug_assert!(
+            members.len() <= MAX_FUSED_ELEMENTS,
+            "a fusing container fuses at most {MAX_FUSED_ELEMENTS} elements, got {}",
+            members.len()
+        );
+        let members = &members[..members.len().min(MAX_FUSED_ELEMENTS)];
+        let first = u32::try_from(self.shape_records.len()).unwrap_or(u32::MAX);
+        let Some(head) = self
+            .canvas_shapes
+            .get_mut(slot.0)
+            .filter(|h| h.group_mode == GROUP_FUSE_ALIKE && h.group_count == 0)
+        else {
+            return;
+        };
+        let Some(union) = members.iter().map(|m| m.params0).reduce(|a, b| {
+            let x0 = a[0].min(b[0]);
+            let y0 = a[1].min(b[1]);
+            let x1 = (a[0] + a[2]).max(b[0] + b[2]);
+            let y1 = (a[1] + a[3]).max(b[1] + b[3]);
+            [x0, y0, x1 - x0, y1 - y0]
+        }) else {
+            return;
+        };
+        let k = k.max(0.0);
+        let border = members.iter().map(|m| m.misc[2]).fold(0.0_f32, f32::max);
+        head.params = [
+            union[0] - k,
+            union[1] - k,
+            union[2] + k * 2.0,
+            union[3] + k * 2.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ];
+        head.stroke_width = border.max(1.0);
+        head.group_param = k;
+        head.group_first = first;
+        head.group_count = u32::try_from(members.len()).unwrap_or(0);
+        head.member_hash = shape_record_hash(members);
+        self.shape_records.extend_from_slice(members);
+    }
+
     /// Records a pending [`AtlasUpload`] for the render thread to apply before
     /// drawing this frame (RFC-0009 §2-C: no side-channel GPU writes).
     pub fn push_atlas_upload(&mut self, upload: AtlasUpload) {
@@ -4714,6 +4847,83 @@ mod tests {
     /// Whether two 2-vectors agree within a tight float tolerance.
     fn approx(a: [f32; 2], b: [f32; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4
+    }
+
+    /// One fused box (RFC-0084 §2) at `x, y`, 40 square, opaque.
+    fn fused(x: f32, y: f32) -> ShapeRecord {
+        ShapeRecord::fused_box(
+            [x, y, 40.0, 40.0],
+            [2.0; 4],
+            0.0,
+            [1.0, 1.0, 1.0, 1.0],
+            [0.0; 4],
+            0.0,
+        )
+    }
+
+    /// RFC-0084 §5: the group's draw order is where it was reserved, so the
+    /// children walked after it are drawn over it.
+    #[test]
+    fn a_reserved_fusion_is_drawn_behind_what_is_pushed_after_it() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.push_canvas_shape(CanvasShape::default());
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0), fused(48.0, 0.0)]);
+        let d = f.canvas_depths();
+        assert!(d[0] > d[1], "earlier is farther: {d:?}");
+        let head = &f.canvas_shapes()[0];
+        assert_eq!(head.group_mode, GROUP_FUSE_ALIKE);
+        assert_eq!(head.group_count, 2);
+        assert_eq!(f.shape_records().len(), 2);
+    }
+
+    /// RFC-0084 §5: the quad is the union of the boxes grown by `k`, the
+    /// furthest a fillet reaches.
+    #[test]
+    fn a_fusions_quad_covers_its_fillets() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0), fused(48.0, 20.0)]);
+        let b = f.canvas_shapes()[0].bounds();
+        assert!(b.x <= -10.0 && b.y <= -10.0);
+        assert!(b.x + b.width >= 98.0 && b.y + b.height >= 70.0);
+    }
+
+    /// A slot from another frame, or filled twice, changes nothing.
+    #[test]
+    fn a_fusion_slot_is_filled_once_and_only_in_its_frame() {
+        let mut first = RenderFrame::new();
+        let slot = first.reserve_fusion();
+        let mut other = RenderFrame::new();
+        other.push_canvas_shape(CanvasShape::default());
+        other.fill_fusion(slot, 8.0, &[fused(0.0, 0.0)]);
+        assert_eq!(other.canvas_shapes()[0].group_mode, GROUP_NONE);
+        assert_eq!(other.shape_records(), []);
+        first.fill_fusion(slot, 8.0, &[fused(0.0, 0.0)]);
+        first.fill_fusion(slot, 8.0, &[fused(0.0, 0.0), fused(50.0, 0.0)]);
+        assert_eq!(first.canvas_shapes()[0].group_count, 1);
+        assert_eq!(first.shape_records().len(), 1);
+    }
+
+    /// The digest-completeness rule: a member that moves changes the head.
+    #[test]
+    fn a_fusion_whose_member_moves_is_a_different_primitive() {
+        let head_of = |x: f32| {
+            let mut f = RenderFrame::new();
+            let slot = f.reserve_fusion();
+            f.fill_fusion(slot, 8.0, &[fused(0.0, 0.0), fused(x, 0.0)]);
+            f.canvas_shapes()[0].member_hash
+        };
+        assert_ne!(head_of(48.0), head_of(52.0));
+    }
+
+    /// A group none of whose children gave it a background draws nothing.
+    #[test]
+    fn an_empty_fusion_stays_empty() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 8.0, &[]);
+        assert_eq!(f.canvas_shapes()[0].group_count, 0);
     }
 
     /// RFC-0073 §1: a press on a drag region with nothing over it starts a

@@ -618,8 +618,9 @@ impl Calls<'_> {
                     .map_or_else(|| "None".into(), |t| format!("Some({})", contract_type(t)));
                 let _ = write!(
                     out,
-                    "],answer:Answer::{variant}({}),err:{err},mode:",
-                    contract_type(ty)
+                    "],answer:Answer::{variant}({}),err:{err},secret:vec!{:?},mode:",
+                    contract_type(ty),
+                    m.secret
                 );
                 if let Some(mode) = m.mode {
                     let _ = write!(out, "Some(Mode::{mode:?})");

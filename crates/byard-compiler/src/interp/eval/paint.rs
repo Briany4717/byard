@@ -50,6 +50,7 @@ fn shadow_decorated(
         // its surface, never to the blurred silhouette beneath it.
         gradient: None,
         border_gap: [0.0; 2],
+        light: None,
         dirty: true,
     }
 }
@@ -970,6 +971,20 @@ impl Interpreter {
                         smooth,
                         transform,
                         opacity,
+                        frame,
+                    );
+
+                    self.emit_light(
+                        paint_attrs,
+                        *uid,
+                        elem_idx,
+                        super::light::Piece {
+                            rect: current_rect,
+                            radii,
+                            smooth,
+                            transform,
+                            opacity,
+                        },
                         frame,
                     );
 

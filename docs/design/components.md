@@ -121,10 +121,10 @@ Checked against the source, effect by effect.
 
 | Effect | Today | Who needs it |
 |--------|-------|--------------|
-| An edge that is light: a ramp, hot on two corners, or gathered at a point | Missing. `border` is one flat colour | Every lit piece, glass, the selector, the value strip |
-| Light inwards | Missing. A `shadow` only goes outwards | Every lit piece |
-| Light on the edge near the pointer | Missing. `pointer_move` reports it, no material receives it | Every piece |
-| A press that runs round the edge | Missing. `ripple` is one colour, growing inside | Every action |
+| An edge that is light: a ramp, hot on two corners, or gathered at a point | Ready: `light`, `light_look`, `light_at` | Every lit piece, glass, the selector, the value strip |
+| Light inwards | Ready: part of `light` | Every lit piece |
+| Light on the edge near the pointer | Ready: `hand_light` | Every piece |
+| A press that runs round the edge | Ready: `hand_light` | Every action |
 | The aurora | Missing. A gradient has three colours, and a shader needs an app with Rust | Aurora |
 | The halo of an outline | Missing. A `Canvas` shape gives no light around it | Loader, ProgressRing |
 | A button that becomes a dialog | Missing. The size and position springs it needs are there | Dialog |
@@ -133,6 +133,6 @@ Checked against the source, effect by effect.
 | Frosted glass | Partly. It does not follow a shape while it changes | Dialog |
 | Halos, springs, colour, scheme, type | Ready | |
 
-The first four are one material: an edge that knows where the light is. It
-belongs in the engine's core, because `byard dev` cannot link a shader from a
-package.
+The first four are one material, [RFC-0085](../rfcs/0085-edge-light.md): an edge
+that knows where the light is. It is in the engine's core, because `byard dev`
+cannot link a shader from a package.

@@ -12,6 +12,8 @@
 //! - **`DecoratedBox`**, Rectangles with gradients, box-shadows, an inner
 //!   border and opacity ([`decorated_box`]). A box is promoted to it only when
 //!   one of those is non-trivial.
+//! - **`Light`**, The edge of a piece that holds light ([`light`]), drawn
+//!   among the decorated boxes.
 //! - **`Ripple`**, The Material ink reveal ([`ripple`]).
 //! - **`CanvasShape`**, Arcs, circles, lines and rectangles by their analytic
 //!   signed-distance functions ([`canvas_shape`]), and **`CanvasFill`**, filled
@@ -85,6 +87,7 @@ mod frame_texture;
 pub mod gpu_timer;
 pub mod group;
 pub mod instance_arena;
+pub mod light;
 pub mod package_shader;
 pub mod persistent_texture;
 pub mod pipeline;
@@ -805,6 +808,15 @@ impl EncoderSubsystem {
                 pipeline_cache,
             )
             .await?;
+        let light_pipeline = light::build_pipeline_with_cache(
+            &device,
+            &bind_group_layout,
+            quad_vertex_layout(),
+            surface_format,
+            draw_depth_stencil_no_write(),
+            pipeline_cache,
+        )
+        .await?;
         // The draw half of persistent textures (RFC-0069 §10a): one texture
         // per draw, sampled through the same group-1 layout the image
         // pipeline uses.
@@ -946,6 +958,7 @@ impl EncoderSubsystem {
         pipelines.register_core(decorated_box::DecoratedBoxPipeline::new(
             decorated_pipeline,
             solid_fringe_pipeline,
+            light_pipeline,
         ))?;
         pipelines.register_core(ripple::RipplePipeline::new(ripple_pipeline))?;
         pipelines.register_core(canvas_shape::CanvasShapePipeline::new(canvas_pipeline))?;
@@ -1642,7 +1655,7 @@ impl EncoderSubsystem {
             target,
             instances,
             texts,
-            &[],
+            (&[], &[]),
             &[],
             &[],
             CanvasPools::default(),
@@ -1670,7 +1683,9 @@ impl EncoderSubsystem {
         target: &wgpu::Texture,
         instances: &[BoxInstance],
         texts: &[TextLine],
-        decorated: &[crate::frame::DecoratedBox],
+        // The decorated pool and the lights its entries name, bundled because
+        // an entry that is a light means nothing without them.
+        (decorated, lights): (&[crate::frame::DecoratedBox], &[crate::light::Light]),
         textures: &[crate::frame::TextureSampler],
         vectors: &[VectorInstance],
         // Everything a `Canvas` emits: Tier-1 shapes with the record pool its
@@ -2185,6 +2200,7 @@ impl EncoderSubsystem {
                     ground: dirty.ground,
                     instances,
                     decorated,
+                    lights,
                     textures,
                     texture_cache: &self.texture_cache,
                     vectors,
@@ -2371,7 +2387,7 @@ impl EncoderSubsystem {
                 target,
                 frame.instances(),
                 frame.texts(),
-                frame.decorated(),
+                (frame.decorated(), frame.lights()),
                 frame.textures(),
                 frame.vector_instances(),
                 CanvasPools {
@@ -3093,6 +3109,8 @@ struct DrawPrimitives<'a> {
     ground: [f32; 4],
     instances: &'a [BoxInstance],
     decorated: &'a [crate::frame::DecoratedBox],
+    /// The lights that entries of `decorated` name, for the whole frame.
+    lights: &'a [crate::light::Light],
     textures: &'a [crate::frame::TextureSampler],
     texture_cache: &'a texture_sampler::TextureCache,
     /// MSDF vector-glyph instances (RFC-0009 §1).
@@ -3203,6 +3221,7 @@ fn stage_segment(
         arena,
         &mut scratch.decorated,
         &primitives.decorated[seg.decorated.clone()],
+        primitives.lights,
         sub_slice(primitives.decorated_depths, &seg.decorated),
     );
     out.ripple = arena.push_vertex(&primitives.ripples[seg.ripple.clone()]);
@@ -3938,6 +3957,7 @@ fn draw_ui_pass(
                 textures: &textures[seg.texture.clone()],
                 solid_depths: sub_slice(primitives.solid_depths, &seg.solid),
                 decorated_depths: sub_slice(primitives.decorated_depths, &seg.decorated),
+                decorated: &primitives.decorated[seg.decorated.clone()],
             },
         );
 
@@ -4177,14 +4197,23 @@ fn box_bounds(b: &BoxInstance) -> Rect {
 }
 
 /// What a decoration paints over: its rect grown by the drop shadow's offset,
-/// spread and blur, where its transform puts them.
+/// spread and blur, or by how far its light spills, where its transform puts
+/// them.
 ///
 /// A shadow paints outside the box it belongs to by construction, so
 /// `base.rect` alone leaves the shadow's outer half stale whenever the box
 /// moves.
 fn decorated_bounds(d: &crate::frame::DecoratedBox) -> Rect {
     let rect = rect_of(d.base.rect);
-    let painted = if d.shadow_color[3] <= 0.0 {
+    let painted = if let Some(light) = d.light {
+        let (s, twice) = (light.spill, light.spill * 2.0);
+        Rect::new(
+            rect.x - s,
+            rect.y - s,
+            rect.width + twice,
+            rect.height + twice,
+        )
+    } else if d.shadow_color[3] <= 0.0 {
         rect
     } else {
         let reach = d.shadow_blur.max(0.0) + d.shadow_spread.max(0.0);

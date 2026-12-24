@@ -1,58 +1,66 @@
-// RFC-0011, custom and layered drop shadows.
+// RFC-0011, custom and layered drop shadows, and a light for comparison.
 //
 // Run it (from the repo root):
 //   cargo run -p byard-cli -- dev crates/byard-cli/examples/shadows
 //
-// `shadow` takes a preset token, a named tuple, a positional tuple, or a list
-// of tuples for layered shadows as in CSS. `spread` grows or shrinks the
-// shadow's shape before the blur.
+// `shadow` takes a preset, a tuple, or a list of tuples for layers as in CSS.
+// `spread` grows or shrinks the shadow's shape before the blur.
 //
 // What to look for:
-//   1. Each card says how its shadow is written.
-//   2. The named tuple has a negative `spread`, so its shadow is tucked in at
-//      the sides and shows mostly below.
-//   3. The layered card has a tight contact shadow under a soft wide one. The
-//      first in the list paints on top.
-//   4. The shadows are in `t.shadow`, the theme's shadow role, which stays
-//      black in both schemes.
+//   1. Hover a card: it rises 6 px and its shadow stays with it.
+//   2. The second has a negative `spread`, so its shadow is tucked in at the
+//      sides and shows mostly below.
+//   3. The third has a tight contact shadow under a soft wide one. The first
+//      in the list paints on top.
+//   4. The last is not dark: a shadow with a colour and no offset is a glow.
 use kit as k
 
 View Main() {
     inject Theme as t
 
-    let card = style { bg: t.paper000, radius: t.radius0, width: 200, height: 96, p: 20 }
-    let label = style { typo: t.bodySm, color: t.ink200 }
+    let card = style {
+        grow: 1, basis: 0, height: 150, radius: 22, p: 18, justify: end, bg: t.paper200
+        on hover { translate: (0, -6) with t.springForm }
+    }
 
-    k.Page(title: "Drop shadows", name: "shadows") {
-        Row #[p: 32, gap: 32, grow: 1, align: start] {
-            Column #[gap: 32] {
-                // A preset token (the old shorthand, unchanged).
-                Box #[..card, shadow: "md"] {
-                    Text("A preset token") #[..label]
-                }
-
-                // A named tuple: says what each number is, in any order.
-                Box #[..card, shadow: (y: 10, blur: 24, spread: -2, color: t.shadow.alpha(0.2))] {
-                    Text("A named tuple") #[..label]
+    k.Example(
+        title: "Shadows",
+        lead: "Four ways to write one. Hover a card to lift it.",
+        light: 3,
+    ) {
+        Column #[gap: 18, align_self: stretch] {
+            Row #[gap: 18] {
+                Column #[..card, shadow: "md"] { Words("Preset", note: "One word") }
+                Column #[
+                    ..card,
+                    shadow: (y: 16, blur: 30, spread: -8, color: t.shadow.alpha(0.6)),
+                ] {
+                    Words("Offset", note: "Down, and soft")
                 }
             }
-
-            Column #[gap: 32] {
-                // A positional tuple (x, y, blur, spread, colour): shorter.
-                Box #[..card, shadow: (0, 4, 8, 0, t.shadow.alpha(0.25))] {
-                    Text("A positional tuple: x, y, blur, spread, colour") #[..label]
-                }
-
-                // Layered: a tight contact shadow and a soft wide one, as for
-                // elevation. The first listed paints on top.
-                Box #[
+            Row #[gap: 18] {
+                Column #[
                     ..card,
-                    shadow: [(y: 1, blur: 2, color: t.shadow.alpha(0.19)),
-                        (y: 12, blur: 28, spread: -4, color: t.shadow.alpha(0.16))],
+                    shadow: [(y: 1, blur: 2, color: t.shadow.alpha(0.5)),
+                        (y: 20, blur: 40, spread: -8, color: t.shadow.alpha(0.6))],
                 ] {
-                    Text("Two layers, one tight and one wide") #[..label]
+                    Words("Layers", note: "Two together")
+                }
+                Column #[
+                    ..card,
+                    shadow: [(spread: 1, blur: 1, color: t.light3),
+                        (blur: 34, color: t.light3.alpha(0.42))],
+                ] {
+                    Words("Light", note: "In colour")
                 }
             }
         }
     }
+}
+
+View Words(title: Str, note: Str) {
+    inject Theme as t
+
+    Text(title) #[typo: t.labelLg, color: t.ink100]
+    Text(note) #[typo: t.bodySm, color: t.ink200, mt: 4]
 }

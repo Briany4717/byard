@@ -1,0 +1,50 @@
+// The icons the kit's pieces use, drawn on a square of 20: a line 1.8 wide with
+// round ends. `size` is the side they are drawn at.
+View Icon(name: Str, color: Color, size: Float = 20.0) {
+    let k = size / 20.0
+
+    Canvas #[width: size, height: size, a11y_hidden: true] {
+        when name == "plus" || name == "minus" {
+            line(
+                x1: 4 * k,
+                y1: 10 * k,
+                x2: 16 * k,
+                y2: 10 * k,
+                stroke: color,
+                stroke_width: 1.8 * k,
+                cap: round,
+            )
+        }
+        when name == "plus" {
+            line(
+                x1: 10 * k,
+                y1: 4 * k,
+                x2: 10 * k,
+                y2: 16 * k,
+                stroke: color,
+                stroke_width: 1.8 * k,
+                cap: round,
+            )
+        }
+        when name == "x" {
+            line(
+                x1: 5 * k,
+                y1: 5 * k,
+                x2: 15 * k,
+                y2: 15 * k,
+                stroke: color,
+                stroke_width: 1.8 * k,
+                cap: round,
+            )
+            line(
+                x1: 15 * k,
+                y1: 5 * k,
+                x2: 5 * k,
+                y2: 15 * k,
+                stroke: color,
+                stroke_width: 1.8 * k,
+                cap: round,
+            )
+        }
+    }
+}

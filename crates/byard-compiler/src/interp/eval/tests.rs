@@ -9,6 +9,7 @@ mod controls;
 mod fusion;
 mod instance;
 mod layout;
+mod light;
 mod lowering;
 mod overlay;
 mod paint;

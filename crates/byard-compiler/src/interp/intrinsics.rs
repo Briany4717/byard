@@ -348,6 +348,9 @@ const TRANSFORM: &[(&str, PropDef)] = &[
 /// 0.25× on software ones), `high` forces the finest 0.75×, `low` the
 /// cheapest 0.25×.
 const BLUR_QUALITY: &[&str] = &["auto", "high", "low"];
+/// How a `light` sits on an edge: all of it lit and hottest at the two corners
+/// that face the light, or clear glass that shows it at those corners only.
+const LIGHT_LOOK: &[&str] = &["lit", "clear"];
 const EFFECTS: &[(&str, PropDef)] = &[
     ("ripple", pnt(PropType::Color)),
     ("ripple_active", pnt(PropType::Bool)),
@@ -357,6 +360,13 @@ const EFFECTS: &[(&str, PropDef)] = &[
     ("backdrop_tint", pnt(PropType::Color)),
     ("blur_saturation", pnt(PropType::Float)),
     ("blur_quality", pnt(PropType::Enum(BLUR_QUALITY))),
+    ("light", pnt(PropType::Color)),
+    ("light_halo", pnt(PropType::Color)),
+    ("light_look", pnt(PropType::Enum(LIGHT_LOOK))),
+    ("light_rest", pnt(PropType::Float)),
+    ("light_at", pnt(PropType::Vec2)),
+    ("light_reach", pnt(PropType::Vec2)),
+    ("hand_light", pnt(PropType::Bool)),
 ];
 /// The text properties that reach nothing but a `Button`'s label. `align` and
 /// `wrap` arrange the button's own content as well.

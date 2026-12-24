@@ -61,6 +61,7 @@ mod inspect_state;
 mod instance;
 mod kept_state;
 mod layout;
+mod light;
 mod measure;
 mod menus;
 mod navigation;
@@ -941,6 +942,9 @@ pub struct Interpreter {
     /// whose element no longer renders simply stops being emitted and ages
     /// out the same way, hot-reload safe with no extra bookkeeping.
     ripples: Vec<ActiveRipple>,
+    /// The elements whose edge answers the pointer or a press right now
+    /// (`hand_light`), by element identity, which is the same in every surface.
+    hand_lights: std::collections::HashMap<u32, light::HandLight>,
     /// The last press gesture `(elem, press time)` that already spawned its
     /// ripple, the rising-edge latch. A single global slot suffices because
     /// there is one pointer, hence at most one in-flight press (E4): a hold

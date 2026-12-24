@@ -1,0 +1,10 @@
+[project]
+name = "my_example"
+entry = "src/main.byd"
+icon = "../../../../logo.png"
+
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"

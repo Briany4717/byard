@@ -942,6 +942,9 @@ pub struct DecoratedBox {
     /// from the element's left edge (RFC-0064); a `length` of `0` is no gap,
     /// and what every box that does not write one has.
     pub border_gap: [f32; 2],
+    /// The light this entry paints, in place of everything above but `base`'s
+    /// shape and `opacity`. Set by [`RenderFrame::push_light`].
+    pub light: Option<crate::light::LightRef>,
     /// Whether this decoration changed since the last tick.
     ///
     /// The encoder's analogue of [`TextLine::dirty`] for the `DecoratedBox`
@@ -973,6 +976,7 @@ impl Default for DecoratedBox {
             opacity: 1.0,
             gradient: None,
             border_gap: [0.0; 2],
+            light: None,
             dirty: false,
         }
     }
@@ -1960,6 +1964,9 @@ pub struct RenderFrame {
     /// Decorated-box instances, boxes with border/shadow/opacity.
     decorated: Vec<DecoratedBox>,
 
+    /// The lights that entries of `decorated` paint, in emission order.
+    lights: Vec<crate::light::Light>,
+
     /// Texture-sampled image instances.
     textures: Vec<TextureSampler>,
 
@@ -2558,6 +2565,7 @@ impl RenderFrame {
         self.instances_dirty.clear();
         self.instances.clear();
         self.decorated.clear();
+        self.lights.clear();
         self.textures.clear();
         self.recycle_text();
         self.vector_instances.clear();
@@ -2927,6 +2935,32 @@ impl RenderFrame {
         self.decorated_clips.push(c);
     }
 
+    /// Appends the light of a piece whose shape is `base`: over what was pushed
+    /// before it, its own background included, and under what comes after.
+    ///
+    /// `base.color` is not read. A light that changes no pixel is not pushed.
+    pub fn push_light(&mut self, base: BoxInstance, opacity: f32, light: crate::light::Light) {
+        if opacity <= 0.0 || !light.is_visible() {
+            return;
+        }
+        let index = u32::try_from(self.lights.len()).unwrap_or(u32::MAX);
+        let spill = light.spill();
+        self.lights.push(light);
+        self.push_decorated(DecoratedBox {
+            base,
+            opacity,
+            light: Some(crate::light::LightRef { index, spill }),
+            dirty: true,
+            ..DecoratedBox::default()
+        });
+    }
+
+    /// The lights that entries of [`decorated`](Self::decorated) name.
+    #[must_use]
+    pub fn lights(&self) -> &[crate::light::Light] {
+        &self.lights
+    }
+
     /// Appends a [`TextureSampler`] (image) to the frame.
     pub fn push_texture(&mut self, mut t: TextureSampler) {
         [t.rect[0], t.rect[1]] = self.upright_point([t.rect[0], t.rect[1]]);
@@ -3228,10 +3262,11 @@ impl RenderFrame {
             let has_border = d.border_width > 0.0 && d.border_color[3] > 0.0;
             let has_shadow =
                 d.shadow_color[3] > 0.0 && (d.shadow_blur > 0.0 || d.shadow_spread > 0.0);
-            if d.opacity <= 0.0 || (!has_fill && !has_border && !has_shadow) {
+            if d.opacity <= 0.0 || (!has_fill && !has_border && !has_shadow && d.light.is_none()) {
                 continue;
             }
-            let margin = d.border_width.max(0.0)
+            let margin = d.light.map_or(0.0, |l| l.spill)
+                + d.border_width.max(0.0)
                 + d.shadow_blur.max(0.0) * 2.0
                 + d.shadow_spread.max(0.0)
                 + d.shadow_dx.abs().max(d.shadow_dy.abs());
@@ -4467,12 +4502,16 @@ impl PaintDigest {
             self.text[i] = h;
         }
         self.text.truncate(frame.texts.len());
+        let lights = frame.lights.as_slice();
         Self::diff(
             &mut self.decorated,
             &mut frame.decorated,
             under(&frame.decorated_clips, |mark| mark.decorated),
             primed,
-            paint_hash::decorated,
+            |d| {
+                let light = d.light.and_then(|l| lights.get(l.index as usize));
+                paint_hash::decorated(d) ^ light.map_or(0, paint_hash::light)
+            },
             |d, dirty| d.dirty = dirty,
         );
         Self::diff(
@@ -4750,6 +4789,26 @@ mod paint_hash {
         f32s(&mut h, &d.border_gap);
         f32s(&mut h, &d.shadow_color);
         gradient(&mut h, d.gradient.as_ref());
+        h.finish()
+    }
+
+    pub(super) fn light(l: &crate::light::Light) -> u64 {
+        let mut h = hasher();
+        l.look.hash(&mut h);
+        l.dark.hash(&mut h);
+        for color in [&l.color, &l.halo, &l.hot]
+            .into_iter()
+            .chain(&l.hand_colors)
+        {
+            f32s(&mut h, color);
+        }
+        for point in [&l.at, &l.reach, &l.hand, &l.press] {
+            f32s(&mut h, point);
+        }
+        f32s(
+            &mut h,
+            &[l.edge, l.rest, l.heat, l.ring, l.run, l.press_alpha],
+        );
         h.finish()
     }
 

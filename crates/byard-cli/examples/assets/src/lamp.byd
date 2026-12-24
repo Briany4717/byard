@@ -1,0 +1,11 @@
+// The light a window is lit by: one of the five, in each of the tones a piece
+// needs. An `Example` provides it and every piece of the kit reads it, so a
+// window has one colour without anybody passing it along.
+context Lamp {
+    own: Color = #2E9BFF
+    halo: Color = #0A84FF
+    lit: Color = #193959
+    tone: Color = #162C42
+    text: Color = #5CB2FF
+    pure: Color = #0A84FF
+}

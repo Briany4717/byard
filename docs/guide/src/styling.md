@@ -43,6 +43,7 @@ The ones that paint:
 | `shadow` | preset, tuple or list | See below |
 | `gradient` | tuple | See below |
 | `blur`, `backdrop_tint` | number, colour | Frosted glass, see below |
+| `light`, `hand_light` | colour, `Bool` | An edge made of light, see [below](#an-edge-of-light) |
 
 Text has its own: `size`, `weight`, `font`, `typo`, `align`, `wrap`. They are
 under [Text](#text) below. Its size and spacing are [layout](layout.md#text). Every attribute is checked. A name the element does not
@@ -293,6 +294,40 @@ View Main() {
 ```
 
 `ripple_radius` and `ripple_duration` (milliseconds) tune it.
+
+### An edge of light
+
+`light` makes the edge of an element glow: a bright rim, light inwards and a halo outwards.
+`hand_light` makes the edge answer whoever is using it. Five colours show near the pointer,
+round what has the keyboard's focus, and run round the edge from where it is pressed.
+
+```byld
+View Main() {
+    var on = true
+
+    Row #[p: 40, gap: 20, bg: 0x0C0F14] {
+        Box #[bg: 0x193959, radius: 28, width: 120, height: 56,
+              light: (0x2E9BFF).alpha(on ? 1.0 : 0.0), hand_light: true,
+              align: center, justify: center, tap => on = !on] {
+            Text(on ? "On" : "Off") #[color: 0xFFFFFF]
+        }
+        Box #[bg: 0x12161D, radius: 28, width: 120, height: 56,
+              light: 0x2E9BFF, light_look: clear, light_rest: 0.6] {}
+    }
+}
+```
+
+- **`light`** is the colour. With an alpha of 0 it is off, and it moves with
+  [`with`](motion.md). `light_halo` gives the halo a colour of its own.
+- **`light_look`** is `lit`, or `clear` for glass: a thin grey edge with the light at two
+  corners. `light_rest`, from 0 to 1, is how much of it shows.
+- **`light_at: (0.25, 0.5)`** gathers the light at one place, given as fractions of the
+  element, and `light_reach: (60, 60)` says how far it goes, in pixels. It is for a selector:
+  move the place and the light travels.
+- **`hand_light`** takes its five colours from the theme's `light_1` to `light_5`, or uses
+  Byard's own. With no `light` it paints nothing until a hand is near.
+
+Like a shadow, the halo is cut by an ancestor's `Clip`. It reaches 39 pixels.
 
 ## `style`: a name for a set of attributes
 

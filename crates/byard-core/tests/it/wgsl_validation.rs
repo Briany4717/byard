@@ -33,6 +33,7 @@ fn transfer() -> &'static str {
 }
 
 /// Every pipeline shader, assembled the way its pipeline assembles it.
+#[allow(clippy::too_many_lines)] // one entry for each pipeline
 fn shaders() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -102,6 +103,14 @@ fn shaders() -> Vec<(&'static str, String)> {
         (
             "clip_mask",
             include_str!("../../src/encoder/clip_mask.wgsl").to_string(),
+        ),
+        (
+            "light",
+            format!(
+                "{}\n{CLIP}\n{}",
+                transfer(),
+                include_str!("../../src/encoder/light.wgsl")
+            ),
         ),
         (
             "ripple",

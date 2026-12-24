@@ -79,92 +79,68 @@ fn tap_centers(interp: &Interpreter) -> Vec<(f32, f32)> {
         .collect()
 }
 
-fn todos_len(interp: &Interpreter, sig: byard_compiler::interp::env::SignalId) -> usize {
-    match interp.peek(sig) {
-        Value::List(xs) => xs.len(),
-        other => panic!("todos should be a List, got {other:?}"),
-    }
+/// The tasks as `(text, done)`, in the order of the list.
+fn tasks(interp: &Interpreter) -> Vec<(String, bool)> {
+    let sig = interp.var_signal(&Symbol::intern("todos")).unwrap();
+    let Value::List(xs) = interp.peek(sig) else {
+        panic!("todos should be a List");
+    };
+    let read = |task: &Value, name: &str| {
+        let Value::Record(fields) = task else {
+            panic!("a task should be a Record, got {task:?}");
+        };
+        let name = Symbol::intern(name);
+        let found = fields.iter().find(|(key, _)| *key == name);
+        found.map_or_else(|| panic!("no `{name:?}`"), |(_, value)| value.shown())
+    };
+    xs.iter()
+        .map(|task| (read(task, "text"), read(task, "done") == "true"))
+        .collect()
+}
+
+/// Whether `words` are on the screen.
+fn shows(interp: &mut Interpreter, tree: &[RenderNode], words: &str) -> bool {
+    let mut f = RenderFrame::new();
+    interp.render(tree, &mut f, W, H);
+    f.texts().iter().any(|t| t.text == words)
 }
 
 #[test]
 fn todo_add_toggle_remove_drives_the_reactive_list() {
     let (mut interp, tree) = crate::example::start("todo");
     interp.tick();
-
-    // Frame 0: register hit rects (list empty ⇒ the only Tap handler is "Add").
     frame(&mut interp, &tree, &[]);
-    let todos = interp.var_signal(&Symbol::intern("todos")).unwrap();
+    assert_eq!(tasks(&interp).len(), 3, "it starts with three");
+
+    // The window's button at the top, a row and its cross for each task, and
+    // Add at the bottom.
+    let mut all = tap_centers(&interp);
+    all.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+    assert_eq!(all.len(), 1 + 3 * 2 + 1, "{all:?}");
+    let add = all[all.len() - 1];
+    let (flip_second, remove_first) = (all[3], all[2]);
+
+    // `draft` is written as the field would. Taps are more than a double tap's
+    // time apart.
     let draft = interp.var_signal(&Symbol::intern("draft")).unwrap();
+    interp.write_var(draft, Value::Str("  Call home ".to_string()));
+    tap(&mut interp, &tree, add, 100);
+    assert_eq!(tasks(&interp)[3], ("Call home".to_string(), false));
+    assert!(shows(&mut interp, &tree, "Call home"));
 
-    let add = tap_centers(&interp);
-    assert_eq!(add.len(), 1, "empty list ⇒ only the Add button is tappable");
-    let add_center = add[0];
+    // The field was emptied, and an empty one adds nothing.
+    tap(&mut interp, &tree, add, 1100);
+    assert_eq!(tasks(&interp).len(), 4);
 
-    // Add three tasks. `draft` is written directly (as a TextField would), then
-    // the Add button appends `{ id, text, done: false }` and clears the draft.
-    // Taps are spaced > DOUBLE_TAP_MS (300ms) apart so each is a distinct
-    // single tap, not a double-tap.
-    let mut t = 100;
-    for label in ["a", "b", "c"] {
-        interp.write_var(draft, Value::Str(label.to_string()));
-        tap(&mut interp, &tree, add_center, t);
-        t += 1000;
-    }
-    assert_eq!(todos_len(&interp, todos), 3, "three pushes grew the list");
-    // The derived `remaining` memo (a `let`) is observable through its readout.
-    assert!(
-        count_readout(&mut interp, &tree).contains("3 of 3 left"),
-        "3 tasks, none done"
-    );
+    // `map` flips one record and leaves the others.
+    tap(&mut interp, &tree, flip_second, 2100);
+    let done: Vec<bool> = tasks(&interp).iter().map(|(_, done)| *done).collect();
+    assert_eq!(done, [true, true, false, false]);
 
-    // The tap handlers are now: [Add, toggle0, remove0, toggle1, …]. The Add
-    // button sits at the top (smallest y); the first row's two buttons are the
-    // next-lowest y, toggle left of remove.
-    let handlers: Vec<(u32, CompKind, byard_compiler::interp::intrinsics::Rect)> = interp
-        .router
-        .handler_rects()
-        .into_iter()
-        .filter(|(_, k, _)| matches!(k, CompKind::Tap))
-        .collect();
-    assert_eq!(handlers.len(), 7, "Add + three rows × (toggle, remove)");
-
-    // Row buttons = everyone below the Add button, sorted by (y, x).
-    let mut rows: Vec<byard_compiler::interp::intrinsics::Rect> = handlers
-        .iter()
-        .map(|(_, _, r)| *r)
-        .filter(|r| r.y > add_center.1 + 1.0)
-        .collect();
-    rows.sort_by(|a, b| {
-        a.y.partial_cmp(&b.y)
-            .unwrap()
-            .then(a.x.partial_cmp(&b.x).unwrap())
-    });
-    let toggle0 = (rows[0].x + rows[0].w / 2.0, rows[0].y + rows[0].h / 2.0);
-    let remove0 = (rows[1].x + rows[1].w / 2.0, rows[1].y + rows[1].h / 2.0);
-
-    // Toggle the first task done → remaining drops to 2 (map flips one record).
-    tap(&mut interp, &tree, toggle0, t);
-    t += 1000;
-    assert_eq!(todos_len(&interp, todos), 3, "toggle does not remove");
-    assert!(
-        count_readout(&mut interp, &tree).contains("2 of 3 left"),
-        "toggling one task done leaves 2 remaining, got {:?}",
-        count_readout(&mut interp, &tree)
-    );
-
-    // Remove the first task → list shrinks to 2 (filter drops one record).
-    tap(&mut interp, &tree, remove0, t);
-    assert_eq!(todos_len(&interp, todos), 2, "removing one leaves 2 tasks");
-}
-
-/// Renders and returns the "N of M left, K done" readout line, so the
-/// `let remaining`/`let done` memos can be observed.
-fn count_readout(interp: &mut Interpreter, tree: &[RenderNode]) -> String {
-    let mut f = RenderFrame::new();
-    interp.render(tree, &mut f, W, H);
-    f.texts()
-        .iter()
-        .map(|t| t.text.clone())
-        .find(|s| s.contains(" left"))
-        .unwrap_or_default()
+    // The cross takes the task away and does not flip it as well.
+    tap(&mut interp, &tree, remove_first, 3100);
+    let left = tasks(&interp);
+    assert_eq!(left.len(), 3);
+    assert_eq!(left[0], ("Review the pull request".to_string(), true));
+    assert!(!shows(&mut interp, &tree, "Buy coffee"));
 }

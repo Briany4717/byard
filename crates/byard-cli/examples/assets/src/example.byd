@@ -1,0 +1,90 @@
+// The window every example is drawn in: the mark and the scheme at the top, what
+// it shows and one sentence on what to try, and a stage of clear glass with the
+// example inside. `light` is which of the five lights it is lit by, from 1 to 5:
+// azure, green, amber, coral and violet.
+//
+// From 760 px wide the words go to the left and the stage takes the rest.
+View Example(title: Str, lead: Str, light: Int = 1, foot: Slot = none, content) {
+    inject Theme as t
+
+    let own = [t.light1, t.light2, t.light3, t.light4, t.light5][light - 1]
+    let halo = [t.halo1, t.halo2, t.halo3, t.halo4, t.halo5][light - 1]
+    let pure = [t.pure1, t.pure2, t.pure3, t.pure4, t.pure5][light - 1]
+    provide Lamp(
+        own: own,
+        halo: halo,
+        lit: [t.lit1, t.lit2, t.lit3, t.lit4, t.lit5][light - 1],
+        tone: [t.tone1, t.tone2, t.tone3, t.tone4, t.tone5][light - 1],
+        text: [t.glowText1, t.glowText2, t.glowText3, t.glowText4, t.glowText5][light - 1],
+        pure: pure,
+    )
+
+    ZStack #[bg: t.paper100, grow: 1] {
+        // The theme's light, falling from the top left.
+        Box #[
+            align_self: stretch,
+            grow: 1,
+            interactive: false,
+            gradient: (kind: radial, center: (0.12, 0.0), radius: 1.17, from: halo.alpha(0.3),
+                mid: halo.alpha(0.09), mid_pos: 0.48, to: halo.alpha(0.0)),
+        ]
+        Column #[grow: 1, p: 24, gap: 20] {
+            Row #[height: 36, align: center, justify: between] {
+                Box #[a11y_hidden: true, ml: -3] { Mark(size: 32.0) }
+                SchemeButton()
+            }
+            Column #[gap: 6] {
+                Text(title) #[
+                    typo: t.titleLg,
+                    color: t.ink100,
+                    variations: (wdth: 112),
+                    a11y_role: heading,
+                ]
+                Text(lead) #[typo: t.lead, color: t.ink200]
+            }
+            Column #[
+                grow: 1,
+                radius: 30,
+                smooth: 0.125,
+                bg: t.paper000.alpha(0.86),
+                light: pure,
+                light_look: clear,
+                hand_light: true,
+            ] {
+                Column #[grow: 1, p: 24, align: center, justify: center] { content }
+                when foot != none {
+                    Row #[justify: center, gap: 8, p: (0, 16, 24, 16)] { foot }
+                }
+            }
+        }
+    }
+}
+
+// Light or dark: a circle, half full.
+private View SchemeButton() {
+    inject Theme as t
+
+    Box #[
+        width: 44,
+        height: 44,
+        radius: 22,
+        bg: t.paper200,
+        hand_light: true,
+        align: center,
+        justify: center,
+        a11y_role: button,
+        a11y_label: "Light or dark",
+        tap => t.toggle(),
+    ] {
+        on hover { bg: t.surface3 }
+        Canvas #[width: 16, height: 16] {
+            circle(cx: 8, cy: 8, r: 6.5, stroke: t.ink200, stroke_width: 1.5)
+            path(fill: t.ink200) {
+                move(8, 1.5)
+                cubic(11.6, 1.5, 14.5, 4.4, 14.5, 8)
+                cubic(14.5, 11.6, 11.6, 14.5, 8, 14.5)
+                close()
+            }
+        }
+    }
+}

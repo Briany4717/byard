@@ -69,6 +69,34 @@ const STYLE_PROPS: &[(&str, &str)] = &[
         "Int (ripple fade-out ms, default 300, RFC-0023)",
     ),
     (
+        "light",
+        "Color (light the edge holds, with its glow, RFC-0085)",
+    ),
+    (
+        "light_halo",
+        "Color (the wide glow's colour, default the light's, RFC-0085)",
+    ),
+    (
+        "light_look",
+        "lit | clear (all the edge, or glass lit at two corners, RFC-0085)",
+    ),
+    (
+        "light_rest",
+        "Float (how much of a clear edge shines, 0..1, RFC-0085)",
+    ),
+    (
+        "light_at",
+        "(x, y) (where the light gathers, in parts of the element, RFC-0085)",
+    ),
+    (
+        "light_reach",
+        "(x, y) (how far it reaches from there in px, RFC-0085)",
+    ),
+    (
+        "hand_light",
+        "Bool (the edge answers the pointer, focus and a press, RFC-0085)",
+    ),
+    (
         "blur",
         "Float (backdrop blur radius in px, max 40, RFC-0023)",
     ),

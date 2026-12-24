@@ -417,6 +417,9 @@ pub struct SegmentDraw<'a> {
     /// Draw-order depths of this segment's decorated boxes, parallel to
     /// `ranges.decorated`.
     pub decorated_depths: &'a [f32],
+    /// This segment's decorated pool, parallel to `ranges.decorated`: which of
+    /// its entries are lights decides the pipeline that draws each run.
+    pub decorated: &'a [crate::frame::DecoratedBox],
 }
 
 /// Rejects an instance layout that could not run on some conformant GPU.
@@ -690,6 +693,7 @@ mod tests {
                 "decorated_box",
                 super::super::decorated_box::DecoratedInstance::layout(),
             ),
+            ("light", super::super::light::LightInstance::layout()),
             ("ripple", crate::frame::RippleInstance::layout()),
             (
                 "canvas_shape",

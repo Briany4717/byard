@@ -600,6 +600,8 @@ pub struct EventRouter {
     /// than falling through. `0` when no modal overlay is mounted (no effect).
     /// Rebuilt every render.
     modal_floor: usize,
+    /// [`Self::modal_floor`] as the last frame left it ([`Self::hand_position`]).
+    last_modal_floor: usize,
     /// RFC-0017 focus-trap floor: the `focusables` index at which the topmost
     /// modal overlay's scope begins. `Tab` traversal is restricted to
     /// focusables at or above it, so focus cannot leave a modal overlay.
@@ -789,6 +791,7 @@ impl EventRouter {
         self.press_regions.clear();
         self.region_seq = 0;
         self.current_frame = None;
+        self.last_modal_floor = self.modal_floor;
         self.modal_floor = 0;
         self.focusable_floor = 0;
         self.modal_scrims.clear();
@@ -852,6 +855,18 @@ impl EventRouter {
             frame: self.current_frame,
             icon,
         });
+    }
+
+    /// Where the pointer is for an edge that answers it, in surface logical
+    /// coordinates. `None` before it has been seen, and for what a modal overlay
+    /// covers.
+    ///
+    /// The overlay is known when it is drawn, which is after what it covers, so
+    /// what is drawn before it goes by the last frame's.
+    #[must_use]
+    pub fn hand_position(&self) -> Option<(f32, f32)> {
+        self.pointer_pos
+            .filter(|_| self.last_modal_floor == 0 || self.modal_floor > 0)
     }
 
     /// Records the pointer's current position in surface logical coordinates,

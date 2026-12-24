@@ -73,6 +73,39 @@ surface_container_high = "#ECEEF1"
 surface_container_highest = "#DFE3E8"
 outline = "#7B8592"
 outline_variant = "#DDE1E6"
+# The five lights: the light itself, its wider halo, a lit surface, a tinted
+# one, text in it, and the pure tone that clear glass splits.
+light_1 = "#0A7BF0"
+light_2 = "#00A555"
+light_3 = "#C98600"
+light_4 = "#E5284A"
+light_5 = "#8B2EFF"
+halo_1 = "#7CC4FF"
+halo_2 = "#6FE6B0"
+halo_3 = "#FFD07A"
+halo_4 = "#FF9C9C"
+halo_5 = "#C0A8FF"
+lit_1 = "#B9D7F6"
+lit_2 = "#B6E2CE"
+lit_3 = "#EADAB8"
+lit_4 = "#F2C1CB"
+lit_5 = "#DAC3FA"
+tone_1 = "#D7E7F7"
+tone_2 = "#D6ECE3"
+tone_3 = "#F0E8D8"
+tone_4 = "#F4DCE1"
+tone_5 = "#E8DDF9"
+glow_text_1 = "#0B5CC4"
+glow_text_2 = "#0B6E42"
+glow_text_3 = "#855000"
+glow_text_4 = "#B32A1B"
+glow_text_5 = "#5F35CF"
+pure_1 = "#0A84FF"
+pure_2 = "#00E36F"
+pure_3 = "#FFB800"
+pure_4 = "#FF2F4E"
+pure_5 = "#8B2EFF"
+surface_3 = "#DFE3E8"
 
 [theme.color.dark]
 paper_000 = "#11151B"
@@ -114,6 +147,39 @@ surface_container_high = "#191E26"
 surface_container_highest = "#242B36"
 outline = "#707C8C"
 outline_variant = "#252D38"
+# The five lights: the light itself, its wider halo, a lit surface, a tinted
+# one, text in it, and the pure tone that clear glass splits.
+light_1 = "#2E9BFF"
+light_2 = "#1BE67E"
+light_3 = "#FFC02E"
+light_4 = "#FF5169"
+light_5 = "#A45CFF"
+halo_1 = "#0A84FF"
+halo_2 = "#00D873"
+halo_3 = "#FFB020"
+halo_4 = "#FF3B58"
+halo_5 = "#8B45FF"
+lit_1 = "#193959"
+lit_2 = "#144D36"
+lit_3 = "#514320"
+lit_4 = "#512530"
+lit_5 = "#392859"
+tone_1 = "#162C42"
+tone_2 = "#13392C"
+tone_3 = "#39321E"
+tone_4 = "#391F28"
+tone_5 = "#2A2142"
+glow_text_1 = "#5CB2FF"
+glow_text_2 = "#4BE38A"
+glow_text_3 = "#FFC45C"
+glow_text_4 = "#FF8A7D"
+glow_text_5 = "#B79BFF"
+pure_1 = "#0A84FF"
+pure_2 = "#00E36F"
+pure_3 = "#FFB800"
+pure_4 = "#FF2F4E"
+pure_5 = "#8B2EFF"
+surface_3 = "#242B36"
 
 # Mona Sans for everything that is read, Geist Mono for code and figures.
 # Tracking is in pixels: the display sizes close up, about -0.03em, and small text
@@ -128,6 +194,12 @@ headline_sm = { size = 20, line_height = 26, family = "display", weight = "semib
 body_lg = { size = 18, line_height = 28, family = "ui" }
 body_md = { size = 15, line_height = 24, family = "ui" }
 body_sm = { size = 13, line_height = 20, family = "ui" }
+title_lg = { size = 32, line_height = 36, family = "display", weight = "semibold", tracking = -0.7 }
+lead = { size = 15, line_height = 22, family = "ui" }
+row = { size = 16, line_height = 22, family = "ui" }
+action = { size = 15, line_height = 20, family = "ui", weight = "semibold" }
+action_lg = { size = 17, line_height = 20, family = "ui", weight = "semibold" }
+figure = { size = 112, line_height = 112, family = "display", weight = "semibold", tracking = -4.5 }
 label_lg = { size = 15, line_height = 20, family = "ui", weight = "medium" }
 label_md = { size = 13, line_height = 16, family = "ui", weight = "medium" }
 label_sm = { size = 11, line_height = 14, family = "ui", weight = "medium" }
@@ -155,6 +227,8 @@ shape_d_end = [0, 9999, 9999, 0]
 [theme.motion]
 press = { stiffness = 1600, damping_ratio = 1.0 }
 settle = { stiffness = 260, damping_ratio = 0.74 }
+form = { stiffness = 453, damping_ratio = 0.63 }
+become = { stiffness = 175, damping_ratio = 0.84 }
 snap = 90
 quick = 160
 base = 260

@@ -8,6 +8,7 @@
 
 use crate::ByardError;
 use crate::frame::DecoratedBox;
+use crate::light::Light;
 
 /// GPU-side per-instance data for the `DecoratedBox` pipeline. The field layout
 /// must match `decorated_box.wgsl`'s `InstanceInput` exactly.
@@ -278,6 +279,7 @@ pub fn stage(
     arena: &mut super::instance_arena::InstanceArena,
     scratch: &mut Vec<DecoratedInstance>,
     boxes: &[DecoratedBox],
+    lights: &[Light],
     depths: &[f32],
 ) -> super::instance_arena::Region {
     if boxes.is_empty() {
@@ -288,11 +290,15 @@ pub fn stage(
     // to the far plane so a missing depth can't push a box in front of others.
     scratch.clear();
     scratch.extend(boxes.iter().enumerate().map(|(i, b)| {
-        let mut inst = DecoratedInstance::from(b);
-        inst.misc[1] = depths
+        let depth = depths
             .get(i)
             .copied()
             .unwrap_or(crate::frame::DRAW_DEPTH_CLEAR);
+        if let Some(light) = b.light.and_then(|l| lights.get(l.index as usize)) {
+            return bytemuck::cast(super::light::LightInstance::new(b, light, depth));
+        }
+        let mut inst = DecoratedInstance::from(b);
+        inst.misc[1] = depth;
         inst
     }));
     arena.push_vertex(scratch)
@@ -310,22 +316,30 @@ pub fn stage(
 /// paint order against translucent boxes is decided: a box's edge has to land
 /// over a translucent background painted before it and under a scrim painted
 /// after it. Both pools are in emission order, so the two are merged by their
-/// draw-order depth into alternating runs.
+/// draw-order depth into alternating runs. The lights are entries of the
+/// decorated pool with a pipeline of their own, and make runs of their own too.
 pub struct DecoratedBoxPipeline {
     pipeline: wgpu::RenderPipeline,
     /// The solid boxes' fringe pipeline, drawing the solid pool's own staged
     /// instances.
     solid_fringe: wgpu::RenderPipeline,
+    /// The lights' pipeline, drawing the entries of this pool that are one.
+    light: wgpu::RenderPipeline,
 }
 
 impl DecoratedBoxPipeline {
-    /// Wraps a built pipeline, and the solid fringe pipeline it interleaves
-    /// with, for registration.
+    /// Wraps a built pipeline, and the solid fringe and light pipelines it
+    /// interleaves with, for registration.
     #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline, solid_fringe: wgpu::RenderPipeline) -> Self {
+    pub const fn new(
+        pipeline: wgpu::RenderPipeline,
+        solid_fringe: wgpu::RenderPipeline,
+        light: wgpu::RenderPipeline,
+    ) -> Self {
         Self {
             pipeline,
             solid_fringe,
+            light,
         }
     }
 
@@ -356,10 +370,17 @@ impl DecoratedBoxPipeline {
                 j += 1;
             }
             if have_dec && j > from {
-                pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));
                 pass.set_vertex_buffer(1, cx.arena.slice(cx.staged.decorated));
-                draw_run(pass, from, j, dec_clips, cx);
+                let mut at = from;
+                for run in
+                    cx.decorated[from..j].chunk_by(|a, b| a.light.is_some() == b.light.is_some())
+                {
+                    let lit = run[0].light.is_some();
+                    pass.set_pipeline(if lit { &self.light } else { &self.pipeline });
+                    draw_run(pass, at, at + run.len(), dec_clips, cx);
+                    at += run.len();
+                }
             }
             let from = i;
             while i < ns && (j >= nd || depth(cx.solid_depths, i) > depth(cx.decorated_depths, j)) {

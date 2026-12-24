@@ -486,7 +486,7 @@ impl Interpreter {
                     // RFC-0026: fired when a navigation settles.
                     "route_change" => super::events::EventKind::RouteChange,
                     "change" => super::events::EventKind::Change,
-                    "key_down" => super::events::EventKind::KeyDown,
+                    "key_down" | "chord" => super::events::EventKind::KeyDown,
                     "key_up" => super::events::EventKind::KeyUp,
                     "text_input" => super::events::EventKind::TextInput,
                     // RFC-0012 §A: the six modeled-but-previously-unexposed events.
@@ -524,8 +524,12 @@ impl Interpreter {
                     } else {
                         closure
                     };
-                    if let Some(idx) = elem_idx {
-                        self.router.on(idx, hit_rect, event_kind, closure);
+                    match elem_idx {
+                        Some(idx) if attr.name.as_str() == "chord" => {
+                            self.router.on_chord(idx, hit_rect, closure);
+                        }
+                        Some(idx) => self.router.on(idx, hit_rect, event_kind, closure),
+                        None => {}
                     }
                 }
             }

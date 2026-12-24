@@ -138,7 +138,7 @@ Some elements add their own:
 
 | Element | Events |
 |---------|--------|
-| `Button`, `TextField`, `Toggle`, `Slider`, `Checkbox`, `RadioButton`, and any element the keyboard can reach | `key_down`, `key_up` |
+| `Button`, `TextField`, `Toggle`, `Slider`, `Checkbox`, `RadioButton`, and any element the keyboard can reach | `key_down`, `key_up`, `chord` |
 | `TextField` | `input`, `change`, `submit`, `text_input` |
 | `Toggle`, `Slider`, `Checkbox`, `RadioButton` | `change` |
 | `ScrollView` | `scroll`, `end_reached`, `page_change`, `scroll_end`, `refresh` |
@@ -452,6 +452,34 @@ where holding the key should keep going.
 that lets you choose its keys. It follows a `var` too. With `""` the shortcut has no
 keys, and with a text that is no chord, as in a settings file with a mistake, it has
 the one it is written with.
+
+`chord(c) =>` is where those keys are pressed. It is told of a whole chord as a
+`shortcut` writes it (`"mod+shift+k"`, the same on every computer), once a key that is
+no modifier goes down, and while its element has the focus no shortcut has the keys. An
+element has a `chord` or a `key_down`, and is one the keyboard can reach, as for
+`key_down`:
+
+```byld
+View Main() {
+    var saveKeys = "mod+s"
+    var choosing = false
+    var saved = 0
+
+    shortcut "mod+s" #[keys: saveKeys] => saved++
+
+    Column #[p: 24, gap: 12] {
+        Text("Saved {saved} times with {saveKeys}")
+        Box #[
+            a11y_role: group, a11y_label: "Keys of Save", p: 8, bg: 0x262634, radius: 8,
+            focused: choosing,
+            pointer_down => choosing = true,
+            chord(c) => { saveKeys = c  choosing = false },
+        ] {
+            Text(choosing ? "Press the keys" : "Change them") #[color: 0xFFFFFF]
+        }
+    }
+}
+```
 
 ## Pointer cursor
 

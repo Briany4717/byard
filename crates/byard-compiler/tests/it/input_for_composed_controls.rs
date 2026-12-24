@@ -973,3 +973,52 @@ fn a_label_is_fine_where_something_reads_it() {
         );
     }
 }
+
+#[test]
+fn a_chord_handler_is_told_of_whole_chords_and_no_shortcut_has_them() {
+    let mut app = App::new(
+        r#"
+View Main() {
+    var last = ""
+    var told = 0
+    var ran = 0
+    var on = true
+    shortcut "mod+k" => ran++
+    Box #[a11y_role: group, a11y_label: "Keys", width: 40, height: 24, focused: on,
+          chord(c) => { last = c  told++ }]
+}
+"#,
+    );
+    let (mac, shift) = (byard_core::keyboard::is_mac(), true);
+    let shortcut = KeyModifiers {
+        ctrl: !mac,
+        meta: mac,
+        ..KeyModifiers::default()
+    };
+    let press = |app: &mut App, key: &str, mods: KeyModifiers| {
+        let payload = Some(InputPayload::Key(key.to_string()));
+        let mut event = app.event(EventKind::KeyDown, payload, false);
+        event.mods = mods;
+        app.send(&[event]);
+    };
+    // A modifier on its way to a chord is none.
+    press(&mut app, "Shift", KeyModifiers { shift, ..shortcut });
+    assert_eq!(app.int("told"), 0);
+    press(&mut app, "ArrowLeft", KeyModifiers { shift, ..shortcut });
+    assert_eq!(app.text("last"), "mod+shift+Left");
+    press(&mut app, "k", shortcut);
+    assert_eq!(app.text("last"), "mod+k");
+    assert_eq!(app.int("ran"), 0, "it is being chosen, and not asked for");
+    press(
+        &mut app,
+        " ",
+        KeyModifiers {
+            ctrl: true,
+            ..KeyModifiers::default()
+        },
+    );
+    assert_eq!(
+        app.text("last"),
+        if mac { "ctrl+Space" } else { "mod+Space" }
+    );
+}

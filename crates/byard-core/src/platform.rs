@@ -254,6 +254,37 @@ impl KeyChord {
         self.mods == mods && self.key == key
     }
 
+    /// The chord as a person writes it, `mod+shift+k`, which
+    /// [`parse`](Self::parse) reads as this one. The platform's shortcut key
+    /// is `mod`, so what is written on one computer means the same on another.
+    #[must_use]
+    pub fn written(&self) -> String {
+        let mac = crate::keyboard::is_mac();
+        let KeyModifiers {
+            shift,
+            ctrl,
+            alt,
+            meta,
+        } = self.mods;
+        let (shortcut, other) = if mac { (meta, ctrl) } else { (ctrl, meta) };
+        let mut out = String::new();
+        for (held, name) in [
+            (shortcut, "mod+"),
+            (other, if mac { "ctrl+" } else { "meta+" }),
+            (alt, "alt+"),
+            (shift, "shift+"),
+        ] {
+            if held {
+                out.push_str(name);
+            }
+        }
+        out.push_str(match self.key.as_str() {
+            " " => "Space",
+            key => key.strip_prefix("Arrow").unwrap_or(key),
+        });
+        out
+    }
+
     /// The chord as a menu shows it: the platform's names for the modifiers,
     /// in the order menus write them (`Ctrl+Option+Shift+Cmd` on macOS), then
     /// the key.
@@ -2544,6 +2575,22 @@ mod tests {
         assert!(KeyChord::parse("F25").is_err());
         assert!(KeyChord::parse("F0").is_err());
         assert_eq!(KeyChord::parse("F5").unwrap().label(), "F5");
+    }
+
+    #[test]
+    fn a_chord_is_written_as_it_is_read() {
+        for written in [
+            "mod+shift+k",
+            "mod+alt+Left",
+            "alt+1",
+            "mod+Space",
+            "mod++",
+            "+",
+            "F5",
+            "mod+PageUp",
+        ] {
+            assert_eq!(KeyChord::parse(written).unwrap().written(), written);
+        }
     }
 
     #[test]

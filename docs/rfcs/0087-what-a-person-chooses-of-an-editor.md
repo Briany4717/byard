@@ -150,6 +150,13 @@ source:
   source is still one of `[assets.fonts]`, since what is installed here is not
   what is installed there.
 
+A panel where a person presses those keys needs to hear them. `chord(c) =>`, on
+an element the keyboard can reach, is told of a whole chord as a `shortcut` is
+written, `"mod+shift+k"`, once a key that is no modifier goes down. While that
+element has the focus no shortcut runs, so the keys of another action can be
+given without doing it. Tab still moves the focus and Escape still dismisses.
+An element has a `chord` or a `key_down`, not both.
+
 ### 8. The cost
 
 An editor with none of these attributes does the work it did: it cuts no rows,

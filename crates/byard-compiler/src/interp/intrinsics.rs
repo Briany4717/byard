@@ -452,7 +452,7 @@ const POINTER_EVENTS: &[&str] = &[
     "focus",
     "blur",
 ];
-const KEY_EVENTS: &[&str] = &["key_down", "key_up"];
+const KEY_EVENTS: &[&str] = &["key_down", "key_up", "chord"];
 
 /// The words of a `CodeEditor`'s `caret_shape`.
 pub(crate) const CARET_SHAPES: &[&str] = &["bar", "block", "underline", "hollow"];

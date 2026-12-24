@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`chord(c) =>`** is told the keys that are pressed as a `shortcut` writes them, `"mod+shift+k"`, and keeps them from running one, for a field where a person chooses the keys of something.
 - **What a person chooses of a `CodeEditor` (RFC-0087).** The shape of the caret and how it moves, numbers counted from it, guides of the indentation, brackets coloured by depth, spaces drawn, lines at a column, long lines cut in rows, a small picture of the code, marks beside the scroll bar, how far and how fast it scrolls, and text dragged to another place. A document takes how it is typed in: what goes round a selection, how far in a new line begins, whether a comment goes on and whether what is pasted fits where it is put.
 - **`window.focused`** is whether a window of the program has the keyboard, for an app that saves when you go to another one or pales while it is behind.
 - **Keys a person chooses.** `shortcut "mod+f" #[keys: chosen]` answers to the chord `chosen` says, while the app runs, and to none when it is empty.

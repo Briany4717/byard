@@ -32,18 +32,24 @@ pub mod language;
 pub mod sink;
 #[cfg(test)]
 mod tests;
+mod typing;
+mod unsaved;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use byard_compiler::code::{Byld, Document, Documents, Highlighter, Pos, Selection};
+use byard_compiler::code::{Buffer, Byld, Document, Documents, Highlighter, Pos, Selection};
+use tokio::sync::broadcast;
 
 use crate::controller::Failure;
 use crate::editor_link::{EditorLink, Heard, Subscription};
+use crate::globs::Globs;
+use crate::settings::{Prefs, Settings};
 use crate::source;
+use unsaved::{Held, Unsaved};
 
 pub use analysis::DocInfo;
 
@@ -67,6 +73,10 @@ struct File {
     /// The digest of what the file said when Iris last read or wrote it, or
     /// `None` when that is not known.
     disk: Option<u64>,
+    /// Whether its text is kept for the next run, since it is not saved.
+    held: bool,
+    /// Whether the settings say it is not to be written.
+    read_only: bool,
 }
 
 /// What came of a document when its file was looked at.
@@ -81,6 +91,9 @@ pub enum Followed {
     /// The file changed, and so had the document, which keeps its text.
     Kept,
 }
+
+/// How many documents may be read again before the views hear of the first.
+const TOLD: usize = 256;
 
 /// What is in the name of the files Iris writes beside those it saves.
 pub(crate) const TEMPORARY: &str = ".iris-";
@@ -104,8 +117,11 @@ struct State {
 struct Shared {
     docs: Arc<Documents>,
     state: Mutex<State>,
-    info: tokio::sync::watch::Sender<Arc<DocInfo>>,
+    info: broadcast::Sender<Arc<DocInfo>>,
     link: Option<Arc<EditorLink>>,
+    settings: Arc<Settings>,
+    /// Where a text that is not saved waits for the next run.
+    unsaved: Option<Unsaved>,
 }
 
 impl Shared {
@@ -151,6 +167,7 @@ impl Drop for Buffers {
         {
             let _ = worker.join();
         }
+        self.keep();
     }
 }
 
@@ -172,12 +189,24 @@ impl Buffers {
     /// Buffers in step with `link` when there is one, their thread started.
     #[must_use]
     pub fn new(link: Option<Arc<EditorLink>>) -> Self {
-        let (info, _) = tokio::sync::watch::channel(Arc::new(DocInfo::default()));
+        Self::keeping(link, Arc::new(Settings::usual()), None)
+    }
+
+    /// [`new`](Self::new), as `settings` say, keeping what is not saved in the
+    /// data directory `data` when there is one.
+    #[must_use]
+    pub fn keeping(
+        link: Option<Arc<EditorLink>>,
+        settings: Arc<Settings>,
+        data: Option<&Path>,
+    ) -> Self {
         let shared = Arc::new(Shared {
             docs: Arc::new(Documents::new()),
             state: Mutex::new(State::default()),
-            info,
+            info: broadcast::Sender::new(TOLD),
             link,
+            settings,
+            unsaved: data.map(Unsaved::at),
         });
         let following = shared.link.as_ref().map(|link| {
             let weak = Arc::downgrade(&shared);
@@ -235,7 +264,7 @@ impl Buffers {
 
     /// What the views are told of documents, each time one is read again.
     #[must_use]
-    pub fn info(&self) -> tokio::sync::watch::Receiver<Arc<DocInfo>> {
+    pub fn info(&self) -> broadcast::Receiver<Arc<DocInfo>> {
         self.shared.info.subscribe()
     }
 
@@ -267,6 +296,7 @@ impl Buffers {
         let path = PathBuf::from(&key);
         let language = source::language_of(&path);
         let docs = &self.shared.docs;
+        let prefs = self.shared.settings.prefs();
         let doc = if let Some(doc) = docs.get(&key) {
             doc
         } else {
@@ -276,11 +306,19 @@ impl Buffers {
                 .as_ref()
                 .and_then(|link| link.buffer(&path))
                 .map(|(_, text)| text);
-            let text = match &linked {
-                Some(text) => text.as_str().to_string(),
-                None => read_text(&path)?,
+            let held = self.shared.unsaved.as_ref().filter(|_| linked.is_none());
+            let held = held.and_then(|unsaved| unsaved.of(&key));
+            let text = match (&linked, read_text(&path)) {
+                (Some(text), _) => text.as_str().to_string(),
+                (None, Ok(text)) => text,
+                // Its text is all there is of a file that is gone.
+                (None, Err(_)) if held.is_some() => String::new(),
+                (None, Err(e)) => return Err(e),
             };
-            let disk = linked.is_none().then(|| digest(&text));
+            let disk = match &held {
+                Some(held) => held.disk,
+                None => linked.is_none().then(|| digest(&text)),
+            };
             let highlighter: Option<Arc<dyn Highlighter>> =
                 (language == "byld").then(|| Arc::new(Byld) as Arc<dyn Highlighter>);
             self.shared.lock().files.insert(
@@ -292,32 +330,95 @@ impl Buffers {
                     linked,
                     published: None,
                     disk,
+                    held: held.is_some(),
+                    read_only: Globs::new(&prefs.read_only_files).name(id),
                 },
             );
-            docs.open(&key, &text, highlighter)
+            let doc = docs.open(&key, &text, highlighter);
+            doc.update(|b| {
+                let prefs = self.shared.settings.prefs_of(language);
+                b.set_settings(typing::typed(&prefs, b, language));
+                if let Some(held) = &held {
+                    b.replace_all(&held.text);
+                }
+            });
+            doc
         };
-        let (version, lines, modified) =
-            doc.read(|b| (b.version(), b.text().len_lines(), b.modified()));
         let at = Pos::new(usize::try_from(line - 1).unwrap_or(0), 0);
         reveal_at(&doc, at, column);
         // The analysis of a document opened now is worked out here, so the
         // views have its structure with its first frame.
         let analysis = self.analysed(&key, &doc.snapshot().text, language);
         language::send(&self.shared, &Arc::from(key.as_str()));
-        Ok(DocInfo::of(
-            (&key, id),
-            (version, modified),
-            lines,
-            language,
-            &analysis,
-        ))
+        let state = self.shared.lock();
+        let file = state.files.get(key.as_str());
+        let file = file.ok_or_else(|| Failure::not_found(format!("{key} was closed")))?;
+        Ok(DocInfo::of(&key, file, &doc, &analysis))
+    }
+
+    /// Opens the files of the project at `root` with a text that was not saved
+    /// when Iris was last open, and gives their ids.
+    #[must_use]
+    pub fn restore(&self, root: &str) -> Vec<String> {
+        let folder = Path::new(root);
+        let folder = folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_path_buf());
+        let unsaved = self.shared.unsaved.as_ref();
+        if !self.shared.settings.prefs().restore_unsaved {
+            return Vec::new();
+        }
+        unsaved
+            .map_or_else(Vec::new, |unsaved| unsaved.under(&folder))
+            .iter()
+            .filter_map(|path| {
+                let id = crate::tree::slashed(path.strip_prefix(&folder).ok()?);
+                self.open(root, &id, 1, 1).is_ok().then_some(id)
+            })
+            .collect()
+    }
+
+    /// Keeps the text of what is not saved, as the thread does at each pause,
+    /// for a program that ends now.
+    pub fn keep(&self) {
+        for doc in self.own_documents() {
+            hold(&self.shared, &doc);
+        }
+    }
+
+    /// Has every document typed in as the settings say now, and tells the views
+    /// what of them is another.
+    pub fn follow_settings(&self) {
+        let globs = Globs::new(&self.shared.settings.prefs().read_only_files);
+        for key in self.shared.docs.keys() {
+            let Some(doc) = self.shared.docs.get(&key) else {
+                continue;
+            };
+            let mut state = self.shared.lock();
+            let State {
+                files, analyses, ..
+            } = &mut *state;
+            let Some(file) = files.get_mut(&key) else {
+                continue;
+            };
+            file.read_only = globs.name(&file.id);
+            let language = file.language;
+            let prefs = self.shared.settings.prefs_of(language);
+            let was = doc.read(Buffer::settings);
+            let now = doc.read(|b| typing::typed(&prefs, b, language));
+            if was != now {
+                doc.update(|b| b.set_settings(now));
+            }
+            if let Some((_, analysis)) = analyses.get(&key) {
+                let info = DocInfo::of(&key, file, &doc, analysis);
+                let _ = self.shared.info.send(Arc::new(info));
+            }
+        }
     }
 
     fn analysed(&self, key: &str, text: &str, language: &str) -> Arc<source::Analysis> {
         let doc = self.shared.docs.get(key);
-        let version = doc
-            .as_ref()
-            .map_or(0, |d| d.read(byard_compiler::code::Buffer::version));
+        let version = doc.as_ref().map_or(0, |d| d.read(Buffer::version));
         if let Some((made, a)) = self.shared.lock().analyses.get(key) {
             if *made == version {
                 return Arc::clone(a);
@@ -386,38 +487,13 @@ impl Buffers {
     }
 
     fn write(&self, key: &str, over: bool) -> Result<bool, Failure> {
-        let Some(doc) = self.shared.docs.get(key) else {
-            return Err(Failure::not_found(format!("{key} is not open")));
-        };
-        if self
-            .shared
-            .lock()
-            .files
-            .get(key)
-            .is_some_and(|f| f.linked.is_some())
-        {
-            return Ok(false);
+        let language = source::language_of(Path::new(key));
+        let prefs = self.shared.settings.prefs_of(language);
+        if prefs.format_on_save == "on" {
+            // With no server there is nobody to ask, and it is saved as it is.
+            let _ = self.format(key);
         }
-        let snapshot = doc.snapshot();
-        if !over && follow_disk(&self.shared, Path::new(key)) == Followed::Kept {
-            let name = Path::new(key).file_name().unwrap_or_default();
-            return Err(Failure::changed(format!(
-                "{} changed on disk after it was opened, so it was not saved.",
-                name.to_string_lossy()
-            )));
-        }
-        write_atomically(Path::new(key), &snapshot.text)
-            .map_err(|e| Failure::io(format!("cannot write {key}: {e}")))?;
-        if let Some(file) = self.shared.lock().files.get_mut(key) {
-            file.disk = Some(digest(&snapshot.text));
-        }
-        // Saved as it was read: a change typed meanwhile keeps it modified.
-        doc.update(|b| {
-            if b.version() == snapshot.version {
-                b.mark_saved();
-            }
-        });
-        Ok(true)
+        write(&self.shared, key, over, Some(&prefs))
     }
 
     /// Saves every modified document of the project at `root`, and says how
@@ -442,7 +518,7 @@ impl Buffers {
                 .shared
                 .docs
                 .get(&key)
-                .is_some_and(|d| d.read(byard_compiler::code::Buffer::modified));
+                .is_some_and(|d| d.read(Buffer::modified));
             if !modified {
                 continue;
             }
@@ -464,17 +540,13 @@ impl Buffers {
     ///
     /// [`Failure`] when it could not be saved; it is then kept open.
     pub fn close(&self, key: &str) -> Result<(), Failure> {
-        if self.shared.docs.get(key).is_none() {
+        let Some(doc) = self.shared.docs.get(key) else {
             return Ok(());
-        }
-        let modified = self
-            .shared
-            .docs
-            .get(key)
-            .is_some_and(|d| d.read(byard_compiler::code::Buffer::modified));
-        if modified {
+        };
+        if doc.read(Buffer::modified) {
             self.save(key)?;
         }
+        hold(&self.shared, &doc);
         language::closed(&self.shared, key);
         self.shared.docs.close(key);
         let mut state = self.shared.lock();
@@ -566,9 +638,75 @@ impl Buffers {
     }
 }
 
+/// Writes document `key` to its file, whatever the file says when `over`, and
+/// tidied as `tidied` says when it is given. Says whether it was written: a
+/// file the user's editor owns is saved there.
+fn write(shared: &Shared, key: &str, over: bool, tidied: Option<&Prefs>) -> Result<bool, Failure> {
+    let Some(doc) = shared.docs.get(key) else {
+        return Err(Failure::not_found(format!("{key} is not open")));
+    };
+    let name = Path::new(key).file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    let language = match shared.lock().files.get(key) {
+        Some(file) if file.linked.is_some() => return Ok(false),
+        Some(file) if file.read_only => {
+            return Err(Failure::io(format!(
+                "{name} is not to be written: it is one of `read_only_files` in the settings."
+            )));
+        }
+        Some(file) => file.language,
+        None => "",
+    };
+    if !over && follow_disk(shared, Path::new(key)) == Followed::Kept {
+        return Err(Failure::changed(format!(
+            "{name} changed on disk after it was opened, so it was not saved."
+        )));
+    }
+    if let Some(prefs) = tidied {
+        doc.update(|b| typing::tidy(prefs, b, language));
+    }
+    let snapshot = doc.snapshot();
+    write_atomically(Path::new(key), &snapshot.text)
+        .map_err(|e| Failure::io(format!("cannot write {key}: {e}")))?;
+    if let Some(file) = shared.lock().files.get_mut(key) {
+        file.disk = Some(digest(&snapshot.text));
+    }
+    // Saved as it was read: a change typed meanwhile keeps it modified.
+    doc.update(|b| {
+        if b.version() == snapshot.version {
+            b.mark_saved();
+        }
+    });
+    Ok(true)
+}
+
+/// Keeps the text of `doc` for the next run when it is not saved, and forgets
+/// it when it is.
+fn hold(shared: &Shared, doc: &Document) {
+    let Some(unsaved) = &shared.unsaved else {
+        return;
+    };
+    let key = doc.key();
+    let modified = doc.read(Buffer::modified);
+    let mut state = shared.lock();
+    let Some(file) = state.files.get_mut(key) else {
+        return;
+    };
+    let wanted = modified && file.linked.is_none() && shared.settings.prefs().restore_unsaved;
+    let (held, disk) = (std::mem::replace(&mut file.held, wanted), file.disk);
+    drop(state);
+    if wanted {
+        let text = doc.snapshot().text;
+        // It is a convenience: what is in the editor is still there.
+        let _ = unsaved.keep(key, &Held { disk, text });
+    } else if held {
+        unsaved.forget(key);
+    }
+}
+
 /// Puts the caret of `doc` on line `at.line`, at column `column` (from 1, in
 /// characters as a reader counts them), and asks for it to be shown.
-fn reveal_at(doc: &byard_compiler::code::Document, at: Pos, column: i64) {
+fn reveal_at(doc: &Document, at: Pos, column: i64) {
     doc.update(|b| {
         let line = at.line.min(b.text().len_lines() - 1);
         let text = b.text().line(line);
@@ -584,20 +722,16 @@ fn reveal_at(doc: &byard_compiler::code::Document, at: Pos, column: i64) {
 
 /// Gives `doc` what `analysis`, made on its text of `version`, says of its
 /// lines.
-fn give(doc: &byard_compiler::code::Document, version: u64, analysis: &source::Analysis) {
+fn give(doc: &Document, version: u64, analysis: &source::Analysis) {
     doc.update(|b| {
         b.set_semantic(version, analysis.semantic.clone());
         b.set_sticky(version, analysis.sticky.clone());
     });
 }
 
-/// Reads the text of the file at `path` for the editor.
-/// What tells one text of a file from another.
+/// What tells one text of a file from another, now and in the next run.
 fn digest(text: &str) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
+    crate::layout::fnv1a(text.as_bytes())
 }
 
 /// [`Buffers::follow_disk`].
@@ -641,6 +775,7 @@ fn take(shared: &Shared, key: &str, doc: &Document, text: &str) {
     });
 }
 
+/// Reads the text of the file at `path` for the editor.
 fn read_text(path: &Path) -> Result<String, Failure> {
     let bytes =
         std::fs::read(path).map_err(|e| Failure::io(format!("cannot read the file: {e}")))?;
@@ -680,10 +815,27 @@ fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
 /// `seen` is the last change made before following began.
 fn follow(shared: &Arc<Shared>, mut seen: u64) {
     let docs = Arc::clone(&shared.docs);
+    // When each document that saves itself after a while is to be saved.
+    let mut due: HashMap<Arc<str>, Instant> = HashMap::new();
     loop {
-        let Some((mut serial, mut keys)) = docs.wait(seen, None) else {
+        let next = due.values().min();
+        let left = next.map(|at| at.saturating_duration_since(Instant::now()));
+        let Some((mut serial, mut keys)) = docs.wait(seen, left) else {
             return;
         };
+        if keys.is_empty() {
+            let now = Instant::now();
+            due.retain(|key, at| {
+                let later = *at > now;
+                if !later {
+                    // One that cannot be written stays modified, as its tab
+                    // says, and saving it by hand says why.
+                    let _ = write(shared, key, false, None);
+                }
+                later
+            });
+            continue;
+        }
         // Typing goes on: wait for a pause, gathering what changed.
         loop {
             match docs.wait(serial, Some(SETTLE)) {
@@ -700,26 +852,36 @@ fn follow(shared: &Arc<Shared>, mut seen: u64) {
             }
         }
         seen = serial;
+        let prefs = shared.settings.prefs();
+        let after = u64::try_from(prefs.autosave_delay).unwrap_or(1000);
+        let after = Duration::from_millis(after).saturating_sub(SETTLE);
         for key in keys {
-            settle(shared, &key);
+            if settle(shared, &key) && prefs.autosave == "after_delay" {
+                due.insert(key, Instant::now() + after);
+            } else {
+                due.remove(&key);
+            }
         }
     }
 }
 
-/// Reads document `key` again after a change.
-fn settle(shared: &Arc<Shared>, key: &Arc<str>) {
+/// Reads document `key` again after a change, and says whether it is one of
+/// Iris's with something to save.
+fn settle(shared: &Arc<Shared>, key: &Arc<str>) -> bool {
     let Some(doc) = shared.docs.get(key) else {
-        return;
+        return false;
     };
     let file = shared.lock().files.get(key).cloned();
     let Some(file) = file else {
-        return;
+        return false;
     };
     let snapshot = doc.snapshot();
     let revision = (snapshot.version, snapshot.modified);
+    let unsaved = snapshot.modified && file.linked.is_none();
     if file.published == Some(revision) {
-        return;
+        return unsaved;
     }
+    hold(shared, &doc);
     // A save changes the modified flag without changing the text version.
     // Reuse the analysis, but still tell the tab and release the overlay.
     let cached = shared
@@ -747,26 +909,21 @@ fn settle(shared: &Arc<Shared>, key: &Arc<str>) {
             .insert(Arc::clone(key), (snapshot.version, Arc::clone(&analysis)));
         analysis
     };
-    let lines = doc.read(|b| b.text().len_lines());
-    let info = DocInfo::of(
-        (key, &file.id),
-        (snapshot.version, snapshot.modified),
-        lines,
-        file.language,
-        &analysis,
-    );
     let mut state = shared.lock();
     let Some(current) = state.files.get_mut(key) else {
-        return;
+        return false;
     };
     current.published = Some(revision);
+    let info = DocInfo::of(key, current, &doc, &analysis);
     drop(state);
-    shared.info.send_replace(Arc::new(info));
+    // With nobody to tell there is nothing to say.
+    let _ = shared.info.send(Arc::new(info));
     // The previews draw a modified document's text, and the disk's once it
     // is saved or back to what was saved. One that the user's editor owns is
     // drawn as it is there, which may not be on disk yet.
     let drawn = (snapshot.modified || file.linked.is_some()).then_some(text);
     shared.tell(Path::new(&**key), drawn.as_ref());
+    unsaved
 }
 
 /// Makes in the user's editor the change from `before` to `after` of the

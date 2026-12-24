@@ -1,0 +1,548 @@
+// The settings: every one there is, in sections, with a field that finds one by
+// any word of it. Each change is kept at once, in the user's file. What it is
+// when nobody says otherwise is one press away.
+
+// A setting as the controller lists it. `kind` says how it is chosen, and
+// `value` is always a text. `from` is "default", "user" or "project".
+type SettingLine = {
+    key: Str,
+    kind: Str,
+    section: Str,
+    group: Str,
+    title: Str,
+    says: Str,
+    value: Str,
+    usual: Str,
+    words: List<Str>,
+    names: List<Str>,
+    least: Float,
+    most: Float,
+    step: Float,
+    example: Str,
+    from: Str,
+    clash: Str,
+}
+
+fn isAbout(line: SettingLine, q: Str) -> Bool =>
+    "{line.section} {line.group} {line.title} {line.says} {line.key}".toLower().contains(q)
+
+View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+
+    var lines: List<SettingLine> = []
+    var section = "Appearance"
+    var query = ""
+    // The setting whose keys are being pressed, by its key.
+    var pressing = ""
+
+    let q = query.trim().toLower()
+    let found = lines.filter(l => q == "" ? l.section == section : isAbout(l, q))
+    // A group is told by its section too, since a search finds across them.
+    let groups = found.map(l => "{l.section}\n{l.group}").unique()
+    let wide = (window.width - 40).min(900)
+
+    let read = () => {
+        iris.settingRows()
+            ok reply => { lines = reply as List<SettingLine> }
+            err e => { act.notify(e.message, "error") }
+    }
+    on mount => read()
+    on change(desk.settled) => read()
+
+    // Escape is out of the keys first, and then out of the panel.
+    let leave = () => {
+        if pressing != "" { pressing = "" } else { on_close() }
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => leave()] {
+        Row #[
+            anchor: center,
+            width: wide,
+            height: (window.height - 60).min(640),
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "Settings",
+        ] {
+            Column #[
+                width: wide < 700 ? 140 : 204,
+                shrink: 0,
+                align_self: stretch,
+                p: (left: 12, right: 8, vertical: 14),
+                gap: 1,
+            ] {
+                Text("Settings") #[typo: t.title, color: t.ink, p: (left: 10, top: 2, bottom: 10)]
+                for name in lines.map(l => l.section).unique() key name {
+                    SectionRow(
+                        name: name,
+                        on: q == "" && section == name,
+                        on_tap: { query = "" section = name },
+                    )
+                }
+                Spacer
+                Column #[align: start] {
+                    Action(
+                        label: "Open the file",
+                        look: "bare",
+                        height: 30,
+                        says: "Open settings.json in your editor",
+                        on_tap: { act.openSettings(false) },
+                    )
+                    when desk.root != "" {
+                        Action(
+                            label: "Only for this project",
+                            look: "bare",
+                            height: 30,
+                            says: "Open the project's own settings",
+                            on_tap: { on_close() act.openSettings(true) },
+                        )
+                    }
+                }
+            }
+            Box #[width: 1, align_self: stretch, bg: t.line] {}
+            Column #[grow: 1, basis: 0, min_width: 0, align_self: stretch] {
+                Row #[height: 60, p: (left: 24, right: 14), gap: 8, align: center, shrink: 0] {
+                    FieldBox(height: 36, lead: "search") #[grow: 1, basis: 0] {
+                        TextField #[
+                            bind: query,
+                            placeholder: "Find a setting",
+                            placeholder_color: t.ink3,
+                            indicator: none,
+                            grow: 1,
+                            height: 34,
+                            p: 0,
+                            typo: t.ui,
+                            color: t.ink,
+                            a11y_label: "Find a setting",
+                        ]
+                    }
+                    IconButton(
+                        name: "close",
+                        label: "Close the settings",
+                        glyph: 16,
+                        on_tap: { on_close() },
+                    )
+                }
+                ScrollView #[grow: 1, basis: 0] {
+                    Column #[p: (left: 24, right: 14, bottom: 24)] {
+                        for problem in desk.prefProblems key problem {
+                            Row #[p: (vertical: 6), gap: 10] {
+                                Icon(name: "warning", color: t.care, size: 16)
+                                Text(problem) #[typo: t.note, color: t.ink2, grow: 1, basis: 0]
+                            }
+                        }
+                        when found.len == 0 && lines.len > 0 {
+                            Text("No setting is about that.") #[
+                                typo: t.ui,
+                                color: t.ink2,
+                                p: (vertical: 14),
+                            ]
+                        }
+                        for group in groups key group {
+                            Column #[p: (top: 6, bottom: 12)] {
+                                Text(group.split("\n").filter(p => q != "" || p != section).join(
+                                    ", ",
+                                )) #[typo: t.noteStrong, color: t.ink3, p: (vertical: 6)]
+                                for l in found.filter(l => "{l.section}\n{l.group}" == group)
+                                key l.key {
+                                    SettingRow(
+                                        line: l,
+                                        pressing: pressing == l.key,
+                                        on_press: {|on| pressing = on ? l.key : "" },
+                                        on_choose: {|value|
+                                            if value != l.value { act.choose(l.key, value) }
+                                        },
+                                        on_reset: { act.reset(l.key) },
+                                        on_themes: { on_themes() },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+View SectionRow(name: Str, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: tab,
+        a11y_label: name,
+        a11y_selected: on,
+        height: 32,
+        p: (horizontal: 10),
+        radius: on ? 16 : 9 with t.springForm,
+        align: center,
+        bg: on ? t.toneIn : t.over.alpha(0.0),
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        on hover { bg: on ? t.toneIn : t.over.alpha(0.12) }
+        Text(name) #[typo: on ? t.uiStrong : t.ui, color: on ? t.ink : t.ink2, wrap: false]
+    }
+}
+
+// One setting: what it is, what it is now, and what puts it back.
+View SettingRow(
+    line: SettingLine,
+    pressing: Bool,
+    on_press: Fn(Bool) = {|_| },
+    on_choose: Fn(Str) = {|_| },
+    on_reset: Fn() = {},
+    on_themes: Fn() = {},
+) {
+    inject Theme as t
+
+    let few = line.words.len <= 3 && line.names.join("").len <= 26
+    let written = line.kind == "text" || line.kind == "list"
+
+    Row #[
+        min_height: 46,
+        p: (vertical: 5),
+        gap: 16,
+        align: center,
+        a11y_role: group,
+        a11y_label: line.title,
+    ] {
+        Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+            Text(line.title) #[typo: t.ui, color: t.ink]
+            when line.says != "" {
+                Text(line.says) #[typo: t.note, color: t.ink3]
+            }
+            when line.from == "project" {
+                Text("This project says so.") #[typo: t.note, color: t.link]
+            }
+            when line.clash != "" {
+                Text("The same keys are for: {line.clash}.") #[typo: t.note, color: t.care]
+            }
+        }
+        Row #[width: written ? 250 : none, gap: 4, align: center, justify: end, shrink: 0] {
+            when line.kind == "switch" {
+                Switch(
+                    on: line.value == "true",
+                    label: line.title,
+                    on_flip: {|on| on_choose("{on}") },
+                )
+            } else when line.kind == "choice" && few {
+                Segment(
+                    names: line.names,
+                    picked: line.words.indexOf(line.value),
+                    label: line.title,
+                    on_pick: {|i| on_choose(line.words[i] ?? line.value) },
+                )
+            } else when line.kind == "choice" {
+                Choose(
+                    label: line.title,
+                    words: line.words,
+                    names: line.names,
+                    picked: line.value,
+                    on_pick: {|word| on_choose(word) },
+                )
+            } else when line.kind == "font" {
+                Choose(
+                    label: line.title,
+                    words: [""] + line.words,
+                    names: [line.example] + line.words,
+                    picked: line.value,
+                    on_pick: {|word| on_choose(word) },
+                )
+            } else when line.kind == "theme" {
+                Action(
+                    label: line.value,
+                    name: "palette",
+                    height: 32,
+                    says: "{line.title}: {line.value}",
+                    on_tap: { on_themes() },
+                )
+            } else when line.kind == "number" {
+                NumberField(line: line, on_choose: {|value| on_choose(value) })
+            } else when line.kind == "keys" {
+                KeysField(
+                    line: line,
+                    pressing: pressing,
+                    on_press: {|on| on_press(on) },
+                    on_choose: {|value| on_choose(value) },
+                )
+            } else {
+                WrittenField(line: line, on_choose: {|value| on_choose(value) })
+            }
+            // It keeps its room, so nothing moves when it comes.
+            when line.from == "user" {
+                IconButton(
+                    name: "undo",
+                    label: "Put {line.title} back",
+                    size: 28,
+                    glyph: 15,
+                    on_tap: { on_reset() },
+                )
+            } else {
+                Box #[width: 28, height: 28, shrink: 0] {}
+            }
+        }
+    }
+}
+
+// On or off. The knob is azure's while it is on.
+View Switch(on: Bool, label: Str, on_flip: Fn(Bool) = {|_| }) {
+    inject Theme as t
+
+    Box #[
+        width: 40,
+        height: 24,
+        radius: 12,
+        shrink: 0,
+        bg: on ? t.lit : t.over.alpha(0.18),
+        border: t.azure.alpha(on ? 0.6 : 0.0),
+        border_width: 1.25,
+        cursor: pointer,
+        a11y_role: switch,
+        a11y_label: label,
+        a11y_checked: on,
+        tap => on_flip(!on),
+    ] {
+        Box #[
+            width: 16,
+            height: 16,
+            m: (left: 4, top: 4),
+            radius: 8,
+            bg: on ? t.link : t.ink3,
+            translate: (on ? 15.5 : 0, 0) with t.springSettle,
+            interactive: false,
+        ] {}
+    }
+}
+
+// One of many, in a list that opens under it.
+View Choose(
+    label: Str,
+    words: List<Str>,
+    names: List<Str>,
+    picked: Str,
+    on_pick: Fn(Str) = {|_| },
+) {
+    inject Theme as t
+
+    var open = false
+    let at = words.indexOf(picked)
+
+    Row #[
+        a11y_role: button,
+        a11y_label: "{label}: {names[at] ?? picked}",
+        a11y_expanded: open,
+        height: 32,
+        p: (left: 14, right: 10),
+        gap: 6,
+        radius: 11,
+        align: center,
+        bg: t.over.alpha(open ? 0.18 : 0.1),
+        cursor: pointer,
+        tap => open = !open,
+    ] as button {
+        on hover { bg: t.over.alpha(0.18) }
+        // A font that is not here is said by its name all the same.
+        Text(at >= 0 ? (names[at] ?? picked) : picked) #[
+            typo: t.uiStrong,
+            color: t.ink,
+            max_width: 200,
+            max_lines: 1,
+            overflow: ellipsis,
+        ]
+        VectorIcon(icon("chevron-down")) #[size: 14, color: t.ink3, a11y_hidden: true]
+    }
+    when open {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: button,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 6,
+                dismiss => open = false,
+            ] {
+                Sheet(width: 250, label: label) {
+                    ScrollView #[max_height: 300] {
+                        Column {
+                            for i, word in words key word {
+                                MenuRow(
+                                    label: names[i] ?? word,
+                                    on: word == picked,
+                                    on_tap: { open = false on_pick(word) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A number, written or moved by its step.
+View NumberField(line: SettingLine, on_choose: Fn(Str) = {|_| }) {
+    inject Theme as t
+
+    var typed = line.value
+    on change(line.value) => { typed = line.value }
+
+    let put = (n: Float) => on_choose("{n.max(line.least).min(line.most)}")
+    // What is no number is what it was. No setting is under 0.
+    let keep = () => {
+        let n = typed.toFloat() ?? -1.0
+        if n < 0.0 {
+            typed = line.value
+        } else if typed != line.value {
+            put(n)
+        }
+    }
+    let now = line.value.toFloat() ?? line.least
+
+    StepButton(
+        text: "−",
+        label: "Less",
+        enabled: now > line.least,
+        on_tap: { put(now - line.step) },
+    )
+    FieldBox(height: 30) {
+        TextField #[
+            bind: typed,
+            width: 52,
+            height: 28,
+            p: 0,
+            text_align: center,
+            indicator: none,
+            typo: t.uiStrong,
+            color: t.ink,
+            a11y_label: line.title,
+            submit => keep(),
+            blur => keep(),
+        ]
+    }
+    StepButton(
+        text: "+",
+        label: "More",
+        enabled: now < line.most,
+        on_tap: { put(now + line.step) },
+    )
+}
+
+View StepButton(text: Str, label: Str, enabled: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        a11y_role: button,
+        a11y_label: label,
+        width: 28,
+        height: 28,
+        radius: 9,
+        align: center,
+        justify: center,
+        bg: t.over.alpha(0.0),
+        cursor: enabled ? pointer : default,
+        disabled: !enabled,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.over.alpha(0.12) }
+        Text(text) #[typo: t.leadStrong, color: enabled ? t.ink2 : t.ink3.alpha(0.5), wrap: false]
+    }
+}
+
+// A text, or several with commas between them. It is kept once it is done, and
+// not at every letter.
+View WrittenField(line: SettingLine, on_choose: Fn(Str) = {|_| }) {
+    inject Theme as t
+
+    var typed = line.value
+    on change(line.value) => { typed = line.value }
+
+    FieldBox(height: 32) #[grow: 1, basis: 0] {
+        TextField #[
+            bind: typed,
+            grow: 1,
+            height: 30,
+            p: 0,
+            indicator: none,
+            typo: t.ui,
+            color: t.ink,
+            placeholder: line.example,
+            placeholder_color: t.ink3,
+            a11y_label: line.title,
+            submit => on_choose(typed),
+            blur => on_choose(typed),
+        ]
+    }
+}
+
+// The keys of something. Pressed, it waits for others: what is pressed next is
+// what they are, and Delete alone is none.
+View KeysField(
+    line: SettingLine,
+    pressing: Bool,
+    on_press: Fn(Bool) = {|_| },
+    on_choose: Fn(Str) = {|_| },
+) {
+    inject Theme as t
+    inject Desk as desk
+
+    let label = line.value == "" ? "None" : (desk.keys[line.value] ?? line.value)
+
+    when pressing {
+        KeysWait(
+            title: line.title,
+            on_keys: {|keys|
+                on_press(false)
+                on_choose(keys == "Backspace" || keys == "Delete" ? "" : keys)
+            },
+            on_leave: { on_press(false) },
+        )
+    } else {
+        Box #[
+            a11y_role: button,
+            a11y_label: "{line.title}: {label}",
+            height: 32,
+            min_width: 64,
+            p: (horizontal: 12),
+            radius: 11,
+            align: center,
+            justify: center,
+            bg: t.over.alpha(0.1),
+            cursor: pointer,
+            tap => on_press(true),
+        ] {
+            on hover { bg: t.over.alpha(0.18) }
+            Text(label) #[typo: t.uiStrong, color: line.value == "" ? t.ink3 : t.ink, wrap: false]
+        }
+    }
+}
+
+View KeysWait(title: Str, on_keys: Fn(Str) = {|_| }, on_leave: Fn() = {}) {
+    inject Theme as t
+
+    var here = false
+    on mount => { here = true }
+
+    Box #[
+        a11y_role: group,
+        a11y_label: "Press the keys of {title}",
+        height: 32,
+        p: (horizontal: 12),
+        radius: 11,
+        align: center,
+        justify: center,
+        bg: t.toneIn,
+        border: t.link,
+        border_width: 1.5,
+        focused: here,
+        blur => on_leave(),
+        chord(c) => on_keys(c),
+    ] {
+        Text("Press the keys, or Delete for none") #[typo: t.ui, color: t.ink, wrap: false]
+    }
+}

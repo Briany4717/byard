@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use iris::Start;
-use iris::layout::{Settings, Shelf};
+use iris::settings::{Prefs, Settings};
 
 use crate::common::{Glow, H, W, inventory, run_dir, scratch};
 
@@ -17,8 +17,8 @@ fn sheet(g: &Glow) -> i64 {
     g.interp.theme.color("sheet", dark).unwrap()
 }
 
-fn settings(g: &Glow) -> Settings {
-    Shelf::at(&g.data).settings()
+fn settings(g: &Glow) -> Prefs {
+    Prefs::clone(&Settings::at(&g.data).prefs())
 }
 
 /// The project open and the panel of themes over it.
@@ -59,7 +59,7 @@ fn a_theme_is_tried_on_and_worn() {
     glow.wait_until("the one worn", SOON, |g| {
         sheet(g) == DARK && !g.shows("Iris Midnight")
     });
-    assert_eq!(settings(&glow), Settings::default());
+    assert_eq!(settings(&glow), Prefs::default());
 
     // One is found by its name, and Enter wears it.
     open(&mut glow);
@@ -69,7 +69,7 @@ fn a_theme_is_tried_on_and_worn() {
     glow.wait_until("Nord", SOON, |g| !g.shows("Sven Greb"));
     glow.wait_until("it is kept", SOON, |g| settings(g).theme_dark == "Nord");
     assert_eq!(
-        settings(&glow).scheme,
+        settings(&glow).theme_mode,
         "system",
         "the system asks for the dark too"
     );
@@ -84,7 +84,7 @@ fn a_theme_is_tried_on_and_worn() {
     });
     assert_eq!(
         (
-            settings(&glow).scheme.as_str(),
+            settings(&glow).theme_mode.as_str(),
             settings(&glow).theme_dark.as_str()
         ),
         ("light", "Nord")
@@ -99,11 +99,8 @@ fn a_theme_is_tried_on_and_worn() {
 #[test]
 fn the_scheme_follows_the_system() {
     let data = scratch("themes-system").join("data");
-    let kept = Settings {
-        theme_light: "Iris Paper".to_string(),
-        ..Settings::default()
-    };
-    Shelf::at(&data).save_settings(&kept).unwrap();
+    let kept = Settings::at(&data);
+    kept.set([("theme.light", Some("Iris Paper"))]).unwrap();
     let run = run_dir("themes-system");
     let mut glow = Glow::start_in(&data, &run, Start::default(), W, H);
     assert_eq!(sheet(&glow), DARK);

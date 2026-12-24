@@ -30,7 +30,7 @@ View ThemePicker(on_close: Fn() = {}) {
     let shown = looks.filter(
         l => q == "" || l.name.toLower().contains(q) || l.by.toLower().contains(q),
     )
-    fn worn(l: Look) -> Bool => l.name == (l.dark ? desk.themeDark : desk.themeLight)
+    fn worn(l: Look) -> Bool => l.name == (l.dark ? desk.prefs.themeDark : desk.prefs.themeLight)
 
     // Has the one tried on in sight, whole.
     let follow = () => {
@@ -60,13 +60,12 @@ View ThemePicker(on_close: Fn() = {}) {
 
     let wear = (look: Look) => {
         if look.name != "" {
-            if look.dark { desk.themeDark = look.name } else { desk.themeLight = look.name }
+            let theme = { key: look.dark ? "theme.dark" : "theme.light", value: look.name }
             // One of the other scheme is not what the system asks for now.
-            if desk.scheme != "system" || look.dark != window.system_dark {
-                desk.scheme = look.dark ? "dark" : "light"
-            }
-            act.wear()
-            act.saveSettings()
+            let mode = desk.prefs.themeMode != "system" || look.dark != window.system_dark
+                ? [{ key: "theme.mode", value: look.dark ? "dark" : "light" }]
+                : []
+            act.chooseAll([theme] + mode)
         }
     }
 
@@ -77,11 +76,9 @@ View ThemePicker(on_close: Fn() = {}) {
 
     let copy = () => {
         let dark = t.dark
-        iris.copyTheme(dark ? desk.themeDark : desk.themeLight, dark)
+        iris.copyTheme(dark ? desk.prefs.themeDark : desk.prefs.themeLight, dark)
             ok mine => {
-                if dark { desk.themeDark = mine.name } else { desk.themeLight = mine.name }
-                act.wear()
-                act.saveSettings()
+                act.choose(dark ? "theme.dark" : "theme.light", mine.name)
                 act.notify("{mine.name} is yours to change: save {mine.shown} to see it.", "info")
                 on_close()
             }

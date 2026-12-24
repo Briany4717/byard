@@ -1,5 +1,8 @@
 //! What the views are told of a document after it is read again.
 
+use byard_compiler::code::Document;
+
+use super::File;
 use crate::source::{Analysis, OutlineRow};
 
 /// A preview a file declares, for the run marker beside its line.
@@ -38,37 +41,39 @@ pub struct DocInfo {
     pub indent: String,
     /// The language it is coloured as.
     pub language: String,
+    /// Whether the settings say it is not to be written.
+    #[host(rename = "readOnly")]
+    pub read_only: bool,
 }
 
 impl DocInfo {
-    /// What `analysis` of the text of `version` of document `key` (file
-    /// `id`) says.
-    pub(super) fn of(
-        (key, id): (&str, &str),
-        (version, modified): (u64, bool),
-        lines: usize,
-        language: &str,
-        analysis: &Analysis,
-    ) -> Self {
+    /// What `analysis` of `doc`, whose key is `key` and whose file is `file`,
+    /// says.
+    pub(super) fn of(key: &str, file: &File, doc: &Document, analysis: &Analysis) -> Self {
+        let (version, modified, lines, indent) = doc.read(|b| {
+            let (lines, indent) = (b.text().len_lines(), b.settings().indent.label());
+            (b.version(), b.modified(), lines, indent)
+        });
         Self {
             key: key.to_string(),
-            id: id.to_string(),
+            id: file.id.as_str().to_string(),
             modified,
             version: i64::try_from(version).unwrap_or(i64::MAX),
             lines: i64::try_from(lines).unwrap_or(i64::MAX),
-            outline: analysis.outline.clone(),
+            outline: Vec::clone(&analysis.outline),
             previews: analysis
                 .previews
                 .iter()
                 .map(|(line, name)| PreviewMark {
                     line: i64::try_from(*line).unwrap_or(i64::MAX),
-                    name: name.clone(),
+                    name: name.as_str().to_string(),
                 })
                 .collect(),
-            line_ending: analysis.line_ending.clone(),
+            line_ending: analysis.line_ending.as_str().to_string(),
             encoding: "UTF-8".to_string(),
-            indent: analysis.indent.clone(),
-            language: language.to_string(),
+            indent,
+            language: file.language.to_string(),
+            read_only: file.read_only,
         }
     }
 }

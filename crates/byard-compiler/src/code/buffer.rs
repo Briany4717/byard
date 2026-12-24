@@ -956,6 +956,11 @@ impl Buffer {
         outcome
     }
 
+    /// Ends its lines as `ending` says when it is saved.
+    pub const fn set_line_ending(&mut self, ending: LineEnding) {
+        self.text.set_line_ending(ending);
+    }
+
     /// Selects `sel`, brought onto the text, and asks for it to be shown.
     pub fn set_selection(&mut self, sel: Selection) {
         self.sel = Selection::new(self.text.clamp(sel.anchor), self.text.clamp(sel.head));

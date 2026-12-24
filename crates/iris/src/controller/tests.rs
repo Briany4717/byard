@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::Prefs;
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("iris-ctl-{name}-{}", std::process::id()));
@@ -181,7 +182,7 @@ fn launch_reports_how_iris_was_started() {
         launch.protocol,
         byard_inspect_protocol::PROTOCOL.to_string()
     );
-    assert_eq!(launch.settings, Settings::default());
+    assert_eq!(launch.now.prefs, Prefs::default());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -245,7 +246,7 @@ fn a_call_that_changes_something_outlives_the_field_that_made_it() {
     let iris = controller(&dir.join("data"));
     for method in [
         "saveLayout",
-        "saveSettings",
+        "chooseSettings",
         "forgetRecent",
         "runApp",
         "stopApp",

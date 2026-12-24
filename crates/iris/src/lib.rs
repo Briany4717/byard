@@ -19,12 +19,14 @@ pub mod designer;
 pub mod editor;
 pub mod editor_link;
 pub mod finder;
+pub mod globs;
 pub mod layout;
 pub mod live;
 pub mod problems;
 pub mod programs;
 pub mod running;
 pub mod runs;
+pub mod settings;
 pub mod source;
 pub mod sticky;
 pub mod themes;
@@ -88,6 +90,7 @@ pub fn with_designer(iris: Iris, designer: Designer) -> byard::App {
 pub fn with_parts(iris: Iris, designer: Designer, finder: Finder) -> byard::App {
     designer.note_edits_in(finder.locations());
     designer.edit_buffers_of(iris.buffers());
+    finder.go_by(iris.settings_held());
     let documents = iris.buffers().documents();
     let app = byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Iris")

@@ -193,6 +193,7 @@ impl Glow {
             link.as_ref().map(Arc::clone),
         );
         let buffers = iris.buffers();
+        let settings = iris.settings_held();
         registry.insert(Arc::new(iris));
         // As `iris::with` does: the canvas's controller, its preview
         // thread shared with the canvas's native views.
@@ -214,6 +215,7 @@ impl Glow {
         // Locations, whose places the canvas's edits are noted in.
         let finder = iris::Finder::in_memory();
         designer.note_edits_in(finder.locations());
+        finder.go_by(settings);
         registry.insert(Arc::new(finder));
         registry.insert(Arc::new(designer));
         register_canvas();
@@ -640,6 +642,18 @@ impl Glow {
             .documents()
             .get(&key)
             .map(|doc| doc.snapshot().text)
+    }
+
+    /// Asks the window that is open to close, as its close button does.
+    pub fn close_window(&mut self) {
+        let event = InputEvent {
+            surface: self.window(),
+            kind: EventKind::CloseRequest,
+            time_ms: u64::from(self.now),
+            ..InputEvent::default()
+        };
+        self.step(&[event]);
+        self.answer_all();
     }
 
     /// Presses and lets go of a key chord, `mod+7`, then lets the answers it

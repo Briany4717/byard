@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 
 use byard_compiler::parser::parse;
 
-/// Folders that hold what a build or a tool made, never what a person wrote,
-/// and are left out of the tree. `.git` is a database, not a folder to read.
+use crate::globs::Globs;
+use crate::settings::Prefs;
+
+/// Folders a build or a tool writes in all the time, and never a person: what
+/// happens in one is not looked at.
 const SKIPPED: [&str; 5] = [".git", "target", "node_modules", ".byard", ".idea"];
 
 /// The most rows a tree holds. A folder past it is cut short and the tree
@@ -22,7 +25,7 @@ pub const MAX_ROWS: usize = 20_000;
 /// How deep the walk goes below the project folder.
 const MAX_DEPTH: usize = 32;
 
-/// Whether `path` is in a folder the tree leaves out, or is a file Iris is about
+/// Whether `path` is in a folder tools write in, or is a file Iris is about
 /// to put in place of another. A repository's `HEAD` is neither: it says the
 /// branch.
 pub(crate) fn is_made(path: &Path) -> bool {
@@ -36,6 +39,50 @@ pub(crate) fn is_made(path: &Path) -> bool {
             .is_some_and(|part| SKIPPED.contains(&part))
     };
     name != "HEAD" && (path.components().any(skipped) || name.contains(crate::buffers::TEMPORARY))
+}
+
+/// What of a project is listed and in which order, as the settings say.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    left_out: Globs,
+    hidden: bool,
+    folded: bool,
+    order: Order,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    FoldersFirst,
+    FilesFirst,
+    ByName,
+}
+
+impl Listed {
+    /// What `prefs` list.
+    #[must_use]
+    pub fn of(prefs: &Prefs) -> Self {
+        Self {
+            left_out: Globs::new(&prefs.scan_exclusions),
+            hidden: !prefs.project_hide_hidden,
+            folded: prefs.project_fold,
+            order: match &*prefs.project_sort {
+                "files_first" => Order::FilesFirst,
+                "mixed" => Order::ByName,
+                _ => Order::FoldersFirst,
+            },
+        }
+    }
+
+    /// Whether the file or folder `id`, called `name`, is listed.
+    fn has(&self, id: &str, name: &str) -> bool {
+        (self.hidden || !name.starts_with('.')) && !self.left_out.name(id)
+    }
+}
+
+impl Default for Listed {
+    fn default() -> Self {
+        Self::of(&Prefs::default())
+    }
 }
 
 /// One row of the project's tree.
@@ -78,6 +125,7 @@ pub fn walk(
     root: &Path,
     name: &str,
     entry: Option<&Path>,
+    listed: &Listed,
 ) -> Result<(Vec<TreeRow>, bool), TreeError> {
     let top = std::fs::read_dir(root).map_err(|e| TreeError::NotAFolder {
         path: root.to_path_buf(),
@@ -96,8 +144,10 @@ pub fn walk(
         }],
         truncated: false,
         entry: entry.map(slashed),
+        listed,
     };
-    walker.folder(top, "", &[String::new()]);
+    let inside = walker.entries(top, "");
+    walker.folder(inside, "", &[String::new()]);
     Ok((walker.rows, walker.truncated))
 }
 
@@ -129,10 +179,11 @@ impl std::fmt::Display for TreeError {
 
 impl std::error::Error for TreeError {}
 
-struct Walker {
+struct Walker<'a> {
     rows: Vec<TreeRow>,
     truncated: bool,
     entry: Option<String>,
+    listed: &'a Listed,
 }
 
 /// A folder's entry, read once.
@@ -142,10 +193,9 @@ struct Entry {
     folder: bool,
 }
 
-impl Walker {
-    /// Adds the rows of the folder read by `read`, whose id is `id` and which
-    /// has the ancestors `above` (its own id last).
-    fn folder(&mut self, read: std::fs::ReadDir, id: &str, above: &[String]) {
+impl Walker<'_> {
+    /// What the folder read by `read`, whose id is `id`, lists, in its order.
+    fn entries(&self, read: std::fs::ReadDir, id: &str) -> Vec<Entry> {
         let mut entries: Vec<Entry> = read
             .filter_map(Result::ok)
             .filter_map(|e| {
@@ -154,50 +204,74 @@ impl Walker {
                 // would make the walk endless.
                 let kind = e.file_type().ok()?;
                 let folder = kind.is_dir() && !kind.is_symlink();
-                (!(folder && SKIPPED.contains(&name.as_str()))).then(|| Entry {
+                self.listed.has(&under(id, &name), &name).then(|| Entry {
                     name,
                     path: e.path(),
                     folder,
                 })
             })
             .collect();
+        let by_kind = |a: &Entry, b: &Entry| match self.listed.order {
+            Order::FoldersFirst => b.folder.cmp(&a.folder),
+            Order::FilesFirst => a.folder.cmp(&b.folder),
+            Order::ByName => std::cmp::Ordering::Equal,
+        };
         entries.sort_by(|a, b| {
-            b.folder
-                .cmp(&a.folder)
+            by_kind(a, b)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.name.cmp(&b.name))
         });
+        entries
+    }
+
+    /// `folder`, whose id is `id`, or the last of the folders that have only
+    /// one folder in them when those are shown in one row, with what it lists.
+    fn unfolded(
+        &self,
+        mut folder: Entry,
+        mut id: String,
+        deep: usize,
+    ) -> (Entry, String, Vec<Entry>) {
+        for _ in deep..MAX_DEPTH {
+            let read = std::fs::read_dir(&folder.path);
+            let mut inside = read.map_or_else(|_| Vec::new(), |read| self.entries(read, &id));
+            let alone = self.listed.folded && inside.len() == 1 && inside[0].folder;
+            let Some(only) = inside.pop_if(|_| alone) else {
+                return (folder, id, inside);
+            };
+            id = under(&id, &only.name);
+            folder = Entry {
+                name: format!("{}/{}", folder.name, only.name),
+                ..only
+            };
+        }
+        (folder, id, Vec::new())
+    }
+
+    /// Adds the rows of `entries`, what the folder whose id is `id` lists,
+    /// which has the ancestors `above` (its own id last).
+    fn folder(&mut self, entries: Vec<Entry>, id: &str, above: &[String]) {
         let depth = above.len();
         for entry in entries {
             if self.rows.len() >= MAX_ROWS {
                 self.truncated = true;
                 return;
             }
-            let child = if id.is_empty() {
-                entry.name.clone()
-            } else {
-                format!("{id}/{}", entry.name)
-            };
+            let child = under(id, &entry.name);
             if entry.folder {
-                let read = (depth < MAX_DEPTH)
-                    .then(|| std::fs::read_dir(&entry.path).ok())
-                    .flatten();
-                let at = self.rows.len();
+                let (entry, child, inside) = self.unfolded(entry, child, depth);
                 self.rows.push(TreeRow {
-                    id: child.clone(),
+                    id: child.as_str().to_string(),
                     name: entry.name,
                     depth: count(depth),
                     kind: "folder".to_string(),
-                    expandable: false,
+                    expandable: !inside.is_empty(),
                     ancestors: above.to_vec(),
                     hint: String::new(),
                     line: 0,
                 });
-                if let Some(read) = read {
-                    let inner = with(above, child);
-                    self.folder(read, inner.last().map_or("", String::as_str), &inner);
-                }
-                self.rows[at].expandable = self.rows.len() > at + 1;
+                let inner = with(above, child);
+                self.folder(inside, inner.last().map_or("", String::as_str), &inner);
             } else {
                 let kind = file_kind(&entry.name);
                 let views = if kind == "byd" {
@@ -240,6 +314,15 @@ impl Walker {
                 }
             }
         }
+    }
+}
+
+/// The id of what is called `name` in the folder `id`.
+fn under(id: &str, name: &str) -> String {
+    if id.is_empty() {
+        name.to_string()
+    } else {
+        format!("{id}/{name}")
     }
 }
 

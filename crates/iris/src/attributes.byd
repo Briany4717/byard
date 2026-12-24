@@ -289,7 +289,7 @@ View Chosen(state: Inspected) {
                         MenuRow(
                             label: "Duplicate",
                             name: "duplicate",
-                            hint: keys(desk.apple, "D"),
+                            hint: desk.keys[desk.prefs.keyDuplicate] ?? "",
                             enabled: one,
                             on_tap: {
                                 menu = false

@@ -1,10 +1,11 @@
 //! Iris's actions as Search Everywhere finds them. The view runs one by
 //! its id (`toolbar.byd`, `runAction`); this list is what is searched and
-//! shown, with the shortcut that does the same where there is one.
+//! shown, with the keys that do the same, as the settings have them.
 
 use byard_core::KeyChord;
 
 use super::index::{Entry, Kind};
+use crate::settings::Prefs;
 
 /// One action.
 #[derive(Debug, Clone, Copy)]
@@ -13,22 +14,19 @@ pub struct Action {
     pub id: &'static str,
     /// Its name, as a menu would say it.
     pub name: &'static str,
-    /// The chord that runs it too, as a `shortcut` writes it, or empty.
-    pub chord: &'static str,
+    /// The setting with the keys that run it too, or the empty text.
+    pub keys: &'static str,
     /// Other words it is found by.
     pub words: &'static str,
 }
 
 impl Action {
-    /// Its entry in the index: the shortcut, as the platform writes it, is
-    /// its detail.
+    /// Its entry in the index: its keys in `prefs`, as the platform writes
+    /// them, are its detail.
     #[must_use]
-    pub fn entry(&self) -> Entry {
-        let detail = if self.chord.is_empty() {
-            String::new()
-        } else {
-            KeyChord::parse(self.chord).map_or_else(|_| String::new(), |c| c.label())
-        };
+    pub fn entry(&self, prefs: &Prefs) -> Entry {
+        let keys = KeyChord::parse(prefs.text(self.keys));
+        let detail = keys.map_or_else(|_| String::new(), |chord| crate::settings::shown(&chord));
         Entry {
             kind: Kind::Action,
             name: self.name.to_string(),
@@ -46,140 +44,176 @@ pub const ACTIONS: &[Action] = &[
     Action {
         id: "recent",
         name: "Recent Locations",
-        chord: "mod+shift+e",
+        keys: "keymap.recent",
         words: "history visited edited places",
     },
     Action {
         id: "open",
         name: "Open...",
-        chord: "mod+o",
+        keys: "keymap.open",
         words: "project folder",
     },
     Action {
         id: "close",
         name: "Close project",
-        chord: "",
+        keys: "",
         words: "",
     },
     Action {
         id: "check",
         name: "Check the project",
-        chord: "",
+        keys: "keymap.check",
         words: "problems errors byard check",
     },
     Action {
         id: "editor",
         name: "Open in editor",
-        chord: "",
+        keys: "keymap.editor",
         words: "external code",
     },
     Action {
         id: "code",
         name: "Show the code",
-        chord: "",
+        keys: "keymap.code",
         words: "mode text",
     },
     Action {
         id: "split",
         name: "Show the code and the canvas",
-        chord: "",
+        keys: "keymap.split",
         words: "mode split design",
     },
     Action {
         id: "design",
         name: "Show the canvas",
-        chord: "",
+        keys: "keymap.design",
         words: "mode design previews",
     },
     Action {
         id: "project",
         name: "Show or hide the project",
-        chord: "mod+1",
+        keys: "keymap.project",
         words: "files tree left",
     },
     Action {
         id: "problems",
         name: "Show or hide the problems",
-        chord: "mod+6",
+        keys: "keymap.problems",
         words: "errors warnings",
     },
     Action {
         id: "structure",
         name: "Show the structure of the file",
-        chord: "mod+7",
+        keys: "keymap.structure",
         words: "outline elements tree",
     },
     Action {
         id: "attributes",
         name: "Show the attributes",
-        chord: "mod+9",
+        keys: "keymap.attributes",
         words: "properties inspector right",
     },
     Action {
         id: "live",
         name: "Show or hide the running app",
-        chord: "mod+8",
+        keys: "keymap.live",
         words: "live running apps attach inspect",
     },
     Action {
         id: "run",
         name: "Run with byard dev",
-        chord: "",
+        keys: "keymap.run",
         words: "start app",
     },
     Action {
         id: "trace",
         name: "Run with a frame trace",
-        chord: "",
+        keys: "",
         words: "profile start app",
     },
     Action {
         id: "stop",
         name: "Stop the app",
-        chord: "",
+        keys: "keymap.stop",
         words: "end quit run",
     },
     Action {
         id: "detach",
         name: "Detach from the app",
-        chord: "",
+        keys: "",
         words: "inspect disconnect",
     },
     Action {
         id: "reformat",
         name: "Reformat the code",
-        chord: "",
+        keys: "keymap.reformat",
         words: "fmt format",
     },
     Action {
         id: "back",
         name: "Back",
-        chord: "",
+        keys: "keymap.back",
         words: "navigate previous",
     },
     Action {
         id: "forward",
         name: "Forward",
-        chord: "",
+        keys: "keymap.forward",
         words: "navigate next",
     },
     Action {
         id: "settings",
         name: "Settings",
-        chord: "mod+,",
+        keys: "keymap.settings",
         words: "preferences density editor",
     },
     Action {
         id: "themes",
         name: "Choose a theme",
-        chord: "",
+        keys: "keymap.themes",
         words: "colours colors dark light appearance palette",
     },
     Action {
         id: "notifications",
         name: "Notifications",
-        chord: "",
+        keys: "",
         words: "messages",
+    },
+    Action {
+        id: "save",
+        name: "Save",
+        keys: "keymap.save",
+        words: "write file",
+    },
+    Action {
+        id: "save_all",
+        name: "Save all",
+        keys: "keymap.save_all",
+        words: "write files",
+    },
+    Action {
+        id: "close_tab",
+        name: "Close the file",
+        keys: "keymap.close_tab",
+        words: "tab",
+    },
+    Action {
+        id: "reopen_tab",
+        name: "Open the file closed last",
+        keys: "keymap.reopen_tab",
+        words: "tab undo closed",
+    },
+    Action {
+        id: "settings_file",
+        name: "Open settings.json",
+        keys: "",
+        words: "preferences keymap configuration",
+    },
+    Action {
+        id: "project_settings",
+        name: "Open the project's settings",
+        keys: "",
+        words: "preferences .iris settings.json configuration",
     },
 ];
 
@@ -193,9 +227,9 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), ACTIONS.len());
-        for action in ACTIONS.iter().filter(|a| !a.chord.is_empty()) {
-            assert!(KeyChord::parse(action.chord).is_ok(), "{}", action.chord);
-            assert_ne!(action.entry().detail, "");
+        let prefs = Prefs::default();
+        for action in ACTIONS.iter().filter(|a| !a.keys.is_empty()) {
+            assert_ne!(action.entry(&prefs).detail, "", "{}", action.id);
         }
     }
 

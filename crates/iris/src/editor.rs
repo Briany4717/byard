@@ -8,8 +8,9 @@
 //! trait.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use crate::layout::Shelf;
+use crate::settings::Settings;
 
 /// Something that shows a place in a file to the user.
 pub trait Editor: Send + Sync {
@@ -26,23 +27,23 @@ pub trait Editor: Send + Sync {
 /// system's opener when the setting is empty.
 #[derive(Debug, Clone)]
 pub struct CommandEditor {
-    shelf: Shelf,
+    settings: Arc<Settings>,
 }
 
 impl CommandEditor {
-    /// The editor the settings on `shelf` name, read each time it is used, so
-    /// a change to the setting takes effect at once.
+    /// The editor `settings` name, read each time it is used, so a change to
+    /// the setting takes effect at once.
     #[must_use]
-    pub const fn new(shelf: Shelf) -> Self {
-        Self { shelf }
+    pub const fn new(settings: Arc<Settings>) -> Self {
+        Self { settings }
     }
 }
 
 impl Editor for CommandEditor {
     fn reveal(&self, file: &Path, line: u32, column: u32) -> Result<String, String> {
-        let command = self.shelf.settings().editor_command;
+        let prefs = self.settings.prefs();
         let argv = crate::controller::editor_argv(
-            &command,
+            &prefs.editor_command,
             file,
             i64::from(line.max(1)),
             i64::from(column.max(1)),

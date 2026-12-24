@@ -18,6 +18,7 @@ View StatusBar() {
     let errors = desk.problems.filter(p => p.severity == "error").len
     let warnings = desk.problems.len - errors
     let any = desk.problems.len > 0 || desk.checkProblem != ""
+    let prefs = desk.prefs
 
     Row #[
         height: m.status,
@@ -30,11 +31,11 @@ View StatusBar() {
     ] {
         Clip #[grow: 1, shrink: 1, basis: 0, height: 22] {
             Row #[gap: 1, align: center, height: 22] {
-                when desk.active != "" {
+                when desk.active != "" && prefs.statusFile {
                     CrumbButton(label: baseName(desk.active), first: true, on_tap: { act.reveal() })
                 }
-                for c in crumbs key c.id {
-                    CrumbButton(label: c.name, on_tap: {
+                for i, c in crumbs key c.id {
+                    CrumbButton(label: c.name, first: i == 0 && !prefs.statusFile, on_tap: {
                         act.openAt(desk.active, c.line, 1)
                         if desk.mode != "code" {
                             designer.selectWritten(desk.root, desk.active, c.line)
@@ -68,10 +69,27 @@ View StatusBar() {
         )
         EditorLinkItem()
         when desk.active != "" && desk.lineCount > 0 {
-            StatusItem(
-                label: "Line {desk.caretLine}",
-                hint: "Line {desk.caretLine}, column {desk.caretColumn}. {desk.language}, {desk.encoding}, {desk.lineEnding}, {desk.indent}",
-            )
+            when desk.readOnly {
+                StatusItem(
+                    label: "",
+                    name: "lock",
+                    hint: "This file is not to be written, by read_only_files in the settings",
+                )
+            }
+            when prefs.statusPosition {
+                StatusItem(
+                    label: prefs.lineIndicator == "short"
+                        ? "{desk.caretLine}:{desk.caretColumn}"
+                        : "Line {desk.caretLine}, column {desk.caretColumn}",
+                    hint: "Line {desk.caretLine}, column {desk.caretColumn}. {desk.encoding}, {desk.indent}",
+                )
+            }
+            when prefs.statusEndings {
+                StatusItem(label: desk.lineEnding, hint: "The lines end with {desk.lineEnding}")
+            }
+            when prefs.statusLanguage && desk.language != "" {
+                StatusItem(label: desk.language)
+            }
         }
         when desk.unread > 0 {
             StatusItem(

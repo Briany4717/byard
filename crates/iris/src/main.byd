@@ -102,6 +102,8 @@ type Project = {
     truncated: Bool,
     problem: Str,
     layout: Layout,
+    // The files with a text that was not saved the last time.
+    unsaved: List<Str>,
 }
 type Source = {
     lines: List<CodeLine>,
@@ -111,17 +113,23 @@ type Source = {
     indent: Str,
     language: Str,
 }
-type Settings = {
-    scheme: Str,
-    themeLight: Str,
-    themeDark: Str,
-    density: Str,
-    codeSize: Int,
-    editorCommand: Str,
-}
 // The colours of the themes that are worn, one for each scheme, and whether
 // either is a file of the user's.
 type Worn = { light: Map<Str, Color>, dark: Map<Str, Color>, own: Bool }
+// The settings in effect, the themes they name, what is wrong in their files,
+// and each of the keys chosen as this computer writes it: `⌘K` for
+// `mod+k`.
+type SettingsNow = {
+    prefs: Prefs,
+    // What another language than those of `prefs` has, by its name in small
+    // letters.
+    languages: Map<Str, Prefs>,
+    worn: Worn,
+    keys: Map<Str, Str>,
+    problems: List<Str>,
+}
+// What a setting is chosen to be, by its key.
+type Choice = { key: Str, value: Str }
 // A file open in Code mode, as the controller reads it: its document's key
 // (its path), its lines, its structure, its previews and what the status
 // bar says of it. Sent again each time the document is read after a change.
@@ -138,21 +146,22 @@ type DocInfo = {
     encoding: Str,
     indent: Str,
     language: Str,
+    readOnly: Bool,
 }
 // The language server's answers about the code (RFC-0079 §6).
 type Completion = { label: Str, detail: Str, kind: Str, insert: Str }
 type Completions = { items: List<Completion> }
 type Signature = { label: Str, parameter: Str }
 type CodePlace = { id: Str, line: Int, column: Int }
-// How many matches the find bar has, and which is current (from 1).
-type Matches = { count: Int, current: Int }
+// How many matches the find bar has, which is current (from 1), and what is
+// wrong with the expression that is looked for.
+type Matches = { count: Int, current: Int, problem: Str }
 type Launch = {
     project: Str,
     attach: Int,
     version: Str,
     protocol: Str,
-    settings: Settings,
-    worn: Worn,
+    now: SettingsNow,
     recent: List<Recent>,
     apple: Bool,
     framed: Bool,
@@ -184,15 +193,16 @@ store Desk {
     apple: Bool = false
     // Whether the window keeps the platform's title bar over Iris's own.
     framed: Bool = false
-    // "light", "dark" or "system", the theme of each, and whether either is
-    // the user's own.
-    scheme: Str = "system"
-    themeLight: Str = "Iris"
-    themeDark: Str = "Iris"
+    // The settings in effect, what is wrong in their files, and whether a theme
+    // that is worn is the user's own.
+    prefs: Prefs = usualPrefs
+    // Those of the files of a language that has some of its own.
+    languagePrefs: Map<Str, Prefs> = [:]
+    prefProblems: List<Str> = []
+    keys: Map<Str, Str> = [:]
+    // How many times they were read.
+    settled: Int = 0
     themeOwn: Bool = false
-    density: Str = "default"
-    codeSize: Int = 14
-    editorCommand: Str = ""
     recent: List<Recent> = []
     // The line the start screen shows above everything else, such as a folder
     // that is not a project.
@@ -226,6 +236,11 @@ store Desk {
     split: Float = 0.5
     tabs: List<Str> = []
     active: Str = ""
+    // The files that were in front, the last one last, those closed, and the
+    // one that is only looked at, whose tab the next one takes.
+    seen: List<Str> = []
+    closed: List<Str> = []
+    glance: Str = ""
 
     // The file in the editor: its document, how many lines it has and the
     // previews it declares.
@@ -239,6 +254,8 @@ store Desk {
     encoding: Str = "UTF-8"
     indent: Str = "4 spaces"
     language: Str = ""
+    // Whether the settings say it is not to be written.
+    readOnly: Bool = false
     sourceProblem: Str = ""
     // The document whose file changed on disk too, while it is asked which of
     // the two to keep, or "".
@@ -285,6 +302,8 @@ context Do {
     openFolder: Fn() = none
     closeProject: Fn() = none
     openFile: Fn(Str) = none
+    // Opens a file in the tab for the ones that are only looked at.
+    glanceAt: Fn(Str) = none
     // Opens a file with the caret at a line and column.
     openAt: Fn(Str, Int, Int) = none
     // Shows the right side on "attributes" or "live".
@@ -294,8 +313,19 @@ context Do {
     // Shows where the caret is in the tree.
     reveal: Fn() = none
     closeFile: Fn(Str) = none
+    closeAll: Fn() = none
+    // Opens the file closed last again.
+    reopen: Fn() = none
+    // Shows the file so many tabs after the one in front.
+    turnTo: Fn(Int) = none
     saveLayout: Fn() = none
-    saveSettings: Fn() = none
+    // Keeps what a setting is, by its key, or what several are.
+    choose: Fn(Str, Str) = none
+    chooseAll: Fn(List<Choice>) = none
+    // Puts a setting back to what it is when nobody says otherwise.
+    reset: Fn(Str) = none
+    // Opens the file of the settings, or the one of the project's.
+    openSettings: Fn(Bool) = none
     // Shows the themes that are chosen, in the scheme that is.
     wear: Fn() = none
     attach: Fn(Str) = none
@@ -307,8 +337,9 @@ context Do {
     // Asks the app with this process id to stop.
     stop: Fn(Int) = none
     openInEditor: Fn() = none
-    // Writes the file in the editor.
+    // Writes the file in the editor, and every file with changes.
     save: Fn() = none
+    saveAll: Fn() = none
     // Formats the file in the editor as `byard fmt` does.
     reformat: Fn() = none
     back: Fn() = none
@@ -331,20 +362,33 @@ fn isStarting(launched: Int, apps: List<RunningApp>) -> Bool =>
 // The name a path ends with.
 fn baseName(path: Str) -> Str => path.split("/").filter(p => p != "").reduce("", (last, p) => p)
 
+// The title of the window, as the settings have it written. What goes between
+// two parts is only there when both are.
+fn titled(prefs: Prefs, project: Str, file: Str) -> Str =>
+    prefs.windowTitle.split("$\{separator\}").map(
+        part => part.replace("$\{projectName\}", project).replace("$\{rootName\}", project).replace(
+            "$\{fileName\}",
+            baseName(file),
+        ).replace("$\{activeEditorShort\}", baseName(file)).replace("$\{appName\}", "Iris").trim(),
+    ).filter(part => part != "").join(prefs.titleSeparator)
+
 View Main() {
     inject Theme as t
     inject Iris as iris
     inject Desk as desk
     inject System as system
 
-    let compact = desk.density == "compact"
+    let prefs = desk.prefs
+    let compact = prefs.density == "compact"
     provide Metrics(
         bar: compact ? 42 : 48,
         tabs: compact ? 38 : 44,
         row: compact ? 24 : 28,
         status: compact ? 26 : 30,
-        line: (desk.codeSize * 1.62).round(),
+        line: (prefs.codeSize * prefs.lineHeight).round(),
     )
+    // Whether it is asked if the program is to end.
+    var leaving = false
 
     // A line in the notifications, said over the sheet too. The newest is
     // first, and there are at most fifty.
@@ -378,7 +422,8 @@ View Main() {
     }
 
     let follow = () => {
-        t.dark = desk.scheme == "system" ? window.system_dark : desk.scheme == "dark"
+        let mode = desk.prefs.themeMode
+        t.dark = mode == "system" ? window.system_dark : mode == "dark"
     }
 
     let putOn = (worn: Worn) => {
@@ -389,20 +434,34 @@ View Main() {
     }
 
     let wear = () => {
-        iris.wear(desk.themeLight, desk.themeDark)
+        iris.wear(prefs.themeLight, prefs.themeDark)
             ok reply => { putOn(reply as Worn) }
             err e => { notify(e.message, "error") }
     }
 
-    let saveSettings = () => {
-        iris.saveSettings({
-            scheme: desk.scheme,
-            themeLight: desk.themeLight,
-            themeDark: desk.themeDark,
-            density: desk.density,
-            codeSize: desk.codeSize,
-            editorCommand: desk.editorCommand,
-        })
+    // The settings are others: chosen here, or written in their files.
+    let settle = (now: SettingsNow) => {
+        let wrong = now.problems.filter(p => !desk.prefProblems.contains(p))
+        desk.prefs = now.prefs
+        desk.languagePrefs = now.languages
+        desk.prefProblems = now.problems
+        desk.keys = now.keys
+        desk.settled++
+        putOn(now.worn)
+        for problem in wrong {
+            notify("In the settings, {problem}.", "warning")
+        }
+    }
+
+    let choose = (chosen: List<Choice>) => {
+        iris.chooseSettings(chosen)
+            ok reply => { settle(reply as SettingsNow) }
+            err e => { notify(e.message, "error") }
+    }
+
+    let reset = (key: Str) => {
+        iris.resetSetting(key)
+            ok reply => { settle(reply as SettingsNow) }
             err e => { notify(e.message, "error") }
     }
 
@@ -472,6 +531,7 @@ View Main() {
                     desk.encoding = d.encoding
                     desk.indent = d.indent
                     desk.language = d.language
+                    desk.readOnly = d.readOnly
                     desk.sourceProblem = ""
                     desk.caretLine = line.max(1).min(d.lines.max(1))
                     desk.caretColumn = column.max(1)
@@ -490,10 +550,43 @@ View Main() {
             }
     }
 
+    // Forgets the tab of file `id`. One closed with changes is saved: closing
+    // never loses them.
+    let forget = (id: Str) => {
+        desk.tabs = desk.tabs.filter(x => x != id)
+        desk.modified = desk.modified.filter(x => x != id)
+        desk.seen = desk.seen.filter(x => x != id)
+        desk.closed = desk.closed.filter(x => x != id).push(id)
+        if desk.glance == id { desk.glance = "" }
+        iris.closeDocument(desk.root, id)
+            err e => { notify(e.message, "error") }
+    }
+
+    // Writes what has changes, as an autosave does: a file that cannot be
+    // written stays as it is, with its dot.
+    let autosave = () => {
+        if desk.root != "" && desk.modified.len > 0 {
+            iris.saveDocuments(desk.root)
+                ok n => { if (n as Int) > 0 { check() } }
+                err e => { notify(e.message, "warning") }
+        }
+    }
+
     // Shows file `id` with the caret at `line` and `column`.
     let show = (id: Str, line: Int, column: Int) => {
         if !desk.tabs.contains(id) {
             desk.tabs = desk.tabs.push(id)
+        }
+        if desk.active != id && prefs.autosave == "on_focus_change" { autosave() }
+        desk.seen = desk.seen.filter(x => x != id).push(id)
+        // With as many as there may be, the one not seen for longest goes.
+        if prefs.maxTabs > 0 && desk.tabs.len > prefs.maxTabs {
+            let old = desk.tabs.filter(x => x != id && !desk.modified.contains(x)).sortBy(
+                x => desk.seen.indexOf(x),
+            )
+            for x in old.take(desk.tabs.len - prefs.maxTabs) {
+                forget(x)
+            }
         }
         if desk.active == id && desk.lineCount > 0 {
             desk.caretLine = line.max(1).min(desk.lineCount)
@@ -525,26 +618,87 @@ View Main() {
         }
     }
 
-    let openFile = (id: Str) => openAt(id, 1, 1)
+    let openFile = (id: Str) => {
+        // Opened again, it is one to keep.
+        if desk.glance == id { desk.glance = "" }
+        openAt(id, 1, 1)
+    }
+
+    // Opens a file that is only looked at for now: its tab is the next one's.
+    let glanceAt = (id: Str) => {
+        if !prefs.previewTabs {
+            openFile(id)
+        } else if desk.active == id {
+            desk.glance = ""
+        } else {
+            let was = desk.glance
+            if !desk.tabs.contains(id) {
+                if was != "" { forget(was) }
+                desk.glance = id
+            }
+            openAt(id, 1, 1)
+        }
+    }
+
+    // The file shown once the one in the tab `at` is closed.
+    let after = (at: Int) => {
+        let next = desk.tabs[at.min(desk.tabs.len - 1)] ?? ""
+        let left = desk.tabs[(at - 1).max(0)] ?? ""
+        desk.active = prefs.tabAfterClose == "neighbour"
+            ? next
+            : (prefs.tabAfterClose == "left_neighbour" ? left : (desk.seen.last() ?? next))
+        desk.docKey = ""
+        desk.lineCount = 0
+        desk.outline = []
+        desk.sourceProblem = ""
+        if desk.active != "" {
+            load(desk.active, 1, 1)
+        }
+    }
 
     let closeFile = (id: Str) => {
-        let at = desk.tabs.indexOf(id)
-        desk.tabs = desk.tabs.filter(x => x != id)
-        desk.modified = desk.modified.filter(x => x != id)
-        // A file closed with changes is saved: closing never loses them.
-        iris.closeDocument(desk.root, id)
-            err e => { notify(e.message, "error") }
-        if desk.active == id {
-            desk.active = desk.tabs[at.min(desk.tabs.len - 1)] ?? ""
-            desk.docKey = ""
-            desk.lineCount = 0
-            desk.outline = []
-            desk.sourceProblem = ""
-            if desk.active != "" {
-                load(desk.active, 1, 1)
-            }
+        if desk.tabs.contains(id) {
+            let at = desk.tabs.indexOf(id)
+            forget(id)
+            if desk.active == id { after(at) }
+            saveLayout()
         }
+    }
+
+    let closeAll = () => {
+        for id in desk.tabs { forget(id) }
+        after(0)
         saveLayout()
+    }
+
+    let reopen = () => {
+        let id = desk.closed.last() ?? ""
+        if id != "" {
+            desk.closed = desk.closed.filter(x => x != id)
+            openFile(id)
+        }
+    }
+
+    // The tabs go round.
+    let turnTo = (by: Int) => {
+        if desk.tabs.len > 1 {
+            let at = desk.tabs.indexOf(desk.active) + by + desk.tabs.len
+            openFile(desk.tabs[at % desk.tabs.len] ?? desk.active)
+        }
+    }
+
+    // Opens the user's file in their editor, and the project's here.
+    let openSettings = (project: Bool) => {
+        iris.openSettings(project ? desk.root : "")
+            ok where => {
+                if project {
+                    desk.mode = "code"
+                    openFile(where as Str)
+                } else {
+                    notify("The settings are in {where as Str}.", "info")
+                }
+            }
+            err e => { notify(e.message, "error") }
     }
 
     let openProject = (path: Str) => {
@@ -575,12 +729,17 @@ View Main() {
                 desk.split = p.layout.split
                 desk.expanded = p.layout.expanded
                 desk.deviceFrame = p.layout.deviceFrame
-                // A tab whose file has gone since is not opened again.
-                desk.tabs = p.layout.tabs.filter(id => p.rows.filter(r => r.id == id).len > 0)
+                // A tab whose file has gone since is not opened again, but for
+                // one with a text that was not saved.
+                desk.tabs = p.layout.tabs.filter(id => p.rows.any(r => r.id == id))
+                desk.tabs = desk.tabs + p.unsaved.filter(id => !desk.tabs.contains(id))
                 desk.active = ""
+                desk.seen = []
+                desk.closed = []
+                desk.glance = ""
                 desk.docKey = ""
                 desk.lineCount = 0
-                desk.modified = []
+                desk.modified = p.unsaved
                 desk.outline = []
                 desk.problems = []
                 desk.checkProblem = ""
@@ -610,7 +769,7 @@ View Main() {
 
     let closeProject = () => {
         saveLayout()
-        iris.closeDocuments(desk.root)
+        iris.closeProject(desk.root)
             err e => { notify(e.message, "error") }
         iris.launch()
             ok reply => { desk.recent = (reply as Launch).recent }
@@ -744,12 +903,25 @@ View Main() {
         }
     }
 
+    let saveAll = () => {
+        iris.saveDocuments(desk.root)
+            ok n => { if (n as Int) > 0 { check() } }
+            err e => { notify(e.message, "error") }
+    }
+
     // Something else changed the project's folder: its tree and its branch are
     // the new ones, and it is checked again.
     let changed = (now: Changed) => {
         if now.listed {
+            let gone = desk.tabs.filter(
+                id => desk.rows.any(r => r.id == id) && !now.rows.any(r => r.id == id)
+                    && !desk.modified.contains(id),
+            )
             desk.rows = now.rows
             desk.truncated = now.truncated
+            if prefs.closeDeleted {
+                for id in gone { closeFile(id) }
+            }
         }
         desk.branch = now.branch
         if now.sources {
@@ -791,13 +963,20 @@ View Main() {
         openFolder: { openFolder() },
         closeProject: { closeProject() },
         openFile: {|id| openFile(id) },
+        glanceAt: {|id| glanceAt(id) },
         openAt: {|id, line, column| openAt(id, line, column) },
         showSide: {|side| showSide(side) },
         toggleSide: {|at| toggleSide(at) },
         reveal: { reveal() },
         closeFile: {|id| closeFile(id) },
+        closeAll: { closeAll() },
+        reopen: { reopen() },
+        turnTo: {|by| turnTo(by) },
         saveLayout: { saveLayout() },
-        saveSettings: { saveSettings() },
+        choose: {|key, value| choose([{ key: key, value: value }]) },
+        chooseAll: {|chosen| choose(chosen) },
+        reset: {|key| reset(key) },
+        openSettings: {|project| openSettings(project) },
         wear: { wear() },
         attach: {|key| attach(key) },
         detach: { detach() },
@@ -808,15 +987,24 @@ View Main() {
         stop: {|pid| stop(pid) },
         openInEditor: { openInEditor() },
         save: { save() },
+        saveAll: { saveAll() },
         reformat: { reformat() },
         back: { goTo(desk.historyAt - 1) },
         forward: { goTo(desk.historyAt + 1) },
     )
 
     on change(window.system_dark) => follow()
+    on change(window.focused) => {
+        if !window.focused && prefs.autosave == "on_window_change" { autosave() }
+    }
+    // A file that is changed is one to keep.
+    on change(desk.modified) => {
+        if desk.modified.contains(desk.glance) { desk.glance = "" }
+    }
 
-    shortcut "mod+o" => openFolder()
-    shortcut "mod+s" => save()
+    shortcut "mod+o" #[keys: prefs.keyOpen] => openFolder()
+    shortcut "mod+s" #[keys: prefs.keySave] => save()
+    shortcut "mod+shift+s" #[keys: prefs.keySaveAll] => saveAll()
 
     // What Iris was started with: a project, an app to attach to, or
     // nothing, which is the start screen.
@@ -828,14 +1016,8 @@ View Main() {
                 desk.protocol = l.protocol
                 desk.apple = l.apple
                 desk.framed = l.framed
-                desk.density = l.settings.density
-                desk.codeSize = l.settings.codeSize
-                desk.editorCommand = l.settings.editorCommand
                 desk.recent = l.recent
-                desk.scheme = l.settings.scheme
-                desk.themeLight = l.settings.themeLight
-                desk.themeDark = l.settings.themeDark
-                putOn(l.worn)
+                settle(l.now)
                 desk.attachPid = l.attach
                 // Started with a project, its window is the only one there is.
                 desk.screen = l.project == "" ? "welcome" : "workspace"
@@ -861,8 +1043,11 @@ View Main() {
                 desk.previews = d.previews
                 desk.indent = d.indent
                 desk.lineEnding = d.lineEnding
+                desk.readOnly = d.readOnly
             }
         }
+        iris.settings()
+        each reply => { settle(reply as SettingsNow) }
         iris.runningApps()
         each reply => {
             let listing = reply as Listing
@@ -892,15 +1077,33 @@ View Main() {
     } else when desk.screen == "workspace" {
         // Its bar is the title bar, with the platform's buttons in it.
         Window #[
-            title: desk.root == "" ? "Iris" : "{desk.name} - Iris",
+            title: desk.root == "" ? "Iris" : titled(prefs, desk.name, desk.active),
             titlebar: desk.framed ? visible : hidden,
             titlebar_buttons_offset: (6, compact ? 7 : 10),
             width: 1280,
             height: 720,
+            // With no window left the program ends.
+            close => {
+                // What is not saved is kept for the next time, unless it was
+                // said not to be.
+                if prefs.confirmQuit || (desk.modified.len > 0 && !prefs.restoreUnsaved) {
+                    leaving = true
+                } else {
+                    iris.keepUnsaved()
+                        ok _ => { desk.screen = "" }
+                        err _ => { desk.screen = "" }
+                }
+            },
         ] {
             ZStack #[grow: 1, bg: t.ground, alignment: top_start] {
                 // Never wider than the window, however much is open in it.
                 Workspace() #[grow: 1, align_self: stretch, min_width: 0]
+                when leaving {
+                    QuitDialog(
+                        on_stay: { leaving = false },
+                        on_quit: { desk.screen = "" },
+                    )
+                }
                 when desk.opening != "" {
                     Opening(name: desk.opening) #[grow: 1, align_self: stretch]
                 }

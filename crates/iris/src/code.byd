@@ -10,10 +10,12 @@ View CodeView() {
     inject Metrics as m
     inject Do as act
 
-    // Where the editor is scrolled, the first line it shows and how wide its
-    // gutter is, for the run markers drawn over the gutter.
-    var scrollY = 0.0
+    let prefs = desk.languagePrefs[desk.language.toLower()] ?? desk.prefs
+
+    // How wide the gutter is and where the lines of the previews are, for the
+    // run markers drawn over it.
     var gutter = 0.0
+    var tops: List<Float> = []
     var height: Float = 0.0
     // The caret the editor last reported. A caret moved anywhere else (the
     // tree, Back, a problem, the user's editor) is shown in it.
@@ -55,6 +57,11 @@ View CodeView() {
     var tipTall = 0.0
     var tipLine = 0
     var tipColumn = 0
+    // The place it is to be asked about once the pointer has been still for
+    // as long as the settings say.
+    var asking = ""
+    // Whether the pointer is hidden, as it is from a key typed until it moves.
+    var hidden = false
     // The signature of the call being typed.
     var signature = ""
     var parameter = ""
@@ -64,9 +71,10 @@ View CodeView() {
     var replacing = false
     var query = ""
     var replacement = ""
-    var matchCase = false
-    var wholeWords = false
-    var matches: Matches = { count: 0, current: 0 }
+    var matchCase = prefs.searchCase
+    var wholeWords = prefs.searchWords
+    var expression = prefs.searchRegex
+    var matches: Matches = { count: 0, current: 0, problem: "" }
     var findFocused = false
     var codeFocused = false
     // Go to line: the line (and column) typed.
@@ -75,7 +83,7 @@ View CodeView() {
     var lineFocused = false
 
     let find = () => {
-        iris.findIn(desk.docKey, query, matchCase, wholeWords)
+        iris.findIn(desk.docKey, query, matchCase, wholeWords, expression)
             ok reply => { matches = reply as Matches }
     }
     let openFind = (replace: Bool) => {
@@ -100,8 +108,13 @@ View CodeView() {
         codeFocused = true
     }
     let step = (forward: Bool) => {
-        iris.findStep(desk.docKey, forward)
-            ok reply => { matches = reply as Matches }
+        // Not looked for while it was typed, it is looked for now.
+        if !prefs.searchTyping && matches.current == 0 {
+            find()
+        } else {
+            iris.findStep(desk.docKey, forward)
+                ok reply => { matches = reply as Matches }
+        }
     }
     let goToLine = () => {
         let parts = lineTyped.split(":")
@@ -115,10 +128,21 @@ View CodeView() {
             codeFocused = true
         }
     }
-    on change(query, matchCase, wholeWords) => {
-        if finding {
+    on change(query, matchCase, wholeWords, expression) => {
+        if finding && prefs.searchTyping {
             find()
+        } else {
+            matches = { count: 0, current: 0, problem: "" }
         }
+    }
+
+    // The problems of the file from the caret on, and from it back.
+    let wrong = desk.problems.filter(p => p.inProject && p.file == desk.active && p.line > 0)
+    let toProblem = (forward: Bool) => {
+        let next = forward
+            ? (wrong.filter(p => p.line > desk.caretLine).first() ?? wrong.first())
+            : (wrong.filter(p => p.line < desk.caretLine).last() ?? wrong.last())
+        if next != none { act.openAt(desk.active, next?.line ?? 1, next?.column ?? 1) }
     }
 
     // A list that comes after a newer one, or after the popup was closed, is
@@ -184,9 +208,8 @@ View CodeView() {
             }
     }
 
-    // The shortcuts of the language features. Reformat the code is in the
-    // project's menu: Ctrl+Alt+L types on layouts with AltGr.
-    shortcut "ctrl+space" #[enabled: desk.docKey != ""] => complete()
+    // The shortcuts of the language features.
+    shortcut "ctrl+space" #[keys: prefs.keyComplete, enabled: desk.docKey != ""] => complete()
     shortcut "escape" #[enabled: (signature != "" && !popup) || finding || goingTo] => {
         signature = ""
         goingTo = false
@@ -194,18 +217,22 @@ View CodeView() {
             closeFind()
         }
     }
-    shortcut "mod+f" #[enabled: desk.docKey != ""] => openFind(false)
-    shortcut "mod+r" #[enabled: desk.docKey != ""] => openFind(true)
-    shortcut "f3" #[enabled: finding, repeat: true] => step(true)
-    shortcut "shift+f3" #[enabled: finding, repeat: true] => step(false)
-    shortcut "ctrl+g" #[enabled: desk.docKey != ""] => {
+    shortcut "mod+f" #[keys: prefs.keyFind, enabled: desk.docKey != ""] => openFind(false)
+    shortcut "mod+r" #[keys: prefs.keyReplace, enabled: desk.docKey != ""] => openFind(true)
+    shortcut "f3" #[keys: prefs.keyNext, enabled: finding, repeat: true] => step(true)
+    shortcut "shift+f3" #[keys: prefs.keyPrevious, enabled: finding, repeat: true] => step(false)
+    shortcut "f8" #[keys: prefs.keyNextProblem, repeat: true] => toProblem(true)
+    shortcut "shift+f8" #[keys: prefs.keyPreviousProblem, repeat: true] => toProblem(false)
+    shortcut "ctrl+g" #[keys: prefs.keyLine, enabled: desk.docKey != ""] => {
         lineTyped = ""
         goingTo = true
         codeFocused = false
         lineFocused = true
     }
-    shortcut "mod+b" #[enabled: desk.docKey != ""] => goTo(desk.caretLine, desk.caretColumn)
-    shortcut "mod+p" #[enabled: desk.docKey != ""] => help()
+    shortcut "mod+b" #[keys: prefs.keyDefinition, enabled: desk.docKey != ""] => {
+        goTo(desk.caretLine, desk.caretColumn)
+    }
+    shortcut "mod+p" #[keys: prefs.keyParameters, enabled: desk.docKey != ""] => help()
 
     on change(desk.caretLine, desk.caretColumn, desk.docKey) => {
         if desk.docKey != "" && (desk.caretLine != toldLine || desk.caretColumn != toldColumn) {
@@ -215,11 +242,15 @@ View CodeView() {
         }
     }
 
+    // The colours a depth of the indentation or of the brackets has, round and
+    // round.
+    let depths = [t.synKey, t.synString, t.synName, t.synNumber, t.synProp]
     // The previews whose lines are in view, with their run markers.
-    let first = (scrollY / m.line).floor() ?? 0
-    let shown = desk.previews.filter(
-        p => p.line > first && (p.line - 1).toFloat() * m.line < scrollY + height,
-    )
+    let shown = prefs.runnables
+        ? desk.previews.enumerate().map(
+            p => { line: p.item.line, name: p.item.name, top: tops[p.index] ?? -100.0 },
+        ).filter(p => p.top > -m.line && p.top < height)
+        : []
 
     Column #[a11y_role: group, a11y_label: baseName(desk.active)] {
         on measure => { height = it.h }
@@ -236,19 +267,35 @@ View CodeView() {
                 replacing: replacing,
                 matchCase: matchCase,
                 wholeWords: wholeWords,
+                expression: expression,
                 matches: matches,
                 focused: findFocused,
                 on_query: {|q| query = q },
                 on_with: {|w| replacement = w },
                 on_case: { matchCase = !matchCase },
                 on_words: { wholeWords = !wholeWords },
+                on_expression: { expression = !expression },
                 on_step: {|forward| step(forward) },
                 on_replace: {
-                    iris.replaceMatch(desk.docKey, query, replacement, matchCase, wholeWords)
+                    iris.replaceMatch(
+                        desk.docKey,
+                        query,
+                        replacement,
+                        matchCase,
+                        wholeWords,
+                        expression,
+                    )
                         ok reply => { matches = reply as Matches }
                 },
                 on_replace_all: {
-                    iris.replaceEvery(desk.docKey, query, replacement, matchCase, wholeWords)
+                    iris.replaceEvery(
+                        desk.docKey,
+                        query,
+                        replacement,
+                        matchCase,
+                        wholeWords,
+                        expression,
+                    )
                         ok n => {
                             act.notify(
                                 counted(n as Int, "match replaced", "matches replaced"),
@@ -272,9 +319,13 @@ View CodeView() {
                     align_self: stretch,
                     grow: 1,
                     typo: t.code,
+                    font: prefs.codeFont,
                     line_height: m.line,
                     // A smaller or a larger size of the theme's own face.
-                    size: desk.codeSize,
+                    size: prefs.codeSize,
+                    weight: prefs.codeWeight,
+                    read_only: desk.readOnly,
+                    cursor: hidden ? none : text,
                     bg: t.sheet,
                     color: t.read,
                     syntax: (
@@ -292,15 +343,69 @@ View CodeView() {
                     ),
                     gutter: t.gutter,
                     gutter_active: t.ink,
-                    gutter_space: 24,
-                    current_line: t.surface2.alpha(t.dark ? 0.7 : 0.6),
+                    gutter_space: prefs.runnables ? 24 : 6,
+                    line_numbers: prefs.lineNumbers,
+                    relative_numbers: prefs.relativeNumbers == "enabled",
+                    number_digits: prefs.numberDigits,
+                    gutter_line: t.surface2.alpha(
+                        prefs.currentLine == "gutter" || prefs.currentLine == "all"
+                            ? (t.dark ? 0.7 : 0.6)
+                            : 0.0,
+                    ),
+                    current_line: t.surface2.alpha(
+                        prefs.currentLine == "line" || prefs.currentLine == "all"
+                            ? (t.dark ? 0.7 : 0.6)
+                            : 0.0,
+                    ),
+                    caret_shape: prefs.cursorShape,
+                    caret_blink: prefs.cursorBlink,
+                    caret_glide: prefs.cursorGlides,
+                    guides: t.over.alpha(prefs.indentGuides ? 0.14 : 0.0),
+                    guide_active: t.over.alpha(prefs.indentGuides ? 0.34 : 0.0),
+                    guide_width: prefs.guideWidth,
+                    guide_active_width: prefs.guideActiveWidth,
+                    guide_colors: prefs.indentGuides && prefs.guideColoring == "indent_aware"
+                        ? depths.map(c => c.alpha(0.4))
+                        : [],
+                    bracket_colors: prefs.colorizeBrackets ? depths : [],
+                    whitespace: prefs.whitespaces,
+                    whitespace_color: t.ink3.alpha(0.6),
+                    space_mark: prefs.spaceMark,
+                    tab_mark: prefs.tabMark,
+                    rulers: prefs.showRulers
+                        ? prefs.rulers.map(c => c.toInt() ?? 0).filter(c => c > 0)
+                        : [],
+                    ruler_color: t.over.alpha(0.14),
+                    selection_radius: prefs.roundedSelection ? 4 : 0,
+                    same: t.selection.alpha(prefs.selectionHighlight ? 0.5 : 0.0),
+                    minimap: prefs.minimap == "always" ? prefs.minimapColumns : 0,
+                    marks: prefs.diagnosticsFrom == "off"
+                        ? "none"
+                        : (prefs.diagnosticsFrom == "all" ? "info" : prefs.diagnosticsFrom),
+                    mark_text: prefs.diagnosticsInline,
+                    drag_text: prefs.dragSelection,
+                    scroll_past: prefs.scrollBeyond == "one_page"
+                        ? "page"
+                        : (prefs.scrollBeyond == "off" ? "none" : "margin"),
+                    margin_lines: prefs.scrollMarginY,
+                    margin_columns: prefs.scrollMarginX,
+                    scroll_speed: prefs.scrollSpeed,
+                    scroll_speed_alt: prefs.fastScroll,
+                    scrollbar_shown: prefs.scrollbar,
+                    scrollbar_marks: barMarks(prefs),
+                    wrap_lines: prefs.softWrap == "editor_width"
+                        ? "edge"
+                        : (prefs.softWrap == "preferred_line_length" ? "column" : prefs.softWrap),
+                    wrap_column: prefs.lineLength,
+                    wrap_indent: prefs.softWrapIndent == "indent" ? "more" : prefs.softWrapIndent,
+                    place_lines: desk.previews.map(p => p.line),
                     selection: t.selection,
                     caret_color: t.azure,
                     found: t.found,
                     found_current: t.foundNow,
                     error_color: t.bad,
                     warning_color: t.care,
-                    sticky_lines: 5,
+                    sticky_lines: prefs.stickyScroll ? 5 : 0,
                     sticky_bg: t.sheet,
                     completing: popup,
                     focused: codeFocused,
@@ -314,15 +419,16 @@ View CodeView() {
                             // What was typed opens, keeps or closes the
                             // popups.
                             edited = false
-                            if word != "" && !accepted {
+                            if word != "" && !accepted && (prefs.completeTyping || popup) {
                                 complete()
                             } else {
                                 closePopup()
                             }
                             accepted = false
-                            if typed == "(" || typed == "," || signature != "" {
-                                help()
-                            }
+                            if signature != ""
+                                || (prefs.signatureHelp && (typed == "(" || typed == ",")) {
+                                    help()
+                                }
                         } else if c.line != desk.caretLine {
                             closePopup()
                             signature = ""
@@ -337,6 +443,7 @@ View CodeView() {
                     },
                     change(c) => {
                         edited = true
+                        hidden = prefs.hideMouse == "on_typing"
                         let was = desk.modified.contains(desk.active)
                         if c.modified && !was {
                             desk.modified = desk.modified.push(desk.active)
@@ -345,7 +452,7 @@ View CodeView() {
                         }
                     },
                     scroll(s) => {
-                        scrollY = s.y
+                        tops = s.tops
                         gutter = s.gutter
                         popup = false
                         tip = ""
@@ -356,8 +463,18 @@ View CodeView() {
                         tipX = h.x
                         tipY = h.y + m.line
                         tip = h.message
-                        if tipLine > 0 && h.message == "" {
-                            explain(tipLine, tipColumn)
+                        asking = tipLine > 0 && h.message == "" && prefs.hover
+                            ? "{tipLine}:{tipColumn}"
+                            : ""
+                    },
+                    pointer_move => hidden = false,
+                    // The wheel, with Command or Ctrl held.
+                    zoom(by) => {
+                        if prefs.wheelZoom {
+                            act.choose(
+                                "buffer_font_size",
+                                "{(prefs.codeSize + by).max(8).min(32)}",
+                            )
                         }
                     },
                     // The keys of the completion popup, which the editor
@@ -385,6 +502,12 @@ View CodeView() {
                         goTo(tipLine, tipColumn)
                     },
                 ]
+            }
+            for place in [asking].filter(a => a != "") key place {
+                Ask(
+                    wait: prefs.hoverDelay,
+                    on_time: { explain(tipLine, tipColumn) },
+                )
             }
             // Go to line: a line, or line:column, then Enter.
             when goingTo {
@@ -519,13 +642,15 @@ View CodeView() {
                                 ] {
                                     Text(item.label) #[typo: t.codeSmall, color: t.ink, wrap: false]
                                     Spacer
-                                    Text(item.detail) #[
-                                        typo: t.note,
-                                        color: t.ink3,
-                                        max_lines: 1,
-                                        overflow: ellipsis,
-                                        max_width: 200,
-                                    ]
+                                    when prefs.completionDocs {
+                                        Text(item.detail) #[
+                                            typo: t.note,
+                                            color: t.ink3,
+                                            max_lines: 1,
+                                            overflow: ellipsis,
+                                            max_width: 200,
+                                        ]
+                                    }
                                 }
                             }
                         }
@@ -542,7 +667,7 @@ View CodeView() {
                     height: 20,
                     radius: 7,
                     ml: (gutter - 22).max(0),
-                    mt: (p.line - 1).toFloat() * m.line - scrollY + (m.line - 20) / 2,
+                    mt: p.top + (m.line - 20) / 2,
                     align: center,
                     justify: center,
                     cursor: pointer,
@@ -559,6 +684,20 @@ View CodeView() {
             }
         }
     }
+}
+
+// What the scroll bar of the code marks.
+fn barMarks(prefs: Prefs) -> List<Str> =>
+    (prefs.scrollbarFound ? ["found"] : []) + (prefs.scrollbarCaret ? ["caret"] : [])
+    + (prefs.scrollbarProblems == "none"
+            ? []
+            : [prefs.scrollbarProblems == "all" ? "info" : prefs.scrollbarProblems])
+
+// Says once that it has been there for `wait` milliseconds.
+View Ask(wait: Int, on_time: Fn() = {}) {
+    after wait * 1ms => on_time()
+
+    Box #[width: 0, height: 0, a11y_hidden: true] {}
 }
 
 // What `byard check` found in this file, at the top right of the code: how
@@ -624,12 +763,14 @@ View FindBar(
     replacing: Bool,
     matchCase: Bool,
     wholeWords: Bool,
+    expression: Bool,
     matches: Matches,
     focused: Bool,
     on_query: Fn(Str) = {|_| },
     on_with: Fn(Str) = {|_| },
     on_case: Fn() = {},
     on_words: Fn() = {},
+    on_expression: Fn() = {},
     on_step: Fn(Bool) = {|_| },
     on_replace: Fn() = {},
     on_replace_all: Fn() = {},
@@ -651,7 +792,9 @@ View FindBar(
 
     let said = query == ""
         ? ""
-        : (matches.count == 0 ? "0 results" : "{matches.current}/{matches.count}")
+        : (matches.problem != ""
+                ? matches.problem
+                : (matches.count == 0 ? "0 results" : "{matches.current}/{matches.count}"))
 
     Column #[a11y_role: group, a11y_label: "Find", p: (left: 8, right: 14, bottom: 8), gap: 6] {
         Row #[gap: 4, align: center] {
@@ -688,11 +831,19 @@ View FindBar(
                 Text(said) #[
                     typo: t.note,
                     color: matches.count == 0 && query != "" ? t.bad : t.ink3,
-                    wrap: false,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                    max_width: 260,
                     a11y_label: said,
                 ]
                 FindToggle(text: "Aa", label: "Match case", on: matchCase, on_tap: { on_case() })
                 FindToggle(text: "Word", label: "Words", on: wholeWords, on_tap: { on_words() })
+                FindToggle(
+                    text: ".*",
+                    label: "Regular expression",
+                    on: expression,
+                    on_tap: { on_expression() },
+                )
             }
             IconButton(
                 name: "chevron-up",

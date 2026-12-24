@@ -116,6 +116,8 @@ is there now, and undo takes a file back to what it said before.
 A file with changes you have not saved keeps them. When you save it, Iris asks whether to keep
 your text or to take the one on disk.
 
+`Mod+Alt+T` opens the file you closed last.
+
 ## Themes
 
 **Choose a theme**, in the list of actions and in **Settings**, opens a panel beside the window.
@@ -152,6 +154,49 @@ have a `[dark]` look, a `[light]` one or both. When something in it is wrong, th
 and where.
 
 A theme made for Zed works too: put its `.json` file in the folder.
+
+## Settings
+
+`Mod+,` opens them. Every setting is there, in sections, and the field at the top finds one by
+any word of it. A change is in effect and kept as you make it, and the arrow beside what you
+changed puts it back.
+
+They are in one file, `settings.json`, in Iris's data, with the names Zed gives them, so a file of
+Zed's works as it is: what Iris has nothing for is let be. Comments and a comma after the last are
+fine. **Open the file** opens it in your editor, and a save there is followed at once. What does not
+fit is said, by its name, and changes nothing.
+
+```json
+{
+  "buffer_font_size": 15,
+  "theme": { "mode": "system", "light": "Iris", "dark": "Nord" },
+  "autosave": "on_focus_change",
+  "keymap": { "files": "mod+p" },
+  // For the files of one language.
+  "languages": { "TOML": { "tab_size": 2 } }
+}
+```
+
+A project may have its own in `.iris/settings.json`, which go over yours while it is open. Keep the
+file with the project and everybody has them. **Only for this project** writes the first one, and a
+setting it changes says so in the panel. The keys, and the command that opens your other editor, are
+read from your own file alone, since a project may come from anybody.
+
+- **Keys.** Press the keys of an action in the panel, then the ones you want. Two actions with the
+  same keys are told. Delete takes them away.
+- **Saving.** Iris saves when you say, a while after you type, or as you go to another file or
+  another window. It can take the spaces off the end of a line, end the file with a new line and
+  reformat it as it saves.
+- **What you did not save** is there the next time you open the project, also when Iris was closed
+  with no warning. With that off, quitting asks what to do with it.
+- **The code**: its font, the caret, numbers counted from it, guides, brackets coloured by depth,
+  spaces, lines at a column, long lines wrapped, a small picture of the file at its side, what
+  closes and indents by itself.
+- **The window**: which side each panel is on, how the project is listed and in what order, what the
+  tabs show and how many there are, one tab for the files you only look at, and the status line.
+
+Zed's settings for what Iris does not have, such as calls, AI, remote projects, notebooks, Vim's
+keys, several carets and folding, do nothing here.
 
 ## With your editor
 

@@ -13,32 +13,41 @@ View Workspace() {
     inject Do as act
     inject Finder as finder
 
-    // The width a side had when a drag of its edge began.
-    var from = 0.0
-
     let left = desk.leftOpen && window.width >= leftFrom
     let right = desk.rightOpen && window.width >= rightFrom
 
-    shortcut "mod+1" => act.toggleSide("left")
-    shortcut "mod+6" => {
+    let prefs = desk.prefs
+    // The project's side stands at the right when the settings say so, and the
+    // other one where it was.
+    let swapped = prefs.projectSide == "right"
+
+    shortcut "mod+1" #[keys: prefs.keyProject] => act.toggleSide("left")
+    shortcut "mod+6" #[keys: prefs.keyProblems] => {
         desk.problemsOpen = !desk.problemsOpen
         act.saveLayout()
     }
-    shortcut "mod+7" => act.reveal()
-    shortcut "mod+8" => {
+    shortcut "mod+7" #[keys: prefs.keyReveal] => act.reveal()
+    shortcut "mod+8" #[keys: prefs.keyLive] => {
         if desk.side == "live" {
             act.toggleSide("right")
         } else {
             act.showSide("live")
         }
     }
-    shortcut "mod+9" => {
+    shortcut "mod+9" #[keys: prefs.keyAttributes] => {
         if desk.side == "attributes" {
             act.toggleSide("right")
         } else {
             act.showSide("attributes")
         }
     }
+
+    // The size of the code by one, from the keys or the wheel.
+    let resize = (by: Int) => {
+        act.choose("buffer_font_size", "{(prefs.codeSize + by).max(8).min(32)}")
+    }
+    shortcut "mod+=" #[keys: prefs.keyLarger, repeat: true] => resize(1)
+    shortcut "mod+-" #[keys: prefs.keySmaller, repeat: true] => resize(-1)
 
     // Where the caret is, for Recent Locations: when it moves, and when a
     // file is shown, whose lines and caret come together (the file's name
@@ -67,49 +76,86 @@ View Workspace() {
                 grow: 1,
                 align_self: stretch,
                 min_width: 0,
-                p: (left: left ? 0 : 10, right: right ? 0 : 10),
+                p: (
+                    left: (swapped ? right : left) ? 0 : 10,
+                    right: (swapped ? left : right) ? 0 : 10,
+                ),
             ] {
-                when left {
-                    Tree() #[width: desk.leftWidth, shrink: 0]
-                    Splitter(
-                        on_start: { from = desk.leftWidth },
-                        on_move: {|d|
-                            desk.leftWidth = (from + d).max(180).min(window.width * 0.4)
-                        },
-                        on_end: { act.saveLayout() },
-                    )
-                }
+                when left && !swapped { TreeSide(first: true) }
+                when right && swapped { OtherSide(first: true) }
                 Editor() #[grow: 1, basis: 0, min_width: 0]
-                when right {
-                    Splitter(
-                        on_start: { from = desk.rightWidth },
-                        on_move: {|d|
-                            desk.rightWidth = (from - d).max(260).min(window.width * 0.45)
-                        },
-                        on_end: { act.saveLayout() },
-                    )
-                    Side() #[width: desk.rightWidth, shrink: 0]
-                }
+                when right && !swapped { OtherSide(first: false) }
+                when left && swapped { TreeSide(first: false) }
             }
             when desk.peek != "" {
-                Peek(at: desk.peek) #[grow: 1, align_self: stretch]
+                Peek(at: desk.peek, swapped: swapped) #[grow: 1, align_self: stretch]
             }
         }
-        StatusBar()
+        when prefs.statusBar {
+            StatusBar()
+        } else {
+            Box #[height: 10, shrink: 0] {}
+        }
+    }
+}
+
+// The project's side with the edge that resizes it, at the left of the sheet
+// when it is the `first`.
+View TreeSide(first: Bool) {
+    inject Desk as desk
+    inject Do as act
+
+    // The width it had when a drag of its edge began.
+    var from = 0.0
+
+    Row #[align_self: stretch, shrink: 0] {
+        when first { Tree() #[width: desk.leftWidth, align_self: stretch] }
+        Splitter(
+            on_start: { from = desk.leftWidth },
+            on_move: {|d|
+                let wide = first ? from + d : from - d
+                desk.leftWidth = wide.max(180).min(window.width * 0.4)
+            },
+            on_end: { act.saveLayout() },
+        )
+        when !first { Tree() #[width: desk.leftWidth, align_self: stretch] }
+    }
+}
+
+// The same for the side of the attributes and the app that runs.
+View OtherSide(first: Bool) {
+    inject Desk as desk
+    inject Do as act
+
+    var from = 0.0
+
+    Row #[align_self: stretch, shrink: 0] {
+        when first { Side() #[width: desk.rightWidth, align_self: stretch] }
+        Splitter(
+            on_start: { from = desk.rightWidth },
+            on_move: {|d|
+                let wide = first ? from + d : from - d
+                desk.rightWidth = wide.max(260).min(window.width * 0.45)
+            },
+            on_end: { act.saveLayout() },
+        )
+        when !first { Side() #[width: desk.rightWidth, align_self: stretch] }
     }
 }
 
 // A side over the sheet, in a window too narrow for it to stand beside it. A
 // press outside puts it away.
-View Peek(at: Str) {
+View Peek(at: Str, swapped: Bool) {
     inject Theme as t
     inject Desk as desk
+
+    let left = (at == "left") != swapped
 
     Row #[
         grow: 1,
         align_self: stretch,
         p: (horizontal: 10),
-        justify: at == "left" ? start : end,
+        justify: left ? start : end,
         tap => desk.peek = "",
     ] {
         Column #[
@@ -123,7 +169,7 @@ View Peek(at: Str) {
             translate: (0, 0) with t.springSettle,
             tap => {},
         ] {
-            on enter { translate: (at == "left" ? -24 : 24, 0), opacity: 0.0 }
+            on enter { translate: (left ? -24 : 24, 0), opacity: 0.0 }
             when at == "left" {
                 Tree() #[grow: 1, basis: 0]
             } else {

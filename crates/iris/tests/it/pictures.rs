@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use byard_core::frame::Rect;
 use iris::Start;
-use iris::layout::{Layout, Settings, Shelf};
+use iris::layout::{Layout, Shelf};
+use iris::settings::Settings;
 
 use crate::common::{Glow, Sleeper, announce, inventory, run_dir, scratch};
 
@@ -55,12 +56,16 @@ fn show(scene: &Scene) -> (Glow, Option<Sleeper>) {
             },
         )
         .unwrap();
-    shelf
-        .save_settings(&Settings {
-            scheme: scene.scheme.to_string(),
-            density: if scene.compact { "compact" } else { "default" }.to_string(),
-            ..Settings::default()
-        })
+    let density = if scene.compact {
+        "compact"
+    } else {
+        "comfortable"
+    };
+    Settings::at(&data)
+        .set([
+            ("theme.mode", Some(scene.scheme)),
+            ("ui_density", Some(density)),
+        ])
         .unwrap();
     let app = scene.live.then(|| {
         let app = Sleeper::start();
@@ -160,7 +165,7 @@ fn the_parts_of_the_window_are_where_the_design_puts_them() {
     let (_, second) = glow.text_at("2", 112.0, 136.0);
     assert!((second - first - 23.0).abs() < 0.5, "{first} {second}");
     // The status line says where the caret is and what is wrong.
-    for item in ["products.byd", "1 warning", "Line 1"] {
+    for item in ["products.byd", "1 warning", "Line 1, column 1"] {
         glow.text_at(item, 690.0, 720.0);
     }
 }

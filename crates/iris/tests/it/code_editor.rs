@@ -62,7 +62,7 @@ fn open_linked(
 }
 
 /// Types `text` a letter at a time, as keys give it.
-fn type_keys(glow: &mut Glow, text: &str) {
+pub fn type_keys(glow: &mut Glow, text: &str) {
     for c in text.chars() {
         if c == '\n' {
             glow.press_key("enter");
@@ -74,7 +74,7 @@ fn type_keys(glow: &mut Glow, text: &str) {
 }
 
 /// Clicks in the code, on the text `label`, to give the editor the focus.
-fn click_on(glow: &mut Glow, label: &str) {
+pub fn click_on(glow: &mut Glow, label: &str) {
     let at = glow.place_of(label);
     glow.tap_at(at);
 }

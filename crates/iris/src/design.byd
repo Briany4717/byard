@@ -104,7 +104,7 @@ View DesignCanvas() {
     // are the keys a focused text field takes, so the element's menu does
     // those. A preview in use takes its own keys, so this waits while one is.
     let selection = () => board.live == "" && (board.inspected?.selected ?? false)
-    shortcut "mod+d" => {
+    shortcut "mod+d" #[keys: desk.prefs.keyDuplicate] => {
         if selection() {
             designer.duplicate(desk.root)
                 err e => { act.notify(e.message, "error") }

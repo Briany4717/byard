@@ -7,7 +7,6 @@ View Editor() {
     inject Theme as t
     inject Desk as desk
     inject Board as board
-    inject Iris as iris
     inject Designer as designer
     inject Metrics as m
     inject Do as act
@@ -18,6 +17,7 @@ View Editor() {
     var tabMenu = false
 
     // The tabs slide under their strip, which keeps the open one in sight.
+    let prefs = desk.prefs
     var strip: Float = 0.0
     var slid: Float = 0.0
     var tabWidths: Map<Str, Float> = [:]
@@ -62,30 +62,42 @@ View Editor() {
             on measure => { width = it.w }
 
             Row #[height: m.tabs, p: (horizontal: 8), gap: 2, align: center, shrink: 0] {
-                ScrollView #[
-                    axis: horizontal,
-                    grow: 1,
-                    basis: 0,
-                    min_width: 0,
-                    height: m.tabs,
-                    offset: (slid, 0),
-                ] {
-                    on measure => { strip = it.w }
-                    Row #[
-                        gap: 2,
-                        align: center,
+                // With no tabs, the file in front is still named.
+                when !prefs.tabBar {
+                    Text(baseName(desk.active)) #[
+                        typo: t.uiStrong,
+                        color: t.ink,
+                        p: (horizontal: 8),
+                        grow: 1,
+                        max_lines: 1,
+                        overflow: ellipsis,
+                    ]
+                } else {
+                    ScrollView #[
+                        axis: horizontal,
+                        grow: 1,
+                        basis: 0,
+                        min_width: 0,
                         height: m.tabs,
-                        a11y_role: tab_list,
-                        a11y_label: "Open files",
+                        offset: (slid, 0),
                     ] {
-                        for id in desk.tabs key id {
-                            EditorTab(
-                                id: id,
-                                active: id == desk.active,
-                                on_open: { act.openFile(id) },
-                                on_close: { act.closeFile(id) },
-                                on_width: {|w| tabWidths[id] = w },
-                            )
+                        on measure => { strip = it.w }
+                        Row #[
+                            gap: 2,
+                            align: center,
+                            height: m.tabs,
+                            a11y_role: tab_list,
+                            a11y_label: "Open files",
+                        ] {
+                            for id in desk.tabs key id {
+                                EditorTab(
+                                    id: id,
+                                    active: id == desk.active,
+                                    on_open: { act.openFile(id) },
+                                    on_close: { act.closeFile(id) },
+                                    on_width: {|w| tabWidths[id] = w },
+                                )
+                            }
                         }
                     }
                 }
@@ -204,16 +216,7 @@ View Editor() {
                         MenuLine()
                         MenuRow(label: "Close all tabs", name: "close", on_tap: {
                             tabMenu = false
-                            for id in desk.tabs {
-                                iris.closeDocument(desk.root, id)
-                            }
-                            desk.tabs = []
-                            desk.active = ""
-                            desk.docKey = ""
-                            desk.lineCount = 0
-                            desk.modified = []
-                            desk.outline = []
-                            act.saveLayout()
+                            act.closeAll()
                         })
                     }
                 }
@@ -254,7 +257,9 @@ View EditorTab(
     inject Theme as t
     inject Desk as desk
 
+    let prefs = desk.prefs
     let modified = desk.modified.contains(id)
+    let mark = worst(desk.problems, id, prefs.tabProblems)
 
     var hover = false
     Row #[
@@ -274,37 +279,81 @@ View EditorTab(
         tap => on_open(),
     ] as tab {
         on measure => on_width(it.w)
+        when prefs.tabCloseSide == "left" {
+            TabClose(id: id, lit: active || hover, hover: hover, on_tap: { on_close() })
+        }
+        when prefs.tabIcons {
+            Icon(name: rowIcon(kindOf(id)), color: active ? t.ink2 : t.ink3, size: 16)
+        }
+        // One that is only looked at is paler, since the next takes its tab.
         Text(baseName(id)) #[
             typo: active ? t.uiStrong : t.ui,
-            color: active ? t.ink : t.ink2,
+            color: desk.glance == id ? t.ink3 : (active ? t.ink : t.ink2),
             wrap: false,
         ] {
             on tab.hover { color: t.ink }
         }
+        when mark != "" {
+            Box #[
+                width: 7,
+                height: 7,
+                radius: 4,
+                shrink: 0,
+                bg: mark == "error" ? t.bad : t.care,
+                a11y_role: image,
+                a11y_label: "Has a problem",
+            ] {}
+        }
+        when prefs.tabCloseSide != "left" {
+            TabClose(id: id, lit: active || hover, hover: hover, on_tap: { on_close() })
+        }
+    }
+}
+
+// What closes a tab. While its file has changes it is a dot, until a hand is
+// over the tab.
+View TabClose(id: Str, lit: Bool, hover: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+
+    let shown = desk.prefs.tabClose
+    let modified = desk.modified.contains(id)
+
+    when shown != "hidden" || modified {
         Box #[
             a11y_role: button,
             a11y_label: "Close {baseName(id)}",
             width: 22,
             height: 22,
             radius: 7,
+            shrink: 0,
             align: center,
             justify: center,
             bg: t.over.alpha(0.0),
-            tap => on_close(),
+            tap => on_tap(),
         ] {
             on hover { bg: t.over.alpha(0.18) }
-            when modified && !hover {
+            when modified && (!hover || shown == "hidden") {
                 Box #[width: 7, height: 7, radius: 4, bg: t.ink3] {}
             } else {
                 VectorIcon(icon("close")) #[
                     size: 14,
-                    color: t.ink3.alpha((active || hover) ? 1.0 : 0.0),
+                    color: t.ink3.alpha((lit || shown == "always") ? 1.0 : 0.0),
                     a11y_hidden: true,
                 ]
             }
         }
     }
 }
+
+// The worst of the problems of file `id` that `shown` ("off", "errors" or
+// "all") lets be marked: "error", "warning" or "".
+fn worst(problems: List<Problem>, id: Str, shown: Str) -> Str =>
+    shown == "off"
+    ? ""
+    : (problems.any(p => p.file == id && p.severity == "error")
+            ? "error"
+            : (shown == "all" && problems.any(p => p.file == id) ? "warning" : ""))
 
 // The sheet with no file open: what to do next.
 View EmptyEditor() {
@@ -319,9 +368,9 @@ View EmptyEditor() {
             align: center,
         ]
         Row #[gap: 24, mt: 14] {
-            Hint(label: "Find", keys: keys(desk.apple, "K"))
-            Hint(label: "Recent locations", keys: shiftKeys(desk.apple, "E"))
-            Hint(label: "Open a folder", keys: keys(desk.apple, "O"))
+            Hint(label: "Find", keys: desk.keys[desk.prefs.keySearch] ?? "")
+            Hint(label: "Recent locations", keys: desk.keys[desk.prefs.keyRecent] ?? "")
+            Hint(label: "Open a folder", keys: desk.keys[desk.prefs.keyOpen] ?? "")
         }
     }
 }

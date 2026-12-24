@@ -94,18 +94,19 @@ fn saving_an_already_analysed_edit_clears_the_tab_and_the_preview_buffer() {
         .unwrap();
     let key = Arc::from(opened.key);
     let doc = buffers.documents().get(&key).unwrap();
-    let info = buffers.info();
+    let mut info = buffers.info();
     let (sent, heard) = std::sync::mpsc::channel();
     let _listener = buffers.listen(Arc::new(move |_, text| sent.send(text.is_some()).unwrap()));
     doc.update(|b| b.edit(&[(Pos::default(), Pos::default(), "// edit\n")], None));
     settle(&buffers.shared, &key);
-    assert!(info.borrow().modified);
+    let edited = info.try_recv().unwrap();
+    assert!(edited.modified);
     assert!(heard.try_recv().unwrap());
-    let version = info.borrow().version;
     assert!(buffers.save(&key).unwrap());
     settle(&buffers.shared, &key);
-    assert_eq!(info.borrow().version, version);
-    assert!(!info.borrow().modified);
+    let saved = info.try_recv().unwrap();
+    assert_eq!(saved.version, edited.version);
+    assert!(!saved.modified);
     assert!(!heard.try_recv().unwrap());
 }
 
@@ -113,7 +114,7 @@ fn saving_an_already_analysed_edit_clears_the_tab_and_the_preview_buffer() {
 fn a_change_is_read_again_once_typing_pauses() {
     let root = project("settle");
     let buffers = Buffers::new(None);
-    let info = buffers.info();
+    let mut info = buffers.info();
     let heard = Arc::new(Mutex::new(Vec::<Option<usize>>::new()));
     let _listening = buffers.listen({
         let heard = Arc::clone(&heard);
@@ -129,10 +130,8 @@ fn a_change_is_read_again_once_typing_pauses() {
         let end = b.text().end();
         b.edit(&[(end, end, "\npreview \"two\" {\n    Main()\n}\n")], None)
     });
-    until("the change is read", || {
-        info.has_changed().unwrap_or(false) && info.borrow().previews.len() == 2
-    });
-    assert_eq!(info.borrow().key, opened.key);
+    let read = info.blocking_recv().unwrap();
+    assert_eq!((read.previews.len(), &read.key), (2, &opened.key));
     until("the listener hears", || !heard.lock().unwrap().is_empty());
     // The semantic colours were given: `Main` in the preview is a class.
     let mut runs = Vec::new();

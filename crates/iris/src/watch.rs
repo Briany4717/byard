@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -21,8 +21,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::buffers::{Buffers, Followed};
 use crate::controller::{branch, describe, git_folder};
+use crate::settings::{self, Settings, SettingsNow};
 use crate::themes::{Themes, Wardrobe, is_theme};
-use crate::tree::{self, TreeRow};
+use crate::tree::{self, Listed, TreeRow};
 
 /// How long a folder is quiet before what changed in it is read: a file is
 /// written in several steps, and a checkout writes many.
@@ -46,8 +47,13 @@ pub struct Changed {
     pub kept: Vec<String>,
 }
 
-/// The changes of the project at `root`, whose open files are in `buffers`.
-pub fn changes(root: PathBuf, buffers: Arc<Buffers>) -> impl byard::Stream<Item = Changed> {
+/// The changes of the project at `root`, whose open files are in `buffers`, and
+/// which is listed as `settings` say.
+pub fn changes(
+    root: PathBuf,
+    buffers: Weak<Buffers>,
+    settings: Arc<Settings>,
+) -> impl byard::Stream<Item = Changed> {
     byard::feed(move |tx| async move {
         let (heard, mut events) = unbounded_channel();
         let watcher = notify::recommended_watcher(move |event| {
@@ -64,19 +70,39 @@ pub fn changes(root: PathBuf, buffers: Arc<Buffers>) -> impl byard::Stream<Item 
         };
         // Watched before it is read, so what changes in between is seen.
         watch.start(&root);
-        let (rows, _) = list(&root);
+        let mut chosen = settings.changes();
+        let (rows, _) = list(&root, &settings);
         watch.follow(&root, &rows);
         let mut seen = digest(&rows);
         let mut on = branch(&root);
-        while let Some(paths) = gathered(&mut events).await {
+        loop {
+            let paths = tokio::select! {
+                paths = events.recv() => gathered(paths, &mut events).await,
+                Ok(()) = chosen.changed() => Some(HashSet::new()),
+            };
+            let Some(paths) = paths else {
+                return;
+            };
             let mut changed = Changed::default();
-            for path in &paths {
-                read(&root, path, &buffers, &mut changed);
+            {
+                // Held no longer than it is read, so they end with the program.
+                let Some(buffers) = buffers.upgrade() else {
+                    return;
+                };
+                for path in &paths {
+                    read(&root, path, &buffers, &mut changed);
+                }
             }
-            let (rows, truncated) = list(&root);
+            let (rows, truncated) = list(&root, &settings);
             let now = digest(&rows);
             changed.listed = now != seen;
             changed.branch = branch(&root);
+            // The folder of its settings may be new, and is not there to be
+            // watched before.
+            let own = settings.project_folder();
+            if own.is_some_and(|own| paths.iter().any(|path| path.starts_with(&own))) {
+                settings.look_again();
+            }
             if changed.listed {
                 watch.follow(&root, &rows);
                 (changed.rows, changed.truncated, seen) = (rows, truncated, now);
@@ -86,6 +112,65 @@ pub fn changes(root: PathBuf, buffers: Arc<Buffers>) -> impl byard::Stream<Item 
             on.clone_from(&changed.branch);
             if tx.send(changed).await.is_err() {
                 return;
+            }
+        }
+    })
+}
+
+/// The settings in effect, now and each time they are others. A file of theirs
+/// that something else wrote is read again, and the documents of `buffers` are
+/// typed in as they say.
+pub fn settings(
+    settings: Arc<Settings>,
+    wardrobe: Arc<Wardrobe>,
+    buffers: Weak<Buffers>,
+) -> impl byard::Stream<Item = SettingsNow> {
+    byard::feed(move |tx| async move {
+        let mut changes = settings.changes();
+        let (heard, mut events) = unbounded_channel();
+        let watcher = notify::recommended_watcher(move |event| {
+            if let Some(mut paths) = written(event) {
+                paths.retain(|p| p.file_name().is_some_and(|n| n == settings::FILE));
+                if !paths.is_empty() {
+                    let _ = heard.send(paths);
+                }
+            }
+        });
+        // Without a watch they are the ones Iris itself changes.
+        let mut watcher = watcher.ok();
+        let mut look_in = |folder: &Path| {
+            let watcher = watcher.as_mut();
+            watcher.is_some_and(|w| w.watch(folder, RecursiveMode::NonRecursive).is_ok())
+        };
+        if let Some(folder) = settings.file().parent() {
+            let _ = std::fs::create_dir_all(folder);
+            look_in(folder);
+        }
+        let mut looked_in: Option<PathBuf> = None;
+        let mut told: Option<SettingsNow> = None;
+        loop {
+            let project = settings.project_folder();
+            if project != looked_in {
+                looked_in = project.filter(|folder| look_in(folder));
+            }
+            let now = SettingsNow::of(&settings, &wardrobe);
+            if told.as_ref() != Some(&now) {
+                if let Some(buffers) = buffers.upgrade() {
+                    buffers.follow_settings();
+                }
+                if tx.send(SettingsNow::clone(&now)).await.is_err() {
+                    return;
+                }
+                told = Some(now);
+            }
+            tokio::select! {
+                paths = events.recv() => {
+                    if gathered(paths, &mut events).await.is_none() {
+                        return;
+                    }
+                    settings.read();
+                }
+                Ok(()) = changes.changed() => {}
             }
         }
     })
@@ -114,7 +199,11 @@ pub fn themes(wardrobe: Arc<Wardrobe>) -> impl byard::Stream<Item = Themes> {
         });
         loop {
             // Read once what was written is there, and told whole.
-            if tx.send(wardrobe.all()).await.is_err() || gathered(&mut events).await.is_none() {
+            if tx.send(wardrobe.all()).await.is_err() {
+                return;
+            }
+            let first = events.recv().await;
+            if gathered(first, &mut events).await.is_none() {
                 return;
             }
         }
@@ -180,10 +269,13 @@ fn written(event: notify::Result<notify::Event>) -> Option<Vec<PathBuf>> {
     (!paths.is_empty()).then_some(paths)
 }
 
-/// The paths heard of until there was a pause, or `None` once there is nobody
-/// to hear of more.
-async fn gathered(events: &mut UnboundedReceiver<Vec<PathBuf>>) -> Option<HashSet<PathBuf>> {
-    let mut paths: HashSet<PathBuf> = events.recv().await?.into_iter().collect();
+/// The paths `first` heard of and those after it until there was a pause, or
+/// `None` once there is nobody to hear of more.
+async fn gathered(
+    first: Option<Vec<PathBuf>>,
+    events: &mut UnboundedReceiver<Vec<PathBuf>>,
+) -> Option<HashSet<PathBuf>> {
+    let mut paths: HashSet<PathBuf> = first?.into_iter().collect();
     while let Ok(Some(more)) = tokio::time::timeout(SETTLE, events.recv()).await {
         paths.extend(more);
     }
@@ -206,10 +298,10 @@ fn read(root: &Path, path: &Path, buffers: &Buffers, changed: &mut Changed) {
     }
 }
 
-fn list(root: &Path) -> (Vec<TreeRow>, bool) {
+fn list(root: &Path, settings: &Settings) -> (Vec<TreeRow>, bool) {
     let (root, name, entry, _) = describe(root);
     let entry = entry.as_deref().and_then(|e| e.strip_prefix(&root).ok());
-    tree::walk(&root, &name, entry).unwrap_or_default()
+    tree::walk(&root, &name, entry, &Listed::of(&settings.prefs())).unwrap_or_default()
 }
 
 fn digest(rows: &[TreeRow]) -> u64 {

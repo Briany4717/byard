@@ -28,12 +28,9 @@ fn a_layout_comes_back_as_it_was_kept() {
         device_frame: false,
     };
     shelf.save_layout(root, &layout).unwrap();
-    assert_eq!(shelf.layout(root), layout);
+    assert_eq!(shelf.layout(root), Some(layout));
     // Another project keeps its own.
-    assert_eq!(
-        shelf.layout(Path::new("/home/ana/other")),
-        Layout::default()
-    );
+    assert_eq!(shelf.layout(Path::new("/home/ana/other")), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -76,14 +73,14 @@ fn a_damaged_layout_falls_back_field_by_field() {
 }
 
 #[test]
-fn a_layout_file_that_is_not_json_is_the_default() {
+fn a_layout_file_that_is_not_json_is_none() {
     let dir = scratch("garbage");
     let shelf = Shelf::at(&dir);
     let root = Path::new("/p");
     let file = shelf.layout_file(root);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "{ not json").unwrap();
-    assert_eq!(shelf.layout(root), Layout::default());
+    assert_eq!(shelf.layout(root), None);
     // Saving over it repairs it, and leaves no temporary file behind.
     shelf.save_layout(root, &Layout::default()).unwrap();
     assert!(
@@ -93,30 +90,6 @@ fn a_layout_file_that_is_not_json_is_the_default() {
     );
     let leftovers = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
     assert_eq!(leftovers, 1);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn settings_are_kept_and_unknown_values_fall_back() {
-    let dir = scratch("settings");
-    let shelf = Shelf::at(&dir);
-    assert_eq!(shelf.settings(), Settings::default());
-    let settings = Settings {
-        scheme: "light".to_string(),
-        theme_light: "Iris Paper".to_string(),
-        theme_dark: "Nord".to_string(),
-        density: "compact".to_string(),
-        code_size: 17,
-        editor_command: "code --goto {file}:{line}:{column}".to_string(),
-    };
-    shelf.save_settings(&settings).unwrap();
-    assert_eq!(shelf.settings(), settings);
-    std::fs::write(
-        dir.join("settings.json"),
-        r#"{"scheme": "sepia", "density": 3, "code_size": 90}"#,
-    )
-    .unwrap();
-    assert_eq!(shelf.settings(), Settings::default());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -137,15 +110,6 @@ fn recent_projects_are_newest_first_without_repeats_and_without_lost_folders() {
     shelf.forget(&a.to_string_lossy()).unwrap();
     let names: Vec<String> = shelf.recent().into_iter().map(|r| r.name).collect();
     assert_eq!(names, ["b"]);
-    // Remembering a project keeps the settings.
-    let settings = Settings {
-        scheme: "light".to_string(),
-        ..Settings::default()
-    };
-    shelf.save_settings(&settings).unwrap();
-    shelf.remember("a", &a).unwrap();
-    assert_eq!(shelf.settings().scheme, "light");
-    assert_eq!(shelf.recent().len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "e125838e7ece8dcda3115bc866fc2888",
+  "digest": "f77aa0b70c5447f154dc874cf2b9751e",
   "needs": [],
   "types": {
     "Launch": {
@@ -11,21 +11,179 @@
         "attach": "Int",
         "version": "Str",
         "protocol": "Str",
-        "settings": "Settings",
-        "worn": "Worn",
+        "now": "SettingsNow",
         "recent": "List<Recent>",
         "apple": "Bool",
         "framed": "Bool"
       }
     },
-    "Settings": {
+    "SettingsNow": {
       "record": {
-        "scheme": "Str",
+        "prefs": "Prefs",
+        "languages": "Map<Str, Prefs>",
+        "worn": "Worn",
+        "keys": "Map<Str, Str>",
+        "problems": "List<Str>"
+      }
+    },
+    "Prefs": {
+      "record": {
+        "themeMode": "Str",
         "themeLight": "Str",
         "themeDark": "Str",
         "density": "Str",
+        "hideMouse": "Str",
+        "windowTitle": "Str",
+        "titleSeparator": "Str",
+        "codeFont": "Str",
         "codeSize": "Int",
-        "editorCommand": "Str"
+        "codeWeight": "Int",
+        "lineHeight": "Float",
+        "cursorBlink": "Bool",
+        "cursorShape": "Str",
+        "cursorGlides": "Bool",
+        "lineNumbers": "Bool",
+        "relativeNumbers": "Str",
+        "numberDigits": "Int",
+        "runnables": "Bool",
+        "currentLine": "Str",
+        "stickyScroll": "Bool",
+        "indentGuides": "Bool",
+        "guideWidth": "Int",
+        "guideActiveWidth": "Int",
+        "guideColoring": "Str",
+        "whitespaces": "Str",
+        "spaceMark": "Str",
+        "tabMark": "Str",
+        "showRulers": "Bool",
+        "rulers": "List<Str>",
+        "colorizeBrackets": "Bool",
+        "minimap": "Str",
+        "minimapColumns": "Int",
+        "selectionHighlight": "Bool",
+        "roundedSelection": "Bool",
+        "dragSelection": "Bool",
+        "scrollBeyond": "Str",
+        "scrollMarginY": "Int",
+        "scrollMarginX": "Int",
+        "scrollSpeed": "Float",
+        "fastScroll": "Float",
+        "wheelZoom": "Bool",
+        "scrollbar": "Str",
+        "scrollbarFound": "Bool",
+        "scrollbarProblems": "Str",
+        "scrollbarCaret": "Bool",
+        "softWrap": "Str",
+        "softWrapIndent": "Str",
+        "lineLength": "Int",
+        "tabSize": "Int",
+        "hardTabs": "Bool",
+        "detectIndentation": "Bool",
+        "autoIndent": "Str",
+        "indentPaste": "Bool",
+        "autoclose": "Bool",
+        "surround": "Bool",
+        "stepOver": "Bool",
+        "extendComment": "Bool",
+        "completeTyping": "Bool",
+        "completionWords": "Str",
+        "completionWordsMin": "Int",
+        "completionDocs": "Bool",
+        "languageServer": "Bool",
+        "hover": "Bool",
+        "hoverDelay": "Int",
+        "signatureHelp": "Bool",
+        "diagnosticsFrom": "Str",
+        "diagnosticsInline": "Bool",
+        "searchCase": "Bool",
+        "searchWords": "Bool",
+        "searchRegex": "Bool",
+        "searchSmartcase": "Bool",
+        "searchTyping": "Bool",
+        "searchWrap": "Bool",
+        "searchCenter": "Bool",
+        "searchSeed": "Str",
+        "autosave": "Str",
+        "autosaveDelay": "Int",
+        "formatOnSave": "Str",
+        "trimOnSave": "Bool",
+        "finalNewline": "Bool",
+        "lineEnding": "Str",
+        "restoreOnStartup": "Str",
+        "restoreUnsaved": "Bool",
+        "confirmQuit": "Bool",
+        "closeDeleted": "Bool",
+        "editorCommand": "Str",
+        "scanExclusions": "List<Str>",
+        "readOnlyFiles": "List<Str>",
+        "tabBar": "Bool",
+        "tabCloseSide": "Str",
+        "tabClose": "Str",
+        "tabIcons": "Bool",
+        "tabProblems": "Str",
+        "tabAfterClose": "Str",
+        "maxTabs": "Int",
+        "previewTabs": "Bool",
+        "projectSide": "Str",
+        "projectWidth": "Int",
+        "projectOpen": "Bool",
+        "projectIcons": "Bool",
+        "projectIndent": "Int",
+        "projectReveal": "Bool",
+        "projectFold": "Bool",
+        "projectBold": "Bool",
+        "projectProblems": "Str",
+        "projectGuides": "Str",
+        "projectSort": "Str",
+        "projectHideRoot": "Bool",
+        "projectHideHidden": "Bool",
+        "statusBar": "Bool",
+        "statusLanguage": "Bool",
+        "statusPosition": "Bool",
+        "statusEndings": "Bool",
+        "statusFile": "Bool",
+        "lineIndicator": "Str",
+        "keySearch": "Str",
+        "keyFiles": "Str",
+        "keyActions": "Str",
+        "keyRecent": "Str",
+        "keyOpen": "Str",
+        "keySettings": "Str",
+        "keyThemes": "Str",
+        "keyRun": "Str",
+        "keyStop": "Str",
+        "keyCheck": "Str",
+        "keyProject": "Str",
+        "keyProblems": "Str",
+        "keyReveal": "Str",
+        "keyLive": "Str",
+        "keyAttributes": "Str",
+        "keyDesign": "Str",
+        "keySplit": "Str",
+        "keyCode": "Str",
+        "keySave": "Str",
+        "keySaveAll": "Str",
+        "keyClose": "Str",
+        "keyReopen": "Str",
+        "keyNextTab": "Str",
+        "keyPreviousTab": "Str",
+        "keyBack": "Str",
+        "keyForward": "Str",
+        "keyEditor": "Str",
+        "keyFind": "Str",
+        "keyReplace": "Str",
+        "keyNext": "Str",
+        "keyPrevious": "Str",
+        "keyLine": "Str",
+        "keyComplete": "Str",
+        "keyDefinition": "Str",
+        "keyParameters": "Str",
+        "keyNextProblem": "Str",
+        "keyPreviousProblem": "Str",
+        "keyReformat": "Str",
+        "keyLarger": "Str",
+        "keySmaller": "Str",
+        "keyDuplicate": "Str"
       }
     },
     "Worn": {
@@ -41,7 +199,8 @@
         "rows": "List<TreeRow>",
         "truncated": "Bool",
         "problem": "Str",
-        "layout": "Layout"
+        "layout": "Layout",
+        "unsaved": "List<Str>"
       }
     },
     "TreeRow": {
@@ -124,6 +283,27 @@
         "expandable": "Bool"
       }
     },
+    "SettingRow": {
+      "record": {
+        "key": "Str",
+        "kind": "Str",
+        "section": "Str",
+        "group": "Str",
+        "title": "Str",
+        "says": "Str",
+        "value": "Str",
+        "usual": "Str",
+        "words": "List<Str>",
+        "names": "List<Str>",
+        "least": "Float",
+        "most": "Float",
+        "step": "Float",
+        "example": "Str",
+        "from": "Str",
+        "clash": "Str"
+      }
+    },
+    "Choice": { "record": { "key": "Str", "value": "Str" } },
     "Themes": { "record": { "looks": "List<Look>", "problems": "List<Str>" } },
     "Look": {
       "record": {
@@ -147,11 +327,12 @@
         "lineEnding": "Str",
         "encoding": "Str",
         "indent": "Str",
-        "language": "Str"
+        "language": "Str",
+        "readOnly": "Bool"
       }
     },
     "PreviewMark": { "record": { "line": "Int", "name": "Str" } },
-    "Matches": { "record": { "count": "Int", "current": "Int" } },
+    "Matches": { "record": { "count": "Int", "current": "Int", "problem": "Str" } },
     "Completions": { "record": { "items": "List<Completion>" } },
     "Completion": {
       "record": { "label": "Str", "detail": "Str", "kind": "Str", "insert": "Str" }
@@ -369,10 +550,35 @@
       "err": "Failure",
       "mode": "complete"
     },
-    "saveSettings": {
-      "doc": "Keeps the user's settings.",
-      "params": [{ "name": "settings", "type": "Settings" }],
-      "ok": null,
+    "settings": {
+      "doc": "The settings in effect, now and each time they are others: chosen in Iris, or written in one of their files.",
+      "params": [],
+      "each": "SettingsNow"
+    },
+    "settingRows": {
+      "doc": "Every setting there is, with what it is now.",
+      "params": [],
+      "ok": "List<SettingRow>",
+      "mode": "read"
+    },
+    "chooseSettings": {
+      "doc": "Writes each of `chosen` in the user's file, and gives the settings that are in effect then.",
+      "params": [{ "name": "chosen", "type": "List<Choice>" }],
+      "ok": "SettingsNow",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "resetSetting": {
+      "doc": "Takes the setting `key` out of the user's file, so it is what it is when nobody says otherwise.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "SettingsNow",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "openSettings": {
+      "doc": "Opens the user's file of settings in their editor, or writes the one of the project at `root` when there is one open, for Iris to open. Gives where it is: in the project, as its id.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": "Str",
       "err": "Failure",
       "mode": "complete"
     },
@@ -432,7 +638,8 @@
         { "name": "key", "type": "Str" },
         { "name": "query", "type": "Str" },
         { "name": "case", "type": "Bool" },
-        { "name": "words", "type": "Bool" }
+        { "name": "words", "type": "Bool" },
+        { "name": "regex", "type": "Bool" }
       ],
       "ok": "Matches"
     },
@@ -448,7 +655,8 @@
         { "name": "query", "type": "Str" },
         { "name": "with", "type": "Str" },
         { "name": "case", "type": "Bool" },
-        { "name": "words", "type": "Bool" }
+        { "name": "words", "type": "Bool" },
+        { "name": "regex", "type": "Bool" }
       ],
       "ok": "Matches",
       "mode": "complete"
@@ -460,7 +668,8 @@
         { "name": "query", "type": "Str" },
         { "name": "with", "type": "Str" },
         { "name": "case", "type": "Bool" },
-        { "name": "words", "type": "Bool" }
+        { "name": "words", "type": "Bool" },
+        { "name": "regex", "type": "Bool" }
       ],
       "ok": "Int",
       "mode": "complete"
@@ -561,8 +770,14 @@
       "err": "Failure",
       "mode": "complete"
     },
-    "closeDocuments": {
-      "doc": "Closes every document of the project at `root`, those modified saved.",
+    "keepUnsaved": {
+      "doc": "Keeps the text of what is not saved for the next run, as the window is about to go.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "closeProject": {
+      "doc": "Closes the project at `root`: its documents, those modified saved, and its settings.",
       "params": [{ "name": "root", "type": "Str" }],
       "ok": null,
       "err": "Failure",

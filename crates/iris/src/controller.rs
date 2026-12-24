@@ -8,15 +8,16 @@ use crate::buffers::{Buffers, DocInfo};
 use crate::editor::{CommandEditor, Editor};
 use crate::editor_link::view::LinkView;
 use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
-use crate::layout::{Layout, Recent, Settings, Shelf};
+use crate::layout::{Layout, Recent, Shelf};
 use crate::live::{Live, Sessions};
 use crate::problems::{self, Problem};
 use crate::programs;
 use crate::running::{AppSource, DiscoverySource, Listing};
 use crate::runs::{Ended, Runs};
+use crate::settings::{self, Choice, SettingRow, Settings, SettingsNow};
 use crate::source::{self, Source};
 use crate::themes::{Themes, Wardrobe, Worn};
-use crate::tree::{self, TreeRow};
+use crate::tree::{self, Listed, TreeRow};
 use crate::watch::Changed;
 
 /// Declares [`Failure`]: each case with the function that makes it, all of them
@@ -92,7 +93,7 @@ pub struct Copied {
 
 /// What Iris was started with, and what it needs before its first
 /// screen.
-#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+#[derive(Debug, Clone, PartialEq, byard::IntoHostValue)]
 pub struct Launch {
     /// The project to open, or the empty text for the start screen.
     pub project: String,
@@ -102,10 +103,8 @@ pub struct Launch {
     pub version: String,
     /// The inspect protocol it speaks, `1.0`.
     pub protocol: String,
-    /// The user's settings.
-    pub settings: Settings,
-    /// The colours of the themes they name.
-    pub worn: Worn,
+    /// The settings, and the themes they name.
+    pub now: SettingsNow,
     /// The projects opened before, newest first.
     pub recent: Vec<Recent>,
     /// Whether shortcuts are written as on a Mac.
@@ -134,6 +133,8 @@ pub struct Project {
     pub problem: String,
     /// How its window was arranged when it was last open.
     pub layout: Layout,
+    /// Its files with a text that was not saved then, open again with it.
+    pub unsaved: Vec<String>,
 }
 
 /// A run Iris started.
@@ -159,6 +160,7 @@ pub struct Start {
 /// What the controller was made with.
 struct Parts {
     shelf: Shelf,
+    settings: Arc<Settings>,
     wardrobe: Arc<Wardrobe>,
     apps: Arc<dyn AppSource>,
     /// The session with the attached app, which the calls that send to it
@@ -215,7 +217,8 @@ impl Iris {
         link: Option<Arc<EditorLink>>,
     ) -> Self {
         let data_dir: PathBuf = data_dir.into();
-        let command = CommandEditor::new(Shelf::at(&data_dir));
+        let settings = Arc::new(Settings::at(&data_dir));
+        let command = CommandEditor::new(Arc::clone(&settings));
         let sessions = Arc::new(Sessions::new());
         let (editor, following): (Arc<dyn Editor>, _) = match &link {
             Some(link) => {
@@ -228,7 +231,11 @@ impl Iris {
             }
             None => (Arc::new(command), None),
         };
-        let buffers = Arc::new(Buffers::new(link.as_ref().map(Arc::clone)));
+        let buffers = Buffers::keeping(
+            link.as_ref().map(Arc::clone),
+            Arc::clone(&settings),
+            Some(&data_dir),
+        );
         Self {
             parts: Arc::new(Parts {
                 editor,
@@ -239,10 +246,26 @@ impl Iris {
                 start,
                 link,
                 _following: following,
-                buffers,
+                buffers: Arc::new(buffers),
+                settings,
                 runs: Arc::new(Runs::default()),
             }),
         }
+    }
+
+    fn set<'a>(
+        &self,
+        chosen: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) -> Result<SettingsNow, Failure> {
+        let settings = &self.parts.settings;
+        settings.set(chosen).map_err(Failure::io)?;
+        Ok(SettingsNow::of(settings, &self.parts.wardrobe))
+    }
+
+    /// The settings, which the search of the project goes by too.
+    #[must_use]
+    pub fn settings_held(&self) -> Arc<Settings> {
+        Arc::clone(&self.parts.settings)
     }
 
     /// The files open in Code mode, whose documents the app shares with its
@@ -258,20 +281,22 @@ impl Iris {
     /// What Iris was started with, its settings and its recent projects.
     fn launch(&self) -> Launch {
         let p = &self.parts;
-        let settings = p.shelf.settings();
+        let now = SettingsNow::of(&p.settings, &p.wardrobe);
+        let recent = p.shelf.recent();
+        let project = p.start.project.as_deref();
+        let project = project.map(|path| path.to_string_lossy().into_owned());
+        // An app to attach to is what was asked for.
+        let last = now.prefs.restore_on_startup == "last_session" && p.start.attach.is_none();
+        let last = recent.first().filter(|_| last);
         Launch {
-            project: p
-                .start
-                .project
-                .as_deref()
-                .map(|path| path.to_string_lossy().into_owned())
+            project: project
+                .or_else(|| last.map(|recent| recent.path.as_str().to_string()))
                 .unwrap_or_default(),
             attach: p.start.attach.map_or(0, i64::from),
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol: byard_inspect_protocol::PROTOCOL.to_string(),
-            worn: p.wardrobe.worn(&settings.theme_light, &settings.theme_dark),
-            settings,
-            recent: p.shelf.recent(),
+            now,
+            recent,
             apple: cfg!(target_os = "macos"),
             framed: cfg!(target_os = "linux"),
         }
@@ -291,7 +316,9 @@ impl Iris {
             .as_deref()
             .and_then(|e| e.strip_prefix(&root).ok())
             .map(Path::to_path_buf);
-        let (rows, truncated) = tree::walk(&root, &name, entry_rel.as_deref())
+        self.parts.settings.open_project(Some(&root));
+        let prefs = self.parts.settings.prefs();
+        let (rows, truncated) = tree::walk(&root, &name, entry_rel.as_deref(), &Listed::of(&prefs))
             .map_err(|e| Failure::not_found(e.to_string()))?;
         // A project that cannot be added to the recent list still opens.
         let _ = self.parts.shelf.remember(&name, &root);
@@ -306,8 +333,10 @@ impl Iris {
                     .join("/")
             })
             .unwrap_or_default();
+        let layout = self.parts.shelf.layout(&root);
         Ok(Project {
-            layout: self.parts.shelf.layout(&root),
+            layout: layout.unwrap_or_else(|| Layout::first(&prefs)),
+            unsaved: self.parts.buffers.restore(&root.to_string_lossy()),
             branch: branch(&root),
             name,
             root: root.to_string_lossy().into_owned(),
@@ -342,14 +371,61 @@ impl Iris {
             .map_err(|e| Failure::io(format!("cannot keep the layout: {e}")))
     }
 
-    /// Keeps the user's settings.
+    /// The settings in effect, now and each time they are others: chosen in
+    /// Iris, or written in one of their files.
+    fn settings(&self) -> impl byard::Stream<Item = SettingsNow> {
+        let p = &self.parts;
+        crate::watch::settings(
+            Arc::clone(&p.settings),
+            Arc::clone(&p.wardrobe),
+            Arc::downgrade(&p.buffers),
+        )
+    }
+
+    /// Every setting there is, with what it is now.
+    #[byard(read)]
+    fn setting_rows(&self) -> Vec<SettingRow> {
+        self.parts.settings.rows()
+    }
+
+    /// Writes each of `chosen` in the user's file, and gives the settings that
+    /// are in effect then.
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
-    fn save_settings(&self, settings: Settings) -> Result<(), Failure> {
-        self.parts
-            .shelf
-            .save_settings(&settings)
-            .map_err(|e| Failure::io(format!("cannot keep the settings: {e}")))
+    fn choose_settings(&self, chosen: Vec<Choice>) -> Result<SettingsNow, Failure> {
+        let chosen = chosen.iter();
+        self.set(chosen.map(|c| (c.key.as_str(), Some(c.value.as_str()))))
+    }
+
+    /// Takes the setting `key` out of the user's file, so it is what it is when
+    /// nobody says otherwise.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn reset_setting(&self, key: String) -> Result<SettingsNow, Failure> {
+        self.set([(key.as_str(), None)])
+    }
+
+    /// Opens the user's file of settings in their editor, or writes the one of
+    /// the project at `root` when there is one open, for Iris to open. Gives
+    /// where it is: in the project, as its id.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn open_settings(&self, root: String) -> Result<String, Failure> {
+        let project = Path::new(&root);
+        let file = if root.is_empty() {
+            self.parts.settings.file().to_path_buf()
+        } else {
+            settings::of_project(project)
+        };
+        settings::write_first(&file)
+            .map_err(|e| Failure::io(format!("cannot write {}: {e}", file.display())))?;
+        if !root.is_empty() {
+            let id = file.strip_prefix(project).unwrap_or(&file);
+            return Ok(tree::slashed(id));
+        }
+        let editor = &self.parts.editor;
+        editor.reveal(&file, 1, 1).map_err(Failure::editor)?;
+        Ok(tree::home_relative(&file))
     }
 
     /// The colours of the themes named `light` and `dark`, one for each
@@ -414,8 +490,14 @@ impl Iris {
     fn document_info(&self) -> impl byard::Stream<Item = DocInfo> {
         let mut info = self.parts.buffers.info();
         byard::feed(move |tx| async move {
-            while info.changed().await.is_ok() {
-                let now = DocInfo::clone(&info.borrow_and_update());
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                let now = match info.recv().await {
+                    Ok(now) => Arc::unwrap_or_clone(now),
+                    // The latest ones are there still.
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return,
+                };
                 if tx.send(now).await.is_err() {
                     return;
                 }
@@ -438,11 +520,13 @@ impl Iris {
         query: String,
         case: bool,
         words: bool,
+        regex: bool,
     ) -> crate::buffers::find::Matches {
         let query = crate::buffers::find::Query {
             text: &query,
             case,
             words,
+            regex,
         };
         self.parts.buffers.find(&key, query)
     }
@@ -463,11 +547,13 @@ impl Iris {
         with: String,
         case: bool,
         words: bool,
+        regex: bool,
     ) -> crate::buffers::find::Matches {
         let query = crate::buffers::find::Query {
             text: &query,
             case,
             words,
+            regex,
         };
         self.parts.buffers.replace(&key, query, &with)
     }
@@ -483,11 +569,13 @@ impl Iris {
         with: String,
         case: bool,
         words: bool,
+        regex: bool,
     ) -> i64 {
         let query = crate::buffers::find::Query {
             text: &query,
             case,
             words,
+            regex,
         };
         self.parts.buffers.replace_all(&key, query, &with)
     }
@@ -584,7 +672,12 @@ impl Iris {
 
     /// What changes in the project at `root` behind Iris.
     fn project_changes(&self, root: String) -> impl byard::Stream<Item = Changed> {
-        crate::watch::changes(PathBuf::from(root), Arc::clone(&self.parts.buffers))
+        let p = &self.parts;
+        crate::watch::changes(
+            PathBuf::from(root),
+            Arc::downgrade(&p.buffers),
+            Arc::clone(&p.settings),
+        )
     }
 
     /// Writes every modified document of the project at `root`, and gives
@@ -607,11 +700,21 @@ impl Iris {
         self.parts.buffers.close(&key)
     }
 
-    /// Closes every document of the project at `root`, those modified saved.
+    /// Keeps the text of what is not saved for the next run, as the window is
+    /// about to go.
+    #[byard(complete)]
+    fn keep_unsaved(&self) {
+        self.parts.buffers.keep();
+    }
+
+    /// Closes the project at `root`: its documents, those modified saved, and
+    /// its settings.
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
-    fn close_documents(&self, root: String) -> Result<(), Failure> {
-        self.parts.buffers.close_all(&root)
+    fn close_project(&self, root: String) -> Result<(), Failure> {
+        self.parts.buffers.close_all(&root)?;
+        self.parts.settings.open_project(None);
+        Ok(())
     }
 
     /// The running apps, now and each time they change.

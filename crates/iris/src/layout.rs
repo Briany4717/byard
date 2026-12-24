@@ -1,5 +1,5 @@
-//! What Iris keeps between runs: each project's layout, and the settings
-//! and recent projects of the user.
+//! What Iris keeps between runs besides the settings: each project's layout and
+//! the projects opened before.
 //!
 //! Both are JSON files under the app's data directory, written to a
 //! temporary name and renamed so a crash never leaves half of one. A file
@@ -10,6 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+
+use crate::settings::Prefs;
 
 /// How many recent projects are kept.
 pub const MAX_RECENT: usize = 12;
@@ -81,6 +83,17 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// How a project that was never open is laid out, as `prefs` say.
+    #[must_use]
+    pub fn first(prefs: &Prefs) -> Self {
+        let width = f64::from(i32::try_from(prefs.project_width).unwrap_or(248));
+        Self {
+            left_width: width,
+            left_open: prefs.project_open,
+            ..Self::default()
+        }
+    }
+
     /// The layout as its file holds it.
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -144,43 +157,7 @@ pub struct Recent {
     pub shown: String,
 }
 
-/// The user's settings.
-#[derive(Debug, Clone, PartialEq, Eq, byard::FromHostValue, byard::IntoHostValue)]
-pub struct Settings {
-    /// `dark`, `light` or `system`, for the one the system asks for.
-    pub scheme: String,
-    /// The theme worn in the light scheme, by name.
-    #[host(rename = "themeLight")]
-    pub theme_light: String,
-    /// The one worn in the dark scheme.
-    #[host(rename = "themeDark")]
-    pub theme_dark: String,
-    /// `default` or `compact`: how much room the bar, the heads of the panels
-    /// and the rows take.
-    pub density: String,
-    /// How large the code is, in pixels: 13, 14, 15 or 17.
-    #[host(rename = "codeSize")]
-    pub code_size: i64,
-    /// The command "Open in editor" runs, with `{file}`, `{line}` and
-    /// `{column}` in it, or the empty text for the system's default.
-    #[host(rename = "editorCommand")]
-    pub editor_command: String,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            scheme: "system".to_string(),
-            theme_light: crate::themes::OWN.to_string(),
-            theme_dark: crate::themes::OWN.to_string(),
-            density: "default".to_string(),
-            code_size: 14,
-            editor_command: String::new(),
-        }
-    }
-}
-
-/// Where a project's layout and the user's settings live.
+/// Where the layouts and the recent projects live.
 #[derive(Debug, Clone)]
 pub struct Shelf {
     dir: PathBuf,
@@ -215,10 +192,10 @@ impl Shelf {
             .join(format!("{}-{seconds}.json", project_stem(root)))
     }
 
-    /// The layout kept for `root`, or the default.
+    /// The layout kept for `root`, or `None` for one that was never open.
     #[must_use]
-    pub fn layout(&self, root: &Path) -> Layout {
-        read_json(&self.layout_file(root)).map_or_else(Layout::default, |v| Layout::from_json(&v))
+    pub fn layout(&self, root: &Path) -> Option<Layout> {
+        read_json(&self.layout_file(root)).map(|v| Layout::from_json(&v))
     }
 
     /// Keeps `layout` for `root`.
@@ -230,78 +207,19 @@ impl Shelf {
         write_json(&self.layout_file(root), &layout.to_json())
     }
 
-    fn settings_file(&self) -> PathBuf {
-        self.dir.join("settings.json")
+    fn recent_file(&self) -> PathBuf {
+        self.dir.join("recent.json")
     }
 
-    /// The user's settings, or the defaults.
-    #[must_use]
-    pub fn settings(&self) -> Settings {
-        let d = Settings::default();
-        let Some(v) = read_json(&self.settings_file()) else {
-            return d;
-        };
-        let Some(o) = v.as_object() else {
-            return d;
-        };
-        let pick = |key: &str, allowed: &[&str], fallback: String| {
-            text(o, key)
-                .filter(|s| allowed.contains(&s.as_str()))
-                .unwrap_or(fallback)
-        };
-        Settings {
-            scheme: pick("scheme", &["dark", "light", "system"], d.scheme),
-            theme_light: text(o, "theme_light").unwrap_or(d.theme_light),
-            theme_dark: text(o, "theme_dark").unwrap_or(d.theme_dark),
-            density: pick("density", &["default", "compact"], d.density),
-            code_size: o
-                .get("code_size")
-                .and_then(Value::as_i64)
-                .filter(|size| [13, 14, 15, 17].contains(size))
-                .unwrap_or(d.code_size),
-            editor_command: text(o, "editor_command").unwrap_or(d.editor_command),
-        }
-    }
-
-    /// Keeps `settings`, with the recent projects as they are.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error, when the file cannot be written.
-    pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
-        let recent = self.recent_paths();
-        self.write_settings(settings, &recent)
-    }
-
-    fn write_settings(
-        &self,
-        settings: &Settings,
-        recent: &[(String, String)],
-    ) -> std::io::Result<()> {
-        let recent: Vec<Value> = recent
-            .iter()
-            .map(|(name, path)| json!({ "name": name, "path": path }))
-            .collect();
-        write_json(
-            &self.settings_file(),
-            &json!({
-                "scheme": settings.scheme,
-                "theme_light": settings.theme_light,
-                "theme_dark": settings.theme_dark,
-                "density": settings.density,
-                "code_size": settings.code_size,
-                "editor_command": settings.editor_command,
-                "recent": recent,
-            }),
-        )
+    fn write_recent(&self, recent: &[(String, String)]) -> std::io::Result<()> {
+        let recent = recent.iter();
+        let recent = recent.map(|(name, path)| json!({ "name": name, "path": path }));
+        write_json(&self.recent_file(), &recent.collect())
     }
 
     /// The recent projects, newest first, as `(name, path)`.
     fn recent_paths(&self) -> Vec<(String, String)> {
-        let Some(Value::Object(mut settings)) = read_json(&self.settings_file()) else {
-            return Vec::new();
-        };
-        let Some(Value::Array(recent)) = settings.remove("recent") else {
+        let Some(Value::Array(recent)) = read_json(&self.recent_file()) else {
             return Vec::new();
         };
         recent
@@ -344,7 +262,7 @@ impl Shelf {
         recent.retain(|(_, p)| *p != path);
         recent.insert(0, (name.to_string(), path));
         recent.truncate(MAX_RECENT);
-        self.write_settings(&self.settings(), &recent)
+        self.write_recent(&recent)
     }
 
     /// Takes the project at `path` off the recent projects.
@@ -355,7 +273,7 @@ impl Shelf {
     pub fn forget(&self, path: &str) -> std::io::Result<()> {
         let mut recent = self.recent_paths();
         recent.retain(|(_, p)| p != path);
-        self.write_settings(&self.settings(), &recent)
+        self.write_recent(&recent)
     }
 }
 
@@ -392,7 +310,7 @@ fn read_json(path: &Path) -> Option<Value> {
 
 /// Writes `value` to `path` whole: to a temporary name beside it, then
 /// renamed over it.
-fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
+pub(crate) fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -406,7 +324,7 @@ fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
 
 /// A project's folder name, made safe for a file name, and a hash of its
 /// whole path, so two folders of one name are told apart.
-fn project_stem(root: &Path) -> String {
+pub(crate) fn project_stem(root: &Path) -> String {
     let name: String = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -425,7 +343,7 @@ fn project_stem(root: &Path) -> String {
 
 /// The 64-bit FNV-1a hash of `bytes`: stable across runs and versions, which
 /// the standard library's hasher does not promise.
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
     })

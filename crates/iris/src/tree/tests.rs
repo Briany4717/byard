@@ -37,7 +37,7 @@ fn folders_come_before_files_and_names_sort_without_case() {
     s.file("A.md", "");
     s.file("src/main.byd", "View Main() {}\n");
     s.file("assets/x.png", "");
-    let (rows, cut) = walk(&s.0, "demo", None).unwrap();
+    let (rows, cut) = walk(&s.0, "demo", None, &Listed::default()).unwrap();
     assert!(!cut);
     assert_eq!(
         ids(&rows),
@@ -63,7 +63,13 @@ fn a_byd_file_holds_its_views_with_their_lines() {
         "src/parts.byd",
         "// parts\n\nView Card() {}\n\nView Tile(label: Str) {}\n",
     );
-    let (rows, _) = walk(&s.0, "demo", Some(Path::new("src/parts.byd"))).unwrap();
+    let (rows, _) = walk(
+        &s.0,
+        "demo",
+        Some(Path::new("src/parts.byd")),
+        &Listed::default(),
+    )
+    .unwrap();
     let file = rows.iter().find(|r| r.id == "src/parts.byd").unwrap();
     assert!(file.expandable);
     assert_eq!(file.kind, "byd");
@@ -83,7 +89,7 @@ fn a_byd_file_holds_its_views_with_their_lines() {
 fn a_file_that_does_not_parse_keeps_the_views_the_parser_recovered() {
     let s = Scratch::new("broken");
     s.file("a.byd", "View Good() {}\nView Bad( {\n");
-    let (rows, _) = walk(&s.0, "demo", None).unwrap();
+    let (rows, _) = walk(&s.0, "demo", None, &Listed::default()).unwrap();
     assert!(rows.iter().any(|r| r.id == "a.byd#Good"));
 }
 
@@ -94,7 +100,7 @@ fn build_output_and_version_control_are_left_out() {
     s.file(".git/HEAD", "");
     s.file("node_modules/a/b.js", "");
     s.file("src/main.byd", "");
-    let (rows, _) = walk(&s.0, "demo", None).unwrap();
+    let (rows, _) = walk(&s.0, "demo", None, &Listed::default()).unwrap();
     assert_eq!(ids(&rows), ["", "src", "src/main.byd"]);
 }
 
@@ -102,7 +108,7 @@ fn build_output_and_version_control_are_left_out() {
 fn an_empty_folder_cannot_be_expanded() {
     let s = Scratch::new("empty");
     std::fs::create_dir_all(s.0.join("empty")).unwrap();
-    let (rows, _) = walk(&s.0, "demo", None).unwrap();
+    let (rows, _) = walk(&s.0, "demo", None, &Listed::default()).unwrap();
     assert!(!rows[1].expandable);
 }
 
@@ -110,7 +116,7 @@ fn an_empty_folder_cannot_be_expanded() {
 fn a_path_that_is_not_a_folder_is_an_error() {
     let s = Scratch::new("notdir");
     s.file("only.txt", "");
-    let err = walk(&s.0.join("only.txt"), "demo", None).unwrap_err();
+    let err = walk(&s.0.join("only.txt"), "demo", None, &Listed::default()).unwrap_err();
     assert!(matches!(err, TreeError::NotAFolder { .. }));
     assert!(err.to_string().contains("only.txt"));
 }
@@ -140,8 +146,35 @@ fn a_link_to_a_folder_is_shown_and_not_followed() {
     let s = Scratch::new("link");
     s.file("src/main.byd", "");
     std::os::unix::fs::symlink(&s.0, s.0.join("loop")).unwrap();
-    let (rows, _) = walk(&s.0, "demo", None).unwrap();
+    let (rows, _) = walk(&s.0, "demo", None, &Listed::default()).unwrap();
     let link = rows.iter().find(|r| r.id == "loop").unwrap();
     assert!(!link.expandable);
     assert_eq!(rows.len(), 4);
+}
+
+#[test]
+fn the_settings_say_what_is_listed_and_how() {
+    let s = Scratch::new("listed");
+    for file in ["b.txt", ".env", "a/one/two/x.txt", "c/y.txt", "c/gen/z.txt"] {
+        s.file(file, "");
+    }
+    let names = |prefs: Prefs| {
+        let (rows, _) = walk(&s.0, "demo", None, &Listed::of(&prefs)).unwrap();
+        let names = rows.into_iter().skip(1).map(|r| r.name);
+        names.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(
+        names(Prefs::default()),
+        "a one two x.txt c gen z.txt y.txt .env b.txt"
+    );
+    assert_eq!(
+        names(Prefs {
+            project_hide_hidden: true,
+            project_fold: true,
+            project_sort: "files_first".to_string(),
+            scan_exclusions: vec!["**/gen".to_string()],
+            ..Prefs::default()
+        }),
+        "b.txt a/one/two x.txt c y.txt"
+    );
 }

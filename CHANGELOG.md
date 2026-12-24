@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Settings for Iris.** More than 150, under the names Zed gives them, in a panel that finds one by any word of it: the caret, the lines and the guides, indentation, pairs, completion, finding, saving by itself, the tabs, the panels and the keys of every action, which you press to choose. They are one `settings.json`, with comments if you want, and a project may have its own over yours, and a language its own over both. What you had not saved is there the next time, a regular expression finds and replaces, and a file can be one not to write.
 - **`chord(c) =>`** is told the keys that are pressed as a `shortcut` writes them, `"mod+shift+k"`, and keeps them from running one, for a field where a person chooses the keys of something.
 - **What a person chooses of a `CodeEditor` (RFC-0087).** The shape of the caret and how it moves, numbers counted from it, guides of the indentation, brackets coloured by depth, spaces drawn, lines at a column, long lines cut in rows, a small picture of the code, marks beside the scroll bar, how far and how fast it scrolls, and text dragged to another place. A document takes how it is typed in: what goes round a selection, how far in a new line begins, whether a comment goes on and whether what is pasted fits where it is put.
 - **`window.focused`** is whether a window of the program has the keyboard, for an app that saves when you go to another one or pales while it is behind.

@@ -71,7 +71,8 @@ pub(super) type Sent = (u64, Arc<String>);
 
 impl Shared {
     fn language(&self) -> Option<&Arc<EditorLink>> {
-        self.link.as_ref().filter(|l| l.status().language)
+        let wanted = self.settings.prefs().language_server;
+        self.link.as_ref().filter(|l| wanted && l.status().language)
     }
 
     /// Whether document `key` is byld, the one language the server speaks.
@@ -278,6 +279,23 @@ impl Buffers {
     /// that start with the word before the caret kept.
     #[must_use]
     pub fn completions(&self, key: &str) -> Vec<Completion> {
+        let mut kept = self.answered(key);
+        let language = crate::source::language_of(std::path::Path::new(key));
+        let prefs = self.shared.settings.prefs_of(language);
+        let words = match &*prefs.completion_words {
+            "enabled" => true,
+            "disabled" => false,
+            _ => kept.is_empty(),
+        };
+        if let Some(doc) = self.shared.docs.get(key).filter(|_| words) {
+            let least = usize::try_from(prefs.completion_words_min).unwrap_or(0);
+            doc.read(|b| add_words(b, least, &mut kept));
+        }
+        kept
+    }
+
+    /// The completions the language server has at the caret of document `key`.
+    fn answered(&self, key: &str) -> Vec<Completion> {
         let Some((_, text, position, sel)) = self.at_caret(key) else {
             return Vec::new();
         };
@@ -477,6 +495,33 @@ impl Buffers {
         });
         made
     }
+}
+
+/// Adds to `kept` the words of `b` that begin as the one before its caret does,
+/// those of `least` letters and more, once that many are typed.
+fn add_words(b: &Buffer, least: usize, kept: &mut Vec<Completion>) {
+    let head = b.selection().head;
+    let typed = word_before(b.text().line(head.line), head.col);
+    if typed.is_empty() || typed.chars().count() < least {
+        return;
+    }
+    let mut words: std::collections::BTreeSet<&str> = b
+        .text()
+        .lines()
+        .flat_map(|line| line.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+        .filter(|word| word.len() > typed.len() && word.starts_with(typed))
+        .collect();
+    for known in kept.iter() {
+        words.remove(known.label.as_str());
+    }
+    let words = words.into_iter().map(|word| Completion {
+        label: word.to_string(),
+        detail: String::new(),
+        kind: "word".to_string(),
+        insert: word.to_string(),
+    });
+    let room = MAX_COMPLETIONS.saturating_sub(kept.len());
+    kept.extend(words.take(room).collect::<Vec<_>>());
 }
 
 /// `text` with `edits` made, each counted in `text`.

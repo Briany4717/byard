@@ -25,6 +25,7 @@ mod pictures;
 mod project;
 mod properties;
 mod running;
+mod settings;
 mod shot;
 mod state;
 mod structure;

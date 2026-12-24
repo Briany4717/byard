@@ -5,11 +5,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use byard_compiler::parser::parse;
 
 use super::actions::ACTIONS;
+use crate::globs::Globs;
+use crate::settings::Prefs;
 
 /// The most files a project is searched in. Past it the rest are not read:
 /// a project is a page of views, and a folder this large is not one.
@@ -104,13 +107,15 @@ pub struct Index {
     stamp: Stamp,
     entries: Vec<Entry>,
     truncated: bool,
+    /// The settings it was read with.
+    prefs: Arc<Prefs>,
 }
 
 impl Index {
-    /// Reads the project at `root`.
+    /// Reads the project at `root`, what `prefs` list of it.
     #[must_use]
-    pub fn read(root: &Path) -> Self {
-        let (files, truncated) = walk(root);
+    pub fn read(root: &Path, prefs: Arc<Prefs>) -> Self {
+        let (files, truncated) = walk(root, &Globs::new(&prefs.scan_exclusions));
         let stamp = stamp_of(root, &files);
         let mut entries = Vec::with_capacity(files.len() + ACTIONS.len());
         for id in &files {
@@ -126,13 +131,20 @@ impl Index {
             }
         }
         tokens(root, &mut entries);
-        entries.extend(ACTIONS.iter().map(super::actions::Action::entry));
+        entries.extend(ACTIONS.iter().map(|action| action.entry(&prefs)));
         Self {
             root: root.to_path_buf(),
             stamp,
             entries,
             truncated,
+            prefs,
         }
+    }
+
+    /// Whether it was read with these settings.
+    #[must_use]
+    pub fn follows(&self, prefs: &Arc<Prefs>) -> bool {
+        Arc::ptr_eq(&self.prefs, prefs) || self.prefs == *prefs
     }
 
     /// Whether this is still what the project at `root` holds: the same
@@ -142,7 +154,7 @@ impl Index {
         if self.root != root {
             return false;
         }
-        let (files, _) = walk(root);
+        let (files, _) = walk(root, &Globs::new(&self.prefs.scan_exclusions));
         stamp_of(root, &files) == self.stamp
     }
 
@@ -166,9 +178,8 @@ impl Index {
 }
 
 /// The project's files, by id, sorted, and whether there were more than
-/// [`MAX_FILES`]. Hidden entries, build output and installed packages are
-/// left out.
-fn walk(root: &Path) -> (Vec<String>, bool) {
+/// [`MAX_FILES`]. Hidden entries and those of `left_out` are not there.
+fn walk(root: &Path, left_out: &Globs) -> (Vec<String>, bool) {
     let mut files = Vec::new();
     let mut folders = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = folders.pop() {
@@ -180,7 +191,7 @@ fn walk(root: &Path) -> (Vec<String>, bool) {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if name.starts_with('.') || matches!(name, "target" | "node_modules") {
+            if name.starts_with('.') {
                 continue;
             }
             let id = if prefix.is_empty() {
@@ -188,6 +199,9 @@ fn walk(root: &Path) -> (Vec<String>, bool) {
             } else {
                 format!("{prefix}/{name}")
             };
+            if left_out.name(&id) {
+                continue;
+            }
             match entry.file_type() {
                 Ok(t) if t.is_dir() => folders.push((entry.path(), id)),
                 Ok(t) if t.is_file() => {
@@ -424,13 +438,15 @@ mod tests {
         for file in ["byard.toml", "src/main.byd", ".byard/x", "target/debug/y"] {
             std::fs::write(root.join(file), "").unwrap();
         }
-        let (files, truncated) = walk(&root);
+        let prefs = Arc::new(Prefs::default());
+        let left_out = Globs::new(&prefs.scan_exclusions);
+        let (files, truncated) = walk(&root, &left_out);
         assert_eq!(
             files,
             vec!["byard.toml".to_string(), "src/main.byd".to_string()]
         );
         assert!(!truncated);
-        let index = Index::read(&root);
+        let index = Index::read(&root, prefs);
         assert!(index.is_current(&root));
         std::fs::write(root.join("src/more.byd"), "").unwrap();
         assert!(!index.is_current(&root));

@@ -8,6 +8,8 @@ View Bar() {
     inject Metrics as m
     inject Do as act
 
+    let prefs = desk.prefs
+
     // Which menu or panel is open: "", "menu", "search", "recent",
     // "settings", "themes" or "notifications".
     var open = ""
@@ -57,16 +59,43 @@ View Bar() {
         if id == "back" { act.back() }
         if id == "forward" { act.forward() }
         if id == "settings" { open = "settings" }
+        if id == "settings_file" { act.openSettings(false) }
+        if id == "project_settings" { act.openSettings(true) }
         if id == "themes" { open = "themes" }
         if id == "notifications" { open = "notifications" }
+        if id == "save" { act.save() }
+        if id == "save_all" { act.saveAll() }
+        if id == "close_tab" { act.closeFile(desk.active) }
+        if id == "reopen_tab" { act.reopen() }
+    }
+    let show = (mode: Str) => {
+        desk.mode = mode
+        act.saveLayout()
     }
 
-    shortcut "mod+k" => search("all")
-    shortcut "mod+shift+n" => search("files")
-    shortcut "mod+shift+p" => search("actions")
+    shortcut "mod+k" #[keys: prefs.keySearch] => search("all")
+    shortcut "mod+shift+n" #[keys: prefs.keyFiles] => search("files")
+    shortcut "mod+shift+p" #[keys: prefs.keyActions] => search("actions")
+    shortcut "f5" #[keys: prefs.keyRun, enabled: !going] => act.run(false)
+    shortcut "shift+f5" #[keys: prefs.keyStop, enabled: going] => stop()
+    shortcut "f7" #[keys: prefs.keyCheck] => runAction("check")
+    shortcut "f4" #[keys: prefs.keyEditor] => act.openInEditor()
+    shortcut "alt+1" #[keys: prefs.keyDesign] => show("design")
+    shortcut "alt+2" #[keys: prefs.keySplit] => show("split")
+    shortcut "alt+3" #[keys: prefs.keyCode] => show("code")
+    shortcut "mod+w" #[keys: prefs.keyClose, enabled: desk.active != ""] => {
+        act.closeFile(desk.active)
+    }
+    shortcut "mod+alt+t" #[keys: prefs.keyReopen, enabled: desk.closed.len > 0] => act.reopen()
+    shortcut "mod+shift+]" #[keys: prefs.keyNextTab, repeat: true] => act.turnTo(1)
+    shortcut "mod+shift+[" #[keys: prefs.keyPreviousTab, repeat: true] => act.turnTo(-1)
+    shortcut "mod+alt+Left" #[keys: prefs.keyBack, repeat: true] => act.back()
+    shortcut "mod+alt+Right" #[keys: prefs.keyForward, repeat: true] => act.forward()
+    shortcut "mod+shift+i" #[keys: prefs.keyReformat] => act.reformat()
+    shortcut "mod+shift+t" #[keys: prefs.keyThemes] => open = "themes"
     // Pressed again while Recent Locations is open, it shows the changed
     // places only, or every place again.
-    shortcut "mod+shift+e" => {
+    shortcut "mod+shift+e" #[keys: prefs.keyRecent] => {
         if open == "recent" {
             changedOnly = !changedOnly
         } else {
@@ -81,7 +110,7 @@ View Bar() {
         searchTab = searchTabAfter(searchTab, -1)
     }
     shortcut "escape" #[enabled: open == "search" || open == "recent"] => open = ""
-    shortcut "mod+," => open = "settings"
+    shortcut "mod+," #[keys: prefs.keySettings] => open = "settings"
     on change(desk.asked) => {
         if desk.asked == "notifications" { open = "notifications" }
         desk.asked = ""
@@ -175,7 +204,11 @@ View Bar() {
                 ] {
                     on find.hover { color: t.ink }
                 }
-                Text(keys(desk.apple, "K")) #[typo: t.noteStrong, color: t.ink3, wrap: false]
+                Text(desk.keys[prefs.keySearch] ?? "") #[
+                    typo: t.noteStrong,
+                    color: t.ink3,
+                    wrap: false,
+                ]
             }
         }
         Row #[grow: 1, basis: 0, gap: 2, align: center, justify: end] {
@@ -253,7 +286,7 @@ View Bar() {
             on_close: { open = "" },
         )
     } else when open == "settings" {
-        SettingsDialog(on_close: { open = "" }, on_themes: { open = "themes" })
+        SettingsPanel(on_close: { open = "" }, on_themes: { open = "themes" })
     } else when open == "themes" {
         Overlay #[modal: false] {
             Column #[
@@ -295,7 +328,7 @@ View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
         MenuRow(
             label: "Open a folder",
             name: "folder",
-            hint: keys(desk.apple, "O"),
+            hint: desk.keys[desk.prefs.keyOpen] ?? "",
             on_tap: { on_close() act.openFolder() },
         )
         for r in others key r.path {
@@ -311,23 +344,26 @@ View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
         MenuRow(
             label: "Recent locations",
             name: "clock",
-            hint: shiftKeys(desk.apple, "E"),
+            hint: desk.keys[desk.prefs.keyRecent] ?? "",
             on_tap: { on_open("recent") },
         )
         MenuRow(
             label: "Check the project",
             name: "problems",
+            hint: desk.keys[desk.prefs.keyCheck] ?? "",
             on_tap: { on_close() act.check() desk.problemsOpen = true },
         )
         MenuRow(
             label: "Reformat the code",
             name: "code",
+            hint: desk.keys[desk.prefs.keyReformat] ?? "",
             enabled: desk.docKey != "",
             on_tap: { on_close() act.reformat() },
         )
         MenuRow(
             label: "Open in editor",
             name: "open",
+            hint: desk.keys[desk.prefs.keyEditor] ?? "",
             enabled: desk.active != "",
             on_tap: { on_close() act.openInEditor() },
         )
@@ -347,7 +383,7 @@ View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
         MenuRow(
             label: "Settings",
             name: "gear",
-            hint: keys(desk.apple, ","),
+            hint: desk.keys[desk.prefs.keySettings] ?? "",
             on_tap: { on_open("settings") },
         )
     }
@@ -409,7 +445,3 @@ View Notifications(on_close: Fn() = {}) {
         }
     }
 }
-
-// How a shortcut is written on this computer.
-fn keys(apple: Bool, key: Str) -> Str => apple ? "⌘{key}" : "Ctrl+{key}"
-fn shiftKeys(apple: Bool, key: Str) -> Str => apple ? "⇧⌘{key}" : "Ctrl+Shift+{key}"

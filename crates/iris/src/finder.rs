@@ -14,8 +14,9 @@ pub mod locations;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::settings::Settings;
 use crate::source::{self, CodeLine};
 use fuzzy::Matcher;
 use index::{Entry, Index, Kind};
@@ -92,6 +93,8 @@ struct Inner {
     /// The index of the project searched last.
     index: Mutex<Option<Arc<Index>>>,
     locations: Arc<Locations>,
+    /// What lists the files and has the keys, those of always until it is told.
+    settings: OnceLock<Arc<Settings>>,
 }
 
 impl Finder {
@@ -102,6 +105,7 @@ impl Finder {
             inner: Arc::new(Inner {
                 index: Mutex::new(None),
                 locations,
+                settings: OnceLock::new(),
             }),
         }
     }
@@ -110,6 +114,12 @@ impl Finder {
     #[must_use]
     pub fn in_memory() -> Self {
         Self::new(Arc::new(Locations::in_memory()))
+    }
+
+    /// Goes by `settings` from now on.
+    pub fn go_by(&self, settings: Arc<Settings>) {
+        // Told once, when Iris is put together.
+        let _ = self.inner.settings.set(settings);
     }
 
     /// The places, which the canvas's edits note too.
@@ -128,14 +138,16 @@ impl Finder {
     /// The index of the project at `root`, read again when its files
     /// changed or another project is searched.
     fn index(&self, root: &Path, fresh: bool) -> Arc<Index> {
+        let settings = self.inner.settings.get();
+        let prefs = settings.map_or_else(Arc::default, |s| s.prefs());
         // Looked at with the lock let go: the check reads the disk.
         let held = self.lock().as_ref().map(Arc::clone);
         if let Some(index) = held {
-            if index.root() == root && (!fresh || index.is_current(root)) {
+            if index.root() == root && index.follows(&prefs) && (!fresh || index.is_current(root)) {
                 return index;
             }
         }
-        let made = Arc::new(Index::read(root));
+        let made = Arc::new(Index::read(root, prefs));
         *self.lock() = Some(Arc::clone(&made));
         made
     }

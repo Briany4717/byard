@@ -220,6 +220,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`offset: y` on a `ScrollView`, and a side `on measure` has not, are told.** One number is both axes to a pair, so the list did not move where it was sent; it is `offset: (0, y)` or `offset.y: y`. `it.width` was nothing in silence, and the reference said it was right: the sides are `it.w`, `it.h`, `it.x` and `it.y`.
 - **A map is emptied with `[:]`.** `ages = [:]` in an action was refused with `CannotInfer`, though `ages` had its type written. A list could always be emptied with `[]`.
 - **What names no colour follows `t.dark`.** After a program wrote it, text with no `color` and a control with none kept the colours of the scheme before.
 - **A column was sometimes far taller than what is in it.** One with a chart as wide as its room and a text of more than a line took the height the text has at a word a line, from its second frame on.

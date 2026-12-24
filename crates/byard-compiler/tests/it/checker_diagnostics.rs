@@ -651,3 +651,45 @@ fn a_map_is_emptied_as_a_list_is() {
         "with no type written there is nothing to tell it by"
     );
 }
+
+// ── where a list is, and the size of an element ──────────────────────────
+
+/// One number is both axes to a pair: `offset: y` moved a list sideways by as
+/// much as down, or not at all, and nothing said so.
+#[test]
+fn where_a_list_is_says_which_axis() {
+    let of = |offset: &str| {
+        kinds(&format!(
+            "View Main() {{
+                 var y = 0.0
+                 ScrollView #[height: 40, {offset}] {{
+                     Text(\"x\") #[tap => {{ y = 10.0 }}]
+                 }}
+             }}"
+        ))
+    };
+    for right in ["offset: (0, y)", "offset: (y: y)", "offset.y: y"] {
+        assert_eq!(of(right), Vec::<String>::new(), "{right}");
+    }
+    assert_eq!(of("offset: y"), ["AttributeTypeMismatch"]);
+}
+
+/// The guide said `it.width` once, and it was nothing in silence.
+#[test]
+fn a_measured_size_has_the_sides_it_has() {
+    let of = |side: &str| {
+        kinds(&format!(
+            "View Main() {{
+                 var room = 0.0
+                 Column {{
+                     on measure => {{ room = {side} }}
+                     Text(\"{{room}}\")
+                 }}
+             }}"
+        ))
+    };
+    for right in ["it.w", "it.h", "it.x", "it.y"] {
+        assert_eq!(of(right), Vec::<String>::new(), "{right}");
+    }
+    assert_eq!(of("it.width"), ["UnknownField"]);
+}

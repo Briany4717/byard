@@ -2674,6 +2674,18 @@ impl Checker<'_> {
                         self.read_as_it_is(value, ty)
                     } else {
                         let ty = self.word(value);
+                        if attr.name.as_str() == "offset"
+                            && attr.axis.is_none()
+                            && matches!(ty, Ty::Int | Ty::Float)
+                        {
+                            // One number is both axes to a pair, which for
+                            // where a list is says nothing anybody means.
+                            self.errors.push(CompileError::AttributeTypeMismatch {
+                                span: value.span(),
+                                expected: "a pair, `(0, y)`, or one axis, `offset.y: y`"
+                                    .to_string(),
+                            });
+                        }
                         self.read_as_it_is(value, ty)
                     }
                 }
@@ -3524,7 +3536,13 @@ impl Checker<'_> {
             }
             // The measured rect arrives as `it`.
             Member::Measure { action, .. } => {
-                self.check_shadowed(action, &[&Symbol::intern("it")]);
+                let mark = self.undo.len();
+                // Its sides are known by name. What they are is not said, since
+                // one kept in an `Int` always could be.
+                let rect = ["w", "h", "x", "y"].map(|side| (Symbol::intern(side), Ty::Unknown));
+                self.bind(Symbol::intern("it"), Ty::Shape(rect.into()));
+                self.value(action);
+                self.leave(mark);
             }
             // The system pressure level arrives as `MemoryPressure`.
             Member::MemoryPressure { param, action, .. } => {
@@ -3612,6 +3630,10 @@ impl Checker<'_> {
         }
         match init {
             Expr::Array(elems, _) => self.infer_array(elems, span),
+            Expr::MapLit(pairs, _) if pairs.is_empty() => {
+                self.errors.push(CompileError::CannotInfer { span });
+                Ty::Unknown
+            }
             other => self.value(other),
         }
     }
@@ -3630,10 +3652,6 @@ impl Checker<'_> {
         }
     }
 
-            Expr::MapLit(pairs, _) if pairs.is_empty() => {
-                self.errors.push(CompileError::CannotInfer { span });
-                Ty::Unknown
-            }
     /// The condition of `when`, `if` and `? :` is a `Bool`.
     /// What `value`, found to be `found`, is where it is read as it stands:
     /// shown, tested, gone over, or asked for a field. From 2027 a `T?` that
@@ -3757,6 +3775,10 @@ impl Checker<'_> {
             let Some(Ty::Named(store)) = self.env.get(handle) else {
                 return None;
             };
+            // What a program puts over its theme's colours (RFC-0086).
+            if store.as_str() == "Theme" && matches!(field.as_str(), "lightColors" | "darkColors") {
+                return Some(Ty::Map(Box::new(Ty::Str), Box::new(Ty::Unknown)));
+            }
             if !self.stores.contains(store) {
                 return None;
             }
@@ -3775,10 +3797,6 @@ impl Checker<'_> {
         let Expr::Ident(name, _) = target else {
             return None;
         };
-            // What a program puts over its theme's colours (RFC-0086).
-            if store.as_str() == "Theme" && matches!(field.as_str(), "lightColors" | "darkColors") {
-                return Some(Ty::Map(Box::new(Ty::Str), Box::new(Ty::Unknown)));
-            }
         matches!(self.origins.get(name), Some(Origin::Var | Origin::Param))
             .then(|| self.env.get(name).cloned())
             .flatten()

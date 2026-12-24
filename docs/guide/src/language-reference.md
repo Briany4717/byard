@@ -1317,8 +1317,8 @@ timer     := ("every" | "after") expr "=>" action
 - `on change(a, b)` runs when the value of any of them becomes different from what it was.
   It does not run for the values they have when the view appears, nor for what `on mount`
   wrote. An action that writes what it watches runs again until the value settles.
-- `on measure` runs when the element it is written in changes size, with `it.width`,
-  `it.height`, `it.x` and `it.y`.
+- `on measure` runs when the element it is written in changes size, with `it.w`,
+  `it.h`, `it.x` and `it.y`.
 - `on memory_pressure(level)` runs when the host OS signals memory pressure, after the
   engine has trimmed its own caches (image cache, text measurer, staging belt, arena
   slack, and on `critical`, glyph/vector atlases and hidden surfaces' redraw targets).

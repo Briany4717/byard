@@ -715,6 +715,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Install Linux GPU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
+
       # The version the lock file has: the glue it writes has to fit the module.
       - name: Install wasm-bindgen
         run: |

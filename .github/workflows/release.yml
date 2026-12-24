@@ -66,6 +66,11 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add wasm32-unknown-unknown
 
+      - name: Install Linux GPU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
+
       - name: Install wasm-bindgen
         run: |
           version="$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('Cargo.lock', 'rb'))['package'] if p['name'] == 'wasm-bindgen'))")"

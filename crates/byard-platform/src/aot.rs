@@ -1986,12 +1986,33 @@ pub fn run(
 ) -> Result<(), ByardError> {
     controllers::check(&view, &registry)?;
     byard_core::telemetry::limit_heap_arenas();
-    WinitHost::new(title, width, height).run(Host {
+    let host = Host {
         engine: None,
         view: Some(view),
         registry,
         mods: KeyModifiers::default(),
-    })
+    };
+    // As `App::run` does: Byard's own backend in a Wayland session, which winit
+    // is built without, and winit anywhere else.
+    if let crate::Backend::Shell { connection, .. } = crate::choose_backend(false) {
+        let mut shell = crate::ShellHost::new(title, app_id())
+            .with_size(width, height)
+            .windows_only();
+        if let Some(connection) = connection {
+            shell = shell.with_connection(connection);
+        }
+        return shell.run(host);
+    }
+    WinitHost::new(title, width, height).run(host)
+}
+
+/// The id a desktop tells the window by: the program's own name, as for an app
+/// that is not bundled.
+fn app_id() -> String {
+    let exe = std::env::current_exe().ok();
+    let name = exe.as_deref().and_then(std::path::Path::file_stem);
+    let name = name.map_or("app".into(), std::ffi::OsStr::to_string_lossy);
+    format!("dev.byard.{name}")
 }
 
 struct Host<V> {

@@ -2,9 +2,9 @@
 
 ```byld
 View Main() {
-    Column #[bg: 0x14141C, p: 20, gap: 16, grow: 1] {
+    Column #[p: 20, gap: 16, grow: 1] {
         Row #[align: center] {
-            Text("Inbox") #[color: 0xFFFFFF, size: 22, weight: bold]
+            Text("Inbox") #[size: 22, weight: bold]
             Spacer
             Button("Compose") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8]
         }
@@ -79,7 +79,7 @@ and a `grow`, never shrink below their size, as they always did. Every element i
 
 ```byld
 View Main() {
-    Row #[width: 170, gap: 16, height: 40, align: center, bg: 0x1E1E2A] {
+    Row #[width: 170, gap: 16, height: 40, align: center] {
         Box #[bg: 0xF2B8B5, width: 24, height: 24, radius: 12, shrink: 0] {}
         Clip #[grow: 1, width: 0, height: 10] { Box #[bg: 0x4F5B66, width: 220, height: 10] {} }
     }
@@ -148,7 +148,7 @@ View Chip(label: Str) {
 }
 
 View Main() {
-    Row #[wrap: true, gap: 8, row_gap: 12, width: 220, bg: 0x1E1E2A, p: 10] {
+    Row #[wrap: true, gap: 8, row_gap: 12, width: 220, p: 10] {
         Chip("Bluegrass")
         Chip("Jazz")
         Chip("Folk")
@@ -172,7 +172,7 @@ Two attributes position children, and they work on different axes.
 
 ```byld
 View Main() {
-    Column #[bg: 0x14141C, p: 20, gap: 12, width: 320] {
+    Column #[p: 20, gap: 12, width: 320] {
         Row #[bg: 0x1E1E2A, p: 8, justify: between] {
             Text("left") #[color: 0xFFFFFF]
             Text("middle") #[color: 0xFFFFFF]
@@ -197,7 +197,7 @@ elements take it too, and so does a child of a `Grid`.
 
 ```byld
 View Main() {
-    Row #[width: 360, height: 80, gap: 12, align: start, bg: 0x1E1E2A, p: 8] {
+    Row #[width: 360, height: 80, gap: 12, align: start, p: 8] {
         Box #[bg: 0x3B82F6, width: 60, height: 24] {}
         Box #[bg: 0x3B82F6, width: 60, height: 24, align_self: center] {}
         Box #[bg: 0x3B82F6, width: 60, height: 24, align_self: end] {}
@@ -212,7 +212,7 @@ A `Grid` takes a template for its columns, and optionally its rows, as text.
 
 ```byld
 View Main() {
-    Grid #[columns: "1fr 1fr 1fr", gap: 12, width: 400, height: 240, bg: 0x14141C, p: 12] {
+    Grid #[columns: "1fr 1fr 1fr", gap: 12, width: 400, height: 240, p: 12] {
         Box #[bg: 0x381E72, radius: 12, col_span: 2, p: 12] { Text("Revenue") #[color: 0xFFFFFF] }
         Box #[bg: 0x4A4458, radius: 12, p: 12] { Text("Users") #[color: 0xFFFFFF] }
         Box #[bg: 0x633B48, radius: 12, p: 12] { Text("Orders") #[color: 0xFFFFFF] }
@@ -277,7 +277,7 @@ its content is:
 View Main() {
     var y = 0.0
 
-    Column #[bg: 0x14141C, p: 20, gap: 12, width: 340] {
+    Column #[p: 20, gap: 12, width: 340] {
         ScrollView #[width: 300, height: 180, offset: (0, y), bg: 0x1E1E2A, radius: 12] {
             Column #[p: 12, gap: 8] {
                 for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
@@ -341,8 +341,8 @@ sheets, menus and tooltips.
 View Main() {
     var open = true
 
-    Column #[bg: 0x14141C, p: 20, gap: 12, grow: 1] {
-        Text("The page") #[color: 0xFFFFFF]
+    Column #[p: 20, gap: 12, grow: 1] {
+        Text("The page")
         Button("Open the sheet") => open = true
     }
 
@@ -350,7 +350,7 @@ View Main() {
         Overlay #[dismiss => open = false] {
             Box #[anchor: bottom, bg: 0x333344, radius: 16, p: 20, gap: 8] {
                 Text("A sheet") #[color: 0xFFFFFF, size: 18]
-                Button("Close") => open = false
+                Button("Close") #[color: 0xFFFFFF] => open = false
             }
         }
     }
@@ -380,7 +380,7 @@ with `anchor_to`:
 View Main() {
     var query = "bu"
 
-    Column #[bg: 0x0E1116, p: 24, gap: 16, grow: 1] {
+    Column #[p: 24, gap: 16, grow: 1] {
         TextField #[bind: query, placeholder: "Search locations", width: 240] as searchField
     }
 
@@ -482,10 +482,10 @@ result as `it`:
 View Main() {
     var w: Float = 0.0
 
-    Column #[bg: 0x14141C, p: 20, grow: 1] {
+    Column #[p: 20, grow: 1] {
         on measure => { w = it.w }
 
-        Text("This card is {w:.0} wide") #[color: 0xFFFFFF]
+        Text("This card is {w:.0} wide")
         Canvas #[width: w - 40.0, height: 40, bg: 0x1E1E2A] {
             line(x1: 8, y1: 20, x2: w - 48.0, y2: 20, stroke: 0x3B82F6, stroke_width: 3)
         }

@@ -12,7 +12,8 @@
         {{> head}}
         <meta name="description" content="{{ description }}">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta name="theme-color" content="#f3f1ec">
+        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0e13">
         {{#if favicon_svg}}
         <link rel="icon" href="{{ resource "favicon.svg" }}">
         {{/if}}
@@ -82,8 +83,10 @@
             <a class="menu-title" href="{{ path_to_root }}index.html">Guide</a>
             <span class="version-slot right-buttons"></span>
             <nav class="site" aria-label="Byard">
-                <a href="{{ path_to_root }}learn/index.html">Learn</a>
-                <a href="{{ path_to_root }}language-reference.html">Reference</a>
+                <a href="{{ path_to_root }}learn/index.html" data-part="Learn">Learn</a>
+                <a href="{{ path_to_root }}views-and-parameters.html" data-part="The language">byld</a>
+                <a href="{{ path_to_root }}rust-controllers.html" data-part="The Rust half">Rust</a>
+                <a href="{{ path_to_root }}language-reference.html" data-part="Reference">Reference</a>
                 <a href="{{ path_to_root }}../../#examples">Examples</a>
                 <a href="{{git_repository_url}}">GitHub</a>
             </nav>
@@ -118,6 +121,20 @@
                 </noscript>
                 <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle" hidden></div>
             </nav>
+            <script>
+                // The part this chapter is in gives the page its light, before it
+                // is painted: green to learn, violet for byld, amber for Rust.
+                (function () {
+                    const chapters = [...document.querySelectorAll('#mdbook-sidebar .chapter-item, #mdbook-sidebar .part-title')];
+                    const here = chapters.findIndex(function (e) { return e.querySelector(':scope > .chapter-link-wrapper > a.active, :scope > a.active'); });
+                    const title = chapters.slice(0, here + 1).reverse().find(function (e) { return e.classList.contains('part-title'); });
+                    const part = title ? title.textContent.trim() : '';
+                    const lights = { 'Learn': 2, 'The language': 5, 'Theming': 5, 'The Rust half': 3 };
+                    if (here >= 0 && lights[part]) html.dataset.light = lights[part];
+                    const link = here >= 0 && [...document.querySelectorAll('nav.site a[data-part]')].find(function (a) { return a.dataset.part === part; });
+                    if (link) link.setAttribute('aria-current', 'true');
+                })();
+            </script>
 
             <div id="mdbook-content" class="content">
                 <main>

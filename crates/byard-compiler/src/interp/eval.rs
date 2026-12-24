@@ -2704,6 +2704,9 @@ impl Interpreter {
         // is `Arc`-shared, so carrying all of it is a pointer clone and the
         // render thread skips what it already holds.
         frame.set_fonts(self.fonts.clone());
+        if let Some(ground) = self.window_ground() {
+            frame.set_ground(ground);
+        }
 
         // RFC-0042: reads the frame's flag once. Every accessibility hook in
         // the walk below starts with the plain `bool` this leaves behind.

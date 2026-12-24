@@ -107,8 +107,8 @@ fn a_shot_is_the_project_at_the_asked_size_in_its_own_colours() {
     assert!(close(token, [105, 115, 127]), "the theme token: {token:?}");
     assert!(close(literal, [232, 84, 63]), "the literal: {literal:?}");
 
-    // Where the app drew nothing, the shot is what the window shows: opaque
-    // black, not transparent.
+    // Where the app drew nothing, the shot is what the window shows: the
+    // theme's background, opaque.
     std::fs::write(
         dir.join("main.byd"),
         "View Main() { Box #[bg: 0xE8543F, width: 20, height: 20] {} }\n",
@@ -121,7 +121,7 @@ fn a_shot_is_the_project_at_the_asked_size_in_its_own_colours() {
         .expect("run byard shot");
     assert!(out.status.success());
     let empty = *image::open(&png).unwrap().to_rgba8().get_pixel(80, 30);
-    assert_eq!(empty.0, [0, 0, 0, 255], "an empty area is opaque black");
+    assert_eq!(empty.0, [255; 4], "an empty area is the light background");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -281,8 +281,8 @@ fn a_hovered_and_a_held_button_look_unlike_the_plain_one() {
 
     // The button's colour away from its label and the ink's origin.
     let corner = |img: &image::RgbImage| img.get_pixel(40, 95).0;
-    assert_eq!(corner(&plain), [0x10, 0x11, 0x14], "the plain button");
-    assert_eq!(corner(&hovered), [0x45, 0x47, 0x4D], "`on hover` shows");
+    assert_eq!(corner(&plain), [0x0E, 0x12, 0x17], "the plain button");
+    assert_eq!(corner(&hovered), [0x45, 0x4E, 0x5A], "`on hover` shows");
     assert_ne!(plain.as_raw(), held.as_raw(), "a press shows");
     assert_ne!(hovered.as_raw(), held.as_raw());
     assert_eq!(held.as_raw(), held_again.as_raw(), "and is repeatable");

@@ -2280,9 +2280,10 @@ impl Interpreter {
                         .binding_value(*src)
                         .and_then(|v| if let Value::Str(s) = v { Some(s) } else { None })
                         .unwrap_or_default();
-                    let base_rgb = self
-                        .eval_color_prop(attrs, "color")
-                        .map_or([1.0, 1.0, 1.0, 1.0], super::intrinsics::color_rgba_auto);
+                    let base_rgb = super::intrinsics::color_rgba_auto(
+                        self.eval_color_prop(attrs, "color")
+                            .unwrap_or(self.theme.on_surface()),
+                    );
                     let opacity = inherited_opacity
                         * self
                             .eval_float_prop(attrs, "opacity")

@@ -6,7 +6,7 @@
 // What to verify visually:
 //   1. In each stack the children occupy the SAME rect and overlap, the later
 //      a child is declared, the higher it paints (last on top).
-//   2. The first stack uses the default `center` alignment: the amber disc
+//   2. The first stack uses the default `center` alignment: the azure disc
 //      sits centered over the paper thumbnail.
 //   3. The second stack uses `alignment: bottom_end`: the ink badge is pinned
 //      to the bottom-right corner (with an 8px margin inset).

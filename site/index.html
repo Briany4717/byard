@@ -7,84 +7,105 @@
 <meta name="description" content="Byard is a UI framework for native apps, rendered straight to the GPU. Describe the interface in byld, a small typed language, and write everything else in Rust.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon.png" type="image/png" sizes="512x512">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0e13" media="(prefers-color-scheme: dark)">
+<link rel="preload" href="fonts/MonaSans-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="live.css">
 <script>
 document.documentElement.classList.add("js");
 try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
 </script>
 </head>
 <body>
-<header class="top band cover">
-  <a class="brand" href="./">
-    <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="111" height="32">
-    <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="111" height="32">
-  </a>
-  <a class="version" href="#versions" title="The latest release, 0.2.0-beta.1"><span class="v-num">0.2.0</span><span class="v-pre">beta.1</span></a>
-  <nav aria-label="Main">
-    <a href="guide/latest/">Guide</a>
-    <a href="#learn">Learn</a>
-    <a href="#examples">Examples</a>
-    <a href="#versions">Versions</a>
-    <a href="https://github.com/Briany4717/byard">GitHub</a>
-  </nav>
+<header class="top">
+  <div class="bar">
+    <a class="brand" href="./" aria-label="Byard home">
+      <img class="on-light" src="brand/byard-logo-light.svg" alt="" width="858" height="256">
+      <img class="on-dark" src="brand/byard-logo-dark.svg" alt="" width="858" height="256">
+    </a>
+    <nav aria-label="On this page">
+      <a href="#learn">Learn</a>
+      <a href="#examples">Examples</a>
+      <a href="#around">Framework</a>
+      <a href="#engine">Engine</a>
+      <a href="#versions">Versions</a>
+      <i class="light" aria-hidden="true"></i>
+    </nav>
+    <nav class="out" aria-label="Elsewhere">
+      <a href="guide/latest/">Guide</a>
+      <a href="https://github.com/Briany4717/byard">GitHub</a>
+    </nav>
+  </div>
 </header>
 
 <main>
-  <section class="hero band cover">
-    <canvas class="fireflies" aria-hidden="true"></canvas>
-    <div class="claim">
-      <p class="stage">
-        <a class="version large" href="#versions" title="The latest release, 0.2.0-beta.1"><span class="v-num">0.2.0</span><span class="v-pre">beta.1</span></a>
-        <span>Pre-alpha</span>
-      </p>
-      <h1>
-        <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="389" height="112">
-        <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="389" height="112">
-      </h1>
-      <p class="kicker">No browser, no virtual machine, no garbage collector</p>
-      <p class="tagline">Describe the interface, and <span class="fresh">Rust</span> does the rest.</p>
-      <p class="actions">
-        <a class="button primary" href="guide/latest/"><span>Get started</span></a>
-        <a class="button" href="#install"><span>Install</span></a>
-      </p>
-      <div class="get">
-        <code id="get-cmd">cargo install byard</code>
-        <button class="copy" type="button" data-copy="get-cmd"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button>
+  <section class="hero">
+    <div class="say">
+      <h1><span class="name"><svg viewBox="294.6 43.1 549.3 175.6" role="img" aria-label="Byard"><path d="M294.6 186V43.1H369.5Q392.2 43.1 403.4 52.9Q414.7 62.8 414.7 79.6Q414.7 87.6 411.9 94Q409 100.4 403.6 104.8Q398.1 109.2 390.4 111.2L390.3 112.4Q399.7 114.1 406 118.7Q412.3 123.3 415.5 130.2Q418.7 137.1 418.7 145.7Q418.7 158.9 412.6 167.8Q406.5 176.8 394.9 181.4Q383.4 186 367 186ZM323.5 164.4H363Q376.7 164.4 382.9 158.6Q389.1 152.8 389.1 143.5Q389.1 133.4 382.7 128.4Q376.2 123.3 364.4 123.3H320.9V102.5H363.2Q371 102.5 375.9 100.2Q380.8 97.8 383.2 93.5Q385.5 89.3 385.5 83.6Q385.5 74.1 379 69.4Q372.6 64.7 361.9 64.7H323.5ZM429.4 218.7V196.2H442.2Q447.6 196.2 451.1 194.9Q454.7 193.7 457.2 191.2Q459.6 188.7 461.2 184.9L465.8 174.1V181.7L419.7 81.3H450.2L469.2 131.5L477.3 152.6H478.7L486.3 131.5L504.3 81.3H533.8L486.9 192.2Q482.8 202.2 477 208Q471.2 213.8 463.7 216.3Q456.1 218.7 446.2 218.7ZM582 187.8Q571.5 187.8 562.8 184.1Q554.1 180.4 547.9 173.3Q541.7 166.3 538.3 156.3Q535 146.3 535 133.7Q535 116.8 540.9 104.6Q546.8 92.5 557.4 86Q568 79.6 582 79.6Q591.2 79.6 598.4 82Q605.7 84.5 610.8 88.9Q616 93.3 618.6 99.3H619.9L620.9 81.3H647.5V186H620.2L619.6 167.7H618.3Q614.2 176.8 604.5 182.3Q594.7 187.8 582 187.8ZM591.2 165.8Q600.3 165.8 606.6 162Q612.9 158.2 616.2 151.8Q619.4 145.5 619.4 137.7V129.3Q619.4 121.4 616.1 115.2Q612.8 108.9 606.5 105.2Q600.2 101.6 591.5 101.6Q582.7 101.6 576.4 105.4Q570.1 109.2 566.8 116.3Q563.4 123.5 563.4 133.7Q563.4 143.6 566.6 150.9Q569.9 158.1 576.2 162Q582.4 165.8 591.2 165.8ZM664.6 186V81.3H689.9L691 98.6H692.1Q695.5 89.2 703.2 84.6Q711 79.9 721.2 79.9Q723.4 79.9 725.2 80Q727.1 80.1 728.6 80.3V106.1Q727 105.8 724.9 105.7Q722.8 105.5 720.7 105.5Q711.7 105.5 705.5 108.5Q699.4 111.4 696.1 117.3Q692.8 123.1 692.5 131.9V186ZM778.5 187.9Q768 187.9 759.3 184.2Q750.6 180.5 744.4 173.4Q738.1 166.4 734.7 156.3Q731.4 146.2 731.4 133.7Q731.4 116.8 737.3 104.7Q743.2 92.5 753.9 86Q764.5 79.5 778.6 79.5Q787.2 79.5 794.3 81.9Q801.5 84.3 806.7 88.8Q812 93.3 814.7 99.5H815.9V43.1H843.9V186H817.2L816.3 167.9H815Q811 176.8 801.6 182.4Q792.2 187.9 778.5 187.9ZM787.7 165.9Q796.7 165.9 803 162.2Q809.2 158.6 812.5 152.2Q815.8 145.8 815.8 137.8V129.5Q815.8 121.4 812.5 115.1Q809.1 108.7 802.9 105.1Q796.7 101.5 788.1 101.5Q779 101.5 772.7 105.4Q766.4 109.2 763.1 116.4Q759.7 123.6 759.7 133.7Q759.7 143.5 763 150.8Q766.3 158.1 772.5 162Q778.8 165.9 787.7 165.9Z"/></svg></span> <span class="slogan">Alive in every frame</span></h1>
+      <button class="aurora" type="button" aria-label="Byard's mark. Press to change its shape">
+        <img class="on-light" src="brand/byard-mark-light.svg" alt="" width="256" height="256">
+        <img class="on-dark" src="brand/byard-mark-dark.svg" alt="" width="256" height="256">
+      </button>
+      <canvas aria-hidden="true"></canvas>
+    </div>
+    <div class="intro">
+      <p class="lead">A UI framework for native apps. Views in byld, logic in Rust, every pixel
+        drawn straight on the GPU.</p>
+      <div>
+        <p class="actions">
+          <a class="button primary" href="guide/latest/">Get started</a>
+          <a class="button" href="#examples">See examples</a>
+          <span class="get">
+            <code id="get-cmd">cargo install byard</code>
+            <button class="copy" type="button" data-copy="get-cmd"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button>
+          </span>
+        </p>
+        <p class="get-alt">That installs 0.1.0 from crates.io. The
+          <a href="#versions">0.2.0 beta</a>, pre-alpha like everything here, is a download on the
+          <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
       </div>
-      <p class="get-alt">That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
-        <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
-      <figure class="cut">
-        <canvas role="img" aria-label="A cut through the layers under an app, with your views in byld at the top and the GPU at the bottom. A firefly lands on the views and dives through the browser engine, the JavaScript runtime, the virtual machine, the garbage collector and the bridge. Each one it touches is struck out and falls away. The views come down onto Rust, the firefly runs through Rust into the GPU, and carries the light back up, where it draws the interface and settles on it."></canvas>
-        <figcaption>What other stacks put between your interface and the GPU, and what Byard puts there.</figcaption>
-      </figure>
-      <nav class="ways-in" aria-label="Start here">
-        <a href="#learn"><i class="icon i-steps" aria-hidden="true"></i><span>Learn byld</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-        <a href="#examples"><i class="icon i-grid" aria-hidden="true"></i><span>Examples</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-        <a href="guide/latest/"><i class="icon i-book" aria-hidden="true"></i><span>The guide</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-        <a href="#cli"><i class="icon i-terminal" aria-hidden="true"></i><span>The byard command</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-        <a href="#engine"><i class="icon i-chip" aria-hidden="true"></i><span>How a frame is made</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-      </nav>
     </div>
   </section>
 
-  <section class="whys" aria-label="Why Byard">
-    <div class="panel">
-      <h2><i class="icon i-chip" aria-hidden="true"></i>Nothing in between</h2>
-      <p>Your views, your Rust and the GPU. No web view, no browser engine, no JavaScript and
-        no garbage collector. Frames go to Metal, Direct3D 12, Vulkan or OpenGL.</p>
-      <a href="guide/latest/introduction.html">Introduction</a>
+  <section class="between" aria-labelledby="between-title">
+    <div class="split">
+      <div>
+        <h2 id="between-title">Nothing between your views and the GPU</h2>
+        <p class="lead">Your views, your Rust and the GPU. No web view, no browser engine, no
+          JavaScript and no garbage collector. Frames go to Metal, Direct3D 12, Vulkan or OpenGL.</p>
+        <a class="more" href="guide/latest/introduction.html">Introduction</a>
+      </div>
+      <figure class="layers">
+        <ol data-glass="story">
+          <li class="keep views" data-pane="5">Your views in byld</li>
+          <li class="gone" data-pane="1">Browser engine</li>
+          <li class="gone" data-pane="2">JavaScript runtime</li>
+          <li class="gone" data-pane="3">Virtual machine</li>
+          <li class="gone" data-pane="4">Garbage collector</li>
+          <li class="gone" data-pane="5">Bridge and serializer</li>
+          <li class="keep rust" data-pane="4">Your logic in Rust</li>
+          <li class="keep gpu" data-pane="1">GPU</li>
+        </ol>
+        <figcaption>
+          <span class="flip" role="group" aria-label="What is in between"><i class="lens" aria-hidden="true"></i><button type="button" aria-pressed="false">Other stacks</button><button type="button" aria-pressed="true">Byard</button></span>
+          <span class="tells" aria-live="polite">What other stacks put between your interface and the GPU, and what Byard puts there.</span>
+        </figcaption>
+      </figure>
     </div>
-    <div class="panel">
-      <h2><i class="icon i-gear" aria-hidden="true"></i>Rust when you need it</h2>
-      <p>Controllers and native views are plain Rust. Byard generates the bindings between
-        them and your views, so there is no bridge or serializer to write.</p>
-      <a href="guide/latest/rust-controllers.html">Controllers</a>
-    </div>
-    <div class="panel">
-      <h2><i class="icon i-tag" aria-hidden="true"></i>Yours to ship</h2>
-      <p>MIT or Apache 2.0, whichever you choose. No royalty, no commercial license and no
-        copyleft on the apps you make.</p>
-      <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">The licenses</a>
+    <div class="whys">
+      <div>
+        <h3>Rust when you need it</h3>
+        <p>Controllers and native views are plain Rust. Byard generates the bindings between
+          them and your views, so there is no bridge or serializer to write.</p>
+        <a class="more" href="guide/latest/rust-controllers.html">Controllers</a>
+      </div>
+      <div>
+        <h3>Yours to ship</h3>
+        <p>MIT or Apache 2.0, whichever you choose. No royalty, no commercial license and no
+          copyleft on the apps you make.</p>
+        <a class="more" href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">The licenses</a>
+      </div>
     </div>
   </section>
 
@@ -96,44 +117,43 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
         is not a general-purpose language: when a view needs more than state, styles and
         simple data, it asks a controller written in Rust. This counter needs nothing else.</p>
     </div>
-    <div class="sheet">
-      <div class="code">
+    <div class="sheet" data-glass>
+      <div class="code" data-pane="2">
         <div class="file">main.byd <button class="copy" type="button" data-copy="counter"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="counter">View Counter() {
+<pre><code class="language-byld" id="counter" data-view="v-counter">View Counter() {
     var count = 0
 
-    Column #[gap: 20, p: 32, align: center, bg: 0xF3F1EC] {
-        Text("{count} taps") #[size: 24, color: 0x101114]
-        Button("+") #[bg: 0x101114, color: 0xF3F1EC, radius: 2] =&gt; count++
+    Column #[gap: 20, p: 32, align: center] {
+        Text("{count} taps") #[size: 24]
+        Button("+") #[bg: 0x0B5CC4, color: 0xFFFFFF, radius: 8] =&gt; count++
     }
 }</code></pre>
       </div>
-      <figure class="window">
-        <div class="frame">
-          <img src="shots/counter.png" width="320" height="152" alt="The counter app after three taps: the text 3 taps above a square plus button">
-          <svg viewBox="0 0 320 152" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="0" width="320" height="152" pathLength="100"/></svg>
+      <figure class="window" data-pane="1">
+        <div class="frame" id="v-counter">
+          <img src="shots/counter.png" width="320" height="152" loading="lazy" decoding="async" alt="The counter app after three taps: the text 3 taps above a blue plus button">
         </div>
         <figcaption>Drawn by <code>byard shot</code>, after three taps</figcaption>
       </figure>
     </div>
 
     <ul class="traits">
-      <li class="panel">
+      <li>
         <h3><i class="icon i-auto" aria-hidden="true"></i>State that redraws itself</h3>
         <p>A <code>var</code> is state. Whatever reads it changes when it does, with no
           listener to attach and no state object to update.</p>
       </li>
-      <li class="panel">
+      <li>
         <h3><i class="icon i-sliders" aria-hidden="true"></i>Styles you already know</h3>
         <p>Padding, gap, colour and radius, with <code>on hover</code>, <code>on pressed</code>
           and <code>on width &gt;= 600</code> for states and window sizes.</p>
       </li>
-      <li class="panel">
+      <li>
         <h3><i class="icon i-check" aria-hidden="true"></i>Checked before it runs</h3>
         <p><code>byard check</code> finds type errors in every file before a window opens, and
           gives CI an exit code.</p>
       </li>
-      <li class="panel">
+      <li>
         <h3><i class="icon i-download" aria-hidden="true"></i>Data without glue</h3>
         <p>HTTP, JSON, timers and storage come with the language, so a screen that reads an
           API and keeps its settings needs no Rust.</p>
@@ -150,7 +170,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
       </ol>
     </div>
 
-    <div class="langs">
+    <div class="langs" data-glass="5">
       <div>
         <h3>byld with the language you like<sup>*</sup></h3>
         <p>When a view needs more than byld, it asks a controller. Today that is Rust. Next
@@ -166,7 +186,7 @@ Button("Refresh") =&gt; weather.fetch(city)</code></pre>
     </div>
   </section>
 
-  <section id="learn" class="band" aria-labelledby="learn-title">
+  <section id="learn" aria-labelledby="learn-title">
     <div class="head">
       <h2 id="learn-title">Learn byld in four steps</h2>
       <p>One small app, a list of tags, grows a step at a time. Each step is the whole program,
@@ -175,35 +195,35 @@ Button("Refresh") =&gt; weather.fetch(city)</code></pre>
     </div>
 
     <div class="steps" role="tablist" aria-label="Steps">
-      <button type="button" role="tab" id="t-views" aria-controls="p-views" aria-selected="true"><i class="stem"></i><span class="body"><small>Step 1</small><b>Views</b></span><i class="stem"></i></button>
-      <button type="button" role="tab" id="t-state" aria-controls="p-state" aria-selected="false" tabindex="-1"><i class="stem"></i><span class="body"><small>Step 2</small><b>State</b></span><i class="stem"></i></button>
-      <button type="button" role="tab" id="t-styles" aria-controls="p-styles" aria-selected="false" tabindex="-1"><i class="stem"></i><span class="body"><small>Step 3</small><b>Styles</b></span><i class="stem"></i></button>
-      <button type="button" role="tab" id="t-motion" aria-controls="p-motion" aria-selected="false" tabindex="-1"><i class="stem"></i><span class="body"><small>Step 4</small><b>Motion</b></span><i class="stem"></i></button>
+      <i class="lens" aria-hidden="true"></i>
+      <button type="button" role="tab" id="t-views" aria-controls="p-views" aria-selected="true"><small>Step 1</small>Views</button>
+      <button type="button" role="tab" id="t-state" aria-controls="p-state" aria-selected="false" tabindex="-1"><small>Step 2</small>State</button>
+      <button type="button" role="tab" id="t-styles" aria-controls="p-styles" aria-selected="false" tabindex="-1"><small>Step 3</small>Styles</button>
+      <button type="button" role="tab" id="t-motion" aria-controls="p-motion" aria-selected="false" tabindex="-1"><small>Step 4</small>Motion</button>
     </div>
 
-    <div class="lesson" id="p-views" role="tabpanel" aria-labelledby="t-views" tabindex="0">
-      <div class="code">
+    <div class="lesson" data-glass id="p-views" role="tabpanel" aria-labelledby="t-views" tabindex="0">
+      <div class="code" data-pane="3">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-views"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="c-views">View Main() {
-    Row #[bg: 0xF3F1EC, p: 24, gap: 8, align: start, grow: 1] {
+<pre><code class="language-byld" id="c-views" data-view="v-views">View Main() {
+    Row #[p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
-        Tag(label: "In review", tint: 0x45474D)
+        Tag(label: "In review", tint: 0x454E5A)
     }
 }
 
-View Tag(label: Str, tint: Int = 0x101114) {
-    Box #[bg: tint, radius: 2, p: (4, 10)] {
-        Text(label) #[color: 0xF3F1EC, size: 13]
+View Tag(label: Str, tint: Int = 0x0B5CC4) {
+    Box #[bg: tint, radius: 8, p: (4, 10)] {
+        Text(label) #[color: 0xF6F7F8, size: 13]
     }
 }</code></pre>
       </div>
       <div class="says">
         <p><strong>A view is a function that returns what to draw.</strong> <code>Tag</code> takes a label and a colour with a default, so it can be called by position or by name.</p>
-        <div class="shots">
-          <figure class="shot plot">
+        <div class="shots" id="v-views" data-pane="4">
+          <figure class="shot">
             <div class="frame">
-              <img src="shots/learn-1.png" width="320" height="80" alt="Two tags: Draft in black and In review in grey">
-              <svg viewBox="0 0 320 80" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="80" pathLength="100"/></svg>
+              <img src="shots/learn-1.png" width="320" height="80" loading="lazy" decoding="async" alt="Two tags: Draft in blue and In review in grey">
             </div>
             <figcaption>byard shot</figcaption>
           </figure>
@@ -213,20 +233,19 @@ View Tag(label: Str, tint: Int = 0x101114) {
       </div>
     </div>
 
-    <div class="lesson" id="p-state" role="tabpanel" aria-labelledby="t-state" tabindex="0" hidden>
-      <div class="code">
+    <div class="lesson" data-glass id="p-state" role="tabpanel" aria-labelledby="t-state" tabindex="0" hidden>
+      <div class="code" data-pane="3">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-state"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="c-state">View Main() {
+<pre><code class="language-byld" id="c-state" data-view="v-state">View Main() {
 <mark>    var tags = ["Draft", "In review"]</mark>
 <mark>    var name = ""</mark>
 
-<mark>    Column #[bg: 0xF3F1EC, p: 24, gap: 16, align: start, grow: 1] {</mark>
+<mark>    Column #[p: 24, gap: 16, align: start, grow: 1] {</mark>
 <mark>        Row #[gap: 8] {</mark>
 <mark>            for tag in tags key tag { Tag(tag) }</mark>
 <mark>        }</mark>
 <mark>        Row #[gap: 8, align: center] {</mark>
-<mark>            TextField #[bind: name, placeholder: "New tag", width: 160,</mark>
-<mark>                       color: 0x101114]</mark>
+<mark>            TextField #[bind: name, placeholder: "New tag", width: 160]</mark>
 <mark>            Button("Add") =&gt; {</mark>
 <mark>                tags = tags.push(name)</mark>
 <mark>                name = ""</mark>
@@ -235,26 +254,24 @@ View Tag(label: Str, tint: Int = 0x101114) {
     }
 }
 
-View Tag(label: Str, tint: Int = 0x101114) {
-    Box #[bg: tint, radius: 2, p: (4, 10)] {
-        Text(label) #[color: 0xF3F1EC, size: 13]
+View Tag(label: Str, tint: Int = 0x0B5CC4) {
+    Box #[bg: tint, radius: 8, p: (4, 10)] {
+        Text(label) #[color: 0xF6F7F8, size: 13]
     }
 }</code></pre>
       </div>
       <div class="says">
         <p><strong><code>var</code> is a value the view keeps.</strong> The field is bound to <code>name</code>, the button adds it to <code>tags</code>, and the row of tags follows the list.</p>
-        <div class="shots">
-          <figure class="shot plot">
+        <div class="shots" id="v-state" data-pane="4">
+          <figure class="shot">
             <div class="frame">
-              <img src="shots/learn-2-before.png" width="320" height="140" alt="The two tags above an empty field and an Add button">
-              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
+              <img src="shots/learn-2-before.png" width="320" height="140" loading="lazy" decoding="async" alt="The two tags above an empty field and an Add button">
             </div>
             <figcaption>Before</figcaption>
           </figure>
-          <figure class="shot plot">
+          <figure class="shot">
             <div class="frame">
-              <img src="shots/learn-2-after.png" width="320" height="140" alt="A third tag, Ship, after typing it and pressing Add">
-              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
+              <img src="shots/learn-2-after.png" width="320" height="140" loading="lazy" decoding="async" alt="A third tag, Ship, after typing it and pressing Add">
             </div>
             <figcaption>After adding Ship</figcaption>
           </figure>
@@ -264,48 +281,46 @@ View Tag(label: Str, tint: Int = 0x101114) {
       </div>
     </div>
 
-    <div class="lesson" id="p-styles" role="tabpanel" aria-labelledby="t-styles" tabindex="0" hidden>
-      <div class="code">
+    <div class="lesson" data-glass id="p-styles" role="tabpanel" aria-labelledby="t-styles" tabindex="0" hidden>
+      <div class="code" data-pane="3">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-styles"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="c-styles">View Main() {
+<pre><code class="language-byld" id="c-styles" data-view="v-styles">View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
 <mark>    let key = style {</mark>
-<mark>        bg: 0xFBFAF7, border: 0x64666C, border_width: 1.5</mark>
-<mark>        radius: 2, p: (8, 14)</mark>
-<mark>        on hover { bg: 0xE8E5DD }</mark>
+<mark>        bg: 0xFFFFFF, border: 0x7B8592, border_width: 1.5</mark>
+<mark>        radius: 8, p: (8, 14)</mark>
+<mark>        on hover { bg: 0xECEEF1 }</mark>
 <mark>        on pressed { translate: (0, 2) }</mark>
 <mark>    }</mark>
 
-    Column #[bg: 0xF3F1EC, p: 24, gap: 16, align: start, grow: 1] {
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
         Row #[gap: 8] {
             for tag in tags key tag { Tag(tag) }
         }
         Row #[gap: 8, align: center] {
-            TextField #[bind: name, placeholder: "New tag", width: 160,
-                       color: 0x101114]
+            TextField #[bind: name, placeholder: "New tag", width: 160]
 <mark>            Box #[..key, tap =&gt; {</mark>
                 tags = tags.push(name)
                 name = ""
-<mark>            }] { Text("Add") #[color: 0x101114] }</mark>
+<mark>            }] { Text("Add") #[color: 0x0E1217] }</mark>
         }
     }
 }
 
-View Tag(label: Str, tint: Int = 0x101114) {
-    Box #[bg: tint, radius: 2, p: (4, 10)] {
-        Text(label) #[color: 0xF3F1EC, size: 13]
+View Tag(label: Str, tint: Int = 0x0B5CC4) {
+    Box #[bg: tint, radius: 8, p: (4, 10)] {
+        Text(label) #[color: 0xF6F7F8, size: 13]
     }
 }</code></pre>
       </div>
       <div class="says">
         <p><strong>A style is a set of properties with a name.</strong> It says how the key looks on hover and while pressed, and <code>..key</code> spreads it into the box that replaces the button.</p>
-        <div class="shots">
-          <figure class="shot plot">
+        <div class="shots" id="v-styles" data-pane="4">
+          <figure class="shot">
             <div class="frame">
-              <img src="shots/learn-3.png" width="320" height="140" alt="The Add key, now square with a border, darker under the pointer">
-              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
+              <img src="shots/learn-3.png" width="320" height="140" loading="lazy" decoding="async" alt="The Add key, now white with a border, darker under the pointer">
             </div>
             <figcaption>The pointer on Add</figcaption>
           </figure>
@@ -315,58 +330,55 @@ View Tag(label: Str, tint: Int = 0x101114) {
       </div>
     </div>
 
-    <div class="lesson" id="p-motion" role="tabpanel" aria-labelledby="t-motion" tabindex="0" hidden>
-      <div class="code">
+    <div class="lesson" data-glass id="p-motion" role="tabpanel" aria-labelledby="t-motion" tabindex="0" hidden>
+      <div class="code" data-pane="3">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-motion"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="c-motion">View Main() {
+<pre><code class="language-byld" id="c-motion" data-view="v-motion">View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
     let key = style {
-        bg: 0xFBFAF7, border: 0x64666C, border_width: 1.5
-        radius: 2, p: (8, 14)
-        on hover { bg: 0xE8E5DD }
+        bg: 0xFFFFFF, border: 0x7B8592, border_width: 1.5
+        radius: 8, p: (8, 14)
+        on hover { bg: 0xECEEF1 }
         on pressed { translate: (0, 2) }
     }
 
-    Column #[bg: 0xF3F1EC, p: 24, gap: 16, align: start, grow: 1] {
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
         Row #[gap: 8] {
             for tag in tags key tag { Tag(tag) }
         }
         Row #[gap: 8, align: center] {
-            TextField #[bind: name, placeholder: "New tag", width: 160,
-                       color: 0x101114]
+            TextField #[bind: name, placeholder: "New tag", width: 160]
             Box #[..key, tap =&gt; {
                 tags = tags.push(name)
                 name = ""
-            }] { Text("Add") #[color: 0x101114] }
+            }] { Text("Add") #[color: 0x0E1217] }
         }
     }
 }
 
-View Tag(label: Str, tint: Int = 0x101114) {
-<mark>    Box #[bg: tint with anim.easeIn(1600ms), radius: 2, p: (4, 10)] {</mark>
-<mark>        on enter { bg: 0xE8A300 }</mark>
-<mark>        Text(label) #[color: 0xF3F1EC with anim.easeIn(1600ms), size: 13] {</mark>
-<mark>            on enter { color: 0x101114 }</mark>
+View Tag(label: Str, tint: Int = 0x0B5CC4) {
+<mark>    Box #[bg: tint with anim.easeIn(1600ms), radius: 8, p: (4, 10)] {</mark>
+<mark>        on enter { bg: 0xFFC45C }</mark>
+<mark>        Text(label) #[color: 0xF6F7F8 with anim.easeIn(1600ms), size: 13] {</mark>
+<mark>            on enter { color: 0x0E1217 }</mark>
 <mark>        }</mark>
     }
 }</code></pre>
       </div>
       <div class="says">
-        <p><strong>Put <code>with</code> and an animation after a value,</strong> and the property moves to it instead of jumping. <code>on enter</code> gives a tag the colours it starts at, so each one arrives amber with ink lettering and dries to ink.</p>
-        <div class="shots">
-          <figure class="shot plot">
+        <p><strong>Put <code>with</code> and an animation after a value,</strong> and the property moves to it instead of jumping. <code>on enter</code> gives a tag the colours it starts at, so each one arrives amber with dark lettering and settles into blue.</p>
+        <div class="shots" id="v-motion" data-pane="4">
+          <figure class="shot">
             <div class="frame">
-              <img src="shots/learn-4-fresh.png" width="320" height="140" alt="The two tags in amber with ink lettering, a quarter of a second after the app opens">
-              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
+              <img src="shots/learn-4-fresh.png" width="320" height="140" loading="lazy" decoding="async" alt="The two tags in amber with ink lettering, a quarter of a second after the app opens">
             </div>
             <figcaption>At 0.25 s</figcaption>
           </figure>
-          <figure class="shot plot">
+          <figure class="shot">
             <div class="frame">
-              <img src="shots/learn-4-dry.png" width="320" height="140" alt="The same tags, dried to black">
-              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
+              <img src="shots/learn-4-dry.png" width="320" height="140" loading="lazy" decoding="async" alt="The same tags, settled into blue">
             </div>
             <figcaption>At 2 s</figcaption>
           </figure>
@@ -379,21 +391,21 @@ View Tag(label: Str, tint: Int = 0x101114) {
     <div class="courses" aria-labelledby="courses-title">
       <h3 id="courses-title">Four courses, each with exercises</h3>
       <ul class="traits">
-        <li class="panel">
+        <li>
           <h4><a href="guide/dev/learn/byld.html">Learning byld</a></h4>
           <p>The tags app above, step by step, with six exercises and a solution for each.</p>
         </li>
-        <li class="panel">
+        <li>
           <h4><a href="guide/dev/learn/building.html">Building principles</a></h4>
           <p>Small views with one job, values down and actions up, enums for what a value can
             be, and the theme in place of literals.</p>
         </li>
-        <li class="panel">
+        <li>
           <h4><a href="guide/dev/learn/development.html">Development</a></h4>
           <p>A working session from <code>byard new</code> to a check on every push: the
             reload, the errors, pictures, the formatter and tests.</p>
         </li>
-        <li class="panel">
+        <li>
           <h4><a href="guide/dev/learn/principles.html">The Byard principles</a></h4>
           <p>Why there is nothing between your views and the GPU, why a view never waits and
             why an idle app draws nothing.</p>
@@ -406,213 +418,105 @@ View Tag(label: Str, tint: Int = 0x101114) {
     <div class="head">
       <h2 id="examples-title">From the examples folder</h2>
       <p>The repository holds 79 small programs, each one you can open with
-        <code>byard dev</code>. These seven were drawn by <code>byard shot</code>.</p>
+        <code>byard dev</code>. These six were drawn by <code>byard shot</code>.</p>
     </div>
-    <figure class="ex-stage" id="ex-stage" role="tabpanel" aria-labelledby="ex-t-identity">
-      <div class="ex-frame" style="--w: 1520; --h: 1280">
-        <img class="on" src="shots/ex-identity.png" width="1520" height="1280" alt="Byard's identity as an app: a large Byard heading, two stem buttons, two cards and a scheme switch, on paper">
+    <figure class="ex-stage" id="ex-stage" role="tabpanel" aria-labelledby="ex-t-todo">
+      <div class="ex-frame" data-glass="4">
+        <img class="on" src="shots/ex-todo.png" width="880" height="1120" loading="lazy" decoding="async" alt="A todo list of three tasks, one of them done, under a count that reads 2 of 3 left">
         <img alt="">
       </div>
       <figcaption>
         <div class="ex-caption">
-          <h3>identity</h3>
-          <p>Byard's own identity as an app: paper, ink and one amber signal, built from the theme in byard.toml.</p>
+          <h3>todo</h3>
+          <p>A whole todo app in byld with no Rust: a list that grows and a count that follows it.</p>
         </div>
-        <div class="ex-actions">
-          <span class="ex-scheme" role="group" aria-label="Scheme of the picture">
-            <button type="button" aria-pressed="true" data-scheme="light">Light</button>
-            <button type="button" aria-pressed="false" data-scheme="dark">Dark</button>
-          </span>
-          <a href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/identity">Open on GitHub</a>
-        </div>
+        <a class="more" href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/todo">Open on GitHub</a>
       </figcaption>
     </figure>
-    <div class="panel ex-code">
+    <div class="ex-code">
       <div class="file">
         <button class="ex-toggle" type="button" aria-expanded="true" aria-controls="ex-body">
           <span>main.byd</span>
           <span class="say"><span>Hide code</span><i class="icon i-arrow-right" aria-hidden="true"></i></span>
         </button>
-        <button class="copy" type="button" data-copy="ex-c-identity"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button>
+        <button class="copy" type="button" data-copy="ex-c-todo"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button>
       </div>
       <div class="ex-body" id="ex-body"><div>
-<pre><code class="language-byld" id="ex-c-identity">View Main() {
+<pre><code class="language-byld" id="ex-c-todo">use kit as k
+
+View Main() {
     inject Theme as t
-    var builds = 0
-
-    Column #[bg: t.paper100, p: 40, gap: 32, grow: 1] {
-        Column #[gap: 12, max_width: 640] {
-            Text("Version 0.2.0, pre-alpha") #[typo: t.monoLabel, color: t.ink200]
-            Text("Byard") #[typo: t.displayLg, color: t.ink100]
-            Text("Native apps in Rust, drawn straight to the GPU. Views in byld, everything else in Rust.")
-                #[typo: t.bodyLg, color: t.ink200]
-        }
-
-        Row #[gap: 16, align: center] {
-            Action(label: "Build the app", primary: true, on_tap: { builds += 1 })
-            Action(label: "Read the guide")
-            Count(value: builds)
-        }
-
-        Row #[gap: 24] {
-            Feature(
-                title: "Hot reload",
-                body: "Save a .byd file and the window reloads with its state kept.",
-            )
-            Feature(
-                title: "One frame",
-                body: "Unchanged parts of a frame are not laid out or drawn again.",
-            )
-        }
-
-        Row #[gap: 16, align: center] {
-            Toggle #[bind: t.dark, bg: t.signal500, width: 52, height: 32]
-            Text("Scheme: {t.mode}") #[typo: t.bodyMd, color: t.ink200]
-            Box #[bg: t.paper200, radius: t.radius1, p: (4, 8)] {
-                Text("byard.toml") #[typo: t.monoSm, color: t.ink100]
-            }
-        }
-    }
-}
-
-// A button in the identity: a stem and a body. The primary one is solid ink;
-// the other is outlined. The stem carries the state: it turns amber while the
-// button is pressed and dries back to ink when it is let go.
-View Action(label: Str, primary: Bool = false, on_tap: Fn() = {}) {
-    inject Theme as t
-
-    Row #[gap: 4, height: 44, a11y_role: button, tap =&gt; on_tap()] as button {
-        on pressed {
-            translate: (0, 2) with t.springPress
-        }
-        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 4 }
-        Box #[
-            width: 8,
-            height: 44,
-            radius: t.shapeStem,
-            bg: (primary ? t.ink100 : t.paper100) with anim.easeIn(t.durationDry),
-            border: t.ink100,
-            border_width: primary ? 0 : 1.5,
-        ] {
-            on button.pressed { bg: t.signal500 with anim.linear(t.durationSnap) }
-        }
-        Box #[
-            height: 44,
-            radius: t.shapeBody,
-            bg: primary ? t.ink100 : t.paper100,
-            border: t.ink100,
-            border_width: primary ? 0 : 1.5,
-            p: (0, 16),
-            align: center,
-            justify: center,
-        ] {
-            Text(label) #[typo: t.labelLg, color: primary ? t.paper100 : t.ink100]
-        }
-    }
-}
-
-// A figure people compare: Space Mono in a square ink tag.
-View Count(value: Int) {
-    inject Theme as t
-    Box #[bg: t.ink100, radius: t.radius1, p: (4, 12)] {
-        Text("Builds: {value}") #[typo: t.monoSm, color: t.paper100]
-    }
-}
-
-// A feature card: square paper with a hairline edge.
-View Feature(title: Str, body: Str) {
-    inject Theme as t
-    Column #[
-        bg: t.paper000,
-        border: t.line100,
-        border_width: 1,
-        radius: t.radius0,
-        p: 24,
-        gap: 8,
-        width: 280,
-    ] {
-        Text(title) #[typo: t.headlineSm, color: t.ink100]
-        Text(body) #[typo: t.bodySm, color: t.ink200]
-    }
-}</code></pre>
-<pre hidden><code class="language-byld" id="ex-c-todo">View Main() {
     var todos: List = []
     var draft: Str = ""
     var nextId = 0
 
     // Derived, memoized counts, re-pulled only when `todos` changes.
-    let remaining = todos.filter(t =&gt; !t.done).len
-    let done = todos.filter(t =&gt; t.done).len
+    let remaining = todos.filter(x =&gt; !x.done).len
+    let done = todos.filter(x =&gt; x.done).len
 
     let field = style {
-        bg: 0x1C1C24, radius: 8, p: (horizontal: 12), height: 40, color: 0xE8E9EC
-        border: 0x2C2C38, border_width: 1
-        on focused { border: 0xB08A4E }
+        bg: t.paper000, radius: t.radius0, p: (horizontal: 12), height: 44
+        color: t.ink100, typo: t.bodyMd, border: t.line200, border_width: 1.5
+        on focused { border: t.ink100 }
     }
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
-        Column #[gap: 4] {
-            Text("Todo") #[color: 0xE8E9EC, size: 22, weight: medium]
-            Text("{remaining} of {todos.len} left · {done} done")
-                #[color: 0x9AA0AC, size: 14]
-        }
+    k.Page(title: "Todo", name: "todo") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            k.Readout(value: "{remaining} of {todos.len} left, {done} done")
 
-        Row #[gap: 8, max_width: 560] {
-            TextField #[..field, value: draft, placeholder: "New task", grow: 1]
-                =&gt; draft = it
-            Button("Add") #[
-                bg: 0xB08A4E,
-                color: 0x1A1408,
-                radius: 8,
-                height: 40,
-                p: (horizontal: 16),
-            ]
-                =&gt; {
+            Row #[gap: 8, max_width: 560, align: center] {
+                TextField #[..field, value: draft, placeholder: "New task", grow: 1]
+                    =&gt; draft = it
+                k.Button(label: "Add", primary: true, on_tap: {
                     todos = todos.push({ id: nextId, text: draft, done: false })
                     nextId = nextId + 1
                     draft = ""
-                }
-        }
+                })
+            }
 
-        Column #[gap: 4, max_width: 560] {
-            for t in todos {
-                Row #[bg: 0x1C1C24, radius: 8, p: (8, 12), gap: 12, align: center] {
-                    // A box that is a checkbox: filled when done.
-                    Box #[
-                        a11y_role: checkbox,
-                        a11y_checked: t.done,
-                        a11y_label: t.text,
-                        width: 20,
-                        height: 20,
-                        radius: 6,
-                        align: center,
-                        justify: center,
-                        bg: t.done ? 0xB08A4E : 0x00000000,
-                        border: t.done ? 0xB08A4E : 0x5A5A6A,
-                        border_width: 2,
-                        tap =&gt; {
-                            todos = todos.map(x =&gt; x.id == t.id ? { ..x, done: !x.done } : x)
-                        },
-                    ] {
-                        when t.done {
-                            Box #[width: 8, height: 8, radius: 2, bg: 0x1A1408]
-                        }
+            Column #[gap: 4, max_width: 560] {
+                for task in todos {
+                    Row #[bg: t.paper000, p: (8, 12), gap: 12, align: center] {
+                        // A box that is a checkbox: filled with ink when done.
+                        Box #[
+                            a11y_role: checkbox,
+                            a11y_checked: task.done,
+                            a11y_label: task.text,
+                            width: 20,
+                            height: 20,
+                            radius: t.radius1,
+                            align: center,
+                            justify: center,
+                            bg: task.done ? t.ink100 : t.paper000,
+                            border: t.ink100,
+                            border_width: 1.5,
+                            tap =&gt; {
+                                todos = todos.map(x =&gt; x.id == task.id ? { ..x, done: !x.done } : x)
+                            },
+                        ] {}
+                        Text(task.text) #[
+                            typo: t.bodyMd,
+                            color: task.done ? t.ink300 : t.ink100,
+                            grow: 1,
+                        ]
+                        Button("Delete") #[
+                            bg: t.paper000,
+                            color: t.ink200,
+                            radius: t.radius1,
+                            height: 32,
+                            p: (horizontal: 8),
+                        ]
+                            =&gt; { todos = todos.filter(x =&gt; x.id != task.id) }
                     }
-                    Text(t.text) #[color: t.done ? 0x6A7080 : 0xE8E9EC, size: 15, grow: 1]
-                    Button("Delete") #[
-                        bg: 0x00000000,
-                        color: 0x9AA0AC,
-                        radius: 8,
-                        height: 32,
-                        p: (horizontal: 8),
-                    ]
-                        =&gt; { todos = todos.filter(x =&gt; x.id != t.id) }
                 }
             }
         }
     }
 }</code></pre>
-<pre hidden><code class="language-byld" id="ex-c-navigation">View Main() {
+<pre hidden><code class="language-byld" id="ex-c-navigation">use kit as k
+
+View Main() {
+    inject Theme as t
     var tab = "library"
 
     // One navigation `var` per stack. Each is independent history, the
@@ -624,20 +528,32 @@ View Feature(title: Str, body: Str) {
     // Ordinary app state living *on* a screen, to prove preservation.
     var likes = 0
 
-    let screen = style { bg: 0x14141C, p: 24, gap: 12, grow: 1 }
-    let title = style { color: 0xE6E1E5, size: 22 }
-    let body = style { color: 0x938F99, size: 13, wrap: true }
-    let row = style { bg: 0x1D1B24, radius: 12, p: (12, 16), gap: 12 }
-    let chip = style { bg: 0x381E72, color: 0xD0BCFF, radius: 20, height: 36, p: (0, 16) }
-
-    // A tab button: `selected:` drives the engine-owned `selected` state
-    // (RFC-0024), so the active tab styles itself.
-    let tabButton = style {
-        radius: 20, height: 40, p: (0, 20), bg: 0x1D1B24, color: 0x938F99
-        on selected { bg: 0x381E72, color: 0xD0BCFF }
+    let screen = style { bg: t.paper100, p: 32, gap: 16, grow: 1 }
+    let title = style { typo: t.headlineMd, color: t.ink100 }
+    let body = style { typo: t.bodySm, color: t.ink200, wrap: true }
+    let row = style {
+        bg: t.paper000,
+        radius: t.radius0,
+        p: (12, 16),
+        gap: 12,
+        border: t.line100,
+        border_width: 1
+    }
+    let chip = style {
+        bg: t.paper100, color: t.ink100, typo: t.labelLg, radius: t.radius1, height: 40, p: (0, 16)
+        border: t.ink100, border_width: 1.5
     }
 
-    Column #[bg: 0x0F0E13, grow: 1] {
+    // A tab button: `selected:` drives the engine-owned `selected` state
+    // (RFC-0024), so the active tab paints itself paper on the ink bar. A
+    // button's label does not take `color` from a state yet, so each tab
+    // picks its ink from `tab` itself.
+    let tabButton = style {
+        radius: t.radius1, height: 40, p: (0, 20), bg: t.ink100, typo: t.labelLg
+        on selected { bg: t.paper100 }
+    }
+
+    k.Page(title: "Stacks, tabs and transitions", name: "navigation") {
         // ── content: one tab at a time, each tab's state preserved ──────────
         NavHost(active: tab) #[grow: 1, transition: fade] {
             tab "library" {
@@ -656,19 +572,19 @@ View Feature(title: Str, body: Str) {
                                 #[..body]
 
                             Row #[..row, tap =&gt; libraryPath = "/detail/1"] {
-                                Text("Great Expectations") #[color: 0xE6E1E5, size: 15]
+                                Text("Great Expectations") #[typo: t.bodyMd, color: t.ink100]
                                 Spacer
-                                Text("›") #[color: 0x938F99, size: 18]
+                                Text("›") #[typo: t.bodyLg, color: t.ink200]
                             }
                             Row #[..row, tap =&gt; libraryPath = "/detail/2"] {
-                                Text("The Left Hand of Darkness") #[color: 0xE6E1E5, size: 15]
+                                Text("The Left Hand of Darkness") #[typo: t.bodyMd, color: t.ink100]
                                 Spacer
-                                Text("›") #[color: 0x938F99, size: 18]
+                                Text("›") #[typo: t.bodyLg, color: t.ink200]
                             }
                             Row #[..row, tap =&gt; libraryPath = "/detail/3"] {
-                                Text("Piranesi") #[color: 0xE6E1E5, size: 15]
+                                Text("Piranesi") #[typo: t.bodyMd, color: t.ink100]
                                 Spacer
-                                Text("›") #[color: 0x938F99, size: 18]
+                                Text("›") #[typo: t.bodyLg, color: t.ink200]
                             }
 
                             Row #[gap: 12, align: center] {
@@ -681,7 +597,7 @@ View Feature(title: Str, body: Str) {
                     // `:id` is a dynamic segment; `{|params| … }` binds the
                     // extracted parameters (all `Str` in v1).
                     route "/detail/:id" {|params|
-                        Column #[..screen, bg: 0x1A1620] {
+                        Column #[..screen, bg: t.paper000] {
                             Text("Book #{params.id}") #[..title]
                             Text("This screen was instantiated for `{route.path}`. Pushing `/detail/2` while `/detail/1` is open creates a second entry, each concrete path is its own screen.")
                                 #[..body]
@@ -694,7 +610,7 @@ View Feature(title: Str, body: Str) {
                     }
 
                     route "/detail/:id/notes" {|params|
-                        Column #[..screen, bg: 0x141A1C] {
+                        Column #[..screen, bg: t.paper000] {
                             Text("Notes on #{params.id}") #[..title]
                             Text("Three deep. `back(…)` walks the history one step; setting the path straight to `/` pops all the way and discards what it skipped.")
                                 #[..body]
@@ -728,7 +644,7 @@ View Feature(title: Str, body: Str) {
                         }
                     }
                     route "/edit" {
-                        Column #[..screen, bg: 0x191426] {
+                        Column #[..screen, bg: t.paper000] {
                             Text("Edit profile") #[..title]
                             Text("`Save` uses `replace(profilePath, \"/saved\")`: the saved screen takes this one's slot rather than stacking on it, so Back skips straight to the root.")
                                 #[..body]
@@ -740,7 +656,7 @@ View Feature(title: Str, body: Str) {
                         }
                     }
                     route "/saved" {
-                        Column #[..screen, bg: 0x14231C] {
+                        Column #[..screen, bg: t.paper000] {
                             Text("Saved") #[..title]
                             Text("One Back from here returns to the profile root, the edit screen is gone, not buried.")
                                 #[..body]
@@ -762,7 +678,7 @@ View Feature(title: Str, body: Str) {
                         }
                     }
                     route "/about" {
-                        Column #[..screen, bg: 0x231C14] {
+                        Column #[..screen, bg: t.paper000] {
                             Text("About") #[..title]
                             Text("Byard, navigation with no controllers, no route objects, and no widget references. Just a `var`.")
                                 #[..body]
@@ -775,17 +691,35 @@ View Feature(title: Str, body: Str) {
         }
 
         // ── the tab bar: ordinary buttons writing an ordinary `var` ─────────
-        Row #[bg: 0x1D1B24, p: 8, gap: 8, justify: center] {
-            Button("Library") #[..tabButton, selected: tab == "library"]
+        Row #[bg: t.ink100, p: 8, gap: 8, justify: center] {
+            Button("Library") #[
+                ..tabButton,
+                selected: tab == "library",
+                color: tab == "library" ? t.ink100 : t.paper200,
+            ]
                 =&gt; tab = "library"
-            Button("Profile") #[..tabButton, selected: tab == "profile"]
+            Button("Profile") #[
+                ..tabButton,
+                selected: tab == "profile",
+                color: tab == "profile" ? t.ink100 : t.paper200,
+            ]
                 =&gt; tab = "profile"
-            Button("Settings") #[..tabButton, selected: tab == "settings"]
+            Button("Settings") #[
+                ..tabButton,
+                selected: tab == "settings",
+                color: tab == "settings" ? t.ink100 : t.paper200,
+            ]
                 =&gt; tab = "settings"
         }
     }
 }</code></pre>
-<pre hidden><code class="language-byld" id="ex-c-controller_demo">View Main() {
+<pre hidden><code class="language-byld" id="ex-c-controller_demo">use kit as k
+
+// What `greet` answers with: the greeting, and how long the name was.
+type Greeting = { text: Str, length: Int }
+
+View Main() {
+    inject Theme as t
     inject Greeter as greeter
     inject Notes as notes
 
@@ -798,133 +732,137 @@ View Feature(title: Str, body: Str) {
     // input needed, which is exactly what a data-backed screen wants.
     on mount =&gt; { status = "ready" }
 
-    // One graphite ramp and one blue: the answer card is the only thing on
-    // the screen that is not chrome.
     let field = style {
-        bg: 0x1D1E24, color: 0xE8E9EC, radius: 8, height: 40, p: (horizontal: 12)
-        border: 0x2C2E36, border_width: 1
-        on focused { border: 0x5B8CF0 }
-    }
-    let button = style {
-        radius: 8, height: 40, p: (horizontal: 16)
-        on hover { overlay: 0x14FFFFFF }
-        on pressed { overlay: 0x24FFFFFF }
+        bg: t.paper000, color: t.ink100, typo: t.bodyMd, radius: t.radius0, height: 44
+        p: (horizontal: 12), border: t.line200, border_width: 1.5
+        on focused { border: t.ink100 }
     }
 
-    Column #[bg: 0x131418, p: 32, gap: 16, grow: 1] {
-        Column #[gap: 4] {
-            Text("A view calling Rust") #[color: 0xE8E9EC, size: 22, weight: medium]
-            Text("status: {status}") #[color: 0x8B8E98, size: 13]
-        }
+    k.Page(title: "A view calling Rust", name: "controller_demo") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            k.Readout(value: "status: {status}")
 
-        Row #[gap: 8, max_width: 560] {
-            TextField #[..field, bind: name, placeholder: "Name to greet", grow: 1]
-            Button("Greet") #[..button, bg: 0x3D6FE0, color: 0xFFFFFF]
-                =&gt; {
+            Row #[gap: 8, max_width: 560, align: center] {
+                TextField #[..field, bind: name, placeholder: "Name to greet", grow: 1]
+                k.Button(label: "Greet", primary: true, on_tap: {
                     status = "waiting"
                     answer = ""
                     detail = ""
                     greeter.greet(name)
                         ok reply =&gt; {
+                            let greeting = reply as Greeting
                             status = "ok"
-                            answer = reply.text
-                            detail = "the controller counted {reply.length} characters"
+                            answer = greeting.text
+                            detail = "the controller counted {greeting.length} characters"
                         }
                         err e =&gt; {
                             status = "error"
                             answer = e.message
                             detail = "kind: {e.kind}"
                         }
-                }
-        }
-
-        // `save_note` in Rust is `saveNote` here. The file lands beside the
-        // app's Store, in the directory `byard::data_dir` names.
-        Button("Save the answer") #[..button, bg: 0x24262D, color: 0xE8E9EC, align_self: start]
-            =&gt; notes.saveNote(answer)
-            ok path =&gt; { detail = "saved to {path}" }
-            err e =&gt; { detail = "could not save: {e}" }
-
-        // A stream: the Rust method keeps producing values after it returns.
-        // `each` runs once per value, `done` when the stream ends, `err` if it
-        // fails. The subscription ends with the block it is written in.
-        Button("Count down") #[
-            bg: 0x477A96,
-            radius: 10,
-            color: 0xFFFFFF,
-            p: (vertical: 10, horizontal: 18),
-        ]
-            =&gt; {
-                status = "counting"
-                greeter.countdown(5)
-                each n =&gt; { status = "countdown {n}" }
-                done =&gt; { status = "liftoff" }
-                    err e =&gt; { status = "error: {e.message}" }
+                })
             }
 
-        // Clear the field and press Greet: the controller answers with an
-        // error, and the `err` arm is what runs.
-        when answer != "" {
-            Column #[bg: 0x1D1E24, radius: 12, p: 20, gap: 4, max_width: 560] {
-                Text("{answer}") #[color: 0xE8E9EC, size: 20]
-                Text("{detail}") #[color: 0x8B8E98, size: 13]
+            Row #[gap: 16, align: center] {
+                // `save_note` in Rust is `saveNote` here. The file lands beside
+                // the app's Store, in the directory `byard::data_dir` names.
+                k.Button(label: "Save the answer", on_tap: {
+                    notes.saveNote(answer)
+                        ok path =&gt; { detail = "saved to {path}" }
+                        err e =&gt; { detail = "could not save: {e}" }
+                })
+
+                // A stream: the Rust method keeps producing values after it
+                // returns. `each` runs once per value, `done` when the stream
+                // ends, `err` if it fails. The subscription ends with the
+                // block it is written in.
+                k.Button(label: "Count down", on_tap: {
+                    status = "counting"
+                    greeter.countdown(5)
+                    each n =&gt; { status = "countdown {n}" }
+                    done =&gt; { status = "liftoff" }
+                        err e =&gt; { status = "error: {e.message}" }
+                })
+            }
+
+            // Clear the field and press Greet: the controller answers with an
+            // error, and the `err` arm is what runs.
+            when answer != "" {
+                Box #[max_width: 560] {
+                    k.Bracket {
+                        Text("{answer}") #[typo: t.headlineSm, color: t.ink100]
+                        Text("{detail}") #[typo: t.bodySm, color: t.ink200]
+                    }
+                }
             }
         }
     }
 }</code></pre>
-<pre hidden><code class="language-byld" id="ex-c-modal_dialog">View Main() {
+<pre hidden><code class="language-byld" id="ex-c-modal_dialog">use kit as k
+
+View Main() {
+    inject Theme as t
     var open = true
     var text = ""
 
     let field = style {
-        bg: 0xF4F4F6, color: 0x1C1D21, radius: 8, p: (horizontal: 12)
-        border: 0xD5D7DC, border_width: 1, indicator: none
-        on focused { border: 0x2F5FD0 }
+        bg: t.paper000, color: t.ink100, typo: t.bodyMd, radius: t.radius0, p: (horizontal: 12)
+        border: t.line200, border_width: 1.5, indicator: none
+        on focused { border: t.ink100 }
     }
     let order = style {
-        bg: 0xFFFFFF,
-        radius: 12,
+        bg: t.paper000,
+        radius: t.radius0,
         p: (12, 16),
         gap: 2,
-        border: 0xE3E4E8,
+        border: t.line100,
         border_width: 1
     }
 
-    Column #[grow: 1, bg: 0xF4F4F6, p: 24, gap: 12] {
-        Text("open={open} text={text}") #[color: 0x6B6E76, size: 13]
-        Column #[..order] {
-            Text("Order 1042") #[color: 0x1C1D21, size: 15]
-            Text("2 items, packed") #[color: 0x6B6E76, size: 13]
-        }
-        Column #[..order] {
-            Text("Order 1043") #[color: 0x1C1D21, size: 15]
-            Text("1 item, waiting for stock") #[color: 0x6B6E76, size: 13]
-        }
-        when open {
-            Overlay #[dismiss =&gt; { open = false }] {
-                Column #[anchor: center, bg: 0xFFFFFF, radius: 16, p: 24, gap: 12, width: 300] {
-                    Text("Ship order") #[color: 0x1C1D21, size: 18, weight: medium]
-                    TextField #[
-                        bind: text,
-                        width: 252,
-                        height: 40,
-                        ..field,
-                        placeholder: "Order number, delivery, reason",
-                    ]
-                    Button("Ship") #[
-                        bg: 0x2F5FD0,
-                        color: 0xFFFFFF,
-                        radius: 8,
-                        height: 36,
-                        p: (horizontal: 16),
-                        align_self: end,
-                    ] =&gt; open = false
+    k.Page(title: "Modal dialog", name: "modal_dialog") {
+        Column #[grow: 1, p: 32, gap: 8] {
+            Text("open={open} text={text}") #[typo: t.monoSm, color: t.ink200]
+            Column #[..order] {
+                Text("Order 1042") #[typo: t.labelLg, color: t.ink100]
+                Text("2 items, packed") #[typo: t.bodySm, color: t.ink200]
+            }
+            Column #[..order] {
+                Text("Order 1043") #[typo: t.labelLg, color: t.ink100]
+                Text("1 item, waiting for stock") #[typo: t.bodySm, color: t.ink200]
+            }
+            when open {
+                Overlay #[dismiss =&gt; { open = false }] {
+                    Column #[
+                        anchor: center,
+                        bg: t.paper000,
+                        radius: t.radius0,
+                        border: t.ink100,
+                        border_width: 1.5,
+                        p: 24,
+                        gap: 16,
+                        width: 300,
+                    ] {
+                        Text("Ship order") #[typo: t.headlineSm, color: t.ink100]
+                        TextField #[
+                            bind: text,
+                            width: 252,
+                            height: 44,
+                            ..field,
+                            placeholder: "Order number, delivery, reason",
+                        ]
+                        Row #[justify: end] {
+                            k.Button(label: "Ship", primary: true, on_tap: { open = false })
+                        }
+                    }
                 }
             }
         }
     }
 }</code></pre>
-<pre hidden><code class="language-byld" id="ex-c-number_input">View Main() {
+<pre hidden><code class="language-byld" id="ex-c-number_input">use kit as k
+
+View Main() {
+    inject Theme as t
     var qty = "1234567"
     var price = "12,50"
     let n = qty.toInt() ?? 0
@@ -935,105 +873,114 @@ View Feature(title: Str, body: Str) {
     let badPrice = price != "" &amp;&amp; (price.toFloat() ?? -1.0) &lt; 0.0
 
     let field = style {
-        bg: 0x1E1E2A, radius: 10, p: 12, border: 0x49454F, border_width: 1, color: 0xE6E1E5
-        on focused { border: 0x6750A4, border_width: 2 }
-        on invalid { border: 0xB3261E, color: 0xF2B8B5, border_width: 2 }
+        bg: t.paper000, radius: t.radius0, p: 12, border: t.line200, border_width: 1.5
+        color: t.ink100, typo: t.bodyMd
+        on focused { border: t.ink100, border_width: 2 }
+        on invalid { border: t.danger500, border_width: 2 }
     }
+    let label = style { typo: t.labelMd, color: t.ink200, width: 352 }
+    let note = style { typo: t.labelMd, color: t.danger500, width: 352 }
+    let figure = style { typo: t.monoMd, color: t.ink100, width: 352 }
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
-        Text("RFC-0048") #[color: 0xE6E1E5, size: 20, width: 352]
+    k.Page(title: "Numbers from text", name: "number_input") {
+        Column #[p: 32, gap: 8, grow: 1] {
+            Text("Quantity") #[..label]
+            TextField #[..field, bind: qty, invalid: badQty, width: 352, height: 44]
+            when badQty {
+                Text("Not a number") #[..note]
+            }
+            Text("doubled: {n * 2:,}") #[..figure, mb: 16]
 
-        Text("Quantity") #[color: 0x9AA0AC, size: 13, width: 352]
-        TextField #[..field, bind: qty, invalid: badQty, width: 352, height: 44]
-        Text("doubled: {n * 2:,}") #[color: 0xFFD479, size: 18, width: 352]
+            Text("Unit price") #[..label]
+            TextField #[..field, bind: price, invalid: badPrice, width: 352, height: 44]
+            when badPrice {
+                Text("Not a number") #[..note]
+            }
+            Text("total: {n.toFloat() * unit:,.2}") #[..figure, mb: 16]
 
-        Text("Unit price") #[color: 0x9AA0AC, size: 13, width: 352]
-        TextField #[..field, bind: price, invalid: badPrice, width: 352, height: 44]
-        Text("total: {n.toFloat() * unit:,.2}") #[color: 0xFFD479, size: 18, width: 352]
-
-        Text("{" -3 ".toInt() ?? 0} {"1_000".toInt() ?? 0} {(-2.5).round()} {(-2.5).abs():.1}")
-            #[color: 0xE6E1E5, size: 16, width: 352]
+            Text("{" -3 ".toInt() ?? 0} {"1_000".toInt() ?? 0} {(-2.5).round()} {(-2.5).abs():.1}")
+                #[..figure]
+        }
     }
 }</code></pre>
-<pre hidden><code class="language-byld" id="ex-c-checkbox">View Main() {
+<pre hidden><code class="language-byld" id="ex-c-checkbox">use kit as k
+
+View Main() {
+    inject Theme as t
     var wifi = true
     var bluetooth = false
     var location = false
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
-        Text("Checkbox") #[color: 0xE6E1E5, size: 20, mb: 8]
+    let label = style { typo: t.bodyMd, color: t.ink100 }
 
-        // A standalone sample of the mixed ("indeterminate") visual state.
-        // No `bind:`, so it is a display sample rather than a control.
-        Row #[gap: 12, align: center] {
-            Checkbox #[indeterminate: true, bg: 0x7DD3A8, width: 22, height: 22]
-            Text("Mixed state (sample)") #[color: 0x938F99, size: 14]
-        }
+    k.Page(title: "Checkbox", name: "checkbox") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            // A standalone sample of the mixed ("indeterminate") visual state.
+            // No `bind:`, so it is a display sample rather than a control.
+            Row #[gap: 12, align: center] {
+                Checkbox #[indeterminate: true, bg: t.ink300, width: 22, height: 22]
+                Text("Mixed state (sample)") #[typo: t.bodyMd, color: t.ink300]
+            }
 
-        Row #[gap: 12, align: center] {
-            Checkbox #[bind: wifi, bg: 0x7DD3A8, width: 22, height: 22]
-            Text("Wi-Fi") #[color: 0xCAC4D0, size: 16]
-        }
-        Row #[gap: 12, align: center] {
-            Checkbox #[bind: bluetooth, width: 22, height: 22]
-            Text("Bluetooth") #[color: 0xCAC4D0, size: 16]
-        }
-        Row #[gap: 12, align: center] {
-            Checkbox #[bind: location, width: 22, height: 22]
-            Text("Location") #[color: 0xCAC4D0, size: 16]
-        }
+            Row #[gap: 12, align: center] {
+                Checkbox #[bind: wifi, bg: t.cobalt500, width: 22, height: 22]
+                Text("Wi-Fi") #[..label]
+            }
+            Row #[gap: 12, align: center] {
+                Checkbox #[bind: bluetooth, width: 22, height: 22]
+                Text("Bluetooth") #[..label]
+            }
+            Row #[gap: 12, align: center] {
+                Checkbox #[bind: location, width: 22, height: 22]
+                Text("Location") #[..label]
+            }
 
-        // Reactive status: a live `when` re-derives the line each frame.
-        when wifi {
-            Text("Wi-Fi is on, tap the green box to turn it off")
-                #[color: 0x7DD3A8, size: 13, wrap: true, width: 316]
-        } else {
-            Text("Wi-Fi is off, tap the green box to turn it on")
-                #[color: 0x938F99, size: 13, wrap: true, width: 316]
+            // Reactive status: a live `when` re-derives the line each frame.
+            when wifi {
+                Text("Wi-Fi is on, tap the blue box to turn it off")
+                    #[typo: t.bodySm, color: t.ink100, wrap: true, width: 316, mt: 8]
+            } else {
+                Text("Wi-Fi is off, tap the blue box to turn it on")
+                    #[typo: t.bodySm, color: t.ink300, wrap: true, width: 316, mt: 8]
+            }
         }
     }
 }</code></pre>
       </div></div>
     </div>
     <div class="ex-strip" role="tablist" aria-label="Examples">
-            <button type="button" role="tab" id="ex-t-identity" aria-controls="ex-stage" aria-selected="true"
-                data-src="shots/ex-identity.png" data-dark="shots/ex-identity-dark.png" data-w="1520" data-h="1280" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/identity"
-                data-code="ex-c-identity" data-desc="Byard's own identity as an app: paper, ink and one amber signal, built from the theme in byard.toml." data-alt="Byard's identity as an app: a large Byard heading, two stem buttons, two cards and a scheme switch, on paper">
-                <img src="shots/ex-identity.png" width="1520" height="1280" alt=""><span>identity</span>
-            </button>
-            <button type="button" role="tab" id="ex-t-todo" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-todo.png" data-w="880" data-h="1120" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/todo"
+            <button type="button" role="tab" id="ex-t-todo" aria-controls="ex-stage" aria-selected="true"
+                data-src="shots/ex-todo.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/todo"
                 data-code="ex-c-todo" data-desc="A whole todo app in byld with no Rust: a list that grows and a count that follows it." data-alt="A todo list of three tasks, one of them done, under a count that reads 2 of 3 left">
-                <img src="shots/ex-todo.png" width="880" height="1120" alt=""><span>todo</span>
+                <img src="shots/th-todo.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>todo</span>
             </button>
             <button type="button" role="tab" id="ex-t-navigation" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-navigation.png" data-w="880" data-h="1440" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/navigation"
+                data-src="shots/ex-navigation.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/navigation"
                 data-code="ex-c-navigation" data-desc="Stacks and tabs where the route is one var. Setting it is the push." data-alt="A library of three books with a likes counter and a tab bar at the bottom">
-                <img src="shots/ex-navigation.png" width="880" height="1440" alt=""><span>navigation</span>
+                <img src="shots/th-navigation.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>navigation</span>
             </button>
             <button type="button" role="tab" id="ex-t-controller_demo" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-controller_demo.png" data-w="880" data-h="1440" data-href="https://github.com/Briany4717/byard/tree/main/examples/controller_demo"
+                data-src="shots/ex-controller_demo.png" data-href="https://github.com/Briany4717/byard/tree/main/examples/controller_demo"
                 data-code="ex-c-controller_demo" data-desc="A view that asks a Rust controller a question and keeps responding while it waits." data-alt="A text field that reads world, three buttons named Greet, Save the answer and Count down, and the status ready">
-                <img src="shots/ex-controller_demo.png" width="880" height="1440" alt=""><span>controller demo</span>
+                <img src="shots/th-controller_demo.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>controller demo</span>
             </button>
             <button type="button" role="tab" id="ex-t-modal_dialog" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-modal_dialog.png" data-w="880" data-h="1440" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/modal_dialog"
+                data-src="shots/ex-modal_dialog.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/modal_dialog"
                 data-code="ex-c-modal_dialog" data-desc="A scrim over the page and a field that keeps working inside the dialog." data-alt="A Ship order dialog with a text field and a Ship button, over a dimmed list of orders">
-                <img src="shots/ex-modal_dialog.png" width="880" height="1440" alt=""><span>modal dialog</span>
+                <img src="shots/th-modal_dialog.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>modal dialog</span>
             </button>
             <button type="button" role="tab" id="ex-t-number_input" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-number_input.png" data-w="880" data-h="1440" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/number_input"
+                data-src="shots/ex-number_input.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/number_input"
                 data-code="ex-c-number_input" data-desc="Numbers read from text, with an error when the text is not one." data-alt="A quantity and a unit price typed as text. The price reads 12,50 and is marked Not a number">
-                <img src="shots/ex-number_input.png" width="880" height="1440" alt=""><span>number input</span>
+                <img src="shots/th-number_input.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>number input</span>
             </button>
             <button type="button" role="tab" id="ex-t-checkbox" aria-controls="ex-stage" aria-selected="false" tabindex="-1"
-                data-src="shots/ex-checkbox.png" data-w="880" data-h="1440" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/checkbox"
+                data-src="shots/ex-checkbox.png" data-href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/checkbox"
                 data-code="ex-c-checkbox" data-desc="Checked, unchecked and mixed, with a status line that follows them." data-alt="Boxes for a mixed state, Wi-Fi, Bluetooth and Location, some checked, with a status line under them">
-                <img src="shots/ex-checkbox.png" width="880" height="1440" alt=""><span>checkbox</span>
+                <img src="shots/th-checkbox.png" width="324" height="228" loading="lazy" decoding="async" alt=""><span>checkbox</span>
             </button>
-      <i class="ex-mark" aria-hidden="true"></i>
     </div>
-    <p class="gallery-foot"><a href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples">All the examples</a>,
+    <p class="foot-note"><a href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples">All the examples</a>,
       and <a href="https://github.com/Briany4717/byard/tree/main/examples/aura_weather">Aura Weather</a>, a reference app with several screens.</p>
   </section>
 
@@ -1046,7 +993,7 @@ View Feature(title: Str, body: Str) {
         Compose allow, in Rust. The aim grew from there: native apps that are fast, styled with
         something as plain as CSS, and open to other languages through an engine that is still
         being built.</p>
-      <figure class="thesis">
+      <figure class="thesis" data-glass="5">
         <blockquote>
           <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
             safety, concurrency, and low-level control of Rust, provided the declarative and the
@@ -1055,38 +1002,38 @@ View Feature(title: Str, body: Str) {
         <figcaption>The thesis of <a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, the first design document</figcaption>
       </figure>
     </div>
-    <ol class="track" aria-label="Dates">
+    <ol class="track play" aria-label="Dates">
       <li><time datetime="2026-05-03">3 May 2026</time><span>RFC-0001 sets out the engine: four parts and a language of its own.</span></li>
       <li><time datetime="2026-05-14">14 May 2026</time><span>First commit.</span></li>
       <li><time datetime="2026-06-17">17 Jun 2026</time><span>The language takes the name byld, and its files the <code>.byd</code> extension.</span></li>
       <li><time datetime="2026-06-20">20 Jun 2026</time><span>RFC-0002 defines byld, its compiler and its reactivity.</span></li>
-      <li class="gap" aria-hidden="true">Months of building</li>
+      <li class="gap" aria-hidden="true"><span>Months of building</span></li>
       <li><time datetime="2026-11-15">15 Nov 2026</time><span>0.1.0, the first release, on crates.io.</span></li>
       <li><time datetime="2026-12-05">5 Dec 2026</time><span>0.2.0-beta.1, a pre-release on GitHub.</span></li>
     </ol>
     <p class="sign">
       <img class="on-light" src="brand/byard-mark-light.svg" alt="" width="40" height="40">
       <img class="on-dark" src="brand/byard-mark-dark.svg" alt="" width="40" height="40">
-      A firefly lights up only when it needs to, and Byard draws only when something wakes it.
+      Aurora rests until you touch it, and Byard draws only when something wakes it.
     </p>
   </section>
 
-  <section aria-labelledby="around-title">
+  <section id="around" aria-labelledby="around-title">
     <div class="head">
       <h2 id="around-title">Around the framework</h2>
       <p>The language comes with a formatter, a language server, packages and a guide for
         every release.</p>
     </div>
-    <div class="around">
-      <article class="panel card release">
+    <div class="around" data-glass>
+      <article class="card release" data-pane="5">
         <p class="when"><time datetime="2026-12-05">5 December 2026</time>, pre-release</p>
-        <h3 class="release-name"><i class="icon i-tag" aria-hidden="true"></i>0.2.0 <span class="v-pre">beta.1</span></h3>
+        <h3>0.2.0-beta.1</h3>
         <p>Editions, values that may be missing, <code>match</code> and enums that carry values,
           <code>Map</code> and <code>Set</code>, <code>store</code> kept between runs, and a
           language reference with a conformance suite.</p>
         <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Read the changelog</a>
       </article>
-      <article class="panel card c1">
+      <article class="card c1" data-pane="1">
         <h3><i class="icon i-package" aria-hidden="true"></i>Packages</h3>
         <p><code>byard add</code> puts a dependency in <code>byard.toml</code> and locks it. A
           package can come from a folder, a git tag or a registry, and <code>byard publish</code>
@@ -1095,7 +1042,7 @@ View Feature(title: Str, body: Str) {
 use material as m</code></pre>
         <p><code>material</code> is byard-material, the first name in the built-in index.</p>
       </article>
-      <article class="panel card c2">
+      <article class="card c2" data-pane="2">
         <h3><i class="icon i-editor" aria-hidden="true"></i>Editors</h3>
         <p>The VS Code extension colours <code>.byd</code> files and has a colour picker on hex
           literals. Through <code>byld-lsp</code> it also checks as you type.</p>
@@ -1105,13 +1052,13 @@ use material as m</code></pre>
         </ul>
         <p>There is a JetBrains plugin in the same folder of the repository.</p>
       </article>
-      <article class="panel card c3">
+      <article class="card c3" data-pane="3">
         <h3><i class="icon i-gear" aria-hidden="true"></i>Rust where you need it</h3>
         <p>A database, a device or a library with no byld equivalent goes in a controller: a
           Rust struct a view can call, <code>async</code> when it waits.</p>
         <a href="guide/latest/rust-controllers.html">Controllers</a>
       </article>
-      <article class="panel card c4">
+      <article class="card c4" data-pane="4">
         <h3><i class="icon i-book" aria-hidden="true"></i>A guide for each version</h3>
         <p>From getting started to shipping: layout, state, styling, motion, navigation,
           windows, accessibility and the language reference. Each release keeps the guide it
@@ -1121,95 +1068,85 @@ use material as m</code></pre>
     </div>
   </section>
 
-  <section id="cli" class="tint" aria-labelledby="cli-title">
+  <section id="cli" aria-labelledby="cli-title">
     <div class="head">
       <h2 id="cli-title">One command for the whole loop</h2>
       <p>The <code>byard</code> command makes a project, runs it, tests it and ships it.</p>
     </div>
-    <div class="cli plot">
+    <div class="cli">
       <div>
         <h3><i class="icon i-pen" aria-hidden="true"></i>While you work</h3>
         <dl>
-          <div style="--i:0"><dt>byard new</dt><dd>A project with a starter <code>main.byd</code>.</dd></div>
-          <div style="--i:1"><dt>byard dev</dt><dd>Opens the app and reloads it as you save.</dd></div>
-          <div style="--i:2"><dt>byard check</dt><dd>Validates the project without a window. Fit for CI.</dd></div>
-          <div style="--i:3"><dt>byard fmt</dt><dd>Formats <code>.byd</code> files, in the one layout there is.</dd></div>
-          <div style="--i:4"><dt>byard explain</dt><dd>What an error means, and a program that has it.</dd></div>
+          <div><dt>byard new</dt><dd>A project with a starter <code>main.byd</code>.</dd></div>
+          <div><dt>byard dev</dt><dd>Opens the app and reloads it as you save.</dd></div>
+          <div><dt>byard check</dt><dd>Validates the project without a window. Fit for CI.</dd></div>
+          <div><dt>byard fmt</dt><dd>Formats <code>.byd</code> files, in the one layout there is.</dd></div>
+          <div><dt>byard explain</dt><dd>What an error means, and a program that has it.</dd></div>
         </dl>
       </div>
       <div>
         <h3><i class="icon i-checked" aria-hidden="true"></i>To prove it works</h3>
         <dl>
-          <div style="--i:5"><dt>byard shot</dt><dd>Draws the project to a PNG, with no window.</dd></div>
-          <div style="--i:6"><dt>byard test</dt><dd>Runs scenario files that draw a view with no window and drive it.</dd></div>
-          <div style="--i:7"><dt>byard fix</dt><dd>Moves a project to the next edition of the language.</dd></div>
-          <div style="--i:8"><dt>byard doc</dt><dd>A Markdown page for every view, function and type.</dd></div>
-          <div style="--i:9"><dt>byard clean</dt><dd>Removes the project's cache.</dd></div>
+          <div><dt>byard shot</dt><dd>Draws the project to a PNG, with no window.</dd></div>
+          <div><dt>byard test</dt><dd>Runs scenario files that draw a view with no window and drive it.</dd></div>
+          <div><dt>byard fix</dt><dd>Moves a project to the next edition of the language.</dd></div>
+          <div><dt>byard doc</dt><dd>A Markdown page for every view, function and type.</dd></div>
+          <div><dt>byard clean</dt><dd>Removes the project's cache.</dd></div>
         </dl>
       </div>
       <div>
         <h3><i class="icon i-package" aria-hidden="true"></i>To share and ship</h3>
         <dl>
-          <div style="--i:10"><dt>byard add</dt><dd>Adds a package and locks it.</dd></div>
-          <div style="--i:11"><dt>byard get</dt><dd>Fetches packages and writes <code>byard.lock</code>.</dd></div>
-          <div style="--i:12"><dt>byard publish</dt><dd>Puts a package in a registry.</dd></div>
-          <div style="--i:13"><dt>byard build</dt><dd>Bakes the vector icons the app uses.</dd></div>
-          <div style="--i:14"><dt>byard bundle</dt><dd>Packages the app to run where its sources are not.</dd></div>
+          <div><dt>byard add</dt><dd>Adds a package and locks it.</dd></div>
+          <div><dt>byard get</dt><dd>Fetches packages and writes <code>byard.lock</code>.</dd></div>
+          <div><dt>byard publish</dt><dd>Puts a package in a registry.</dd></div>
+          <div><dt>byard build</dt><dd>Bakes the vector icons the app uses.</dd></div>
+          <div><dt>byard bundle</dt><dd>Packages the app to run where its sources are not.</dd></div>
         </dl>
       </div>
     </div>
   </section>
 
-  <section id="engine" class="band" aria-labelledby="engine-title">
+  <section id="engine" aria-labelledby="engine-title">
     <div class="head">
       <h2 id="engine-title">How a frame is made</h2>
       <p>The engine has four parts on two threads. One thread works out what to draw, the
         other draws it, and they swap finished frames.</p>
     </div>
-    <div class="diagram plot" id="diagram">
-      <svg viewBox="0 0 960 260" role="img" aria-labelledby="diagram-title">
-        <title id="diagram-title">Evaluator and Atlas on the logic thread pass a frame through the Relay to the Encoder on the render thread, which draws it on the GPU with wgpu.</title>
-        <line class="tick" x1="10" y1="24" x2="480" y2="24"/><line class="tick" x1="10" y1="16" x2="10" y2="32"/><line class="tick" x1="480" y1="16" x2="480" y2="32"/>
-        <text class="dim" x="245" y="14" text-anchor="middle">logic thread</text>
-        <line class="tick" x1="600" y1="24" x2="950" y2="24"/><line class="tick" x1="600" y1="16" x2="600" y2="32"/><line class="tick" x1="950" y1="16" x2="950" y2="32"/>
-        <text class="dim" x="775" y="14" text-anchor="middle">render thread</text>
-        <rect class="group" x="10" y="44" width="470" height="196"/>
-        <rect class="group" x="600" y="44" width="350" height="196"/>
-
-        <rect class="box" x="30" y="90" width="190" height="80"/>
-        <text x="125" y="126" text-anchor="middle">Evaluator</text>
-        <text class="small" x="125" y="150" text-anchor="middle">state, dirty flags</text>
-        <rect class="box" x="270" y="90" width="190" height="80"/>
-        <text x="365" y="126" text-anchor="middle">Atlas</text>
-        <text class="small" x="365" y="150" text-anchor="middle">layout, hit-testing</text>
-        <rect class="box" x="495" y="80" width="90" height="100"/>
-        <text x="540" y="122" text-anchor="middle">Relay</text>
-        <text class="small" x="540" y="146" text-anchor="middle">swap</text>
-        <rect class="box" x="620" y="90" width="150" height="80"/>
-        <text x="695" y="126" text-anchor="middle">Encoder</text>
-        <text class="small" x="695" y="150" text-anchor="middle">pipelines</text>
-        <rect class="box" x="795" y="90" width="135" height="80"/>
-        <text x="862" y="126" text-anchor="middle">GPU</text>
-        <text class="small" x="862" y="150" text-anchor="middle">wgpu</text>
-
-        <path class="wire" d="M220 130 H262 M256 124 L262 130 L256 136" pathLength="100"/>
-        <path class="wire" d="M460 130 H487 M481 124 L487 130 L481 136" pathLength="100"/>
-        <path class="wire" d="M585 130 H612 M606 124 L612 130 L606 136" pathLength="100"/>
-        <path class="wire" d="M770 130 H787 M781 124 L787 130 L781 136" pathLength="100"/>
-
-        <rect class="token" x="117" y="196" width="16" height="16"/>
-        <text class="dim" x="141" y="209">frame</text>
-      </svg>
+    <div class="line" id="line" data-glass="story" role="group" aria-label="A counter, and the path of its next frame">
+      <div class="thread" data-pane="5">
+        <span class="who">logic thread</span>
+        <div class="stage evaluator">
+          <b>Evaluator</b>
+          <div class="cell"><code>var count = <span data-count>3</span></code><code class="reads">Text("{count} taps")</code></div>
+        </div>
+        <div class="stage atlas">
+          <b>Atlas</b>
+          <div class="cell"><div class="wire" aria-hidden="true"><i class="w-text"></i><i class="w-button"></i></div></div>
+        </div>
+      </div>
+      <div class="relay">
+        <b>Relay</b>
+        <span class="swap" aria-hidden="true"><i data-pane="2"></i><i data-pane="2"></i></span>
+      </div>
+      <div class="thread" data-pane="4">
+        <span class="who">render thread</span>
+        <div class="stage encoder">
+          <b>Encoder</b>
+          <div class="cell"><dl><div><dt>boxes</dt><dd>2</dd></div><div><dt>glyphs</dt><dd data-glyphs>6</dd></div></dl></div>
+        </div>
+        <div class="stage gpu">
+          <b>GPU</b>
+          <div class="cell"><div class="picture"><output><span data-count>3</span> taps</output><button type="button" id="more" aria-label="Add one tap">+</button></div></div>
+        </div>
+      </div>
     </div>
-    <div class="diagram-actions">
-      <button class="button" type="button" id="draw"><span>Draw a frame</span></button>
-      <span>The frame prints in fresh ink and dries once it reaches the GPU.</span>
-    </div>
+    <p class="line-note" id="line-note">Press + in the picture. The frame it makes is slowed down here so you can follow it.</p>
     <div class="parts">
-      <div class="panel"><b>Evaluator</b><code>evaluator/</code><p>Reactive state. A change to a value sets dirty flags on what reads it.</p></div>
-      <div class="panel"><b>Atlas</b><code>atlas/</code><p>Layout through <code>taffy</code>, and a spatial grid that finds what is under the pointer.</p></div>
-      <div class="panel"><b>Relay</b><code>relay.rs</code><p>The two threads, a double-buffered swap of finished frames, and the pool for async I/O.</p></div>
-      <div class="panel"><b>Encoder</b><code>encoder/</code><p>Small <code>wgpu</code> pipelines for boxes, text, images, icons and paths, in one pass.</p></div>
+      <div><b>Evaluator</b><code>evaluator/</code><p>Reactive state. A change to a value sets dirty flags on what reads it.</p></div>
+      <div><b>Atlas</b><code>atlas/</code><p>Layout through <code>taffy</code>, and a spatial grid that finds what is under the pointer.</p></div>
+      <div><b>Relay</b><code>relay.rs</code><p>The two threads, a double-buffered swap of finished frames, and the pool for async I/O.</p></div>
+      <div><b>Encoder</b><code>encoder/</code><p>Small <code>wgpu</code> pipelines for boxes, text, images, icons and paths, in one pass.</p></div>
     </div>
   </section>
 
@@ -1220,17 +1157,17 @@ use material as m</code></pre>
         change it.</p>
     </div>
     <div class="involved">
-      <div class="panel">
+      <div>
         <h3><i class="icon i-book" aria-hidden="true"></i>Read the guide</h3>
         <p>Try the language on something small, and tell what was hard to follow.</p>
         <a href="guide/latest/">Open the guide</a>
       </div>
-      <div class="panel">
+      <div>
         <h3><i class="icon i-document" aria-hidden="true"></i>Propose an RFC</h3>
         <p>Decisions about the design are written down first and argued in the open.</p>
         <a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0000-template.md">The template</a>
       </div>
-      <div class="panel">
+      <div>
         <h3><i class="icon i-flag" aria-hidden="true"></i>Open an issue</h3>
         <p>A bug, a missing control or a question. Read how to contribute before a pull request.</p>
         <a href="https://github.com/Briany4717/byard/issues/new/choose">New issue</a>
@@ -1242,15 +1179,15 @@ use material as m</code></pre>
   <section id="install" class="install" aria-labelledby="install-title">
     <h2 id="install-title">Install</h2>
     <p>Byard is pre-alpha: the language and the Rust APIs will still change before 1.0.</p>
-    <div class="ways">
-      <div class="panel">
+    <div class="ways" data-glass>
+      <div data-pane="5">
         <h3><i class="icon i-download" aria-hidden="true"></i>Without Rust</h3>
         <p>Download the archive for your computer from the latest
           <a href="https://github.com/Briany4717/byard/releases">release</a>. It holds the
           <code>byard</code> command and the language server, and the release also has the
           editor extension for VS Code.</p>
       </div>
-      <div class="panel">
+      <div data-pane="2">
         <h3><i class="icon i-terminal" aria-hidden="true"></i>With Rust</h3>
 <pre><code>cargo install byard
 byard new hello
@@ -1279,6 +1216,8 @@ byard dev</code></pre>
       <a href="guide/latest/">Guide</a>
       <a href="#learn">Learn byld</a>
       <a href="#examples">Examples</a>
+      <a href="#cli">The byard command</a>
+      <a href="#engine">How a frame is made</a>
       <a href="#versions">Versions</a>
     </div>
     <div>
@@ -1307,235 +1246,12 @@ byard dev</code></pre>
     your option.</p>
 </footer>
 
-<script>
-{
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-  // Copy buttons: copy the block they belong to.
-  for (const b of document.querySelectorAll(".copy")) {
-    b.addEventListener("click", () => {
-      const text = document.getElementById(b.dataset.copy).textContent;
-      const label = b.querySelector("span");
-      navigator.clipboard.writeText(text).then(() => {
-        label.textContent = "Copied";
-        setTimeout(() => { label.textContent = "Copy"; }, 1600);
-      }).catch(() => { label.textContent = "Select and copy"; });
-    });
-  }
-
-  // Plotting: draw each frame once, when it first comes into view.
-  const marks = document.querySelectorAll(".plot");
-  if (reduce || !("IntersectionObserver" in window)) {
-    for (const m of marks) m.classList.add("in");
-  } else {
-    const seen = new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        e.target.classList.add("in");
-        seen.unobserve(e.target);
-      }
-    }, { threshold: 0.35 });
-    for (const m of marks) seen.observe(m);
-  }
-
-  // Learn byld: tabs, with the arrow keys moving between them.
-  const tabs = [...document.querySelectorAll(".steps [role=tab]")];
-  const select = (tab) => {
-    for (const t of tabs) {
-      const on = t === tab;
-      t.setAttribute("aria-selected", String(on));
-      t.tabIndex = on ? 0 : -1;
-      const panel = document.getElementById(t.getAttribute("aria-controls"));
-      panel.hidden = !on;
-      if (on && !reduce) for (const p of panel.querySelectorAll(".plot")) {
-        p.classList.remove("in");
-        void p.offsetWidth;
-        p.classList.add("in");
-      }
-    }
-  };
-  tabs.forEach((t, i) => {
-    t.addEventListener("click", () => select(t));
-    t.addEventListener("keydown", (e) => {
-      let to = null;
-      if (e.key === "ArrowRight") to = (i + 1) % tabs.length;
-      if (e.key === "ArrowLeft") to = (i - 1 + tabs.length) % tabs.length;
-      if (e.key === "Home") to = 0;
-      if (e.key === "End") to = tabs.length - 1;
-      if (to === null) return;
-      e.preventDefault();
-      tabs[to].focus();
-      select(tabs[to]);
-    });
-  });
-
-  // Examples: the strip picks one, the picture fades in at its own size and
-  // the caption and code follow. The arrow keys move along the strip.
-  const stage = document.getElementById("ex-stage");
-  const frame = stage.querySelector(".ex-frame");
-  const caption = stage.querySelector(".ex-caption");
-  const scheme = stage.querySelector(".ex-scheme");
-  const source = stage.querySelector(".ex-actions a");
-  const toggle = document.querySelector(".ex-toggle");
-  const copy = document.querySelector(".ex-code .copy");
-  const strip = document.querySelector(".ex-strip");
-  const picks = [...strip.querySelectorAll("[role=tab]")];
-  const mark = strip.querySelector(".ex-mark");
-  let [front, back] = frame.querySelectorAll("img");
-  let current = picks[0], dark = false, turn = 0;
-
-  const fit = () => {
-    const w = +current.dataset.w, h = +current.dataset.h;
-    const k = Math.min(720 / w, Math.min(560, innerHeight * 0.62) / h, stage.clientWidth / w);
-    frame.style.width = Math.round(w * k) + "px";
-    frame.style.height = Math.round(h * k) + "px";
-  };
-  const underline = () => {
-    mark.style.width = current.offsetWidth * 0.4 + "px";
-    mark.style.transform = `translateX(${current.offsetLeft + current.offsetWidth * 0.3}px)`;
-  };
-  const swap = async (src, alt) => {
-    const mine = ++turn;
-    back.src = src;
-    back.alt = alt;
-    try { await back.decode(); } catch {}
-    if (mine !== turn) return;
-    back.style.transition = "none";
-    back.classList.remove("off");
-    void back.offsetWidth;
-    back.style.transition = "";
-    front.classList.replace("on", "off");
-    front.alt = "";
-    requestAnimationFrame(() => back.classList.add("on"));
-    [front, back] = [back, front];
-  };
-  const show = (pick) => {
-    const moved = pick !== current;
-    if (moved && !pick.dataset.dark) dark = false;
-    current = pick;
-    const d = pick.dataset;
-    for (const p of picks) {
-      const on = p === pick;
-      p.setAttribute("aria-selected", String(on));
-      p.tabIndex = on ? 0 : -1;
-    }
-    stage.setAttribute("aria-labelledby", pick.id);
-    scheme.hidden = !d.dark;
-    for (const b of scheme.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.dataset.scheme === "dark") === dark));
-    source.href = d.href;
-    copy.dataset.copy = d.code;
-    for (const c of document.querySelectorAll(".ex-body code")) {
-      c.parentElement.hidden = c.id !== d.code;
-      if (moved) c.parentElement.scrollTop = 0;
-    }
-    if (moved) {
-      caption.classList.add("out");
-      setTimeout(() => {
-        caption.querySelector("h3").textContent = pick.querySelector("span").textContent.replaceAll(" ", "_");
-        caption.querySelector("p").textContent = d.desc;
-        caption.classList.remove("out");
-      }, reduce ? 0 : 200);
-    }
-    fit();
-    underline();
-    pick.scrollIntoView({ block: "nearest", inline: "center", behavior: reduce ? "auto" : "smooth" });
-    swap(dark ? d.dark : d.src, d.alt + (dark ? ", in the dark scheme" : ""));
-  };
-  picks.forEach((p, i) => {
-    p.addEventListener("click", () => show(p));
-    p.addEventListener("keydown", (e) => {
-      let to = null;
-      if (e.key === "ArrowRight") to = (i + 1) % picks.length;
-      if (e.key === "ArrowLeft") to = (i - 1 + picks.length) % picks.length;
-      if (e.key === "Home") to = 0;
-      if (e.key === "End") to = picks.length - 1;
-      if (to === null) return;
-      e.preventDefault();
-      picks[to].focus({ preventScroll: true });
-      show(picks[to]);
-    });
-  });
-  for (const b of scheme.querySelectorAll("button")) {
-    b.addEventListener("click", () => { dark = b.dataset.scheme === "dark"; show(current); });
-  }
-  const fold = (open) => {
-    toggle.setAttribute("aria-expanded", String(open));
-    toggle.querySelector(".say span").textContent = open ? "Hide code" : "Show code";
-  };
-  toggle.addEventListener("click", () => fold(toggle.getAttribute("aria-expanded") !== "true"));
-  const body = document.getElementById("ex-body");
-  body.style.transition = "none";
-  fold(false);
-  void body.offsetHeight;
-  body.style.transition = "";
-  fit();
-  underline();
-  addEventListener("resize", () => { fit(); underline(); });
-
-  // Where it comes from: the line inks itself from date to date, once, when
-  // it comes into view. Pointing at a date moves the ink there.
-  const track = document.querySelector(".track");
-  const stops = [...track.querySelectorAll("li:not(.gap)")];
-  let reached = -1, run = null, dry = null;
-  const reach = (i) => {
-    reached = i;
-    const t = track.getBoundingClientRect(), d = stops[i].getBoundingClientRect();
-    track.style.setProperty("--x", `${d.left - t.left + 7}px`);
-    track.style.setProperty("--y", `${d.top - t.top + 13}px`);
-    track.classList.add("wet");
-    clearTimeout(dry);
-    dry = setTimeout(() => track.classList.remove("wet"), 900);
-    stops.forEach((s, k) => {
-      s.classList.toggle("past", k < i);
-      s.classList.toggle("here", k === i);
-    });
-  };
-  const pick = (i) => { clearInterval(run); reach(i); };
-  stops.forEach((s, i) => s.addEventListener("pointerenter", () => pick(i)));
-  const ink = () => {
-    if (reduce) { reach(stops.length - 1); return; }
-    let i = 0;
-    reach(0);
-    run = setInterval(() => {
-      if (++i >= stops.length) { clearInterval(run); return; }
-      reach(i);
-    }, 950);
-  };
-  if ("IntersectionObserver" in window) {
-    const once = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      once.disconnect();
-      ink();
-    }, { threshold: 0.5 });
-    once.observe(track);
-  } else ink();
-  addEventListener("resize", () => { if (reached >= 0) reach(reached); });
-
-  // Theme: auto follows the system; light and dark are kept in localStorage.
-  const root = document.documentElement;
-  for (const r of document.querySelectorAll(".theme input")) {
-    r.checked = r.value === (root.dataset.theme || "auto");
-    r.addEventListener("change", () => {
-      if (r.value === "auto") delete root.dataset.theme; else root.dataset.theme = r.value;
-      try {
-        if (r.value === "auto") localStorage.removeItem("theme"); else localStorage.setItem("theme", r.value);
-      } catch {}
-    });
-  }
-
-  // How a frame is made: send one frame through the engine on request.
-  const diagram = document.getElementById("diagram");
-  document.getElementById("draw").addEventListener("click", () => {
-    if (reduce) return;
-    diagram.classList.remove("run");
-    void diagram.getBoundingClientRect();
-    diagram.classList.add("run");
-  });
-}
-</script>
-<script src="fireflies.js" defer></script>
-<script src="stack.js" defer></script>
+<script src="page.js" defer></script>
+<script src="aurora.js" defer></script>
+<script src="glass.js" defer></script>
+<script src="stories.js" defer></script>
 <script src="byld.js" defer></script>
+<script src="live.js" data-play="guide/dev/play/" defer></script>
 <script src="versions.js" defer></script>
 </body>
 </html>

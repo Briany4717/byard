@@ -60,7 +60,7 @@ The roles are `about`, `quit`, `hide`, `hide_others`, `show_all`,
 ```byld
 View Main() {
     var pinned = false
-    Row #[width: 240, height: 60, p: 12, bg: 0x2B2930, radius: 8] {
+    Row #[width: 240, height: 60, p: 12, radius: 8] {
         Text("A tab")
         ContextMenu {
             MenuItem("Duplicate") => { }

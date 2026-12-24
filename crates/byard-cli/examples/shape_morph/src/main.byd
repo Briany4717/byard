@@ -19,7 +19,7 @@
 //   2. The loader: seven shapes, 650 ms each, on one linear curve that repeats.
 //      This is Material 3 Expressive's morphing loading indicator, made from
 //      machinery that already shipped. It is the one thing here that is live,
-//      so it is the amber one.
+//      so it is the azure one.
 //   3. Circle into a seven-point star: the fields are interpolated, not the
 //      vertices, so a morph between two different kinds is continuous, and
 //      the colour rides the same scalar.

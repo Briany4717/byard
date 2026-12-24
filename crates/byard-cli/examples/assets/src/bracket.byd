@@ -1,40 +1,10 @@
-// The container: a plate between two 4 px stems, each with a 12 by 2 px arm at
-// both ends that reaches over the plate's edge. It says "these belong
-// together". The block goes on the plate, 24 px in from its edges.
+// The container: a flat, opaque plate one step off the ground, with large
+// corners. It says "these belong together". The block goes 24 px in from its
+// edges.
 View Bracket(content) {
     inject Theme as t
 
-    Row #[align_self: stretch] {
-        Stem()
-        Column #[bg: t.paper000, grow: 1, p: 24, gap: 8] {
-            content
-        }
-        Stem(end: true)
-    }
-}
-
-// One side of a bracket: the stem on the outer edge and its two arms.
-private View Stem(end: Bool = false) {
-    inject Theme as t
-
-    when end {
-        ZStack #[width: 12, align_self: stretch, alignment: end] {
-            Box #[width: 4, align_self: stretch, bg: t.ink100] {}
-            Arms()
-        }
-    } else {
-        ZStack #[width: 12, align_self: stretch, alignment: start] {
-            Box #[width: 4, align_self: stretch, bg: t.ink100] {}
-            Arms()
-        }
-    }
-}
-
-private View Arms() {
-    inject Theme as t
-
-    Column #[width: 12, align_self: stretch, justify: between] {
-        Box #[width: 12, height: 2, bg: t.ink100] {}
-        Box #[width: 12, height: 2, bg: t.ink100] {}
+    Column #[bg: t.paper000, radius: t.radius3, align_self: stretch, p: 24, gap: 8] {
+        content
     }
 }

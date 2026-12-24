@@ -10,7 +10,7 @@
 //
 // What to verify visually:
 //   1. The area under the temperature curve is filled with a vertical fade,
-//      amber at the curve and transparent at the baseline. That is the same
+//      azure at the curve and transparent at the baseline. That is the same
 //      three-stop ramp a `Box`'s `gradient:` paints, read by the same parser
 //      and interpolated by the same shader.
 //   2. Drag the slider. The curve's shape changes every frame, and the fill

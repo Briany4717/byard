@@ -1,0 +1,22 @@
+# What the examples of the guide and the home page wear when they run there:
+# the theme of the pages, from the kit, with the main action lit as
+# docs/design/components.md asks. `ci/playground.py` builds this program and
+# the pages take its theme and its fonts. Its view is never shown.
+[project]
+name = "guide"
+entry = "src/main.byd"
+edition = "2027"
+
+[dependencies]
+kit = { path = "../../../crates/byard-cli/examples/assets" }
+
+[theme]
+extends = "kit"
+
+[theme.color.light]
+primary = "#0B5CC4"
+on_primary = "#FFFFFF"
+
+[theme.color.dark]
+primary = "#5CB2FF"
+on_primary = "#0B0E13"

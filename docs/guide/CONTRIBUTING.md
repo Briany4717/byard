@@ -22,6 +22,22 @@ cargo install mdbook
 mdbook serve docs/guide
 ```
 
+## Samples that run
+
+A `byld` block that is a whole program gets a **Run** button. It runs in the page, on the
+engine built for the web, and the reader can change it: `live.js` does this and `live.css`
+dresses it, here and on the home page. A block has no button when a page cannot run it: a
+part of a program (`fragment`), one that stops while it runs (`faults`), one of an older
+edition, or one that uses a package, a window, a controller, a native view or a file of its own.
+
+A program runs in the guide's theme, which is the project in `playground/`, and follows the
+page between light and dark. So a sample that is not about colour writes none: the theme
+gives the background, and text that reads on it. Where a sample does colour a box, it
+colours the text on it as well.
+
+The buttons show only when the engine is there. To have it, build it into the book with
+`python3 ci/playground.py docs/guide/book/play` after `mdbook build docs/guide`.
+
 Nothing needs mdBook to be checked. `cargo test` reads the Markdown itself.
 
 ## Every sample is a test

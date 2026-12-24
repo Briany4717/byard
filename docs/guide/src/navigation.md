@@ -8,14 +8,14 @@ View Main() {
         route "/" {
             Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
                 Text("Library") #[color: 0xE6E1E5, size: 22]
-                Button("Piranesi") => path = "/book/42"
-                Button("Gormenghast") => path = "/book/7"
+                Button("Piranesi") #[color: 0xE6E1E5] => path = "/book/42"
+                Button("Gormenghast") #[color: 0xE6E1E5] => path = "/book/7"
             }
         }
         route "/book/:id" {|params|
             Column #[bg: 0x1A1620, p: 24, gap: 12, grow: 1] {
                 Text("Book #{params.id}") #[color: 0xE6E1E5, size: 22]
-                Button("Back") => back(path)
+                Button("Back") #[color: 0xE6E1E5] => back(path)
             }
         }
     }
@@ -110,20 +110,20 @@ View Main() {
         on selected { bg: 0x381E72, color: 0xD0BCFF }
     }
 
-    Column #[bg: 0x0F0E13, grow: 1] {
+    Column #[grow: 1] {
         NavHost(active: tab) #[grow: 1, transition: fade] {
             tab "home" {
                 NavStack(path: homePath) #[grow: 1, transition: slide, swipe_back: true] {
                     route "/" {
                         Column #[p: 24, gap: 12, grow: 1] {
-                            Text("Home") #[color: 0xE6E1E5, size: 22]
+                            Text("Home") #[size: 22]
                             Button("♥ {likes}") => likes++
                             Button("Details") => homePath = "/details"
                         }
                     }
                     route "/details" {
                         Column #[p: 24, gap: 12, grow: 1] {
-                            Text("Details") #[color: 0xE6E1E5, size: 22]
+                            Text("Details") #[size: 22]
                             Button("Back") => back(homePath)
                         }
                     }
@@ -131,7 +131,7 @@ View Main() {
             }
             tab "settings" {
                 Column #[p: 24, grow: 1] {
-                    Text("Settings") #[color: 0xE6E1E5, size: 22]
+                    Text("Settings") #[size: 22]
                 }
             }
         }

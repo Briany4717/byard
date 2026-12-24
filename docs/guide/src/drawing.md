@@ -4,12 +4,12 @@
 View Main() {
     var percent: Float = 65.0
 
-    Column #[bg: 0x14141C, p: 28, gap: 16, align: center] {
+    Column #[p: 28, gap: 16, align: center] {
         Canvas #[width: 120, height: 120] {
             arc(cx: 60, cy: 60, r: 48, stroke: 0x49454F, stroke_width: 8)
             arc(cx: 60, cy: 60, r: 48, start: -90, sweep: percent * 3.6,
                 stroke: 0xD0BCFF, stroke_width: 8, cap: round)
-            text("{percent}%", x: 60, y: 60, color: 0xE6E1E5, size: 18, align: center)
+            text("{percent}%", x: 60, y: 60, color: 0x7A7F8A, size: 18, align: center)
         }
         Slider #[bind: percent, min: 0.0, max: 100.0, step: 1.0, width: 220, height: 26]
     }
@@ -68,7 +68,7 @@ moves a circle back and forth.
 
 ```byld
 View Main() {
-    Canvas #[width: 320, height: 120, bg: 0x1C1B22] {
+    Canvas #[width: 320, height: 120] {
         line(x1: 20, y1: 24, x2: 200, y2: 24, stroke: 0xCAC4D0, stroke_width: 6,
              cap: round, dash: (12, 8))
         rect(x: 20, y: 40, w: 72, h: 60, radius: 12, fill: 0x381E72,
@@ -94,7 +94,7 @@ View Main() {
     var percent: Float = 65.0
     let samples = [40.0, 62.0, 55.0, 78.0, 91.0, 70.0, 48.0, 83.0]
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, width: 380] {
+    Column #[p: 24, gap: 12, width: 380] {
         Canvas #[width: 340, height: 96, bg: 0x1C1B22] {
             for i, s in samples {
                 rect(x: 16 + i * 40, y: 88 - s * percent * 0.008 * 88,
@@ -123,7 +123,7 @@ coordinates:
 
 ```byld
 View Main() {
-    Canvas #[width: 300, height: 140, bg: 0x1C1B22] {
+    Canvas #[width: 300, height: 140] {
         path(fill: 0xFF5B8DEF) {
             move(20, 120)
             line(20, 60)
@@ -158,7 +158,7 @@ chart can fade from its curve to its baseline:
 
 ```byld
 View Main() {
-    Canvas #[width: 300, height: 140, bg: 0x1C1B22] {
+    Canvas #[width: 300, height: 140] {
         path(fill: 0x00000000,
              gradient: (kind: linear, angle: 90deg,
                         from: 0xFFF9A8A8, mid: 0x66F9A8A8, to: 0x00F9A8A8)) {
@@ -181,7 +181,7 @@ solid. `winding: even_odd` leaves it out, which makes a ring:
 
 ```byld
 View Main() {
-    Canvas #[width: 160, height: 120, bg: 0x1C1B22] {
+    Canvas #[width: 160, height: 120] {
         path(fill: 0xFF5B8DEF, winding: even_odd) {
             move(40, 10) line(120, 10) line(120, 110) line(40, 110) close()
             move(60, 35) line(100, 35) line(100, 85) line(60, 85) close()
@@ -199,7 +199,7 @@ per sample draws a chart straight from a list:
 View Main() {
     var week: List<Float> = [14.0, 17.5, 21.0, 19.0, 24.5, 22.0, 16.0]
 
-    Canvas #[width: 540, height: 160, bg: 0x1C1B22] {
+    Canvas #[width: 540, height: 160] {
         path(fill: 0x00000000,
              gradient: (kind: linear, angle: 90deg,
                         from: 0xFF7CC4FF, mid: 0x667CC4FF, to: 0x007CC4FF)) {
@@ -292,7 +292,7 @@ on the same canvas, and a fused group has one outline, taken from its first shap
 
 ```byld
 View Main() {
-    Canvas #[width: 340, height: 110, bg: 0x1C1F27, fuse: 22] {
+    Canvas #[width: 340, height: 110, fuse: 22] {
         circle(cx: 70, cy: 55, r: 26, fill: 0x5B8DEF)
         circle(cx: 250 with anim.easeInOut(1800ms, from: 130, repeat: infinite, reverse: true),
                cy: 55, r: 20, fill: 0xE8734A)

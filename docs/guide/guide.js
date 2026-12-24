@@ -1,6 +1,6 @@
 // What the guide adds to mdBook's own scripts: the outline of the page beside
 // it, a mark for each exercise solved and how many of a course are done, a word
-// on the copy button, and T for the scheme. Progress is kept in this browser
+// on the copy button, T for the scheme, and the light under a hand. Progress is kept in this browser
 // only, under "byard-learn".
 (function () {
   "use strict";
@@ -126,6 +126,51 @@
     });
   }
 
+  // The light under a hand: the five lights on the edge near the pointer, and
+  // round it from where it is pressed. byard.css draws both.
+  function light() {
+    var calm = matchMedia("(prefers-reduced-motion: reduce)");
+    document.querySelectorAll(".pager .button, .cards li, .search-button, .exercise .done").forEach(function (e) {
+      e.classList.add("edge", "press");
+    });
+    var warm = [];
+    var at = null;
+    function feel() {
+      var now = [];
+      document.querySelectorAll(".edge").forEach(function (e) {
+        var b = e.getBoundingClientRect();
+        var far = Math.hypot(Math.max(b.left - at.x, 0, at.x - b.right), Math.max(b.top - at.y, 0, at.y - b.bottom));
+        if (far > 44) return;
+        e.style.setProperty("--mx", at.x - b.left + "px");
+        e.style.setProperty("--my", at.y - b.top + "px");
+        e.style.setProperty("--heat", 1 - (far / 44) * 0.85);
+        now.push(e);
+      });
+      warm.forEach(function (e) { if (now.indexOf(e) < 0) e.style.setProperty("--heat", 0); });
+      warm = now;
+      at = null;
+    }
+    addEventListener("pointermove", function (event) {
+      if (event.pointerType !== "mouse") return;
+      if (!at) requestAnimationFrame(feel);
+      at = { x: event.clientX, y: event.clientY };
+    }, { passive: true });
+    function strike(e, x, y) {
+      var r = e.getBoundingClientRect();
+      var i = document.createElement("i");
+      i.className = "strike";
+      i.style.setProperty("--mx", x - r.left + "px");
+      i.style.setProperty("--my", y - r.top + "px");
+      i.style.setProperty("--far", Math.hypot(Math.max(x - r.left, r.right - x), Math.max(y - r.top, r.bottom - y)) + "px");
+      e.append(i);
+      setTimeout(function () { i.remove(); }, 900);
+    }
+    addEventListener("pointerdown", function (event) {
+      var e = !event.button && !calm.matches && event.target.closest && event.target.closest(".press");
+      if (e) strike(e, event.clientX, event.clientY);
+    }, { passive: true });
+  }
+
   function run() {
     outline();
     pagerNames();
@@ -133,6 +178,7 @@
     cards();
     copyWord();
     schemeKey();
+    light();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
   else run();

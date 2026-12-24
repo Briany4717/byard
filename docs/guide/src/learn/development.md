@@ -19,8 +19,8 @@ opens the window and watches the folder. Replace `main.byd` with this and save:
 View Main() {
     var count = 0
 
-    Column #[bg: #F3F1EC, p: 32, gap: 16, align: center, grow: 1] {
-        Text("{count}") #[color: #101114, size: 48]
+    Column #[p: 32, gap: 16, align: center, grow: 1] {
+        Text("{count}") #[size: 48]
         Row #[gap: 8] {
             Button("Add one") => count++
             Button("Reset") => count = 0
@@ -83,7 +83,7 @@ View Main() {
 
     Column #[p: 24, gap: 12] {
         when signed_in {
-            Text("Welcome back") #[colour: #101114]
+            Text("Welcome back") #[colour: #0E1217]
         } else {
             Button("Sign in") => signed_in = true
         }

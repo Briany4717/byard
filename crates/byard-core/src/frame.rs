@@ -1927,6 +1927,10 @@ pub struct TextInputState {
 /// scenarios (see `EncoderSubsystem::encode_frame_from_relay`).
 #[derive(Debug, Default)]
 pub struct RenderFrame {
+    /// What is behind everything the frame draws, as the encoded sRGB colour
+    /// and alpha that end up in the pixels. All zeros is see-through.
+    ground: [f32; 4],
+
     /// Resolved geometry produced by the Atlas.
     ///
     /// Each entry is a rectangle in logical pixels, ready for the Encoder
@@ -2546,6 +2550,7 @@ impl RenderFrame {
     /// immediately after acquiring a recycled frame.
     pub fn clear(&mut self) {
         self.atlas_paths = crate::atlas::layout::path_counters::Counts::default();
+        self.ground = [0.0; 4];
         self.full_redraw = false;
         self.damage = None;
         self.rects.clear();
@@ -4228,6 +4233,19 @@ impl RenderFrame {
         self.full_redraw = true;
     }
 
+    /// Puts an opaque colour, encoded sRGB, behind everything the frame draws.
+    ///
+    /// It is what the picture is cleared to, so it costs no primitive.
+    pub fn set_ground(&mut self, [r, g, b]: [f32; 3]) {
+        self.ground = [r, g, b, 1.0];
+    }
+
+    /// What the picture is cleared to; see [`set_ground`](Self::set_ground).
+    #[must_use]
+    pub const fn ground(&self) -> [f32; 4] {
+        self.ground
+    }
+
     /// Where a vector glyph or a filled path changed since the last frame, as
     /// [`PaintDigest::apply`] found it.
     #[must_use]
@@ -4356,6 +4374,8 @@ pub struct PaintDigest {
     fills: Vec<(u64, Rect, std::sync::Arc<FillMesh>)>,
     /// The groups that hold native batches, which have no digest here.
     native_groups: u64,
+    /// What the last frame was cleared to.
+    ground: [f32; 4],
     /// Whether any frame has been digested yet. Until one has, every
     /// primitive is reported dirty, a first frame in which nothing is dirty
     /// would simply never be drawn.
@@ -4386,6 +4406,7 @@ impl PaintDigest {
         self.vectors.clear();
         self.fills.clear();
         self.native_groups = 0;
+        self.ground = [0.0; 4];
         self.primed = false;
     }
 
@@ -4508,6 +4529,11 @@ impl PaintDigest {
             .filter(|g| g.start.native != g.end.native)
             .fold(0, |all: u64, g| all.rotate_left(5) ^ paint_hash::group(g));
         if std::mem::replace(&mut self.native_groups, native_groups) != native_groups {
+            frame.full_redraw = true;
+        }
+        // It shows wherever nothing covers it, which nothing here knows.
+        let before = std::mem::replace(&mut self.ground, frame.ground);
+        if before.map(f32::to_bits) != frame.ground.map(f32::to_bits) {
             frame.full_redraw = true;
         }
         if let Some(damage) = damage {
@@ -6222,6 +6248,20 @@ mod paint_digest_tests {
         assert_eq!(b.as_ptr(), second);
         assert_eq!(a, "nuevo");
         assert_eq!(b, "β");
+    }
+
+    #[test]
+    fn another_ground_redraws_the_whole_frame_once() {
+        let mut digest = PaintDigest::new();
+        let mut frame = RenderFrame::new();
+        for (ground, redraws) in [(0.0, true), (0.0, false), (1.0, true), (1.0, false)] {
+            frame.clear();
+            frame.set_ground([ground; 3]);
+            digest.apply(&mut frame);
+            assert_eq!(frame.wants_full_redraw(), redraws, "{ground}");
+        }
+        frame.clear();
+        assert_eq!(frame.ground().map(f32::to_bits), [0; 4]);
     }
 
     #[test]

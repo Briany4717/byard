@@ -49,7 +49,7 @@ fn run(dir: &Path, args: &[&str]) -> (bool, String) {
 const VIEW: &str = "View Main() {\n    WebView #[url: \"https://example.com\", width: 120, height: 60] as web\n}\n";
 
 /// The placeholder is drawn where the element is: a faint panel over the
-/// window's black, nothing outside it. Skipped where there is no GPU.
+/// window's background, nothing outside it. Skipped where there is no GPU.
 #[test]
 fn a_platform_view_shots_headless_at_its_rect() {
     let dir = project("shot", VIEW, None);
@@ -66,8 +66,8 @@ fn a_platform_view_shots_headless_at_its_rect() {
     // 2 device pixels per logical pixel: the view is 120x60 at the top left.
     let inside = image.get_pixel(100, 50).0;
     let outside = image.get_pixel(380, 200).0;
-    assert!(inside[0] > 0, "the placeholder panel is drawn: {inside:?}");
-    assert_eq!(outside, [0, 0, 0, 255], "nothing is drawn outside it");
+    assert_ne!(inside, outside, "the placeholder panel is drawn");
+    assert_eq!(outside, [255; 4], "outside it is the window's background");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

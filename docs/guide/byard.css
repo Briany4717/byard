@@ -1,82 +1,114 @@
 /* The Byard guide, on its own page and not mdBook's: the site's bar, the
    chapters on the left, the page in the middle at a reading width and its
-   outline on the right. Warm paper, near-black ink, one amber signal, and
-   colour only where it means something. The fonts are in src/byard-fonts/
-   with their licences; the logo and the icons in src/byard-brand/ are copied
-   from assets/. theme/index.hbs is the page these rules dress. */
+   outline on the right. A quiet ground, ink, and one light for each part of the
+   guide: it falls from the top, and it lights the action and the place you are
+   in. The five together only answer a hand (docs/design/components.md). The names of the tokens are
+   older than their values: `paper` is the ground and its surfaces, `signal` is
+   azure, and `cobalt` is focus. The fonts are in src/byard-fonts/ with their
+   licences; the logo and the icons in src/byard-brand/ are copied from assets/.
+   theme/index.hbs is the page these rules dress. */
 
 @font-face {
-  font-family: "Gantari";
-  src: url("byard-fonts/Gantari-Variable.ttf") format("truetype");
-  font-weight: 400 500;
+  font-family: "Mona Sans";
+  src: url("byard-fonts/MonaSans-Variable.woff2") format("woff2");
+  font-weight: 200 900;
+  font-stretch: 75% 125%;
   font-display: swap;
 }
 @font-face {
-  font-family: "Manrope";
-  src: url("byard-fonts/Manrope-Variable.ttf") format("truetype");
-  font-weight: 400 500;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Space Mono";
-  src: url("byard-fonts/SpaceMono-Regular.woff2") format("woff2");
-  font-weight: 400;
+  font-family: "Geist Mono";
+  src: url("byard-fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
   font-display: swap;
 }
 
-/* Tokens. Light is the paper; Coal is the dark ground. mdBook's other theme
+/* Tokens. Light and Coal, the dark one. mdBook's other theme
    names are folded into these two before the page draws. */
 
 :root {
-  --font-display: "Gantari", system-ui, sans-serif;
-  --font-ui: "Manrope", system-ui, sans-serif;
-  --font-mono: "Space Mono", ui-monospace, monospace;
+  --font-display: "Mona Sans", system-ui, sans-serif;
+  --font-ui: "Mona Sans", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
   --bar: 64px;
   --side: 264px;
   --outline: 224px;
   --read: 44rem;
-  --snap: 90ms;
   --quick: 160ms;
-  --dry: 1600ms;
+  --form: 520ms linear(0, 0.095, 0.304, 0.539, 0.747, 0.906, 1.009, 1.064, 1.083, 1.079, 1.063, 1.044, 1.025, 1.011, 1.001, 0.996, 0.993, 0.993, 0.994, 0.996, 0.998, 0.999, 1);
+  --mass: 600ms linear(0, 0.061, 0.194, 0.351, 0.502, 0.633, 0.741, 0.824, 0.886, 0.93, 0.96, 0.98, 0.992, 0.999, 1.003, 1.005, 1.005, 1.005, 1.004, 1.003, 1.002, 1.002, 1);
 }
 
 html.light, html.rust, html:not(.js) {
   color-scheme: light;
-  --paper-000: #fbfaf7;
-  --paper-100: #f3f1ec;
-  --paper-200: #e8e5dd;
-  --ink-100: #101114;
-  --ink-200: #45474d;
-  --ink-300: #64666c;
-  --line-100: #cfcabd;
-  --line-200: #64666c;
-  --signal-100: #fcefc9;
-  --signal-500: #e8a300;
-  --signal-600: #8a5a00;
-  --cobalt-500: #2a56e0;
-  --success-500: #00707a;
-  --warning-500: #b23f0c;
-  --danger-500: #b8174a;
+  --paper-000: #f6f7f8;
+  --paper-100: #ffffff;
+  --paper-200: #eceef1;
+  --ink-100: #0e1217;
+  --ink-200: #454e5a;
+  --ink-300: #5f6875;
+  --line-100: #dde1e6;
+  --line-200: #7b8592;
+  --signal-100: #dcebff;
+  --signal-500: #2e8bff;
+  --signal-600: #0b5cc4;
+  --cobalt-500: #0b5cc4;
+  --success-500: #0b6e42;
+  --warning-500: #855000;
+  --danger-500: #b32a1b;
+  --violet: #5f35cf;
+  --g1: #7cc4ff;
+  --g2: #6fe6b0;
+  --g3: #ffd07a;
+  --g4: #ff9c9c;
+  --g5: #c0a8ff;
+  --cast: 30%;
+  --glass: rgb(255 255 255 / 0.8);
+  --lift: 0 12px 32px -10px rgb(24 34 48 / 0.22);
   --logo: url("byard-brand/byard-logo-light.svg");
 }
 html.coal, html.navy, html.ayu {
   color-scheme: dark;
-  --paper-000: #1b1c21;
-  --paper-100: #101114;
-  --paper-200: #08090b;
-  --ink-100: #f3f1ec;
-  --ink-200: #bdbab1;
-  --ink-300: #94928b;
-  --line-100: #33353c;
-  --line-200: #94928b;
-  --signal-100: #3a2a08;
-  --signal-500: #ffc03a;
-  --signal-600: #ffd27a;
-  --cobalt-500: #86a2ff;
-  --success-500: #4fd1c5;
-  --warning-500: #ff8f5c;
-  --danger-500: #ff7aa2;
+  --paper-000: #11151b;
+  --paper-100: #0b0e13;
+  --paper-200: #191e26;
+  --ink-100: #eef2f7;
+  --ink-200: #aab4c2;
+  --ink-300: #8893a1;
+  --line-100: #252d38;
+  --line-200: #707c8c;
+  --signal-100: #12294a;
+  --signal-500: #5cb2ff;
+  --signal-600: #5cb2ff;
+  --cobalt-500: #5cb2ff;
+  --success-500: #4be38a;
+  --warning-500: #ffc45c;
+  --danger-500: #ff8a7d;
+  --violet: #b79bff;
+  --g1: #0a84ff;
+  --g2: #00d873;
+  --g3: #ffb020;
+  --g4: #ff3b58;
+  --g5: #8b45ff;
+  --cast: 18%;
+  --glass: rgb(11 14 19 / 0.8);
+  --lift: 0 12px 32px -8px rgb(0 0 0 / 0.6);
   --logo: url("byard-brand/byard-logo-dark.svg");
+}
+
+/* The light of a part of the guide: its source, its halo and its text. The
+   page's template names it in `data-light`. */
+
+html { --s: light-dark(#0a7bf0, #2e9bff); --g: light-dark(#7cc4ff, #0a84ff); --tx: light-dark(#0b5cc4, #5cb2ff); }
+html[data-light="2"], .l2 { --s: light-dark(#00a555, #1be67e); --g: light-dark(#6fe6b0, #00d873); --tx: light-dark(#0b6e42, #4be38a); }
+html[data-light="3"], .l3 { --s: light-dark(#c98600, #ffc02e); --g: light-dark(#ffd07a, #ffb020); --tx: light-dark(#855000, #ffc45c); }
+html[data-light="5"], .l5 { --s: light-dark(#8b2eff, #a45cff); --g: light-dark(#c0a8ff, #8b45ff); --tx: light-dark(#5f35cf, #b79bff); }
+*, *::before, *::after {
+  --hot: light-dark(color-mix(in srgb, var(--s) 88%, #fff), color-mix(in srgb, var(--s) 22%, #fff));
+  --lit: color-mix(in srgb, var(--s) 26%, var(--paper-000));
+  --tone: color-mix(in srgb, var(--s) 13%, var(--paper-000));
+  --glow: inset 0 0 14px color-mix(in srgb, var(--s) 40%, transparent), 0 0 7px color-mix(in srgb, var(--s) 34%, transparent), 0 0 26px -2px color-mix(in srgb, var(--g) 38%, transparent);
+  --beam: 0 0 4px var(--s), 0 0 12px color-mix(in srgb, var(--s) 85%, transparent), 0 0 30px color-mix(in srgb, var(--g) 70%, transparent);
+  --rim: linear-gradient(135deg, var(--hot), var(--s) 24%, color-mix(in srgb, var(--s) 42%, transparent) 50%, var(--s) 78%, var(--hot));
 }
 
 /* The page. */
@@ -89,15 +121,27 @@ html {
   -webkit-text-size-adjust: 100%;
   scroll-padding-top: calc(var(--bar) + 24px);
 }
-body { margin: 0; }
+body { position: relative; isolation: isolate; margin: 0; }
+
+/* The part's light, cast from the top left. A plain gradient that never moves,
+   so it is painted once. */
+body::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: 620px;
+  pointer-events: none;
+  background: radial-gradient(62% 96% at 22% 0, color-mix(in oklab, var(--g) var(--cast), transparent), color-mix(in oklab, var(--g) 6%, transparent) 52%, transparent);
+}
 .hidden, [hidden] { display: none !important; }
-a { color: var(--signal-600); text-underline-offset: 4px; text-decoration-thickness: 1px; }
-a:hover { text-decoration-thickness: 2px; }
-strong, b, th, dt { font-weight: 500; }
+a { color: var(--tx); font-weight: 600; text-decoration: none; }
+a:hover { color: var(--ink-100); }
+strong, b, th, dt { font-weight: 600; }
 em, i { font-style: normal; }
 ::selection { background: var(--signal-100); }
 
-:focus-visible { outline: 2px solid var(--cobalt-500); outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--cobalt-500); outline-offset: 3px; border-radius: 6px; }
 
 /* The bar: the same as the home page's, with the guide's own tools. */
 
@@ -111,12 +155,14 @@ em, i { font-style: normal; }
   gap: 16px;
   height: var(--bar);
   padding: 0 24px;
-  background: var(--paper-100);
+  background: var(--glass);
   border-bottom: 1px solid var(--line-100);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(14px) saturate(1.3);
 }
 .brand {
   flex: none;
-  width: 104px;
+  width: 101px;
   height: 30px;
   background: var(--logo) left center / contain no-repeat;
 }
@@ -125,7 +171,6 @@ em, i { font-style: normal; }
   border-left: 1px solid var(--line-100);
   color: var(--ink-200);
   font: 500 17px/30px var(--font-display);
-  text-decoration: none;
 }
 .version-slot { display: flex; margin-right: auto; }
 .version-picker {
@@ -133,7 +178,7 @@ em, i { font-style: normal; }
   height: 28px;
   padding: 0 28px 0 10px;
   border: 1px solid var(--line-100);
-  border-radius: 2px;
+  border-radius: 14px;
   background: var(--paper-000) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 4h8L6 9z' fill='%2364666c'/%3E%3C/svg%3E") right 8px center / 10px no-repeat;
   color: var(--ink-200);
   font: 400 12px/1 var(--font-mono);
@@ -141,12 +186,24 @@ em, i { font-style: normal; }
 }
 .top nav.site { display: flex; gap: 24px; }
 .top nav.site a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--bar);
   color: var(--ink-200);
   font-weight: 500;
   font-size: 15px;
-  text-decoration: none;
 }
-.top nav.site a:hover { color: var(--ink-100); }
+.top nav.site a:is(:hover, [aria-current]) { color: var(--ink-100); }
+.top nav.site a[aria-current]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--hot);
+  box-shadow: var(--beam);
+}
 
 .search-button {
   display: inline-flex;
@@ -155,7 +212,7 @@ em, i { font-style: normal; }
   height: 36px;
   padding: 0 6px 0 12px;
   border: 1px solid var(--line-100);
-  border-radius: 2px;
+  border-radius: 18px;
   background: var(--paper-000);
   color: var(--ink-300);
   font: 400 14px/1 var(--font-ui);
@@ -169,10 +226,10 @@ kbd {
   padding: 2px 6px;
   border: 1px solid var(--line-100);
   border-bottom-width: 2px;
-  border-radius: 2px;
+  border-radius: 6px;
   background: var(--paper-100);
   color: var(--ink-200);
-  font: 400 12px/16px var(--font-mono);
+  font: 450 13px/16px var(--font-ui);
   text-align: center;
 }
 
@@ -183,7 +240,7 @@ kbd {
   height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 2px;
+  border-radius: 18px;
   background: none;
   color: var(--ink-200);
   cursor: pointer;
@@ -218,11 +275,12 @@ html.coal .scheme, html.navy .scheme, html.ayu .scheme { --icon: url("byard-bran
   list-style: none;
   background: var(--paper-000);
   border: 1px solid var(--line-100);
-  border-radius: 2px;
-  box-shadow: 4px 4px 0 var(--paper-200);
+  border-radius: 18px;
+  box-shadow: var(--lift);
 }
 .theme-popup .theme {
   display: block;
+  border-radius: 14px;
   width: 100%;
   padding: 8px 14px;
   border: 0;
@@ -233,7 +291,7 @@ html.coal .scheme, html.navy .scheme, html.ayu .scheme { --icon: url("byard-bran
   cursor: pointer;
 }
 .theme-popup .theme:hover { background: var(--paper-100); color: var(--ink-100); }
-.theme-popup .theme-selected { color: var(--ink-100); box-shadow: inset 3px 0 0 var(--signal-500); }
+.theme-popup .theme-selected { color: var(--ink-100); font-weight: 600; }
 
 /* Three columns: chapters, the page, its outline. */
 
@@ -259,25 +317,23 @@ html.coal .scheme, html.navy .scheme, html.ayu .scheme { --icon: url("byard-bran
   margin: 28px 0 6px;
   padding-left: 12px;
   color: var(--ink-300);
-  font: 400 12px/18px var(--font-mono);
+  font: 450 13px/18px var(--font-ui);
 }
 .sidebar .chapter-link-wrapper { display: flex; }
 .sidebar .chapter-item a {
   display: block;
+  font-weight: 400;
   flex: 1;
   padding: 5px 12px;
-  border-radius: 2px;
+  border-radius: 10px;
   color: var(--ink-200);
   font-size: 14px;
   line-height: 20px;
-  text-decoration: none;
 }
 .sidebar .chapter-item a:hover { color: var(--ink-100); background: var(--paper-200); }
 .sidebar .chapter-item a.active {
   color: var(--ink-100);
-  font-weight: 500;
-  background: var(--paper-000);
-  box-shadow: inset 3px 0 0 var(--signal-500);
+  font-weight: 550;
 }
 .sidebar ol.section { margin-left: 12px; padding-left: 0; border-left: 1px solid var(--line-100); }
 .sidebar ol.section a { font-size: 13.5px; }
@@ -301,37 +357,46 @@ html.coal .scheme, html.navy .scheme, html.ayu .scheme { --icon: url("byard-bran
 .outline h2 {
   margin: 0 0 12px;
   color: var(--ink-300);
-  font: 400 12px/18px var(--font-mono);
+  font: 450 13px/18px var(--font-ui);
 }
 .outline ol { margin: 0; padding: 0; list-style: none; border-left: 1px solid var(--line-100); }
 .outline ol ol { border: 0; }
 .outline a {
   display: block;
+  font-weight: 400;
   margin-left: -1px;
   padding: 4px 0 4px 14px;
   border-left: 2px solid transparent;
   color: var(--ink-300);
-  text-decoration: none;
 }
 .outline ol ol a { padding-left: 26px; }
 .outline a:hover { color: var(--ink-100); }
 .outline .chapter-fold-toggle { display: none; }
-.outline a.current-header { color: var(--ink-100); border-left-color: var(--signal-500); }
+.outline a.current-header { color: var(--ink-100); border-left-color: var(--s); }
 
 /* Type. */
 
 main h1, main h2, main h3, main h4 {
   font-family: var(--font-display);
-  font-weight: 500;
+  font-weight: 600;
+  font-stretch: 112%;
   color: var(--ink-100);
   scroll-margin-top: calc(var(--bar) + 24px);
 }
-main h1 { margin: 0 0 24px; font-size: 44px; line-height: 52px; letter-spacing: -0.02em; }
-main h2 { margin: 56px 0 16px; font-size: 28px; line-height: 36px; letter-spacing: -0.01em; }
+main h1 {
+  width: fit-content;
+  padding-bottom: 0.1em;
+  background: linear-gradient(96deg, var(--ink-100) 40%, var(--tx) 115%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+main h1, main h1 a.header { color: transparent; }
+main h1 { margin: 0 0 20px; font-size: 44px; line-height: 52px; letter-spacing: -0.03em; }
+main h2 { margin: 56px 0 16px; font-size: 28px; line-height: 36px; letter-spacing: -0.02em; }
 main h3 { margin: 40px 0 12px; font-size: 20px; line-height: 28px; }
 main h4 { margin: 32px 0 8px; font-size: 17px; line-height: 24px; }
 main h1 + p { color: var(--ink-200); font-size: 18px; line-height: 30px; }
-main :is(h1, h2, h3, h4) a.header { color: inherit; text-decoration: none; }
+main :is(h1, h2, h3, h4) a.header { color: inherit; font-weight: inherit; }
 main :is(h2, h3, h4) a.header::after {
   content: "#";
   margin-left: 10px;
@@ -353,7 +418,7 @@ main img { max-width: 100%; }
 code { font-family: var(--font-mono); font-size: 0.86em; }
 :not(pre) > code {
   padding: 1px 5px;
-  border-radius: 2px;
+  border-radius: 6px;
   background: var(--paper-200);
   color: var(--ink-100);
   overflow-wrap: anywhere;
@@ -364,8 +429,7 @@ pre {
   margin: 0 0 24px;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--line-100);
-  border-radius: 2px;
+  border-radius: 18px;
   background: var(--paper-000);
 }
 pre > code {
@@ -394,7 +458,7 @@ pre > .buttons button {
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--line-100);
-  border-radius: 2px;
+  border-radius: 14px;
   background: var(--paper-000);
   color: var(--ink-200);
   font: 500 12px/1 var(--font-ui);
@@ -419,10 +483,11 @@ pre > code.language-diagnostic, pre > code.language-text, pre > code.language-co
 }
 
 /* byld, as byld.js marks it, and the other languages as highlight.js marks
-   them: keywords in the signal's ink, values in cobalt, comments in grey,
-   everything else in ink. */
-.b-k, .hljs-keyword, .hljs-built_in, .hljs-selector-tag { color: var(--signal-600); }
-.b-s, .b-n, .b-l, .hljs-string, .hljs-number, .hljs-literal, .hljs-symbol { color: var(--cobalt-500); }
+   them: keywords in violet, text in green, numbers in blue, comments in
+   grey, everything else in ink. */
+.b-k, .hljs-keyword, .hljs-built_in, .hljs-selector-tag { color: var(--violet); }
+.b-s, .hljs-string { color: var(--success-500); }
+.b-n, .b-l, .hljs-number, .hljs-literal, .hljs-symbol { color: var(--cobalt-500); }
 .b-e, .b-c, .hljs-comment, .hljs-quote, .hljs-meta { color: var(--ink-300); }
 .b-p, .b-t, .b-v, .hljs-attr, .hljs-type, .hljs-title, .hljs-section, .hljs-variable { color: var(--ink-100); }
 .b-chip { display: none; }
@@ -438,11 +503,11 @@ main table {
   line-height: 22px;
 }
 main th, main td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line-100); text-align: left; vertical-align: top; }
-main th { color: var(--ink-300); font: 400 12px/18px var(--font-mono); border-bottom-color: var(--line-200); }
+main th { color: var(--ink-300); font: 450 13px/18px var(--font-ui); border-bottom-color: var(--line-200); }
 .table-wrapper { overflow-x: auto; }
 
-/* Callouts: a plain quote takes a stem; > [!NOTE] and the others take a
-   stem in their colour and a word. */
+/* Callouts: a plain quote takes a rule; > [!NOTE] and the others take a
+   rule in their colour and a word. */
 
 blockquote {
   margin: 0 0 24px;
@@ -459,34 +524,19 @@ blockquote > :last-child { margin-bottom: 0; }
 .blockquote-tag-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--ink-100); font-weight: 500; }
 .blockquote-tag-title svg { width: 16px; height: 16px; fill: var(--tag); }
 
-/* The panel: a square plate one shade lighter than the page, ruled by a
-   hairline, with a grid of hexagons printed faintly in the top right corner
-   that fades out before the text. On hover the rule darkens. Cards and
-   exercises use it. */
+/* The panel: a flat plate one step off the ground, with large corners. On
+   hover it takes the next step. Cards and exercises use it. */
 
 .cards ul > li, .exercise {
   position: relative;
-  isolation: isolate;
-  padding: 20px 24px;
+  padding: 24px 26px;
+  border-radius: 22px;
   background: var(--paper-000);
-  border: 1px solid var(--line-100);
-  transition: border-color var(--quick) linear;
+  box-shadow: inset 0 0 0 1px var(--line-100);
+  transition: background-color var(--quick) ease-out;
 }
-:is(.cards ul > li, .exercise)::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--ink-100) 12%, transparent);
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='24.249' viewBox='0 0 42 24.249'%3E%3Cpath d='M0 12.1244L7 0H21L28 12.1244L21 24.2487H7ZM28 12.1244H42' fill='none' stroke='black' stroke-width='1'/%3E%3C/svg%3E") 0 0 / 42px 24.249px repeat,
-    radial-gradient(110% 90% at 100% 0, #000, rgb(0 0 0 / 0.45) 35%, transparent 70%);
-  mask-composite: intersect;
-}
-:is(.cards ul > li, .exercise):is(:hover, :focus-within) { border-color: var(--line-200); }
-@media (prefers-reduced-motion: reduce) {
-  :is(.cards ul > li, .exercise) { transition: none; }
-}
+.cards ul > li { border-radius: 26px; }
+.cards ul > li:is(:hover, :focus-within) { background-color: var(--paper-200); }
 
 .cards ul {
   display: grid;
@@ -501,12 +551,31 @@ blockquote > :last-child { margin-bottom: 0; }
   display: block;
   margin-bottom: 6px;
   color: var(--ink-100);
-  font: 500 19px/26px var(--font-display);
-  text-decoration: none;
+  font: 600 19px/26px var(--font-display);
 }
-.cards ul > li > a:first-child::after { content: ""; position: absolute; inset: 0; }
-.cards ul > li > a:first-child strong { font-weight: 500; }
-.cards .progress { display: block; margin-top: 12px; color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
+.cards ul > li > a:first-child::after { content: ""; position: absolute; inset: 0; border-radius: 22px; }
+.cards ul > li > a:first-child:focus-visible { outline: none; }
+.cards ul > li > a:first-child:focus-visible::after { outline: 2px solid var(--cobalt-500); outline-offset: 3px; }
+.cards ul > li > a:first-child strong { font-weight: 600; }
+.cards .progress { display: block; margin-top: 12px; color: var(--ink-300); font: 450 13px/18px var(--font-ui); }
+
+/* The two doors of the introduction, each lit from the top left by its own light. */
+.cards.doors ul > li { padding: 30px 28px 26px; background: color-mix(in srgb, var(--s) 7%, var(--paper-000)); box-shadow: inset 0 0 26px color-mix(in srgb, var(--s) 16%, transparent), 0 0 30px -8px color-mix(in srgb, var(--s) 34%, transparent); }
+.cards.doors ul > li::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--s) 45%, #fff), var(--s) 16%, color-mix(in srgb, var(--s) 24%, transparent) 46%, color-mix(in srgb, var(--s) 24%, transparent) 62%, var(--s) 90%, color-mix(in srgb, var(--s) 45%, #fff));
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+.cards.doors ul > li:is(:hover, :focus-within) { background: color-mix(in srgb, var(--s) 13%, var(--paper-000)); }
+.cards.doors ul > li:first-child { --s: light-dark(#8b2eff, #a45cff); --tx: light-dark(#5f35cf, #b79bff); }
+.cards.doors ul > li:last-child { --s: light-dark(#0a7bf0, #2e9bff); --tx: light-dark(#0b5cc4, #5cb2ff); }
+.cards.doors ul > li > a:first-child { font-size: 26px; line-height: 32px; color: var(--tx); }
+.cards.doors ul > li a:not(:first-child) { position: relative; z-index: 1; }
 
 /* An exercise: its own box, the solution folded under it, and a mark for done. */
 
@@ -523,7 +592,7 @@ blockquote > :last-child { margin-bottom: 0; }
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--line-100);
-  border-radius: 2px;
+  border-radius: 14px;
   background: none;
   color: var(--ink-300);
   font: 500 12px/1 var(--font-ui);
@@ -534,11 +603,11 @@ blockquote > :last-child { margin-bottom: 0; }
   width: 12px;
   height: 12px;
   border: 1.5px solid currentColor;
-  border-radius: 2px;
+  border-radius: 4px;
 }
 .exercise .done[aria-pressed="true"] { color: var(--success-500); border-color: currentColor; }
 .exercise .done[aria-pressed="true"]::before { border: 0; background: currentColor; mask: url("byard-brand/check.svg") center / 14px no-repeat; }
-.exercise.is-done { border-color: var(--success-500); }
+.exercise.is-done { box-shadow: inset 0 0 0 1.5px var(--success-500); }
 
 details { margin: 0 0 8px; }
 details > summary {
@@ -546,7 +615,7 @@ details > summary {
   align-items: center;
   gap: 8px;
   padding: 4px 0;
-  color: var(--signal-600);
+  color: var(--tx);
   font-weight: 500;
   font-size: 15px;
   cursor: pointer;
@@ -559,7 +628,7 @@ details > summary::before {
   height: 9px;
   background: currentColor;
   clip-path: polygon(0 0, 100% 50%, 0 100%);
-  transition: transform var(--snap) steps(2, jump-none);
+  transition: transform var(--form);
 }
 details[open] > summary::before { transform: rotate(90deg); }
 details[open] > summary { margin-bottom: 12px; }
@@ -572,10 +641,10 @@ details[open] > summary { margin-bottom: 12px; }
   gap: 12px;
   margin: -8px 0 32px;
   color: var(--ink-300);
-  font: 400 12px/18px var(--font-mono);
+  font: 450 13px/18px var(--font-ui);
 }
-.course-progress .track { flex: 0 0 160px; height: 4px; background: var(--paper-200); }
-.course-progress .fill { display: block; height: 100%; background: var(--signal-500); transition: width var(--quick) steps(4, jump-none); }
+.course-progress .track { flex: 0 0 160px; height: 6px; border-radius: 3px; background: var(--paper-200); }
+.course-progress .fill { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, color-mix(in srgb, var(--s) 45%, transparent), var(--s) 70%, var(--hot)); box-shadow: 0 0 10px color-mix(in srgb, var(--s) 45%, transparent); transition: width var(--mass); }
 
 /* Previous and next, with where they go. */
 
@@ -588,83 +657,25 @@ details[open] > summary { margin-bottom: 12px; }
   margin: 72px auto 0;
 }
 
-/* The chapters around this one are the site's buttons: a body between two
-   stems. The next chapter is the primary one, solid ink. The stems print amber
-   while pressed and dry back to ink, and focus closes crop marks in. */
+/* The chapters around this one. The next one is the page's main action, so it is
+   the lit one. */
 
 .pager .button {
   position: relative;
-  display: inline-flex;
-  gap: 4px;
   max-width: 100%;
+  padding: 12px 28px;
+  border-radius: 32px;
+  background: var(--paper-200);
   color: var(--ink-100);
-  text-decoration: none;
 }
+.pager .button:focus-visible { border-radius: 32px; }
 .pager .next { margin-left: auto; text-align: right; }
-.pager .button::before, .pager .button::after {
-  content: "";
-  flex: none;
-  width: 8px;
-  box-shadow: inset 0 0 0 1.5px var(--ink-100);
-  transition: background-color var(--dry) ease-in;
-}
-.pager .button::before { border-radius: 4px 2px 2px 4px; }
-.pager .button::after { border-radius: 2px 4px 4px 2px; }
-.pager .button > span {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  padding: 12px 24px;
-  border-radius: 2px;
-  box-shadow: inset 0 0 0 1.5px var(--ink-100);
-  transition: background-color var(--quick) linear;
-}
-.pager .button small { color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
-.pager .button .name { font: 500 15px/20px var(--font-ui); }
-.pager .button:hover > span { background: var(--paper-200); }
-.pager .button.primary::before, .pager .button.primary::after, .pager .button.primary > span {
-  background: var(--ink-100);
-  box-shadow: none;
-}
-.pager .button.primary { color: var(--paper-100); }
-.pager .button.primary small { color: var(--paper-200); }
-.pager .button.primary:hover > span { background: var(--ink-200); }
-.pager .button:active { transform: translateY(2px); }
-.pager .button:active::before, .pager .button:active::after {
-  background: var(--signal-500);
-  box-shadow: none;
-  transition: none;
-}
-.pager .button:focus-visible { outline: none; }
-.pager .button > span::after {
-  content: "";
-  position: absolute;
-  inset: -8px;
-  pointer-events: none;
-  visibility: hidden;
-  background:
-    linear-gradient(var(--ink-100), var(--ink-100)) top left / 12px 2px,
-    linear-gradient(var(--ink-100), var(--ink-100)) top left / 2px 12px,
-    linear-gradient(var(--ink-100), var(--ink-100)) top right / 12px 2px,
-    linear-gradient(var(--ink-100), var(--ink-100)) top right / 2px 12px,
-    linear-gradient(var(--ink-100), var(--ink-100)) bottom left / 12px 2px,
-    linear-gradient(var(--ink-100), var(--ink-100)) bottom left / 2px 12px,
-    linear-gradient(var(--ink-100), var(--ink-100)) bottom right / 12px 2px,
-    linear-gradient(var(--ink-100), var(--ink-100)) bottom right / 2px 12px;
-  background-repeat: no-repeat;
-}
-.pager .button:focus-visible > span::after {
-  visibility: visible;
-  animation: close-in var(--snap) steps(2, jump-none) forwards;
-}
-@keyframes close-in {
-  from { inset: -8px; }
-  to { inset: -4px; }
-}
+.pager .button > span { display: grid; gap: 2px; min-width: 0; }
+.pager .button small { color: var(--ink-300); font: 450 13px/16px var(--font-ui); }
+.pager .button .name { font: 600 15px/20px var(--font-ui); }
+.pager .button.primary small { color: var(--ink-200); }
 @media (prefers-reduced-motion: reduce) {
-  .pager .button::before, .pager .button::after, .pager .button > span { transition: none; }
-  .pager .button:active { transform: none; }
-  .pager .button:focus-visible > span::after { animation: none; inset: -4px; }
+  *, *::before, *::after { transition: none !important; }
 }
 
 .foot {
@@ -679,7 +690,7 @@ details[open] > summary { margin-bottom: 12px; }
   color: var(--ink-300);
   font-size: 13px;
 }
-.foot a { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-200); text-decoration: none; }
+.foot a { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-200); }
 .foot a:hover { color: var(--ink-100); }
 .foot .i-pen { width: 14px; height: 14px; background: currentColor; mask: url("byard-brand/pen.svg") center / contain no-repeat; }
 
@@ -701,11 +712,11 @@ details[open] > summary { margin-bottom: 12px; }
   height: 52px;
   padding: 0 18px;
   border: 1px solid var(--line-200);
-  border-radius: 2px;
+  border-radius: 26px;
   background: var(--paper-000);
   color: var(--ink-100);
   font: 400 17px/1 var(--font-ui);
-  box-shadow: 4px 4px 0 var(--paper-200);
+  box-shadow: var(--lift);
 }
 #mdbook-searchbar:focus { outline: 2px solid var(--cobalt-500); outline-offset: 2px; }
 .searchresults-outer {
@@ -714,13 +725,13 @@ details[open] > summary { margin-bottom: 12px; }
   margin-top: 8px;
   background: var(--paper-000);
   border: 1px solid var(--line-100);
-  border-radius: 2px;
+  border-radius: 22px;
 }
-.searchresults-header { padding: 12px 18px; color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
+.searchresults-header { padding: 12px 18px; color: var(--ink-300); font: 450 13px/18px var(--font-ui); }
 #mdbook-searchresults { margin: 0; padding: 0; list-style: none; }
 #mdbook-searchresults li { border-top: 1px solid var(--line-100); }
-#mdbook-searchresults li.focus, #mdbook-searchresults li:hover { background: var(--paper-100); box-shadow: inset 3px 0 0 var(--signal-500); }
-#mdbook-searchresults a { display: block; padding: 12px 18px; color: var(--ink-100); font-weight: 500; text-decoration: none; }
+#mdbook-searchresults li.focus, #mdbook-searchresults li:hover { background: var(--paper-200); }
+#mdbook-searchresults a { display: block; padding: 12px 18px; color: var(--ink-100); font-weight: 500; }
 #mdbook-searchresults .teaser { display: block; padding: 0 18px 14px; color: var(--ink-200); font-size: 14px; line-height: 22px; }
 #mdbook-searchresults .teaser em, main mark { background: var(--signal-100); color: inherit; }
 
@@ -740,12 +751,68 @@ details[open] > summary { margin-bottom: 12px; }
   padding: 24px 28px;
   background: var(--paper-000);
   border: 1px solid var(--line-100);
-  border-radius: 2px;
-  box-shadow: 4px 4px 0 var(--paper-200);
+  border-radius: 22px;
+  box-shadow: var(--lift);
 }
 .mdbook-help-title { margin: 0 0 16px; font: 500 20px/28px var(--font-display); }
 #mdbook-help-popup dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 0; align-items: center; }
 #mdbook-help-popup dd { margin: 0; color: var(--ink-200); }
+
+/* Light, as docs/design/components.md asks for it. A lit piece has a hot edge on
+   the two corners that face the light, a glow inside and a halo. */
+
+:is(.pager .primary, .sidebar .chapter-item a.active) { position: relative; background: var(--lit); box-shadow: var(--glow); }
+:is(.pager .primary, .sidebar .chapter-item a.active)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: var(--rim);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+.sidebar .chapter-item a.active:hover { background: var(--lit); }
+
+/* The five lights, on the edge near the pointer: guide.js says where it is. */
+.edge { position: relative; }
+.edge::after, .strike::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(from -36deg at var(--mx, 50%) var(--my, 50%), #0a84ff, #00e36f, #ffb800, #ff2f4e, #8b2eff, #0a84ff);
+  pointer-events: none;
+}
+.edge::after {
+  opacity: var(--heat, 0);
+  transition: opacity 180ms;
+  mask: radial-gradient(84px circle at var(--mx, 50%) var(--my, 50%), #000, transparent), linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: intersect, exclude;
+}
+/* A press gives a little, and light runs round the edge from the finger. */
+.press { transition: scale var(--form); }
+.press:active { scale: 0.965; transition-duration: 90ms; }
+@property --run { syntax: "<number>"; inherits: true; initial-value: 0; }
+.strike {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: inherit;
+  overflow: clip;
+  pointer-events: none;
+  background: radial-gradient(circle calc(var(--far) * var(--run)) at var(--mx) var(--my), color-mix(in srgb, var(--s) 46%, transparent), transparent);
+  animation: strike 820ms cubic-bezier(0.16, 0.7, 0.3, 1) both;
+}
+.strike::before {
+  padding: 2px;
+  mask: radial-gradient(circle calc(var(--far) * 1.5 * var(--run)) at var(--mx) var(--my), #0003 45%, #000 82%, transparent), linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: intersect, exclude;
+}
+@keyframes strike { 0% { --run: 0.22; opacity: 1; } 45% { opacity: 1; } 100% { --run: 1; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .press:active { scale: none; } .strike { display: none; } }
 
 /* The parts mdBook still makes and the page does not show. */
 .nav-wrapper, .nav-wide-wrapper, .sidebar-resize-handle, .sidebar-iframe-outer { display: none; }
@@ -769,7 +836,7 @@ details[open] > summary { margin-bottom: 12px; }
     background: var(--paper-100);
     border-right: 1px solid var(--line-100);
     transform: translateX(-100%);
-    transition: transform var(--quick) steps(3, jump-none);
+    transition: transform var(--mass);
   }
   #mdbook-sidebar-toggle-anchor:checked ~ .shell .sidebar { transform: none; }
   .content { padding: 32px 20px 72px; }
@@ -782,7 +849,6 @@ details[open] > summary { margin-bottom: 12px; }
   main h1 { font-size: 34px; line-height: 42px; }
   .cards ul { grid-template-columns: 1fr; }
   .pager .button { flex: 1 1 100%; }
-  .pager .button > span { flex: 1; }
 }
 
 @media print {

@@ -23,10 +23,10 @@ place that reads it follows, and nothing else is touched.
 View Main() {
     var name = ""
 
-    Column #[bg: #F3F1EC, p: 24, gap: 12, align: start, grow: 1] {
-        TextField #[bind: name, placeholder: "Your name", width: 220, color: #101114]
-        Text(name == "" ? "Hello" : "Hello, {name}") #[color: #101114, size: 20]
-        Text("{name.len} letters") #[color: #45474D]
+    Column #[p: 24, gap: 12, align: start, grow: 1] {
+        TextField #[bind: name, placeholder: "Your name", width: 220]
+        Text(name == "" ? "Hello" : "Hello, {name}") #[size: 20]
+        Text("{name.len} letters")
     }
 }
 ```
@@ -49,12 +49,12 @@ that happens when the name changes.
 View Main() {
     var name = ""
 
-    Column #[bg: #F3F1EC, p: 24, gap: 12, align: start, grow: 1] {
-        TextField #[bind: name, placeholder: "Your name", width: 220, color: #101114]
-        Text(name == "" ? "Hello" : "Hello, {name}") #[color: #101114, size: 20]
-        Text("{name.len} letters") #[color: #45474D]
+    Column #[p: 24, gap: 12, align: start, grow: 1] {
+        TextField #[bind: name, placeholder: "Your name", width: 220]
+        Text(name == "" ? "Hello" : "Hello, {name}") #[size: 20]
+        Text("{name.len} letters")
         when name.len > 3 {
-            Text(name.toUpper()) #[color: #45474D]
+            Text(name.toUpper())
         }
     }
 }
@@ -83,8 +83,8 @@ View Main() {
             err e => shown = "No answer: {e.message}"
     }
 
-    Column #[bg: #F3F1EC, p: 24, grow: 1] {
-        Text(shown) #[color: #101114, size: 20]
+    Column #[p: 24, grow: 1] {
+        Text(shown) #[size: 20]
     }
 }
 ```

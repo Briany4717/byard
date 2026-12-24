@@ -32,6 +32,7 @@ View Main() {
             placeholder: "Search applications",
             height: 44,
             bg: 0xFFFFFF,
+            color: 0x0E1217,
             p: 12,
         ]
         when problem != "" { Text(problem) #[color: t.signal500] }

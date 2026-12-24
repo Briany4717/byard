@@ -750,7 +750,7 @@ fn scrollview_scrolls_and_clips_end_to_end() {
     let has_blue_row = |y: u32| -> bool {
         (30..300).step_by(3).any(|x| {
             let (b, _g, r, _a) = px(x, y);
-            b > 140 && b > u32::from(r).saturating_add(30) as u8
+            i32::from(b) > 140 && i32::from(b) > i32::from(r) + 30
         })
     };
     // Inside the viewport (y in 20..220) at least one scan line shows a row.

@@ -74,7 +74,7 @@ View Main() {
     var label = "hello"
 
     Column #[gap: 20, p: 32, align: center, justify: center] {
-        Text("{label}, tapped {count} times") #[size: 24, color: 0xFFFFFF]
+        Text("{label}, tapped {count} times") #[size: 24]
 
         Button("Tap me") #[bg: 0x3B82F6, radius: 8, p: (vertical: 10, horizontal: 20),
                            color: 0xFFFFFF, weight: bold] => count++

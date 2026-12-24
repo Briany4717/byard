@@ -6,12 +6,17 @@ every version tag that has one, the guide as that version shipped it.
 
 OUT/index.html            the home page (site/)
 OUT/versions.json         the versions the home page and the guide's picker list
-OUT/byld.js               the byld highlighter, the same file the guide loads
+OUT/byld.js, live.js      the byld highlighter and what runs byld in a page, the
+                          same files the guide loads
 OUT/guide/dev/            the guide at the checked-out commit
 OUT/guide/<version>/      the guide at tag v<version>
+OUT/guide/*/play/         the engine and the compiler its examples run on, each
+                          built from the revision of its guide (ci/playground.py)
 OUT/guide/latest/         a copy of the newest release's guide
 
-Needs `mdbook` on the PATH and the tags in the clone (fetch-depth: 0). A tag from
+Needs `mdbook` and `wasm-bindgen` on the PATH, the wasm32-unknown-unknown target
+and the tags in the clone (fetch-depth: 0). `PLAYGROUND` names a folder
+ci/playground.py has written already, taken for the guide at the checked-out commit. A tag from
 before the guide existed is left out; a guide that does not build fails the run, so
 a version is never missing without anyone being told.
 """
@@ -114,6 +119,35 @@ def build(rev, out):
             sys.exit(f"the guide at {rev} built without an index.html")
 
 
+def playground(rev, out):
+    """Builds what the examples of the guide at `rev` run on, if they run."""
+    made = os.environ.get("PLAYGROUND")
+    if rev == "HEAD" and made:
+        shutil.copytree(made, out)
+        return
+    there = subprocess.run(
+        ["git", "cat-file", "-e", f"{rev}:docs/guide/live.js"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+    )
+    if there.returncode != 0:
+        return
+    # One target folder for all, so what did not change between them is built once.
+    env = dict(os.environ)
+    env.setdefault("CARGO_TARGET_DIR", str(ROOT / "target"))
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", rev))) as tar:
+            tar.extractall(tmp, filter="data")
+        done = subprocess.run(
+            [sys.executable, str(Path(tmp) / "ci" / "playground.py"), str(out)],
+            env=env,
+            check=False,
+        )
+    if done.returncode != 0:
+        sys.exit(f"the playground at {rev} did not build")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: site.py OUT")
@@ -121,9 +155,10 @@ def main():
     if out.exists():
         sys.exit(f"{out} exists already; give a folder that does not")
     shutil.copytree(ROOT / "site", out)
-    # The page highlights its byld with the guide's highlighter.
-    shutil.copy(ROOT / "docs" / "guide" / "byld.js", out / "byld.js")
-    shutil.copytree(ROOT / "assets" / "brand", out / "brand")
+    # The page highlights and runs its byld with the guide's own files.
+    for name in ("byld.js", "live.js", "live.css"):
+        shutil.copy(ROOT / "docs" / "guide" / name, out / name)
+    shutil.copytree(ROOT / "assets" / "brand", out / "brand", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     shutil.copytree(ROOT / "assets" / "icons", out / "icons", ignore=shutil.ignore_patterns("*.py"))
     for icon in ("favicon.svg", "favicon.png"):
         shutil.copy(ROOT / "docs" / "guide" / "theme" / icon, out / icon)
@@ -131,10 +166,12 @@ def main():
 
     listed = [{"name": "dev", "path": "guide/dev/", "prerelease": False}]
     build("HEAD", out / "guide" / "dev")
+    playground("HEAD", out / "guide" / "dev" / "play")
 
     released = versions()
     for name, tag, pre in released:
         build(tag, out / "guide" / name)
+        playground(tag, out / "guide" / name / "play")
         listed.append({"name": name, "path": f"guide/{name}/", "prerelease": pre})
 
     # The newest release, a pre-release only while there is no other.

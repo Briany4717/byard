@@ -541,22 +541,21 @@ mod tests {
             "760x560 at two pixels each"
         );
 
-        // Between two bars, inside the card: the card's own colour is paper,
-        // (251, 250, 247), warm and with less blue than red, and the glow's
-        // cobalt turns it blue.
+        // Between two bars, inside the card: the card's own colour is a grey,
+        // (246, 247, 248), and the glow turns it blue.
         let lit = image.get_pixel(478, 520).0;
         assert!(
             lit[0] < 240 && lit[2] > lit[0] + 20,
             "the glow lights the card: {lit:?}"
         );
-        // The dashed mean line is the one amber thing under the masthead,
-        // whose firefly carries the same amber; the masthead is 57 px tall.
-        let amber = image
+        // The dashed mean line is the one azure thing under the masthead,
+        // whose mark has a blue light; the masthead is 57 px tall.
+        let azure = image
             .enumerate_pixels()
             .filter(|(_, y, p)| {
-                *y >= 2 * 57 && p.0[0] > 200 && (140..200).contains(&p.0[1]) && p.0[2] < 60
+                *y >= 2 * 57 && p.0[0] < 70 && (125..155).contains(&p.0[1]) && p.0[2] > 240
             })
             .count();
-        assert!(amber > 500, "the mean line arrived: {amber} amber pixels");
+        assert!(azure > 500, "the mean line arrived: {azure} azure pixels");
     }
 }

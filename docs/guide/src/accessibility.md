@@ -5,8 +5,8 @@ View Main() {
     var wifi = true
     var saved = 0
 
-    Column #[bg: 0x14141C, p: 24, gap: 14, width: 400, grow: 1] {
-        Text("Settings") #[color: 0xE6E1E5, size: 20]
+    Column #[p: 24, gap: 14, width: 400, grow: 1] {
+        Text("Settings") #[size: 20]
 
         Row #[gap: 10] {
             Button("Save") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8,
@@ -20,7 +20,7 @@ View Main() {
 
         Row #[gap: 12, align: center] {
             Toggle #[bind: wifi, width: 52, height: 30]
-            Text("Wi-Fi") #[color: 0xCAC4D0, size: 16]
+            Text("Wi-Fi") #[size: 16]
         }
 
         Text("{saved} saved") #[color: 0x938F99, size: 14]
@@ -145,13 +145,13 @@ View Main() {
         Row #[gap: 12, align: center] {
             Box #[a11y_role: switch, a11y_checked: wifi, width: 52, height: 32, radius: 16,
                   bg: (wifi ? 0x6750A4 : 0x49454F), tap => wifi = !wifi]
-            Text("Wi-Fi") #[color: 0xCAC4D0, size: 16]
+            Text("Wi-Fi") #[size: 16]
         }
         Box #[a11y_role: checkbox, a11y_checked: agree, width: 180, height: 28,
               tap => agree = !agree] {
-            Text("I agree") #[color: 0xCAC4D0, size: 16]
+            Text("I agree") #[size: 16]
         }
-        Text("Settings") #[a11y_role: heading, color: 0xE6E1E5, size: 20]
+        Text("Settings") #[a11y_role: heading, size: 20]
     }
 }
 ```
@@ -222,7 +222,7 @@ first when none is), and the arrow keys move inside it:
 View Main() {
     var picked = 6
 
-    Column #[bg: 0x14141C, p: 20, gap: 4, a11y_role: grid, a11y_label: "November 2026"] {
+    Column #[p: 20, gap: 4, a11y_role: grid, a11y_label: "November 2026"] {
         for week in [0, 1, 2] {
             Row #[a11y_role: row, gap: 4] {
                 for day in [1, 2, 3, 4, 5, 6, 7] {

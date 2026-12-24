@@ -5,8 +5,8 @@ View Main() {
     var count = 0
     var note = "nothing yet"
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
-        Text("{count} taps, last was {note}") #[color: 0xFFFFFF, size: 18]
+    Column #[p: 24, gap: 12, grow: 1] {
+        Text("{count} taps, last was {note}") #[size: 18]
 
         Button("Add") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] => count++
 
@@ -64,8 +64,8 @@ View Main() {
     var count = 0
     var message = ""
 
-    Column #[bg: 0x14141C, p: 24, gap: 12] {
-        Text("{count} {message}") #[color: 0xFFFFFF, size: 18]
+    Column #[p: 24, gap: 12] {
+        Text("{count} {message}") #[size: 18]
         Button("Add, up to 5") => {
             let next = count + 1
             if next > 5 {
@@ -120,8 +120,8 @@ zoom are how a trackpad drives a canvas, a document or a stack:
 View Main() {
     var zoom = 1.0
     var last = "nothing yet"
-    Column #[grow: 1, bg: 0x14141C, p: 16, gap: 12] {
-        Text("zoom {zoom}, last {last}") #[color: 0xFFFFFF]
+    Column #[grow: 1, p: 16, gap: 12] {
+        Text("zoom {zoom}, last {last}")
         ZStack #[grow: 1, bg: 0x1E1E2A,
                 pinch(e) => zoom = zoom * e.scale,
                 rotate(e) => last = "rotated {e.angle}",
@@ -178,7 +178,7 @@ View Main() {
     var value = 0.3
 
     Box #[
-        a11y_role: slider, a11y_label: "Level", width: 240, height: 40, bg: 0x2A2A36,
+        a11y_role: slider, a11y_label: "Level", width: 240, height: 40,
         pointer_down(e) => value = (e.x / e.width).max(0).min(1),
         drag(e) => value = (e.x / e.width).max(0).min(1),
     ] {
@@ -266,10 +266,10 @@ View Main() {
     var query = ""
     var searches = 0
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+    Column #[p: 24, gap: 12, grow: 1] {
         TextField #[bind: query, placeholder: "Search",
                     input(text) => searches++, submit => query = ""]
-        Text("{searches} edits so far, typed \"{query}\"") #[color: 0xFFFFFF]
+        Text("{searches} edits so far, typed \"{query}\"")
     }
 }
 ```
@@ -304,7 +304,7 @@ View Main() {
     var shown = true
     var city = "Tokyo"
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+    Column #[p: 24, gap: 12, grow: 1] {
         Row #[gap: 8] {
             Button("Tokyo") => city = "Tokyo"
             Button("Lima") => city = "Lima"
@@ -391,8 +391,8 @@ View Main() {
         }
     }
 
-    Column #[bg: 0x14141C, p: 24, gap: 8] {
-        Text(note) #[color: 0xFFFFFF]
+    Column #[p: 24, gap: 8] {
+        Text(note)
         Text("cached: {thumbnails.len}") #[color: 0x94A3B8]
     }
 }
@@ -410,8 +410,8 @@ View Main() {
     shortcut "mod+t" => count++
     shortcut "mod+shift+t" => count = 0
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
-        Text("count {count}") #[color: 0xFFFFFF]
+    Column #[p: 24, gap: 12, grow: 1] {
+        Text("count {count}")
     }
 }
 ```
@@ -453,7 +453,7 @@ Every element takes `cursor:` to choose the pointer shape while hovering it:
 View Main() {
     var busy = false
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+    Column #[p: 24, gap: 12, grow: 1] {
         Text("byard.dev") #[cursor: pointer, color: 0x3B82F6, tap => busy = !busy]
         Box #[width: 160, height: 40, bg: 0x262634, cursor: busy ? wait : grab] {
             on pressed { cursor: grabbing }

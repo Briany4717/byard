@@ -87,6 +87,10 @@ colour role has a light and a dark value:
   not change with the scheme: `primaryFixed`, `primaryFixedDim`, `onPrimaryFixed` and
   `onPrimaryFixedVariant`, and the same four for `secondary` and `tertiary`.
 
+A window is painted in `background` before anything in it is drawn, and text with no
+`color` is in `onSurface`, so a view that names no colour reads in light and in dark. A
+window that is `transparent` has nothing behind it.
+
 The type scale is `displayLarge`, `displayMedium`, `displaySmall`, `headlineLarge`,
 `headlineMedium`, `headlineSmall`, `titleLarge`, `titleMedium`, `titleSmall`,
 `bodyLarge`, `bodyMedium`, `bodySmall`, `labelLarge`, `labelMedium` and `labelSmall`,

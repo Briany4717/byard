@@ -3,9 +3,9 @@ name = "identity"
 entry = "src/main.byd"
 icon = "../../../../logo.png"
 
-# Byard's own identity: paper, ink and one amber signal, Gantari, Manrope and
-# Space Mono, and shapes from print and drafting. The theme and the fonts come
-# from the examples' kit (../assets/byard.toml), where every value is written
+# Byard's own identity: a quiet ground, ink, light only for what happens, Mona
+# Sans and Geist Mono, and corners that change with the state. The theme and
+# the fonts come from the examples' kit (../assets/byard.toml), where every value is written
 # out; the rules behind them are in docs/design/identity.md.
 [dependencies]
 kit = { path = "../assets" }

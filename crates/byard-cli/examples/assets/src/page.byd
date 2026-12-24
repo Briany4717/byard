@@ -1,4 +1,4 @@
-// The frame every example sits in: paper from edge to edge, the masthead at
+// The frame every example sits in: the ground from edge to edge, the masthead at
 // the top, and the example below it. The example's own root goes in the
 // block and brings its own padding and gaps, with no background of its own.
 View Page(title: Str, name: Str, content) {
@@ -10,9 +10,9 @@ View Page(title: Str, name: Str, content) {
     }
 }
 
-// The firefly, what the example shows, and the folder it lives in, so a
+// The mark, what the example shows, and the folder it lives in, so a
 // screenshot always says where to find it. A hairline in `line-100` closes it.
-// The title is the heading screen readers hear; the firefly is decoration.
+// The title is the heading screen readers hear; the mark is decoration.
 View Masthead(title: Str, name: Str) {
     inject Theme as t
 

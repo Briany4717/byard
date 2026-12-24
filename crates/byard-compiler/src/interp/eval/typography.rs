@@ -68,6 +68,40 @@ impl Interpreter {
             .write_signal(mix_sig, Value::Float(f64::from(self.theme_mix_value)));
     }
 
+    /// The colour behind what the window being drawn holds: the theme's
+    /// `background`, or its `surface`, so text that names no colour reads on
+    /// it. Nothing behind a panel, a popup or a `transparent` window, which
+    /// show what is under them.
+    pub(super) fn window_ground(&mut self) -> Option<[f32; 3]> {
+        let surfaces = self.surfaces.as_ref();
+        let live = surfaces.and_then(|s| s.live.iter().find(|l| l.id == self.current_surface));
+        if live.is_some_and(|l| l.spec.transparent || l.panel.is_some() || l.popup.is_some()) {
+            return None;
+        }
+        // Read, not peeked: a flip has to draw this window again even when
+        // nothing in it asks for a colour.
+        let dark = match self.theme_scheme.map(|sig| self.ctx.read_signal(sig)) {
+            Some(value) => value.as_bool().unwrap_or(false),
+            None => self.theme.active_dark,
+        };
+        let mix = self.theme_mix.map(|sig| self.ctx.read_signal(sig));
+        let token = |dark| {
+            let named = self.theme.color("background", dark);
+            named.or_else(|| self.theme.color("surface", dark))
+        };
+        let mut color = token(dark)?;
+        if let Some(Value::Float(mix)) = mix
+            && mix < 1.0
+            && let Some(before) = token(!dark)
+        {
+            #[allow(clippy::cast_possible_truncation)]
+            let mix = mix.clamp(0.0, 1.0) as f32;
+            color = super::animation::mix_hex_oklab(before, color, mix * mix * (3.0 - 2.0 * mix));
+        }
+        let channel = |shift: u32| f32::from(u8::try_from((color >> shift) & 0xFF).unwrap_or(0));
+        Some([16, 8, 0].map(|shift| channel(shift) / 255.0))
+    }
+
     /// Whether the colour tokens are part way through a scheme flip.
     ///
     /// Asked of the signal's existence first: the fields default to zero, and

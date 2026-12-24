@@ -12,8 +12,8 @@ categories = ["Office"]
 summary = "A small stock-keeping app: products, movements, low-stock alerts"
 license = "MIT OR Apache-2.0"
 
-# The look is Byard's own, from the examples' kit: paper and ink, one amber
-# signal, Gantari over Manrope, and figures in Space Mono. The scheme follows
+# The look is Byard's own, from the examples' kit: a quiet ground, ink,
+# light where something happens, Mona Sans, and figures in Geist Mono. The scheme follows
 # the system's appearance.
 [dependencies]
 kit = { path = "../../crates/byard-cli/examples/assets" }

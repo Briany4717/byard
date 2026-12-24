@@ -8,7 +8,7 @@
 // every `weight: bold` in every example rendered regular, and no test could
 // see it, because none of them looked at how much ink was on screen.
 //
-// Every sample is set in Gantari, the kit's display face, through
+// Every sample is set in Mona Sans, the kit's display face, through
 // `typo: t.headlineMd`, with `size:` and `weight:` written over it.
 //
 // What to verify visually:
@@ -68,8 +68,8 @@ View Main() {
                     Sample("thirty-two", dim: 32)
                     Sample("twenty bold", dim: 20, w: 700)
                     Row #[gap: 12] {
-                        Sample("amber", dim: 20, c: t.signal600)
-                        Sample("teal", dim: 20, c: t.success500)
+                        Sample("azure", dim: 20, c: t.signal600)
+                        Sample("green", dim: 20, c: t.success500)
                     }
                 }
             }

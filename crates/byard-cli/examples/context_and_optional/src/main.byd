@@ -8,7 +8,7 @@
 // What to look for:
 //   1. The tabs are written as plain children of `Tabs`, yet each one knows
 //      whether it is selected: it reads `TabsStyle`, which `Tabs` provides.
-//   2. Tap another tab and the amber indicator slides under it. Each tab
+//   2. Tap another tab and the azure indicator slides under it. Each tab
 //      measures itself (`it.x`, `it.w`) and reports where it is.
 //   3. The two pills are one view. The first is given no colour and falls
 //      back with `??`; the second is given one.

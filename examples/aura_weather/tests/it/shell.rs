@@ -31,24 +31,24 @@ fn the_app_starts_on_the_forecast_and_every_tab_reaches_its_screen() {
     }
 }
 
-/// Headings are set in the display face and reading text in the UI face,
-/// through the theme's type scale: two families on one frame.
+/// Headings are set in the display face and figures in the mono face, through
+/// the theme's type scale: two families on one frame.
 #[test]
 fn the_frame_carries_both_typefaces() {
     let server = Server::serve("200 OK", FORECAST);
     let mut app = App::start(&server);
-    app.settle();
-    let family = |text: &str| {
+    app.answer_all();
+    let family = |start: &str| {
         app.frame
             .texts()
             .iter()
-            .find(|t| t.text == text)
+            .find(|t| t.text.starts_with(start))
             .and_then(|t| t.family.as_deref().map(str::to_string))
+            .unwrap_or_default()
     };
-    assert_eq!(family("Madrid").as_deref(), Some("Gantari"), "the heading");
-    assert_eq!(
-        family("Current conditions and the next hours").as_deref(),
-        Some("Manrope"),
-        "the caption"
-    );
+    // A variable face is named after its default weight, so only the start of
+    // the name is the family.
+    let (heading, figure) = (family("Madrid"), family("High"));
+    assert!(heading.starts_with("Mona Sans"), "the heading: {heading}");
+    assert!(figure.starts_with("Geist Mono"), "the figure: {figure}");
 }

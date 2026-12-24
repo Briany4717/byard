@@ -7,7 +7,7 @@
 //   1. The wave in the first row is 400 wide and shown through 120: it stops
 //      at the Clip's edge.
 //   2. The line under it is not clipped, and runs its full 200.
-//   3. The amber block is 200 wide and, clipped like the wave, shows 120.
+//   3. The azure block is 200 wide and, clipped like the wave, shows 120.
 use kit as k
 
 View Main() {

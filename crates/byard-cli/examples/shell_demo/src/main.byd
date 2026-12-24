@@ -113,7 +113,7 @@ View Bar(
             align: center,
             grow: 1,
         ] {
-            // The menu button, with the firefly on it. It is the one amber
+            // The menu button, with the mark on it. It is the one azure
             // thing while its menu is open.
             Row #[
                 bg: open ? t.signal500 : t.paper200,

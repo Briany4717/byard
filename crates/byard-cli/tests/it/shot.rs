@@ -281,8 +281,8 @@ fn a_hovered_and_a_held_button_look_unlike_the_plain_one() {
 
     // The button's colour away from its label and the ink's origin.
     let corner = |img: &image::RgbImage| img.get_pixel(40, 95).0;
-    assert_eq!(corner(&plain), [0x10, 0x11, 0x14], "the plain button");
-    assert_eq!(corner(&hovered), [0x45, 0x47, 0x4D], "`on hover` shows");
+    assert_eq!(corner(&plain), [0x0E, 0x12, 0x17], "the plain button");
+    assert_eq!(corner(&hovered), [0x45, 0x4E, 0x5A], "`on hover` shows");
     assert_ne!(plain.as_raw(), held.as_raw(), "a press shows");
     assert_ne!(hovered.as_raw(), held.as_raw());
     assert_eq!(held.as_raw(), held_again.as_raw(), "and is repeatable");

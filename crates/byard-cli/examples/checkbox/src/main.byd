@@ -11,8 +11,8 @@
 //      status line below reacts (Mark-and-Pull), with no manual wiring.
 //   3. The top box is a standalone sample of the `indeterminate` mixed state:
 //      a filled square with a single horizontal dash instead of a check.
-//   4. The `bg:` on the Wi-Fi row is the *checked* colour, cobalt here where the
-//      others take the theme's amber, not a slab painted behind the box
+//   4. The `bg:` on the Wi-Fi row is the *checked* colour, blue here where the
+//      others take the theme's ink, not a slab painted behind the box
 //      (parity with Toggle/Slider).
 use kit as k
 

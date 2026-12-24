@@ -14,7 +14,7 @@
 //   2. Hover the bars, and the one under the pointer turns to ink. That hit
 //      test happens inside the Rust view, in its own coordinates, and never
 //      becomes an event handler here.
-//   3. The dashed amber line is the mean, which a Rust controller works out.
+//   3. The dashed azure line is the mean, which a Rust controller works out.
 //      Add a bar and watch it catch up a moment later.
 //   4. The light drifting behind the bars is a shader of the app's own
 //      (`GlowShader` in main.rs). Change its WGSL and run again.

@@ -11,7 +11,7 @@
 //   2. The "Email" label is a Text with a background, laid over the field's
 //      border so it hides the line behind it.
 //   3. In the row of height 80, three boxes sit at the start, centre and end,
-//      and the amber one stretches to the row's height.
+//      and the azure one stretches to the row's height.
 //   4. Beside a wide bar, the first disc gives way; with `shrink: 0` the
 //      second keeps its size and the bar is clipped instead.
 use kit as k

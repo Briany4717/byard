@@ -27,8 +27,8 @@ air = "https://air-quality-api.open-meteo.com"
 # Location search asks a third: `geo:/v1/search?name=...`.
 geo = "https://geocoding-api.open-meteo.com"
 
-# The look is Byard's own, from the examples' kit: paper and ink, one amber
-# signal, Gantari over Manrope, and figures in Space Mono. The scheme follows
+# The look is Byard's own, from the examples' kit: a quiet ground, ink,
+# light where something happens, Mona Sans, and figures in Geist Mono. The scheme follows
 # the system's appearance, and the map follows it to its night colours.
 [dependencies]
 kit = { path = "../../crates/byard-cli/examples/assets" }

@@ -1,5 +1,5 @@
-Heading "What a screen reader hears" @ 68,16 217x24
-Label "accessibility" @ 305,21 95x14
+Heading "What a screen reader hears" @ 68,16 218x24
+Label "accessibility" @ 306,21 94x14
 Button "Save" [focusable] @ 32,153 90x36
 Button "Close" [focusable] @ 130,153 36x36
 Button (unnamed) [focusable] @ 174,153 36x36

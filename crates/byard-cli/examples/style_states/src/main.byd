@@ -5,14 +5,14 @@
 //   cargo run -p byard-cli -- dev crates/byard-cli/examples/style_states
 //
 // What to look for:
-//   1. `checked`: press the checkbox and its fill switches to cobalt through
+//   1. `checked`: press the checkbox and its fill switches to blue through
 //      `on checked`, with no `when`/`else` copy of the element.
 //   2. `selected`: the first card is `selected` while the box is ticked and
 //      styles itself through `on selected`. Hovering a card darkens its edge
 //      through `on hover`, and a selected card under the pointer takes
 //      `on selected+hover`.
 //   3. Combined `on focused+hover`: focus the first field (click it) and hover
-//      it, and the edge turns cobalt, unlike focused only or hovered only.
+//      it, and the edge turns blue, unlike focused only or hovered only.
 //   4. `invalid`: the second field has `invalid: true`, so `on invalid` paints
 //      an error edge and text colour.
 use kit as k

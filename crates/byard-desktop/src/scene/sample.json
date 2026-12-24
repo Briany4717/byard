@@ -1,0 +1,225 @@
+{
+  "Apps": {
+    "status": {
+      "state": "ready"
+    },
+    "list": [
+      {
+        "id": "org.example.Notes.desktop",
+        "name": "Notes",
+        "icon": "icon:accessories-text-editor",
+        "actions": [
+          {
+            "id": "new",
+            "name": "New note"
+          }
+        ]
+      }
+    ],
+    "search": {
+      "no": [
+        {
+          "id": "org.example.Notes.desktop",
+          "name": "Notes",
+          "icon": "icon:accessories-text-editor"
+        }
+      ]
+    }
+  },
+  "Audio": {
+    "output": {
+      "id": "output:analog", "name": "Speakers", "kind": "speakers",
+      "volume": 0.42, "muted": false, "default": true
+    },
+    "input": {
+      "id": "input:analog", "name": "Microphone", "kind": "microphone",
+      "volume": 0.8, "muted": false, "default": true
+    },
+    "outputs": [
+      {
+        "id": "output:analog", "name": "Speakers", "kind": "speakers",
+        "volume": 0.42, "muted": false, "default": true
+      },
+      {
+        "id": "output:hdmi", "name": "Studio Display", "kind": "screen",
+        "volume": 1.0, "muted": false, "default": false
+      }
+    ],
+    "inputs": [
+      {
+        "id": "input:analog", "name": "Microphone", "kind": "microphone",
+        "volume": 0.8, "muted": false, "default": true
+      }
+    ],
+    "playing": [
+      {
+        "id": "playing:41", "app": "Music", "title": "Weightless", "icon": "",
+        "volume": 1.0, "muted": false, "paused": false, "device": "output:analog"
+      }
+    ],
+    "recording": []
+  },
+  "Bluetooth": {
+    "status": { "state": "ready" },
+    "radio": true,
+    "devices": [
+      {
+        "id": "AA:BB:CC:DD:EE:FF",
+        "name": "Headphones",
+        "icon": "icon:audio-headphones",
+        "connected": true,
+        "paired": true,
+        "level": 0.8
+      }
+    ]
+  },
+  "Clock": {
+    "second": "2026-12-22T09:41:26",
+    "minute": "2026-12-22T09:41:00",
+    "hour": "2026-12-22T09:00:00",
+    "day": "2026-12-22T00:00:00"
+  },
+  "Media": {
+    "player": {
+      "id": "org.mpris.MediaPlayer2.spotify",
+      "name": "Spotify",
+      "icon": "icon:spotify",
+      "playback": "playing",
+      "title": "Midnight City",
+      "artist": "M83",
+      "album": "Hurry Up, We're Dreaming",
+      "length": 243000,
+      "volume": 0.75,
+      "can_seek": true,
+      "can_next": true,
+      "can_previous": true
+    },
+    "players": [
+      {
+        "id": "org.mpris.MediaPlayer2.spotify",
+        "name": "Spotify",
+        "icon": "icon:spotify",
+        "playback": "playing",
+        "title": "Midnight City",
+        "artist": "M83",
+        "album": "Hurry Up, We're Dreaming",
+        "length": 243000,
+        "volume": 0.75,
+        "can_seek": true,
+        "can_next": true,
+        "can_previous": true
+      }
+    ],
+    "position": {
+      "org.mpris.MediaPlayer2.spotify": 64000
+    }
+  },
+  "Network": {
+    "status": { "state": "ready" },
+    "connection": {
+      "kind": "wifi",
+      "name": "Home",
+      "bars": 4,
+      "reach": "internet",
+      "vpn": false
+    },
+    "wifi": [
+      {
+        "id": "psk:Home",
+        "name": "Home",
+        "bars": 4,
+        "secure": true,
+        "known": true,
+        "active": true
+      },
+      {
+        "id": "open:Cafe",
+        "name": "Cafe",
+        "bars": 2,
+        "secure": false,
+        "known": false,
+        "active": false
+      }
+    ],
+    "radio": true
+  },
+  "Notifications": {
+    "status": {
+      "state": "ready"
+    },
+    "list": [
+      {
+        "id": "3",
+        "app": "Chat",
+        "app_id": "org.example.Chat",
+        "icon": "icon:mail-unread-symbolic",
+        "image": "icon:avatar-default-symbolic",
+        "summary": "Ana",
+        "body": "Lunch at two?",
+        "urgency": "normal",
+        "category": "im.received",
+        "actions": [
+          {
+            "id": "later",
+            "label": "Later"
+          }
+        ],
+        "at": "2026-12-22T09:41:02",
+        "fresh": true,
+        "reply": "Answer Ana"
+      },
+      {
+        "id": "2",
+        "app": "Files",
+        "app_id": "org.example.Files",
+        "icon": "icon:system-file-manager",
+        "summary": "Copying photos",
+        "body": "120 of 200",
+        "urgency": "low",
+        "category": "transfer",
+        "at": "2026-12-22T09:38:40",
+        "progress": 0.6
+      },
+      {
+        "id": "1",
+        "app": "Calendar",
+        "app_id": "org.example.Calendar",
+        "icon": "icon:x-office-calendar",
+        "summary": "Planning at ten",
+        "body": "Room 2, with Luis and Marta",
+        "urgency": "normal",
+        "at": "2026-12-22T09:30:00"
+      }
+    ]
+  },
+  "Power": {
+    "battery": {
+      "id": "/org/freedesktop/UPower/devices/DisplayDevice",
+      "name": "Battery",
+      "kind": "battery",
+      "level": 0.82,
+      "charge": "discharging",
+      "left": 14400000
+    },
+    "devices": [
+      {
+        "id": "/org/freedesktop/UPower/devices/mouse_hid",
+        "name": "Wireless Mouse",
+        "kind": "mouse",
+        "level": 0.65,
+        "charge": "discharging"
+      }
+    ],
+    "profiles": {
+      "active": "balanced",
+      "all": ["power-saver", "balanced", "performance"]
+    },
+    "backlights": [
+      {
+        "id": "intel_backlight",
+        "screen": "eDP-1",
+        "level": 0.6
+      }
+    ]
+  }
+}

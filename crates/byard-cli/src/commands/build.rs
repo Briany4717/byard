@@ -105,7 +105,7 @@ pub fn run_native(
         .join(".byard")
         .join("cache")
         .join("vectors");
-    let baked = bake_atlas(&refs, &manifest.project_root, Some(&cache_dir)).map_err(|errs| {
+    let baked = bake_atlas(refs, &manifest.project_root, Some(&cache_dir)).map_err(|errs| {
         crate::commands::check::print_diagnostics(&errs, &program.source_map, false);
         format!("{} vector bake error(s)", errs.len())
     })?;
@@ -137,6 +137,8 @@ fn write_native(
     use std::io::Write as _;
     let source = if output == Output::Module {
         view.module()
+    } else if output == Output::Executable {
+        view.executable()?
     } else {
         view.window()
     };
@@ -226,8 +228,10 @@ pub(super) fn compile_window(source: &str, destination: &Path) -> Result<(), Str
         toml::Value::Array(vec![toml::Value::String("a11y".into())]),
     );
     let dependency = toml::to_string(&dependency).map_err(|e| e.to_string())?;
+    // A package outside the workspace has no profile of it, so it names the same.
     let manifest = format!(
-        "[package]\nname = \"byard-aot-app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies.byard-platform]\n{dependency}"
+        "[package]\nname = \"byard-aot-app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+         [profile.release]\nlto = \"fat\"\ncodegen-units = 1\n\n[dependencies.byard-platform]\n{dependency}"
     );
     let mut hash = Sha256::new();
     hash.update(manifest.as_bytes());

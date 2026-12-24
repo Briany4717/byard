@@ -30,21 +30,28 @@ pub mod bridge;
 pub mod cap;
 pub mod clipboard;
 pub mod color;
+pub mod console;
 pub mod edit;
 pub mod encoder;
 pub mod engine;
 pub mod evaluator;
+#[cfg(target_family = "wasm")]
+pub mod fetch;
 pub mod frame;
 pub mod gpu;
+#[cfg_attr(target_family = "wasm", path = "imaging/page.rs")]
 pub mod imaging;
 pub mod inspect;
+pub mod keyboard;
 pub mod menu;
 pub mod platform;
 pub mod relay;
 pub mod render;
 pub mod surface;
+pub mod task;
 pub mod telemetry;
 pub mod text;
+pub mod time;
 pub mod window;
 
 /// The borrowed-handle traits [`window::WindowContext`] implements, so an app
@@ -199,19 +206,19 @@ pub trait LogicRuntime {
     /// input (for example, a compiled view's next timer deadline).
     ///
     /// Defaulted to `None` so runtimes without scheduled wakes remain unaffected.
-    fn next_wake(&self) -> Option<std::time::Instant> {
+    fn next_wake(&self) -> Option<time::Instant> {
         None
     }
 
     /// Runs scheduled work due by `now` (such as a compiled view's timers)
     /// before input is handled. Returns whether state changed.
-    fn advance_timers(&mut self, _now: std::time::Instant) -> bool {
+    fn advance_timers(&mut self, _now: time::Instant) -> bool {
         false
     }
 
     /// Whether another tick with nothing queued would give the frame already
     /// published, and if so how long the logic thread may sleep before it
-    /// asks again.
+    /// asks again. `Some(Duration::MAX)` waits indefinitely for a signal.
     ///
     /// Input, async results, wakes and lost textures end the sleep by
     /// themselves; the answer has to cover what the runtime learns some other
@@ -634,3 +641,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod activation;

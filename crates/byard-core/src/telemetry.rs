@@ -11,9 +11,9 @@
 //! With the `telemetry` Cargo feature off, [`profile_scope!`](crate::profile_scope) expands to a
 //! no-op statement, zero cost in a build that disables it (e.g. release).
 
+use crate::time::Instant;
 use std::cell::{Cell, RefCell};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
 
 /// Fixed capacity of each thread's sample ring (RFC-0013 **P1**).
 pub const RING_CAPACITY: usize = 4096;
@@ -933,3 +933,5 @@ pub use resident::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::counting_alloc::count as allocation_count;

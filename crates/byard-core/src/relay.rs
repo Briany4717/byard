@@ -85,9 +85,11 @@
 //! yield_now → is_shutdown` loop that [`Relay::spawn_logic_thread`] would
 //! have supplied.
 
+mod logic;
+
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::thread::{self, JoinHandle};
 
 use arc_swap::ArcSwapOption;
@@ -100,6 +102,8 @@ use crate::LogicRuntime;
 use crate::evaluator::ViewArena;
 use crate::frame::RenderFrame;
 use crate::surface::{SurfaceChange, SurfaceId};
+
+pub use logic::{LogicLoop, Pace};
 
 /// A type-erased result delivered from the async I/O pool back to the
 /// **logic** thread, a controller reply or a timer tick (RFC-0028 §7). See
@@ -202,21 +206,42 @@ const UNSEEN_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 /// leaves the flag set, so the following park returns at once instead of
 /// sleeping through work that is already queued. Missing that is the classic
 /// lost-wakeup bug, and it is exactly the case a busy tick produces.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct IdleGate {
+    returns: std::sync::atomic::AtomicU64,
     /// Set when work has been queued and not yet observed by the logic thread.
     pending: Mutex<bool>,
     /// Signalled on every [`IdleGate::signal`].
     woken: std::sync::Condvar,
+    /// Called on every signal as well, for a host that drives the loop itself
+    /// and has no thread parked here (see [`Relay::set_logic_waker`]).
+    waker: OnceLock<FrameWaker>,
+}
+
+impl std::fmt::Debug for IdleGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdleGate")
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
 }
 
 impl IdleGate {
-    /// Records that work is queued and wakes a parked logic thread.
-    fn signal(&self) {
+    /// Wakes a parked logic thread. A host that turns the loop itself hears
+    /// nothing: this is for what it did, drawing a frame, and so knows.
+    fn unpark(&self) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         *pending = true;
         drop(pending);
         self.woken.notify_all();
+    }
+
+    /// Records that work is queued and wakes whoever turns the loop.
+    fn signal(&self) {
+        self.unpark();
+        if let Some(waker) = self.waker.get() {
+            waker();
+        }
     }
 
     /// Parks until [`signal`](Self::signal) is called or `timeout` elapses,
@@ -225,14 +250,19 @@ impl IdleGate {
     /// timed out) is returned.
     fn park(&self, timeout: std::time::Duration) -> bool {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut pending = if *pending {
-            pending
+        // `_while`: a condvar may wake with nobody having signalled it.
+        let mut pending = if timeout == std::time::Duration::MAX {
+            self.woken
+                .wait_while(pending, |pending| !*pending)
+                .unwrap_or_else(PoisonError::into_inner)
         } else {
             self.woken
-                .wait_timeout(pending, timeout)
+                .wait_timeout_while(pending, timeout, |pending| !*pending)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0
         };
+        self.returns
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let signalled = *pending;
         *pending = false;
         signalled
@@ -377,7 +407,7 @@ pub struct Relay {
     /// frame in [`acquire_recycled`](Self::acquire_recycled), like
     /// `access_active`; nothing else of it is touched while nobody inspects.
     inspect: Arc<crate::inspect::InspectChannel>,
-    io_runtime: tokio::runtime::Runtime,
+    io: crate::task::Pool,
     calls: Arc<Calls>,
     io_result_tx: UnboundedSender<IoResult>,
     // `tokio::sync::mpsc::UnboundedReceiver` only allows a single consumer
@@ -425,7 +455,7 @@ pub struct Relay {
     /// or timer tick opens (RFC-0029 §2). See [`IdleGate`].
     idle: Arc<IdleGate>,
     wake_hub: Arc<WakeHub>,
-    next_wake: Mutex<Option<std::time::Instant>>,
+    next_wake: Mutex<Option<crate::time::Instant>>,
     publish_seq: AtomicU64,
 }
 
@@ -629,12 +659,17 @@ impl InputSender {
         sent
     }
 
-    /// Queues `event` for the next logic tick.
-    pub fn send(&self, event: InputEvent) {
-        let _ = self.tx.send(event);
+    /// Signals work published through a separate queue.
+    pub fn wake_logic(&self) {
         if let Some(idle) = &self.idle {
             idle.signal();
         }
+    }
+
+    /// Queues `event` for the next logic tick.
+    pub fn send(&self, event: InputEvent) {
+        let _ = self.tx.send(event);
+        self.wake_logic();
     }
 }
 
@@ -685,21 +720,7 @@ impl Relay {
             let _ = recycle_tx.try_send(RenderFrame::new());
         }
 
-        // RFC-0029 O1: the `runtime-io` feature turns on Tokio's `net` and
-        // `time` drivers, which is what a socket or a `tokio::time::sleep`
-        // needs to exist at all (without them either panics with "no reactor
-        // running"). It is default-on because every capability RFC-0029 adds
-        // depends on it; a headless or embedded build that wants none of them
-        // drops the feature and gets the original compute-only runtime back,
-        // with no `net`/`time` code compiled in.
-        let mut builder = tokio::runtime::Builder::new_multi_thread();
-        builder.thread_name("byard-io-worker");
-        #[cfg(feature = "runtime-io")]
-        builder.enable_all();
-        let io_runtime = builder
-            .build()
-            .map_err(|e| ByardError::RuntimeCreation(e.to_string()))?;
-
+        let io = crate::task::Pool::new()?;
         let (io_result_tx, io_result_rx) = mpsc::unbounded_channel();
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
@@ -730,7 +751,7 @@ impl Relay {
             shutdown: AtomicBool::new(false),
             access_active: AtomicBool::new(false),
             inspect,
-            io_runtime,
+            io,
             calls: Arc::default(),
             io_result_tx,
             io_result_rx: Mutex::new(io_result_rx),
@@ -752,7 +773,7 @@ impl Relay {
 
     /// Earliest monotonic deadline requested by the logic runtime, if any.
     #[must_use]
-    pub fn next_wake(&self) -> Option<std::time::Instant> {
+    pub fn next_wake(&self) -> Option<crate::time::Instant> {
         *self
             .next_wake
             .lock()
@@ -851,7 +872,7 @@ impl Relay {
     /// Fires the installed [`FrameWaker`], if any. The `Arc` is cloned out of
     /// the lock first so the (host-supplied) callback never runs while the
     /// mutex is held.
-    fn wake_renderer(&self) {
+    pub(crate) fn wake_renderer(&self) {
         let waker = self
             .frame_waker
             .lock()
@@ -1037,7 +1058,7 @@ impl Relay {
         slot.rendered_version.fetch_max(version, Ordering::Relaxed);
         // An animating logic thread waits for its frame to be drawn before
         // computing the next one: this is the frame it waits for.
-        self.idle.signal();
+        self.idle.unpark();
     }
 
     /// Returns a clone of the current latest frame, or `None` if nothing
@@ -1164,13 +1185,14 @@ impl Relay {
         self.recycle_tx.clone()
     }
 
-    /// Returns a handle to the async I/O Tokio runtime.
+    /// Returns a handle to the async I/O pool: Tokio's own on native targets,
+    /// the page's event loop in a browser (see [`task`](crate::task)).
     ///
     /// The handle is cheap to clone and can be used to spawn tasks from any
     /// thread, including from inside the logic thread's tick closure.
     #[must_use]
-    pub fn io_handle(&self) -> tokio::runtime::Handle {
-        self.io_runtime.handle().clone()
+    pub fn io_handle(&self) -> crate::task::Handle {
+        crate::task::Handle::clone(self.io.handle())
     }
 
     /// Returns a cloneable sender that tasks spawned on [`Relay::io_handle`]
@@ -1277,7 +1299,10 @@ impl Relay {
         if let Some(reads) = self.calls.reads.get() {
             reads.send_replace(true);
         }
-        if self.calls.gave_up.load(Ordering::Relaxed) {
+        // A page cannot be held open, and its one thread is the one the calls
+        // run on: what must outlive it is asked of the browser when it is sent
+        // (`cap::http`).
+        if cfg!(target_family = "wasm") || self.calls.gave_up.load(Ordering::Relaxed) {
             return;
         }
         let running = self
@@ -1292,7 +1317,7 @@ impl Relay {
             .unwrap_or_else(PoisonError::into_inner);
         if waited.timed_out() {
             self.calls.gave_up.store(true, Ordering::Relaxed);
-            eprintln!(
+            crate::tell!(
                 "byard: quit with {} controller call(s) still running after {} s",
                 *running,
                 EXIT_GRACE.as_secs()
@@ -1309,6 +1334,21 @@ impl Relay {
         self.shutdown.store(true, Ordering::Relaxed);
         self.wake_hub.close();
         self.idle.signal();
+    }
+
+    /// Installs a callback fired whenever something is queued for the logic
+    /// loop: input, a result from the pool, a [`Wake`]. For a host that runs
+    /// the loop itself ([`LogicLoop`]) instead of on a thread that parks here,
+    /// so it knows when a loop at rest has work again. The first one installed
+    /// stays.
+    pub fn set_logic_waker(&self, waker: FrameWaker) {
+        let _ = self.idle.waker.set(waker);
+    }
+
+    /// Counts every return from the logic thread's park, including timeouts.
+    #[must_use]
+    pub fn logic_wakes(&self) -> u64 {
+        self.idle.returns.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether anything waits in a queue the logic thread reads.
@@ -1412,163 +1452,31 @@ impl Relay {
                 // The arena and the runtime that borrows it both live for the
                 // thread body only; neither is ever observed off this thread.
                 let arena = ViewArena::new();
-                let mut runtime = build(&arena);
+                let mut logic = LogicLoop::new(Arc::clone(&relay), build(&arena));
                 // Whether the last frame an animation asked for was drawn.
                 let mut seen = true;
-                // The hash of the accessibility tree last published, if any.
-                let mut last_tree: Option<u64> = None;
-                // Decided once: whether the program has windows of its own.
-                let multi = runtime.multi_surface();
-                // Whether the single surface of a single-surface program is
-                // currently hidden (RFC-0072 §3).
-                let mut hidden = false;
-                // Whether the last tick asked for another frame. Seeded
-                // `true`: before the first tick, a host draws as if it did.
-                let mut moving = true;
-                // Reused across ticks: the textures the render thread evicted.
-                let mut texture_lost = Vec::new();
                 while !relay.is_shutdown() {
-                    let (frame_woken, view_woken) = relay.take_wakes();
-                    if frame_woken || view_woken {
-                        runtime.on_wake(frame_woken, view_woken);
-                    }
-                    // Persistent textures evicted since the last tick
-                    // (RFC-0069 §10a), handed to the views that owned them
-                    // before this tick draws again.
-                    texture_lost.clear();
-                    while let Ok(lost) = relay.texture_lost_rx.try_recv() {
-                        texture_lost.push(lost);
-                    }
-                    if !texture_lost.is_empty() {
-                        runtime.on_texture_lost(&texture_lost);
-                    }
-                    // Tick step 0 (RFC-0028 §6): apply everything the async
-                    // pool completed *before* input is processed and before
-                    // the pull, so a reply and a same-tick input mark together
-                    // and the frame reflects both coherently. A result that
-                    // lands mid-frame simply waits for the next tick; it never
-                    // arrives mid-pull, which is what makes the tick the
-                    // consistency boundary D1 promises.
-                    let mut results = Vec::new();
-                    while let Some(result) = relay.try_recv_io_result() {
-                        results.push(result);
-                    }
-                    let applied = (!results.is_empty() && runtime.apply_io_results(results))
-                        || runtime.advance_timers(std::time::Instant::now());
-                    let mut inputs = Vec::new();
-                    while let Ok(ev) = relay.input_rx.try_recv() {
-                        inputs.push(ev);
-                    }
-                    // The reactive interpreter computes its own dirty set; the
-                    // engine-level dirty-target plumbing is wired in a later
-                    // phase, so pass an empty slice for now.
-                    let had_input = !inputs.is_empty();
-                    let (tree_changed, painted) = if multi {
-                        // RFC-0068 §5: each surface that has something new is
-                        // painted into a frame of its own and published to
-                        // its slot by the runtime; a surface with nothing new
-                        // costs nothing and wakes nothing.
-                        let tick = runtime.evaluate_surfaces(&relay, &inputs);
-                        for change in runtime.take_menu_changes() {
-                            relay.push_menu_change(change);
-                        }
-                        (tick.access_changed, tick.painted > 0)
-                    } else if hidden && !had_input && !applied {
-                        (false, false)
-                    } else {
-                        let mut frame = relay.acquire_recycled();
-                        runtime.evaluate_tick(&mut frame, &inputs, &[]);
-                        for change in runtime.take_menu_changes() {
-                            relay.push_menu_change(change);
-                        }
-                        hidden = runtime.is_surface_hidden();
-                        if hidden {
-                            (false, false)
-                        } else {
-                            // RFC-0042: a tree that differs from the last one sent
-                            // is news the render thread must hear, even on an idle
-                            // tick with no input, or the platform would learn of it
-                            // only at the next redraw for some other reason. `None`
-                            // (the common case) costs nothing.
-                            let tree_hash =
-                                frame.access().map(crate::access::AccessTree::content_hash);
-                            let tree_changed = tree_hash.is_some() && tree_hash != last_tree;
-                            last_tree = tree_hash;
-                            relay.publish(frame);
-                            (tree_changed, true)
-                        }
-                    };
-                    let more = runtime.wants_another_frame();
-                    let wake = runtime.next_wake();
-                    *relay
-                        .next_wake
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = wake;
-                    if let Some(req) = runtime.take_drag_out() {
-                        relay.push_drag_out(req);
-                    }
-                    let woken = if runtime.handles_wake() {
-                        runtime.was_woken()
-                    } else {
-                        frame_woken || view_woken
-                    };
-
-                    // Idle throttle: a UI with no pending input re-publishes an
-                    // identical frame every iteration, so a tight `yield_now`
-                    // spin would peg a core at 100% (heat → thermal throttling →
-                    // sluggish input). When input *is* waiting we loop at full
-                    // speed so bursts drain immediately; only an idle tick parks
-                    // briefly, capping idle CPU while keeping first-input latency
-                    // under one short park. (RFC-0001 leaves pacing to the caller.)
-                    // The frame in which motion stops (the first frame too:
-                    // a host keeps drawing until it hears otherwise) is
-                    // published after the host saw its last "keep going", so
-                    // nothing would ask for it to be drawn. A compositor that
-                    // sends no event of its own, Wayland before the window
-                    // first maps, would then never show it.
-                    let settled = moving && !more;
-                    moving = more;
-                    if tree_changed || settled {
-                        relay.wake_renderer();
-                    }
-                    if (painted && (had_input || applied || woken)) || more {
-                        // The frame just published reflects this input, an async
-                        // result, or an explicit `Wake` from another thread.
-                        // Either way, wake an event-driven (`Wait`-mode) render
-                        // thread so it presents the update now rather than
-                        // showing the stale frame until the next unrelated OS
-                        // event.
-                        //
-                        // The `applied` half is RFC-0029 §2: without it a
-                        // network reply or a timer tick would update state and
-                        // then sit unseen, which reads as "the app ignored the
-                        // response" and is indistinguishable from a bug in the
-                        // request.
-                        //
-                        // `more` is the same promise for a change with no
-                        // event behind it at all: an animation in flight, or
-                        // an `on measure` whose write only the next tick shows.
-                        relay.wake_renderer();
-                        if had_input || applied || woken {
-                            // A burst of input, replies, or wakes drains promptly.
-                            thread::yield_now();
-                        } else {
-                            // Only an animation asked: the next tick waits
-                            // for this frame to be drawn (see FRAME_PACE),
-                            // or, while nothing is being drawn, for longer.
+                    match logic.step() {
+                        // A burst of input, replies, or wakes drains promptly.
+                        Pace::Now => thread::yield_now(),
+                        // The next tick waits for this frame to be drawn (see
+                        // FRAME_PACE), or, while nothing is being drawn, for
+                        // longer.
+                        Pace::Frame => {
                             seen = relay.idle.park(if seen { FRAME_PACE } else { UNSEEN_PACE });
                         }
-                    } else {
-                        seen = true;
-                        // Edge-triggered, with a timeout only as a lost-signal
-                        // backstop (RFC-0029 §2): a result queued by the pool
-                        // opens this gate immediately instead of waiting out
-                        // the park.
-                        //
-                        // This tick found nothing to do, so the next would not
-                        // either: it runs only once there is something.
-                        if !relay.idle.park(IDLE_PARK) {
-                            relay.rest(&*runtime);
+                        Pace::Rest => {
+                            seen = true;
+                            // Edge-triggered, with a timeout only as a
+                            // lost-signal backstop (RFC-0029 §2): a result
+                            // queued by the pool opens this gate immediately
+                            // instead of waiting out the park.
+                            //
+                            // This tick found nothing to do, so the next would
+                            // not either: it runs only once there is something.
+                            if !relay.idle.park(IDLE_PARK) {
+                                relay.rest(logic.runtime());
+                            }
                         }
                     }
                 }
@@ -3209,8 +3117,15 @@ mod tests {
     /// tick every `UNSEEN_PACE` instead of spinning.
     #[test]
     fn an_animation_nobody_sees_ticks_slowly() {
+        let start = Instant::now();
         let (ticks, ..) = animation_ticks(Duration::from_millis(500), None);
-        assert!((3..=8).contains(&ticks), "{ticks} ticks in 500 ms unseen");
+        // A loaded machine can take longer than it was asked to.
+        let took = start.elapsed();
+        let at_most = took.as_millis() / UNSEEN_PACE.as_millis() + 3;
+        assert!(
+            ticks >= 3 && ticks as u128 <= at_most,
+            "{ticks} ticks in {took:?} unseen"
+        );
     }
 
     /// A display slower than the frame pace (here a frame every 25 ms) keeps

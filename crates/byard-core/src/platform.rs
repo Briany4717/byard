@@ -94,8 +94,8 @@ impl KeyModifiers {
     /// managers, and, critically, a bare key *can* collide with text entry in
     /// the app under test while a `Mod+Shift` chord cannot (§Q1).
     #[must_use]
-    pub const fn mod_held(self) -> bool {
-        if cfg!(target_os = "macos") {
+    pub fn mod_held(self) -> bool {
+        if crate::keyboard::is_mac() {
             self.meta
         } else {
             self.ctrl
@@ -107,12 +107,12 @@ impl KeyModifiers {
     /// What a menu command is carried with when it is handed to a focused
     /// field as the editing key it means (RFC-0071 §3).
     #[must_use]
-    pub const fn default_shortcut() -> Self {
+    pub fn default_shortcut() -> Self {
         Self {
             shift: false,
-            ctrl: !cfg!(target_os = "macos"),
+            ctrl: !crate::keyboard::is_mac(),
             alt: false,
-            meta: cfg!(target_os = "macos"),
+            meta: crate::keyboard::is_mac(),
         }
     }
 
@@ -122,8 +122,8 @@ impl KeyModifiers {
     /// Not the same key as [`mod_held`](Self::mod_held) on macOS, where `Cmd`
     /// is the shortcut key and `Option` is the word key.
     #[must_use]
-    pub const fn word_held(self) -> bool {
-        if cfg!(target_os = "macos") {
+    pub fn word_held(self) -> bool {
+        if crate::keyboard::is_mac() {
             self.alt
         } else {
             self.ctrl
@@ -159,7 +159,7 @@ impl KeyModifiers {
                 "alt" | "option" => mods.alt = true,
                 "meta" | "cmd" | "command" | "super" | "win" => mods.meta = true,
                 "mod" => {
-                    if cfg!(target_os = "macos") {
+                    if crate::keyboard::is_mac() {
                         mods.meta = true;
                     } else {
                         mods.ctrl = true;
@@ -202,7 +202,7 @@ impl KeyModifiers {
 
     /// Whether this is the `Mod+Shift` prefix every dev chord uses.
     #[must_use]
-    pub const fn is_dev_chord(self) -> bool {
+    pub fn is_dev_chord(self) -> bool {
         self.mod_held() && self.shift
     }
 }
@@ -252,7 +252,7 @@ impl KeyChord {
         }
         if self.mods.alt {
             parts.push(
-                if cfg!(target_os = "macos") {
+                if crate::keyboard::is_mac() {
                     "Option"
                 } else {
                     "Alt"
@@ -265,7 +265,7 @@ impl KeyChord {
         }
         if self.mods.meta {
             parts.push(
-                if cfg!(target_os = "macos") {
+                if crate::keyboard::is_mac() {
                     "Cmd"
                 } else {
                     "Super"
@@ -1531,6 +1531,19 @@ pub trait PlatformHost {
         first.map_or(Ok(()), Err)
     }
 
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[doc(hidden)]
+    fn redraw_with_hook(
+        &mut self,
+        ids: &[crate::SurfaceId],
+        hook: &mut dyn FnMut(crate::SurfaceId),
+    ) -> Result<(), ByardError> {
+        for &id in ids {
+            hook(id);
+        }
+        self.on_redraw_round(ids)
+    }
+
     /// Whether the application still has frame-driven work, the render-thread
     /// side of the RFC-0010 active-animation set (extended by RFC-0025's
     /// repeating animations).
@@ -1600,11 +1613,28 @@ pub trait PlatformHost {
     ) {
     }
 
-    /// Called with the system's appearance (`true` ⇒ dark) when the window
-    /// opens and whenever it changes.
+    /// Called with the system's appearance (`true` ⇒ dark), when it is known,
+    /// before [`on_resume`](Self::on_resume) or [`on_start`](Self::on_start),
+    /// so that the first frame can be drawn in it, and whenever it changes.
+    ///
+    /// On Linux another program has it, and it is told only to a host that
+    /// runs the work [`follow_system_scheme`](Self::follow_system_scheme)
+    /// gives it.
     ///
     /// Defaults to a no-op.
     fn on_system_scheme(&mut self, _dark: bool) {}
+
+    /// Gives the host the work of following the system's appearance, on a
+    /// platform where another program has to be asked for it (Linux, over
+    /// D-Bus): a future to spawn on the pool the program's controllers run on
+    /// ([`Engine::io_handle`](crate::engine::Engine::io_handle)), at once, so
+    /// that the answer comes while the graphics start. What it learns comes
+    /// back through [`on_system_scheme`](Self::on_system_scheme).
+    ///
+    /// Called once, before anything else. Defaults to dropping it, which is
+    /// what a host does whose program has a scheme of its own: nothing is
+    /// asked then, and nothing is connected to.
+    fn follow_system_scheme(&mut self, _work: crate::bridge::BoxFuture<'static, ()>) {}
 
     /// Called with where the platform's window buttons are over `surface`
     /// (RFC-0073 §1), in logical pixels from each edge, when the window opens,
@@ -2017,7 +2047,7 @@ pub trait PlatformHost {
     ///
     /// A `Wait`-mode event loop uses this to schedule a single wake-up
     /// (`WaitUntil`) instead of polling. Defaults to `None`.
-    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
+    fn next_visibility_deadline(&self) -> Option<crate::time::Instant> {
         None
     }
 
@@ -2025,7 +2055,7 @@ pub trait PlatformHost {
     /// without OS events (for example, a compiled view's next timer deadline).
     ///
     /// Defaults to `None` (block indefinitely in `Wait` mode).
-    fn next_wake_deadline(&self) -> Option<std::time::Instant> {
+    fn next_wake_deadline(&self) -> Option<crate::time::Instant> {
         None
     }
 
@@ -2035,7 +2065,7 @@ pub trait PlatformHost {
     /// A host forwards this to
     /// [`Engine::release_hidden_surfaces`](crate::engine::Engine::release_hidden_surfaces).
     /// Defaults to a no-op.
-    fn release_hidden_surfaces(&mut self, _now: std::time::Instant) {}
+    fn release_hidden_surfaces(&mut self, _now: crate::time::Instant) {}
 
     // ── Memory pressure (RFC-0072 §4) ───────────────────────────────────
 

@@ -14,11 +14,11 @@
 //! A method that blocks its thread gets to neither, and must not hold up every
 //! call after it. [`HOLD`] is how long it is waited for.
 
+use crate::time::{Duration, Instant};
 use std::collections::BTreeMap;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
@@ -51,10 +51,11 @@ pub(super) struct StartOrder(Arc<Orders>);
 
 #[derive(Default)]
 struct Orders {
+    running: std::sync::atomic::AtomicUsize,
     line: Mutex<Line>,
     // Separate from the start order. Spawning on a closed pool can drop
     // the task immediately, which gives its place back under the line lock.
-    tail: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    tail: Mutex<Option<crate::task::JoinHandle<()>>>,
 }
 
 #[derive(Default)]
@@ -76,7 +77,27 @@ impl Line {
     }
 }
 
+/// Held by the task, even after a complete call has timed out.
+pub(super) struct Running(Arc<Orders>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0
+            .running
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl StartOrder {
+    pub(super) fn reserve(&self, strict: bool) -> Result<Running, super::HostValue> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let slot = Running(Arc::clone(&self.0));
+        if self.0.running.fetch_add(1, Relaxed) >= 1024 && strict {
+            return Err(crate::cap::error("busy", "1024 calls are already running"));
+        }
+        Ok(slot)
+    }
+
     fn line(&self) -> MutexGuard<'_, Line> {
         // Nothing here panics while it holds the lock, and a line left by a
         // thread that did is still a line.
@@ -88,7 +109,7 @@ impl StartOrder {
     /// would otherwise block every later call until its predecessor ends.
     pub(super) fn write<F: Future<Output = ()> + Send + 'static>(
         &self,
-        pool: &tokio::runtime::Handle,
+        pool: &crate::task::Handle,
         run: impl FnOnce(Place) -> F + Send + 'static,
     ) {
         let mut tail = self.0.tail.lock().unwrap_or_else(PoisonError::into_inner);
@@ -228,17 +249,9 @@ impl Drop for Starting {
 }
 
 /// Waits for `woken`, or for `at_most` to go by.
-#[cfg(feature = "runtime-io")]
 async fn wait_for(woken: impl Future<Output = ()>, at_most: Duration) {
     // Either way the caller looks again.
-    let _ = tokio::time::timeout(at_most, woken).await;
-}
-
-/// Waits for `woken`. This build has no timer, so a method that blocks holds up
-/// the calls after it until it is done.
-#[cfg(not(feature = "runtime-io"))]
-async fn wait_for(woken: impl Future<Output = ()>, _at_most: Duration) {
-    woken.await;
+    let _ = crate::task::timeout(at_most, woken).await;
 }
 
 #[cfg(all(test, feature = "runtime-io"))]

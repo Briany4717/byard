@@ -1,0 +1,222 @@
+// RFC-0083 §6: the notifications of every program, with no Rust. The ones that
+// are fresh pop up in a corner, and the centre has them all.
+//
+// On a Wayland desktop, from the repo root:
+//   cargo run -p byard --bin byard -- run crates/byard-cli/examples/notifications
+//
+// Anywhere, with the desktop played from a file:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/notifications \
+//       --desktop sample --surface toasts -o toasts.png
+//   cargo run -p byard-cli -- test crates/byard-cli/examples/notifications
+//
+// What to look for:
+//   1. If another program shows the notifications, the bell says which one, and
+//      this one takes over the moment it ends.
+//   2. `notify-send Ana "Lunch at two?"` pops up for five seconds and stays in
+//      the centre. The pointer on it keeps it there.
+//   3. `notify-send -A later=Later Ana "Lunch?"` has a button, and prints
+//      `later` when it is pressed.
+//   4. `notify-send -h int:value:40 -h string:x-canonical-private-synchronous:v
+//      Volume` sent again with another number changes the one that is there.
+use kit as k
+
+enum Urgency { low, normal, critical }
+type Action = { id: Str, label: Str }
+type Note = {
+    id: Str,
+    app: Str,
+    icon: Str,
+    image: Str?,
+    summary: Str,
+    body: Str,
+    urgency: Urgency,
+    actions: List<Action>,
+    at: Str,
+    fresh: Bool,
+    progress: Float?,
+    reply: Str?,
+}
+
+View Main() {
+    inject Theme as t
+    inject Notifications as server
+    var notes: List<Note> = []
+    var trouble = ""
+    var open = false
+
+    on mount => {
+        // Followed for as long as the shell runs: the programs that send them
+        // have nobody to send them to while this is not read.
+        server.list() each all => notes = all
+        server.status() each now => trouble = match now.state {
+            .starting => ""
+            .ready => ""
+            .taken => "{now.owner ?? "Another program"} shows the notifications"
+            else => now.message
+        }
+    }
+
+    Panel #[anchor: (top, right), m: 12, namespace: "bell"] as bell {
+        Row #[
+            height: 36,
+            p: (0, 12),
+            gap: 8,
+            align: center,
+            bg: t.paper000,
+            border: t.line100,
+            border_width: 1,
+            a11y_role: button,
+            a11y_label: trouble != ""
+                ? trouble
+                : open
+                ? "Close the notifications"
+                : "Open the notifications",
+            tap => open = !open,
+        ] {
+            on hover { overlay: t.ink100.alpha(0.06) }
+            Box #[a11y_hidden: true] {
+                k.Mark(size: 20.0)
+            }
+            Text(trouble != "" ? trouble : "{notes.len}") #[typo: t.labelLg, color: t.ink100]
+        }
+    }
+
+    let fresh = notes.filter(n => n.fresh)
+    when !open && fresh.len > 0 {
+        Panel #[
+            anchor: (top, right),
+            layer: overlay,
+            keyboard: on_demand,
+            width: 380,
+            mt: 60,
+            mr: 12,
+            namespace: "toasts",
+        ] as toasts {
+            Column #[gap: 8] {
+                for n in fresh.take(4) key n.id {
+                    Card(note: n)
+                }
+            }
+        }
+    }
+
+    when open {
+        Panel #[
+            anchor: (top, bottom, right),
+            layer: overlay,
+            keyboard: on_demand,
+            exclusive: false,
+            width: 400,
+            m: 12,
+            mt: 60,
+            namespace: "centre",
+        ] as centre {
+            shortcut "Escape" => open = false
+            Column #[bg: t.paper100, border: t.line100, border_width: 1, p: 12, gap: 12, grow: 1] {
+                Row #[align: center, gap: 8] {
+                    Text("Notifications") #[typo: t.headlineSm, color: t.ink100, grow: 1]
+                    when notes.len > 0 {
+                        Chip(label: "Clear all", press: { server.dismissAll() })
+                    }
+                }
+                when notes.len == 0 {
+                    Text("Nothing new") #[typo: t.bodyMd, color: t.ink200]
+                }
+                ScrollView #[grow: 1] {
+                    Column #[gap: 8] {
+                        for n in notes key n.id {
+                            Card(note: n)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One notification. `note.app` is what its sender calls itself, so nothing here
+// says more than that it says so.
+View Card(note: Note) {
+    inject Theme as t
+    inject Notifications as server
+    var answer = ""
+    let picture = note.image ?? note.icon
+    // One that goes with the pointer on it is not held for ever.
+    on unmount => server.hold(note.id, false)
+
+    Column #[
+        bg: t.paper000,
+        border: note.urgency == Urgency.critical ? t.danger500 : t.line100,
+        border_width: 1,
+        p: 12,
+        gap: 8,
+        a11y_role: button,
+        a11y_label: "{note.app}: {note.summary}. {note.body}",
+        tap => server.invoke(note.id, "default"),
+        pointer_enter => server.hold(note.id, true),
+        pointer_exit => server.hold(note.id, false),
+    ] {
+        on enter { opacity: 0, translate: (24, 0) with t.springSettle }
+        on leave { opacity: 0, translate: (24, 0) with t.springSettle }
+        Row #[gap: 12] {
+            when picture != "" {
+                Image(picture) #[width: 40, height: 40, radius: t.radius1, color: t.ink100]
+            }
+            Column #[gap: 4, grow: 1] {
+                Row #[gap: 8] {
+                    Text(note.app) #[typo: t.labelSm, color: t.ink200, max_lines: 1, grow: 1]
+                    Text(note.at.formatDate("HH:mm")) #[typo: t.labelSm, color: t.ink200]
+                }
+                Text(note.summary) #[typo: t.labelLg, color: t.ink100, max_lines: 1]
+                when note.body != "" {
+                    Text(note.body) #[typo: t.bodySm, color: t.ink200, max_lines: 4]
+                }
+            }
+        }
+        when let done = note.progress {
+            Box #[height: 4, bg: t.paper200, a11y_hidden: true] {
+                Box #[height: 4, width: 348.0 * done, bg: t.signal500]
+            }
+        }
+        when let words = note.reply {
+            TextField #[
+                bind: answer,
+                placeholder: words,
+                width: 348,
+                height: 36,
+                p: (0, 8),
+                bg: t.paper100,
+                typo: t.bodySm,
+                color: t.ink100,
+                submit => {
+                    server.reply(note.id, answer)
+                    answer = ""
+                },
+            ]
+        }
+        Row #[gap: 8] {
+            for a in note.actions key a.id {
+                Chip(label: a.label, press: { server.invoke(note.id, a.id) })
+            }
+            Chip(label: "Dismiss", press: { server.dismiss(note.id) })
+        }
+    }
+}
+
+View Chip(label: Str, press: Fn()) {
+    inject Theme as t
+    Row #[
+        height: 28,
+        p: (0, 10),
+        align: center,
+        bg: t.paper200,
+        radius: t.radius1,
+        a11y_role: button,
+        a11y_label: label,
+        tap => press(),
+    ] {
+        on hover { overlay: t.ink100.alpha(0.06) }
+        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 2 }
+        Text(label) #[typo: t.labelMd, color: t.ink100]
+    }
+}

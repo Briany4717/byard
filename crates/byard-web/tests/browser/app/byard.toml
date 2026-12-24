@@ -1,0 +1,9 @@
+[project]
+name = "browser_test"
+entry = "src/main.byd"
+
+[theme]
+scheme = "system"
+
+[bundle]
+id = "dev.byard.browser-test"

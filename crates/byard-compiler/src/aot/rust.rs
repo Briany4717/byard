@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 8;
+pub(super) const SCHEMA: u32 = 9;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -609,6 +609,8 @@ impl<T> Rows<T> {
 
 pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
     let model = &lower.model;
+    let controllers = lower.calls.first.is_some();
+    let unhandled = if controllers { ", unhandled: None" } else { "" };
     let mut out = format!(
         "/// Native interface version.\npub const SCHEMA: u32 = {SCHEMA};\n/// Byld edition.\npub const EDITION: &str = {:?};\n",
         lower.edition()
@@ -844,7 +846,13 @@ pub struct Update {
     pub changed: bool,
     /// Source byte range of an overflowing assignment.
     pub overflow: Option<std::ops::Range<u32>>,
-}
+",
+    );
+    if controllers {
+        out.push_str("    /// First failed call without an error arm.\n    pub unhandled: Option<std::ops::Range<u32>>,\n");
+    }
+    out.push_str(
+        "}
 /// Text that borrows literals and owns computed strings.
 #[allow(dead_code)]
 pub type Str = std::borrow::Cow<'static, str>;
@@ -928,6 +936,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str(FORMAT_HELPER);
     }
     out.push_str(&lower.expressions.functions());
+    if controllers {
+        lower.calls.emit(&mut out);
+    }
     out.push_str(&model.structs);
     out.push_str(&model.sync_fns);
     if lower.has_effects {
@@ -939,6 +950,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         "type ByldState = [i64; {}];\n/// State for one mounted application.\n#[allow(dead_code)]\npub struct View {{ state: ByldState,",
         model.integers.len()
     );
+    if controllers {
+        out.push_str("bridge: Bridge,");
+    }
     if !model.fields.is_empty() {
         out.push_str("vars: ByldVars0,\n");
     }
@@ -964,6 +978,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             lower.scopes[0].effects.len()
         );
     }
+    if !model.controlled_sliders.is_empty() {
+        out.push_str("pressed_slider: Option<usize>,");
+        for id in &model.controlled_sliders {
+            let _ = writeln!(out, "slider_{id}: std::cell::Cell<Option<(f64, f64)>>,");
+        }
+    }
     for (field, ty) in &model.root_children {
         let _ = writeln!(out, "{field}: {ty},");
     }
@@ -975,7 +995,11 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if model.has_dynamic() || lower.has_effects {
             out.push_str("let mut view = ");
         }
-        out.push_str("Self { state: [");
+        out.push_str(if controllers {
+            "Self { bridge: Bridge::default(), state: ["
+        } else {
+            "Self { state: ["
+        });
         for (i, local) in model.integers.iter().enumerate() {
             if i > 0 {
                 out.push(',');
@@ -983,6 +1007,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
+        if !model.controlled_sliders.is_empty() {
+            out.push_str("pressed_slider: None,");
+            for id in &model.controlled_sliders {
+                let _ = writeln!(out, "slider_{id}: std::cell::Cell::new(None),");
+            }
+        }
         if !model.fields.is_empty() {
             out.push_str("vars: ByldVars0 {");
             for (name, _, local) in &model.fields {
@@ -1011,12 +1041,22 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         }
         out.push('}');
         if lower.has_effects {
-            out.push_str("; let mut _init_update = Update { changed: false, overflow: None }; view.settle(&mut _init_update); view");
+            out.push_str("; let mut _init_update = Update { changed: false, overflow: None");
+            out.push_str(unhandled);
+            out.push_str(" }; view.settle(&mut _init_update); view");
         } else if model.has_dynamic() {
             out.push_str("; view.sync_rows(); view");
         }
     }
     out.push_str("\n}}\n#[allow(dead_code, unused_parens)]\nimpl View {\n");
+    if controllers {
+        lower.calls.methods(
+            &mut out,
+            model.uses_clock,
+            lower.has_effects,
+            model.has_dynamic(),
+        );
+    }
     if model.uses_clock {
         out.push_str(
             "#[allow(unused_parens,unused_variables,clippy::double_parens,clippy::unreadable_literal,clippy::cast_precision_loss,clippy::cast_possible_truncation,clippy::needless_borrow,clippy::redundant_closure_call,clippy::used_underscore_binding,clippy::no_effect_underscore_binding)]\nfn build_with_clock(clock: ByldClock) -> Self {",
@@ -1025,7 +1065,11 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if model.has_dynamic() || lower.has_effects {
             out.push_str("let mut view = ");
         }
-        out.push_str("Self { state: [");
+        out.push_str(if controllers {
+            "Self { bridge: Bridge::default(), state: ["
+        } else {
+            "Self { state: ["
+        });
         for (i, local) in model.integers.iter().enumerate() {
             if i > 0 {
                 out.push(',');
@@ -1033,6 +1077,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
+        if !model.controlled_sliders.is_empty() {
+            out.push_str("pressed_slider: None,");
+            for id in &model.controlled_sliders {
+                let _ = writeln!(out, "slider_{id}: std::cell::Cell::new(None),");
+            }
+        }
         if !model.fields.is_empty() {
             out.push_str("vars: ByldVars0 {");
             for (name, _, local) in &model.fields {
@@ -1062,7 +1112,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         }
         out.push('}');
         if lower.has_effects {
-            out.push_str("; let mut _init_update = Update { changed: false, overflow: None }; view.settle(&mut _init_update); view");
+            out.push_str("; let mut _init_update = Update { changed: false, overflow: None");
+            out.push_str(unhandled);
+            out.push_str(" }; view.settle(&mut _init_update); view");
         } else if model.has_dynamic() {
             out.push_str("; view.sync_rows(); view");
         }
@@ -1238,7 +1290,10 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             }
         }
         if due.is_empty() { return None; }
-        let mut update = Update { changed: false, overflow: None };
+        let mut update = Update { changed: false, overflow: None");
+        out.push_str(unhandled);
+        out.push_str(
+            " };
         for (effect, token) in due {
             self.run_timer(effect, token, &mut update);
         }
@@ -1279,7 +1334,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if lower.has_nav {
             out.push_str("let _rns = &mut self.nav_shared;\n");
         }
-        out.push_str("let mut update=Update { changed:false, overflow:None }; match action % ACTION_COUNT {\n");
+        out.push_str("let mut update=Update { changed:false, overflow:None");
+        out.push_str(unhandled);
+        out.push_str(" }; match action % ACTION_COUNT {\n");
         for (id, (dynamic, code)) in model.actions.iter().enumerate() {
             if *dynamic {
                 let _ = writeln!(
@@ -1304,10 +1361,14 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     /// Apply a typed control input, returning None for an unknown, unmounted or disabled control.
     #[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
     pub fn input(&mut self, event: Input<'_>) -> Option<Update> {
+        self.apply_input(event, false)
+    }
+    #[allow(unused_mut, unused_variables, unused_assignments, unused_parens)]
+    fn apply_input(&mut self, event: Input<'_>, _exact: bool) -> Option<Update> {
 ",
     );
     if model.controls.is_empty() {
-        out.push_str("let _ = event; None\n");
+        out.push_str("let _ = (self, event); None\n");
     } else {
         if model.uses_clock {
             out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
@@ -1315,9 +1376,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if lower.has_nav {
             out.push_str("let _rns = &mut self.nav_shared;\n");
         }
-        out.push_str(
-            "let mut update = Update { changed: false, overflow: None };\nmatch event {\n",
-        );
+        out.push_str("let mut update = Update { changed: false, overflow: None");
+        out.push_str(unhandled);
+        out.push_str(" };\nmatch event {\n");
         let emit_arms = |out: &mut String, kind: ControlKind, submit: bool| {
             for (id, ctrl) in model.controls.iter().enumerate() {
                 let matches_kind = matches!(
@@ -1362,13 +1423,25 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     }
     out.push_str("}\n}\n");
     if window {
+        out.push_str("impl byard_platform::aot::View for View {");
+        if !model.controlled_sliders.is_empty() {
+            out.push_str(
+                "fn pressed_slider(&mut self, id: Option<usize>) { self.pressed_slider = id; }",
+            );
+        }
         out.push_str(WINDOW);
-        out.push_str(MAIN);
+        if controllers {
+            lower.calls.window(&mut out);
+            out.push_str("}\n");
+        } else {
+            out.push_str("}\n\n");
+            out.push_str(MAIN);
+        }
     }
     out
 }
 
-const WINDOW: &str = r"impl byard_platform::aot::View for View {
+const WINDOW: &str = r"
     fn draw(&self, column: &mut byard_platform::aot::Column<'_>) {
         use byard_platform::aot as host;
         fn style(props: &Props) -> host::Style {
@@ -1426,6 +1499,10 @@ const WINDOW: &str = r"impl byard_platform::aot::View for View {
         self.tap(action).and_then(|update| update.overflow)
     }
 
+    fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {
+        self.apply_input(Input::Slide { control, value }, true).and_then(|update| update.overflow)
+    }
+
     fn input(&mut self, event: byard_platform::aot::Input<'_>) -> Option<std::ops::Range<u32>> {
         let mapped = match event {
             byard_platform::aot::Input::Text { control, value } => Input::Text { control, value },
@@ -1446,11 +1523,9 @@ const WINDOW: &str = r"impl byard_platform::aot::View for View {
             overflow: update.overflow,
         })
     }
-}
-
 ";
 const MAIN: &str = r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
-    byard_platform::aot::run("Byard", 480, 360, View::with_clock(byard_platform::aot::local_now))?;
+    byard_platform::aot::run("Byard", 480, 360, View::with_clock(byard_platform::aot::local_now), byard_platform::aot::ControllerRegistry::new())?;
     Ok(())
 }
 "#;

@@ -10,7 +10,6 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sys-locale = "0.3"
 byard-shared.workspace = true
 bumpalo = "3"
 taffy = "0.10"
@@ -42,10 +41,9 @@ crossbeam-channel.workspace = true
 # tree through the HTTP capability (reqwest/hyper), so it adds a name to the
 # graph and nothing to the build.
 futures-core = "0.3"
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
-# Image decode for the `TextureSampler` pipeline. PNG/JPEG only
-# keeps the dependency tree small; the runner/host owns decode, not the interp.
-image = { workspace = true, features = ["png", "jpeg"] }
+# Channels and semaphores only. The runtime itself is native (below): a page has
+# an event loop of its own, and `task` is where the two meet.
+tokio = { workspace = true, features = ["sync"] }
 # RFC-0069 §1: the borrowed window and display handles a view or a
 # controller receives. The crate is types and no code; the platform backend is
 # still the only place that makes a raw handle.
@@ -55,22 +53,6 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 # round-trips through JSON comes back in the order it was written, matching
 # RFC-0027's ordered records.
 serde_json = { workspace = true, features = ["preserve_order"], optional = true }
-# RFC-0029 O2: the `Http` capability. rustls + webpki-roots, never native TLS:
-# pure Rust (so `unsafe_code = "deny"` holds all the way down), no OpenSSL, no
-# platform certificate store, and an identical build on every OS.
-reqwest = { workspace = true, features = ["rustls-tls-webpki-roots", "gzip", "charset", "http2"], optional = true }
-# RFC-0029 O5: the per-OS data directory the `Store` capability writes into.
-# Every one of those paths has an exception nobody remembers, so it is resolved
-# by the canonical crate rather than by hand.
-directories = { version = "6", optional = true }
-
-# RFC-0073 §5: the `System` capability's open and save panels. On Linux its
-# default `xdg-portal` backend talks to the desktop portal instead of linking
-# GTK, so a Flatpak app's panels work and nothing pulls in a widget toolkit.
-# Behind `dialogs`, which is off by default: an app that does not use the
-# panels does not carry it.
-rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
-
 [dev-dependencies]
 # Test-only, and only to *parse* what `telemetry/trace.rs` writes.
 # Hand-rolling a JSON reader to validate a JSON writer would share every
@@ -91,16 +73,17 @@ naga = { version = "29.0", features = ["wgsl-in"] }
 toml.workspace = true
 
 [features]
+wayland = []
 default = ["telemetry", "runtime-io", "json", "net", "storage"]
 # Zero-allocation profiler (RFC-0013): `profile_scope!` compiles to nothing
 # when this is off, so a release build pays exactly zero cost for it.
 telemetry = []
-# RFC-0029 O1: Tokio's `net` and `time` drivers, and the `.enable_all()` that
-# starts them. Every capability RFC-0029 adds needs them (a socket or a
-# `tokio::time::sleep` panics without a reactor), so this is default-on; a
-# headless or embedded build drops it and gets the original compute-only
-# runtime back with no networking or timer code compiled in.
-runtime-io = ["tokio/net", "tokio/time", "tokio/macros"]
+# RFC-0029 O1: the timers and sockets of the I/O pool: Tokio's `net` and `time`
+# drivers on native targets, `setTimeout` in a page. Every capability RFC-0029
+# adds needs them (a socket or a `tokio::time::sleep` panics without a
+# reactor), so this is default-on; a headless or embedded build drops it and
+# keeps only the clock, which the deadlines of controllers need.
+runtime-io = ["dep:byard-dbus"]
 # RFC-0029 O3: `Json`, and the `.json` field on an `Http` response.
 json = ["dep:serde_json"]
 # RFC-0029 O2: the first-party `Http` capability. Requires `runtime-io` (a
@@ -118,7 +101,7 @@ storage = ["dep:directories", "runtime-io", "json"]
 # feature, and `byard-cli` always does.
 dialogs = ["dep:rfd", "runtime-io"]
 # RFC-0073 §5: the XDG notification portal client of the `System` capability
-# (a small D-Bus client over the session bus, Linux and the BSDs). Opt-in, so
+# (over the program's session bus connection, Linux and the BSDs). Opt-in, so
 # an app that never posts a notification links none of it; off, `notify`
 # answers `err unsupported` unless a host hands the capability a bridge of its
 # own. Turned on by the `byard` facade's `system` feature and by `byard-cli`.
@@ -136,6 +119,75 @@ external-textures = [
     "dep:libc",
     "dep:windows",
 ]
+
+# What a page does not have: threads, sockets, a file system, a TLS stack of
+# its own. Each is reached through one module that has a side for the browser
+# (`task`, `time`, `files`, `cap::http`, `cap::store`).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Image decode for the `TextureSampler` pipeline. PNG/JPEG only
+# keeps the dependency tree small; the runner/host owns decode, not the interp.
+# A page has the browser's decoders (`imaging/page.rs`).
+image = { workspace = true, features = ["png", "jpeg"] }
+sys-locale = "0.3"
+# `net` and `time` belong to the `runtime-io` feature, and are asked for here
+# because a feature of this crate that turned them on would reach the browser
+# build too, where `net` does not compile. Without `runtime-io` the runtime
+# never starts either driver, and the linker drops them.
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros"] }
+# RFC-0029 O2: the `Http` capability. rustls + webpki-roots, never native TLS:
+# pure Rust (so `unsafe_code = "deny"` holds all the way down), no OpenSSL, no
+# platform certificate store, and an identical build on every OS.
+reqwest = { workspace = true, features = ["rustls-tls-webpki-roots", "gzip", "charset", "http2"], optional = true }
+# RFC-0029 O5: the per-OS data directory the `Store` capability writes into.
+# Every one of those paths has an exception nobody remembers, so it is resolved
+# by the canonical crate rather than by hand.
+directories = { version = "6", optional = true }
+
+# RFC-0073 §5: the `System` capability's open and save panels. On Linux its
+# default `xdg-portal` backend talks to the desktop portal instead of linking
+# GTK, so a Flatpak app's panels work and nothing pulls in a widget toolkit.
+# Behind `dialogs`, which is off by default: an app that does not use the
+# panels does not carry it.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# `std::time` panics in a browser; this reads `performance.now()` and `Date`.
+# Already in the lock file through wgpu and winit.
+web-time = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+sys-locale = { version = "0.3", features = ["js"] }
+web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "ColorSpaceConversion",
+    "Document",
+    "Element",
+    "Headers",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "ImageBitmap",
+    "ImageBitmapOptions",
+    "PremultiplyAlpha",
+    "Request",
+    "RequestInit",
+    "Response",
+    "Storage",
+    "TextDecoder",
+    "Window",
+    "console",
+] }
+
+# RFC-0083 §10: the program's connection to the session bus. `System` shows a
+# file in the file manager and posts notifications over it. Empty on macOS and
+# Windows, so not asked for there.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+byard-dbus = { workspace = true, optional = true }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+byard-dbus = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.4", optional = true }

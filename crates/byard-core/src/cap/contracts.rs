@@ -56,7 +56,7 @@ const SYSTEM_ERROR: TypeRef = failures!("SystemError", "denied", "unsupported", 
 macro_rules! capability {
     ($name:literal, $needs:expr, $($method:literal ($($param:literal : $ty:expr),*) => $answer:expr, $err:expr, $mode:expr, $doc:literal);* $(;)?) => {
         Descriptor{name:$name,version:1,needs:$needs,methods:&[$(MethodRef{
-            name:$method,params:&[$(FieldRef{name:$param,ty:$ty}),*],
+            name:$method,params:&[$(FieldRef{name:$param,ty:$ty}),*],secret:&[],
             answer:AnswerRef::Once($answer),mode:$mode,doc:$doc,err:$err,
         }),*]}
     };

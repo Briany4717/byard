@@ -36,9 +36,31 @@ pub struct EditionMap {
     /// Where each file starts among the program's spans, and its edition, in
     /// the order the files start.
     files: Vec<(u32, Edition)>,
+    /// Controller files visible at each source base, shared within a package.
+    controllers: std::collections::BTreeMap<u32, std::sync::Arc<crate::resolve::Controllers>>,
 }
 
 impl EditionMap {
+    pub(crate) fn describe(
+        &mut self,
+        base: u32,
+        table: std::sync::Arc<crate::resolve::Controllers>,
+    ) {
+        self.controllers.insert(base, table);
+    }
+
+    pub(crate) fn strict(&self, span: Span, name: &str) -> bool {
+        let after = self.files.partition_point(|(base, _)| *base <= span.start);
+        self.files[..after].last().is_some_and(|(base, edition)| {
+            *edition >= Edition::E2027
+                && (byard_core::cap::is_reserved(name)
+                    || self
+                        .controllers
+                        .get(base)
+                        .is_some_and(|table| table.contains_key(name)))
+        })
+    }
+
     /// Records that the file starting at `base` is written in `edition`. The
     /// files are given in the order they start.
     pub(crate) fn push(&mut self, base: u32, edition: Edition) {
@@ -55,6 +77,27 @@ impl EditionMap {
             .map_or(Edition::BASELINE, |(_, edition)| *edition)
     }
 }
+
+impl crate::wire::Wire for EditionMap {
+    fn write(&self, out: &mut crate::wire::Writer) {
+        // A page runs no controllers but the framework's own, whose names need
+        // no table: `byard build --web` refuses a program with any other.
+        let Self {
+            files,
+            controllers: _,
+        } = self;
+        files.write(out);
+    }
+
+    fn read(input: &mut crate::wire::Reader<'_>) -> Option<Self> {
+        Some(Self {
+            files: crate::wire::Wire::read(input)?,
+            controllers: std::collections::BTreeMap::new(),
+        })
+    }
+}
+
+crate::wire::wire_enum! { Edition { E2026, E2027 } }
 
 /// A rewrite that keeps a program of one edition meaning what it meant in the
 /// next: the text of a file in, the text it should have out, or `None` when
@@ -127,8 +170,35 @@ impl Edition {
     ///
     /// A file that does not parse cannot be rewritten, and is not touched.
     pub fn migrate(self, source: &str) -> Result<Option<String>, FmtError> {
-        let mut text = source.to_string();
-        let mut changed = false;
+        self.migrate_with_controllers(source, &crate::resolve::Controllers::new())
+    }
+
+    /// Migrate a project file, including interpolated errors of methods
+    /// declared to fail with text.
+    ///
+    /// # Errors
+    /// Returns a formatting error for a rewrite that cannot be printed.
+    pub fn migrate_with_controllers(
+        self,
+        source: &str,
+        controllers: &crate::resolve::Controllers,
+    ) -> Result<Option<String>, FmtError> {
+        let mut text = String::with_capacity(source.len());
+        let mut start = 0;
+        if self == Self::E2026 && !controllers.is_empty() {
+            let parsed = crate::parser::parse(source);
+            if !parsed.errors.is_empty() {
+                return format(source).map(Some);
+            }
+            for end in crate::resolve::controller_calls::error_messages(&parsed.views, controllers)
+            {
+                text.push_str(&source[start..end as usize]);
+                text.push_str(".message");
+                start = end as usize;
+            }
+        }
+        text.push_str(&source[start..]);
+        let mut changed = start != 0;
         for migration in self.migrations() {
             if let Some(next) = migration(&text) {
                 text = next;
@@ -243,7 +313,14 @@ mod tests {
             (30, Edition::E2027),
             (900, Edition::E2027),
         ] {
-            assert_eq!(map.at(Span::new(at, at + 1)), edition, "at {at}");
+            let call = Span::new(at, at + 1);
+            assert_eq!(map.at(call), edition, "at {at}");
+            assert_eq!(
+                map.strict(call, "Json"),
+                edition == Edition::E2027,
+                "at {at}"
+            );
+            assert!(!map.strict(call, "Undescribed"));
         }
     }
 

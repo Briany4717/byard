@@ -7,7 +7,11 @@
 #![allow(clippy::cast_precision_loss)]
 
 use byard_core::encoder::EncoderSubsystem;
-use byard_core::frame::{BoxInstance, DecoratedBox, RenderFrame, TextLine, Transform, Viewport};
+use byard_core::encoder::canvas_fill::FillVertex;
+use byard_core::frame::{
+    AtlasUpload, BoxInstance, CanvasFill, CanvasShape, DecoratedBox, FillMesh, PaintDigest, Rect,
+    RenderFrame, RippleInstance, TextAlign, TextLine, Transform, VectorInstance, Viewport,
+};
 use std::sync::Arc;
 
 /// Returns the shared `(device, queue)` and the turn to use them, for a real adapter, or `None` if no GPU is present.
@@ -15,9 +19,7 @@ fn try_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>, byard_test_gpu::
     byard_test_gpu::device(byard_core::engine::device_limits)
 }
 
-/// Encodes `frame` onto a fresh `size×size` target via the encoder (whose
-/// internal `persistent_color` carries state across calls), then reads back the
-/// RGBA8 pixel at `(px, py)`.
+/// The RGBA8 pixel at `(px, py)` of the picture [`render`] gives.
 fn render_and_read(
     enc: &mut EncoderSubsystem,
     device: &wgpu::Device,
@@ -27,6 +29,19 @@ fn render_and_read(
     px: u32,
     py: u32,
 ) -> [u8; 4] {
+    render(enc, device, queue, frame, size)[(py * size + px) as usize]
+}
+
+/// Encodes `frame` onto a fresh `size×size` target via the encoder (whose
+/// internal `persistent_color` carries state across calls), then reads back its
+/// RGBA8 pixels, row by row.
+fn render(
+    enc: &mut EncoderSubsystem,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &RenderFrame,
+    size: u32,
+) -> Vec<[u8; 4]> {
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("readback target"),
         size: wgpu::Extent3d {
@@ -81,9 +96,10 @@ fn render_and_read(
     slice.map_async(wgpu::MapMode::Read, |_| {});
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let data = slice.get_mapped_range();
-    let row = (py * bpr) as usize;
-    let idx = row + (px * 4) as usize;
-    [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]]
+    data.chunks_exact(bpr as usize)
+        .flat_map(|row| row[..(size * 4) as usize].chunks_exact(4))
+        .map(|p| [p[0], p[1], p[2], p[3]])
+        .collect()
 }
 
 fn solid_box(rect: [f32; 4], color: [f32; 4]) -> BoxInstance {
@@ -203,4 +219,187 @@ fn static_decorated_box_survives_unrelated_incremental_text_frames() {
             "clean decoration must persist on incremental frame (text={text:?}), got {d:?}"
         );
     }
+}
+
+/// Something that is drawn one way in a frame and another way in the next.
+type Scene = (&'static str, fn(&mut RenderFrame, bool));
+
+fn turned(rotate: f32) -> Transform {
+    Transform {
+        rotate,
+        origin: [32.0, 32.0],
+        ..Transform::IDENTITY
+    }
+}
+
+fn line(text: &str) -> TextLine {
+    TextLine {
+        align: TextAlign::Start,
+        max_lines: 0,
+        ellipsis: false,
+        x: 4.0,
+        y: 4.0,
+        text: text.to_string(),
+        font_size: 10.0,
+        weight: 400,
+        family: None,
+        variations: None,
+        color: [1.0; 4],
+        dirty: true,
+    }
+}
+
+const WHITE: [f32; 4] = [1.0; 4];
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+/// Each pair of frames has the same number of boxes and of lines, which is all
+/// that would make the second be drawn whole.
+const SCENES: [Scene; 11] = [
+    ("a box turned past its corners", |f, after| {
+        f.push_instance(BoxInstance {
+            transform: turned(if after { 0.8 } else { 0.0 }),
+            ..solid_box([8.0, 28.0, 48.0, 8.0], WHITE)
+        });
+    }),
+    ("a turned box laid flat", |f, after| {
+        f.push_instance(BoxInstance {
+            transform: turned(if after { 0.0 } else { 0.8 }),
+            ..solid_box([8.0, 28.0, 48.0, 8.0], WHITE)
+        });
+    }),
+    ("a shadow that goes", |f, after| {
+        f.push_decorated(DecoratedBox {
+            base: solid_box([20.0, 20.0, 16.0, 16.0], WHITE),
+            shadow_color: if after { [0.0; 4] } else { RED },
+            shadow_dy: 12.0,
+            shadow_blur: 6.0,
+            ..DecoratedBox::default()
+        });
+    }),
+    ("a decoration that goes", |f, after| {
+        if !after {
+            f.push_decorated(DecoratedBox {
+                base: solid_box([20.0, 20.0, 16.0, 16.0], WHITE),
+                ..DecoratedBox::default()
+            });
+        }
+    }),
+    ("a paragraph cut to a word", |f, after| {
+        let text = if after {
+            "a"
+        } else {
+            "one two three four five six"
+        };
+        f.push_text_wrapped(line(text), Some(30.0));
+    }),
+    ("lines broken by hand", |f, after| {
+        f.push_text(line(if after { "a" } else { "a\nb\nc" }));
+    }),
+    ("a ripple that ends", |f, after| {
+        if !after {
+            f.push_ripple(RippleInstance {
+                rect: [8.0, 8.0, 40.0, 40.0],
+                params: [28.0, 28.0, 16.0, 1.0],
+                color: RED,
+                radii: [0.0; 4],
+                t_translate: [0.0; 2],
+                t_scale: [1.0; 2],
+                t_rotate: 0.0,
+                t_origin: [0.0; 2],
+                depth: 0.0,
+                smooth: 0.0,
+            });
+        }
+    }),
+    ("a shape turned about the middle", |f, after| {
+        f.push_canvas_shape(CanvasShape {
+            params: [12.0, 32.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            fill_color: WHITE,
+            transform: turned(if after { 1.6 } else { 0.0 }),
+            ..CanvasShape::default()
+        });
+    }),
+    ("a filled path that moves", |f, after| {
+        let corner = |x, y| FillVertex {
+            pos: [x, y],
+            uv: [0.0, 0.0],
+        };
+        f.push_fill(CanvasFill {
+            mesh: Arc::new(FillMesh {
+                vertices: vec![corner(4.0, 4.0), corner(24.0, 4.0), corner(4.0, 24.0)],
+                indices: vec![0, 1, 2],
+                bounds: [4.0, 4.0, 20.0, 20.0],
+            }),
+            color: WHITE,
+            gradient: None,
+            transform: Transform {
+                translate: if after { [30.0, 30.0] } else { [0.0, 0.0] },
+                ..Transform::IDENTITY
+            },
+            opacity: 1.0,
+            dirty: true,
+        });
+    }),
+    ("an icon that changes colour", |f, after| {
+        if !after {
+            f.push_atlas_upload(AtlasUpload {
+                layer: 0,
+                x: 0,
+                y: 0,
+                width: 32,
+                height: 32,
+                bytes: vec![255; 32 * 32 * 4],
+                id: 1,
+            });
+        }
+        f.push_vector(VectorInstance::new(
+            Rect::new(16.0, 16.0, 32.0, 32.0),
+            Rect::new(0.001, 0.001, 0.004, 0.004),
+            if after { RED } else { WHITE },
+            4.0,
+            0,
+        ));
+    }),
+    ("a group that fades", |f, after| {
+        assert!(f.begin_group(if after { 0.8 } else { 0.2 }));
+        f.push_instance(solid_box([8.0, 8.0, 30.0, 30.0], WHITE));
+        f.push_text(line("fades"));
+        f.end_group();
+    }),
+];
+
+/// Drawing only what changed is a way to draw less, never another picture:
+/// a frame drawn over the one before it is the frame drawn on its own.
+#[test]
+fn a_frame_drawn_over_the_last_is_the_frame_drawn_alone() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping the comparison with whole frames");
+        return;
+    };
+    let size = 64;
+    let mut wrong = Vec::new();
+    for (name, draw) in SCENES {
+        let mut digest = PaintDigest::new();
+        let mut frame = |after| {
+            let mut frame = RenderFrame::new();
+            draw(&mut frame, after);
+            digest.apply(&mut frame);
+            frame
+        };
+        let (before, mut after) = (frame(false), frame(true));
+        let mut enc = init_encoder(Arc::clone(&device), Arc::clone(&queue), size);
+        let first = render(&mut enc, &device, &queue, &before, size);
+        let over = render(&mut enc, &device, &queue, &after, size);
+        assert!(!enc.last_frame_was_full_redraw(), "{name}: drawn whole");
+        let mut enc = init_encoder(Arc::clone(&device), Arc::clone(&queue), size);
+        render(&mut enc, &device, &queue, &before, size);
+        after.request_full_redraw();
+        let alone = render(&mut enc, &device, &queue, &after, size);
+        assert_ne!(first, alone, "{name}: nothing to see");
+        let differ = over.iter().zip(&alone).filter(|(a, b)| a != b).count();
+        if differ > 0 {
+            wrong.push(format!("{name}: {differ} pixels"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

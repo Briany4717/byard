@@ -42,6 +42,7 @@ pub struct Problem {
 /// The manifest's or the resolver's message, when the program cannot be put
 /// together to be checked.
 pub fn check(root: &Path) -> Result<Vec<Problem>, String> {
+    byard_desktop::link();
     let mut manifest = Manifest::discover(Some(root)).map_err(|e| e.to_string())?;
     let (program, _provider) =
         byard_project::deps::resolve_project(&manifest).map_err(|e| e.to_string())?;

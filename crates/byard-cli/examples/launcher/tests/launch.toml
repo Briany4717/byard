@@ -1,0 +1,20 @@
+desktop = "sample"
+
+[[test]]
+name = "a row launches its desktop id"
+steps = [
+  { expect = ["Notes"] },
+  { tap = "Notes" },
+  { expect_calls = ['Apps.launch("org.example.Notes.desktop")'] },
+]
+
+[[test]]
+name = "typing narrows the list"
+steps = [
+  { desktop = { Apps = { list = [{ id = "music.desktop", name = "Music" }] } } },
+  { expect = "Music" },
+  { tap = "Search applications" },
+  { type = "no" },
+]
+expect = "Notes"
+not = "Music"

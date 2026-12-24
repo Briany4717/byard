@@ -262,6 +262,27 @@ impl Transform {
         ]
     }
 
+    /// The upright box around where this transform paints `rect`.
+    #[must_use]
+    pub fn bounds_of(&self, rect: Rect) -> Rect {
+        let moved = Self {
+            opacity: 1.0,
+            ..*self
+        };
+        if moved.is_identity() {
+            return rect;
+        }
+        let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+        let [mut x0, mut y0] = self.apply_point([rect.x, rect.y]);
+        let (mut x1, mut y1) = (x0, y0);
+        for corner in [[right, rect.y], [rect.x, bottom], [right, bottom]] {
+            let [x, y] = self.apply_point(corner);
+            (x0, y0) = (x0.min(x), y0.min(y));
+            (x1, y1) = (x1.max(x), y1.max(y));
+        }
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
     /// Maps a free vector (a displacement) through this transform: scale and
     /// rotate only, no pivot, no translation.
     #[must_use]
@@ -1233,6 +1254,12 @@ pub const CANVAS_SHAPE_RECT: u32 = 3;
 ///   leaves a partial sector, whose seam sweeps the shape *while animating*,
 ///   the only time the feature is used. Changing shape is what `morph` is for.
 pub const CANVAS_SHAPE_NGON: u32 = 4;
+/// [`CanvasShape`] kind: a box with four corner radii, the member a fused
+/// element contributes (RFC-0084 §2). `params = [x, y, w, h, top_left,
+/// top_right, bottom_right, bottom_left]`. In a [`ShapeRecord`] its `misc` is
+/// `[kind, 0, border_width, smooth]`, because a box needs all eight params for
+/// its geometry and the corner profile and border have to live somewhere.
+pub const CANVAS_SHAPE_BOX: u32 = 5;
 
 /// [`CanvasShape`] combine mode (RFC-0031 §S4): the shape stands alone. Every
 /// shape emitted before RFC-0031 is this, and this mode's rendering path is the
@@ -1247,6 +1274,12 @@ pub const GROUP_FUSE: u32 = 1;
 /// members are a *sequence*, indexed by an animatable scalar that blends
 /// `floor(phase)` into `floor(phase) + 1` and wraps at the member count.
 pub const GROUP_MORPH: u32 = 2;
+/// [`CanvasShape`] combine mode: fused elements (RFC-0084 §3). Members of one
+/// colour are unioned by a circular smooth minimum whose fillet is an arc of
+/// radius `k`; members of different colours never blend and are drawn over
+/// one another in member order. Each colour's body is outlined by the border
+/// its first member carries.
+pub const GROUP_FUSE_ALIKE: u32 = 3;
 
 /// The most members one shape group may carry (RFC-0031 §S5/§Q3).
 ///
@@ -1258,6 +1291,23 @@ pub const GROUP_MORPH: u32 = 2;
 /// written as several groups. Exceeding it is a compile-time diagnostic naming
 /// the ninth shape, never a silent truncation.
 pub const MAX_GROUP_MEMBERS: usize = 8;
+
+/// The most elements one fusing container may fuse (RFC-0084 §4).
+///
+/// Twice the shape-group cap, because a shell's frame alone is four boxes and
+/// its panels are the rest. The cost is per fragment of the union's quad and
+/// grows with the square of the count in the worst case (each colour is found
+/// by comparing against the members before it), which at sixteen box fields
+/// stays a few hundred ALU operations. A seventeenth element is drawn unfused
+/// and reported, never dropped.
+pub const MAX_FUSED_ELEMENTS: usize = 16;
+
+/// Where a fusing container's group sits in the frame (RFC-0084 §5): the
+/// position its head was pushed at, which fixes its draw order before the
+/// container's children are walked. Filled by [`RenderFrame::fill_fusion`]
+/// once they have been.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FusionSlot(usize);
 
 /// One member of a shape group (RFC-0031 §S4): exactly the fields
 /// `eval_shape` consumes, as a POD record in the per-frame shape storage
@@ -1290,6 +1340,28 @@ pub struct ShapeRecord {
 }
 
 impl ShapeRecord {
+    /// The record of one fused element's box (RFC-0084 §2): its rect and
+    /// corners in screen space, its fill, and the border its colour's body is
+    /// outlined with when it is the first of that colour.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub const fn fused_box(
+        rect: [f32; 4],
+        radii: [f32; 4],
+        smooth: f32,
+        fill_color: [f32; 4],
+        border_color: [f32; 4],
+        border_width: f32,
+    ) -> Self {
+        Self {
+            params0: rect,
+            params1: radii,
+            fill_color,
+            stroke_color: border_color,
+            misc: [CANVAS_SHAPE_BOX as f32, 0.0, border_width, smooth],
+        }
+    }
+
     /// The record form of `shape`, dropping the fields a member does not own:
     /// a group's stroke width, dashes, opacity and transform are the head's
     /// (RFC-0031 §S8), and its bounds are folded into the head's quad.
@@ -1484,7 +1556,9 @@ impl CanvasShape {
                 let (y0, y1) = (p1.min(p3), p1.max(p3));
                 Rect::new(x0 - m, y0 - m, (x1 - x0) + m * 2.0, (y1 - y0) + m * 2.0)
             }
-            CANVAS_SHAPE_RECT => Rect::new(p0 - m, p1 - m, p2 + m * 2.0, p3 + m * 2.0),
+            CANVAS_SHAPE_RECT | CANVAS_SHAPE_BOX => {
+                Rect::new(p0 - m, p1 - m, p2 + m * 2.0, p3 + m * 2.0)
+            }
             // Arc, circle and ngon: the circumscribed circle's box. An arc's
             // true box is a
             // subset, but sweep-dependent tightening is not worth the CPU per
@@ -1941,6 +2015,11 @@ pub struct RenderFrame {
     /// and text counts happening to change, because "the counts happened to
     /// differ" is a coincidence that holds today and is nobody's invariant.
     full_redraw: bool,
+
+    /// What changed in the pools whose primitives have no dirty bit of their
+    /// own, vector glyphs and filled paths: the box around where each one that
+    /// changed is and where it was.
+    damage: Option<Rect>,
 
     /// Pending MSDF-atlas uploads recorded by the logic thread this tick
     /// (RFC-0009 §2-C: no side-channel GPU writes). Applied by the render
@@ -2468,6 +2547,7 @@ impl RenderFrame {
     pub fn clear(&mut self) {
         self.atlas_paths = crate::atlas::layout::path_counters::Counts::default();
         self.full_redraw = false;
+        self.damage = None;
         self.rects.clear();
         self.dirty.clear();
         self.instances_dirty.clear();
@@ -3472,6 +3552,86 @@ impl RenderFrame {
         self.push_canvas_shape(head);
     }
 
+    /// Reserves the place of a fusing container's group (RFC-0084 §5).
+    ///
+    /// The group has to be drawn where the container's children's own
+    /// backgrounds would have been, behind everything those children draw,
+    /// but its members are only known once the children have been walked.
+    /// Pushing an empty head now stamps the draw-order depth, the clip and
+    /// the layer the group belongs to; [`fill_fusion`](Self::fill_fusion)
+    /// gives it its members afterwards. An empty head draws nothing, so a
+    /// container whose children turn out to have no fusable background costs
+    /// one discarded quad of zero size.
+    pub fn reserve_fusion(&mut self) -> FusionSlot {
+        let slot = FusionSlot(self.canvas_shapes.len());
+        self.push_canvas_shape(CanvasShape {
+            kind: CANVAS_SHAPE_RECT,
+            group_mode: GROUP_FUSE_ALIKE,
+            dirty: true,
+            ..CanvasShape::default()
+        });
+        slot
+    }
+
+    /// Gives a reserved fusion group its members (RFC-0084 §5): `k` is the
+    /// fillet radius, and `members` are the elements' boxes, in paint order.
+    ///
+    /// The head's quad is the members' union, inflated by `k` and by the
+    /// widest border, since a fillet reaches up to `k` past the boxes it
+    /// joins. Members past [`MAX_FUSED_ELEMENTS`] are not taken here: the
+    /// caller draws them unfused and reports them, and debug builds stop on
+    /// the bug of passing them anyway.
+    ///
+    /// A slot that does not name a reserved fusion head (one from another
+    /// frame) changes nothing.
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic if `members` exceeds [`MAX_FUSED_ELEMENTS`].
+    pub fn fill_fusion(&mut self, slot: FusionSlot, k: f32, members: &[ShapeRecord]) {
+        debug_assert!(
+            members.len() <= MAX_FUSED_ELEMENTS,
+            "a fusing container fuses at most {MAX_FUSED_ELEMENTS} elements, got {}",
+            members.len()
+        );
+        let members = &members[..members.len().min(MAX_FUSED_ELEMENTS)];
+        let first = u32::try_from(self.shape_records.len()).unwrap_or(u32::MAX);
+        let Some(head) = self
+            .canvas_shapes
+            .get_mut(slot.0)
+            .filter(|h| h.group_mode == GROUP_FUSE_ALIKE && h.group_count == 0)
+        else {
+            return;
+        };
+        let Some(union) = members.iter().map(|m| m.params0).reduce(|a, b| {
+            let x0 = a[0].min(b[0]);
+            let y0 = a[1].min(b[1]);
+            let x1 = (a[0] + a[2]).max(b[0] + b[2]);
+            let y1 = (a[1] + a[3]).max(b[1] + b[3]);
+            [x0, y0, x1 - x0, y1 - y0]
+        }) else {
+            return;
+        };
+        let k = k.max(0.0);
+        let border = members.iter().map(|m| m.misc[2]).fold(0.0_f32, f32::max);
+        head.params = [
+            union[0] - k,
+            union[1] - k,
+            union[2] + k * 2.0,
+            union[3] + k * 2.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ];
+        head.stroke_width = border.max(1.0);
+        head.group_param = k;
+        head.group_first = first;
+        head.group_count = u32::try_from(members.len()).unwrap_or(0);
+        head.member_hash = shape_record_hash(members);
+        self.shape_records.extend_from_slice(members);
+    }
+
     /// Records a pending [`AtlasUpload`] for the render thread to apply before
     /// drawing this frame (RFC-0009 §2-C: no side-channel GPU writes).
     pub fn push_atlas_upload(&mut self, upload: AtlasUpload) {
@@ -3990,6 +4150,9 @@ impl RenderFrame {
         // logic thread, which is the one thing this whole merge exists because
         // it does not.
         self.full_redraw |= previous.full_redraw;
+        if let Some(owed) = previous.damage {
+            self.add_damage(owed);
+        }
         // A layer a view wrote is written once. If the frame that carried it
         // was never rendered, the write is still owed, ahead of this frame's
         // own so a newer write to the same layer wins. The same holds for a
@@ -4063,6 +4226,17 @@ impl RenderFrame {
     /// rest of the session, which is the expensive way to be wrong here.
     pub fn request_full_redraw(&mut self) {
         self.full_redraw = true;
+    }
+
+    /// Where a vector glyph or a filled path changed since the last frame, as
+    /// [`PaintDigest::apply`] found it.
+    #[must_use]
+    pub const fn damage(&self) -> Option<Rect> {
+        self.damage
+    }
+
+    fn add_damage(&mut self, rect: Rect) {
+        self.damage = Some(self.damage.map_or(rect, |known| known.union(&rect)));
     }
 
     /// Whether this frame asked for a full, unscissored redraw.
@@ -4176,6 +4350,12 @@ pub struct PaintDigest {
     decorated: Vec<u64>,
     textures: Vec<u64>,
     canvas: Vec<u64>,
+    vectors: Vec<(u64, Rect)>,
+    /// Each with its mesh, which is told by its address: kept, so that no
+    /// other mesh is given that address.
+    fills: Vec<(u64, Rect, std::sync::Arc<FillMesh>)>,
+    /// The groups that hold native batches, which have no digest here.
+    native_groups: u64,
     /// Whether any frame has been digested yet. Until one has, every
     /// primitive is reported dirty, a first frame in which nothing is dirty
     /// would simply never be drawn.
@@ -4203,6 +4383,9 @@ impl PaintDigest {
         self.decorated.clear();
         self.textures.clear();
         self.canvas.clear();
+        self.vectors.clear();
+        self.fills.clear();
+        self.native_groups = 0;
         self.primed = false;
     }
 
@@ -4213,11 +4396,7 @@ impl PaintDigest {
     /// Ripples and backdrops are deliberately left alone: a live ripple
     /// re-samples its own radius and alpha every tick and a backdrop pane
     /// re-blurs whatever moved behind it, so both are always dirty by
-    /// construction and the encoder already treats them that way. Vector
-    /// glyphs are likewise untouched, a placeholder→resident atlas
-    /// transition changes their *content* without changing any value here, and
-    /// the encoder forces a draw on a fresh atlas upload for exactly that
-    /// reason.
+    /// construction and the encoder already treats them that way.
     pub fn apply(&mut self, frame: &mut RenderFrame) {
         let primed = self.primed;
         // Digest completeness: a primitive's pixels are decided by the clip it is drawn
@@ -4233,21 +4412,21 @@ impl PaintDigest {
                 .iter()
                 .map(|c| paint_hash::clip(c, &frame.clip_masks)),
         );
-        let under = |clips: &[Option<u16>], i: usize| -> u64 {
-            clips
-                .get(i)
-                .copied()
-                .flatten()
-                .and_then(|c| clip_hashes.get(c as usize).copied())
-                .unwrap_or(0)
+        let groups = frame.groups.as_slice();
+        let under = |clips, len| Under {
+            clips,
+            clip_hashes,
+            groups,
+            len,
         };
 
         // Solids keep their dirty bit out of band, so they get their own loop
         // rather than a `set` closure over the same slice.
         self.solid
             .resize(frame.instances.len().max(self.solid.len()), 0);
+        let mut solid_under = under(&frame.solid_clips, |mark| mark.solid);
         for (i, instance) in frame.instances.iter().enumerate() {
-            let h = paint_hash::box_instance(instance) ^ under(&frame.solid_clips, i);
+            let h = paint_hash::box_instance(instance) ^ solid_under.at(i);
             frame.instances_dirty[i] = !primed || self.solid[i] != h;
             self.solid[i] = h;
         }
@@ -4259,9 +4438,10 @@ impl PaintDigest {
         // belongs to rather than left out of the comparison, which is the same
         // digest-completeness rule applied to a shape group's members.
         self.text.resize(frame.texts.len().max(self.text.len()), 0);
+        let mut text_under = under(&frame.text_clips, |mark| mark.text);
         for (i, line) in frame.texts.iter_mut().enumerate() {
             let h = paint_hash::text_line(line, frame.text_wrap.get(i).copied().flatten())
-                ^ under(&frame.text_clips, i);
+                ^ text_under.at(i);
             line.dirty = !primed || self.text[i] != h;
             self.text[i] = h;
         }
@@ -4269,7 +4449,7 @@ impl PaintDigest {
         Self::diff(
             &mut self.decorated,
             &mut frame.decorated,
-            &|i| under(&frame.decorated_clips, i),
+            under(&frame.decorated_clips, |mark| mark.decorated),
             primed,
             paint_hash::decorated,
             |d, dirty| d.dirty = dirty,
@@ -4277,7 +4457,7 @@ impl PaintDigest {
         Self::diff(
             &mut self.textures,
             &mut frame.textures,
-            &|i| under(&frame.texture_clips, i),
+            under(&frame.texture_clips, |mark| mark.texture),
             primed,
             paint_hash::texture,
             // The encoder sets this bit itself the frame after an async decode
@@ -4288,11 +4468,51 @@ impl PaintDigest {
         Self::diff(
             &mut self.canvas,
             &mut frame.canvas_shapes,
-            &|i| under(&frame.canvas_clips, i),
+            under(&frame.canvas_clips, |mark| mark.canvas),
             primed,
             paint_hash::canvas,
             |s, dirty| s.dirty = dirty,
         );
+
+        // Vector glyphs and filled paths have no dirty bit, one being the
+        // GPU's own instance type, so what comes of them is where they
+        // changed.
+        let mut damage: Option<Rect> = None;
+        let mut changed = |rect: Rect| {
+            damage = Some(damage.map_or(rect, |known| known.union(&rect)));
+        };
+        let mut vector_under = under(&frame.vector_clips, |mark| mark.vector);
+        let vectors = frame.vector_instances.iter().enumerate().map(|(i, v)| {
+            let [x, y, w, h] = v.screen_rect;
+            (
+                paint_hash::vector(v) ^ vector_under.at(i),
+                Rect::new(x, y, w, h),
+            )
+        });
+        retain(&mut self.vectors, vectors, |(h, r)| (*h, *r), &mut changed);
+        let mut fill_under = under(&frame.fill_clips, |mark| mark.fill);
+        let fills = frame.fills.iter().enumerate().map(|(i, fill)| {
+            let [x, y, w, h] = fill.mesh.bounds;
+            (
+                paint_hash::fill(fill) ^ fill_under.at(i),
+                fill.transform.bounds_of(Rect::new(x, y, w, h)),
+                std::sync::Arc::clone(&fill.mesh),
+            )
+        });
+        retain(&mut self.fills, fills, |(h, r, _)| (*h, *r), &mut changed);
+
+        // Nor is there a place for a native view's batch: only its bytes are
+        // known, and they do not say how the group around it is faded.
+        let native_groups = groups
+            .iter()
+            .filter(|g| g.start.native != g.end.native)
+            .fold(0, |all: u64, g| all.rotate_left(5) ^ paint_hash::group(g));
+        if std::mem::replace(&mut self.native_groups, native_groups) != native_groups {
+            frame.full_redraw = true;
+        }
+        if let Some(damage) = damage {
+            frame.add_damage(damage);
+        }
         self.primed = true;
     }
 
@@ -4302,19 +4522,84 @@ impl PaintDigest {
     fn diff<T>(
         previous: &mut Vec<u64>,
         items: &mut [T],
-        clip_of: &dyn Fn(usize) -> u64,
+        mut under: Under<'_>,
         primed: bool,
         hash: impl Fn(&T) -> u64,
         set: impl Fn(&mut T, bool),
     ) {
         previous.resize(items.len().max(previous.len()), 0);
         for (i, item) in items.iter_mut().enumerate() {
-            let h = hash(item) ^ clip_of(i);
+            let h = hash(item) ^ under.at(i);
             let dirty = !primed || previous[i] != h;
             previous[i] = h;
             set(item, dirty);
         }
         previous.truncate(items.len());
+    }
+}
+
+/// What decides a primitive's pixels from outside it: the clip it is drawn
+/// under, and the opacity group it is faded or turned in.
+struct Under<'a> {
+    /// The clip of each primitive of the pool.
+    clips: &'a [Option<u16>],
+    clip_hashes: &'a [u64],
+    /// The groups not yet passed.
+    groups: &'a [OpacityGroup],
+    /// How long this pool was at a mark.
+    len: fn(&LayerMark) -> u32,
+}
+
+impl Under<'_> {
+    /// The hash of what is around primitive `i`. To be asked in order.
+    fn at(&mut self, i: usize) -> u64 {
+        let clip = self
+            .clips
+            .get(i)
+            .copied()
+            .flatten()
+            .and_then(|c| self.clip_hashes.get(c as usize).copied())
+            .unwrap_or(0);
+        while let Some((group, rest)) = self.groups.split_first() {
+            if i < (self.len)(&group.end) as usize {
+                let inside = i >= (self.len)(&group.start) as usize;
+                return if inside {
+                    clip ^ paint_hash::group(group)
+                } else {
+                    clip
+                };
+            }
+            self.groups = rest;
+        }
+        clip
+    }
+}
+
+/// Puts `now` in the place of `previous`, telling `changed` where each entry
+/// that is not what it was is and was, those that are gone among them. `of`
+/// gives an entry's hash and where it is.
+fn retain<T>(
+    previous: &mut Vec<T>,
+    now: impl ExactSizeIterator<Item = T>,
+    of: impl Fn(&T) -> (u64, Rect),
+    changed: &mut impl FnMut(Rect),
+) {
+    let len = now.len();
+    for (i, entry) in now.enumerate() {
+        let (hash, rect) = of(&entry);
+        if let Some(slot) = previous.get_mut(i) {
+            let (old_hash, old_rect) = of(slot);
+            if old_hash != hash {
+                changed(rect.union(&old_rect));
+            }
+            *slot = entry;
+        } else {
+            changed(rect);
+            previous.push(entry);
+        }
+    }
+    for gone in previous.drain(len..) {
+        changed(of(&gone).1);
     }
 }
 
@@ -4342,7 +4627,10 @@ pub fn shape_record_hash(members: &[ShapeRecord]) -> u64 {
 /// stylistic: `f32` has no `Hash`, and each primitive's own `dirty` flag must
 /// be excluded because it is the *output* of the comparison these hashes feed.
 mod paint_hash {
-    use super::{BoxInstance, CanvasShape, DecoratedBox, TextLine, TextureSampler, Transform};
+    use super::{
+        BoxInstance, CanvasFill, CanvasShape, DecoratedBox, Gradient, OpacityGroup, TextLine,
+        TextureSampler, Transform, VectorInstance,
+    };
     use std::hash::{Hash, Hasher};
 
     fn hasher() -> rustc_hash::FxHasher {
@@ -4435,22 +4723,7 @@ mod paint_hash {
         f32s(&mut h, &d.border_color);
         f32s(&mut h, &d.border_gap);
         f32s(&mut h, &d.shadow_color);
-        // The gradient, whole. Not a chosen subset of its fields: `axis()` is
-        // by construction *the four floats the shader reads*, so a gradient
-        // that changed cannot be judged clean, whatever the kind reinterprets
-        // those lanes as. Hashing a hand-picked list is how a moving glow
-        // centre, or a shifted `mid_pos`, becomes a change nobody repaints.
-        match &d.gradient {
-            Some(g) => {
-                1u8.hash(&mut h);
-                (g.kind as u32).hash(&mut h);
-                f32s(&mut h, &g.from);
-                f32s(&mut h, &g.mid);
-                f32s(&mut h, &g.to);
-                f32s(&mut h, &g.axis());
-            }
-            None => 0u8.hash(&mut h),
-        }
+        gradient(&mut h, d.gradient.as_ref());
         h.finish()
     }
 
@@ -4489,6 +4762,56 @@ mod paint_hash {
         h.finish() | 1
     }
 
+    /// How a group is drawn once its picture is made.
+    pub(super) fn group(g: &OpacityGroup) -> u64 {
+        let mut h = hasher();
+        f32s(&mut h, &[g.opacity, g.rotate]);
+        f32s(&mut h, &g.pivot);
+        // As a clip's: in one and in none are never the same.
+        h.finish() | 1
+    }
+
+    pub(super) fn vector(v: &VectorInstance) -> u64 {
+        let mut h = hasher();
+        f32s(&mut h, &v.atlas_uv_rect);
+        f32s(&mut h, &v.screen_rect);
+        f32s(&mut h, &v.color);
+        f32s(&mut h, &[v.px_range]);
+        v.atlas_layer.hash(&mut h);
+        h.finish()
+    }
+
+    /// A filled path. Its mesh is hashed by its address, which the digest
+    /// keeps from being given to another.
+    pub(super) fn fill(f: &CanvasFill) -> u64 {
+        let mut h = hasher();
+        std::sync::Arc::as_ptr(&f.mesh).hash(&mut h);
+        f32s(&mut h, &f.color);
+        gradient(&mut h, f.gradient.as_ref());
+        transform(&mut h, &f.transform);
+        f32s(&mut h, &[f.opacity]);
+        h.finish()
+    }
+
+    /// The gradient, whole. Not a chosen subset of its fields: `axis()` is by
+    /// construction *the four floats the shader reads*, so a gradient that
+    /// changed cannot be judged clean, whatever the kind reinterprets those
+    /// lanes as. Hashing a hand-picked list is how a moving glow centre, or a
+    /// shifted `mid_pos`, becomes a change nobody repaints.
+    fn gradient(h: &mut rustc_hash::FxHasher, gradient: Option<&Gradient>) {
+        match gradient {
+            Some(g) => {
+                1u8.hash(h);
+                (g.kind as u32).hash(h);
+                f32s(h, &g.from);
+                f32s(h, &g.mid);
+                f32s(h, &g.to);
+                f32s(h, &g.axis());
+            }
+            None => 0u8.hash(h),
+        }
+    }
+
     pub(super) fn canvas(s: &CanvasShape) -> u64 {
         let mut h = hasher();
         s.kind.hash(&mut h);
@@ -4498,21 +4821,7 @@ mod paint_hash {
         f32s(&mut h, &s.fill_color);
         f32s(&mut h, &s.dash);
         f32s(&mut h, &[s.stroke_width, s.dash_offset, s.opacity]);
-        // The stroke gradient, whole, for the same reason a box's is: `axis()`
-        // is by construction the four floats the shader reads, so a gradient
-        // that moved cannot be judged clean whatever its kind reinterprets
-        // those lanes as.
-        match &s.stroke_gradient {
-            Some(g) => {
-                1u8.hash(&mut h);
-                (g.kind as u32).hash(&mut h);
-                f32s(&mut h, &g.from);
-                f32s(&mut h, &g.mid);
-                f32s(&mut h, &g.to);
-                f32s(&mut h, &g.axis());
-            }
-            None => 0u8.hash(&mut h),
-        }
+        gradient(&mut h, s.stroke_gradient.as_ref());
         transform(&mut h, &s.transform);
         // Digest completeness (RFC-0031): the group members live outside this primitive and
         // the shader reads them, so they are part of what decides its pixels.
@@ -4538,6 +4847,83 @@ mod tests {
     /// Whether two 2-vectors agree within a tight float tolerance.
     fn approx(a: [f32; 2], b: [f32; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4
+    }
+
+    /// One fused box (RFC-0084 §2) at `x, y`, 40 square, opaque.
+    fn fused(x: f32, y: f32) -> ShapeRecord {
+        ShapeRecord::fused_box(
+            [x, y, 40.0, 40.0],
+            [2.0; 4],
+            0.0,
+            [1.0, 1.0, 1.0, 1.0],
+            [0.0; 4],
+            0.0,
+        )
+    }
+
+    /// RFC-0084 §5: the group's draw order is where it was reserved, so the
+    /// children walked after it are drawn over it.
+    #[test]
+    fn a_reserved_fusion_is_drawn_behind_what_is_pushed_after_it() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.push_canvas_shape(CanvasShape::default());
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0), fused(48.0, 0.0)]);
+        let d = f.canvas_depths();
+        assert!(d[0] > d[1], "earlier is farther: {d:?}");
+        let head = &f.canvas_shapes()[0];
+        assert_eq!(head.group_mode, GROUP_FUSE_ALIKE);
+        assert_eq!(head.group_count, 2);
+        assert_eq!(f.shape_records().len(), 2);
+    }
+
+    /// RFC-0084 §5: the quad is the union of the boxes grown by `k`, the
+    /// furthest a fillet reaches.
+    #[test]
+    fn a_fusions_quad_covers_its_fillets() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0), fused(48.0, 20.0)]);
+        let b = f.canvas_shapes()[0].bounds();
+        assert!(b.x <= -10.0 && b.y <= -10.0);
+        assert!(b.x + b.width >= 98.0 && b.y + b.height >= 70.0);
+    }
+
+    /// A slot from another frame, or filled twice, changes nothing.
+    #[test]
+    fn a_fusion_slot_is_filled_once_and_only_in_its_frame() {
+        let mut first = RenderFrame::new();
+        let slot = first.reserve_fusion();
+        let mut other = RenderFrame::new();
+        other.push_canvas_shape(CanvasShape::default());
+        other.fill_fusion(slot, 8.0, &[fused(0.0, 0.0)]);
+        assert_eq!(other.canvas_shapes()[0].group_mode, GROUP_NONE);
+        assert_eq!(other.shape_records(), []);
+        first.fill_fusion(slot, 8.0, &[fused(0.0, 0.0)]);
+        first.fill_fusion(slot, 8.0, &[fused(0.0, 0.0), fused(50.0, 0.0)]);
+        assert_eq!(first.canvas_shapes()[0].group_count, 1);
+        assert_eq!(first.shape_records().len(), 1);
+    }
+
+    /// The digest-completeness rule: a member that moves changes the head.
+    #[test]
+    fn a_fusion_whose_member_moves_is_a_different_primitive() {
+        let head_of = |x: f32| {
+            let mut f = RenderFrame::new();
+            let slot = f.reserve_fusion();
+            f.fill_fusion(slot, 8.0, &[fused(0.0, 0.0), fused(x, 0.0)]);
+            f.canvas_shapes()[0].member_hash
+        };
+        assert_ne!(head_of(48.0), head_of(52.0));
+    }
+
+    /// A group none of whose children gave it a background draws nothing.
+    #[test]
+    fn an_empty_fusion_stays_empty() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 8.0, &[]);
+        assert_eq!(f.canvas_shapes()[0].group_count, 0);
     }
 
     /// RFC-0073 §1: a press on a drag region with nothing over it starts a

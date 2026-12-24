@@ -93,6 +93,19 @@ pub(super) struct NativeTarget {
 }
 
 impl Interpreter {
+    fn route_keys(&mut self, comp_events: Vec<super::events::InputEvent>) {
+        // Whatever no focused element claimed goes on to the program-wide
+        // shortcut table (RFC-0071 §2): one hash lookup, wherever focus is.
+        let unhandled = self
+            .router
+            .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
+        for ev in unhandled {
+            if let Some(Value::Str(key)) = &ev.value {
+                self.shortcut_ran |= self.fire_shortcut(ev.mods, key);
+            }
+        }
+    }
+
     /// Registers handlers for all event-kind attrs (`#[tap => …]`, etc.).
     /// Places this frame's native-view controller requests (RFC-0039).
     ///
@@ -1029,9 +1042,6 @@ impl Interpreter {
         use crate::interp::events::{EventKind as CompKind, InputEvent as CompEvent};
         use byard_core::platform::{EventKind as CoreKind, InputPayload};
 
-        /// Logical pixels a `ScrollView` scrolls per wheel line (RFC-0005).
-        const WHEEL_LINE_PX: f32 = 40.0;
-
         // RFC-0030 §I1: hit-testing, gesture recognition and handler
         // invocation, all interpreter work, all gone in an AOT build.
         byard_core::profile_scope!(
@@ -1092,12 +1102,8 @@ impl Interpreter {
                 }
                 CoreKind::SystemScheme => {
                     consumed[i] = true;
-                    if let (true, Some(InputPayload::Bool(dark))) =
-                        (self.theme.follows_system, ev.payload.as_ref())
-                    {
-                        if self.theme_is_dark() != *dark {
-                            self.set_theme_dark(*dark);
-                        }
+                    if let Some(InputPayload::Bool(dark)) = ev.payload {
+                        self.set_system_dark(dark);
                     }
                 }
                 CoreKind::Open => {
@@ -1392,7 +1398,7 @@ impl Interpreter {
             };
             let step = match ev.kind {
                 CoreKind::Wheel if precise => 1.0,
-                CoreKind::Wheel => WHEEL_LINE_PX,
+                CoreKind::Wheel => super::claims::WHEEL_LINE_PX,
                 CoreKind::Scroll => 1.0,
                 _ => continue,
             };
@@ -1652,25 +1658,39 @@ impl Interpreter {
         // RFC-0026: a navigation that settled during this frame's render.
         self.fire_route_changes();
 
-        // A key up makes its chord fresh again for the next press, before the
-        // router sees it (the shortcut table outlives the press).
-        for ev in &comp_events {
-            if ev.kind == CompKind::KeyUp {
-                if let Some(Value::Str(key)) = &ev.value {
-                    self.shortcut_key_up(key);
-                }
-            }
-        }
         let focused = self.router.focused();
-        // Whatever no focused element claimed goes on to the program-wide
-        // shortcut table (RFC-0071 §2): one hash lookup, wherever focus is.
-        let unhandled = self
-            .router
-            .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
-        for ev in unhandled {
-            if let Some(Value::Str(key)) = &ev.value {
-                let _ = self.fire_shortcut(ev.mods, key);
+        self.shortcut_ran = false;
+        // A preceding click or Tab can change the owner of an arrow.
+        // Dispatch that input before asking the enabled shortcut, and
+        // release held chords in order even if key up is in the same tick.
+        let boundary = |ev: &CompEvent| {
+            ev.kind == CompKind::KeyUp
+                || (ev.kind == CompKind::KeyDown
+                    && ev.mods == byard_core::KeyModifiers::default()
+                    && matches!(&ev.value, Some(Value::Str(key)) if matches!(key.as_str(), "ArrowUp" | "ArrowDown")))
+        };
+        if self.shortcuts.is_some() && comp_events.iter().any(boundary) {
+            let mut batch = Vec::new();
+            for ev in comp_events {
+                if boundary(&ev)
+                    && let Some(Value::Str(key)) = &ev.value
+                {
+                    if !batch.is_empty() {
+                        self.route_keys(std::mem::take(&mut batch));
+                    }
+                    if ev.kind == CompKind::KeyUp {
+                        self.shortcut_key_up(key);
+                    } else if self.router.single_line_focused() && self.fire_shortcut(ev.mods, key)
+                    {
+                        self.shortcut_ran = true;
+                        continue;
+                    }
+                }
+                batch.push(ev);
             }
+            self.route_keys(batch);
+        } else {
+            self.route_keys(comp_events);
         }
         // RFC-0069 §7: a press on unfocusable Byard content still takes focus
         // back from an OS view.

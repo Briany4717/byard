@@ -7,8 +7,7 @@
 
 use crate::diagnostics::{CompileError, Span};
 
-/// Default path-segment budget before a shape is rejected (tunable).
-pub const MAX_NODES: usize = 500;
+use super::generate::MAX_NODES;
 
 /// Walks a parsed SVG tree, rejecting gradients/filters/patterns and counting
 /// path segments; a total over [`MAX_NODES`] is a hard error.

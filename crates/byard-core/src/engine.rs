@@ -34,9 +34,9 @@
 //!   [logic thread]                             acquire_recycled → tick → Relay::publish
 //! ```
 
+use crate::time::Instant;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Instant;
 
 use crate::ByardError;
 use crate::InputEvent;
@@ -336,7 +336,14 @@ pub struct SurfaceTarget {
     saved_size: (u32, u32),
     /// Estimated swapchain allocation tracked under [`crate::gpu::Kind::Swapchain`].
     swapchain: crate::gpu::Tracked<()>,
+    /// How many draws in a row found no texture to draw into.
+    missed: u8,
 }
+
+/// How many draws in a row may ask for another after finding no texture. The
+/// frame they missed can be the last one the app makes, and then nothing else
+/// asks. A surface that never gives one is not asked for ever.
+const MISSED_DRAWS: u8 = 3;
 
 impl SurfaceTarget {
     fn new(
@@ -363,7 +370,40 @@ impl SurfaceTarget {
             redraw_released: false,
             swapchain_shrunk: false,
             saved_size,
+            missed: 0,
         }
+    }
+
+    /// The texture to draw the next frame into. `None` when there is none now:
+    /// another draw is asked for, since nothing else may ask for one.
+    fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        relay: &Relay,
+    ) -> Result<Option<wgpu::SurfaceTexture>, ByardError> {
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                self.missed = 0;
+                return Ok(Some(f));
+            }
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                self.reconfigure(device);
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => {}
+            // Drawn when the window is uncovered.
+            wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err(ByardError::RenderSurface(
+                    "GPU validation error during surface texture acquire".to_string(),
+                ));
+            }
+        }
+        if self.missed < MISSED_DRAWS {
+            self.missed += 1;
+            relay.wake_renderer();
+        }
+        Ok(None)
     }
 
     /// Configures the surface with its current `config`, and counts the
@@ -940,7 +980,7 @@ fn alpha_mode_for(
             }
         }
         TOLD.call_once(|| {
-            eprintln!(
+            crate::tell!(
                 "  a window asked for `transparent: true`, but this surface offers only {offered:?}; \
                  it is drawn opaque"
             );
@@ -988,15 +1028,17 @@ fn configure_surface(
 
     // --- Surface configuration (physical pixels, wgpu requirement) ---
     //
-    // COPY_DST is required in addition to RENDER_ATTACHMENT: per RFC §3.3's
+    // COPY_DST is asked for in addition to RENDER_ATTACHMENT: per RFC §3.3's
     // scissor-clipping implementation, `EncoderSubsystem::encode_frame`
     // never draws directly onto the swapchain image, it draws onto a
     // persistent off-screen target and `copy_texture_to_texture`s the
     // result onto this surface's current texture every frame (the
     // swapchain image's own previous contents are never assumed valid
     // under multi-buffering). See `encoder::EncoderSubsystem::persistent_color`.
+    // OpenGL's surfaces cannot be copied to, and are drawn on instead
+    // (`encoder::present`).
     let config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+        usage: crate::encoder::present::surface_usage(device),
         format: surface_format,
         width,
         height,
@@ -1083,6 +1125,12 @@ impl Engine {
     #[must_use]
     pub fn platform_change_sender(&self) -> crate::relay::PlatformChangeSender {
         self.relay.platform_sender()
+    }
+
+    /// The pool the program's controllers run on, for work of the host's own.
+    #[must_use]
+    pub fn io_handle(&self) -> crate::task::Handle {
+        self.relay.io_handle()
     }
 
     /// The relay handle a platform view raises its events with (RFC-0069 §2).
@@ -1192,7 +1240,18 @@ impl Engine {
             .map_err(|_| ByardError::UnsupportedBackend)?;
 
         // --- Surface format negotiation and configuration ---
+        #[allow(
+            clippy::arc_with_non_send_sync,
+            reason = "both everywhere but in a page, which has no other thread"
+        )]
         let device = Arc::new(device);
+        #[cfg_attr(
+            target_family = "wasm",
+            allow(
+                clippy::arc_with_non_send_sync,
+                reason = "WebGL2's queue stays on the one thread a page has"
+            )
+        )]
         let queue = Arc::new(queue);
         let config = configure_surface(&surface, &adapter, &device, width, height, transparent);
         let target_format = config
@@ -1246,6 +1305,8 @@ impl Engine {
                 self.relay.renderer_wake(),
             ),
         );
+        gpu.encoder
+            .set_device_lost_waker(self.relay.renderer_wake());
         // Evicted persistent textures come back to the logic thread on this
         // channel, to the views that owned them (RFC-0069 §10a).
         gpu.encoder
@@ -1409,6 +1470,16 @@ impl Engine {
     /// Pushes an input event into the engine's logic queue.
     pub fn push_input(&self, event: InputEvent) {
         self.relay.push_input(event);
+    }
+
+    /// Whether the graphics device is gone, after which nothing is drawn. The
+    /// frame waker is called when it goes. A host that wants the program back
+    /// starts another engine.
+    #[must_use]
+    pub fn is_device_lost(&self) -> bool {
+        self.render
+            .as_ref()
+            .is_some_and(|render| render.gpu.encoder.is_device_lost())
     }
 
     /// A handle any thread can use to report that an image file changed on
@@ -1881,6 +1952,25 @@ impl Engine {
         Ok(())
     }
 
+    /// The logic loop of `runtime`, for a host that turns it itself instead of
+    /// giving it a thread (RFC-0082 §1): a page, which has only one. Call
+    /// [`step`](crate::relay::LogicLoop::step) and then
+    /// [`render_latest`](Self::render_latest), for as long as the pace says
+    /// there is more; `wake` is called when a loop that came to rest has
+    /// something to do again. It may be called many times before the next
+    /// step, and from inside one.
+    ///
+    /// Use this **instead of**
+    /// [`start_logic_from_view`](Self::start_logic_from_view).
+    pub fn logic_loop<R: crate::LogicRuntime + ?Sized>(
+        &self,
+        runtime: Box<R>,
+        wake: crate::relay::FrameWaker,
+    ) -> crate::relay::LogicLoop<R> {
+        self.relay.set_logic_waker(wake);
+        crate::relay::LogicLoop::new(Arc::clone(&self.relay), runtime)
+    }
+
     /// Tells the logic thread whether an assistive technology is listening
     /// (RFC-0042). While one is, every published frame carries an
     /// accessibility tree; while none is, no tree is built and nothing extra
@@ -2041,6 +2131,24 @@ impl Engine {
     /// [`ByardError::RenderSurface`] if an id has no surface, and as
     /// [`render_latest`](Self::render_latest).
     pub fn render_surfaces(&mut self, ids: &[SurfaceId]) -> Result<(), ByardError> {
+        self.render_round(ids, |_| {})
+    }
+
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[doc(hidden)]
+    pub fn render_with_hook(
+        &mut self,
+        ids: &[SurfaceId],
+        hook: &mut dyn FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
+        self.render_round(ids, hook)
+    }
+
+    fn render_round(
+        &mut self,
+        ids: &[SurfaceId],
+        mut hook: impl FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
         let Some(r) = self.render.as_mut() else {
             return Ok(());
         };
@@ -2048,7 +2156,7 @@ impl Engine {
         self.presented.clear();
         let mut first_error = None;
         for &id in ids {
-            let result = self.render_one(id);
+            let result = self.render_one(id, &mut hook);
             if let Err(e) = result {
                 first_error.get_or_insert(e);
             }
@@ -2059,7 +2167,11 @@ impl Engine {
         first_error.map_or(Ok(()), Err)
     }
 
-    fn render_one(&mut self, id: SurfaceId) -> Result<(), ByardError> {
+    fn render_one(
+        &mut self,
+        id: SurfaceId,
+        hook: &mut impl FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
         let Self {
             render,
             relay,
@@ -2117,27 +2229,16 @@ impl Engine {
         // work it performs.
         let frame = {
             crate::profile_scope!("present.acquire");
-            match target.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    target.reconfigure(gpu.encoder.device());
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    return Err(ByardError::RenderSurface(
-                        "GPU validation error during surface texture acquire".to_string(),
-                    ));
-                }
+            match target.acquire(gpu.encoder.device(), relay)? {
+                Some(frame) => frame,
+                None => return Ok(()),
             }
         };
 
         upload_pending_images(gpu, relay, image_reload_rx);
 
         gpu.render_target(target.key, &frame.texture, &relay_frame)?;
+        hook(id);
         // *This* frame reached the GPU: its dirty bits have been acted on, so
         // the publish that replaces it need not carry them forward (RFC-0032
         // §R3 step 6). Named by version, because the logic thread has very

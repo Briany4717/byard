@@ -933,6 +933,30 @@ on mount => {
 }
 Text("{got}")
 
+//# case: an-arm-after-the-method-of-a-value-belongs-to-no-call
+//# fragment
+//# error: ArmWithoutController
+inject Http as http
+var text = ""
+on mount => {
+    http.get("https://example.com")
+        ok r => text = r.body.trim()
+        err e => text = e.message
+}
+Text(text)
+
+//# case: braces-around-an-arm-end-it
+//# fragment
+//# text: -
+inject Http as http
+var text = "-"
+on mount => {
+    http.get("https://example.com")
+        ok r => { text = r.body.trim() }
+        err e => text = e.message
+}
+Text(text)
+
 //# case: latest-call-cancels-previous
 //# fragment
 //# warning: UncheckableInject

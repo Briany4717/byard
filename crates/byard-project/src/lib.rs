@@ -9,12 +9,14 @@
 //! programs wearing one name.
 
 pub mod archive;
-pub mod check;
 pub mod controllers;
 pub mod deps;
+pub mod desktop;
 pub mod error;
+pub mod extension;
 pub mod live;
 pub mod manifest;
 pub mod solve;
 
+pub use byard_compiler::check;
 pub use error::{ProjectError, ResolveError};

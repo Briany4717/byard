@@ -29,7 +29,7 @@
 //! file's byte offset in the program-wide [`SourceMap`], so any diagnostic,
 //! parse-time or lower-time, can be located back to `file:line:col`.
 
-mod controller_calls;
+pub(crate) mod controller_calls;
 mod generics;
 mod persist;
 pub(crate) mod previews;
@@ -100,14 +100,40 @@ pub struct SourceFile {
 /// Controller descriptions supplied by a package, indexed by injection name.
 pub type Controllers = std::collections::BTreeMap<String, byard_core::bridge::contract::Interface>;
 
+/// An `inject` of a view, as [`PackageProvider::check_services`] is given it.
+#[derive(Clone, Copy, Debug)]
+pub struct Injected<'a> {
+    /// The package it is written in.
+    pub package: &'a str,
+    /// The name it asks for.
+    pub name: &'a str,
+    /// Where it is.
+    pub span: Span,
+}
+
+/// Serializes a resolved interface to its digest and descriptor file.
+pub type ContractWriter = fn(&byard_core::bridge::contract::Interface) -> (String, String);
+
 /// Supplies package sources to the resolver. Implemented by the CLI (manifest,
 /// lockfile, and cache) and the LSP; tests use an in-memory map. The resolver
 /// itself never touches the filesystem, acquisition policy lives one layer up
 /// (RFC-0008 Pillar C).
 pub trait PackageProvider {
+    /// The package format's writer for embedding descriptors in native views.
+    fn contract_writer(&self) -> Option<ContractWriter> {
+        None
+    }
+
     /// Reads this package's controller interfaces once per resolution.
     fn controllers(&mut self, _package: &str) -> Result<Controllers, String> {
         Ok(Controllers::new())
+    }
+
+    /// What is wrong with the desktop services of the program (RFC-0083 §3),
+    /// given every `inject` in it that names no context and no store. Asked
+    /// once per resolution, after the controllers of every package.
+    fn check_services(&mut self, _injected: &[Injected<'_>]) -> Vec<CompileError> {
+        Vec::new()
     }
 
     /// Views declared by the root manifest.
@@ -159,6 +185,7 @@ impl MapEntry {
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
     entries: Vec<MapEntry>,
+    pub(crate) contract_writer: Option<ContractWriter>,
     controllers: HashMap<Symbol, std::sync::Arc<Controllers>>,
 }
 
@@ -667,6 +694,7 @@ fn resolve_root(
     let mut stack = Vec::new();
     r.load_package(ROOT_PACKAGE, root_files, edition, &mut stack);
     r.rewrite_all();
+    r.map.contract_writer = r.provider.contract_writer();
     for package in &r.order {
         match r.provider.controllers(package) {
             Ok(table) if !table.is_empty() => {
@@ -720,6 +748,17 @@ fn resolve_root(
             }
         }
     }
+    let injected: Vec<Injected> = previews::injected(&views, &records)
+        .into_iter()
+        .filter_map(|(name, span)| {
+            Some(Injected {
+                package: &r.map.locate(span)?.0.package,
+                name: name.as_str(),
+                span,
+            })
+        })
+        .collect();
+    r.errors.extend(r.provider.check_services(&injected));
     // What an `answer` may name, from the views as they were written.
     let controllers = previews::controllers(&views, &records);
     // From here on the carriers of the previews go through every pass with
@@ -747,6 +786,11 @@ fn resolve_root(
     let records = std::sync::Arc::new(records);
     let consts = std::sync::Arc::new(consts);
     let enums = std::sync::Arc::new(enums);
+    for file in r.map.entries() {
+        if let Some(table) = r.map.controllers.get(&Symbol::intern(&file.package)) {
+            r.editions.describe(file.base, std::sync::Arc::clone(table));
+        }
+    }
     let editions = std::sync::Arc::new(std::mem::take(&mut r.editions));
     for view in &mut views {
         view.editions = std::sync::Arc::clone(&editions);

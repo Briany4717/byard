@@ -17,6 +17,8 @@ NotAStream
 PackageCycle
 PrivateName
 ReservedControllerName
+ServiceNameTaken
+ServiceNotDeclared
 ShapeMismatch
 StreamNeedsEach
 SvgTooComplexForMssdf

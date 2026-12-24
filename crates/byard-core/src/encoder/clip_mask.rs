@@ -328,14 +328,15 @@ impl ClipMaskAtlas {
         // the pass is one binding and N draws rather than N of each.
         let mut vertices: Vec<super::canvas_fill::FillVertex> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
-        let mut ranges: Vec<(u32, u32, i32)> = Vec::new();
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
         for m in masks {
-            let base_vertex = i32::try_from(vertices.len()).unwrap_or(0);
+            // Added to each index here, since WebGL2 cannot do it in a draw.
+            let base = u32::try_from(vertices.len()).unwrap_or(0);
             let first_index = u32::try_from(indices.len()).unwrap_or(0);
             vertices.extend_from_slice(&m.mesh.vertices);
-            indices.extend_from_slice(&m.mesh.indices);
+            indices.extend(m.mesh.indices.iter().map(|index| index + base));
             let count = u32::try_from(m.mesh.indices.len()).unwrap_or(0);
-            ranges.push((first_index, count, base_vertex));
+            ranges.push((first_index, count));
         }
         if indices.is_empty() {
             return reallocated;
@@ -403,9 +404,9 @@ impl ClipMaskAtlas {
             #[allow(clippy::cast_possible_truncation)]
             let offset = UNIFORM_STRIDE as u32 * u32::try_from(i).unwrap_or(0);
             pass.set_bind_group(0, Some(bind_group), &[offset]);
-            let (first, count, base) = ranges[i];
+            let (first, count) = ranges[i];
             if count > 0 {
-                pass.draw_indexed(first..first + count, base, 0..1);
+                pass.draw_indexed(first..first + count, 0, 0..1);
             }
         }
         drop(pass);

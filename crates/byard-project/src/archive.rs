@@ -68,12 +68,42 @@ fn write(
 /// Unpacks an archive written by [`pack`] into `dest`, returning the paths
 /// it wrote.
 pub fn unpack(archive: &[u8], dest: &Path) -> Result<Vec<String>, ProjectError> {
+    let mut written = Vec::new();
+    each_file(archive, |path, bytes| {
+        let out = dest.join(&path);
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| ProjectError::io(parent, e))?;
+        }
+        std::fs::write(&out, bytes).map_err(|e| ProjectError::io(&out, e))?;
+        written.push(path);
+        Ok(())
+    })?;
+    Ok(written)
+}
+
+/// The files of an archive, each with its path, without writing any.
+///
+/// # Errors
+///
+/// As [`unpack`], for bytes that are no archive or hold what one may not.
+pub fn files(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, ProjectError> {
+    let mut files = Vec::new();
+    each_file(archive, |path, bytes| {
+        files.push((path, bytes.to_vec()));
+        Ok(())
+    })?;
+    Ok(files)
+}
+
+fn each_file(
+    archive: &[u8],
+    mut found: impl FnMut(String, &[u8]) -> Result<(), ProjectError>,
+) -> Result<(), ProjectError> {
     let mut tar = Vec::new();
     flate2::read::GzDecoder::new(archive)
         .read_to_end(&mut tar)
         .map_err(|e| ProjectError::archive("", format!("not a package archive: {e}")))?;
 
-    let mut written = Vec::new();
     let mut at = 0;
     while at + BLOCK <= tar.len() {
         let h = &tar[at..at + BLOCK];
@@ -107,15 +137,10 @@ pub fn unpack(archive: &[u8], dest: &Path) -> Result<Vec<String>, ProjectError> 
         let bytes = tar.get(start..end).ok_or_else(|| {
             ProjectError::archive(&path, format!("`{path}`: archive is truncated"))
         })?;
-        let out = dest.join(&path);
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| ProjectError::io(parent, e))?;
-        }
-        std::fs::write(&out, bytes).map_err(|e| ProjectError::io(&out, e))?;
-        written.push(path);
+        found(path, bytes)?;
         at = start + size.div_ceil(BLOCK) * BLOCK;
     }
-    Ok(written)
+    Ok(())
 }
 
 /// One ustar header for a regular file.
@@ -188,6 +213,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn an_archive_is_read_without_writing_it() {
+        let held = vec![("a/b.js".to_string(), b"b".to_vec()), ("c".into(), vec![])];
+        assert_eq!(files(&pack(&held).unwrap()).unwrap(), held);
+        assert!(files(b"no archive").is_err());
     }
 
     #[test]

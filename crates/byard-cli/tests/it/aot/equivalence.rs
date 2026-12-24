@@ -144,6 +144,8 @@ fn documented(out: &mut Vec<Entry>) {
 fn fixtures(out: &mut Vec<Entry>) {
     let mut files = Vec::new();
     files_under(&suite_dir(), "byd", &mut files);
+    // Descriptor projects have their own scripted hosts below.
+    files.retain(|p| !p.with_file_name("byard.toml").is_file());
     for path in files {
         let text = fs::read_to_string(&path).unwrap();
         let name = from_root(&path);
@@ -238,6 +240,7 @@ fn stale(committed: &str, now: &str) -> Vec<String> {
 
 #[test]
 fn native_byld_matches_the_interpreter_or_refuses() {
+    byard_desktop::link();
     let mut entries = Vec::new();
     let root = guide::repo_root();
     examples_under(&root.join("examples"), &mut entries);
@@ -284,4 +287,186 @@ fn native_byld_matches_the_interpreter_or_refuses() {
         from_root(&path),
         stale.join("\n")
     );
+}
+
+fn compare_replies(name: &str, script: &str) {
+    use byard_compiler::interp::eval::Interpreter;
+    use byard_core::frame::RenderFrame;
+    let dir = suite_dir().join(name);
+    let mut manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
+    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program).unwrap();
+    let mut interp = Interpreter::new();
+    interp.load_views(&program.views);
+    let preview = &program.previews[0];
+    interp.use_preview(preview);
+    let tree = interp.lower_view(&preview.root, &["Main"]);
+    let mut expected = String::new();
+    for ms in [0, 100, 200] {
+        interp.set_now_ms(ms);
+        interp.tick();
+        let mut frame = RenderFrame::new();
+        interp.render(&tree, &mut frame, 400., 400.);
+        for label in frame.texts() {
+            writeln!(expected, "{}", label.text).unwrap();
+        }
+    }
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let project = super::Project::new(name);
+    fs::write(project.0.join("byard.toml"), "").unwrap();
+    fs::write(project.0.join("main.byd"), "").unwrap();
+    let host = [
+        r#"
+#[allow(dead_code)]
+mod native;
+use native::*;
+fn show(view: &View) {
+    view.visit(|node| if let Node::Text { label, .. } | Node::Button { label, .. } = node {println!("{label}")});
+}
+fn main() {
+"#,
+        script,
+        "}",
+    ]
+    .concat();
+    let actual = project.printed(module.as_bytes(), &host, "2027");
+    assert_eq!(actual, expected);
+    manifest.edition = byard_compiler::edition::Edition::E2026;
+    let (old, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    assert!(
+        byard_compiler::aot::emit_rust(&old)
+            .unwrap_err()
+            .contains("error[aot]: native controller calls require edition 2027")
+    );
+}
+
+#[test]
+fn replies_settle_once_and_a_retired_scope_ignores_late_answers() {
+    compare_replies(
+        "replies",
+        r#"
+    let mut view = View::default();
+    assert_eq!(CONTRACTS[0].name, "Feed");
+    assert!(CONTRACTS[0].text.contains(CONTRACTS[0].digest));
+    let orders = view.take_orders();
+    assert!(matches!(orders.as_slice(), [
+        Order::Start{id:1, call:Call::M0{}},
+        Order::Start{id:2, call:Call::M1{p0:0}},
+        Order::Start{id:3, call:Call::M1{p0:1}},
+        Order::Start{id:4, call:Call::M1{p0:2}},
+        Order::Start{id:5, call:Call::M1{p0:3}},
+        Order::Start{id:6, call:Call::M2{}},
+    ]));
+    show(&view);
+    view.advance(100);
+    let failed = || Answer::Failed(Failure {kind:"failed".into(), message:"offline".into()});
+    assert!(view.answer(vec![(1, Answer::M0(Step::Item(3))), (2, failed()),
+        (3, Answer::M1(Ok(1))), (4, Answer::M1(Ok(2)))]).unwrap().changed);
+    assert!(matches!(view.take_orders().as_slice(), [Order::Cancel{id:5}]));
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(5, Answer::M1(Ok(4)))]).is_none());
+    assert!(view.answer(vec![(1, Answer::M0(Step::Item(4)))]).unwrap().changed);
+    show(&view);
+    assert!(!view.answer(vec![(1, Answer::M0(Step::Item(42))), (1, Answer::M0(Step::Item(0)))]).unwrap().changed);
+    assert!(view.answer(vec![(1, Answer::M0(Step::Done))]).unwrap().changed);
+    assert!(view.answer(vec![(6,failed())]).unwrap().unhandled.is_some());
+    for _ in 0..2 {assert!(!view.tap(0).unwrap().changed);}
+    assert!(matches!(view.take_orders().as_slice(),[
+        Order::Start{id:7,call:Call::M1{p0:9}},
+        Order::Cancel{id:7},
+        Order::Start{id:8,call:Call::M1{p0:9}}
+    ]));
+    assert!(view.answer(vec![(7,Answer::M1(Ok(30)))]).is_none());
+    let update=view.answer(vec![(8,Answer::M1(Ok(i64::MAX)))]).unwrap();
+    assert!(update.changed && update.overflow.is_some());
+"#,
+    );
+}
+
+#[test]
+fn record_list_reply_keeps_action_locals_and_retires_a_complete_call_without_cancel() {
+    compare_replies(
+        "records_reply",
+        r#"
+    let mut view = View::default();
+    assert!(matches!(view.take_orders().as_slice(), [
+        Order::Start{id:1,call:Call::M0{}}, Order::Start{id:2,call:Call::M1{}}
+    ]));
+    show(&view);
+    view.advance(100);
+    let item=Payload0{f0:"bolt".into(),f1:2};
+    assert!(view.answer(vec![(1, Answer::M0(Ok(vec![item])))]).unwrap().changed);
+    assert!(view.take_orders().is_empty());
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(2,Answer::M1(Ok(9)))]).is_none());
+    show(&view);
+"#,
+    );
+}
+
+#[test]
+fn a_typed_failure_can_leave_a_route_and_cancel_the_other_call() {
+    compare_replies(
+        "route_reply",
+        r#"
+    let mut view=View::default();
+    assert!(matches!(view.take_orders().as_slice(), [
+        Order::Start{id:1,call:Call::M0{}},Order::Start{id:2,call:Call::M1{}}
+    ]));
+    show(&view);
+    view.advance(100);
+    let error=Error0{kind:"short".into(),message:"short".into(),f0:Some(3)};
+    assert!(view.answer(vec![(1,Answer::M0(Err(error)))]).unwrap().changed);
+    assert!(matches!(view.take_orders().as_slice(),[Order::Cancel{id:2}]));
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(2,Answer::M1(Ok(10)))]).is_none());
+    show(&view);
+"#,
+    );
+}
+
+#[test]
+fn a_checked_reply_runs_the_error_arm_on_the_first_wrong_field() {
+    compare_replies(
+        "data_reply",
+        r#"
+    let mut view=View::default();
+    assert!(matches!(view.take_orders().as_slice(), [
+        Order::Start{id:1,call:Call::M0{p0:1}},Order::Start{id:2,call:Call::M0{p0:2}}
+    ]));
+    show(&view);
+    let reply=|v|Answer::M0(Ok(Data::Record(vec![("count".into(),v)])));
+    view.advance(100);
+    assert!(view.answer(vec![(1,reply(Data::Int(3)))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(2,reply(Data::Str("three".into())))]).unwrap().changed);
+    show(&view);
+"#,
+    );
+}
+
+#[test]
+fn keyed_rows_cancel_only_the_removed_subscription() {
+    let dir = suite_dir().join("row_reply");
+    let manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
+    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program).unwrap();
+    super::Project::new("row_reply").run(module.as_bytes(),r#"
+pub mod native;
+use native::*;
+fn main(){
+ let mut v=View::default();
+ let mut ids=Vec::new();
+ v.visit(|node| if let Node::Button{action,..}=node {ids.push(action)});
+ v.tap(ids[1]);v.tap(ids[2]);v.tap(ids[0]);
+ assert!(matches!(v.take_orders().as_slice(),[Order::Start{id:1,call:Call::M0{p0:1}},Order::Start{id:2,call:Call::M0{p0:2}},Order::Cancel{id:1}]));
+ assert!(v.answer(vec![(1, Answer::M0(Ok(20)))]).is_none());
+ assert!(v.answer(vec![(2, Answer::M0(Ok(2)))]).unwrap().changed);
+ v.visit(|node| if let Node::Text{label,..}=node {assert_eq!(format!("{label}"),"5")});
+}
+"#);
 }

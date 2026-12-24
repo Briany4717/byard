@@ -11,10 +11,10 @@
     allow(unsafe_code)
 )]
 
+use crate::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle, Thread};
-use std::time::{Duration, Instant};
 
 /// Settle delay before running `trim_os_heap()` so concurrent render and logic
 /// pressure handlers both finish dropping their caches first.

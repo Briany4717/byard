@@ -518,6 +518,7 @@ const STOCK_METHODS: &[byard_core::bridge::contract::MethodRef] = &[
             name: "query",
             ty: byard_core::bridge::contract::TypeRef::Str,
         }],
+        secret: &[],
         answer: byard_core::bridge::contract::AnswerRef::Once(
             byard_core::bridge::contract::TypeRef::List(&STOCK_ITEM_TY),
         ),
@@ -540,6 +541,7 @@ const STOCK_METHODS: &[byard_core::bridge::contract::MethodRef] = &[
                 },
             },
         ],
+        secret: &[],
         answer: byard_core::bridge::contract::AnswerRef::Once(
             byard_core::bridge::contract::TypeRef::Int {
                 min: i64::MIN,
@@ -553,6 +555,7 @@ const STOCK_METHODS: &[byard_core::bridge::contract::MethodRef] = &[
         name: "lowStock",
         doc: "How many parts are below their minimum, now and whenever it changes.",
         params: &[],
+        secret: &[],
         answer: byard_core::bridge::contract::AnswerRef::Each(
             byard_core::bridge::contract::TypeRef::Int {
                 min: i64::MIN,
@@ -778,4 +781,49 @@ fn packages_read_their_own_stock_once() {
         program.source_map.locate(error.span()).unwrap().0.package,
         "kit"
     );
+}
+
+#[test]
+fn secret_parameter_round_trips_and_changes_digest() {
+    let source = r#"{
+  "format": [1, 0],
+  "name": "Auth",
+  "version": 1,
+  "needs": [],
+  "types": {},
+  "methods": {
+    "login": {
+      "params": [
+        { "name": "user", "type": "Str" },
+        { "name": "password", "type": "Str", "secret": true }
+      ],
+      "ok": null
+    }
+  }
+}"#;
+    let auth = parsed(source);
+    assert!(!auth.methods[0].is_secret(0));
+    assert!(auth.methods[0].is_secret(1));
+
+    let written = text(&auth);
+    assert!(written.contains("\"secret\": true"), "{written}");
+    assert!(!written.contains("\"secret\": false"), "{written}");
+    let again = parsed(&written);
+    assert_eq!(again, auth);
+    assert!(again.methods[0].is_secret(1));
+    assert_eq!(text(&again), written);
+
+    let plain_source = source.replace(", \"secret\": true", "");
+    let plain = parsed(&plain_source);
+    assert!(!plain.methods[0].is_secret(1));
+    assert_ne!(digest(&auth), digest(&plain));
+
+    let false_source = source.replace("\"secret\": true", "\"secret\": false");
+    let explicit_false = parsed(&false_source);
+    assert!(!explicit_false.methods[0].is_secret(1));
+    assert_eq!(digest(&explicit_false), digest(&plain));
+    assert!(!text(&explicit_false).contains("\"secret\""));
+
+    let (message, _) = told(&source.replace("\"secret\": true", "\"secret\": \"yes\""));
+    assert_eq!(message, "`secret` of `password` is a truth value");
 }

@@ -23,12 +23,15 @@
 //! ```
 
 pub mod app;
+mod command;
 mod controllers;
+mod extensions;
 pub mod host;
 #[cfg(feature = "inspect")]
 mod inspect;
 mod report;
 mod shot;
+mod system;
 pub use shot::Shot;
 
 pub use app::App;
@@ -57,6 +60,9 @@ pub use report::{ByardErrorExt, CompileReport, Fault};
 /// What a project failure holds (RFC-0043): [`ByardErrorExt::as_project`]
 /// gives one back from a [`ByardError::Project`].
 pub use byard_project::{ProjectError, ResolveError};
+
+/// What [`App::with`] takes, and what it is given of the app it extends.
+pub use byard_project::extension::{Extension, Setup};
 
 /// What a [`ByardError::Project`] holds when [`Shot::preview`] names no
 /// preview of the app (RFC-0077 §7): the address, and the closest ones.
@@ -137,3 +143,6 @@ pub use byard_compiler::code;
 /// bytes into RGBA8 on Byard's decode threads, off the IO pool, in a pooled
 /// buffer that a view can hand straight to `write_layer`.
 pub use byard_core::imaging as image;
+
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use byard_platform::wayland;

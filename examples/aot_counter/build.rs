@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=byard.toml");
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=controllers");
     let manifest = byard_project::manifest::Manifest::discover(Some(Path::new("byard.toml")))?;
     let (program, _) = byard_project::deps::resolve_project(&manifest)?;
     let source = byard_compiler::aot::emit_window(&program)?;

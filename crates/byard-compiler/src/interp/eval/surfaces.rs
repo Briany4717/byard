@@ -794,12 +794,8 @@ impl Interpreter {
                 }
                 // The system's appearance is the program's, not a surface's.
                 CoreKind::SystemScheme => {
-                    if let (true, Some(InputPayload::Bool(dark))) =
-                        (self.theme.follows_system, ev.payload.as_ref())
-                    {
-                        if self.theme_is_dark() != *dark {
-                            self.set_theme_dark(*dark);
-                        }
+                    if let Some(InputPayload::Bool(dark)) = ev.payload {
+                        self.set_system_dark(dark);
                     }
                 }
                 CoreKind::CloseRequest => self.close_requested(ev.surface),
@@ -945,6 +941,9 @@ impl Interpreter {
         // RFC-0077 §3: a tool that just attached is sent the whole tree, so
         // the windows are drawn once though nothing in them changed.
         self.wake_state.pending_frame |= self.inspect_newly_watched();
+        // An icon whose field is ready replaces the blank every window that
+        // shows it has drawn so far, and no signal says which ones those are.
+        self.wake_state.pending_frame |= self.vector_jit.has_arrivals();
         self.wake_state.last_tick_woken = false;
         if self.surfaces_are_idle() {
             self.wake_state.pending_view = false;

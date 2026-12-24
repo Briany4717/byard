@@ -384,6 +384,20 @@ impl Interpreter {
             return;
         }
         let name = self.controller_name(call.controller).to_owned();
+        let method_ref = self
+            .bridge
+            .dispatcher
+            .as_ref()
+            .and_then(|d| d.registry().get(call.controller))
+            .and_then(|c| c.descriptor())
+            .and_then(|d| d.methods.iter().find(|m| m.name == call.method));
+        let args = call
+            .args
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !method_ref.is_some_and(|m| m.is_secret(*i)))
+            .map(|(_, arg)| Shown::from_host(arg))
+            .collect();
         let span = self.inspect.enabled.then(|| self.inspect.locate(call.span));
         let (method, continuation, inst) = (call.method, call.continuation, call.inst);
         let Some(log) = self.inspect.state.calls.as_mut() else {
@@ -413,7 +427,7 @@ impl Interpreter {
             at_us: micros(log.started_ns, byard_core::telemetry::now_ns()),
             ran: None,
             phase: CallPhase::Dispatched {
-                args: call.args.iter().map(Shown::from_host).collect(),
+                args,
                 answered: continuation != 0,
                 stream: call.stream,
             },
@@ -597,5 +611,94 @@ mod tests {
     fn a_page_ends_on_a_character() {
         assert_eq!(floor_boundary("añb", 2), 1);
         assert_eq!(floor_boundary("añb", 10), 4);
+    }
+
+    #[test]
+    fn secret_arguments_are_omitted_from_dispatch_log() {
+        use std::sync::Arc;
+
+        use byard_core::bridge::contract::{AnswerRef, Descriptor, FieldRef, MethodRef, TypeRef};
+        use byard_core::bridge::{BoxFuture, Controller, ControllerRegistry, Dispatcher};
+        use byard_core::inspect::InspectChannel;
+        use byard_core::relay::Relay;
+
+        static AUTH_DESC: Descriptor = Descriptor {
+            name: "Auth",
+            version: 1,
+            needs: &[],
+            methods: &[MethodRef {
+                name: "login",
+                doc: "",
+                params: &[
+                    FieldRef {
+                        name: "user",
+                        ty: TypeRef::Str,
+                    },
+                    FieldRef {
+                        name: "password",
+                        ty: TypeRef::Str,
+                    },
+                ],
+                secret: &[1],
+                answer: AnswerRef::Once(TypeRef::Bool),
+                err: None,
+                mode: None,
+            }],
+        };
+
+        struct Auth;
+        impl Controller for Auth {
+            fn descriptor(&self) -> Option<&'static Descriptor> {
+                Some(&AUTH_DESC)
+            }
+
+            fn type_name(&self) -> &'static str {
+                "Auth"
+            }
+
+            fn invoke(
+                &self,
+                _method: &str,
+                _args: Vec<HostValue>,
+            ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+                Box::pin(async { Ok(HostValue::Bool(true)) })
+            }
+        }
+
+        let relay = Relay::new().unwrap_or_else(|e| panic!("relay: {e}"));
+        let mut registry = ControllerRegistry::new();
+        let controller = registry.insert(Arc::new(Auth));
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let channel = Arc::new(InspectChannel::detached());
+        let mut interp = Interpreter::new();
+        interp.set_dispatcher(dispatcher);
+        interp.enable_inspect(Arc::clone(&channel));
+        interp.inspect.state.take(Request::Calls(true));
+
+        let args = [
+            HostValue::Str("alice".to_owned()),
+            HostValue::Str("s3cr3t".to_owned()),
+        ];
+        interp.inspect_log_dispatch(&DispatchedCall {
+            controller,
+            method: "login",
+            args: &args,
+            continuation: 1,
+            stream: false,
+            inst: 0,
+            span: Span::new(0, 0),
+        });
+
+        let Some(Answer::Call(event)) = channel.take_answer() else {
+            panic!("expected Answer::Call");
+        };
+        assert_eq!(
+            event.phase,
+            CallPhase::Dispatched {
+                args: vec![Shown::text("alice")],
+                answered: true,
+                stream: false,
+            }
+        );
     }
 }

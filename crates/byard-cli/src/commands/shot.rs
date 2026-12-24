@@ -525,6 +525,8 @@ pub struct ShotArgs<'a> {
     /// Which screen's instance of a surface made per screen `surface` names, or,
     /// without `surface`, the one screen to draw.
     pub screen: Option<&'a str>,
+    /// The desktop it is drawn in (RFC-0083 §15).
+    pub desktop: Option<&'a str>,
 }
 
 /// The size a shot is drawn at when neither `--size` nor a preview says one:
@@ -565,10 +567,10 @@ impl Project {
             style::err(&format!(
                 "{n} error{}; {} (`byard check` rejects this program)",
                 if n == 1 { "" } else { "s" },
-                if what == "render" {
-                    "no picture drawn"
-                } else {
-                    "no test run"
+                match what {
+                    "render" => "no picture drawn",
+                    "build" => "nothing built",
+                    _ => "no test run",
                 }
             ));
             return Err(String::new());
@@ -583,6 +585,17 @@ impl Project {
         })
     }
 
+    /// The manifest, the program, and what the check said of it.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Manifest,
+        byard_compiler::resolve::ResolvedProgram,
+        Vec<byard_compiler::CompileError>,
+    ) {
+        (self.manifest, self.program, self.warned)
+    }
+
     /// Whether loading the project already told what `fault` tells, at the
     /// same place: a divisor written as zero is a warning before it is ever
     /// divided by, and once is enough.
@@ -595,6 +608,11 @@ impl Project {
     /// The directory of the project, where `tests/` is.
     pub fn root(&self) -> &Path {
         &self.manifest.project_root
+    }
+
+    /// The desktop `name` for this project, by its path from `from`.
+    pub fn desktop(&self, name: &str, from: &Path) -> Result<byard_desktop::Scene, String> {
+        byard_desktop::Scene::of_project(name, from, self.root())
     }
 
     /// The files the program's spans point into, to show where something
@@ -754,6 +772,9 @@ pub struct SceneOptions<'a> {
     /// The preview whose root is drawn, so its `answer` clauses stand in for
     /// the controllers (RFC-0077 §7). `None` for a view.
     pub preview: Option<&'a Preview>,
+    /// What answers for the desktop's services (RFC-0083 §15). Without it they
+    /// say nothing.
+    pub desktop: Option<byard_desktop::Scene>,
 }
 
 /// How long a frame waits for work on another thread before it draws
@@ -802,6 +823,9 @@ impl Scene {
             interp.set_theme_dark(dark);
         }
         interp.load_views(&project.program.views);
+        if let Some(desktop) = &options.desktop {
+            interp.use_stand_in(desktop.stand_in());
+        }
         // A preview answers its own calls, before any `inject` is lowered.
         if let Some(preview) = options.preview {
             interp.use_preview(preview);
@@ -856,6 +880,12 @@ impl Scene {
         };
         scene.frame_with(&[]);
         Ok(scene)
+    }
+
+    /// Has the program hear what its desktop says that is new, on the next
+    /// frame.
+    pub fn hear_desktop(&mut self) {
+        self.interp.hear_stand_in();
     }
 
     /// The calls a preview did not answer, so did not run (RFC-0077 §7).
@@ -1635,6 +1665,10 @@ fn start(
             screens: args.screens.map(<[ScreenInfo]>::to_vec),
             dialog_answers: None,
             preview,
+            desktop: args
+                .desktop
+                .map(|name| project.desktop(name, Path::new("")))
+                .transpose()?,
         },
     )
     .map_err(|e| format!("--{e}"))?;
@@ -1827,6 +1861,7 @@ impl Gpu {
             ph,
             scale,
         );
+        pollster::block_on(enc.prepare_pictures(frame.textures()));
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("byard shot target"),
             size: wgpu::Extent3d {

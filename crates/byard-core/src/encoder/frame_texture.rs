@@ -221,7 +221,7 @@ impl EncoderSubsystem {
 fn refused_format(format: wgpu::TextureFormat) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!(
+        crate::tell!(
             "  a native view asked to draw a frame into a texture, which this surface \
              cannot do: its format, {format:?}, is not one a texture is kept in."
         );

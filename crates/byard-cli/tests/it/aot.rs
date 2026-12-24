@@ -56,7 +56,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,8);
+    assert_eq!(native::SCHEMA,9);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -530,7 +530,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -946,7 +946,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1411,7 +1411,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1602,7 +1602,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1817,7 +1817,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1923,7 +1923,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -2082,7 +2082,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2618,7 +2618,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -2733,15 +2733,72 @@ fn main() {
 }
 
 #[test]
+fn a_change_handler_writes_only_what_it_names_from_2027() {
+    let source = r#"View Main() {
+    var heard = 0.0
+    var level = 0.2
+    var flag = false
+    Column {
+        Slider #[value: level, change(v) => heard = v, width: 100]
+        Toggle #[value: flag, change(v) => flag = v]
+        Text("{level} {heard} {flag}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Input, Node, View};
+fn show(view: &View) {
+    view.visit(|node| if let Node::Text { label, .. } = node { println!("{label}"); });
+}
+fn main() {
+    let mut view = View::default();
+    show(&view);
+    view.input(Input::Slide { control: 0, value: 0.6 }).unwrap();
+    show(&view);
+    view.input(Input::Toggle { control: 1 }).unwrap();
+    show(&view);
+}
+"#;
+    let steps = [
+        TestInput::Slide {
+            slider: 0,
+            ratio: 0.6,
+        },
+        TestInput::Toggle { idx: 0 },
+    ];
+    parity_inputs("external-control", source, host, &steps);
+
+    let expression = source.replace("value: level,", "value: level + 0.0,");
+    let project = Project::new("external-expression");
+    let old = project.emit("2026", &expression);
+    assert!(!old.status.success());
+    let refused = String::from_utf8_lossy(&old.stderr);
+    assert!(
+        refused.contains("bind target must be writable"),
+        "{refused}"
+    );
+    let new = project.emit("2027", &expression);
+    assert!(
+        new.status.success(),
+        "{}",
+        String::from_utf8_lossy(&new.stderr)
+    );
+    let expected = interpreted_inputs(&project, &steps);
+    assert_eq!(project.printed(&new.stdout, host, "2027"), expected);
+}
+
+#[test]
 fn slider_clamps_and_steps_matching_the_interpreter() {
     let source = r#"
 View Main() {
     var stepped = 0.0
     var smooth = 0.0
+    var heard = 0.0
     Column {
-        Slider #[bind: stepped, min: 0.0, max: 1.0, step: 0.1, width: 100]
+        Slider #[bind: stepped, change(v) => heard = v, min: 0.0, max: 1.0, step: 0.1, width: 100]
         Slider #[bind: smooth, min: 0.0, max: 1.0, width: 100]
-        Text("{stepped} {smooth}")
+        Text("{stepped} {smooth} {heard}")
     }
 }
 "#;
@@ -3090,7 +3147,7 @@ fn buttons(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     let mut view = {init};
     let _ = collect(&view);
     {script}
@@ -4041,7 +4098,7 @@ fn toggles(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 8);
+    assert_eq!(native::SCHEMA, 9);
     let mut view = View::default();
     collect(&view);
     {script}

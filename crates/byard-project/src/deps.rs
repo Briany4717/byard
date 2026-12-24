@@ -15,6 +15,7 @@ use crate::error::{ProjectError, ResolveError};
 use crate::manifest::RegistryLocation;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Lowercase hex encoding of `bytes` (avoids a `format!`-per-byte allocation).
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
@@ -24,8 +25,9 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     })
 }
 
+use byard_compiler::CompileError;
 use byard_compiler::edition::Edition;
-use byard_compiler::resolve::{PackageProvider, ROOT_PACKAGE, SourceFile};
+use byard_compiler::resolve::{Injected, PackageProvider, ROOT_PACKAGE, SourceFile};
 use sha2::{Digest, Sha256};
 
 use crate::manifest::{DepSource, Dependency, GitRef, Manifest, parse_dependencies, parse_edition};
@@ -913,6 +915,47 @@ fn http_get(url: &str) -> Result<Vec<u8>, ProjectError> {
     read_capped(response, MAX_DOWNLOAD).map_err(|e| fail(format!("GET {url}: {e}")))
 }
 
+/// The bytes at `url` whose [`sha256_tag`] is `tag`, from the cache's file
+/// `name` when it has them. What arrives is checked before it is kept, and
+/// what was kept before it is used, so a file that changed is fetched again.
+///
+/// # Errors
+///
+/// When the bytes cannot be fetched or are not the ones `tag` names.
+pub fn fetch_pinned(url: &str, name: &str, tag: &str) -> Result<Vec<u8>, ProjectError> {
+    pinned(&cache_dir().join(name), url, tag, || http_get(url))
+}
+
+fn pinned(
+    kept: &Path,
+    url: &str,
+    tag: &str,
+    fetch: impl FnOnce() -> Result<Vec<u8>, ProjectError>,
+) -> Result<Vec<u8>, ProjectError> {
+    if let Ok(bytes) = std::fs::read(kept)
+        && sha256_tag(&bytes) == tag
+    {
+        return Ok(bytes);
+    }
+    let bytes = fetch()?;
+    let found = sha256_tag(&bytes);
+    if found != tag {
+        return Err(ProjectError::fetch(
+            None,
+            url,
+            format!("GET {url}: not the file expected\nexpected: {tag}\nfound:    {found}"),
+        ));
+    }
+    // Beside it and renamed, so nobody reads half a file.
+    let partial = kept.with_extension(format!("{}.partial", std::process::id()));
+    if let Some(dir) = kept.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| ProjectError::io(dir, e))?;
+    }
+    std::fs::write(&partial, &bytes).map_err(|e| ProjectError::io(&partial, e))?;
+    std::fs::rename(&partial, kept).map_err(|e| ProjectError::io(kept, e))?;
+    Ok(bytes)
+}
+
 /// The most `byard get` reads from one registry response. An index or a
 /// package archive is kilobytes to a few megabytes; a server that sends more
 /// is broken or hostile, and is stopped before it fills memory.
@@ -1156,6 +1199,12 @@ pub struct FsProvider {
     project_deps: Vec<Dependency>,
     /// The lockfile, when present, used to verify fetched content (D-I).
     lock: Option<Lockfile>,
+    /// The project's desktop services (RFC-0083 §3).
+    desktop: Option<Arc<crate::desktop::DesktopConfig>>,
+    /// Whether the project may have controllers no file describes.
+    has_rust: bool,
+    /// What each package may inject, in the resolution that is under way.
+    grants: crate::desktop::Grants,
 }
 
 impl FsProvider {
@@ -1170,6 +1219,13 @@ impl FsProvider {
             broken_controller: None,
             project_deps: manifest.dependencies.clone(),
             lock,
+            desktop: manifest.desktop.as_ref().map(Arc::clone),
+            has_rust: manifest.single_file
+                || manifest
+                    .project_root
+                    .ancestors()
+                    .any(|dir| dir.join("Cargo.toml").exists()),
+            grants: crate::desktop::Grants::default(),
         }
     }
 
@@ -1226,6 +1282,15 @@ impl FsProvider {
 }
 
 impl PackageProvider for FsProvider {
+    fn contract_writer(&self) -> Option<byard_compiler::resolve::ContractWriter> {
+        Some(|api| {
+            (
+                crate::controllers::digest(api),
+                crate::controllers::text(api),
+            )
+        })
+    }
+
     fn controllers(
         &mut self,
         package: &str,
@@ -1237,11 +1302,22 @@ impl PackageProvider for FsProvider {
                 .get(package)
                 .ok_or_else(|| format!("missing package {package}"))?
         };
-        crate::controllers::load(root).map_err(|error| {
+        let mut described = crate::controllers::load(root).map_err(|error| {
             let message = error.to_string();
             self.broken_controller.get_or_insert(error);
             message
-        })
+        })?;
+        if let Some(linked) = crate::desktop::linking() {
+            (linked.describe)(self, package, &mut described);
+        }
+        Ok(described)
+    }
+
+    fn check_services(&mut self, injected: &[Injected<'_>]) -> Vec<CompileError> {
+        match crate::desktop::linking() {
+            Some(linked) => (linked.check)(self, injected),
+            None => crate::desktop::check_unlinked(self.desktop.as_deref()),
+        }
     }
 
     fn declarations(&self) -> &[crate::manifest::ViewDeclaration] {
@@ -1261,6 +1337,59 @@ impl PackageProvider for FsProvider {
 }
 
 impl FsProvider {
+    /// Adds to `described`, the controllers `package` has of its own, the
+    /// services it was given. The project is asked about before its packages.
+    pub(crate) fn describe_services(
+        &mut self,
+        package: &str,
+        described: &mut byard_compiler::resolve::Controllers,
+    ) {
+        if package == ROOT_PACKAGE {
+            self.grants = self.grant();
+        }
+        self.grants.describe(package, described);
+    }
+
+    /// What is wrong with the services the manifests name and the views inject,
+    /// in a program that links some.
+    pub(crate) fn check_linked_services(&self, injected: &[Injected<'_>]) -> Vec<CompileError> {
+        let is_service = |inject: &Injected<'_>| crate::desktop::service(inject.name).is_some();
+        if !self.names_services() && !injected.iter().any(is_service) {
+            return Vec::new();
+        }
+        let lines = self.lines();
+        let project = crate::desktop::Project {
+            desktop: self.desktop.as_deref(),
+            has_rust: self.has_rust,
+            grants: &self.grants,
+            lines: &lines,
+        };
+        project.check(injected)
+    }
+
+    /// Whether a manifest of the project says anything about a service.
+    fn names_services(&self) -> bool {
+        self.desktop.is_some() || self.project_deps.iter().any(|dep| !dep.services.is_empty())
+    }
+
+    /// What each package may inject.
+    fn grant(&self) -> crate::desktop::Grants {
+        match &self.desktop {
+            Some(desktop) => crate::desktop::Grants::new(&desktop.services, &self.lines()),
+            // Nobody has what the project does not.
+            None => crate::desktop::Grants::default(),
+        }
+    }
+
+    /// The dependencies of the project and of every package it uses, the
+    /// project's first. A manifest that cannot be read was told of already.
+    fn lines(&self) -> Vec<(&str, Vec<Dependency>)> {
+        std::iter::once(ROOT_PACKAGE)
+            .chain(self.roots.keys().map(String::as_str))
+            .filter_map(|package| Some((package, self.deps_of(package).ok()?.1)))
+            .collect()
+    }
+
     /// The `.byd` files of `package`, requested by `dependent`.
     fn files_of(
         &mut self,
@@ -1447,6 +1576,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pinned_file_is_fetched_once_and_never_another() {
+        let dir = std::env::temp_dir().join(format!("byard-pinned-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let kept = dir.join("module.tar.gz");
+        let tag = sha256_tag(b"right");
+        let get = |answer: Option<&'static [u8]>| {
+            pinned(&kept, "https://x.test/m", &tag, || match answer {
+                Some(bytes) => Ok(bytes.to_vec()),
+                None => Err(ProjectError::fetch(None, "https://x.test/m", "no network")),
+            })
+        };
+
+        let wrong = get(Some(b"wrong")).unwrap_err().to_string();
+        assert!(wrong.contains("not the file expected"), "{wrong}");
+        assert!(!kept.exists(), "what is refused is not kept");
+
+        assert_eq!(get(Some(b"right")).unwrap(), b"right");
+        assert_eq!(get(None).unwrap(), b"right", "from the cache");
+
+        std::fs::write(&kept, "changed").unwrap();
+        assert!(get(None).is_err(), "a file that changed is not used");
+        assert_eq!(get(Some(b"right")).unwrap(), b"right");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn checksum_is_deterministic_and_content_sensitive() {
         let dir = std::env::temp_dir().join(format!("byard-deps-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1500,6 +1656,7 @@ mod tests {
             dependencies: vec![Dependency {
                 name: "kit".into(),
                 source: DepSource::Path(PathBuf::from("../kit")),
+                services: Vec::new(),
             }],
             single_file: false,
             library: false,
@@ -1508,6 +1665,7 @@ mod tests {
             dev: crate::manifest::DevConfig::default(),
             http: crate::manifest::HttpConfig::default(),
             system: crate::manifest::SystemConfig::default(),
+            desktop: None,
             watch_files: Vec::new(),
             native_views: Vec::new(),
             platform_views: Vec::new(),

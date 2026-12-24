@@ -1,6 +1,6 @@
 # RFC-0081: The production backend of Byld
 
-- **Status:** Draft
+- **Status:** Accepted
 - **Author(s):** Briany4717
 - **Created:** 2026-12-22
 - **Last updated:** 2026-12-22

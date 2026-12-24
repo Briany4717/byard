@@ -150,7 +150,8 @@ Each entry holds a stack of (owner scope, action, enabled) in mount order.
 
 1. A focused `TextField` gets the key first if it is an editing key it handles (its
    documented table: `mod+a`, `mod+c`, `mod+x`, `mod+v`, `mod+z`, word moves, arrows).
-   Those never reach a shortcut while it is focused.
+   A single-line field yields plain Up and Down to an enabled shortcut.
+   A multiline field or an active IME composition keeps both keys.
 2. The focused element's `key_down` handlers, bubbling as RFC-0003 says. A handler that
    runs stops the key.
 3. The shortcut table: the innermost (most recently mounted, still enabled) entry for
@@ -290,7 +291,8 @@ most specific intent (a custom list that uses `mod+a` to select all its rows). A
 shortcut overriding it would make building such an element impossible; the reverse is one
 line (do not handle the key). Text editing keys are listed and fixed, so a shortcut that
 collides with them is the app's mistake, and `byard check` warns when a `shortcut` uses one
-of them (`ShortcutShadowedByTextEditing`).
+of them (`ShortcutShadowedByTextEditing`). Plain Up and Down are conditional
+and therefore draw no warning.
 
 ### Q2, where a `MenuBar` lives in a multi-window program
 

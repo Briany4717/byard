@@ -34,12 +34,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         opts.mode(0o600);
     }
 
-    let mut file = opts.open(&tmp_path)?;
-    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    let written = {
+        // Closed before the rename, which Windows refuses for an open file.
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes).and_then(|()| file.sync_all())
+    };
+    if let Err(err) = written {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
-    drop(file);
 
     if let Err(err) = std::fs::rename(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);

@@ -143,6 +143,15 @@ impl Session {
         interp.set_now_ms(0);
         interp.record_layout(true);
         interp.load_views(&program.views);
+        let mut controllers: Vec<_> = program
+            .views
+            .iter()
+            .filter_map(|v| program.source_map.controllers_at(v.span))
+            .flat_map(|table| table.keys().map(String::as_str))
+            .collect();
+        controllers.sort_unstable();
+        controllers.dedup();
+        interp.declare_controllers(&controllers);
         let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
         let Some(root) = root_view(&program.views) else {
             panic!("the program has no view");
@@ -270,7 +279,7 @@ impl Session {
     /// Focuses the field at `rect` and deletes all it holds, in one edit.
     pub(super) fn clear(&mut self, rect: Rect) {
         self.press(rect);
-        let mac = byard_core::edit::Keymap::HERE.mac;
+        let mac = byard_core::edit::Keymap::here().mac;
         let all = KeyModifiers {
             meta: mac,
             ctrl: !mac,

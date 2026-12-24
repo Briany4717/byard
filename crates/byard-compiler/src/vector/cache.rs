@@ -15,9 +15,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::diagnostics::{CompileError, Span};
+use crate::diagnostics::CompileError;
 
-use super::generate::{GENERATOR_VERSION, MsdfGlyph, generate};
+use super::generate::{GENERATOR_VERSION, MsdfGlyph};
 
 /// FNV-1a 64-bit over `bytes`, a small, dependency-free, fully deterministic
 /// hash (identical on every platform and run, unlike `DefaultHasher`), which is
@@ -33,13 +33,13 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
-/// The content-address (hex) of a field generated from `svg_bytes` at `grid` /
-/// `px_range` with the current [`GENERATOR_VERSION`]. Any change to the SVG,
+/// The content-address (hex) of a field generated from `source` at `grid` /
+/// `px_range` with the current [`GENERATOR_VERSION`]. Any change to the source,
 /// either parameter, or the generator version yields a different key.
 #[must_use]
-pub fn cache_key(svg_bytes: &[u8], grid: u32, px_range: f32) -> String {
-    let mut buf = Vec::with_capacity(svg_bytes.len() + 16);
-    buf.extend_from_slice(svg_bytes);
+pub fn cache_key(source: &[u8], grid: u32, px_range: f32) -> String {
+    let mut buf = Vec::with_capacity(source.len() + 16);
+    buf.extend_from_slice(source);
     buf.extend_from_slice(&grid.to_le_bytes());
     buf.extend_from_slice(&px_range.to_bits().to_le_bytes());
     buf.extend_from_slice(&GENERATOR_VERSION.to_le_bytes());
@@ -104,38 +104,39 @@ pub fn store(cache_dir: &Path, key: &str, glyph: &MsdfGlyph) {
     let _ = std::fs::write(entry_path(cache_dir, key), encode(glyph));
 }
 
-/// Generates a field, consulting `cache_dir` first when one is provided: a hit
-/// returns the stored bytes without generating; a miss generates and writes
-/// through. With `cache_dir == None` this is exactly [`generate`] (the path unit
-/// tests and cache-less callers take).
+/// The field `generate` makes of `source`, looked for in `cache_dir` first when
+/// one is given: a hit returns the stored bytes without generating; a miss
+/// generates and writes through.
 ///
 /// # Errors
 ///
-/// Propagates any [`CompileError`] from [`generate`] on a miss. A cache I/O
-/// failure is never an error, it just forgoes caching.
-pub fn generate_cached(
-    svg_bytes: &[u8],
+/// What `generate` says on a miss. A cache I/O failure is never an error, it
+/// just forgoes caching.
+pub(super) fn cached(
+    source: &[u8],
     grid: u32,
     px_range: f32,
-    span: Span,
     cache_dir: Option<&Path>,
+    generate: impl FnOnce() -> Result<MsdfGlyph, CompileError>,
 ) -> Result<MsdfGlyph, CompileError> {
     let Some(dir) = cache_dir else {
-        return generate(svg_bytes, grid, px_range, span);
+        return generate();
     };
-    let key = cache_key(svg_bytes, grid, px_range);
+    let key = cache_key(source, grid, px_range);
     if let Some(glyph) = load(dir, &key) {
         return Ok(glyph);
     }
-    let glyph = generate(svg_bytes, grid, px_range, span)?;
+    let glyph = generate()?;
     store(dir, &key, &glyph);
     Ok(glyph)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::document::generate_cached;
     use super::super::generate::{GRID_SIZE, PX_RANGE};
     use super::*;
+    use crate::diagnostics::Span;
 
     const SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
         <path d="M4 4 L20 4 L20 20 L4 20 Z" fill="#000000"/></svg>"##;

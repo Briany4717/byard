@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use byard_inspect_protocol::{
@@ -15,6 +16,10 @@ use byard_inspect_protocol::{
 };
 #[cfg(all(unix, not(target_os = "macos")))]
 use byard_test_attach::{Inspected, Tool};
+
+/// One test's window at a time: another's could open over it between the
+/// moment it is raised and the press meant for it.
+static SCREEN: Mutex<()> = Mutex::new(());
 
 /// The dev runner, killed when the test ends however it ends.
 struct Running(Child);
@@ -53,6 +58,7 @@ fn until_drawn(client: &mut Client, mirror: &mut Mirror) {
 #[test]
 #[ignore = "opens a window: run it under a display, as CI's inspect step does with xvfb-run"]
 fn byard_dev_can_be_inspected() {
+    let _screen = SCREEN.lock().unwrap_or_else(PoisonError::into_inner);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inventory");
     // A runtime directory of the test's own, so it neither sees nor shows
     // apps of a session that is running.
@@ -167,6 +173,7 @@ fn byard_dev_can_be_inspected() {
 #[test]
 #[ignore = "opens a window: run it under a display, as CI's inspect step does with xvfb-run"]
 fn a_pressed_row_is_picked_and_typing_shows_in_product_lists_state() {
+    let _screen = SCREEN.lock().unwrap_or_else(PoisonError::into_inner);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inventory");
     let mut dev = Command::new(env!("CARGO_BIN_EXE_byard-cli"));
     dev.arg("dev").arg(&root);

@@ -17,6 +17,9 @@ use byard_core::{
     LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState, SurfaceId,
     WindowSize,
 };
+mod controllers;
+pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
+pub use controllers::{Delivery, Order, Reply};
 mod scene;
 pub use scene::{Align, Column, Justify, Style};
 use scene::{BUTTON_INSET, FIELD_INSET, GLYPH, Kind, Scene};
@@ -70,13 +73,32 @@ pub fn local_now() -> String {
 
 /// Implemented by the Rust module emitted by `byard build --emit-window`.
 pub trait View: Send + 'static {
+    /// Required controller methods, checked before starting the window.
+    fn contracts(&self) -> Vec<contract::Interface> {
+        Vec::new()
+    }
+    /// Drain the orders made by the last action.
+    fn take_orders(&mut self) -> Vec<Order> {
+        Vec::new()
+    }
+    /// Apply replies from this tick in arrival order.
+    fn answer(&mut self, _batch: Vec<Delivery>) -> Option<Update> {
+        None
+    }
+
     /// Stream the view tree in source order. Action and control IDs stay stable for the view's lifetime.
     fn draw(&self, column: &mut Column<'_>);
+    /// Keep a controlled thumb under the pointer while its owner replies.
+    fn pressed_slider(&mut self, _control: Option<usize>) {}
     /// Apply a button action, returning the original source span on overflow.
     fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>>;
     /// Apply a control input, returning the original source span on overflow.
     fn input(&mut self, _event: Input<'_>) -> Option<std::ops::Range<u32>> {
         None
+    }
+    /// Set the exact number requested by assistive technology.
+    fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {
+        self.input(Input::Slide { control, value })
     }
     /// Earliest monotonic timer deadline in milliseconds since the view's epoch.
     fn next_wake(&self) -> Option<u64> {
@@ -88,8 +110,8 @@ pub trait View: Send + 'static {
     }
 }
 
-/// How long a view with no timer running sleeps before it looks again.
-const NO_TIMER: std::time::Duration = std::time::Duration::from_secs(3600);
+/// A view without timers waits for input or a platform signal.
+const NO_TIMER: std::time::Duration = std::time::Duration::MAX;
 
 const CONTROL_ID_BASE: u32 = 1 << 30;
 const BUTTON_ID_BASE: u32 = 1 << 31;
@@ -1075,6 +1097,7 @@ impl Painter<'_> {
 /// Logic-thread state for a compiled view. Use [`LogicRuntime::evaluate_tick`]
 /// directly to drive the same model and frame builder without a window.
 pub struct Runtime<V> {
+    controllers: Option<controllers::Controllers>,
     view: V,
     size: (f32, f32),
     items: Vec<FocusItem>,
@@ -1098,6 +1121,7 @@ impl<V: View> Runtime<V> {
     /// Set the initial viewport in logical pixels.
     pub fn new(view: V, size: (f32, f32)) -> Self {
         Self {
+            controllers: None,
             view,
             size,
             items: Vec::new(),
@@ -1226,6 +1250,8 @@ impl<V: View> Runtime<V> {
         self.seq = self.seq.wrapping_add(1);
         self.items.clear();
         self.rows.clear();
+        self.view
+            .pressed_slider(self.dragging_slider.map(|(_, id)| id));
         let scene = Scene::build(self.size, |column| self.view.draw(column));
         let mut painter = Painter {
             frame: None,
@@ -1386,7 +1412,7 @@ impl<V: View> Runtime<V> {
         }) else {
             return;
         };
-        if key == "Enter" && !Keymap::HERE.is_shortcut(mods) {
+        if key == "Enter" && !Keymap::here().is_shortcut(mods) {
             self.send_input(Input::Submit { control });
             return;
         }
@@ -1394,7 +1420,14 @@ impl<V: View> Runtime<V> {
             let state = self.edit.state(elem);
             state.multiline = false;
             state.sync(current);
-            state.on_key_in(current, key, mods, Keymap::HERE, &mut *self.clipboard, None)
+            state.on_key_in(
+                current,
+                key,
+                mods,
+                Keymap::here(),
+                &mut *self.clipboard,
+                None,
+            )
         };
         self.edit.note(&outcome);
         match outcome {
@@ -1459,10 +1492,9 @@ impl<V: View> Runtime<V> {
                     && self.items[index].enabled
                     && let FocusKind::Slider { control, .. } = self.items[index].kind
                 {
-                    self.send_input(Input::Slide {
-                        control,
-                        value: *value,
-                    });
+                    Self::report_overflow(self.view.set_number(control, *value));
+                    self.dirty = true;
+                    self.refresh_rows();
                 }
             }
             AccessAction::Increment | AccessAction::Decrement => {
@@ -1612,7 +1644,7 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::TextInput => {
-                if Keymap::HERE.is_shortcut(event.mods) {
+                if Keymap::here().is_shortcut(event.mods) {
                     return;
                 }
                 if let (Some(FocusTarget::Control(control)), Some(InputPayload::Key(text))) =
@@ -1744,6 +1776,8 @@ impl<V: View> Runtime<V> {
                             | "Delete"
                             | "Enter"
                             | "ArrowLeft"
+                            | "ArrowUp"
+                            | "ArrowDown"
                             | "ArrowRight"
                             | "Home"
                             | "End"
@@ -1820,6 +1854,12 @@ impl<V: View> Runtime<V> {
 }
 
 impl<V: View> Runtime<V> {
+    fn dispatch(&mut self) {
+        if let Some(c) = &mut self.controllers {
+            c.dispatch(self.view.take_orders());
+        }
+    }
+
     fn evaluate_tick_inner(&mut self, frame: &mut RenderFrame, events: &[InputEvent]) {
         let mut saw_access = false;
         for event in events {
@@ -1827,6 +1867,7 @@ impl<V: View> Runtime<V> {
                 saw_access = true;
             }
             self.input_event(event);
+            self.dispatch();
         }
         let needs_draw = self.dirty || saw_access || frame.instances().is_empty();
         if !needs_draw {
@@ -1847,6 +1888,8 @@ impl<V: View> Runtime<V> {
             transform: Transform::IDENTITY,
             smooth: 0.0,
         });
+        self.view
+            .pressed_slider(self.dragging_slider.map(|(_, id)| id));
         let scene = Scene::build(self.size, |column| self.view.draw(column));
         let mut painter = Painter {
             frame: Some(frame),
@@ -1871,13 +1914,29 @@ impl<V: View> Runtime<V> {
 }
 
 impl<V: View> LogicRuntime for Runtime<V> {
+    fn apply_io_results(&mut self, results: Vec<byard_core::relay::IoResult>) -> bool {
+        let Some(c) = &mut self.controllers else {
+            return false;
+        };
+        let replies = c.replies(results);
+        let Some(update) = self.view.answer(replies) else {
+            return false;
+        };
+        self.dispatch();
+        Self::report_overflow(update.overflow);
+        self.dirty |= update.changed;
+        update.changed
+    }
+
     fn next_wake(&self) -> Option<std::time::Instant> {
         self.deadline()
     }
 
     fn advance_timers(&mut self, now: std::time::Instant) -> bool {
         let ms = self.elapsed_ms(now);
-        let Some(update) = self.view.advance(ms) else {
+        let update = self.view.advance(ms);
+        self.dispatch();
+        let Some(update) = update else {
             return false;
         };
         Self::report_overflow(update.overflow);
@@ -1914,16 +1973,25 @@ impl<V: View> LogicRuntime for Runtime<V> {
 ///
 /// # Errors
 /// Returns platform, GPU initialization or event loop failures.
-pub fn run(title: &str, width: u32, height: u32, view: impl View) -> Result<(), ByardError> {
+pub fn run(
+    title: &str,
+    width: u32,
+    height: u32,
+    view: impl View,
+    registry: ControllerRegistry,
+) -> Result<(), ByardError> {
+    controllers::check(&view, &registry)?;
     byard_core::telemetry::limit_heap_arenas();
     WinitHost::new(title, width, height).run(Host {
         engine: None,
         view: Some(view),
+        registry,
         mods: KeyModifiers::default(),
     })
 }
 
 struct Host<V> {
+    registry: ControllerRegistry,
     engine: Option<Engine>,
     view: Option<V>,
     mods: KeyModifiers,
@@ -2037,8 +2105,12 @@ impl<V: View> PlatformHost for Host<V> {
             size.scale_factor,
         ))?;
         engine.set_frame_waker(waker);
+        let dispatcher = (!self.registry.is_empty())
+            .then(|| engine.dispatcher(std::mem::take(&mut self.registry)));
         engine.start_logic_from_view(move |_| {
             let mut runtime = Runtime::new(view, logical(size));
+            runtime.controllers = dispatcher.map(controllers::Controllers::new);
+            runtime.dispatch();
             runtime.set_clipboard(Box::new(SystemClipboard::new()));
             Box::new(runtime)
         })?;
@@ -2360,7 +2432,7 @@ mod tests {
         assert_eq!(runtime.view.text, "ello worl");
 
         // Select all, copy, end, paste
-        let shortcut = if Keymap::HERE.mac {
+        let shortcut = if Keymap::here().mac {
             KeyModifiers {
                 meta: true,
                 ..KeyModifiers::default()
@@ -2617,6 +2689,7 @@ mod tests {
     #[test]
     fn host_stays_idle_without_timers_and_sets_no_deadline() {
         let host = Host::<TimerView> {
+            registry: ControllerRegistry::new(),
             engine: None,
             view: None,
             mods: KeyModifiers::default(),

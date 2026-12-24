@@ -1,12 +1,13 @@
 //! Single-instance argument forwarding (RFC-0073 §6).
 //!
-//! When an app declares URL schemes or file types, Windows and Linux launch a
+//! When an app declares URL schemes or file types, Linux launches a
 //! second process with the clicked link or file path in its arguments. The
 //! second process forwards those arguments to the already-running instance over
 //! a local socket keyed by the app's bundle identifier and exits; the primary
 //! instance turns them into [`byard_core::OpenItem`]s and delivers them to
 //! `on open`.
 //!
+//! Windows currently starts an independent instance without forwarding.
 //! On macOS, `LaunchServices` routes opened URLs and files directly to the
 //! running application delegate (`macos_open`).
 
@@ -74,7 +75,9 @@ impl InstanceLock {
                 .name("byard-single-instance".into())
                 .spawn(move || {
                     for mut stream in listener.incoming().flatten() {
-                        if let Ok(args) = read_args(&mut stream) {
+                        if let Ok(args) =
+                            verified_args(&mut stream, byard_shared::peer_cred::verify_peer_uid)
+                        {
                             for item in OpenItem::from_args(args) {
                                 send(item);
                             }
@@ -85,6 +88,15 @@ impl InstanceLock {
         #[cfg(not(unix))]
         let _ = (self, send);
     }
+}
+
+#[cfg(unix)]
+fn verified_args<R: Read>(
+    stream: &mut R,
+    verify: impl FnOnce(&R) -> io::Result<byard_shared::peer_cred::PeerIdentity>,
+) -> io::Result<Vec<String>> {
+    verify(stream)?;
+    read_args(stream)
 }
 
 /// Claims the single-instance socket for `id` or forwards `args` to the running
@@ -122,6 +134,7 @@ fn claim_at_unix_addr(addr: &std::os::unix::net::SocketAddr, args: &[String]) ->
     use std::os::unix::net::{UnixListener, UnixStream};
 
     if let Ok(mut stream) = UnixStream::connect_addr(addr)
+        && byard_shared::peer_cred::verify_peer_uid(&stream).is_ok()
         && write_args(&mut stream, args).is_ok()
     {
         return Claim::Forwarded;
@@ -133,6 +146,7 @@ fn claim_at_unix_addr(addr: &std::os::unix::net::SocketAddr, args: &[String]) ->
         }),
         Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
             if let Ok(mut stream) = UnixStream::connect_addr(addr)
+                && byard_shared::peer_cred::verify_peer_uid(&stream).is_ok()
                 && write_args(&mut stream, args).is_ok()
             {
                 return Claim::Forwarded;
@@ -199,6 +213,17 @@ fn read_args(reader: &mut impl Read) -> io::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rejected_peer_is_dropped_before_reading_even_the_length() {
+        let mut bytes = Vec::new();
+        write_args(&mut bytes, &[]).unwrap();
+        let mut server = bytes.as_slice();
+        let denied = verified_args(&mut server, |_| Err(io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(server, bytes.as_slice());
+    }
 
     #[test]
     fn args_frame_round_trips() {

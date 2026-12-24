@@ -20,15 +20,15 @@
 //!
 //! [`bake_atlas`] runs 2–3 over the closed set from stage 1.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use byard_core::encoder::vector_msdf::ATLAS_SIZE;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::parser::ast::{ElementNode, Expr, Member, StrPart, ViewDecl};
+use crate::parser::ast::{Expr, StrPart, ViewDecl, walk_elements};
 
-use super::generate::{GRID_SIZE, PX_RANGE};
+use super::generate::{GRID_SIZE, MsdfGlyph, PX_RANGE};
 use super::pack::{Placement, Size, pack_layers};
 
 /// A statically resolved `VectorIcon` reference: the literal handle string as
@@ -100,7 +100,7 @@ pub fn collect_static_vector_refs(
     let allow_dynamic = !include.is_empty();
 
     for view in views {
-        walk_members(&view.body, &mut |el| {
+        walk_elements(&view.body, &mut |el| {
             if el.name.as_str() != "VectorIcon" {
                 return;
             }
@@ -122,6 +122,52 @@ pub fn collect_static_vector_refs(
     (refs, errors)
 }
 
+/// Generates the field of every icon in `refs` once, sorted by handle, without
+/// packing them: what a web bundle carries (RFC-0082 §7), whose page packs the
+/// ones it draws as it draws them.
+///
+/// # Errors
+///
+/// Every [`CompileError`] met: an unreadable file, an invalid SVG, a feature
+/// or a path that is not supported.
+pub fn bake_fields(
+    refs: Vec<StaticVectorRef>,
+    base: &Path,
+    cache_dir: Option<&Path>,
+) -> Result<Vec<(String, MsdfGlyph)>, Vec<CompileError>> {
+    // Dedup identical handles (RFC-0009 §4) while keeping a stable order.
+    let mut unique = BTreeMap::new();
+    for r in refs {
+        unique.entry(r.handle).or_insert(r.span);
+    }
+
+    // Generate each field.
+    let mut errors = Vec::new();
+    let mut glyphs = Vec::new();
+    for (handle, span) in unique {
+        let path = base.join(&handle);
+        match std::fs::read(&path) {
+            // RFC-0009 §5: a build reuses the same on-disk field cache as
+            // the dev JIT, so an unchanged icon is not re-generated on rebuild.
+            Ok(bytes) => {
+                match super::generate_cached(&bytes, GRID_SIZE, PX_RANGE, span, cache_dir) {
+                    Ok(glyph) => glyphs.push((handle, glyph)),
+                    Err(e) => errors.push(e),
+                }
+            }
+            Err(e) => errors.push(CompileError::Project {
+                span,
+                message: format!("cannot read vector asset {handle}: {e}"),
+            }),
+        }
+    }
+    if errors.is_empty() {
+        Ok(glyphs)
+    } else {
+        Err(errors)
+    }
+}
+
 /// Generates, dedups, and MaxRects-packs `refs` into a [`BakedVectorAtlas`].
 /// Handles are resolved relative to `base` (the project directory) for reading,
 /// as a running program resolves them.
@@ -134,44 +180,11 @@ pub fn collect_static_vector_refs(
 /// unsupported features, over-complex path), or a packing failure folded into a
 /// [`CompileError::Project`].
 pub fn bake_atlas(
-    refs: &[StaticVectorRef],
+    refs: Vec<StaticVectorRef>,
     base: &Path,
     cache_dir: Option<&Path>,
 ) -> Result<BakedVectorAtlas, Vec<CompileError>> {
-    // Dedup identical handles (RFC-0009 §4) while keeping a stable order.
-    let mut seen = BTreeSet::new();
-    let mut unique: Vec<&StaticVectorRef> = Vec::new();
-    for r in refs {
-        if seen.insert(r.handle.as_str()) {
-            unique.push(r);
-        }
-    }
-    unique.sort_by(|a, b| a.handle.cmp(&b.handle));
-
-    // Generate each field.
-    let mut errors = Vec::new();
-    let mut glyphs = Vec::new();
-    for r in &unique {
-        let path = base.join(&r.handle);
-        match std::fs::read(&path) {
-            // RFC-0009 §5: a build reuses the same on-disk field cache as
-            // the dev JIT, so an unchanged icon is not re-generated on rebuild.
-            Ok(bytes) => {
-                match super::cache::generate_cached(&bytes, GRID_SIZE, PX_RANGE, r.span, cache_dir)
-                {
-                    Ok(glyph) => glyphs.push((r.handle.clone(), glyph)),
-                    Err(e) => errors.push(e),
-                }
-            }
-            Err(e) => errors.push(CompileError::Project {
-                span: r.span,
-                message: format!("cannot read vector asset {}: {e}", r.handle),
-            }),
-        }
-    }
-    if !errors.is_empty() {
-        return Err(errors);
-    }
+    let glyphs = bake_fields(refs, base, cache_dir)?;
 
     // Pack into the *tightest* square atlas (the north star: theoretical-minimum
     // VRAM). Unlike the dev atlas, the AOT set is fully known, so we size the
@@ -293,47 +306,6 @@ fn static_handle(expr: &Expr) -> Option<String> {
     }
 }
 
-/// Visits every [`ElementNode`] in `members`, descending through elements,
-/// `for`, and `when` bodies (the members that can contain further elements).
-fn walk_members(members: &[Member], visit: &mut impl FnMut(&ElementNode)) {
-    for m in members {
-        match m {
-            Member::Element(el) => {
-                visit(el);
-                walk_members(&el.children, visit);
-                for slot in el.slot_members() {
-                    walk_members(slot, visit);
-                }
-            }
-            Member::For { body, .. } | Member::Route { body, .. } => walk_members(body, visit),
-            Member::Match { arms, .. } => {
-                for arm in arms {
-                    walk_members(&arm.body, visit);
-                }
-            }
-            Member::When { then, els, .. } => {
-                walk_members(then, visit);
-                if let Some(els) = els {
-                    walk_members(els, visit);
-                }
-            }
-            Member::Var { .. }
-            | Member::Let { .. }
-            | Member::Fn { .. }
-            | Member::Inject { .. }
-            | Member::Provide { .. }
-            | Member::Lifecycle { .. }
-            | Member::Timer { .. }
-            | Member::Shortcut { .. }
-            | Member::Measure { .. }
-            | Member::Change { .. }
-            | Member::MemoryPressure { .. }
-            | Member::Style { .. }
-            | Member::Expr(_) => {}
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,7 +389,7 @@ mod tests {
                 span: Span::new(0, 0),
             },
         ];
-        let baked = bake_atlas(&refs, &dir, None).expect("bake must succeed");
+        let baked = bake_atlas(refs, &dir, None).expect("bake must succeed");
 
         assert_eq!(baked.table.len(), 2, "identical handles must dedup");
         assert_eq!(baked.layers, 1, "two 32px cells fit one layer");
@@ -451,20 +423,16 @@ mod tests {
             handle: "square.svg".into(),
             span: Span::new(0, 0),
         }];
-        let baked = bake_atlas(&refs, &dir, None).unwrap();
+        let baked = bake_atlas(refs, &dir, None).unwrap();
         assert_eq!(baked.table.len(), 1);
         let entry = &baked.table[0];
 
         // (a) Field parity: the atlas region at the glyph's cell equals the raw
         // generated field bytes (the dev path uploads exactly these).
-        let dev_field = crate::vector::generate::generate(
-            SQUARE.as_bytes(),
-            GRID_SIZE,
-            PX_RANGE,
-            Span::new(0, 0),
-        )
-        .unwrap()
-        .bitmap;
+        let dev_field =
+            crate::vector::generate(SQUARE.as_bytes(), GRID_SIZE, PX_RANGE, Span::new(0, 0))
+                .unwrap()
+                .bitmap;
         let size = baked.size as usize;
         let (cx, cy) = (0usize, 0usize); // first packed cell
         for row in 0..GRID_SIZE as usize {
@@ -511,7 +479,7 @@ mod tests {
                 span: Span::new(0, 0),
             },
         ];
-        let baked = bake_atlas(&refs, &dir, None).unwrap();
+        let baked = bake_atlas(refs, &dir, None).unwrap();
         assert_eq!(baked.size, 64, "two 32px cells fit a 64² atlas");
         assert_eq!(baked.layers, 1);
         assert!(

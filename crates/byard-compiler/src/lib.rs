@@ -18,6 +18,7 @@
 )]
 
 pub mod aot;
+pub mod check;
 #[cfg(feature = "code-editor")]
 pub mod code;
 pub mod consts;
@@ -42,6 +43,7 @@ pub mod surfaces;
 pub mod symbol;
 pub mod util;
 pub mod vector;
+pub mod wire;
 
 pub use diagnostics::{CompileError, Span};
 pub use lexer::Token;

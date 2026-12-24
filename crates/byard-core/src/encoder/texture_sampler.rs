@@ -51,7 +51,7 @@ impl DecodeResultSender {
     }
 }
 
-/// Raw decoded RGBA8 pixels produced off the render thread by the I/O pool
+/// Raw decoded RGBA8 pixels produced off the render thread by the I/O pool.
 /// Carries no `wgpu` handles, `Device`/`Queue` are used only on their
 /// owning (render) thread, where [`TextureCache::apply_decoded`] performs the
 /// upload.
@@ -64,7 +64,7 @@ pub struct DecodedRgba {
     /// Tightly packed RGBA8 rows (`4 * width * height` bytes), in a buffer
     /// of the decode pool that goes back to it once this is dropped after the
     /// upload (RFC-0074 §5).
-    pub bytes: bytes::Bytes,
+    pub bytes: crate::imaging::Pixels,
 }
 
 /// The result of one async decode, sent back through the I/O channel and
@@ -295,6 +295,15 @@ impl TextureCache {
     /// once they all have been.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
+        // Failed dynamic sources have no texture bytes for the budget to
+        // evict. Bound stale misses as a launcher changes themes or rows.
+        if self.entries.len() > 1024 && self.frame % EVICT_AFTER_IDLE_FRAMES == 0 {
+            self.entries.retain(|key, slot| {
+                !matches!(slot.state, TextureState::Failed)
+                    || self.frame.saturating_sub(slot.last_used) < EVICT_AFTER_IDLE_FRAMES
+                    || !crate::imaging::source::custom(key)
+            });
+        }
     }
 
     /// Requests `src` without blocking: if unseen, inserts a `Pending` marker
@@ -308,7 +317,7 @@ impl TextureCache {
     /// the render thread.
     pub fn ensure(
         &mut self,
-        io_handle: &tokio::runtime::Handle,
+        io_handle: &crate::task::Handle,
         io_tx: &DecodeResultSender,
         src: &str,
     ) {
@@ -431,7 +440,7 @@ impl TextureCache {
     /// relative to where the app runs and a watcher reports it absolute.
     pub fn reload(
         &mut self,
-        io_handle: &tokio::runtime::Handle,
+        io_handle: &crate::task::Handle,
         io_tx: &DecodeResultSender,
         changed: &std::path::Path,
     ) -> usize {
@@ -474,7 +483,18 @@ impl TextureCache {
             .as_ref()
             .map_or((self.frame, 0), |p| (p.last_used, p.bytes));
         self.resident_bytes = self.resident_bytes.saturating_sub(held);
-        let state = match decoded.result {
+        let largest = device.limits().max_texture_dimension_2d;
+        let result = decoded.result.and_then(|rgba| {
+            if rgba.width.max(rgba.height) <= largest {
+                return Ok(rgba);
+            }
+            Err(format!(
+                "it is {}x{}, and this graphics device takes no image wider or taller than \
+                 {largest} px",
+                rgba.width, rgba.height
+            ))
+        });
+        let state = match result {
             Ok(rgba) => TextureState::Ready(upload_rgba(device, queue, layout, sampler, &rgba)),
             // A reload that could not be read, most often a file caught half
             // written by the editor saving it: keep drawing what was there.
@@ -488,7 +508,7 @@ impl TextureCache {
                     })
                 ) =>
             {
-                eprintln!(
+                crate::tell!(
                     "byard: warning: image changed but could not be decoded, keeping the previous one: '{}': {err}",
                     decoded.src
                 );
@@ -501,7 +521,7 @@ impl TextureCache {
                 // A missing/corrupt image simply does not draw. The
                 // warning fires once per path (the entry is now `Failed`, so
                 // `ensure` never re-spawns it).
-                eprintln!(
+                crate::tell!(
                     "byard: warning: image not found or could not be decoded: '{}': {err}",
                     decoded.src
                 );
@@ -535,25 +555,24 @@ impl TextureCache {
     }
 }
 
+pub(super) async fn picture(key: String) -> DecodedImage {
+    let (src, image) = crate::imaging::picture(key).await;
+    DecodedImage {
+        src,
+        result: image.map(into_rgba),
+    }
+}
+
 /// Reads `src` on the I/O pool and decodes it on the decode threads
 /// (RFC-0074 §5); the result comes back through `tx`, which also wakes the
 /// render loop.
-fn spawn_decode(io_handle: &tokio::runtime::Handle, tx: &DecodeResultSender, src: &str) {
+fn spawn_decode(io_handle: &crate::task::Handle, tx: &DecodeResultSender, src: &str) {
     let src_owned = src.to_string();
     let tx = tx.clone();
     io_handle.spawn(async move {
-        let read = {
-            let src = src_owned.clone();
-            tokio::task::spawn_blocking(move || std::fs::read(src)).await
-        };
-        let result = match read {
-            Ok(Ok(encoded)) => crate::imaging::decode(encoded)
-                .await
-                .map(into_rgba)
-                .map_err(|e| e.to_string()),
-            Ok(Err(e)) => Err(not_found(&e)),
-            Err(e) => Err(e.to_string()),
-        };
+        let result = crate::imaging::load(src_owned.as_str().into())
+            .await
+            .map(into_rgba);
         // The receiver (the render thread) may already be gone on shutdown;
         // a dropped send is fine, nothing left to paint into.
         tx.send(Box::new(DecodedImage {
@@ -561,13 +580,6 @@ fn spawn_decode(io_handle: &tokio::runtime::Handle, tx: &DecodeResultSender, src
             result,
         }));
     });
-}
-
-/// What a file that could not be read is reported as, with where it was
-/// looked for.
-fn not_found(err: &std::io::Error) -> String {
-    let cwd = std::env::current_dir().map_or_else(|_| "?".to_string(), |p| p.display().to_string());
-    format!("searched relative to {cwd}: {err}")
 }
 
 fn into_rgba(image: crate::imaging::DecodedImage) -> DecodedRgba {
@@ -582,10 +594,7 @@ fn into_rgba(image: crate::imaging::DecodedImage) -> DecodedRgba {
 /// pool (no `wgpu` calls). The encoder's no-relay fallback, which has no
 /// runtime to hand the work to. The result is uploaded by [`upload_rgba`].
 pub(crate) fn decode_rgba(src: &str) -> Result<DecodedRgba, String> {
-    let encoded = std::fs::read(src).map_err(|e| not_found(&e))?;
-    crate::imaging::decode_blocking(&encoded)
-        .map(into_rgba)
-        .map_err(|e| e.to_string())
+    crate::imaging::load_blocking(src).map(into_rgba)
 }
 
 /// Uploads decoded RGBA8 pixels to a fresh GPU texture + bind group. Runs on
@@ -618,25 +627,11 @@ fn upload_rgba(
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: crate::imaging::TEXTURE_USAGE,
             view_formats: &[],
         },
     );
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * width),
-            rows_per_image: Some(height),
-        },
-        size,
-    );
+    crate::imaging::write(queue, &texture, bytes);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ByardCore - Texture Bind Group"),
@@ -842,6 +837,7 @@ pub(crate) async fn build_pipeline_with_cache(
 pub struct StagedImage {
     /// Index into the caller's `textures` slice.
     pub index: usize,
+    scale: f32,
     /// Content-clip scissor (RFC-0005), resolved at staging time.
     pub scissor: super::Scissor,
     /// This image's single-instance region in the arena.
@@ -865,7 +861,7 @@ pub fn stage(
     ctx: super::ClipCtx<'_>,
 ) {
     for (i, t) in textures.iter().enumerate() {
-        let Some(entry) = cache.get(&t.src) else {
+        let Some(entry) = cache.get(&crate::imaging::source::key(&t.src, t.rect, ctx.scale)) else {
             continue;
         };
         // Content clip (RFC-0005): scissor this image to its ScrollView
@@ -889,6 +885,7 @@ pub fn stage(
         let region = arena.push_vertex(std::slice::from_ref(&instance));
         out.push(StagedImage {
             index: i,
+            scale: ctx.scale,
             scissor,
             region,
         });
@@ -918,7 +915,10 @@ pub fn draw(
     for image in staged {
         // `cache.get` succeeded during staging and the cache is not mutated
         // between the two passes, so this lookup cannot fail.
-        let Some(entry) = textures.get(image.index).and_then(|t| cache.get(&t.src)) else {
+        let Some(entry) = textures
+            .get(image.index)
+            .and_then(|t| cache.get(&crate::imaging::source::key(&t.src, t.rect, image.scale)))
+        else {
             continue;
         };
         let (sx, sy, sw, sh) = image.scissor;
@@ -996,7 +996,7 @@ impl super::pipeline::RenderPipeline for TextureSamplerPipeline {
 fn log_unbatchable() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!(
+        crate::tell!(
             "  a native view emitted into `texture_sampler`, which draws one \
              image at a time and cannot take a batch. Draw a persistent texture \
              through `RenderCtx::draw_texture`, or register a pipeline that \
@@ -1304,6 +1304,34 @@ mod tests {
         entries.reverse(); // order in, must not matter
         let victims = choose_evictions(&mut entries, 1_000, 650);
         assert_eq!(victims, vec![0, 1, 2, 3]);
+    }
+
+    /// An image past what the device's textures hold is told about and draws
+    /// nothing. Asking for the texture would be a validation error.
+    #[test]
+    fn an_image_wider_than_any_texture_resolves_to_failed() {
+        let Some((device, queue, _turn)) = try_device() else {
+            eprintln!("no GPU adapter, skipping oversized image test");
+            return;
+        };
+        let mut cache = TextureCache::default();
+        let wide = DecodedImage {
+            src: "panorama.jpg".to_string(),
+            result: Ok(DecodedRgba {
+                width: device.limits().max_texture_dimension_2d + 1,
+                height: 1,
+                bytes: bytes::Bytes::new(),
+            }),
+        };
+        cache.apply_decoded(
+            &device,
+            &queue,
+            &bind_group_layout(&device),
+            &sampler(&device),
+            wide,
+        );
+        assert!(cache.get("panorama.jpg").is_none());
+        assert_eq!(cache.len(), 1, "and is not asked for again");
     }
 
     #[test]

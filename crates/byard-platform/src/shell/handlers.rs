@@ -121,18 +121,38 @@ impl CompositorHandler for Shell {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: &WlOutput,
+        surface: &WlSurface,
+        output: &WlOutput,
     ) {
+        #[cfg(not(feature = "wayland"))]
+        let _ = (surface, output);
+        #[cfg(feature = "wayland")]
+        if self.door.is_some()
+            && let Some(id) = self.find(surface)
+            && let Some(surf) = self.surfs.get_mut(id)
+        {
+            use wayland_client::Proxy;
+            surf.placement.enter(output.id());
+        }
     }
 
     fn surface_leave(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: &WlOutput,
+        surface: &WlSurface,
+        output: &WlOutput,
     ) {
+        #[cfg(not(feature = "wayland"))]
+        let _ = (surface, output);
+        #[cfg(feature = "wayland")]
+        if self.door.is_some()
+            && let Some(id) = self.find(surface)
+            && let Some(surf) = self.surfs.get_mut(id)
+        {
+            use wayland_client::Proxy;
+            surf.placement.leave(&output.id());
+        }
     }
 }
 
@@ -142,14 +162,22 @@ impl OutputHandler for Shell {
     }
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        #[cfg(feature = "wayland")]
+        self.refresh_output_names(None);
         self.screens_dirty = true;
     }
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        #[cfg(feature = "wayland")]
+        self.refresh_output_names(None);
         self.screens_dirty = true;
     }
 
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
+        #[cfg(not(feature = "wayland"))]
+        let _ = output;
+        #[cfg(feature = "wayland")]
+        self.refresh_output_names(Some(&output));
         self.screens_dirty = true;
     }
 }
@@ -357,6 +385,9 @@ impl ProvidesRegistryState for Shell {
         &mut self.registry
     }
 
+    #[cfg(feature = "wayland")]
+    registry_handlers![OutputState, SeatState, super::wayland::Door];
+    #[cfg(not(feature = "wayland"))]
     registry_handlers![OutputState, SeatState];
 }
 

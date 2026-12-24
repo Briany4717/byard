@@ -239,7 +239,7 @@ fn projects_and_reloads_keep_their_own_view_contracts() {
     assert!(byard_core::render::platform::info("WebView").is_none());
 
     std::fs::copy(second.join("byard.toml"), first.join("byard.toml")).unwrap();
-    let reload = byard_project::live::reresolve(Some(&first));
+    let reload = byard_project::live::Reader::new(Some(&first)).read();
     assert!(reload.errors.is_empty(), "{:?}", reload.errors);
     assert!(affected_views(&a.views, &reload.views).contains(&a.views[0].name));
     let mut interp = Interpreter::new();

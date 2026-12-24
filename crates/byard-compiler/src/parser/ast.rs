@@ -820,6 +820,24 @@ impl ElementSpans {
 }
 
 impl ElementNode {
+    /// A change handler supplies the write side of a controlled value.
+    pub(crate) fn controlled(&self, edition: crate::edition::Edition) -> bool {
+        edition >= crate::edition::Edition::E2027
+            && matches!(self.name.as_str(), "Slider" | "Toggle" | "Checkbox")
+            && self.attrs.iter().any(|a| a.name.as_str() == "value")
+            && !self.attrs.iter().any(|a| a.name.as_str() == "bind")
+            && self.attrs.iter().any(|a| {
+                a.name.as_str() == "change"
+                    && matches!(
+                        a.kind,
+                        AttrKind::Event {
+                            payload: Some(_),
+                            ..
+                        }
+                    )
+            })
+    }
+
     /// The members of every slot block written as an argument of this call
     /// (RFC-0062), in written order: elements in them are part of this view's
     /// body as much as its children are.
@@ -1811,6 +1829,47 @@ const _: () = {
     assert_send::<Type>();
     assert_send::<UseDecl>();
 };
+
+/// Visits every [`ElementNode`] in `members`, descending through elements and
+/// the members that can contain further elements.
+pub fn walk_elements<'a>(members: &'a [Member], visit: &mut impl FnMut(&'a ElementNode)) {
+    for m in members {
+        match m {
+            Member::Element(el) => {
+                visit(el);
+                walk_elements(&el.children, visit);
+                for slot in el.slot_members() {
+                    walk_elements(slot, visit);
+                }
+            }
+            Member::For { body, .. } | Member::Route { body, .. } => walk_elements(body, visit),
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    walk_elements(&arm.body, visit);
+                }
+            }
+            Member::When { then, els, .. } => {
+                walk_elements(then, visit);
+                if let Some(els) = els {
+                    walk_elements(els, visit);
+                }
+            }
+            Member::Var { .. }
+            | Member::Let { .. }
+            | Member::Fn { .. }
+            | Member::Inject { .. }
+            | Member::Provide { .. }
+            | Member::Lifecycle { .. }
+            | Member::Timer { .. }
+            | Member::Shortcut { .. }
+            | Member::Measure { .. }
+            | Member::Change { .. }
+            | Member::MemoryPressure { .. }
+            | Member::Style { .. }
+            | Member::Expr(_) => {}
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

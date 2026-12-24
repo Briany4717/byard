@@ -154,9 +154,13 @@ fn method_node<'a>(interface: &'a Interface, method: &'a Method, with_doc: bool)
     if with_doc && !method.doc.is_empty() {
         members.push(member("doc", Node::text(&*method.doc)));
     }
-    let params = method.params.iter().map(|param| {
-        let name = member("name", Node::text(&*param.name));
-        Node::object(std::iter::once(name).chain(type_members(interface, &param.ty)))
+    let params = method.params.iter().enumerate().map(|(index, param)| {
+        let mut members = vec![member("name", Node::text(&*param.name))];
+        members.extend(type_members(interface, &param.ty));
+        if method.is_secret(index) {
+            members.push(member("secret", Node::bool(true)));
+        }
+        Node::object(members)
     });
     members.push(member("params", Node::list(params)));
     members.push(match &method.answer {
@@ -514,6 +518,7 @@ impl Names {
             Some(doc) => text_of(doc, &format!("the `doc` of {what}"))?,
         };
         let mut params: Vec<Field> = Vec::new();
+        let mut secret: Vec<usize> = Vec::new();
         for param in list_of(object.need("params")?, &format!("the `params` of {what}"))? {
             let at = param.at;
             let mut param = Object::new(param, format!("a parameter of {what}"))?;
@@ -523,6 +528,13 @@ impl Names {
             }
             param.what = format!("`{name}` of {what}");
             let ty = self.ranged(&mut param)?;
+            if let Some(flag) = param.take("secret") {
+                match flag.json {
+                    Json::Bool(true) => secret.push(params.len()),
+                    Json::Bool(false) => {}
+                    _ => return wrong(flag.at, format!("`secret` of `{name}` is a truth value")),
+                }
+            }
             params.push(Field {
                 name: Text::Owned(name),
                 ty,
@@ -552,6 +564,7 @@ impl Names {
             name: Text::Owned(name),
             doc: Text::Owned(doc),
             params,
+            secret,
             answer,
             err,
             mode,

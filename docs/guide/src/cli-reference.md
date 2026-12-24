@@ -8,6 +8,8 @@ byard <COMMAND>
 |---------|------|
 | [`new`](#byard-new) | Scaffold a new project |
 | [`dev`](#byard-dev) | Open the app in a window that reloads as you save |
+| [`run`](#byard-run) | Run a project that has no Rust as a finished app |
+| [`call`](#byard-call) | Call a command of an app that is running |
 | [`check`](#byard-check) | Check the project without a window |
 | [`shot`](#byard-shot) | Draw the project to a PNG without a window |
 | [`test`](#byard-test) | Run the project's scenarios in `tests/` without a window or a GPU |
@@ -63,9 +65,41 @@ Opens the app in a window and reloads it as you save. Not available in a library
 | `--deep-link <URL>` | Delivers a URL at startup, as an operating system intent would: `--deep-link byard://item/42`. |
 | `--trace <PATH>` | Writes a Chrome Trace Event file of every frame. Open it in Perfetto, `chrome://tracing` or speedscope. |
 | `--profile` | Starts with the expanded per-scope profile block instead of the one-line status. Toggle it at run time with `Mod+Shift+P`. |
+| `--desktop <SCENE>` | Starts no [service of the desktop](desktop.md): each says what this file does, and what is called is written on the standard error. `sample` comes with Byard. The file is followed as the project's are. |
 
 While it runs, `Mod+Shift+D` shows or hides the in-window HUD. The `[dev]` table in `byard.toml` sets
 `frame_budget`, `hud` and `statusline`. See [the dev loop](dev-loop.md).
+
+## `byard run`
+
+```text
+byard run [OPTIONS] [PATH]
+```
+
+Runs a project that has no Rust of its own as a finished app: no HUD, and nothing for a tool to attach
+to. It follows the project's files as `dev` does. An edit that does not check is told on the standard
+error, and the program that was running stays. One instance of a project runs at a time: a second one
+says so and exits with status 1. Not available in a library package.
+
+| Argument or flag | |
+|------------------|-|
+| `[PATH]` | The project directory, `byard.toml` or `.byd` file. Defaults to the current project. |
+| `--replace` | Asks the instance that is running to end, waits up to 5 seconds for it, and takes its place. |
+| `--desktop <SCENE>` | As for `dev`. |
+
+## `byard call`
+
+```text
+byard call <APP> [COMMAND] [ARGUMENTS]...
+```
+
+Calls a [command](desktop.md#commands) of an app that is running, `byard call desk volume 5`, and prints
+what it answers. Without a command it lists those there are. It exits with status 1 when there is no such
+command, 2 when the app is not running and 3 when it takes more than 2 seconds.
+
+| Argument | |
+|----------|-|
+| `<APP>` | The project's name, or the `app_id` of an app with a Rust half. |
 
 ## `byard check`
 
@@ -125,6 +159,7 @@ library package.
 | `--screens <SCREENS>` | one `screen-1` of `--size` | The screens a program of windows and panels is drawn on, `NAME:WxH[@SCALE][+X+Y]` separated by commas, like `"DP-1:2560x1440@1.5, HDMI-A-1:1920x1080"`. `WxH` is the mode in device pixels, so the logical size is that divided by the scale (1707 by 960 for the first); a screen with no `+X+Y` sits right of the one before it. They are what `screens` lists. A program with no `Window` or `Panel` refuses it. |
 | `--screen <NAME>` | | The screen to draw alone, or, with `--surface`, the one whose instance of a surface made once per screen is meant. |
 | `--surface <NAME>` | | In a program of windows and panels, the surface to draw alone: its `as` name, else its namespace (a panel) or its title (a window). It is drawn at its own size, `--size` is not used, and the taps and keys are for it, in its own coordinates. A surface made once per screen needs `--screen` too. A program with no `Window` or `Panel` refuses it. |
+| `--desktop <SCENE>` | | Draws it in the [desktop a file describes](desktop.md#without-a-desktop), `sample` for the one that comes with Byard. Without it the services say nothing. |
 | `--a11y <FILE>` | | Writes the accessibility tree to a text file, one node a line. A control a screen reader could not name is marked `(unnamed)`. In a program of windows and panels, each surface starts with a `Window "title"`, `Panel "namespace" @ DP-1` or `Popup "name" @ DP-1` line and its tree is indented below it. |
 
 `--tap`, `--hold`, `--release`, `--hover`, `--drag`, `--key`, `--type`, `--wait`, `--pinch`, `--rotate`, `--swipe` and `--smart-zoom` run in the order they are written on the command line. A pinch, a
@@ -186,6 +221,7 @@ and [panels and screens](panels.md).
 |------------------|---------|-|
 | `[PATH]` | the current project | The project directory or `byard.toml`. A `.byd` file is refused. |
 | `--filter <TEXT>` | | Runs the tests whose `file::name` contains the text. A filter that matches none is an error. |
+| `--desktop <SCENE>` | | The [scene](desktop.md#without-a-desktop) of the tests that name none. |
 | `--shots <DIR>` | | Also writes each test's final picture, `<file>-<name>.png`, at scale 2 in the test's scheme. Without a GPU it says so once and skips the pictures. |
 
 ## `byard fmt`
@@ -227,6 +263,7 @@ own, and is fixed where it is. A project already on the newest edition says so a
 
 ```text
 byard build [--emit-rust | --emit-window | --aot] [--source-map PATH] [-o EXE] [FILE]
+byard build --web [--engine DIR] [-o DIR] [FILE]
 ```
 
 By default, bakes the project's vector icon atlas: it finds every `VectorIcon` the app uses, turns each into a
@@ -241,18 +278,22 @@ worked out at run time is invisible to this, so list it under `[assets.vectors] 
 | `--emit-rust` | Write an experimental native view module to stdout and skip atlas generation. |
 | `--emit-window` | Write a Rust program with a native window to stdout and skip atlas generation. |
 | `--aot` | Compile a standalone native window executable using the local Byard checkout. |
-| `-o, --output EXE` | Destination for `--aot`. Defaults to `.byard/bin/<project-name>` with the platform executable suffix. |
+| `--web` | Write the program as a directory for a static host. See [the web](web.md). |
+| `--engine DIR` | With `--web`, take the module from `DIR` instead of downloading it, or building it in a checkout of Byard. |
+| `-o, --output EXE` | With `--web`, the directory to write, `.byard/web` by default. Destination for `--aot`. Defaults to `.byard/bin/<project-name>` with the platform executable suffix. |
 | `--source-map PATH` | Write source locations for native output. Available with all three native modes. |
 
 ### Build a standalone executable
 
+Save the [standalone counter](#compile-a-view-to-rust) below as `counter.byd`.
 From a CLI built in a Byard checkout, run
 
 ```sh
-byard build --aot -o ./counter examples/aot_counter
+byard build --aot -o ./counter counter.byd
 ```
 
-The first build compiles the window host with Cargo in release mode. Build
+The first build compiles the window host with Cargo in release mode. Every build optimizes
+the program as a whole, which makes it smaller and takes a minute or two. Build
 artifacts are cached in the checkout's `target/` directory. Set `CARGO_TARGET_DIR`
 to choose another Cargo compilation cache. The checkout used to build the CLI must
 remain available during compilation. The resulting executable can run without
@@ -280,10 +321,15 @@ file for the output. Shell redirection truncates an existing file.
 cargo run -q -p byard-cli -- build --emit-window examples/aot_counter > window.rs
 ```
 
-After a successful build, use `window.rs` as the binary's entry point. The
+For a view without controller calls, use `window.rs` as the binary's entry point.
+The counter calls `History.reset(count)` before resetting the display, so its
+[main function](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/src/main.rs)
+registers `History` and passes the registry to `byard_platform::aot::run`.
+The window checks the required methods against the registered descriptors
+before it opens. Reset prints the previous count to the terminal. The
 [example build script](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/build.rs)
-shows how to generate it directly in Cargo's output directory. Both native modes
-accept the same view subset described below and reject unsupported syntax.
+shows how to generate it directly in Cargo's output directory. Use this route for application controllers. The standalone `--aot` build
+cannot link the application's Rust code.
 
 ### Compile a view to Rust
 
@@ -336,7 +382,35 @@ or retired ID. `View::state()` exposes the fixed integer slots in mount order. A
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 8 accepts the following constructs.
+### Call a controller from native Byld
+
+In edition 2027, put the [controller descriptor](rust-controllers.md#controller-descriptors)
+in `controllers/<Name>.json`. A missing descriptor stops the build at `inject`.
+Use `ok` and `err` for a call and `each`, `done` and `err` for a stream.
+A call with no arms can outlive the row or branch that started it. A stream
+or a call marked `latest` stays tied to its scope. Repeating a `latest` call
+discards the previous answer. A `complete` method continues working even
+when the view discards its answer.
+
+With `--emit-rust`, the host compares `CONTRACTS` and drains
+`view.take_orders()` after construction and after every action, including
+`answer`. Start or cancel each id in order. The numbered `Call` variants
+identify methods in the generated source. Pass a frame's replies in arrival
+order to `view.answer(Vec<(u64, Answer)>)`. A batch of late replies returns
+`None`. Otherwise check `changed`, `overflow` and `unhandled` on the update.
+The last field gives the source range of the first failure without an error
+arm. The view settles its scopes once per batch.
+
+The current subset takes positional scalar arguments. Replies can also be
+flat records and lists of scalars or flat records. For a method returning
+`Any`, start the `ok` arm with a binding or assignment such as
+`let reading = raw as Reading`. The decoder accepts `Bool`, `Int`, `Str`
+and flat records of those types. A wrong shape runs `err` with kind
+`shape`. Other uses of `Any` and calls with arms in `on unmount` stop the build.
+
+### Native language support
+
+Native schema 9 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -373,7 +447,8 @@ Native schema 8 accepts the following constructs.
   edition 2027 and as empty text in edition 2026.
 - Optional types (`T?`) in state, parameters, fields and list items. Use
   `none` for an absent value, `??` for a fallback, and `?.` for an optional
-  field projection. An absent value interpolates as empty text. View
+  field projection or method call. For example, `query?.trim() ?? ""` skips
+  the method when the query is absent. An absent value interpolates as empty text. View
   `when let` and action `if let` can bind a present value.
 - `match` in a value, view body or action uses the same pattern and
   exhaustiveness checks as interpreted code. Payload case patterns bind
@@ -468,7 +543,7 @@ Native schema 8 accepts the following constructs.
   callback.
 - Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
   emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
-  `Node::Slider` and driven through `View::input(Input::...)`. Each control
+  `Node::Slider` and driven through `View::input(Input::...)`. By default a control
   requires a `bind` (or `value`) pointing to writable view state, component
   state inside a keyed `for` loop or `when` branch, a record field of writable
   state, or a component's `bind` parameter; any other target fails strictly with
@@ -481,6 +556,10 @@ Native schema 8 accepts the following constructs.
   and `color`. `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
   `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
   to `step` (or 3 decimal places without one), matching the interpreter.
+  `Toggle`, `Checkbox` and `Slider` accept `change(v)`. From edition 2027
+  this lets `value:` read an expression without writing it. A controlled
+  slider in a dynamic scope is rejected at build time.
+
   `CodeEditor`, `RadioButton` and any unsupported control attribute stop the
   build with an `error[aot]` diagnostic. The native window host reuses
   `byard_core::edit` for text field focus, typing, caret, selection, clipboard,
@@ -526,7 +605,7 @@ Native schema 8 accepts the following constructs.
   `View::with_clock`, `View::set_clock`); the generated module stays `std`-only.
   The native window host feeds `now()` from the system local wall clock and
   sleeps until `next_wake()` (staying idle with no deadline when no timer is
-  mounted). `nowUtc()`, streams, controller calls, `on key`, `on open`,
+  mounted). `nowUtc()`, `on key`, `on open`,
   `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
   `on leave`, `shortcut` and every other member stop the build with an
   `error[aot]` diagnostic.
@@ -554,8 +633,8 @@ Native schema 8 accepts the following constructs.
 
 This backend still lacks grids, scroll views, stacks, recursive and
 uninstantiated generic types, contexts, maps, sets, lists of lists (`chunk`),
-anonymous shapes (`enumerate`, `zip`), controllers,
-transitions, edge swipe, deep links, `nowUtc()`, async I/O, streams and multiple surfaces.
+anonymous shapes (`enumerate`, `zip`),
+transitions, edge swipe, deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record
 elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
 whole number where the checker does not know the type of the value read
@@ -712,6 +791,8 @@ an error that suggests the closest one.
 | `[theme]` | Scheme, seed, colours, type, shapes, breakpoints | [Theming](theming.md) |
 | `[assets.fonts]` | Typefaces | [Theming](theming.md) |
 | `[assets.vectors]` | Icons to bake that no literal names | `byard build` above |
+| `[desktop]`, `[desktop.files]`, `[desktop.processes]`, `[desktop.sockets]` | The services of the desktop the project uses, and what they may reach | [Desktop services](desktop.md) |
+| `[desktop.notifications]` | `timeout`, `keep` and `replace`, for a shell that shows the notifications | [Desktop services](desktop.md#notifications) |
 | `[http]`, `[http.hosts]` | Where requests go | [Data and I/O](data-and-io.md) |
 | `[native_views.Name]` | Elements the Rust half draws | [Native views](rust-native-views.md) |
 | `[platform_views.Name]` | OS views the app hosts | [Platform views](rust-platform-views.md) |

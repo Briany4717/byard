@@ -34,10 +34,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use byard_core::bridge::contract::MethodRef;
 use byard_core::bridge::{
-    CallHandle, ControllerId, ControllerReply, Dispatcher, HostValue, StreamEnd, StreamError,
-    StreamItem, TimedReply, TimerHandle, TimerTick,
+    CallHandle, ControllerId, ControllerReply, Dispatcher, HostValue, ItemGuard, StreamEnd,
+    StreamError, StreamItem, TimedReply, TimerHandle, TimerTick,
 };
 use byard_core::inspect::{CallPhase, Shown};
 use byard_core::relay::IoResult;
@@ -96,6 +98,7 @@ pub(super) struct ArmCapture {
 
 /// A controller call raised by a running action and not yet scheduled.
 pub(super) struct PendingCall {
+    checked: Result<Option<&'static MethodRef>, HostValue>,
     /// Which registered controller to dispatch on.
     controller: ControllerId,
     /// The method name.
@@ -125,6 +128,8 @@ pub(super) struct PendingCall {
     /// What the parameters of the enclosing function were when the call was
     /// placed, for its arms to read.
     captured: Vec<(Symbol, Value)>,
+    /// What the item whose arm made this call has its controller hold.
+    guard: Option<ItemGuard>,
 }
 
 /// The logic-thread queue an action raises calls onto. `Rc`, so it is
@@ -137,6 +142,7 @@ pub(super) type DiagSink = Rc<RefCell<Vec<CompileError>>>;
 
 /// One outstanding call's resume point (RFC-0028 §5 step 1).
 struct Continuation {
+    answer: Option<&'static MethodRef>,
     /// The call site's arms.
     arms: Rc<RefCell<CallArms>>,
     /// The effect that owns it, if any.
@@ -161,6 +167,17 @@ struct Continuation {
     /// Aborts the pool task when dropped (RFC-0070 §2). Absent for timers,
     /// which own their own handle, and for calls detached from cancellation.
     call: Option<CallHandle>,
+    /// The guard of the item this call was made for, let go with the call.
+    /// Never a stream's, which may have no end.
+    guard: Option<ItemGuard>,
+}
+
+/// A call with no arms that is still running.
+struct Armless {
+    /// Where it was written, for the error nobody handled.
+    span: Span,
+    /// The guard of the item it was made for, let go with the call.
+    guard: Option<ItemGuard>,
 }
 
 /// What kind of structural effect a slot holds.
@@ -323,7 +340,7 @@ pub(super) struct Bridge {
     /// Not among `continuations`, because there is nothing to resume and
     /// nothing to cancel: such a call runs to its end whatever unmounts, and its
     /// reply takes it out of here.
-    armless: HashMap<u64, Span>,
+    armless: HashMap<u64, Armless>,
     /// How many of `continuations` belong to the engine's own timers (the
     /// caret's blink, RFC-0041 §6) rather than to a call or a view's effect.
     /// They are always armed while a field has focus, so a harness waiting for
@@ -332,7 +349,7 @@ pub(super) struct Bridge {
     /// The timers a view wrote, when they follow the app clock the host sets
     /// with `set_now_ms` and not the real one (`byard shot` and `byard test`).
     /// `None` is the ordinary case: a Tokio task per timer.
-    virtual_timers: Option<Vec<VirtualTimer>>,
+    pub(super) virtual_timers: Option<Vec<VirtualTimer>>,
     /// Monotonic continuation id source.
     next_id: u64,
     /// Active `latest <call>` continuations keyed by `(inst, for_slot, span)`.
@@ -345,6 +362,11 @@ pub(super) struct Bridge {
     pub(super) declared_names: HashMap<u32, Symbol>,
     /// The stand-ins of a preview's controllers, while one runs (RFC-0077 §7).
     pub(super) preview: Option<Box<super::preview::PreviewState>>,
+    /// What answers for some controllers in their place (RFC-0083 §15).
+    pub(super) standing: Option<Box<super::stand_in::Standing>>,
+    /// The replies of what stands in for a controller that follow the app
+    /// clock.
+    pub(super) due: super::preview::OnTheirWay,
     /// The structural effects lowered so far.
     pub effects: Vec<EffectSlot>,
     /// The effect currently running, so a call it raises is owned by it.
@@ -356,6 +378,9 @@ pub(super) struct Bridge {
     /// whatever happened to be running when the tree was built, which is
     /// nothing.
     pub running_effect: Rc<std::cell::Cell<Option<usize>>>,
+    /// The guard of the stream item whose arm is running, or the arm of a call
+    /// it led to, so the calls that arm makes hold it too.
+    item_guard: Rc<RefCell<Option<ItemGuard>>>,
     /// How deep the current lowering is inside an action. Zero means a pure
     /// context, where a call is [`CompileError::EffectInPureContext`].
     pub action_depth: u32,
@@ -404,6 +429,22 @@ impl Bridge {
             .any(|c| !c.repeating && !c.stream)
     }
 
+    /// Whether call `id` still waits for an answer, or a stream for items.
+    pub(super) fn is_open(&self, id: u64) -> bool {
+        self.continuations.contains_key(&id)
+    }
+
+    /// Has the answers of call `id` read as `method` describes them.
+    pub(super) fn answered_as(
+        &mut self,
+        id: u64,
+        method: Option<&'static byard_core::bridge::contract::MethodRef>,
+    ) {
+        if let Some(call) = self.continuations.get_mut(&id) {
+            call.answer = method;
+        }
+    }
+
     /// A fresh continuation id with nothing registered under it.
     ///
     /// For a reply that resumes no action: a native view's request is answered
@@ -417,8 +458,19 @@ impl Bridge {
     /// A fresh id for a call with no arms, written at `span`.
     fn open_armless(&mut self, span: Span) -> u64 {
         let id = self.open_bare();
-        self.armless.insert(id, span);
+        self.armless.insert(id, Armless { span, guard: None });
         id
+    }
+
+    /// Has call `id` hold `guard` until it answers or is cancelled.
+    fn hold(&mut self, id: u64, guard: ItemGuard) {
+        if let Some(call) = self.continuations.get_mut(&id) {
+            if !call.stream {
+                call.guard = Some(guard);
+            }
+        } else if let Some(call) = self.armless.get_mut(&id) {
+            call.guard = Some(guard);
+        }
     }
 
     /// Registers `arms` under a fresh continuation id. `repeating` is `true`
@@ -436,6 +488,7 @@ impl Bridge {
         self.continuations.insert(
             id,
             Continuation {
+                answer: None,
                 arms,
                 owner: origin.owner,
                 inst: origin.inst,
@@ -446,6 +499,7 @@ impl Bridge {
                 latest: false,
                 captured,
                 call: None,
+                guard: None,
             },
         );
         id
@@ -541,8 +595,10 @@ impl Interpreter {
     /// other caller did, the dispatcher would answer with the `unregistered`
     /// error reply rather than dispatching to a stranger.
     pub fn declare_controllers(&mut self, names: &[&str]) {
+        // After those that were declared before: each keeps its own.
+        let first = self.bridge.declared_names.len();
         for (index, name) in names.iter().enumerate() {
-            let sentinel = u32::MAX - 1 - u32::try_from(index).unwrap_or(0);
+            let sentinel = u32::MAX - 1 - u32::try_from(first + index).unwrap_or(0);
             // Only a capability's methods are known here: an app's own
             // controller, declared for a preview (RFC-0077 §7), says nothing
             // of which of its methods are streams.
@@ -727,6 +783,14 @@ impl Interpreter {
                 return Some(Box::new(|_| Value::Unit));
             }
         }
+        let descriptor = self
+            .bridge
+            .dispatcher
+            .as_ref()
+            .and_then(|d| d.registry().get(controller))
+            .filter(|c| self.editions.strict(span, c.type_name()))
+            .and_then(|c| c.descriptor());
+        let contract = descriptor.and_then(|d| d.methods.iter().find(|m| m.name == method));
         let mut arg_computes: Vec<Lowered> = args
             .iter()
             .map(|a| self.lower_expr(&a.value, payload_name))
@@ -737,12 +801,32 @@ impl Interpreter {
         let queue = Rc::clone(&self.bridge.queue);
         let diagnostics = Rc::clone(&self.bridge.diagnostics);
         let running_effect = Rc::clone(&self.bridge.running_effect);
+        let item_guard = Rc::clone(&self.bridge.item_guard);
         let inst = self.cur_inst;
         let for_slot = self.anim_slot.row;
         Some(Box::new(move |ctx| {
             let mut host_args = Vec::with_capacity(arg_computes.len());
-            for compute in &mut arg_computes {
+            let mut message = byard_core::bridge::Message::default();
+            let mut checked = if descriptor.is_some() && contract.is_none() {
+                Err(byard_core::cap::error(
+                    "unknown_method",
+                    &format!("unknown method `{method}`"),
+                ))
+            } else {
+                Ok(contract)
+            };
+            for (index, compute) in arg_computes.iter_mut().enumerate() {
                 let value = compute(ctx);
+                if checked.is_err() {
+                    continue;
+                }
+                if let Some(m) = contract {
+                    match message.argument(m, index, &value) {
+                        Ok(host) => host_args.push(host),
+                        Err(error) => checked = Err(error),
+                    }
+                    continue;
+                }
                 let Some(host) = value_to_host(&value) else {
                     // A handle, a signal or a callback reached the boundary.
                     // The call is abandoned rather than truncated: sending
@@ -760,6 +844,7 @@ impl Interpreter {
             }
             let captured = capture_arm_values(ctx, &capture);
             queue.borrow_mut().push(PendingCall {
+                checked,
                 controller,
                 method: method.clone(),
                 args: host_args,
@@ -771,6 +856,7 @@ impl Interpreter {
                 call_latest,
                 span,
                 captured,
+                guard: item_guard.borrow().as_ref().map(Arc::clone),
             });
             Value::Unit
         }))
@@ -807,6 +893,7 @@ impl Interpreter {
         continuation: u64,
     ) {
         self.bridge.queue.borrow_mut().push(PendingCall {
+            checked: Ok(None),
             controller,
             method: method.to_string(),
             args,
@@ -818,6 +905,7 @@ impl Interpreter {
             call_latest: false,
             span: Span::new(0, 0),
             captured: Vec::new(),
+            guard: None,
         });
     }
 
@@ -865,8 +953,8 @@ impl Interpreter {
         // `RefCell` un-borrowed across the spawn either way.
         let pending: Vec<PendingCall> = std::mem::take(&mut *self.bridge.queue.borrow_mut());
         for call in pending {
-            if self.in_preview() {
-                self.place_in_preview(call);
+            if self.in_preview() || self.is_stood_in(call.controller) {
+                self.place_stood_in(call);
                 continue;
             }
             let Some(dispatcher) = self.bridge.dispatcher.clone() else {
@@ -958,6 +1046,9 @@ impl Interpreter {
             if call.call_latest {
                 self.bridge.latest_calls.insert(latest_key, continuation);
             }
+            if let Some(guard) = call.guard {
+                self.bridge.hold(continuation, guard);
+            }
             // RFC-0077 §5: one branch while no tool watches calls.
             if self.inspect.state.calls.is_some() {
                 self.inspect_log_dispatch(&super::inspect_state::DispatchedCall {
@@ -970,11 +1061,19 @@ impl Interpreter {
                     span: call.span,
                 });
             }
-            let handle = if is_stream {
-                dispatcher.spawn_stream(call.controller, call.method, call.args, continuation)
-            } else {
-                dispatcher.spawn_call(call.controller, &call.method, call.args, continuation)
-            };
+            if let Ok(Some(m)) = &call.checked
+                && let Some(slot) = self.bridge.continuations.get_mut(&continuation)
+            {
+                slot.answer = Some(m);
+            }
+            let handle = dispatcher.spawn_view(
+                call.controller,
+                call.method,
+                call.args,
+                continuation,
+                is_stream,
+                call.checked,
+            );
             if complete || !self.bridge.continuations.contains_key(&continuation) {
                 // Nothing tracks it (or the method asked not to be
                 // cancelled), so a dropped handle would abort work that was
@@ -987,13 +1086,14 @@ impl Interpreter {
         self.drain_platform_commands();
     }
 
-    /// Places `call` in a preview (RFC-0077 §7): its continuation is opened
-    /// as the dispatcher would open it, and the preview answers it, or leaves
-    /// it waiting. Cold: an app never runs a preview, and this keeps the
-    /// dispatch loop it is called from small for the app.
+    /// Places `call` in a preview (RFC-0077 §7) or on what stands in for its
+    /// controller: its continuation is opened as the dispatcher would open it,
+    /// and the preview or the stand-in answers it, or leaves it waiting. Cold:
+    /// an app never runs a preview, and this keeps the dispatch loop it is
+    /// called from small for the app.
     #[cold]
     #[inline(never)]
-    fn place_in_preview(&mut self, call: PendingCall) {
+    fn place_stood_in(&mut self, call: PendingCall) {
         let origin = CallOrigin {
             owner: call.owner,
             inst: call.inst,
@@ -1014,10 +1114,16 @@ impl Interpreter {
             (None, Some(arms)) => self.bridge.open(arms, origin, false, call.captured),
             (None, None) => 0,
         };
+        if call.call_latest && continuation != 0 {
+            let site = (call.inst, call.for_slot, call.span);
+            if let Some(earlier) = self.bridge.latest_calls.insert(site, continuation) {
+                self.bridge.continuations.remove(&earlier);
+            }
+        }
         self.answer_in_preview(
             call.controller,
             call.method,
-            &call.args,
+            call.args,
             continuation,
             call.span,
         );
@@ -1218,9 +1324,28 @@ impl Interpreter {
         let Some(arm) = arms.each.as_mut() else {
             return false;
         };
-        let value = host_to_value(&item.item);
-        if let Some((path, why)) = self.run_arm(arm, &captured, Some(&value)) {
+        let value = crate::interp::bridge::answer_value(item.item, continuation.answer, true);
+        let strict = continuation.answer.is_some();
+        self.bridge.item_guard.replace(item.guard);
+        let failure = self.run_arm(arm, &captured, Some(&value));
+        self.bridge.item_guard.take();
+        if let Some((path, why)) = failure {
             drop(arms);
+            if strict {
+                let message = if path.is_empty() {
+                    why
+                } else {
+                    format!("`{path}` {why}")
+                };
+                return self.stream_error(StreamError {
+                    continuation_id: item.continuation_id,
+                    error: HostValue::Record(vec![
+                        ("kind".into(), HostValue::Str("shape".into())),
+                        ("message".into(), HostValue::Str(message)),
+                        ("path".into(), HostValue::Str(path)),
+                    ]),
+                });
+            }
             self.report_shape_failure(span, &path, &why);
         }
         true
@@ -1261,7 +1386,7 @@ impl Interpreter {
             span,
             ..
         } = continuation;
-        let value = host_to_value(&error.error);
+        let value = crate::interp::bridge::answer_value(error.error, continuation.answer, false);
         let mut arms = arms.borrow_mut();
         let Some(arm) = arms.err.as_mut() else {
             drop(arms);
@@ -1317,9 +1442,14 @@ impl Interpreter {
         result: Result<HostValue, HostValue>,
     ) -> bool {
         // A call with no arms: there is nothing to run, and an error is one
-        // nobody handled, as when only an `ok` arm was written.
-        if let Some(span) = self.bridge.armless.remove(&continuation_id) {
-            if let Err(error) = result {
+        // nobody handled, as when only an `ok` arm was written. Except that
+        // what it was about is `gone`: a notification dismissed as it expires
+        // is what the view wanted, and it has said it does not care (RFC-0083
+        // §4).
+        if let Some(Armless { span, .. }) = self.bridge.armless.remove(&continuation_id) {
+            if let Err(error) = result
+                && !is_gone(&error)
+            {
                 self.report_unhandled_error(&host_to_value(&error), span);
             }
             return false;
@@ -1349,7 +1479,7 @@ impl Interpreter {
             Ok(value) => (value, true),
             Err(value) => (value, false),
         };
-        let value = host_to_value(&payload);
+        let value = crate::interp::bridge::answer_value(payload, continuation.answer, is_ok);
         let mut arms = continuation.arms.borrow_mut();
         let arm = if is_ok {
             arms.ok.as_mut()
@@ -1366,6 +1496,7 @@ impl Interpreter {
             }
             return false;
         };
+        self.bridge.item_guard.replace(continuation.guard);
         let failure = self.run_arm(arm, &captured, Some(&value));
         // A `value as Type` in the arm met a reply of another shape: that is
         // an error of the call, told to its `err` arm as one of kind `shape`.
@@ -1388,6 +1519,7 @@ impl Interpreter {
                     .push(CompileError::ControllerCallFailed { span, message });
             }
         }
+        self.bridge.item_guard.take();
         true
     }
 
@@ -1706,7 +1838,7 @@ impl Interpreter {
     /// Whether a timer on the app clock is still waiting to fire.
     #[must_use]
     pub fn has_pending_virtual_timers(&self) -> bool {
-        self.next_preview_reply_ms().is_some()
+        self.next_due_ms().is_some()
             || self.bridge.virtual_timers.as_ref().is_some_and(|t| {
                 t.iter()
                     .any(|t| self.bridge.continuations.contains_key(&t.continuation))
@@ -1725,7 +1857,7 @@ impl Interpreter {
                 .min()
         });
         // A preview's reply follows the app clock too (RFC-0077 §7).
-        match (timer, self.next_preview_reply_ms()) {
+        match (timer, self.next_due_ms()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
@@ -1927,4 +2059,9 @@ impl Interpreter {
     pub fn mounted_effects(&self) -> usize {
         self.bridge.effects.iter().filter(|e| e.mounted).count()
     }
+}
+
+/// Whether a call ended because what it was about is no longer there.
+fn is_gone(error: &HostValue) -> bool {
+    matches!(error.field("kind"), Some(HostValue::Str(kind)) if kind == "gone")
 }

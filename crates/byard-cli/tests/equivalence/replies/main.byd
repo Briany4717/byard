@@ -1,0 +1,32 @@
+View Main() {
+    inject Feed as feed
+    var visible = true
+    var total = 0
+    on mount => {
+        feed.watch() each n => { total += n }
+        done => { total += 100 }
+        feed.read(0) err e => { total += 10 }
+    }
+    Column {
+        Text("{total}")
+        Button("Refresh") => { latest feed.read(9) ok n => { total += n } }
+        when visible {
+            on mount => {
+                feed.read(1) ok n => { visible = false }
+                feed.read(2) ok n => { total += n }
+                feed.read(3) ok n => { total += n }
+                feed.save()
+            }
+        }
+    }
+}
+
+preview "batch" {
+    answer Feed.watch() after 100 => items([3, 4]) every 100
+    answer Feed.read(0) after 100 => err({ kind: "failed", message: "offline", path: none })
+    answer Feed.read(1) after 100 => ok(1)
+    answer Feed.read(2) after 100 => ok(2)
+    answer Feed.read(3) after 200 => ok(4)
+    answer Feed.save() => ok(none)
+    Main()
+}

@@ -256,6 +256,28 @@ impl Shot {
     }
 }
 
+impl Shot {
+    /// The scale to draw at, or an error when it is not a positive number.
+    fn checked_scale(&self) -> Result<f32, ByardError> {
+        let scale = self.scale.unwrap_or(DEFAULT_SCALE);
+        if scale.is_finite() && scale > 0.0 {
+            return Ok(scale);
+        }
+        Err(ByardError::Platform(format!(
+            "Shot::scale: {scale} is not a positive number"
+        )))
+    }
+
+    /// Writes the accessibility tree of `frame`, when the plan asks for it.
+    fn write_access(&self, frame: &RenderFrame) -> Result<(), ByardError> {
+        if let (Some(path), Some(tree)) = (self.access.as_deref(), frame.access()) {
+            std::fs::write(path, tree.to_text())
+                .map_err(|e| gpu(&path.display().to_string(), e))?;
+        }
+        Ok(())
+    }
+}
+
 fn gpu(what: &str, detail: impl std::fmt::Display) -> ByardError {
     ByardError::Platform(format!("{what}: {detail}"))
 }
@@ -279,12 +301,7 @@ impl App {
         if crate::controllers::maybe_describe(&self.provided)? {
             return Ok(());
         }
-        let scale = plan.scale.unwrap_or(DEFAULT_SCALE);
-        if !(scale.is_finite() && scale > 0.0) {
-            return Err(ByardError::Platform(format!(
-                "Shot::scale: {scale} is not a positive number"
-            )));
-        }
+        let scale = plan.checked_scale()?;
         let Mounted {
             mut interp,
             tree,
@@ -302,7 +319,7 @@ impl App {
         let mut lost = Vec::new();
 
         if let Some(dark) = plan.system_dark {
-            announce_scheme(&mut interp, dark);
+            interp.set_system_dark(dark);
         }
         let mut trace = plan
             .trace
@@ -310,9 +327,14 @@ impl App {
             .map(crate::app::trace_to)
             .transpose()?;
         let mut now = 0_u32;
-        let mut still = 0_u32;
+        // Every frame is asked for, by the plan or by a trace of them.
+        let whole = plan.every_frame || trace.is_some();
+        // The frames in a row after which only something from outside could
+        // change the next.
+        let mut settled = 0_u32;
         let mut gestures = plan.gestures.iter();
         loop {
+            let started = std::time::Instant::now();
             lost.clear();
             relay.drain_texture_lost(&mut lost);
             if !lost.is_empty() {
@@ -321,11 +343,28 @@ impl App {
             let (fw, vw) = relay.take_wakes();
             if fw || vw {
                 interp.on_wake(fw, vw);
-                still = 0;
             }
-            let mut replies = Vec::new();
-            while let Some(reply) = relay.try_recv_io_result() {
-                replies.push(reply);
+            let replies: Vec<_> = std::iter::from_fn(|| relay.try_recv_io_result()).collect();
+            // The first frame draws the app as it opens; each one after it
+            // delivers the next step of a gesture, to whatever that frame put
+            // there.
+            let step = if now > 0 { gestures.next() } else { None };
+            let ends = now >= plan.run_ms && gestures.len() == 0;
+            let news = fw
+                || vw
+                || !lost.is_empty()
+                || !replies.is_empty()
+                || step.is_some_and(|s| !s.is_empty())
+                || interp
+                    .next_virtual_timer_ms()
+                    .is_some_and(|due| due <= u64::from(now));
+            // Nothing came since a frame that would only be repeated, as a
+            // window sleeps through until something does. A call or a stream
+            // may still answer, in real time, so the clock keeps its pace.
+            if settled >= 2 && !news && !ends && !whole {
+                std::thread::sleep(STEP.saturating_sub(started.elapsed()));
+                now += 16;
+                continue;
             }
             if !replies.is_empty() {
                 let _ = interp.apply_io_results(replies);
@@ -334,25 +373,16 @@ impl App {
             // machine.
             interp.wait_for_background_work(std::time::Duration::from_secs(30));
             interp.set_now_ms(now);
-            // The first frame draws the app as it opens; each one after it
-            // delivers the next step of a gesture, to whatever that frame put
-            // there.
-            if now > 0 {
-                if let Some(step) = gestures.next() {
-                    let events: Vec<InputEvent> = step
-                        .iter()
-                        .map(|e| InputEvent {
-                            surface: byard_core::SurfaceId::MAIN,
-                            time_ms: u64::from(now),
-                            ..e.clone()
-                        })
-                        .collect();
-                    interp.dispatch_events(&events);
-                }
+            if let Some(step) = step {
+                interp.dispatch_events(&stamped(step, now));
             }
             interp.tick();
             let mut frame = relay.acquire_recycled();
-            frame.request_full_redraw();
+            // The picture is one whole drawing. The frames before it draw what
+            // changed, as a window does, and nothing when nothing did.
+            if ends || plan.every_frame {
+                frame.request_full_redraw();
+            }
             frame.set_access_wanted(plan.access.is_some());
             interp.render(&tree, &mut frame, w, h);
             // A platform view's picture comes from its Rust type, not a file:
@@ -370,30 +400,32 @@ impl App {
                 // scopes are one lane.
                 trace.write_frame(None, &byard_core::telemetry::drain_samples());
             }
-            if now >= plan.run_ms && gestures.len() == 0 {
-                if let (Some(path), Some(tree)) = (plan.access.as_deref(), frame.access()) {
-                    std::fs::write(path, tree.to_text())
-                        .map_err(|e| gpu(&path.display().to_string(), e))?;
-                }
+            if ends {
+                plan.write_access(&frame)?;
                 break;
             }
-            still = if is_busy(&interp) { 0 } else { still + 1 };
+            settled = u32::from(rests(&interp) && !news) * (settled + 1);
             now += 16;
-            if still >= 2 && !plan.every_frame && trace.is_none() && gestures.len() == 0 {
-                // At rest: the frames up to the end would draw what this one did.
-                now += plan.run_ms.saturating_sub(now).div_ceil(16) * 16;
+            if settled >= 2 && !whole && !is_busy(&interp) {
+                // Nothing outside is awaited either: the frames up to the next
+                // gesture, or to the end, would draw what this one did.
+                while gestures.as_slice().first().is_some_and(Vec::is_empty) {
+                    gestures.next();
+                    now += 16;
+                }
+                if gestures.len() == 0 {
+                    now += plan.run_ms.saturating_sub(now).div_ceil(16) * 16;
+                }
             } else {
-                std::thread::sleep(STEP);
+                std::thread::sleep(STEP.saturating_sub(started.elapsed()));
             }
         }
 
-        let pixels = target.read();
-        image::save_buffer(out.as_ref(), &pixels, pw, ph, image::ColorType::Rgba8)
-            .map_err(|e| gpu(&out.as_ref().display().to_string(), e))
+        target.save(out.as_ref())
     }
 
     /// The app as [`run`](App::run) would start it, without a window.
-    fn mounted(self, plan: &Shot) -> Result<Mounted, ByardError> {
+    fn mounted(mut self, plan: &Shot) -> Result<Mounted, ByardError> {
         self.check_registrations()?;
         let provided = if plan.preview.is_some() {
             None
@@ -406,12 +438,13 @@ impl App {
                 theme,
                 http,
                 system,
+                desktop,
                 assets,
                 source_map,
                 ..
             },
             previews,
-        ) = load_program_and_previews(&self.entry, provided).map_err(announced)?;
+        ) = load_program_and_previews(&self.entry, provided, None).map_err(announced)?;
         let preview = plan
             .preview
             .as_deref()
@@ -423,11 +456,15 @@ impl App {
         // A preview runs none of the app's controllers: its answers stand in
         // for them, so it gets no dispatcher.
         if preview.is_none() {
+            self.extend(&assets, desktop.as_deref())?;
             let mut registry = self.registry();
             byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
             byard_core::cap::configure_system(&mut registry, &system.open_schemes);
             let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
             interp.set_dispatcher(dispatcher);
+            if let Some(one) = self.stands_in.take() {
+                interp.use_stand_in(one.who);
+            }
         }
         interp.set_native_shared(self.shared);
         interp.set_asset_root(assets);
@@ -458,7 +495,7 @@ impl App {
         };
         let tree = interp.lower_view(root, &known);
         if !interp.errors().is_empty() {
-            let report = CompileReport::new(interp.errors().to_vec(), source_map);
+            let report = CompileReport::new(interp.take_errors(), source_map);
             return Err(announced(ByardError::compile(report)));
         }
         let faults = FaultLog {
@@ -485,18 +522,21 @@ struct Mounted {
     size: (u32, u32),
 }
 
-/// Tells the app the system's scheme, as a window would at its start.
-fn announce_scheme(interp: &mut Interpreter, dark: bool) {
-    interp.dispatch_events(&[InputEvent {
-        surface: byard_core::SurfaceId::MAIN,
-        kind: EventKind::SystemScheme,
-        pos: (0.0, 0.0),
-        delta: (0.0, 0.0),
-        payload: Some(byard_core::platform::InputPayload::Bool(dark)),
-        time_ms: 0,
-        mods: byard_core::KeyModifiers::default(),
-        ..byard_core::InputEvent::default()
-    }]);
+/// The events of a gesture's step, given at `now`.
+fn stamped(step: &[InputEvent], now: u32) -> Vec<InputEvent> {
+    step.iter()
+        .map(|e| InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            time_ms: u64::from(now),
+            ..e.clone()
+        })
+        .collect()
+}
+
+/// Whether the next frame would repeat this one unless something came from
+/// outside: an answer, an item of a stream, a timer that falls due.
+fn rests(interp: &Interpreter) -> bool {
+    interp.is_at_rest() && interp.outstanding_native_requests() == 0
 }
 
 /// Whether another frame could draw something this one did not: something
@@ -654,6 +694,13 @@ impl Target {
             }),
         };
         self.encoder.apply_decoded(decoded);
+    }
+
+    /// Writes the picture to `out`, as a PNG.
+    fn save(&self, out: &Path) -> Result<(), ByardError> {
+        let (pw, ph) = self.size;
+        image::save_buffer(out, &self.read(), pw, ph, image::ColorType::Rgba8)
+            .map_err(|e| gpu(&out.display().to_string(), e))
     }
 
     /// The picture, as tightly packed opaque RGBA8 rows.
@@ -942,6 +989,71 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What changes between the gestures of a shot, a spring, a timer, a
+    /// press, is drawn though the frames where nothing does are not: the
+    /// picture and the tree are what `every_frame` gives.
+    #[test]
+    fn skipping_the_waits_between_gestures_draws_the_same_picture() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("byard-shot-waits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.byd"),
+            "View Main() {\n    var n = 0\n    var late = 0\n    after 900ms => late = n\n    \
+             Column {\n        Box #[bg: 0x336699, height: 40, width: 160, \
+             radius: (n == 1 ? 20 : 0) with anim.spring()] {}\n        \
+             Button(\"More\") #[height: 30, width: 80] => n++\n        Text(\"{n} {late}\")\n    }\n}\n",
+        )
+        .unwrap();
+        let shot = |name: &str, plan: Shot| {
+            let (png, tree) = (
+                dir.join(format!("{name}.png")),
+                dir.join(format!("{name}.txt")),
+            );
+            let plan = plan
+                .wait(320)
+                .tap(20.0, 55.0)
+                .wait(1600)
+                .tap(20.0, 55.0)
+                .wait(1600)
+                .access(&tree);
+            let result = App::new(dir.join("main.byd"))
+                .size(200, 120)
+                .shot(&png, &plan);
+            if let Err(ByardError::Platform(message)) = &result {
+                if message.starts_with("no GPU") {
+                    return None;
+                }
+            }
+            result.unwrap();
+            Some((
+                image::open(&png).unwrap().into_rgba8(),
+                std::fs::read_to_string(&tree).unwrap(),
+            ))
+        };
+        let (Some(fast), Some(slow)) = (
+            shot("fast", Shot::after(0)),
+            shot("slow", Shot::after(0).every_frame()),
+        ) else {
+            return;
+        };
+        assert!(slow.1.contains("2 1"), "{}", slow.1);
+        assert_eq!(fast.1, slow.1);
+        // A spring has come to rest a hair from where it goes, and stays
+        // there while nothing is evaluated: one level of a colour at most.
+        assert_eq!(fast.0.dimensions(), slow.0.dimensions());
+        let apart = fast
+            .0
+            .iter()
+            .zip(slow.0.iter())
+            .map(|(a, b)| a.abs_diff(*b));
+        assert!(apart.max() <= Some(1), "the pictures differ");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

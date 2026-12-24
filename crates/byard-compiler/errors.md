@@ -60,7 +60,7 @@ warning[AnchorToText]: `anchor_to: "label"` is looked up among every `as` in the
 
 ## ArgumentTypeMismatch
 
-An argument of a user-`View` call does not have the type the callee declares for that parameter. For a controller with a descriptor that is each field of the argument too, and the range of an integer literal.
+An argument of a user-`View` call does not have the type the callee declares for that parameter. For a controller with a descriptor that is each field of the argument too, and the range of an integer literal. Angles and tuples cannot cross a described controller boundary, even as `Any`. Use a record with named numeric fields.
 
 ```byld,fails
 View Bar(w: Int) { Text("{w}") }
@@ -83,6 +83,27 @@ View Main() {
 
 ```diagnostic
 error[ArityMismatch]: `Text` takes 1 argument(s), found 0
+```
+
+## ArmWithoutController
+
+An arm (`each`, `done`, `ok` or `err`) belongs to the call right before it, and this call is no controller's: it answers at once, so the arm would never run. It is most often the arm of an earlier call, taken by a method in the arm between them: braces around that arm end it.
+
+```byld,fails
+View Main() {
+    inject Http as http
+    var text = ""
+    on mount => {
+        http.get("https://example.com")
+            ok r => text = r.body.trim()
+            err e => text = e.message
+    }
+    Text(text)
+}
+```
+
+```diagnostic
+error[ArmWithoutController]: `err` is an arm of the call right before it, and `trim` is no controller's method: when it belongs to an earlier call, put braces around the arm between them, as in `ok r => { … }`
 ```
 
 ## AttributeNeedsRole
@@ -425,7 +446,9 @@ error[ContextFieldNeedsDefault]: field `current` of context `Tabs` needs a defau
 
 ## ControllerCallFailed
 
-A controller call failed and its call site wrote no `err` arm, with an `ok` arm or with no arms at all. Write `err e => {}` when a failure does not matter. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure.
+A controller deadline can trigger this diagnostic in either edition. Handle `timed_out` in the `err` arm if the view can recover.
+
+A controller call failed and its call site wrote no `err` arm, with an `ok` arm or with no arms at all. Write `err e => {}` when a failure does not matter. Distinct from [`UnknownControllerMethod`](#unknowncontrollermethod) on purpose: "this controller has no such method" is a wiring mistake the developer fixes in the call, while this is the controller's own runtime failure, reported because a success nobody asked about is fine and an **error** nobody asked about is a silent failure. An error whose kind is `gone` is not reported: what the call was about had ended by itself.
 
 ## DashOnFusedStroke
 
@@ -1849,6 +1872,31 @@ View Main() { Text("x") }
 ```diagnostic
 error[ReservedTypeName]: `MemoryPressure` is a built-in type name and cannot be declared
 ```
+
+## ServiceNameTaken
+
+`[desktop] services` in `byard.toml` names a service, and the project (or a package it uses) has a controller of its own by the same name. A view that injects that name could mean either, so neither is chosen. It is told once, at the manifest, and not at each `inject`. Rename the controller, or take the service out of the list.
+
+## ServiceNotDeclared
+
+A view injects a desktop service (`Files`, `Processes`, …) that `byard.toml` does not give it. The services of `byard-desktop` are not part of every program: a project names the ones it uses, which is also what tells a reader of the manifest what the program can touch.
+
+```toml
+[desktop]
+services = ["Files"]
+
+[desktop.files]
+read = ["~/.config/desk/**"]
+```
+
+A package gets none of them by itself. Its line in `[dependencies]` says which ones its views may inject, out of those the project has:
+
+```toml
+[dependencies]
+weather = { path = "../weather", services = ["Clock"] }
+```
+
+A controller of your own that happens to have the name of a service is told apart by its description: run `byard controllers`.
 
 ## ShapeMismatch
 

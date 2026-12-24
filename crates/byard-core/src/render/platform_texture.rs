@@ -726,7 +726,7 @@ impl PlatformTexture {
                 // The relay carries these requests forward if it skips this frame.
                 for (slot, source, format) in std::mem::take(imports) {
                     if let Err(error) = cx.import_chain_slot(chain, slot, source, format) {
-                        eprintln!("byard: external platform view: {error}");
+                        crate::tell!("byard: external platform view: {error}");
                         chain.mark_lost();
                         ok = false;
                         break;

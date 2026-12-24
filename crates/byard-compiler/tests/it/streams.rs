@@ -340,31 +340,6 @@ impl Harness {
     }
 }
 
-impl Harness {
-    /// Waits until at least `n` results have arrived and takes them all, so a
-    /// test about a burst sees the whole burst. Returning at the first result,
-    /// as [`take_available`](Self::take_available) does, races the producer:
-    /// on a fast runner the drain can land between its first item and the rest.
-    fn take_at_least(&mut self, n: usize) -> Vec<IoResult> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut results = Vec::new();
-        loop {
-            while let Some(result) = self.relay.try_recv_io_result() {
-                results.push(result);
-            }
-            if results.len() >= n {
-                return results;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "only {} of {n} results arrived from the stream",
-                results.len()
-            );
-            std::thread::yield_now();
-        }
-    }
-}
-
 /// Waits until `count` reaches `at_least`, returning what it reached.
 fn wait_for_count(count: &AtomicUsize, at_least: usize) -> usize {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -530,14 +505,13 @@ View Main() {
 #[test]
 fn a_latest_stream_runs_its_arm_once_with_the_newest_item() {
     let mut h = Harness::new(LATEST_VIEW);
-    // All ten items, applied as one batch: the newest of them is `0`.
-    let results = h.take_at_least(10);
-    let _ = h.interp.apply_io_results(results);
+    // All ten items are there at once: the newest of them is `0`.
+    h.drain_ends(1);
     h.tick();
     assert_eq!(
         h.texts()[0],
         "1 / 0",
-        "a `latest` stream keeps only the newest item of the batch"
+        "a `latest` stream gives only the newest of the items that are there"
     );
 }
 

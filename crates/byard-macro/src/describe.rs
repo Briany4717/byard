@@ -160,6 +160,12 @@ pub fn method(
     mode: Option<Mode>,
 ) -> TokenStream {
     let doc = doc(&f.attrs);
+    let secrets: Vec<usize> = params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.secret)
+        .map(|(i, _)| i)
+        .collect();
     let params = params
         .iter()
         .map(|p| field(&p.name, &signature_type(p.ty, Direction::From)));
@@ -188,6 +194,7 @@ pub fn method(
             answer: ::byard::bridge::contract::AnswerRef::#kind(#ok),
             err: #err,
             mode: #mode,
+            secret: &[#(#secrets),*],
         }
     }
 }

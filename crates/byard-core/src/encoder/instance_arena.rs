@@ -85,6 +85,11 @@ const SLACK_WINDOW_FRAMES: usize = 60;
 /// A persistent, grow-only GPU buffer shared by every instanced pipeline.
 pub struct InstanceArena {
     gpu: crate::gpu::Tracked<wgpu::Buffer>,
+    /// What `gpu` may be bound as.
+    usage: wgpu::BufferUsages,
+    /// The index regions, where a buffer that holds indices can hold nothing
+    /// else: WebGL2 (RFC-0082 §5). `None` everywhere else.
+    indices: Option<Box<Self>>,
     /// Retain the last upload in place so unchanged prefixes need no copy.
     staging: Vec<u8>,
     /// Length of the prefix staged for this frame.
@@ -120,10 +125,26 @@ impl InstanceArena {
     /// Creates the arena and its single GPU buffer.
     #[must_use]
     pub fn new(device: &wgpu::Device) -> Self {
+        use wgpu::BufferUsages as Usage;
+        let own = Usage::VERTEX | Usage::UNIFORM;
+        // The devices without storage buffers are the ones with that rule.
+        if super::canvas_records::has_storage_buffers(device) {
+            Self::holding(device, own | Usage::INDEX | Usage::STORAGE)
+        } else {
+            Self {
+                indices: Some(Box::new(Self::holding(device, Usage::INDEX))),
+                ..Self::holding(device, own)
+            }
+        }
+    }
+
+    fn holding(device: &wgpu::Device, usage: wgpu::BufferUsages) -> Self {
         let capacity = INITIAL_CAPACITY as u64;
-        let gpu = Self::create_buffer(device, capacity);
+        let gpu = Self::create_buffer(device, capacity, usage);
         Self {
             gpu,
+            usage,
+            indices: None,
             staging: Vec::with_capacity(INITIAL_CAPACITY),
             used: 0,
             upload_valid: std::sync::atomic::AtomicBool::new(false),
@@ -139,18 +160,18 @@ impl InstanceArena {
         }
     }
 
-    fn create_buffer(device: &wgpu::Device, size: u64) -> crate::gpu::Tracked<wgpu::Buffer> {
+    fn create_buffer(
+        device: &wgpu::Device,
+        size: u64,
+        usage: wgpu::BufferUsages,
+    ) -> crate::gpu::Tracked<wgpu::Buffer> {
         crate::gpu::Tracked::buffer(
             device,
             crate::gpu::Kind::InstanceArena,
             &wgpu::BufferDescriptor {
                 label: Some("ByardCore - Instance Arena"),
                 size,
-                usage: wgpu::BufferUsages::VERTEX
-                    | wgpu::BufferUsages::INDEX
-                    | wgpu::BufferUsages::UNIFORM
-                    | wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             },
         )
@@ -159,6 +180,9 @@ impl InstanceArena {
     /// Rewind the staging cursor while retaining the previous bytes.
     pub fn begin_frame(&mut self) {
         self.used = 0;
+        if let Some(indices) = &mut self.indices {
+            indices.begin_frame();
+        }
     }
 
     /// Appends `data` as a **vertex** region and returns its location.
@@ -192,6 +216,9 @@ impl InstanceArena {
     /// expanding them out would triple the geometry a chart uploads for no
     /// reason other than avoiding this call.
     pub fn push_index(&mut self, data: &[u32]) -> Region {
+        if let Some(indices) = &mut self.indices {
+            return indices.push_index(data);
+        }
         self.push_bytes(bytemuck::cast_slice(data), VERTEX_ALIGNMENT, false)
     }
 
@@ -340,6 +367,9 @@ impl InstanceArena {
     /// buffer, and a draw recorded against the old one would read freed
     /// memory; the debug assertion in [`slice`](Self::slice) is the backstop.
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if let Some(indices) = &mut self.indices {
+            indices.upload(device, queue);
+        }
         let needed = self.used as u64;
         self.recent_peaks[self.recent_cursor] = needed;
         self.recent_cursor = (self.recent_cursor + 1) % SLACK_WINDOW_FRAMES;
@@ -353,7 +383,7 @@ impl InstanceArena {
             while capacity < needed {
                 capacity *= 2;
             }
-            self.gpu = Self::create_buffer(device, capacity);
+            self.gpu = Self::create_buffer(device, capacity, self.usage);
             self.upload_valid
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             self.capacity = capacity;
@@ -387,6 +417,16 @@ impl InstanceArena {
             self.capacity
         );
         self.gpu.slice(region.offset..region.offset + region.len)
+    }
+
+    /// Binds `region`, one that [`push_index`](Self::push_index) gave.
+    ///
+    /// # Panics
+    ///
+    /// As [`slice`](Self::slice).
+    #[must_use]
+    pub fn index_slice(&self, region: Region) -> wgpu::BufferSlice<'_> {
+        self.indices.as_deref().unwrap_or(self).slice(region)
     }
 
     /// The arena's GPU buffer, for a bind group entry that needs the buffer
@@ -433,6 +473,9 @@ impl InstanceArena {
     /// memory pressure (RFC-0072 §4), shrinking both the GPU buffer and CPU
     /// staging capacity. Returns `true` if the GPU buffer was shrunk.
     pub fn trim_slack(&mut self, device: &wgpu::Device) -> bool {
+        if let Some(indices) = &mut self.indices {
+            indices.trim_slack(device);
+        }
         let high_water = if self.recent_count == 0 {
             0
         } else {
@@ -450,7 +493,7 @@ impl InstanceArena {
             self.staging.shrink_to(target_cpu);
         }
         if self.capacity > target {
-            self.gpu = Self::create_buffer(device, target);
+            self.gpu = Self::create_buffer(device, target, self.usage);
             self.upload_valid
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             self.capacity = target;

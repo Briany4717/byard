@@ -47,7 +47,8 @@ struct VertexOutput {
     @location(5) @interpolate(flat) corner_n: f32,
 };
 
-@group(0) @binding(0) var<uniform> viewport_size: vec2<f32>;
+// The size, and two numbers of nothing: WebGL2 takes only uniforms of 16 bytes.
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
 
 /// Extra pixels added on every side of the quad beyond the shape boundary.
 ///
@@ -112,11 +113,11 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput, depth: DepthInput) -> V
     );
 
     // Convert logical-pixel world position to NDC.
-    // viewport_size is in logical pixels (set from window.scale_factor() in the engine),
+    // viewport is in logical pixels (set from window.scale_factor() in the engine),
     // so this division is unit-consistent regardless of display density.
     out.position = vec4<f32>(
-        (transformed.x / viewport_size.x) * 2.0 - 1.0,
-        1.0 - (transformed.y / viewport_size.y) * 2.0,
+        (transformed.x / viewport.x) * 2.0 - 1.0,
+        1.0 - (transformed.y / viewport.y) * 2.0,
         depth.depth,
         1.0
     );

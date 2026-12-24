@@ -28,10 +28,10 @@
 //! file at once, so an app that is not drawing still answers, and each frame
 //! presented while it is open is added to it.
 
+use crate::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
 
 use crate::MemoryPressure;
 use crate::atlas::layout::path_counters::Counts;

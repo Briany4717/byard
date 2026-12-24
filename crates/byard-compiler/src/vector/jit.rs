@@ -20,7 +20,7 @@ use byard_core::encoder::vector_msdf::{ATLAS_LAYERS, ATLAS_SIZE};
 use byard_core::frame::{AtlasUpload, Rect};
 use crossbeam_channel::{Receiver, Sender};
 
-use super::generate::{GRID_SIZE, PX_RANGE};
+use super::generate::{GRID_SIZE, PX_RANGE, generate_path};
 use crate::diagnostics::Span;
 
 /// A resident glyph's location in the atlas, everything a `VectorInstance`
@@ -73,6 +73,30 @@ struct JitMessage {
     result: Result<super::generate::MsdfGlyph, String>,
 }
 
+/// Reads the icon at `file` and generates its field. A disk hit skips the
+/// field math entirely (RFC-0009 §5).
+#[cfg(not(target_family = "wasm"))]
+fn field_of(
+    file: &std::path::Path,
+    cache_dir: Option<&std::path::Path>,
+) -> Result<super::generate::MsdfGlyph, String> {
+    let svg = std::fs::read(file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
+    super::generate_cached(&svg, GRID_SIZE, PX_RANGE, Span::new(0, 0), cache_dir)
+        .map_err(|e| e.headline())
+}
+
+/// Says there is none: the icons of a page came with it, as fields.
+#[cfg(target_family = "wasm")]
+fn field_of(
+    file: &std::path::Path,
+    _: Option<&std::path::Path>,
+) -> Result<super::generate::MsdfGlyph, String> {
+    Err(format!(
+        "{} did not come with the page: name it in `[assets.vectors] include`",
+        file.display()
+    ))
+}
+
 const CELLS_PER_ROW: u32 = ATLAS_SIZE / GRID_SIZE;
 const CELLS_PER_LAYER: u32 = CELLS_PER_ROW * CELLS_PER_ROW;
 /// Fixed layer cap. Tied to the atlas the render thread actually creates
@@ -91,6 +115,8 @@ pub struct VectorJit {
     /// before the tick that drains them; [`VectorJit::drain_ready`] takes
     /// these first, then whatever else has arrived.
     arrived: Vec<JitMessage>,
+    /// Whether the last [`VectorJit::drain_ready`] found a generation done.
+    landed: bool,
     /// Free-cell stack. Each entry is `(pixel_x, pixel_y,
     /// layer)`. Initialized with every cell in the atlas; cells are popped on
     /// alloc and pushed back on eviction or `Failed` cleanup. Since all glyphs
@@ -133,6 +159,7 @@ impl Default for VectorJit {
             sender,
             receiver,
             arrived: Vec::new(),
+            landed: false,
             free_cells,
             next_upload_id: 0,
             tick: 0,
@@ -171,6 +198,18 @@ impl VectorJit {
         self.cache_dir = Some(dir);
     }
 
+    /// Takes in a field that was generated earlier, as `handle` (RFC-0082 §2).
+    /// It is resident from the first frame, so nothing is read or generated
+    /// for it.
+    pub fn provide(&mut self, handle: String, glyph: super::generate::MsdfGlyph) {
+        self.entries
+            .insert(String::from(&*handle), CacheEntry::Pending);
+        self.arrived.push(JitMessage {
+            handle,
+            result: Ok(glyph),
+        });
+    }
+
     /// Whether a field is still being generated on a worker thread: its result
     /// arrives on a later tick, so a frame drawn now is not the last one.
     #[must_use]
@@ -178,6 +217,19 @@ impl VectorJit {
         self.entries
             .values()
             .any(|e| matches!(e, CacheEntry::Pending | CacheEntry::Regenerating { .. }))
+    }
+
+    /// Whether a generation has ended that no tick has seen yet.
+    #[must_use]
+    pub fn has_arrivals(&self) -> bool {
+        !self.arrived.is_empty() || !self.receiver.is_empty()
+    }
+
+    /// Whether a generation ended by the last tick, so this frame is the first
+    /// one with that icon in it.
+    #[must_use]
+    pub const fn landed(&self) -> bool {
+        self.landed
     }
 
     /// Looks up `handle` (an SVG file path). Returns its resident atlas
@@ -212,19 +264,18 @@ impl VectorJit {
     }
 
     /// RFC-0020 §2 Tier 2: like [`lookup_or_dispatch`](Self::lookup_or_dispatch),
-    /// but for a **synthetic** asset whose SVG bytes are supplied by the
-    /// caller, a `Canvas` `path(d: …)` command, instead of read from disk.
-    /// `handle` must be a stable content key (derived from the path data and
-    /// canvas size), so an unchanged path re-rendered every tick is a pure
+    /// but for a `Canvas` `path(d: …)` command on a canvas of `size`, instead of
+    /// a file. `handle` must be a stable content key (derived from the path data
+    /// and canvas size), so an unchanged path re-rendered every tick is a pure
     /// cache hit and only a genuinely new `d` string dispatches a generation.
-    /// `svg` is invoked only on that first miss.
     ///
     /// Everything downstream, dedup, the free-cell allocator, LRU eviction,
     /// re-emitted uploads until ack, is shared with the file-backed path.
-    pub fn lookup_or_dispatch_svg(
+    pub fn lookup_or_dispatch_path(
         &mut self,
         handle: &str,
-        svg: impl FnOnce() -> Vec<u8>,
+        d: &str,
+        size: (f32, f32),
     ) -> Option<ResidentGlyph> {
         if handle.is_empty() {
             return None;
@@ -245,7 +296,7 @@ impl VectorJit {
             None => {}
         }
         self.entries.insert(handle.to_string(), CacheEntry::Pending);
-        self.dispatch_bytes(handle.to_string(), svg());
+        self.dispatch_path(handle.to_string(), d.to_string(), size);
         None
     }
 
@@ -305,38 +356,26 @@ impl VectorJit {
         let tx = self.sender.clone();
         let cache_dir = self.cache_dir.clone();
         let file = self.asset_root.join(&handle);
-        std::thread::spawn(move || {
-            let result = std::fs::read(&file)
-                .map_err(|e| format!("failed to read {}: {e}", file.display()))
-                .and_then(|bytes| {
-                    // RFC-0009 §5: a disk hit skips the field math entirely.
-                    super::cache::generate_cached(
-                        &bytes,
-                        GRID_SIZE,
-                        PX_RANGE,
-                        Span::new(0, 0),
-                        cache_dir.as_deref(),
-                    )
-                    .map_err(|e| e.headline())
-                });
+        byard_core::task::background(move || {
+            let result = field_of(&file, cache_dir.as_deref());
             let _ = tx.send(JitMessage { handle, result });
         });
     }
 
-    /// [`dispatch`](Self::dispatch) for caller-supplied SVG bytes (RFC-0020
-    /// Tier 2), same worker-thread + channel discipline (never on the render or
-    /// logic thread), same persistent field cache (the disk key hashes the
-    /// bytes, so a synthetic path caches exactly like a file-backed icon).
-    fn dispatch_bytes(&self, handle: String, bytes: Vec<u8>) {
+    /// [`dispatch`](Self::dispatch) for path data (RFC-0020 Tier 2): the same
+    /// worker-thread + channel discipline (never on the render or logic
+    /// thread) and the same persistent field cache.
+    fn dispatch_path(&self, handle: String, d: String, size: (f32, f32)) {
         let tx = self.sender.clone();
         let cache_dir = self.cache_dir.clone();
-        std::thread::spawn(move || {
-            let result = super::cache::generate_cached(
-                &bytes,
+        byard_core::task::background(move || {
+            let source = format!("path {} {} {d}", size.0, size.1);
+            let result = super::cache::cached(
+                source.as_bytes(),
                 GRID_SIZE,
                 PX_RANGE,
-                Span::new(0, 0),
                 cache_dir.as_deref(),
+                || generate_path(&d, size, GRID_SIZE, PX_RANGE, Span::new(0, 0)),
             )
             .map_err(|e| e.headline());
             let _ = tx.send(JitMessage { handle, result });
@@ -349,7 +388,7 @@ impl VectorJit {
     /// fast the machine is, so the same command draws the same picture. A
     /// windowed app never calls it; its frames don't wait.
     pub fn wait_for_pending(&mut self, timeout: std::time::Duration) {
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = byard_core::time::Instant::now() + timeout;
         loop {
             let waiting = self
                 .entries
@@ -362,7 +401,7 @@ impl VectorJit {
             if waiting == 0 {
                 return;
             }
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = deadline.saturating_duration_since(byard_core::time::Instant::now());
             match self.receiver.recv_timeout(left) {
                 Ok(msg) => self.arrived.push(msg),
                 Err(_) => return,
@@ -410,6 +449,7 @@ impl VectorJit {
         while let Ok(msg) = self.receiver.try_recv() {
             done.push(msg);
         }
+        self.landed = !done.is_empty();
         for msg in done {
             match msg.result {
                 Ok(glyph) => {
@@ -425,7 +465,7 @@ impl VectorJit {
                     } else {
                         // Should never happen: eviction guarantees a cell unless
                         // every entry is Pending/Regenerating (no evictable target).
-                        eprintln!(
+                        byard_core::tell!(
                             "vector atlas is full with no evictable entry; {} could not be placed",
                             msg.handle
                         );
@@ -433,7 +473,7 @@ impl VectorJit {
                     }
                 }
                 Err(reason) => {
-                    eprintln!(
+                    byard_core::tell!(
                         "failed to generate an MSDF field for {}: {reason}",
                         msg.handle
                     );
@@ -618,6 +658,7 @@ impl VectorJit {
             sender,
             receiver,
             arrived: Vec::new(),
+            landed: false,
             free_cells,
             next_upload_id: 0,
             tick: 0,
@@ -1068,5 +1109,20 @@ mod tests {
             let _ = std::fs::remove_file(p);
         }
         let _ = std::fs::remove_file(&extra);
+    }
+
+    #[test]
+    fn a_field_made_earlier_is_there_on_the_first_tick() {
+        let mut jit = VectorJit::new();
+        let glyph = super::super::generate::MsdfGlyph {
+            bitmap: vec![9; (GRID_SIZE * GRID_SIZE * 4) as usize],
+            width: GRID_SIZE,
+            height: GRID_SIZE,
+            px_range: PX_RANGE,
+        };
+        jit.provide("no/such/file.svg".to_string(), glyph);
+        assert_eq!(jit.drain_ready().len(), 1);
+        assert!(jit.lookup_or_dispatch("no/such/file.svg").is_some());
+        assert!(!jit.is_generating());
     }
 }

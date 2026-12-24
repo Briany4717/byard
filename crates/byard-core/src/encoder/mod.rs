@@ -74,9 +74,11 @@
 
 pub mod backdrop;
 pub mod canvas_fill;
+mod canvas_records;
 pub mod canvas_shape;
 pub mod clip_mask;
 pub mod decorated_box;
+mod device_loss;
 #[cfg(feature = "external-textures")]
 pub mod external_texture;
 mod frame_texture;
@@ -86,6 +88,7 @@ pub mod instance_arena;
 pub mod package_shader;
 pub mod persistent_texture;
 pub mod pipeline;
+pub(crate) mod present;
 pub mod ripple;
 pub mod text_glyph;
 pub mod texture_quad;
@@ -132,7 +135,7 @@ pub use texture_sampler::DecodedImage;
 /// plain struct (not a `relay` import) so the encoder never depends on the
 /// relay subsystem (RFC-0001 §9: subsystems meet only at `frame.rs`).
 struct IoContext {
-    handle: tokio::runtime::Handle,
+    handle: crate::task::Handle,
     tx: texture_sampler::DecodeResultSender,
 }
 
@@ -203,50 +206,6 @@ impl BoxInstance {
                     format: wgpu::VertexFormat::Float32,
                 },
             ],
-        }
-    }
-}
-
-/// The `CanvasShape` pipeline's shape-record binding (RFC-0031 §S4).
-///
-/// The pool lives in the instance arena, bound whole at offset zero, so a group
-/// head's member index is an element index into the entire buffer. That keeps
-/// the bind group *stable*: it only has to be rebuilt when the arena replaces
-/// its buffer, which RFC-0033 bounds to a handful of times per session. A
-/// dynamic offset would instead have meant a fresh bind group on every frame
-/// whose staging order shifted, a per-frame GPU allocation, which is the exact
-/// thing RFC-0033 removed from this encoder.
-struct CanvasRecordBinding {
-    layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
-    /// The arena's `buffer_creations` count when `bind_group` was built. Not a
-    /// pointer comparison: `buffer_creations` is the arena's own public record
-    /// of "the buffer you were given is no longer the buffer I have".
-    creations: u32,
-}
-
-impl CanvasRecordBinding {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        arena: &instance_arena::InstanceArena,
-    ) -> Self {
-        let bind_group = canvas_shape::records_bind_group(device, layout, arena.buffer());
-        Self {
-            layout: layout.clone(),
-            bind_group,
-            creations: arena.buffer_creations(),
-        }
-    }
-
-    /// Rebuilds the bind group iff the arena replaced its buffer since the last
-    /// call. Must run **after** `arena.upload`, which is where a growth
-    /// happens, and before any draw binds it.
-    fn refresh(&mut self, device: &wgpu::Device, arena: &instance_arena::InstanceArena) {
-        if self.creations != arena.buffer_creations() {
-            self.bind_group =
-                canvas_shape::records_bind_group(device, &self.layout, arena.buffer());
-            self.creations = arena.buffer_creations();
         }
     }
 }
@@ -500,9 +459,8 @@ pub struct EncoderSubsystem {
     /// Detected backend capability for importing external textures.
     #[cfg(feature = "external-textures")]
     external_support: crate::render::ExternalSupport,
-    /// Set by `wgpu::Device::set_device_lost_callback` when the device is lost.
-    #[cfg(feature = "external-textures")]
-    device_lost: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the device is lost, and who is told.
+    device_lost: Arc<device_loss::DeviceLoss>,
     /// Producer notifications due when the latest encoded frame finishes.
     /// Delivered by `Queue::on_submitted_work_done` in `submit`.
     #[cfg(feature = "external-textures")]
@@ -523,7 +481,9 @@ pub struct EncoderSubsystem {
     /// viewport bind group (group 0); transparent geometry, so it tests but
     /// never writes the draw-order depth buffer (RFC-0017 split).
     /// The `CanvasShape` pipeline's shape-record binding (RFC-0031 §S4).
-    canvas_records: CanvasRecordBinding,
+    canvas_records: canvas_records::CanvasRecords,
+    /// Draws the finished picture on surfaces that cannot be copied to.
+    presenter: Option<present::Presenter>,
     /// `Ripple` pipeline (RFC-0023, the seventh pipeline), the Material ink
     /// reveal: an expanding, fading circle clipped in-shader to its element's
     /// rounded rect, composited with premultiplied-alpha "over" blending (so
@@ -880,7 +840,7 @@ impl EncoderSubsystem {
         // `CanvasShape` pipeline (RFC-0020, the sixth pipeline). Transparent
         // geometry (AA strokes/fills), so it uses the no-write depth state,
         // the same opaque/transparent split as `DecoratedBox` (RFC-0017).
-        let canvas_records_layout = canvas_shape::records_bind_group_layout(&device);
+        let canvas_records_layout = canvas_records::layout(&device);
         let canvas_pipeline = canvas_shape::build_pipeline_with_cache(
             &device,
             &bind_group_layout,
@@ -968,7 +928,10 @@ impl EncoderSubsystem {
 
         let gpu_timer = GpuTimer::new(&device, &queue, &[GPU_UI_PASS_SCOPE]);
         let arena = instance_arena::InstanceArena::new(&device);
-        let canvas_records = CanvasRecordBinding::new(&device, &canvas_records_layout, &arena);
+        let canvas_records =
+            canvas_records::CanvasRecords::new(&device, canvas_records_layout, &arena);
+        let presenter =
+            present::is_drawn(&device).then(|| present::Presenter::new(&device, surface_format));
 
         // RFC-0039 §"Pipeline registration": the core set, registered in its
         // historical draw order. A package's pipeline goes in through the same
@@ -1020,15 +983,9 @@ impl EncoderSubsystem {
             let _ = store.save(key, &data);
         }
 
-        #[cfg(feature = "external-textures")]
-        let device_lost = {
-            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let cb_flag = Arc::clone(&flag);
-            device.set_device_lost_callback(move |_reason, _message| {
-                cb_flag.store(true, std::sync::atomic::Ordering::Release);
-            });
-            flag
-        };
+        let device_lost = Arc::new(device_loss::DeviceLoss::default());
+        let lost = Arc::clone(&device_lost);
+        device.set_device_lost_callback(move |_reason, _message| lost.happened());
         #[cfg(feature = "external-textures")]
         let external_support = crate::render::ExternalSupport::from_device(&device);
 
@@ -1054,12 +1011,12 @@ impl EncoderSubsystem {
             external_textures: external_texture::ExternalTextureStore::new(),
             #[cfg(feature = "external-textures")]
             external_support,
-            #[cfg(feature = "external-textures")]
             device_lost,
             #[cfg(feature = "external-textures")]
             pending_external_completions: Vec::new(),
             texture_lost_tx: None,
             canvas_records,
+            presenter,
             backdrop_pipelines,
             blur_scratch: backdrop::ScratchCache::new(),
             blur_auto_capable: false,
@@ -1917,7 +1874,7 @@ impl EncoderSubsystem {
             #[cfg(feature = "external-textures")]
             {
                 self.external_textures.poll_pending(&self.queue);
-                if self.device_lost.load(std::sync::atomic::Ordering::Acquire) {
+                if self.is_device_lost() {
                     self.external_textures.handle_device_lost();
                 }
             }
@@ -2059,6 +2016,7 @@ impl EncoderSubsystem {
                     prev_ripples: &self.t.last_ripple_bounds,
                     backdrops,
                     prev_backdrops: &self.t.last_backdrop_bounds,
+                    damage: dirty.damage,
                 },
                 self.t.scale_factor,
                 self.t.phys_w,
@@ -2274,25 +2232,27 @@ impl EncoderSubsystem {
         // Always a full, unscissored copy, every frame, regardless of
         // `should_draw`, see `persistent_color`'s doc comment for why the
         // swapchain's own previous contents can never be assumed valid.
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &persistent.color,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: self.t.phys_w,
-                height: self.t.phys_h,
-                depth_or_array_layers: 1,
-            },
-        );
+        //
+        // Drawn only where it cannot be copied. A texture a view's frame is kept
+        // in can be, on every backend, and has to be: it holds the same bytes
+        // under the sRGB twin of the format they were drawn in.
+        let presenter = self
+            .presenter
+            .as_ref()
+            .filter(|_| !target.usage().contains(wgpu::TextureUsages::COPY_DST));
+        if let Some(presenter) = presenter {
+            presenter.draw(&self.device, &mut encoder, &persistent.view, target);
+        } else {
+            encoder.copy_texture_to_texture(
+                persistent.color.as_image_copy(),
+                target.as_image_copy(),
+                wgpu::Extent3d {
+                    width: self.t.phys_w,
+                    height: self.t.phys_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
 
         self.last_vectors.clear();
         self.last_vectors.extend_from_slice(vectors);
@@ -2308,6 +2268,7 @@ impl EncoderSubsystem {
                 self,
                 instances,
                 texts,
+                clips.text_wrap,
                 decorated,
                 textures,
                 canvas_shapes,
@@ -2428,6 +2389,7 @@ impl EncoderSubsystem {
                     // A rotated group's changed regions are known upright, not
                     // where its rotation puts them on screen: draw such a frame whole.
                     full: frame.wants_full_redraw() || frame.has_rotated_group(),
+                    damage: frame.damage(),
                 },
                 frame.layer_marks(),
                 frame.groups(),
@@ -2465,10 +2427,17 @@ impl EncoderSubsystem {
             let handle = io.handle.clone();
             let tx = io.tx.clone();
             for t in textures {
-                self.texture_cache.ensure(&handle, &tx, &t.src);
+                self.texture_cache.ensure(
+                    &handle,
+                    &tx,
+                    &crate::imaging::source::key(&t.src, t.rect, self.t.scale_factor),
+                );
             }
         } else {
             for t in textures {
+                if crate::imaging::source::handles(&t.src) {
+                    continue;
+                }
                 // Already resident: uploaded by the host, as a platform view's
                 // snapshot is, so there is no file to decode.
                 if self.texture_cache.mark_used(&t.src) {
@@ -2585,6 +2554,19 @@ impl EncoderSubsystem {
         self.external_textures.len()
     }
 
+    /// Whether the device is gone. Nothing drawn with it shows any more, and
+    /// everything it held has to be made again on another.
+    #[must_use]
+    pub fn is_device_lost(&self) -> bool {
+        self.device_lost.is_lost()
+    }
+
+    /// Calls `waker` when the device is lost, since no event of the host says
+    /// so. The first one installed stays.
+    pub fn set_device_lost_waker(&self, waker: crate::relay::FrameWaker) {
+        self.device_lost.tell(waker);
+    }
+
     /// Total GPU memory footprint of currently imported external textures.
     #[cfg(feature = "external-textures")]
     #[must_use]
@@ -2596,8 +2578,7 @@ impl EncoderSubsystem {
     /// reporting `on_texture_lost` notices (RFC-0069 §10b).
     #[cfg(feature = "external-textures")]
     pub fn notify_external_device_lost(&mut self) {
-        self.device_lost
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.device_lost.happened();
         self.external_textures.handle_device_lost();
         if let Some(tx) = &self.texture_lost_tx {
             self.external_textures.drain_lost(|id| {
@@ -2616,7 +2597,7 @@ impl EncoderSubsystem {
     /// back to a synchronous path (see [`Self::encode_frame_with_decorations`]).
     pub fn set_io_context(
         &mut self,
-        handle: tokio::runtime::Handle,
+        handle: crate::task::Handle,
         tx: texture_sampler::DecodeResultSender,
     ) {
         self.io = Some(IoContext { handle, tx });
@@ -2635,6 +2616,19 @@ impl EncoderSubsystem {
     pub fn reload_image(&mut self, changed: &std::path::Path) {
         if let Some(io) = &self.io {
             self.texture_cache.reload(&io.handle, &io.tx, changed);
+        }
+    }
+
+    /// Prepare extension pictures for a single offscreen shot without a relay.
+    /// Live windows queue their decodes automatically and never wait for them.
+    pub async fn prepare_pictures(&mut self, textures: &[crate::frame::TextureSampler]) {
+        for texture in textures {
+            let key = crate::imaging::source::key(&texture.src, texture.rect, self.t.scale_factor);
+            if let std::borrow::Cow::Owned(key) = key
+                && !self.texture_cache.mark_used(&key)
+            {
+                self.apply_decoded(texture_sampler::picture(key).await);
+            }
         }
     }
 
@@ -2679,7 +2673,8 @@ impl EncoderSubsystem {
         self.gpu_samples_scratch.shrink_to_fit();
 
         if self.arena.trim_slack(&self.device) {
-            self.canvas_records.refresh(&self.device, &self.arena);
+            self.canvas_records
+                .upload(&self.device, &self.queue, &self.arena);
         }
 
         let min_clips = self.last_clip_count.max(16).next_power_of_two();
@@ -2757,6 +2752,7 @@ fn update_frame_bookkeeping(
     state: &mut EncoderSubsystem,
     instances: &[BoxInstance],
     texts: &[TextLine],
+    text_wrap: &[Option<f32>],
     decorated: &[crate::frame::DecoratedBox],
     textures: &[crate::frame::TextureSampler],
     canvas_shapes: &[crate::frame::CanvasShape],
@@ -2776,27 +2772,30 @@ fn update_frame_bookkeeping(
     // the same length as the one they replaced.
     refill(
         &mut state.t.last_text_bounds,
-        texts.iter().map(text_line_bounds),
+        texts.iter().enumerate().map(|(i, line)| {
+            let wrap = text_wrap.get(i).copied().flatten();
+            text_line_bounds(line, wrap)
+        }),
     );
     refill(
         &mut state.t.last_box_bounds,
-        instances.iter().map(|b| rect_of(b.rect)),
+        instances.iter().map(box_bounds),
     );
     refill(
         &mut state.t.last_decorated_bounds,
-        decorated.iter().map(|d| rect_of(d.base.rect)),
+        decorated.iter().map(decorated_bounds),
     );
     refill(
         &mut state.t.last_canvas_bounds,
-        canvas_shapes.iter().map(crate::frame::CanvasShape::bounds),
+        canvas_shapes.iter().map(canvas_bounds),
     );
     refill(
         &mut state.t.last_ripple_bounds,
-        ripples.iter().map(|r| rect_of(r.rect)),
+        ripples.iter().map(ripple_bounds),
     );
     refill(
         &mut state.t.last_backdrop_bounds,
-        backdrops.iter().map(|b| rect_of(b.rect)),
+        backdrops.iter().map(backdrop_bounds),
     );
     refill(
         &mut state.t.last_texture_bounds,
@@ -3017,6 +3016,8 @@ pub struct FrameDirty<'a> {
     /// The frame asked for a full, unscissored redraw
     /// ([`RenderFrame::request_full_redraw`]).
     pub full: bool,
+    /// Where what has no dirty bit changed ([`RenderFrame::damage`]).
+    pub damage: Option<Rect>,
 }
 
 /// A frame's content-clip table plus the parallel per-pool clip slices
@@ -3332,7 +3333,7 @@ fn unregistered_pipeline(key: crate::render::PipelineKey) {
     static SAID: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
     let Ok(mut said) = SAID.lock() else { return };
     if said.get_or_insert_with(HashSet::new).insert(key.name()) {
-        eprintln!(
+        crate::tell!(
             "  a native view drew through the `{}` pipeline, which is not \
              registered. Register it at startup, or the view paints nothing \
              (RFC-0039).",
@@ -3619,7 +3620,7 @@ fn draw_ui_pass(
     groups: GroupDraw<'_>,
     gpu_timer: Option<&GpuTimer>,
     arena: &mut instance_arena::InstanceArena,
-    records: &mut CanvasRecordBinding,
+    records: &mut canvas_records::CanvasRecords,
     staging: &mut FrameStaging,
     queue: &wgpu::Queue,
 ) -> Result<(), ByardError> {
@@ -3689,7 +3690,7 @@ fn draw_ui_pass(
         // because every canvas instance's member index is relative to this
         // base, and whole because a group's members are frame-global, a head
         // in segment 3 may index records appended while walking segment 1.
-        let record_base = arena.push_storage(primitives.shape_records).unwrap_or(0);
+        let record_base = records.stage(arena, primitives.shape_records);
         if let Some((bounds, ..)) = scissor {
             staging.clear_quad = Some(stage_clear_quad(arena, bounds));
         }
@@ -3753,7 +3754,7 @@ fn draw_ui_pass(
         // After the upload, because that is where a growth replaces the buffer
         // the bind group points at, and before the first pass opens, because
         // `wgpu` resolves a binding eagerly.
-        records.refresh(device, arena);
+        records.upload(device, queue, arena);
     }
 
     let mut pending: Option<(usize, backdrop::PreparedBackdrop)> = None;
@@ -3919,7 +3920,7 @@ fn draw_ui_pass(
                 clip_ctx,
                 viewport_bind_group,
                 quad_buffer,
-                records_bind_group: &records.bind_group,
+                records_bind_group: records.bind_group(),
                 vector_atlas,
                 texture_cache,
                 textures: &textures[seg.texture.clone()],
@@ -3948,7 +3949,7 @@ fn draw_ui_pass(
                     count: staged.count,
                     viewport_bind_group,
                     quad_buffer,
-                    records_bind_group: &records.bind_group,
+                    records_bind_group: records.bind_group(),
                     vector_atlas,
                     texture: staged.texture,
                     persistent_textures: primitives.persistent_textures,
@@ -4064,7 +4065,9 @@ fn create_persistent_target(
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | present::extra_usage(device),
             view_formats: &[],
         },
     );
@@ -4104,41 +4107,26 @@ fn create_depth_target(
     (texture, view)
 }
 
-/// Deliberately generous (over-estimating) bounding box for a [`TextLine`],
-/// in logical pixels.
+/// Estimates where a [`TextLine`] is painted, in logical pixels, for the
+/// incremental scissor (RFC-0001 §3.3).
 ///
-/// `TextLine` exposes no measured glyph extents, the shaped
-/// `glyphon::Buffer` is private to `TextGlyphPipeline`, so this estimates
-/// width from `font_size` and character count using a generous per-character
-/// advance and line-height multiplier. Over-estimating only wastes a little
-/// scissor-rect area (a little extra fragment-write bandwidth);
-/// under-estimating would visibly clip glyphs, which is a real correctness
-/// bug. A measured-extent version is a natural follow-up once `TextLine` (or
-/// the Atlas) carries real shaped-glyph bounds.
-// A `TextLine` will never hold remotely enough characters (2^24 = 16M+) to
-// make this cast lossy in practice; the line's logical-pixel width would
-// exceed any real display by many orders of magnitude well before that.
-#[allow(clippy::cast_precision_loss)]
-fn text_line_bounds(line: &TextLine) -> Rect {
-    text_line_bounds_wrapped(line, None)
-}
-
-/// [`text_line_bounds`] for a line that may wrap.
+/// An estimate, and a generous one: what shaping would say is only known after
+/// it, and this decides whether to shape at all. Text wider or taller than it
+/// is costs a slightly larger redraw.
 ///
 /// A wrapping `Text` occupies `wrap` pixels of width and *several* lines of
 /// height, and estimating it as one line leaves the tail of every paragraph
 /// outside the dirty union, stale glyphs below the first line whenever a
-/// paragraph moves or is edited. Invisible while every primitive was dirty and
-/// the union spanned the frame; a defect the moment the union is real.
+/// paragraph moves or is edited. So does one with line breaks written in it.
 ///
 /// The line-count estimate deliberately uses a **wider** per-character
 /// estimate than the width estimate does. Over-counting lines costs a slightly
 /// larger redraw; under-counting leaves pixels on screen that should not be
 /// there, and this is not a place to be precise and occasionally wrong.
-// Same rationale as `text_line_bounds`: a `TextLine` will never hold enough
-// characters (2^24) for this cast to lose precision.
+// A `TextLine` will never hold enough characters (2^24) for these casts to
+// lose precision.
 #[allow(clippy::cast_precision_loss)]
-fn text_line_bounds_wrapped(line: &TextLine, wrap: Option<f32>) -> Rect {
+fn text_line_bounds(line: &TextLine, wrap: Option<f32>) -> Rect {
     /// Generous enough to cover the widest glyphs in typical Latin text.
     const CHAR_WIDTH_FACTOR: f32 = 0.75;
     /// Deliberately above [`CHAR_WIDTH_FACTOR`]: a *narrower* assumed glyph
@@ -4157,6 +4145,7 @@ fn text_line_bounds_wrapped(line: &TextLine, wrap: Option<f32>) -> Rect {
         }
         _ => (natural_width, 1.0),
     };
+    let lines = lines + line.text.matches('\n').count() as f32;
     Rect::new(
         line.x,
         line.y,
@@ -4165,51 +4154,75 @@ fn text_line_bounds_wrapped(line: &TextLine, wrap: Option<f32>) -> Rect {
     )
 }
 
-/// Computes the merged bounding box, RFC §3.3's "bounding box of the
-/// affected region", over every **dirty** entry in `texts`, unioned with
-/// that same line's bounds from the *previous* frame (`previous`,
-/// positionally aligned with `texts`).
-///
-/// The previous-frame union matters because a line's bounds can shrink or
-/// move between frames (e.g. a reactive label whose text gets shorter):
-/// without it, the new (smaller) bounds would leave the line's old
-/// footprint entirely outside the computed scissor rect, and that old
-/// content would never be cleared.
-///
-/// Returns `None` when no entry is dirty, the caller's signal to skip the
-/// incremental render pass entirely for this frame. Multiple simultaneously
-/// dirty lines are merged into a single bounding box via repeated
-/// [`Rect::union`] rather than issued as separate scissored sub-passes,
-/// one scissor + draw call instead of N, at the cost of a marginally larger
-/// over-draw region when the dirty lines are far apart on screen.
-fn dirty_text_bounds(texts: &[TextLine], wraps: &[Option<f32>], previous: &[Rect]) -> Option<Rect> {
-    texts
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.dirty)
-        .map(|(i, line)| {
-            let current = text_line_bounds_wrapped(line, wraps.get(i).copied().flatten());
-            match previous.get(i) {
-                Some(prev) => current.union(prev),
-                None => current,
-            }
-        })
-        .reduce(|acc, r| acc.union(&r))
-}
-
 /// Builds a [`Rect`] from a primitive's `[x, y, width, height]` paint rect.
 const fn rect_of(rect: [f32; 4]) -> Rect {
     Rect::new(rect[0], rect[1], rect[2], rect[3])
 }
 
-/// The generalisation of [`dirty_text_bounds`] to any primitive type
-/// (RFC-0001 §3.3): unions the current bounds of every **dirty** item with
-/// that item's bounds from the previous frame (`previous`, positionally
-/// aligned), so a shrunk or moved primitive still clears its old footprint.
+/// What a solid box paints over.
+fn box_bounds(b: &BoxInstance) -> Rect {
+    b.transform.bounds_of(rect_of(b.rect))
+}
+
+/// What a decoration paints over: its rect grown by the drop shadow's offset,
+/// spread and blur, where its transform puts them.
 ///
-/// `items` yields `(current_bounds, is_dirty)` in slice order. Returns `None`
-/// when nothing is dirty.
-fn union_dirty_rects(items: impl Iterator<Item = (Rect, bool)>, previous: &[Rect]) -> Option<Rect> {
+/// A shadow paints outside the box it belongs to by construction, so
+/// `base.rect` alone leaves the shadow's outer half stale whenever the box
+/// moves.
+fn decorated_bounds(d: &crate::frame::DecoratedBox) -> Rect {
+    let rect = rect_of(d.base.rect);
+    let painted = if d.shadow_color[3] <= 0.0 {
+        rect
+    } else {
+        let reach = d.shadow_blur.max(0.0) + d.shadow_spread.max(0.0);
+        let x0 = (rect.x + d.shadow_dx.min(0.0)) - reach;
+        let y0 = (rect.y + d.shadow_dy.min(0.0)) - reach;
+        let x1 = (rect.x + rect.width + d.shadow_dx.max(0.0)) + reach;
+        let y1 = (rect.y + rect.height + d.shadow_dy.max(0.0)) + reach;
+        Rect::new(x0, y0, x1 - x0, y1 - y0).union(&rect)
+    };
+    d.base.transform.bounds_of(painted)
+}
+
+/// What a canvas shape paints over, stroke and caps included.
+fn canvas_bounds(s: &crate::frame::CanvasShape) -> Rect {
+    s.transform.bounds_of(s.bounds())
+}
+
+/// What a ripple may paint over: the element it spreads in.
+fn ripple_bounds(r: &RippleInstance) -> Rect {
+    let transform = crate::frame::Transform {
+        translate: r.t_translate,
+        scale: r.t_scale,
+        rotate: r.t_rotate,
+        origin: r.t_origin,
+        opacity: 1.0,
+    };
+    transform.bounds_of(rect_of(r.rect))
+}
+
+/// What a backdrop pane paints over.
+fn backdrop_bounds(b: &BackdropInstance) -> Rect {
+    b.transform.bounds_of(rect_of(b.rect))
+}
+
+/// What a frame has to repaint of one pool (RFC-0001 §3.3): where every
+/// **dirty** primitive is, joined with where it was in the last frame
+/// (`previous`, positionally aligned), so a shrunk or moved one still clears
+/// its old footprint, and where those that are gone were.
+///
+/// `items` yields `(bounds, is_dirty)` in slice order, the bounds as the
+/// functions above give them, which is also what `previous` was filled with.
+/// Several at once are merged into one box rather than issued as separate
+/// scissored passes, one scissor and draw call instead of N, at the cost of a
+/// marginally larger over-draw when they are far apart. Returns `None` when
+/// nothing changed.
+fn union_dirty_rects(
+    items: impl ExactSizeIterator<Item = (Rect, bool)>,
+    previous: &[Rect],
+) -> Option<Rect> {
+    let gone = previous.get(items.len()..).unwrap_or_default();
     items
         .enumerate()
         .filter(|(_, (_, dirty))| *dirty)
@@ -4217,90 +4230,17 @@ fn union_dirty_rects(items: impl Iterator<Item = (Rect, bool)>, previous: &[Rect
             Some(prev) => current.union(prev),
             None => current,
         })
+        .chain(gone.iter().copied())
         .reduce(|acc, r| acc.union(&r))
 }
 
-/// `dirty_text_bounds` for the `SolidBox` pipeline.
-///
-/// `dirty` is positionally aligned with `instances`. Each box's bounds are its
-/// paint rect directly (a solid box's geometry *is* its bounds, unlike text
-/// whose extents are heuristically estimated). See [`union_dirty_rects`] for
-/// the previous-frame-union contract this shares with text.
+/// [`union_dirty_rects`] for solid boxes, whose dirty bits are beside them.
 fn dirty_box_bounds(instances: &[BoxInstance], dirty: &[bool], previous: &[Rect]) -> Option<Rect> {
-    union_dirty_rects(
-        instances
-            .iter()
-            .zip(dirty.iter())
-            .map(|(b, d)| (rect_of(b.rect), *d)),
-        previous,
-    )
+    let boxes = instances.iter().zip(dirty);
+    union_dirty_rects(boxes.map(|(b, dirty)| (box_bounds(b), *dirty)), previous)
 }
 
-/// `dirty_text_bounds` for the `DecoratedBox` pipeline; dirtiness comes
-/// from each decoration's own [`DecoratedBox::dirty`](crate::frame::DecoratedBox::dirty)
-/// bit and its bounds from its `base` rect.
-fn dirty_decorated_bounds(
-    decorated: &[crate::frame::DecoratedBox],
-    previous: &[Rect],
-) -> Option<Rect> {
-    union_dirty_rects(
-        decorated
-            .iter()
-            .map(|d| (decorated_paint_bounds(d), d.dirty)),
-        previous,
-    )
-}
-
-/// A decoration's **painted** bounds: its rect grown by the drop shadow's
-/// offset, spread and blur.
-///
-/// A shadow paints outside the box it belongs to by construction, so unioning
-/// `base.rect` alone leaves the shadow's outer half stale whenever the box
-/// moves. Like the wrapped-text estimate above, this only became reachable
-/// once the dirty union stopped covering the whole frame.
-fn decorated_paint_bounds(d: &crate::frame::DecoratedBox) -> Rect {
-    let rect = rect_of(d.base.rect);
-    if d.shadow_color[3] <= 0.0 {
-        return rect;
-    }
-    let reach = d.shadow_blur.max(0.0) + d.shadow_spread.max(0.0);
-    let x0 = (rect.x + d.shadow_dx.min(0.0)) - reach;
-    let y0 = (rect.y + d.shadow_dy.min(0.0)) - reach;
-    let x1 = (rect.x + rect.width + d.shadow_dx.max(0.0)) + reach;
-    let y1 = (rect.y + rect.height + d.shadow_dy.max(0.0)) + reach;
-    Rect::new(x0, y0, x1 - x0, y1 - y0).union(&rect)
-}
-
-/// `dirty_text_bounds` for the `CanvasShape` pipeline (RFC-0020); dirtiness
-/// comes from each shape's own
-/// [`CanvasShape::dirty`](crate::frame::CanvasShape::dirty) bit and its bounds
-/// from [`CanvasShape::bounds`](crate::frame::CanvasShape::bounds) (stroke and
-/// caps included), so an animated arc repaints without a full redraw.
-fn dirty_canvas_bounds(shapes: &[crate::frame::CanvasShape], previous: &[Rect]) -> Option<Rect> {
-    union_dirty_rects(shapes.iter().map(|s| (s.bounds(), s.dirty)), previous)
-}
-
-/// `dirty_text_bounds` for the `Ripple` pipeline (RFC-0023). A live ripple
-/// animates every frame by definition (its radius/alpha are re-sampled each
-/// tick), so every instance is treated dirty, like solids, and the
-/// previous-frame bounds keep the element repainting on the frame *after* the
-/// last ripple fades, erasing its final ink.
-fn dirty_ripple_bounds(ripples: &[RippleInstance], previous: &[Rect]) -> Option<Rect> {
-    union_dirty_rects(ripples.iter().map(|r| (rect_of(r.rect), true)), previous)
-}
-
-/// `dirty_text_bounds` for the `Backdrop` pipeline (RFC-0023 §2). A pane
-/// re-samples whatever is behind it on every drawn frame, so it is treated
-/// always-dirty like solids: whenever *anything* in the frame changed, the
-/// pane's region joins the union and it re-blurs, and the previous-frame
-/// bounds erase a pane that shrank or unmounted.
-fn dirty_backdrop_bounds(backdrops: &[BackdropInstance], previous: &[Rect]) -> Option<Rect> {
-    union_dirty_rects(backdrops.iter().map(|b| (rect_of(b.rect), true)), previous)
-}
-
-/// `dirty_text_bounds` for the `TextureSampler` pipeline; dirtiness comes
-/// from each sampler's own [`TextureSampler::dirty`](crate::frame::TextureSampler::dirty)
-/// bit.
+/// [`union_dirty_rects`] for pictures.
 fn dirty_texture_bounds(
     textures: &[crate::frame::TextureSampler],
     previous: &[Rect],
@@ -4311,14 +4251,14 @@ fn dirty_texture_bounds(
     )
 }
 
-/// Unions two optional rects: `Some ∪ Some` merges, `Some ∪ None` (either
-/// order) passes the `Some` through, `None ∪ None` is `None`.
-fn union_opt(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.union(&y)),
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (None, None) => None,
-    }
+/// [`union_dirty_rects`] for text, each line with the width it wraps at.
+fn dirty_text_bounds(texts: &[TextLine], wraps: &[Option<f32>], previous: &[Rect]) -> Option<Rect> {
+    let lines = texts.iter().enumerate();
+    let lines = lines.map(|(i, line)| {
+        let wrap = wraps.get(i).copied().flatten();
+        (text_line_bounds(line, wrap), line.dirty)
+    });
+    union_dirty_rects(lines, previous)
 }
 
 /// Every per-primitive dirty input [`compute_scissor`] unions into one
@@ -4346,6 +4286,8 @@ struct ScissorInputs<'a> {
     prev_ripples: &'a [Rect],
     backdrops: &'a [BackdropInstance],
     prev_backdrops: &'a [Rect],
+    /// Of the pools whose primitives have no dirty bit.
+    damage: Option<Rect>,
 }
 
 #[cfg(test)]
@@ -4370,6 +4312,7 @@ impl<'a> ScissorInputs<'a> {
             prev_ripples: &[],
             backdrops: &[],
             prev_backdrops: &[],
+            damage: None,
             prev_canvas: &[],
         }
     }
@@ -4574,7 +4517,7 @@ pub(crate) fn clip_offset(idx: Option<u16>) -> u32 {
 fn refused_layer(pipeline: &str, layer: u32) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        eprintln!(
+        crate::tell!(
             "  a native view wrote layer {layer} of `{pipeline}`, which refused it: the \
              shader declares no such layer, or the pixels are not exactly one layer \
              (width x height x 4 bytes)."
@@ -4688,25 +4631,38 @@ fn compute_scissor(
     max_w: u32,
     max_h: u32,
 ) -> Option<(Rect, u32, u32, u32, u32)> {
-    let bounds = union_opt(
-        union_opt(
-            union_opt(
-                dirty_text_bounds(inputs.texts, inputs.text_wrap, inputs.prev_texts),
-                dirty_box_bounds(inputs.instances, inputs.instances_dirty, inputs.prev_boxes),
-            ),
-            union_opt(
-                dirty_decorated_bounds(inputs.decorated, inputs.prev_decorated),
-                dirty_texture_bounds(inputs.textures, inputs.prev_textures),
-            ),
+    let pools = [
+        dirty_text_bounds(inputs.texts, inputs.text_wrap, inputs.prev_texts),
+        dirty_box_bounds(inputs.instances, inputs.instances_dirty, inputs.prev_boxes),
+        union_dirty_rects(
+            inputs
+                .decorated
+                .iter()
+                .map(|d| (decorated_bounds(d), d.dirty)),
+            inputs.prev_decorated,
         ),
-        union_opt(
-            dirty_canvas_bounds(inputs.canvas_shapes, inputs.prev_canvas),
-            union_opt(
-                dirty_ripple_bounds(inputs.ripples, inputs.prev_ripples),
-                dirty_backdrop_bounds(inputs.backdrops, inputs.prev_backdrops),
-            ),
+        dirty_texture_bounds(inputs.textures, inputs.prev_textures),
+        union_dirty_rects(
+            inputs
+                .canvas_shapes
+                .iter()
+                .map(|s| (canvas_bounds(s), s.dirty)),
+            inputs.prev_canvas,
         ),
-    )?;
+        // A live ripple animates every frame by definition (its radius and
+        // alpha are re-sampled each tick), and a pane re-samples whatever is
+        // behind it on every drawn frame, so both are always dirty.
+        union_dirty_rects(
+            inputs.ripples.iter().map(|r| (ripple_bounds(r), true)),
+            inputs.prev_ripples,
+        ),
+        union_dirty_rects(
+            inputs.backdrops.iter().map(|b| (backdrop_bounds(b), true)),
+            inputs.prev_backdrops,
+        ),
+        inputs.damage,
+    ];
+    let bounds = pools.into_iter().flatten().reduce(|a, b| a.union(&b))?;
     let bounds = inflate(bounds, AA_MARGIN_PX);
     let (x, y, w, h) = logical_rect_to_physical_scissor(bounds, scale, max_w, max_h);
     if w > 0 && h > 0 {

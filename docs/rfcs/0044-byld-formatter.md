@@ -84,7 +84,8 @@ chosen from where its tokens landed: the outermost bracket level; there,
 statements side by side in a block first, then binary operators (the loosest
 rank, all of that rank, each starting a line), then a bracket. A list
 (arguments, parameters, a list, map, tuple or record) goes one item per line
-with a trailing comma; a `[ … ]` of literals fills its lines; a block goes one
+with a trailing comma. A single expression in parentheses keeps its original
+punctuation because it may be a preview result or a grouping. A `[ … ]` of literals fills its lines; a block goes one
 statement per line; a `style` value gains no trailing comma, since a line break
 separates its attributes too. The file is printed again with those breaks, until
 no overlong line has one left. Each round adds breaks, so it ends, and the

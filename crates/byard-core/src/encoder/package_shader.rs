@@ -13,7 +13,7 @@
 //! The engine prepends a short prelude to the package's WGSL:
 //!
 //! ```wgsl
-//! @group(0) @binding(0) var<uniform> viewport_size: vec2<f32>;
+//! @group(0) @binding(0) var<uniform> viewport: vec4<f32>;
 //! fn to_clip(logical: vec2<f32>, depth: f32) -> vec4<f32>
 //! // and, for a shader that declares layers:
 //! @group(1) @binding(0) var layers: texture_2d_array<f32>;
@@ -136,13 +136,13 @@ struct LayerStore {
 
 /// The prelude every package shader is compiled with.
 const PRELUDE: &str = "\
-@group(0) @binding(0) var<uniform> viewport_size: vec2<f32>;
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
 
 // A position in logical pixels, and a batch's draw-order depth, in clip space.
 fn to_clip(logical: vec2<f32>, depth: f32) -> vec4<f32> {
     return vec4<f32>(
-        (logical.x / viewport_size.x) * 2.0 - 1.0,
-        1.0 - (logical.y / viewport_size.y) * 2.0,
+        (logical.x / viewport.x) * 2.0 - 1.0,
+        1.0 - (logical.y / viewport.y) * 2.0,
         depth,
         1.0,
     );

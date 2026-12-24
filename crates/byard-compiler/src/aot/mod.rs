@@ -3,6 +3,8 @@
 
 mod action;
 mod callback;
+mod controller;
+mod controller_values;
 mod controls;
 mod expr;
 mod flow;
@@ -191,6 +193,7 @@ struct Model {
     fields: Vec<(String, String, String)>,
     actions: Vec<(bool, String)>,
     controls: Vec<controls::ControlCode>,
+    controlled_sliders: Vec<usize>,
     effects: Vec<EffectMeta>,
     collect_effects_fns: String,
     collect_effects_root: String,
@@ -221,6 +224,7 @@ struct Lower<'a> {
     program: &'a ResolvedProgram,
     expressions: Expressions<'a>,
     model: Model,
+    calls: controller::Calls<'a>,
     stack: Vec<&'a Symbol>,
     scopes: Vec<ScopeNode>,
     cur_scope: usize,
@@ -267,10 +271,22 @@ impl CompiledView<'_> {
     pub fn module(&self) -> String {
         rust::emit(&self.0, false)
     }
-    /// Generate a complete Rust entry point for the platform host.
+    /// Generate the platform adapter. A controller host supplies its own main.
     #[must_use]
     pub fn window(&self) -> String {
         rust::emit(&self.0, true)
+    }
+
+    /// Generate a binary without linking any application controller code.
+    pub fn executable(&self) -> Result<String, String> {
+        if let Some(span) = self.0.calls.first {
+            return Err(refusal(
+                self.0.program,
+                span,
+                "a controller requires a Rust host: use --emit-window with a build script (see examples/aot_counter)",
+            ));
+        }
+        Ok(rust::emit(&self.0, true))
     }
     /// Build a tab-delimited index of program byte ranges and source locations.
     #[must_use]
@@ -296,6 +312,13 @@ impl CompiledView<'_> {
 }
 
 fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
+    lower_with_scopes(program, false)
+}
+
+fn lower_with_scopes(
+    program: &ResolvedProgram,
+    controller_scopes: bool,
+) -> Result<Lower<'_>, String> {
     if let Some(error) = program.errors.iter().find(|e| !e.is_warning()) {
         return Err(program.source_map.render_line(error));
     }
@@ -313,13 +336,16 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
     }
     let root = root_view(&program.views).ok_or("project: error[aot]: missing entry view")?;
     let mut fx_seen = HashSet::new();
-    let has_effects = members_have_effects(&root.body, &program.views, &mut fx_seen);
+    let calls = controller::Calls::new(program);
+    let has_effects =
+        controller_scopes || members_have_effects(&root.body, &program.views, &mut fx_seen);
     let mut nav_seen = HashSet::new();
     let has_nav = members_have_nav(&root.body, &program.views, &mut nav_seen);
     let mut lower = Lower {
         program,
         expressions: Expressions::new(root, &program.desugared),
         model: Model::default(),
+        calls,
         stack: Vec::new(),
         scopes: vec![ScopeNode::new(None, ScopeKind::Root)],
         cur_scope: 0,
@@ -343,17 +369,31 @@ fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
         .component(root, None, &Bindings::default())
         .and_then(|()| lower.expressions.finish_checks())
         .map_err(|(span, reason)| {
-            let location = program.source_map.locate(span).map_or_else(
-                || "project".to_owned(),
-                |(file, local)| {
-                    let (line, column) = line_col(&file.source, local.start as usize);
-                    format!("{}:{line}:{column}", file.file)
-                },
-            );
-            format!("{location}: error[aot]: {reason}")
+            refusal(
+                program,
+                span,
+                lower.calls.reason.as_deref().unwrap_or(reason),
+            )
         })?;
+    // A call inside a row or branch can introduce the first unmount
+    // effect after its parent's sync arguments have already been emitted.
+    // Regenerate those calls with the effect counter from the start.
+    if !has_effects && !lower.model.effects.is_empty() {
+        return lower_with_scopes(program, true);
+    }
     lower.finalize();
     Ok(lower)
+}
+
+fn refusal(program: &ResolvedProgram, span: Span, reason: &str) -> String {
+    let location = program.source_map.locate(span).map_or_else(
+        || "project".to_owned(),
+        |(file, local)| {
+            let (line, column) = line_col(&file.source, local.start as usize);
+            format!("{}:{line}:{column}", file.file)
+        },
+    );
+    format!("{location}: error[aot]: {reason}")
 }
 
 impl<'a> Lower<'a> {
@@ -1295,6 +1335,15 @@ impl<'a> Lower<'a> {
         }
         for member in &view.body {
             match member {
+                Member::Inject {
+                    ty: Type::Named { name, .. },
+                    span,
+                    ..
+                } if name.as_str() != "Theme"
+                    && !view.records.iter().any(|r| r.context && r.name == *name) =>
+                {
+                    self.check_controller(name, *span)?;
+                }
                 Member::Var { name, init, ty, .. } => {
                     self.state(name, init, ty.as_ref(), &mut env)?;
                 }
@@ -2090,8 +2139,10 @@ impl<'a> Lower<'a> {
         span: Span,
         env: &Bindings<'a>,
     ) -> Result<(), Failure> {
-        let body = self.handler(action, env)?;
         let is_unmount = matches!(kind, LifecycleKind::Unmount);
+        self.calls.unmount = is_unmount;
+        let body = self.handler(action, env)?;
+        self.calls.unmount = false;
         let (_dynamic, action_code) = if is_unmount {
             self.build_unmount_action_code(&body, env)
         } else {

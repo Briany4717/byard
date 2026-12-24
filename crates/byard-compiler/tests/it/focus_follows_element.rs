@@ -366,6 +366,15 @@ impl App {
         self.send(&[e]);
     }
 
+    /// `name` in hundredths.
+    fn hundredths(&self, name: &str) -> i64 {
+        match self.get(name) {
+            #[allow(clippy::cast_possible_truncation)]
+            Value::Float(f) => (f * 100.0).round() as i64,
+            other => panic!("{name} is {other:?}"),
+        }
+    }
+
     fn int(&self, name: &str) -> i64 {
         match self.get(name) {
             Value::Int(n) => n,
@@ -468,4 +477,38 @@ View Main() {
     app.set("more", Value::Bool(true));
     app.wheel(80.0, 50.0, -0.1);
     assert_eq!(app.int("loads"), 1, "still the same view, still fired");
+}
+
+#[test]
+fn a_finger_whose_slider_went_does_not_move_the_one_in_its_place() {
+    let mut app = App::new(
+        r#"
+View Main() {
+    var shown = "one"
+    var level = 0.0
+    var another = false
+    Column {
+        for name in [shown] key name {
+            Slider #[bind: level, width: 100, height: 20]
+        }
+        Text("{another}")
+    }
+}
+"#,
+    );
+    app.pointer(EventKind::PointerDown, 20.0, 10.0);
+    app.pointer(EventKind::PointerMove, 40.0, 10.0);
+    assert_eq!(app.hundredths("level"), 40);
+    app.set("another", Value::Bool(true));
+    app.pointer(EventKind::PointerMove, 50.0, 10.0);
+    assert_eq!(app.hundredths("level"), 50, "it is still the same one");
+
+    app.set("shown", Value::Str("two".into()));
+    app.pointer(EventKind::PointerMove, 90.0, 10.0);
+    app.pointer(EventKind::PointerUp, 90.0, 10.0);
+    assert_eq!(app.hundredths("level"), 50, "nobody pressed this one");
+
+    app.pointer(EventKind::PointerDown, 70.0, 10.0);
+    app.pointer(EventKind::PointerMove, 80.0, 10.0);
+    assert_eq!(app.hundredths("level"), 80, "until somebody does");
 }

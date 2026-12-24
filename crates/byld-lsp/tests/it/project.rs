@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::client::{Client, assert_clean, code};
+use crate::client::{Client, assert_clean, code, line};
 
 struct Dir(PathBuf);
 
@@ -237,4 +237,33 @@ fn a_tab_that_is_not_the_active_one_is_checked() {
     client.open(&main, src);
     let found = client.next_diagnostics(&main);
     assert_eq!(kinds(&found), ["UnknownView", "UnknownView"], "{found:#?}");
+}
+
+/// RFC-0083 §3: what a service offers is known to the editor, and so is the
+/// line that has to be written to use one.
+#[test]
+fn a_service_the_manifest_does_not_name_is_an_error_until_it_does() {
+    let text = "View Main() {\n  inject Clock as clock\n  var time = \"\"\n  \
+                on mount => clock.minute() each at => time = at\n  Text(time)\n}\n";
+    let edition = "edition = \"2027\"\n";
+    let dir = Dir::new("services");
+    dir.write("byard.toml", &format!("{MANIFEST}{edition}"));
+    let main = dir.write("main.byd", text);
+    let mut client = Client::start(false);
+    client.open(&main, text);
+    let before = client.next_diagnostics(&main);
+    assert_eq!(kinds(&before), ["ServiceNotDeclared"], "{before:#?}");
+    assert_eq!(line(&before[0]), 2);
+    let said = before[0]["message"].as_str().unwrap();
+    assert!(said.contains("services = [\"Clock\"]"), "{said}");
+
+    let desktop = "[desktop]\nservices = [\"Clock\"]\n";
+    dir.write("byard.toml", &format!("{MANIFEST}{edition}{desktop}"));
+    client.save(&main);
+    assert_clean(&client.next_diagnostics(&main));
+
+    let wrong = text.replace("minute()", "minutes()");
+    client.change(&main, 2, &wrong);
+    let after = client.diagnostics_at(&main, 2);
+    assert_eq!(kinds(&after), ["UnknownControllerMethod"], "{after:#?}");
 }

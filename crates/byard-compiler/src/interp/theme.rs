@@ -536,6 +536,23 @@ pub struct Theme {
     extended: Option<String>,
 }
 
+// Written whole into a web bundle (RFC-0082 §7), so a page has a theme without
+// a manifest to read one from.
+crate::wire::wire_struct! {
+    Theme {
+        name, schemes, typography, shapes, motion, fonts, breakpoints, active_dark,
+        follows_system, font_size, button_padding, button_min_size, transition_ms, unapplied,
+        extended,
+    }
+    DeclaredFont { path, resolved, bytes, icons, icons_include }
+    TypoToken { family, size, weight, tracking, line_height }
+}
+crate::wire::wire_enum! {
+    FontWeight { Thin, Light, Regular, Medium, SemiBold, Bold, Black }
+    ShapeToken { Uniform(radius), Corners(radii) }
+    MotionToken { Spring { stiffness, damping }, Duration(ms) }
+}
+
 impl Theme {
     /// Whether `other` declares the same tokens, fonts and defaults as this
     /// theme. Floats compare by bits: both sides were read from a manifest,

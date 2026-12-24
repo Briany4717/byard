@@ -375,6 +375,7 @@ fn run_cycles(scene: &mut Scene, mut gpu: Option<&mut GpuBench>) -> Measured {
 }
 
 fn measure() -> Measured {
+    byard_test_gpu::memory::keep_small_pages();
     let mut scene = setup_scene();
     let mut gpu = setup_gpu();
     warm_up(&mut scene, gpu.as_mut());

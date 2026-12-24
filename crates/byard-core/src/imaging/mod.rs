@@ -13,6 +13,8 @@
 //! and its pixels are 8-bit sRGB RGBA in a pooled buffer: handing them on
 //! (`HostValue::Bytes`, `write_layer`) shares them, and the buffer returns to
 //! the pool when the last clone is dropped.
+//!
+//! In a page this module is `imaging/page.rs`: there the browser decodes.
 
 mod decode;
 mod decoder;
@@ -82,6 +84,54 @@ pub(crate) async fn read_file(path: PathBuf) -> Result<Vec<u8>, DecodeError> {
     }
 }
 
+/// The pixels of an image on their way to a texture.
+pub(crate) type Pixels = Bytes;
+
+/// What an `Image` draws: the file `src`, read on the runtime this is polled
+/// on and decoded on the decode threads, or why it cannot be drawn.
+pub(crate) async fn load(src: String) -> Result<DecodedImage, String> {
+    if source::custom(&src) {
+        return picture(src).await.1;
+    }
+    let read = tokio::task::spawn_blocking(move || std::fs::read(src)).await;
+    let encoded = read
+        .map_err(|e| e.to_string())?
+        .map_err(|e| not_found(&e))?;
+    decode(encoded).await.map_err(|e| e.to_string())
+}
+
+/// [`load`] on the calling thread, for an encoder with no runtime to hand the
+/// work to.
+pub(crate) fn load_blocking(src: &str) -> Result<DecodedImage, String> {
+    let encoded = std::fs::read(src).map_err(|e| not_found(&e))?;
+    decode_blocking(&encoded).map_err(|e| e.to_string())
+}
+
+/// What a file that could not be read is reported as, with where it was
+/// looked for.
+fn not_found(err: &std::io::Error) -> String {
+    let cwd = std::env::current_dir().map_or_else(|_| "?".to_string(), |p| p.display().to_string());
+    format!("searched relative to {cwd}: {err}")
+}
+
+/// What a texture an image is written to has to allow.
+pub(crate) const TEXTURE_USAGE: wgpu::TextureUsages =
+    wgpu::TextureUsages::TEXTURE_BINDING.union(wgpu::TextureUsages::COPY_DST);
+
+/// Writes RGBA8 `pixels` to the whole of `texture`.
+pub(crate) fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &Pixels) {
+    queue.write_texture(
+        texture.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * texture.width()),
+            rows_per_image: Some(texture.height()),
+        },
+        texture.size(),
+    );
+}
+
 /// Decodes `encoded` on the calling thread, into the shared pool. For a
 /// caller that is itself off the render path and has no runtime to wait on.
 ///
@@ -114,4 +164,21 @@ pub fn trim_pool() {
     if let Some(d) = decoder::global() {
         d.pool().trim_all();
     }
+}
+
+pub mod source;
+
+pub(crate) async fn picture(key: String) -> (String, Result<DecodedImage, String>) {
+    let Some(decoder) = decoder::global() else {
+        return (key, Err(DecodeError::Unsupported.to_string()));
+    };
+    let key = std::sync::Arc::new(key);
+    let result = decoder
+        .submit(decoder::Input::Picture(std::sync::Arc::clone(&key)))
+        .await;
+    // The worker releases its reference before sending the reply.
+    let Ok(key) = std::sync::Arc::try_unwrap(key) else {
+        unreachable!("the decoder has returned the key")
+    };
+    (key, result.map_err(|e| e.to_string()))
 }

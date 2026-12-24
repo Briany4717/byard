@@ -35,6 +35,9 @@ pub fn run(file: Option<&Path>, short: bool) -> Result<(), String> {
         check_program_with_theme(&program, manifest.theme.clone(), &manifest.project_root);
     // `[lints]` in `byard.toml` can switch a warning off by name.
     diagnostics.retain(|d| !manifest.allows(d));
+    if !manifest.single_file {
+        diagnostics.extend(super::desktop::wrong_scenes(&manifest.project_root));
+    }
     // A warning is printed and does not fail the check (RFC-0031 §Q5: failing a
     // build over an inert attribute is disproportionate). It is still printed
     // in full, with its caret block, because a diagnostic nobody sees is one
@@ -526,15 +529,18 @@ mod tests {
         // `each` and `done` attach to a call, and a call to something that is
         // not an injected controller is refused rather than silently losing
         // the arm.
-        for arm in ["each v => { x = v }", "done => { x = x + 1 }"] {
+        for (word, arm) in [("each", "v => { x = v }"), ("done", "=> { x = x + 1 }")] {
             let errs = check_source(&format!(
                 "View Main() {{ var x = 0  let f = () => 1
-                    Button(\"b\") => {{ f() {arm} }} }}"
+                    Button(\"b\") => {{ f() {word} {arm} }} }}"
             ));
             assert!(
-                errs.iter()
-                    .any(|e| matches!(e, CompileError::UnknownControllerMethod { .. })),
-                "`{arm}`: {errs:?}"
+                errs.iter().any(|e| matches!(
+                    e,
+                    CompileError::ArmWithoutController { arm, method, .. }
+                        if arm == word && method == "f"
+                )),
+                "`{word}`: {errs:?}"
             );
         }
         // An arm word that is not one of the four is not an arm at all.

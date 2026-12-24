@@ -39,6 +39,7 @@ mod animation;
 mod fn_cache;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
+mod claims;
 #[cfg(feature = "code-editor")]
 mod code_editor;
 mod commands;
@@ -52,6 +53,7 @@ mod fault;
 mod focus;
 mod follow;
 mod forced;
+mod fusion;
 mod inspect;
 mod inspect_events;
 mod inspect_service;
@@ -75,6 +77,7 @@ mod record;
 mod retire;
 mod scroll;
 mod shortcuts;
+mod stand_in;
 mod states;
 mod surfaces;
 mod text_field;
@@ -89,6 +92,7 @@ pub(super) type WheelHandler =
 
 pub use inspect_events::AppliedReload;
 pub use record::{Recorded, RecordedControl};
+pub use stand_in::{Reader, Said, StandIn};
 
 use animation::{AnimKey, AnimSlot, Instances, LoopClock};
 use canvas::{CachedMesh, MESH_CACHE_FRAMES};
@@ -855,6 +859,9 @@ pub struct Interpreter {
     /// the router's own writes to it are the only ones. A control that binds
     /// `focused:` still gets its own `var`.
     focus_sink: Option<SignalId>,
+    // A controlled widget owns only its display signal. Remember the source
+    // sampled during a press so a late answer cannot pull the thumb back.
+    controlled: std::collections::HashMap<SignalId, Value>,
     /// Pool indices whose container went away with the screen it was in, reused
     /// before the pools grow. Without them, a route with a `when` in it adds a
     /// pool (and a copy of the branch's AST) every time it is visited.
@@ -1183,6 +1190,15 @@ pub struct Interpreter {
     /// How many `Overlay`s are being painted. Their content is what is allowed
     /// above a platform view, so `DrawnUnderPlatformView` does not fire inside them.
     overlay_paint_depth: u32,
+    /// How deep the paint walk is, the root's children at 1 (RFC-0084 §5): a
+    /// fusing container takes the backgrounds of the elements one level below
+    /// it, its own children, and no one else's.
+    paint_level: u32,
+    /// The fusing containers being walked, innermost last (RFC-0084 §5).
+    fusions: Vec<fusion::OpenFusion>,
+    /// The members the open fusing containers have collected, each container's
+    /// after the one outside it. One buffer, cleared rather than reallocated.
+    fusion_members: Vec<byard_core::frame::ShapeRecord>,
     /// Snapshots a platform view returned while it was drawn headless, keyed
     /// by the texture source the frame names them with. `App::shot` uploads
     /// each before it draws the frame (RFC-0069 §11).
@@ -1226,6 +1242,8 @@ pub struct Interpreter {
     /// The clipboard copy, cut and paste use (RFC-0041 §3); in memory unless
     /// the host supplies the system's through [`set_clipboard`](Self::set_clipboard).
     clipboard: editing::SharedClipboard,
+    /// Whether the last key pressed ran a `shortcut` or a menu's command.
+    shortcut_ran: bool,
     /// Whether the caret is in the off half of its blink (RFC-0041 §6).
     /// Inverted, so that the default, a caret that shows, is the zero value.
     caret_off: std::rc::Rc<std::cell::Cell<bool>>,
@@ -1647,6 +1665,16 @@ pub enum PerfWarning {
         /// The platform view above it.
         view: String,
     },
+    /// A fusing container had more children with a fusable background than
+    /// it fuses (RFC-0084 §4). The first ones are fused; the rest draw their
+    /// backgrounds as if the container did not fuse, which is visible, so it
+    /// is said rather than left to look like a bug.
+    TooManyFusedElements {
+        /// How many children offered a background.
+        found: usize,
+        /// How many one container fuses.
+        max: usize,
+    },
 }
 
 /// The per-frame delta between two atlas path-counter snapshots (RFC-0032 §R7).
@@ -1765,6 +1793,12 @@ impl Interpreter {
     #[must_use]
     pub fn errors(&self) -> &[CompileError] {
         &self.errors
+    }
+
+    /// Takes the errors out, for a program that ends with them.
+    #[must_use]
+    pub fn take_errors(&mut self) -> Vec<CompileError> {
+        std::mem::take(&mut self.errors)
     }
 
     /// Turns on checking mode, what `byard check` and the language server run.
@@ -1966,7 +2000,7 @@ impl Interpreter {
             self.set_surface_clocks(u64::from(ms));
         }
         self.fire_due_timers(u64::from(ms));
-        self.deliver_preview_replies(u64::from(ms));
+        self.deliver_due(u64::from(ms));
     }
 
     /// Fixes the wall clock `now()` and `nowUtc()` read at `iso` (an ISO date
@@ -2028,6 +2062,12 @@ impl Interpreter {
             Ok(path) => path,
             Err(_) => written,
         }
+    }
+
+    /// Gives the program an icon whose field was generated when it was built,
+    /// under the path the program names it by.
+    pub fn provide_vector(&mut self, handle: String, field: crate::vector::MsdfGlyph) {
+        self.vector_jit.provide(handle, field);
     }
 
     /// Points the vector JIT at a persistent on-disk field cache (RFC-0009 §5),
@@ -2648,6 +2688,9 @@ impl Interpreter {
             p.pending_texture_views.clear();
         }
         self.overlay_paint_depth = 0;
+        self.paint_level = 0;
+        self.fusions.clear();
+        self.fusion_members.clear();
         // Persistent textures of views that unmounted since the last frame are
         // released in this one (RFC-0069 §10a). The first surface of a
         // multi-surface tick carries them; the list is drained either way.
@@ -2796,6 +2839,11 @@ impl Interpreter {
         // only).
         for upload in self.vector_jit.drain_ready() {
             frame.push_atlas_upload(upload);
+        }
+        // No event says a field is ready, so nothing would ask for the frame
+        // that has it to be drawn: the icon would wait for the next one.
+        if self.vector_jit.landed() {
+            self.any_active = true;
         }
         // RFC-0018 structural reactivity, phase A: reconcile the `for` pools
         // (grow to the current list lengths, rewrite element slots) so the tree's

@@ -1,0 +1,106 @@
+[package]
+name = "byard-desktop"
+version.workspace = true
+description = "Desktop services for Byard: sound, the clock, files, programs, sockets and commands of a shell written in Byld"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[features]
+# One feature per service (RFC-0083 §2), so a program carries the ones it uses.
+default = [
+    "apps",
+    "audio",
+    "bluetooth",
+    "clock",
+    "commands",
+    "files",
+    "media",
+    "network",
+    "notifications",
+    "power",
+    "processes",
+    "sockets",
+]
+apps = ["byard-core/wayland", "icons", "dep:byard-dbus"]
+icons = ["dep:bytes", "dep:resvg", "dep:sha2", "dep:image"]
+audio = ["dep:pulseaudio"]
+clock = []
+commands = ["dep:byard-shared", "dep:serde"]
+files = []
+notifications = ["byard-core/wayland", "icons", "dep:byard-dbus"]
+bluetooth = ["dep:byard-dbus"]
+network = ["dep:byard-dbus"]
+media = ["dep:byard-dbus", "dep:reqwest", "dep:sha2", "dep:url"]
+power = ["dep:byard-dbus"]
+processes = []
+sockets = []
+
+[dependencies]
+bytes = { workspace = true, optional = true }
+byard-dbus = { workspace = true, optional = true }
+resvg = { version = "0.45", default-features = false, optional = true }
+sha2 = { workspace = true, optional = true }
+image = { workspace = true, features = ["png"], optional = true }
+# The controller boundary the services are written against, and not `byard`: the
+# `byard` command is a feature of that crate and links this one, and a package
+# cannot depend on itself through another.
+byard-core.workspace = true
+byard-macro.workspace = true
+# `[desktop]` as `byard.toml` writes it, and what `App::with` takes.
+byard-project.workspace = true
+# What a scene answers calls through, and the nearest name to one that is not
+# there.
+byard-compiler.workspace = true
+# The directory only this user can enter, and who is at the other end of a
+# socket.
+byard-shared = { workspace = true, optional = true }
+# The local time, as `now()` gives it. Already in the tree (byard-compiler).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { workspace = true, optional = true }
+serde_json.workspace = true
+# On Unix without `process`, `signal` and `fs`: they start a signal driver with
+# the runtime of every program that links this crate.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# The messages of the PulseAudio protocol, which PipeWire speaks too (RFC-0083
+# Q3). Only those: its client has a thread, and ours is a task.
+pulseaudio = { version = "0.3.2", optional = true }
+reqwest = { workspace = true, optional = true, features = ["rustls-tls-webpki-roots"] }
+url = { workspace = true, optional = true }
+
+# macOS and Windows have their own way to tell that a file changed. Already in
+# the tree (the dev runner watches its sources with it).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+notify.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Only here: on Unix this feature brings a signal driver.
+tokio = { workspace = true, features = ["process"] }
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+byard-dbus = { workspace = true, features = ["testing"]}
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+# The ceilings of `ci/budgets.toml`.
+toml.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+byard-dbus = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

@@ -22,6 +22,8 @@ pub struct ControllerArgs {
     /// The variants of `contract::Need` it names, in the order of `NEEDS`.
     pub needs: Vec<syn::Ident>,
     pub version: u32,
+    /// The function that gives what to hold until an item of a stream is over.
+    pub follow: Option<syn::Path>,
 }
 
 impl Default for ControllerArgs {
@@ -29,6 +31,7 @@ impl Default for ControllerArgs {
         Self {
             needs: Vec::new(),
             version: 1,
+            follow: None,
         }
     }
 }
@@ -37,6 +40,7 @@ impl Default for ControllerArgs {
 pub fn controller_args(attr: TokenStream) -> syn::Result<ControllerArgs> {
     let mut needs: Option<Vec<&str>> = None;
     let mut version = None;
+    let mut follow = None;
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("needs") {
             if needs.is_some() {
@@ -65,8 +69,16 @@ pub fn controller_args(attr: TokenStream) -> syn::Result<ControllerArgs> {
             version = Some(value);
             return Ok(());
         }
+        if meta.path.is_ident("follow") {
+            if follow.is_some() {
+                return Err(meta.error("`follow` is given twice"));
+            }
+            follow = Some(meta.value()?.parse::<syn::Path>()?);
+            return Ok(());
+        }
         Err(meta.error(
-            "unknown `byard_controller` option; the options are `needs(\"…\")` and `version = …`",
+            "unknown `byard_controller` option; the options are `needs(\"…\")`, `version = …` and \
+             `follow = …`",
         ))
     });
     parser.parse2(attr)?;
@@ -78,6 +90,7 @@ pub fn controller_args(attr: TokenStream) -> syn::Result<ControllerArgs> {
             .map(|(_, variant)| format_ident!("{variant}"))
             .collect(),
         version: version.unwrap_or(1),
+        follow,
     })
 }
 
@@ -177,6 +190,8 @@ impl Mode {
 /// What a method's `#[byard(…)]` attributes say.
 #[derive(Default)]
 pub struct MethodAttrs {
+    /// Time from the first poll, in milliseconds.
+    pub deadline: Option<u64>,
     /// The name a view calls it by, when renamed.
     pub rename: Option<String>,
     /// What it says about itself, and where.
@@ -188,6 +203,24 @@ pub fn method_attrs(f: &syn::ImplItemFn) -> syn::Result<MethodAttrs> {
     let mut attrs = MethodAttrs::default();
     for attr in byard_attrs(f) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("deadline") {
+                if attrs.deadline.is_some() {
+                    return Err(meta.error("`deadline` is given twice"));
+                }
+                let literal: syn::LitStr = meta.value()?.parse()?;
+                let text = literal.value();
+                let millis = [("ms", 1), ("s", 1000), ("m", 60_000), ("h", 3_600_000)]
+                    .into_iter().find_map(|(unit, factor)| {
+                        let digits = text.strip_suffix(unit)?;
+                        if !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+                        digits.parse::<u64>().ok()?.checked_mul(factor)
+                    });
+                let Some(ms) = millis.filter(|ms| *ms > 0) else {
+                    return Err(syn::Error::new(literal.span(), "a deadline needs a positive whole number followed by ms, s, m or h"));
+                };
+                attrs.deadline = Some(ms);
+                return Ok(());
+            }
             if meta.path.is_ident("rename") {
                 if attrs.rename.is_some() {
                     return Err(meta.error("`rename` is given twice"));
@@ -202,7 +235,7 @@ pub fn method_attrs(f: &syn::ImplItemFn) -> syn::Result<MethodAttrs> {
             let mode = Mode::ALL.into_iter().find(|m| meta.path.is_ident(m.word()));
             let Some(mode) = mode else {
                 return Err(meta.error(
-                    "unknown `byard` option; the options are `rename = \"…\"`, `read` and \
+                    "unknown `byard` option; the options are `deadline`, `rename = \"…\"`, `read` and \
                      `complete` for a method that answers once, and `latest` and `state` for a \
                      stream",
                 ));
@@ -238,6 +271,45 @@ pub fn no_method_attrs(f: &syn::ImplItemFn) -> syn::Result<()> {
     ))
 }
 
+/// Whether a method parameter carries `#[byard(secret)]`.
+pub fn param_secret(attrs: &[syn::Attribute]) -> syn::Result<bool> {
+    let mut secret = false;
+    for attr in attrs.iter().filter(|a| a.path().is_ident("byard")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("secret") {
+                if secret {
+                    return Err(meta.error("`secret` is given twice"));
+                }
+                secret = true;
+                return Ok(());
+            }
+            Err(meta.error("unknown `byard` option on a parameter; the only option is `secret`"))
+        })?;
+    }
+    Ok(secret)
+}
+
+/// Refuses a `#[byard(…)]` on any parameter of `f`, which is no controller method.
+pub fn no_param_attrs(f: &syn::ImplItemFn) -> syn::Result<()> {
+    for input in &f.sig.inputs {
+        let syn::FnArg::Typed(param) = input else {
+            continue;
+        };
+        let Some(attr) = param.attrs.iter().find(|a| a.path().is_ident("byard")) else {
+            continue;
+        };
+        return Err(syn::Error::new_spanned(
+            attr,
+            format!(
+                "`{}` is not a controller method, since it does not take `&self`, so no view calls it \
+                 and `#[byard(…)]` says nothing about its parameters",
+                f.sig.ident
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn byard_attrs(f: &syn::ImplItemFn) -> impl Iterator<Item = &syn::Attribute> {
     f.attrs.iter().filter(|a| a.path().is_ident("byard"))
 }
@@ -269,6 +341,11 @@ mod tests {
             panic!("none are needed");
         };
         assert_eq!((args.version, args.needs.len()), (1, 0));
+        assert!(args.follow.is_none());
+        let Ok(args) = controller_args(quote!(follow = Feed::over)) else {
+            panic!("a function has a path");
+        };
+        assert!(args.follow.is_some_and(|f| f.segments.len() == 2));
     }
 
     #[test]
@@ -279,6 +356,8 @@ mod tests {
         assert!(refused(quote!(needs("files"), needs())).contains("given twice"));
         assert!(refused(quote!(version = 0)).contains("starts at 1"));
         assert!(refused(quote!(version = 1, version = 2)).contains("given twice"));
+        assert!(refused(quote!(follow = a, follow = b)).contains("given twice"));
+        refused(quote!(follow = "over"));
         refused(quote!(needs = "files"));
         refused(quote!(version = "1"));
         assert!(no_struct_args(&TokenStream::new()).is_ok());
@@ -297,10 +376,53 @@ mod tests {
         let f = parse_quote! { #[byard(read)] #[byard(complete)] fn a(&self) {} };
         assert!(refused_on(&f).contains("`read` or `complete`, not both"));
         let f = parse_quote! { #[byard(deadline = "30s")] fn a(&self) {} };
-        assert!(refused_on(&f).contains("unknown `byard` option"));
+        assert_eq!(method_attrs(&f).unwrap().deadline, Some(30_000));
+        let f = parse_quote! { #[byard(deadline = "0s")] fn a(&self) {} };
+        assert!(refused_on(&f).contains("positive"));
         let f = parse_quote! { #[byard] fn a(&self) {} };
         refused_on(&f);
         let f: syn::ImplItemFn = parse_quote! { #[byard(rename = "x")] fn new() {} };
         assert!(no_method_attrs(&f).is_err());
+    }
+
+    #[test]
+    fn a_parameter_may_be_marked_secret() {
+        let plain: syn::ImplItemFn = parse_quote! { fn a(&self, x: String) {} };
+        let Some(syn::FnArg::Typed(param)) = plain.sig.inputs.iter().nth(1) else {
+            panic!("expected typed param");
+        };
+        assert_eq!(param_secret(&param.attrs).ok(), Some(false));
+
+        let secret: syn::ImplItemFn =
+            parse_quote! { fn a(&self, #[byard(secret)] token: String) {} };
+        let Some(syn::FnArg::Typed(param)) = secret.sig.inputs.iter().nth(1) else {
+            panic!("expected typed param");
+        };
+        assert_eq!(param_secret(&param.attrs).ok(), Some(true));
+
+        let dup: syn::ImplItemFn =
+            parse_quote! { fn a(&self, #[byard(secret)] #[byard(secret)] token: String) {} };
+        let Some(syn::FnArg::Typed(param)) = dup.sig.inputs.iter().nth(1) else {
+            panic!("expected typed param");
+        };
+        assert!(
+            param_secret(&param.attrs)
+                .err()
+                .is_some_and(|e| e.to_string().contains("given twice"))
+        );
+
+        let unknown: syn::ImplItemFn =
+            parse_quote! { fn a(&self, #[byard(read)] token: String) {} };
+        let Some(syn::FnArg::Typed(param)) = unknown.sig.inputs.iter().nth(1) else {
+            panic!("expected typed param");
+        };
+        assert!(
+            param_secret(&param.attrs)
+                .err()
+                .is_some_and(|e| e.to_string().contains("unknown `byard` option"))
+        );
+
+        let helper: syn::ImplItemFn = parse_quote! { fn new(#[byard(secret)] token: String) {} };
+        assert!(no_param_attrs(&helper).is_err());
     }
 }

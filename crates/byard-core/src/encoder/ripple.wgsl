@@ -48,7 +48,7 @@ struct VertexOutput {
     @location(6) @interpolate(flat) corner_n: f32,
 };
 
-@group(0) @binding(0) var<uniform> viewport_size: vec2<f32>;
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
 
 // Anti-alias fringe head-room around the quad, matching `decorated_box.wgsl`.
 const QUAD_PADDING: f32 = 2.0;
@@ -93,8 +93,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     );
 
     out.position = vec4<f32>(
-        (transformed.x / viewport_size.x) * 2.0 - 1.0,
-        1.0 - (transformed.y / viewport_size.y) * 2.0,
+        (transformed.x / viewport.x) * 2.0 - 1.0,
+        1.0 - (transformed.y / viewport.y) * 2.0,
         instance.depth,
         1.0
     );

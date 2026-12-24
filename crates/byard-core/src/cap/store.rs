@@ -42,6 +42,13 @@
 //! never a panic. An app whose settings file was truncated should start
 //! with default settings, not fail to start.
 
+#[cfg(not(target_family = "wasm"))]
+#[path = "store/disk.rs"]
+mod place;
+#[cfg(target_family = "wasm")]
+#[path = "store/local_storage.rs"]
+mod place;
+
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +59,8 @@ use tokio::sync::Mutex;
 
 use crate::bridge::{BoxFuture, Controller, HostValue};
 use crate::cap::json;
+
+pub use place::data_dir;
 
 /// The on-disk file name inside the app's data directory.
 const FILE_NAME: &str = "store.json";
@@ -98,30 +107,6 @@ impl std::fmt::Debug for Store {
     }
 }
 
-/// The directory where the app named `app_id` keeps its data: the one
-/// [`Store`] writes its file in, and the place for any file an app keeps
-/// beside it.
-///
-/// macOS `~/Library/Application Support/<app>`, Linux `~/.local/share/<app>`,
-/// Windows `%APPDATA%\<app>`, resolved by the `directories` crate. The
-/// directory is not created; create it before writing (`Store` does so on its
-/// first write).
-///
-/// `app_id` is the app's identity (RFC-0029 O5): the executable's name unless
-/// the app sets `App::app_id`, and the project's name under `byard dev`. This
-/// is the only place that turns an identity into a path, so a controller and
-/// the `Store` cannot disagree about it.
-///
-/// Falls back to a `.byard` directory under the current working directory when
-/// the OS reports no data dir (a sandbox, a service account).
-#[must_use]
-pub fn data_dir(app_id: &str) -> PathBuf {
-    directories::ProjectDirs::from("dev", "byard", app_id).map_or_else(
-        || PathBuf::from(".byard").join(app_id),
-        |dirs| dirs.data_dir().to_path_buf(),
-    )
-}
-
 impl Store {
     /// A store in [`data_dir`]`(app_name)`, the platform's data directory for the app.
     ///
@@ -159,23 +144,18 @@ impl Store {
     }
 }
 
-/// Reads and parses the file, or an empty map if it is absent or unreadable.
-///
-/// Returns the diagnostic separately rather than logging it here, so the
-/// decision about where a warning goes stays with the caller.
-fn load(path: &Path) -> (BTreeMap<String, HostValue>, Option<String>) {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        // Absent is the ordinary first-run case, not a problem to report.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (BTreeMap::new(), None),
-        Err(e) => {
-            return (
-                BTreeMap::new(),
-                Some(format!("could not read {}: {e}", path.display())),
-            );
-        }
-    };
-    let Some(HostValue::Record(fields)) = json::parse(&text) else {
+/// The store as it is written: readable JSON, keys in order.
+fn document(map: &BTreeMap<String, HostValue>) -> String {
+    let fields = map
+        .iter()
+        .map(|(key, value)| (key.as_str().into(), json::host_to_json(value)));
+    let object = serde_json::Value::Object(fields.collect());
+    serde_json::to_string_pretty(&object).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Reads [`document`] back, or an empty map and what is wrong with it.
+fn read_document(text: &str, path: &Path) -> (BTreeMap<String, HostValue>, Option<String>) {
+    let Some(HostValue::Record(fields)) = json::parse(text) else {
         // Truncated by a crash, hand-edited into invalid JSON, or replaced by
         // something else entirely. Starting with defaults beats failing to
         // start.
@@ -190,69 +170,6 @@ fn load(path: &Path) -> (BTreeMap<String, HostValue>, Option<String>) {
     (fields.into_iter().collect(), None)
 }
 
-/// Monotonic per-write counter, so two writers in one process never pick the
-/// same temporary name even when they are two independent [`Store`] values
-/// over one path (which the per-`Store` lock does not cover).
-static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Writes `map` to `path` atomically: a temporary file in the same directory,
-/// then a rename.
-///
-/// Same directory on purpose: a rename across filesystems is not atomic and
-/// on some platforms is not a rename at all.
-///
-/// The temporary name is **unique per write**, not a fixed `.tmp` sibling. The
-/// async `Mutex` serialises writers inside one `Store`; it does nothing about
-/// two processes running the same app, or two `Store::at` values over one path.
-/// Sharing a temporary name across those reintroduces exactly the race the
-/// rename exists to prevent: both write the same file, the first rename moves
-/// it away, and the second fails with `ENOENT` having lost its write. Process
-/// id plus a counter is unique across both axes, and the file is removed on
-/// the failure path so a crashed write leaves no litter.
-fn store_atomically(path: &Path, map: &BTreeMap<String, HostValue>) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let record = HostValue::Record(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-    let text = serde_json::to_string_pretty(&json::host_to_json(&record))
-        .unwrap_or_else(|_| "{}".to_string());
-
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(FILE_NAME);
-    let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temp = path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()));
-
-    std::fs::write(&temp, text)?;
-    match rename_replacing(&temp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            // The rename is the only step that can fail after the bytes are
-            // down. Leaving the temporary file behind would accumulate one per
-            // failed write, in the directory the app's user can see.
-            let _ = std::fs::remove_file(&temp);
-            Err(e)
-        }
-    }
-}
-
-/// Renames `temp` over `path`, retrying brief Windows sharing denials.
-fn rename_replacing(temp: &Path, path: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        for attempt in 0..5 {
-            match std::fs::rename(temp, path) {
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 4 => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                other => return other,
-            }
-        }
-    }
-    std::fs::rename(temp, path)
-}
-
 impl Store {
     /// Loads the file on first use, then serves from the cache.
     ///
@@ -264,13 +181,8 @@ impl Store {
     ) -> (T, Option<String>) {
         let mut guard = self.inner.state.lock().await;
         let mut warning = None;
-        if guard.is_none() {
-            let path = self.inner.path.clone();
-            // The read is blocking, so it goes to the blocking pool rather than
-            // stalling an async worker.
-            let (map, note) = tokio::task::spawn_blocking(move || load(&path))
-                .await
-                .unwrap_or_else(|_| (BTreeMap::new(), Some("the store load task failed".into())));
+        if guard.is_none() || place::SHARED {
+            let (map, note) = place::load(&self.inner.path).await;
             warning = note;
             *guard = Some(map);
         }
@@ -295,11 +207,8 @@ impl Store {
         f: impl FnOnce(&mut BTreeMap<String, HostValue>),
     ) -> Result<(), HostValue> {
         let mut guard = self.inner.state.lock().await;
-        if guard.is_none() {
-            let path = self.inner.path.clone();
-            let (map, note) = tokio::task::spawn_blocking(move || load(&path))
-                .await
-                .unwrap_or_else(|_| (BTreeMap::new(), Some("the store load task failed".into())));
+        if guard.is_none() || place::SHARED {
+            let (map, note) = place::load(&self.inner.path).await;
             *guard = Some(map);
             if let Some(note) = note {
                 // Reported, and then the store carries on empty: a truncated
@@ -321,13 +230,9 @@ impl Store {
         }
         let map = guard.as_mut().unwrap_or_else(|| unreachable!());
         f(map);
-        let snapshot = map.clone();
-        let path = self.inner.path.clone();
-        tokio::task::spawn_blocking(move || store_atomically(&path, &snapshot))
+        place::save(&self.inner.path, map)
             .await
-            .map_err(|_| json::error("storage", "the store write task failed"))?
-            .map_err(|e| json::error("storage", &format!("could not write the store: {e}")))?;
-        Ok(())
+            .map_err(|e| json::error("storage", &e))
     }
 }
 

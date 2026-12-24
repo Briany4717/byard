@@ -17,6 +17,7 @@
 use byard_core::bridge::{Controller, ControllerId, HostValue, StreamItem};
 
 use super::Interpreter;
+use super::controller::Bridge;
 use crate::diagnostics::Span;
 use crate::interp::bridge::value_to_host;
 use crate::parser::ast::{AnswerPattern, AnswerResult, Expr};
@@ -33,9 +34,6 @@ pub(in crate::interp) struct PreviewState {
     /// order of their keys. A preview stores a handful, so a sorted list
     /// does it with less code than a map.
     store: Vec<(String, HostValue)>,
-    /// Replies on their way, in the order they arrive: by time, and those due
-    /// at one time in the order they were made.
-    due: Vec<Due>,
     /// The calls nothing answered, each call site and method once.
     not_run: Vec<NotRun>,
 }
@@ -89,11 +87,45 @@ struct Due {
 }
 
 /// What arrives.
-enum Arrival {
+pub(super) enum Arrival {
     /// The one reply of a call.
     Reply(Result<HostValue, HostValue>),
     /// One item of a stream.
     Item(HostValue),
+}
+
+/// Replies on their way on the app clock, in the order they arrive: by time,
+/// and those due at one time in the order they were made.
+#[derive(Default)]
+pub(super) struct OnTheirWay(Vec<Due>);
+
+impl OnTheirWay {
+    pub(super) fn push(&mut self, at_ms: u64, continuation: u64, what: Arrival) {
+        let at = self.0.partition_point(|queued| queued.at_ms <= at_ms);
+        self.0.insert(
+            at,
+            Due {
+                at_ms,
+                continuation,
+                what,
+            },
+        );
+    }
+
+    /// When the first one arrives.
+    fn next_ms(&self) -> Option<u64> {
+        self.0.first().map(|due| due.at_ms)
+    }
+
+    /// Those that arrive at `now_ms` or before.
+    fn take(&mut self, now_ms: u64) -> Vec<Due> {
+        let arrived = self.0.partition_point(|due| due.at_ms <= now_ms);
+        if arrived == 0 {
+            return Vec::new();
+        }
+        let waiting = self.0.split_off(arrived);
+        std::mem::replace(&mut self.0, waiting)
+    }
 }
 
 impl Interpreter {
@@ -170,53 +202,47 @@ impl Interpreter {
         self.bridge.preview.is_some()
     }
 
-    /// When the next reply of the preview arrives, in ms of app time.
-    pub(super) fn next_preview_reply_ms(&self) -> Option<u64> {
-        self.bridge
-            .preview
-            .as_ref()
-            .and_then(|state| state.due.first())
-            .map(|due| due.at_ms)
+    /// When the next reply that follows the app clock arrives, in ms of it.
+    pub(super) fn next_due_ms(&self) -> Option<u64> {
+        self.bridge.due.next_ms()
     }
 
-    /// Answers one call the program made in a preview. `continuation` is
-    /// where its reply goes, 0 for a call that waits for none.
+    /// Answers one call the program made in a preview, or on a controller that
+    /// something [stands in](super::stand_in) for. `continuation` is where its
+    /// reply goes, 0 for a call that waits for none.
     pub(super) fn answer_in_preview(
         &mut self,
         controller: ControllerId,
         method: String,
-        args: &[HostValue],
+        args: Vec<HostValue>,
         continuation: u64,
         span: Span,
     ) {
         let now = u64::from(self.now_ms);
-        let Some(state) = self.bridge.preview.as_deref_mut() else {
+        let stood_in = self.is_stood_in(controller);
+        let Bridge {
+            preview,
+            declared_names,
+            due,
+            ..
+        } = &mut self.bridge;
+        let Some(state) = preview.as_deref_mut() else {
+            if stood_in {
+                self.ask_stand_in(controller, method, args, continuation);
+            }
             return;
         };
         // A call on a controller that was never declared has no name, and no
         // clause answers it.
-        let Some(name) = self.bridge.declared_names.get(&controller.0) else {
+        let Some(name) = declared_names.get(&controller.0) else {
             record_not_run(&mut state.not_run, Symbol::intern("?"), method, span);
             return;
         };
         let picked = state
             .clauses
             .iter()
-            .find(|clause| clause.answers(name, &method, args));
-        let due = &mut state.due;
-        let mut push = |at_ms: u64, what: Arrival| {
-            // After every reply due at the same time or before: the list
-            // stays in the order the replies arrive.
-            let at = due.partition_point(|queued| queued.at_ms <= at_ms);
-            due.insert(
-                at,
-                Due {
-                    at_ms,
-                    continuation,
-                    what,
-                },
-            );
-        };
+            .find(|clause| clause.answers(name, &method, &args));
+        let mut push = |at_ms: u64, what: Arrival| due.push(at_ms, continuation, what);
         match picked.map(|clause| (clause.after_ms, &clause.reply)) {
             Some((after_ms, Reply::Once(result))) => {
                 push(now + after_ms, Arrival::Reply(result.clone()));
@@ -231,26 +257,22 @@ impl Interpreter {
             None => match name.as_str() {
                 "Store" => push(
                     now,
-                    Arrival::Reply(store_call(&mut state.store, &method, args)),
+                    Arrival::Reply(store_call(&mut state.store, &method, &args)),
                 ),
-                "Json" => push(now, Arrival::Reply(run_json(&method, args))),
+                "Json" => push(now, Arrival::Reply(run_json(&method, &args))),
+                _ if stood_in => self.ask_stand_in(controller, method, args, continuation),
                 _ => record_not_run(&mut state.not_run, name.clone(), method, span),
             },
         }
     }
 
-    /// Delivers every reply of the preview that is due at `now_ms`, in the
+    /// Delivers every reply that is due at `now_ms` of the app clock, in the
     /// order they were made, and schedules what their arms call.
-    pub(super) fn deliver_preview_replies(&mut self, now_ms: u64) {
-        let Some(state) = self.bridge.preview.as_mut() else {
-            return;
-        };
-        let arrived = state.due.partition_point(|due| due.at_ms <= now_ms);
-        if arrived == 0 {
+    pub(super) fn deliver_due(&mut self, now_ms: u64) {
+        let arrived = self.bridge.due.take(now_ms);
+        if arrived.is_empty() {
             return;
         }
-        let waiting = state.due.split_off(arrived);
-        let arrived = std::mem::replace(&mut state.due, waiting);
         for due in arrived {
             match due.what {
                 Arrival::Reply(result) => {

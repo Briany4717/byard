@@ -65,6 +65,33 @@ fn vector_icon_starts_as_a_placeholder_then_becomes_resident() {
     );
 }
 
+/// The field of an icon arrives with no event behind it. The frame that first
+/// has it has to ask for itself, or a program at rest goes on showing the
+/// blank until the pointer moves.
+#[test]
+fn the_frame_an_icon_lands_in_asks_to_be_drawn() {
+    let svg_path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/svg/gear.svg");
+    let src = format!("View App() {{ VectorIcon(\"{svg_path}\") #[size: 24, color: 0xFFFFFF] }}");
+    let (mut interp, tree) = lower_named(&src, "App");
+    let render = |interp: &mut Interpreter| {
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        frame.vector_instances()[0].color[3] > 0.0
+    };
+
+    assert!(!render(&mut interp), "a blank stands in at first");
+    assert!(
+        !interp.needs_another_frame(),
+        "nothing to draw while it waits"
+    );
+    interp.wait_for_background_work(std::time::Duration::from_secs(30));
+    assert!(render(&mut interp), "the icon is there");
+    assert!(interp.needs_another_frame(), "and the host hears of it");
+    assert!(render(&mut interp));
+    assert!(!interp.needs_another_frame(), "once");
+}
+
 // ── Binary arithmetic (`+ - * /`, RFC-0020 enabler) ─────────────
 
 #[test]

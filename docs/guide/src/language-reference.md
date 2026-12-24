@@ -1350,6 +1350,9 @@ shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
   PageUp, PageDown, Backspace, Delete, Enter), then to the focused element's
   `key_down` handlers, then to the shortcut table. A handler that runs stops
   the key.
+- A single-line field yields plain Up and Down to an enabled shortcut.
+  A multiline field or an active IME composition keeps both keys.
+
 - The innermost mounted, enabled shortcut for the chord runs. Two in one view
   are `DuplicateShortcut` (a warning); across views the innermost wins, which
   is how a dialog's `Escape` overrides the window's.
@@ -1443,6 +1446,13 @@ After a spread, an attribute written later wins. States are `hover`, `pressed`, 
 `NotAnimatable` too. See
 [motion](motion.md).
 
+From edition 2027, `Slider`, `Toggle` and `Checkbox` can show a value owned
+elsewhere. Pair `value:` with `change(v) => …` to display an expression
+without writing to it. The handler receives the proposed value. A slider
+follows the pointer during a drag and keeps its position until the source
+changes again. With `bind:`, the handler runs before the control writes
+the new value.
+
 ## Actions
 
 An action is what runs when something happens: after `=>` on an element, an event, a
@@ -1467,14 +1477,20 @@ statements after it, in its block. `if` needs braces.
 
 A call to a capability or a controller returns at once. Its `ok` arm runs later with the
 answer, its `err` arm with the error, a record with a `kind` and a `message`; both arms are
-optional.
+optional. An error with no `err` arm to take it is reported as `ControllerCallFailed`, unless its
+kind is `gone`: what the call was about had ended by itself.
+
+An arm belongs to the call right before it, also when that call is the last thing another arm
+does. When it is a method of a value and not a controller's, the arm would never run, and it is
+`ArmWithoutController`; braces around the arm before it, `ok r => { text = r.body.trim() }`, end it.
 
 A method that returns a stream produces many values instead of one answer. `each name =>
 action` runs once per value, in the order they were sent, with the value bound to `name`;
 `done => action` runs once when the stream ends, and `err name => action` if it fails.
 `each` and `done` belong to a stream and `ok` to a one-shot call: the other pairing is an
-error. The subscription belongs to the block it is written in, like a timer: it ends, and
-the Rust side is cancelled, when that block unmounts. Writing `latest` before a call cancels
+error. A stream its controller marks `latest` or `state` gives a view that is behind the newest
+value and not each one in between. The subscription belongs to the block it is written in, like a
+timer: it ends, and the Rust side is cancelled, when that block unmounts. Writing `latest` before a call cancels
 any earlier in-flight call or stream from the same place in that view instance before starting
 the new one.
 

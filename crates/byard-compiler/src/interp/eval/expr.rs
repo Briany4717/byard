@@ -1031,11 +1031,16 @@ impl Interpreter {
                     // declaration, and saying it twice would point the
                     // developer at the call instead of the cause.
                     if self.receiver_is_bound(callee) {
-                        self.errors.push(CompileError::UnknownControllerMethod {
-                            hint: None,
+                        let arms = [("each", each), ("done", done), ("ok", ok), ("err", err)];
+                        let written = arms.iter().find(|(_, arm)| arm.is_some());
+                        self.errors.push(CompileError::ArmWithoutController {
                             span: *span,
-                            controller: "this receiver".to_string(),
-                            name: "an arm needs an injected controller".to_string(),
+                            arm: written.map_or("ok", |(word, _)| word).into(),
+                            method: match callee.as_ref() {
+                                Expr::Member { field, .. } => field.to_string(),
+                                Expr::Ident(name, _) => name.to_string(),
+                                _ => "this".into(),
+                            },
                         });
                     }
                     Box::new(|_| Value::Unit)

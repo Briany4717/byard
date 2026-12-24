@@ -9,7 +9,6 @@ From the pre-release's page, the archive for your computer:
 | Computer | Archive |
 |----------|---------|
 | Mac with Apple silicon | `byard-…-aarch64-apple-darwin.tar.gz` |
-| Mac with an Intel processor | `byard-…-x86_64-apple-darwin.tar.gz` |
 | Windows, 64-bit | `byard-…-x86_64-pc-windows-msvc.zip` |
 | Linux, x86-64, glibc 2.35 or newer | `byard-…-x86_64-unknown-linux-gnu.tar.gz` |
 
@@ -18,7 +17,6 @@ And, to design and inspect with, Glowjar for the same computer:
 | Computer | Archive |
 |----------|---------|
 | Mac with Apple silicon | `glowjar-…-aarch64-apple-darwin.zip` |
-| Mac with an Intel processor | `glowjar-…-x86_64-apple-darwin.zip` |
 | Windows, 64-bit | `glowjar-…-x86_64-pc-windows-msvc.zip` |
 | Linux, x86-64, glibc 2.35 or newer | `glowjar-…-x86_64-unknown-linux-gnu.tar.gz` |
 

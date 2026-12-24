@@ -87,6 +87,8 @@ pub struct App {
         reason = "`app_id` is the domain term an app author writes; bare `id` would read as a handle"
     )]
     pub(crate) app_id: String,
+    /// Where the saved data is, when not in the identity's own directory.
+    data_dir: Option<PathBuf>,
     pub(crate) title: String,
     /// The window's, when the program said it.
     pub(crate) size: Option<(u32, u32)>,
@@ -193,6 +195,7 @@ impl App {
             extensions: Vec::new(),
             stands_in: None,
             app_id,
+            data_dir: None,
             title,
             size: None,
             reserved: Vec::new(),
@@ -347,6 +350,17 @@ impl App {
     #[must_use]
     pub fn app_id(mut self, app_id: impl Into<String>) -> Self {
         self.app_id = app_id.into();
+        self
+    }
+
+    /// Keeps what `Store` saves in `dir`, and not in the directory of the app's
+    /// identity ([`data_dir`](crate::data_dir)).
+    ///
+    /// For an app that travels with its data, and for a test or a shot, which
+    /// then neither reads what the user saved nor leaves anything behind.
+    #[must_use]
+    pub fn data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.data_dir = Some(dir.into());
         self
     }
 
@@ -561,6 +575,9 @@ impl App {
         } else {
             ControllerRegistry::new()
         };
+        if let Some(dir) = self.data_dir.as_deref().filter(|_| self.defaults) {
+            registry.insert(Arc::new(byard_core::cap::Store::in_dir(dir)));
+        }
         for controller in &self.provided {
             registry.insert(Arc::clone(controller));
         }

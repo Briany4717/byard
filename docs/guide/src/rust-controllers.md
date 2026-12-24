@@ -557,6 +557,10 @@ a controller can call it before `App::run`. The identity is the one
 [`app_id`](rust-app.md#app_id) sets, or the executable's name when none is set; under
 `byard dev` it is the project's name.
 
+It is `~/.local/share/<app_id>` on Linux and `%APPDATA%\byard\<app_id>\data` on Windows. On macOS it
+is `~/Library/Application Support/<app_id>` for an identifier such as `com.acme.notes`, and
+`dev.byard.<app_id>` in the same place for a name alone.
+
 ```rust,ignore,excerpt
 const APP_ID: &str = "dev.byard.controller-demo";
 

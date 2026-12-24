@@ -42,6 +42,7 @@ Every step is a method on `App`, chained before `run`, in any order:
 
 | Method | Does |
 |--------|------|
+| `data_dir(dir)` | Keeps what `Store` saves in `dir`, for an app that travels with its data, a test or a shot |
 | `title(…)` | The window title. Defaults to the name of the entry |
 | `size(w, h)` | The starting size in logical pixels. Defaults to 1280 by 720 |
 | `provide(controller)` | Registers a [controller](rust-controllers.md) a view can `inject` |

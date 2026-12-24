@@ -6,7 +6,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_core::bridge::{ControllerRegistry, Dispatcher};
@@ -23,6 +23,8 @@ pub const H: f32 = 720.0;
 pub struct Server {
     port: u16,
     seen: Arc<Mutex<Vec<String>>>,
+    /// Whether what was held back may go, and who waits for it.
+    gate: Arc<(Mutex<bool>, Condvar)>,
 }
 
 /// A route: a substring of the request line, the status, and the body.
@@ -37,35 +39,42 @@ impl Server {
     /// Answers each request from `routes`, by the first key its request line
     /// contains; anything unmatched is a 404.
     pub fn routes(routes: Vec<Route>) -> Self {
-        Self::slow_routes(routes.into_iter().map(|(k, s, b)| (k, s, b, 0)).collect())
+        Self::listen(routes, None, true)
     }
 
-    /// Like [`Server::routes`], with a delay in milliseconds before each
-    /// route's answer, so a test can make one reply arrive after another.
-    /// Each request is answered on its own thread.
-    pub fn slow_routes(routes: Vec<(&'static str, &'static str, &'static str, u64)>) -> Self {
-        Self::listen(routes, true)
+    /// Like [`Server::routes`], with the answer of the route `held` kept back
+    /// until [`Server::let_go`], so a test can make one reply arrive after
+    /// another. Each request is answered on its own thread.
+    pub fn holding(held: &'static str, routes: Vec<Route>) -> Self {
+        Self::listen(routes, Some(held), true)
+    }
+
+    /// Sends what [`Server::holding`] kept back.
+    pub fn let_go(&self) {
+        let (gone, tell) = &*self.gate;
+        *gone.lock().unwrap() = true;
+        tell.notify_all();
     }
 
     /// The memory runs include the server in their process RSS. Keep no
     /// request history across tours.
     pub fn unrecorded(routes: Vec<Route>) -> Self {
-        Self::listen(
-            routes.into_iter().map(|(k, s, b)| (k, s, b, 0)).collect(),
-            false,
-        )
+        Self::listen(routes, None, false)
     }
 
-    fn listen(routes: Vec<(&'static str, &'static str, &'static str, u64)>, record: bool) -> Self {
+    fn listen(routes: Vec<Route>, kept: Option<&'static str>, record: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         let routes = Arc::new(routes);
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let shut = Arc::clone(&gate);
         std::thread::spawn(move || {
             while let Ok((mut stream, _)) = listener.accept() {
                 let log = Arc::clone(&log);
                 let routes = Arc::clone(&routes);
+                let gate = Arc::clone(&shut);
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                     let mut line = String::new();
@@ -79,15 +88,19 @@ impl Server {
                         }
                         line.clear();
                     }
-                    let (key, status, body, delay) = routes
+                    let (key, status, body) = routes
                         .iter()
-                        .find(|(key, _, _, _)| request.contains(key))
-                        .map_or(("", "404 Not Found", "{}", 0), |r| *r);
+                        .find(|(key, _, _)| request.contains(key))
+                        .map_or(("", "404 Not Found", "{}"), |r| *r);
                     let tile_request = key.is_empty() && request.contains("/tiles/");
                     if record {
                         log.lock().unwrap().push(request);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    if kept == Some(key) {
+                        let (gone, told) = &*gate;
+                        let waiting = told.wait_while(gone.lock().unwrap(), |gone| !*gone);
+                        drop(waiting.unwrap());
+                    }
                     // A map tile, unless a route of its own says otherwise:
                     // the map's controller asks this same server.
                     if tile_request {
@@ -112,7 +125,7 @@ impl Server {
                 });
             }
         });
-        Self { port, seen }
+        Self { port, seen, gate }
     }
 
     pub fn base_url(&self) -> String {

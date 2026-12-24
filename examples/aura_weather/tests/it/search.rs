@@ -190,19 +190,24 @@ fn a_press_elsewhere_closes_the_results() {
 }
 
 /// A reply for what the field no longer says is dropped. The answer to "li"
-/// is held back so it lands after the answer to "lis".
+/// is held back until the one to "lis" is on the screen.
 #[test]
 fn an_answer_to_an_older_question_is_dropped() {
-    let server = Server::slow_routes(vec![
-        ("/v1/search?name=lis&", "200 OK", LISBON, 0),
-        ("/v1/search?name=li&", "200 OK", LIMA, 300),
-        ("", "200 OK", FORECAST, 0),
-    ]);
+    let older = "/v1/search?name=li&";
+    let server = Server::holding(
+        older,
+        vec![
+            ("/v1/search?name=lis&", "200 OK", LISBON),
+            (older, "200 OK", LIMA),
+            ("", "200 OK", FORECAST),
+        ],
+    );
     let mut app = searching(&server);
     app.type_text("lis");
     app.answer();
     assert!(app.shows("Lisbon"), "{:?}", app.texts());
     // The late answer, to a question nobody is asking any more.
+    server.let_go();
     app.answer();
     assert!(app.shows("Lisbon"), "{:?}", app.texts());
     assert!(!app.shows("Lima"), "{:?}", app.texts());

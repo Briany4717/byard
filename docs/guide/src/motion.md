@@ -4,7 +4,7 @@
 View Main() {
     var on = false
 
-    Column #[bg: 0x14141C, p: 40, gap: 24, align: center, grow: 1] {
+    Column #[p: 40, gap: 24, align: center, grow: 1] {
         Box #[width: 90, height: 90, radius: 20, origin: center,
               bg: on ? 0xEF5350 : 0x3B82F6 with anim.easeInOut(300ms),
               scale: on ? 1.3 : 1.0 with anim.spring(),
@@ -215,7 +215,7 @@ as long as its element is on screen, and removing the element stops it:
 View Main() {
     var loading = true
 
-    Column #[bg: 0x141218, p: 28, gap: 20, width: 360] {
+    Column #[p: 28, gap: 20, width: 360] {
         Button(loading ? "Stop" : "Start") #[bg: 0x4A4458, color: 0xE6E1E5, radius: 20, p: (8, 16)]
             => loading = !loading
 
@@ -248,7 +248,7 @@ View Main() {
         gradient_offset: 1.0 with anim.linear(1.4s, from: 0.0, repeat: infinite)
     }
 
-    Column #[bg: 0x141218, p: 28, gap: 10, width: 360] {
+    Column #[p: 28, gap: 10, width: 360] {
         Box #[..bar, width: 300] {}
         Box #[..bar, width: 220] {}
         Box #[..bar, width: 140] {}
@@ -269,7 +269,7 @@ tool does. That is what a state layer is:
 View Main() {
     var on = false
 
-    Column #[bg: 0x141218, p: 24, gap: 16, width: 360] {
+    Column #[p: 24, gap: 16, width: 360] {
         ZStack #[width: 168, height: 48, radius: 12, tap => on = !on,
                  bg: on ? 0xFF4A4458 : 0x00000000 with anim.spring()] {
             Box #[width: 168, height: 48, radius: 12,
@@ -315,7 +315,7 @@ it:
 
 ```byld
 View Main() {
-    Column #[bg: 0x141218, p: 28, width: 360] {
+    Column #[p: 28, width: 360] {
         Box #[bg: 0x36323C, radius: 3, width: 300, height: 6] {
             Box #[bg: 0xD0BCFF, radius: 3, width: 100, height: 6, origin: center,
                   translate: anim.keyframes(
@@ -348,7 +348,7 @@ View Main() {
     var entrance = 0
     let rows = ["Inbox", "Starred", "Snoozed", "Sent"]
 
-    Column #[bg: 0x141218, p: 28, gap: 8, width: 360] {
+    Column #[p: 28, gap: 8, width: 360] {
         Button("Replay") => entrance++
         for i, row in rows {
             Row #[bg: 0x211F26, radius: 8, p: (10, 14),
@@ -462,7 +462,7 @@ View Main() {
         on hover { scale: 1.08 }
     }
 
-    Column #[bg: 0x0E1116, p: 28, gap: 18, width: 420, height: 360] {
+    Column #[p: 28, gap: 18, width: 420, height: 360] {
         Button("tilt") #[bg: 0x2A3442, color: 0xE7ECF2, radius: 8] => angle = angle + 30
         Box #[m: (left: 60, top: 20), width: 240, height: 180, bg: 0x1C2430, radius: 16,
               p: 20, rotate: angle * 1deg, origin: center] {

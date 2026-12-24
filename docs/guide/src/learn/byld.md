@@ -1,7 +1,7 @@
 # Learning byld
 
 One small app grows a step at a time: a row of tags, then a field to add more,
-then a key with its own style, then tags that arrive in amber and dry to ink.
+then a key with its own style, then tags that arrive in amber and settle in blue.
 Each step is a whole `main.byd`. Paste it, save, and look at the window before
 you read on.
 
@@ -9,13 +9,13 @@ you read on.
 
 ```byld,edition2027
 View Main() {
-    Row #[bg: #F6F7F8, p: 24, gap: 8, align: start, grow: 1] {
+    Row #[p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
         Tag(label: "In review", tint: #454E5A)
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217) {
+View Tag(label: Str, tint: Color = #0B5CC4) {
     Box #[bg: tint, radius: 8, p: (4, 10)] {
         Text(label) #[color: #F6F7F8, size: 13]
     }
@@ -45,14 +45,14 @@ they are.
 
 ```byld,edition2027
 View Main() {
-    Row #[bg: #F6F7F8, p: 24, gap: 8, align: start, grow: 1] {
+    Row #[p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
         Tag(label: "In review", tint: #454E5A)
         Tag(label: "Ready", tint: #FFC45C, ink: #0E1217)
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217, ink: Color = #F6F7F8) {
+View Tag(label: Str, tint: Color = #0B5CC4, ink: Color = #F6F7F8) {
     Box #[bg: tint, radius: 8, p: (4, 10)] {
         Text(label) #[color: ink, size: 13]
     }
@@ -102,12 +102,12 @@ View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
-    Column #[bg: #F6F7F8, p: 24, gap: 16, align: start, grow: 1] {
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
         Row #[gap: 8] {
             for tag in tags key tag { Tag(tag) }
         }
         Row #[gap: 8, align: center] {
-            TextField #[bind: name, placeholder: "New tag", width: 160, color: #0E1217]
+            TextField #[bind: name, placeholder: "New tag", width: 160]
             Button("Add") => {
                 tags = tags.push(name)
                 name = ""
@@ -116,7 +116,7 @@ View Main() {
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217) {
+View Tag(label: Str, tint: Color = #0B5CC4) {
     Box #[bg: tint, radius: 8, p: (4, 10)] {
         Text(label) #[color: #F6F7F8, size: 13]
     }
@@ -151,12 +151,12 @@ View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
-    Column #[bg: #F6F7F8, p: 24, gap: 16, align: start, grow: 1] {
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
         Row #[gap: 8] {
             for tag in tags key tag { Tag(tag) }
         }
         Row #[gap: 8, align: center] {
-            TextField #[bind: name, placeholder: "New tag", width: 160, color: #0E1217]
+            TextField #[bind: name, placeholder: "New tag", width: 160]
             Button("Add") => {
                 let tag = name.trim()
                 if tag != "" && !tags.contains(tag) {
@@ -168,7 +168,7 @@ View Main() {
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217) {
+View Tag(label: Str, tint: Color = #0B5CC4) {
     Box #[bg: tint, radius: 8, p: (4, 10)] {
         Text(label) #[color: #F6F7F8, size: 13]
     }
@@ -196,14 +196,14 @@ View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
-    Column #[bg: #F6F7F8, p: 24, gap: 16, align: start, grow: 1] {
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
         Row #[gap: 8] {
             for tag in tags key tag {
                 Tag(tag, on_tap: { tags = tags.filter(|t| t != tag) })
             }
         }
         Row #[gap: 8, align: center] {
-            TextField #[bind: name, placeholder: "New tag", width: 160, color: #0E1217]
+            TextField #[bind: name, placeholder: "New tag", width: 160]
             Button("Add") => {
                 tags = tags.push(name)
                 name = ""
@@ -212,7 +212,7 @@ View Main() {
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217, on_tap: Fn() = {}) {
+View Tag(label: Str, tint: Color = #0B5CC4, on_tap: Fn() = {}) {
     Box #[bg: tint, radius: 8, p: (4, 10), tap => on_tap()] {
         Text(label) #[color: #F6F7F8, size: 13]
     }
@@ -240,12 +240,12 @@ View Main() {
         on pressed { translate: (0, 2) }
     }
 
-    Column #[bg: #F6F7F8, p: 24, gap: 16, align: start, grow: 1] {
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
         Row #[gap: 8] {
             for tag in tags key tag { Tag(tag) }
         }
         Row #[gap: 8, align: center] {
-            TextField #[bind: name, placeholder: "New tag", width: 160, color: #0E1217]
+            TextField #[bind: name, placeholder: "New tag", width: 160]
             Box #[..key, tap => {
                 tags = tags.push(name)
                 name = ""
@@ -254,7 +254,7 @@ View Main() {
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217) {
+View Tag(label: Str, tint: Color = #0B5CC4) {
     Box #[bg: tint, radius: 8, p: (4, 10)] {
         Text(label) #[color: #F6F7F8, size: 13]
     }
@@ -279,13 +279,13 @@ and make a tag sink 2 px while it is pressed, as the key does. The box keeps
 
 ```byld,edition2027
 View Main() {
-    Row #[bg: #F6F7F8, p: 24, gap: 8, align: start, grow: 1] {
+    Row #[p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
         Tag(label: "In review", tint: #454E5A)
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217) {
+View Tag(label: Str, tint: Color = #0B5CC4) {
     let chip = style {
         radius: 8, p: (4, 10)
         on pressed { translate: (0, 2) }
@@ -307,13 +307,13 @@ colour.
 
 ```byld,edition2027
 View Main() {
-    Row #[bg: #F6F7F8, p: 24, gap: 8, align: start, grow: 1] {
+    Row #[p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
         Tag(label: "In review")
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217) {
+View Tag(label: Str, tint: Color = #0B5CC4) {
     Box #[bg: tint with anim.easeIn(1600ms), radius: 8, p: (4, 10)] {
         on enter { bg: #FFC45C }
         Text(label) #[color: #F6F7F8 with anim.easeIn(1600ms), size: 13] {
@@ -325,8 +325,8 @@ View Tag(label: Str, tint: Color = #0E1217) {
 
 `with` and an animation after a value make the property move to it instead of
 jumping. `on enter` gives the values an element has on its first frame, so each
-tag starts amber with ink lettering and moves to ink with light lettering over
-1.6 seconds: new ink, drying.
+tag starts amber with ink lettering and moves to blue with light lettering over
+1.6 seconds, so you see which one is new.
 
 <div class="exercise">
 
@@ -342,14 +342,14 @@ tag fade out over 160 ms instead of vanishing.
 View Main() {
     var tags = ["Draft", "In review", "Ready"]
 
-    Row #[bg: #F6F7F8, p: 24, gap: 8, align: start, grow: 1] {
+    Row #[p: 24, gap: 8, align: start, grow: 1] {
         for tag in tags key tag {
             Tag(tag, on_tap: { tags = tags.filter(|t| t != tag) })
         }
     }
 }
 
-View Tag(label: Str, tint: Color = #0E1217, on_tap: Fn() = {}) {
+View Tag(label: Str, tint: Color = #0B5CC4, on_tap: Fn() = {}) {
     Box #[bg: tint, radius: 8, p: (4, 10), tap => on_tap()] {
         on leave { opacity: 0.0 with anim.ease(160ms) }
         Text(label) #[color: #F6F7F8, size: 13]

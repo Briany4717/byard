@@ -8,12 +8,12 @@ View Counter() {
 
     Column #[gap: 20, p: 32, align: center] {
         Text("{count} taps") #[size: 24]
-        Button("+") #[bg: 0x0E1217, color: 0xF6F7F8, radius: 8] => count++
+        Button("+") #[bg: 0x0B5CC4, color: 0xFFFFFF, radius: 8] => count++
     }
 }
 ```
 
-Tap the button and `count` goes up. The text reads `count`, so it changes with
+Run it here, change it, and tap the button: `count` goes up. The text reads `count`, so it changes with
 it. Nothing else says so. There is no listener to attach and no state object to
 update. That is the whole idea of the language, and the rest of this guide fills
 in what surrounds it.
@@ -21,6 +21,15 @@ in what surrounds it.
 Byard is a framework for native apps, written in Rust and drawn straight to the
 GPU. It runs on macOS, Linux and Windows. There is no web view, no browser
 engine and no JavaScript.
+
+<div class="cards doors">
+
+- [byld](views-and-parameters.md) The language of the interface: views, state,
+  layout, styles and motion. [Learn it](learn/byld.md) in one small app.
+- [Byard](rust-app.md) The engine and the Rust half: controllers, native views,
+  packages, and an app to ship.
+
+</div>
 
 ## Two halves
 

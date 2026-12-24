@@ -1,0 +1,145 @@
+/* A program that runs in the page: live.js makes these, in the guide and on the
+   home page. The colours are each page's own, with a second name for those the two
+   pages call differently. */
+
+.live, .live-view, .run {
+  --l-ground: var(--paper-100, var(--ground));
+  --l-plate: var(--paper-000, var(--surface-1));
+  --l-line: var(--line-100, var(--line));
+  --l-ink: var(--ink-100, var(--ink));
+  --l-ink-2: var(--ink-200, var(--ink-2));
+  --l-mono: var(--font-mono, var(--mono));
+  --l-sans: var(--font-ui, var(--sans));
+  --l-wrong: light-dark(#b32a1b, #ff8a7d);
+  --l-s: var(--s, light-dark(#0a7bf0, #2e9bff));
+}
+
+.run {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 14px 0 12px;
+  border: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--l-s) 26%, var(--l-plate));
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--l-s) 40%, transparent), 0 0 7px color-mix(in srgb, var(--l-s) 34%, transparent), 0 0 26px -2px color-mix(in srgb, var(--l-s) 38%, transparent);
+  color: var(--l-ink);
+  font: 600 13px/1 var(--l-sans);
+  cursor: pointer;
+}
+/* Lit, as the main action is: a hot edge on the two corners that face the light. */
+.run::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--l-s) 40%, #fff), var(--l-s) 24%, color-mix(in srgb, var(--l-s) 42%, transparent) 50%, var(--l-s) 78%, color-mix(in srgb, var(--l-s) 40%, #fff));
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+.run:hover { box-shadow: inset 0 0 18px color-mix(in srgb, var(--l-s) 52%, transparent), 0 0 10px color-mix(in srgb, var(--l-s) 50%, transparent), 0 0 34px color-mix(in srgb, var(--l-s) 46%, transparent); }
+.run > i.play {
+  width: 9px;
+  height: 11px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+pre > .run { position: absolute; right: 12px; bottom: 12px; }
+.file > .run { margin-left: auto; margin-right: 8px; }
+
+.live {
+  position: relative;
+  margin: 0 0 24px;
+  border-radius: 22px;
+  background: var(--l-plate);
+  overflow: hidden;
+}
+/* Over what it frames: the canvas would cover a line drawn by the box itself. */
+.live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--l-line);
+  pointer-events: none;
+}
+.live-paper { overflow: auto; max-height: 440px; }
+.live-sheet { position: relative; width: max-content; min-width: 100%; }
+/* The coloured code and the field over it have to agree to the pixel. */
+.live-sheet > pre, .live-sheet > textarea {
+  margin: 0;
+  padding: 18px 20px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font: 400 13.5px/22px var(--l-mono);
+  letter-spacing: 0;
+  white-space: pre;
+  tab-size: 4;
+}
+.live-sheet > pre { overflow: visible; max-height: none; }
+.live-sheet > pre > code { display: block; padding: 0; overflow: visible; font: inherit; }
+.live-sheet .b-chip { display: none; }
+.live-sheet > textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  overflow: hidden;
+  color: transparent;
+  caret-color: var(--l-s);
+  outline: 0;
+}
+.live-sheet > textarea::selection { background: color-mix(in srgb, var(--l-s) 34%, transparent); }
+.live:has(textarea:focus-visible)::after { box-shadow: inset 0 0 0 1.5px var(--l-s); }
+
+/* The program draws on nothing, so what is behind it is the page's ground. */
+.live-view {
+  position: relative;
+  height: 320px;
+  min-height: 120px;
+  background: var(--l-ground);
+  border-block: 1px solid var(--l-line);
+  resize: vertical;
+  overflow: hidden;
+}
+.live.is-wrong > .live-view:empty { display: none; }
+.live-view > canvas { display: block; width: 100%; height: 100%; outline-offset: -3px; }
+
+.live > .live-said {
+  display: none;
+  margin: 0;
+  padding: 14px 20px;
+  border-radius: 0;
+  background: none;
+  color: var(--l-ink-2);
+  font: 400 13px/20px var(--l-mono);
+  overflow-x: auto;
+}
+.live > .live-said:not(:empty) { display: block; }
+.live.is-wrong > .live-said { color: var(--l-wrong); box-shadow: inset 2px 0 var(--l-wrong); }
+
+.live-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 8px 8px 20px; font: 400 13px/20px var(--l-sans); }
+.live-state { margin-right: auto; color: var(--l-ink-2); }
+.live-button {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: var(--l-ink-2);
+  font: 550 13px/1 var(--l-sans);
+  cursor: pointer;
+}
+.live-button:hover { color: var(--l-ink); background: color-mix(in srgb, var(--l-ink) 8%, transparent); }
+
+/* On the home page the program runs where its picture was. */
+.is-live > :not(.live-view), .is-live + figcaption, .code:has(.live) .run { display: none; }
+.is-live > .live-view { width: 100%; border: 1px solid var(--l-line); border-radius: 14px; }
+/* Its code is in a box of its own there, which has the edge. */
+.code .live { margin: 0; border-radius: 0; background: none; }
+.code .live::after { content: none; }

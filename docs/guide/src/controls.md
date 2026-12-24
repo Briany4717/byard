@@ -8,8 +8,8 @@ View Main() {
     var terms = false
     var plan = "pro"
 
-    Column #[bg: 0x14141C, p: 28, gap: 16, width: 420] {
-        Text("Hello, {name == "" ? "stranger" : name}") #[color: 0xFFFFFF, size: 22]
+    Column #[p: 28, gap: 16, width: 420] {
+        Text("Hello, {name == "" ? "stranger" : name}") #[size: 22]
 
         TextField #[bind: name, placeholder: "Your name", bg: 0x1E1E2A, color: 0xFFFFFF,
                     radius: 8, p: (horizontal: 12), height: 40]
@@ -17,27 +17,27 @@ View Main() {
         Row #[gap: 12, align: center] {
             Text("Volume") #[color: 0x9AA0AC]
             Slider #[bind: volume, min: 0.0, max: 1.0, step: 0.05, width: 220, height: 26]
-            Text("{volume:.2}") #[color: 0xFFFFFF]
+            Text("{volume:.2}")
         }
 
         Row #[gap: 12, align: center] {
             Toggle #[bind: notifications, bg: 0x3B82F6, width: 52, height: 30]
-            Text("Notifications are {notifications ? "on" : "off"}") #[color: 0xFFFFFF]
+            Text("Notifications are {notifications ? "on" : "off"}")
         }
 
         Row #[gap: 12, align: center] {
             Checkbox #[bind: terms, width: 22, height: 22]
-            Text("I accept the terms") #[color: 0xFFFFFF]
+            Text("I accept the terms")
         }
 
         Row #[gap: 16] {
             Row #[gap: 8, align: center] {
                 RadioButton #[value: "free", bind: plan, width: 22, height: 22]
-                Text("Free") #[color: 0xFFFFFF]
+                Text("Free")
             }
             Row #[gap: 8, align: center] {
                 RadioButton #[value: "pro", bind: plan, width: 22, height: 22]
-                Text("Pro") #[color: 0xFFFFFF]
+                Text("Pro")
             }
         }
 
@@ -287,7 +287,7 @@ field `selection:` to choose another:
 View Main() {
     var note = "select some of this text"
 
-    Column #[bg: 0x14141C, p: 28, width: 400, grow: 1] {
+    Column #[p: 28, width: 400, grow: 1] {
         TextField #[bind: note, bg: 0x1E1E2A, color: 0xFFFFFF, radius: 8,
                     p: (horizontal: 12), height: 40, selection: 0x66E4A11B]
     }
@@ -323,10 +323,10 @@ the second box below.
 View Main() {
     var wifi = true
 
-    Row #[bg: 0x14141C, p: 20, gap: 12, align: center] {
+    Row #[p: 20, gap: 12, align: center] {
         Checkbox #[bind: wifi, bg: 0x7DD3A8, color: 0x143825, width: 22, height: 22]
         Checkbox #[indeterminate: true, bg: 0xD0BCFF, color: 0x381E72, width: 22, height: 22]
-        Text("Wi-Fi is {wifi ? "on" : "off"}") #[color: 0xFFFFFF]
+        Text("Wi-Fi is {wifi ? "on" : "off"}")
     }
 }
 ```
@@ -356,12 +356,12 @@ keys move the selection through a group.
 View Main() {
     var plan = "pro"
 
-    Column #[bg: 0x14141C, p: 28, gap: 14, width: 320] {
-        Text("Choose a plan") #[color: 0xE6E1E5, size: 20]
+    Column #[p: 28, gap: 14, width: 320] {
+        Text("Choose a plan") #[size: 20]
         for option in ["free", "pro", "team"] {
             Row #[gap: 12, align: center] {
                 RadioButton #[value: option, bind: plan, width: 22, height: 22]
-                Text(option) #[color: 0xCAC4D0, size: 16]
+                Text(option) #[size: 16]
             }
         }
         Text("Selected: {plan}") #[color: 0x938F99, size: 13]
@@ -411,7 +411,7 @@ View Main() {
     Row #[p: 24, gap: 12, align: center] {
         Box #[..ring, a11y_role: switch, a11y_checked: wifi, width: 52, height: 32,
               radius: 16, bg: (wifi ? 0x6750A4 : 0x49454F), tap => wifi = !wifi]
-        Text("Wi-Fi") #[color: 0xCAC4D0, size: 16]
+        Text("Wi-Fi") #[size: 16]
     }
 }
 ```
@@ -476,7 +476,7 @@ for a field whose value you have judged wrong. You decide when, with an expressi
 View Main() {
     var email = ""
 
-    Column #[bg: 0x14141C, p: 28, gap: 8, width: 360] {
+    Column #[p: 28, gap: 8, width: 360] {
         TextField #[bind: email, placeholder: "Email", bg: 0x1E1E2A, color: 0xFFFFFF,
                     radius: 8, p: (horizontal: 12), height: 40,
                     invalid: email != "" && email.len < 5]

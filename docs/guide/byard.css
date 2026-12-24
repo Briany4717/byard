@@ -1,7 +1,8 @@
 /* The Byard guide, on its own page and not mdBook's: the site's bar, the
    chapters on the left, the page in the middle at a reading width and its
-   outline on the right. A quiet ground, ink, and light only for the action and
-   the place you are in (docs/design/identity.md). The names of the tokens are
+   outline on the right. A quiet ground, ink, and one light for each part of the
+   guide: it falls from the top, and it lights the action and the place you are
+   in. The five together only answer a hand (docs/design/components.md). The names of the tokens are
    older than their values: `paper` is the ground and its surfaces, `signal` is
    azure, and `cobalt` is focus. The fonts are in src/byard-fonts/ with their
    licences; the logo and the icons in src/byard-brand/ are copied from assets/.
@@ -94,6 +95,22 @@ html.coal, html.navy, html.ayu {
   --logo: url("byard-brand/byard-logo-dark.svg");
 }
 
+/* The light of a part of the guide: its source, its halo and its text. The
+   page's template names it in `data-light`. */
+
+html { --s: light-dark(#0a7bf0, #2e9bff); --g: light-dark(#7cc4ff, #0a84ff); --tx: light-dark(#0b5cc4, #5cb2ff); }
+html[data-light="2"], .l2 { --s: light-dark(#00a555, #1be67e); --g: light-dark(#6fe6b0, #00d873); --tx: light-dark(#0b6e42, #4be38a); }
+html[data-light="3"], .l3 { --s: light-dark(#c98600, #ffc02e); --g: light-dark(#ffd07a, #ffb020); --tx: light-dark(#855000, #ffc45c); }
+html[data-light="5"], .l5 { --s: light-dark(#8b2eff, #a45cff); --g: light-dark(#c0a8ff, #8b45ff); --tx: light-dark(#5f35cf, #b79bff); }
+*, *::before, *::after {
+  --hot: light-dark(color-mix(in srgb, var(--s) 88%, #fff), color-mix(in srgb, var(--s) 22%, #fff));
+  --lit: color-mix(in srgb, var(--s) 26%, var(--paper-000));
+  --tone: color-mix(in srgb, var(--s) 13%, var(--paper-000));
+  --glow: inset 0 0 14px color-mix(in srgb, var(--s) 40%, transparent), 0 0 7px color-mix(in srgb, var(--s) 34%, transparent), 0 0 26px -2px color-mix(in srgb, var(--g) 38%, transparent);
+  --beam: 0 0 4px var(--s), 0 0 12px color-mix(in srgb, var(--s) 85%, transparent), 0 0 30px color-mix(in srgb, var(--g) 70%, transparent);
+  --rim: linear-gradient(135deg, var(--hot), var(--s) 24%, color-mix(in srgb, var(--s) 42%, transparent) 50%, var(--s) 78%, var(--hot));
+}
+
 /* The page. */
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -106,8 +123,8 @@ html {
 }
 body { position: relative; isolation: isolate; margin: 0; }
 
-/* The mark's lights, cast on the top of the page. Plain gradients that never
-   move, so they are painted once. */
+/* The part's light, cast from the top left. A plain gradient that never moves,
+   so it is painted once. */
 body::before {
   content: "";
   position: absolute;
@@ -115,13 +132,10 @@ body::before {
   z-index: -1;
   height: 620px;
   pointer-events: none;
-  background:
-    radial-gradient(34% 70% at 24% 0, color-mix(in oklab, var(--g5) var(--cast), transparent), transparent),
-    radial-gradient(34% 80% at 52% 0, color-mix(in oklab, var(--g1) var(--cast), transparent), transparent),
-    radial-gradient(30% 60% at 80% 0, color-mix(in oklab, var(--g2) var(--cast), transparent), transparent);
+  background: radial-gradient(62% 96% at 22% 0, color-mix(in oklab, var(--g) var(--cast), transparent), color-mix(in oklab, var(--g) 6%, transparent) 52%, transparent);
 }
 .hidden, [hidden] { display: none !important; }
-a { color: var(--signal-600); font-weight: 600; text-decoration: none; }
+a { color: var(--tx); font-weight: 600; text-decoration: none; }
 a:hover { color: var(--ink-100); }
 strong, b, th, dt { font-weight: 600; }
 em, i { font-style: normal; }
@@ -172,11 +186,24 @@ em, i { font-style: normal; }
 }
 .top nav.site { display: flex; gap: 24px; }
 .top nav.site a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--bar);
   color: var(--ink-200);
   font-weight: 500;
   font-size: 15px;
 }
-.top nav.site a:hover { color: var(--ink-100); }
+.top nav.site a:is(:hover, [aria-current]) { color: var(--ink-100); }
+.top nav.site a[aria-current]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--hot);
+  box-shadow: var(--beam);
+}
 
 .search-button {
   display: inline-flex;
@@ -306,8 +333,7 @@ html.coal .scheme, html.navy .scheme, html.ayu .scheme { --icon: url("byard-bran
 .sidebar .chapter-item a:hover { color: var(--ink-100); background: var(--paper-200); }
 .sidebar .chapter-item a.active {
   color: var(--ink-100);
-  font-weight: 500;
-  background: var(--paper-200);
+  font-weight: 550;
 }
 .sidebar ol.section { margin-left: 12px; padding-left: 0; border-left: 1px solid var(--line-100); }
 .sidebar ol.section a { font-size: 13.5px; }
@@ -346,7 +372,7 @@ html.coal .scheme, html.navy .scheme, html.ayu .scheme { --icon: url("byard-bran
 .outline ol ol a { padding-left: 26px; }
 .outline a:hover { color: var(--ink-100); }
 .outline .chapter-fold-toggle { display: none; }
-.outline a.current-header { color: var(--ink-100); border-left-color: var(--signal-500); }
+.outline a.current-header { color: var(--ink-100); border-left-color: var(--s); }
 
 /* Type. */
 
@@ -360,7 +386,7 @@ main h1, main h2, main h3, main h4 {
 main h1 {
   width: fit-content;
   padding-bottom: 0.1em;
-  background: linear-gradient(96deg, var(--ink-100) 40%, var(--signal-600) 115%);
+  background: linear-gradient(96deg, var(--ink-100) 40%, var(--tx) 115%);
   -webkit-background-clip: text;
   background-clip: text;
 }
@@ -509,6 +535,7 @@ blockquote > :last-child { margin-bottom: 0; }
   box-shadow: inset 0 0 0 1px var(--line-100);
   transition: background-color var(--quick) ease-out;
 }
+.cards ul > li { border-radius: 26px; }
 .cards ul > li:is(:hover, :focus-within) { background-color: var(--paper-200); }
 
 .cards ul {
@@ -531,6 +558,24 @@ blockquote > :last-child { margin-bottom: 0; }
 .cards ul > li > a:first-child:focus-visible::after { outline: 2px solid var(--cobalt-500); outline-offset: 3px; }
 .cards ul > li > a:first-child strong { font-weight: 600; }
 .cards .progress { display: block; margin-top: 12px; color: var(--ink-300); font: 450 13px/18px var(--font-ui); }
+
+/* The two doors of the introduction, each lit from the top left by its own light. */
+.cards.doors ul > li { padding: 30px 28px 26px; background: color-mix(in srgb, var(--s) 7%, var(--paper-000)); box-shadow: inset 0 0 26px color-mix(in srgb, var(--s) 16%, transparent), 0 0 30px -8px color-mix(in srgb, var(--s) 34%, transparent); }
+.cards.doors ul > li::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--s) 45%, #fff), var(--s) 16%, color-mix(in srgb, var(--s) 24%, transparent) 46%, color-mix(in srgb, var(--s) 24%, transparent) 62%, var(--s) 90%, color-mix(in srgb, var(--s) 45%, #fff));
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+.cards.doors ul > li:is(:hover, :focus-within) { background: color-mix(in srgb, var(--s) 13%, var(--paper-000)); }
+.cards.doors ul > li:first-child { --s: light-dark(#8b2eff, #a45cff); --tx: light-dark(#5f35cf, #b79bff); }
+.cards.doors ul > li:last-child { --s: light-dark(#0a7bf0, #2e9bff); --tx: light-dark(#0b5cc4, #5cb2ff); }
+.cards.doors ul > li > a:first-child { font-size: 26px; line-height: 32px; color: var(--tx); }
+.cards.doors ul > li a:not(:first-child) { position: relative; z-index: 1; }
 
 /* An exercise: its own box, the solution folded under it, and a mark for done. */
 
@@ -570,7 +615,7 @@ details > summary {
   align-items: center;
   gap: 8px;
   padding: 4px 0;
-  color: var(--signal-600);
+  color: var(--tx);
   font-weight: 500;
   font-size: 15px;
   cursor: pointer;
@@ -598,8 +643,8 @@ details[open] > summary { margin-bottom: 12px; }
   color: var(--ink-300);
   font: 450 13px/18px var(--font-ui);
 }
-.course-progress .track { flex: 0 0 160px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--paper-200); }
-.course-progress .fill { display: block; height: 100%; background: linear-gradient(90deg, var(--g5), var(--g1), var(--g2)); transition: width var(--mass); }
+.course-progress .track { flex: 0 0 160px; height: 6px; border-radius: 3px; background: var(--paper-200); }
+.course-progress .fill { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, color-mix(in srgb, var(--s) 45%, transparent), var(--s) 70%, var(--hot)); box-shadow: 0 0 10px color-mix(in srgb, var(--s) 45%, transparent); transition: width var(--mass); }
 
 /* Previous and next, with where they go. */
 
@@ -612,8 +657,8 @@ details[open] > summary { margin-bottom: 12px; }
   margin: 72px auto 0;
 }
 
-/* The chapters around this one are the site's buttons: pills that turn into
-   cells and give light while pressed. The next chapter is the primary one. */
+/* The chapters around this one. The next one is the page's main action, so it is
+   the lit one. */
 
 .pager .button {
   position: relative;
@@ -622,29 +667,13 @@ details[open] > summary { margin-bottom: 12px; }
   border-radius: 32px;
   background: var(--paper-200);
   color: var(--ink-100);
-  transition: border-radius var(--form), transform var(--form);
 }
-.pager .button::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: linear-gradient(90deg, var(--g5), var(--g1), var(--g2), var(--g3), var(--g4));
-  filter: blur(14px);
-  opacity: 0;
-  transition: opacity 260ms ease-out;
-}
-.pager .button:is(:hover, :focus-visible)::before { opacity: 0.5; }
-.pager .button:active { border-radius: 14px; transform: scale(0.96); transition-duration: 90ms; }
-.pager .button:active::before { opacity: 1; transition-duration: 60ms; }
 .pager .button:focus-visible { border-radius: 32px; }
 .pager .next { margin-left: auto; text-align: right; }
 .pager .button > span { display: grid; gap: 2px; min-width: 0; }
 .pager .button small { color: var(--ink-300); font: 450 13px/16px var(--font-ui); }
 .pager .button .name { font: 600 15px/20px var(--font-ui); }
-.pager .button.primary { background: var(--ink-100); color: var(--paper-100); }
-.pager .button.primary small { color: inherit; opacity: 0.75; }
+.pager .button.primary small { color: var(--ink-200); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
@@ -728,6 +757,62 @@ details[open] > summary { margin-bottom: 12px; }
 .mdbook-help-title { margin: 0 0 16px; font: 500 20px/28px var(--font-display); }
 #mdbook-help-popup dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 0; align-items: center; }
 #mdbook-help-popup dd { margin: 0; color: var(--ink-200); }
+
+/* Light, as docs/design/components.md asks for it. A lit piece has a hot edge on
+   the two corners that face the light, a glow inside and a halo. */
+
+:is(.pager .primary, .sidebar .chapter-item a.active) { position: relative; background: var(--lit); box-shadow: var(--glow); }
+:is(.pager .primary, .sidebar .chapter-item a.active)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: var(--rim);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+.sidebar .chapter-item a.active:hover { background: var(--lit); }
+
+/* The five lights, on the edge near the pointer: guide.js says where it is. */
+.edge { position: relative; }
+.edge::after, .strike::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(from -36deg at var(--mx, 50%) var(--my, 50%), #0a84ff, #00e36f, #ffb800, #ff2f4e, #8b2eff, #0a84ff);
+  pointer-events: none;
+}
+.edge::after {
+  opacity: var(--heat, 0);
+  transition: opacity 180ms;
+  mask: radial-gradient(84px circle at var(--mx, 50%) var(--my, 50%), #000, transparent), linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: intersect, exclude;
+}
+/* A press gives a little, and light runs round the edge from the finger. */
+.press { transition: scale var(--form); }
+.press:active { scale: 0.965; transition-duration: 90ms; }
+@property --run { syntax: "<number>"; inherits: true; initial-value: 0; }
+.strike {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: inherit;
+  overflow: clip;
+  pointer-events: none;
+  background: radial-gradient(circle calc(var(--far) * var(--run)) at var(--mx) var(--my), color-mix(in srgb, var(--s) 46%, transparent), transparent);
+  animation: strike 820ms cubic-bezier(0.16, 0.7, 0.3, 1) both;
+}
+.strike::before {
+  padding: 2px;
+  mask: radial-gradient(circle calc(var(--far) * 1.5 * var(--run)) at var(--mx) var(--my), #0003 45%, #000 82%, transparent), linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: intersect, exclude;
+}
+@keyframes strike { 0% { --run: 0.22; opacity: 1; } 45% { opacity: 1; } 100% { --run: 1; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .press:active { scale: none; } .strike { display: none; } }
 
 /* The parts mdBook still makes and the page does not show. */
 .nav-wrapper, .nav-wide-wrapper, .sidebar-resize-handle, .sidebar-iframe-outer { display: none; }

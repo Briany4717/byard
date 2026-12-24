@@ -19,8 +19,8 @@ View Badge(label: Str, tint: Int = 0x3B82F6) {
 }
 
 View Pane(title: Str, content) {
-    Column #[bg: 0x1E1E2A, radius: 12, p: 16, gap: 8] {
-        Text(title) #[color: 0xFFFFFF, size: 18, weight: bold]
+    Column #[bg: 0x1F3B82F6, radius: 12, p: 16, gap: 8] {
+        Text(title) #[size: 18, weight: bold]
         content
     }
 }
@@ -208,8 +208,8 @@ View Main() {
 }
 
 View Callout(kind: Str, content) {
-    Column #[bg: 0x1E2A1E, radius: 10, p: 14, gap: 4] {
-        Text(kind) #[color: 0x8FD19E, size: 12, weight: bold]
+    Column #[bg: 0x1F1B8A4B, radius: 10, p: 14, gap: 4] {
+        Text(kind) #[color: 0x1B8A4B, size: 12, weight: bold]
         content
     }
 }
@@ -329,7 +329,9 @@ its own from edition 2027, and another name for `Int` in 2026.)
 
 ```byld
 View Pill(label: Str, color: Color? = none) {
-    Box #[bg: color ?? 0x2A2A3A, p: 10] { Text(label) }
+    Box #[bg: color ?? 0x2A2A3A, p: 10] {
+        Text(label) #[color: 0xFFFFFF]
+    }
 }
 ```
 
@@ -412,9 +414,9 @@ View Switch(bind on: Bool, label: Str = "") {
 View Main() {
     var wifi = true
 
-    Column #[bg: 0x14141C, p: 24, gap: 12] {
+    Column #[p: 24, gap: 12] {
         Switch(bind: wifi, label: "Wi-Fi")
-        Text(wifi ? "on" : "off") #[color: 0xFFFFFF]
+        Text(wifi ? "on" : "off")
     }
 }
 ```
@@ -462,7 +464,7 @@ View Main() {
     var name = ""
     var ok = false
 
-    Column #[bg: 0x14141C, p: 24] {
+    Column #[p: 24] {
         FormField(label: "Name", bind text: name, bind valid: ok)
     }
 }
@@ -524,9 +526,9 @@ however many views down:
 ```byld
 View Settings() {
     var dark = false
-    Column #[bg: 0x14141C, p: 24, gap: 12] {
+    Column #[p: 24, gap: 12] {
         Pane(bind: dark)
-        Text("dark is {dark}") #[color: 0xFFFFFF]
+        Text("dark is {dark}")
     }
 }
 

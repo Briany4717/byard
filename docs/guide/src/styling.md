@@ -9,7 +9,7 @@ View Main() {
         on pressed { scale: 0.97 }
     }
 
-    Column #[bg: 0x0E1116, p: 24, gap: 12, grow: 1] {
+    Column #[p: 24, gap: 12, grow: 1] {
         Box #[..card] {
             Text("Hover me, then press me") #[color: 0xFFFFFF, size: 16]
         }
@@ -85,10 +85,10 @@ match to a background.
 
 ```byld
 View Main() {
-    Column #[bg: 0x2B2930, p: 24, width: 280] {
+    Column #[p: 24, width: 280] {
         Box #[border: 0xCAC4D0, border_width: 1, radius: 4, height: 48,
               border_gap: (12, 52)] {
-            Text("Label") #[color: 0xCAC4D0, size: 12, ml: 16, mt: -7]
+            Text("Label") #[size: 12, ml: 16, mt: -7]
         }
     }
 }
@@ -102,7 +102,7 @@ corner removes the border only along the top.
 
 ```byld
 View Main() {
-    Column #[bg: 0xF2F3F5, p: 40, gap: 28, width: 400] {
+    Column #[p: 40, gap: 28, width: 400] {
         // A preset: "sm", "md", "lg", "xl" or "2xl".
         Box #[bg: 0xFFFFFF, radius: 12, width: 320, height: 56, shadow: "md"] {}
 
@@ -147,7 +147,7 @@ View Main() {
     var lifted = false
     let rest = [(y: 1, blur: 3, color: 0x33000000)]
     let raised = [(y: 8, blur: 20, color: 0x40000000), (y: 2, blur: 4, color: 0x30000000)]
-    Column #[bg: 0xF2F3F5, p: 40] {
+    Column #[p: 40] {
         Box #[bg: 0xFFFFFF, radius: 12, width: 160, height: 56,
               shadow: lifted ? raised : rest with anim.spring(),
               tap => lifted = !lifted]
@@ -161,7 +161,7 @@ A value that is not a shadow is an error that says so.
 
 ```byld
 View Main() {
-    Row #[bg: 0x0B0D12, p: 20, gap: 16] {
+    Row #[p: 20, gap: 16] {
         Box #[width: 120, height: 80, radius: 14,
               gradient: (angle: 60deg, from: 0xFF5B8DEF, to: 0xFF9B5BEF)] {}
         Box #[width: 120, height: 80, radius: 14,
@@ -203,7 +203,7 @@ tints; a gradient, written as `gradient` is, ramps over it. It moves with `with`
 
 ```byld
 View Main() {
-    Row #[bg: 0xFEF7FF, p: 32, gap: 28] {
+    Row #[p: 32, gap: 28] {
         Box #[bg: 0x6750A4, radius: 20, width: 120, height: 40,
               overlay: 0x29FFFFFF,
               outline: 0x6750A4, outline_width: 3, outline_offset: 3] {}
@@ -228,7 +228,7 @@ says `wrap: false`, and it can be chosen with `?:`.
 ```byld
 View Main() {
     Column #[width: 300, p: 10, gap: 8] {
-        Text("short\nthe longer second line") #[width: 280, align: center, bg: 0xEEEEEE]
+        Text("short\nthe longer second line") #[width: 280, align: center, bg: 0xEEEEEE, color: 0x1D2430]
         Text("the quick brown fox jumps over the lazy dog") #[width: 200, align: justify]
     }
 }
@@ -255,7 +255,7 @@ View Main() {
 
 ```byld
 View Main() {
-    ZStack #[width: 320, height: 200, bg: 0x101014] {
+    ZStack #[width: 320, height: 200] {
         Row #[gap: 0] {
             Box #[bg: 0xE91E63, width: 107, height: 200] {}
             Box #[bg: 0x2196F3, width: 107, height: 200] {}
@@ -343,7 +343,7 @@ View Main() {
         on invalid { border: 0xB3261E, color: 0xF2B8B5 }
     }
 
-    Column #[bg: 0x14141C, p: 32, gap: 18, width: 380] {
+    Column #[p: 32, gap: 18, width: 380] {
         Checkbox #[..box, bind: accepted, width: 22, height: 22]
         TextField #[..field, bind: note, width: 316]
         TextField #[..field, placeholder: "this one is invalid", invalid: true, width: 316]
@@ -497,8 +497,8 @@ View Main() {
         on width >= 1024 { columns: "1fr 1fr 1fr" }
     }
 
-    Column #[..page, bg: 0x0E1116, grow: 1] {
-        Text("Forecast") #[color: 0xE7ECF2, size: 22]
+    Column #[..page, grow: 1] {
+        Text("Forecast") #[size: 22]
         Grid #[..cards] {
             Box #[bg: 0x1C2430, radius: 12, p: 16, height: 80] { Text("Morning") #[color: 0xE7ECF2] }
             Box #[bg: 0x1C2430, radius: 12, p: 16, height: 80] { Text("Afternoon") #[color: 0xE7ECF2] }
@@ -544,8 +544,8 @@ elements are there. For that the window's size is a value, `window`, in any expr
 
 ```byld
 View Main() {
-    Column #[bg: 0x14141C, p: 20, gap: 12, grow: 1] {
-        Text("{window.width} x {window.height}") #[color: 0xE7ECF2]
+    Column #[p: 20, gap: 12, grow: 1] {
+        Text("{window.width} x {window.height}")
         when window.width >= 600 {
             Row #[gap: 12] {
                 Box #[bg: 0x2B3A67, width: 120, height: 80, radius: 12] {}
@@ -579,10 +579,10 @@ bar or a rail by itself, without the app passing a flag. See `crates/byard-cli/e
 
 ```byld
 View Main() {
-    Column #[bg: 0x0E1116, p: 24, gap: 10, width: 420] {
-        Text("Thin and big") #[color: 0xE7ECF2, size: 30, weight: thin]
-        Text("Bold") #[color: 0xE7ECF2, size: 30, weight: bold]
-        Text("Weight 600 on the axis") #[color: 0xE7ECF2, size: 20, weight: 600]
+    Column #[p: 24, gap: 10, width: 420] {
+        Text("Thin and big") #[size: 30, weight: thin]
+        Text("Bold") #[size: 30, weight: bold]
+        Text("Weight 600 on the axis") #[size: 20, weight: 600]
         Text("This paragraph has no width and no wrap flag, yet it wraps to fill the column, and wraps again if you resize the window.") #[color: 0x9AA3AE, size: 14]
         Text("This line opts out of wrapping.") #[color: 0x69737F, size: 14, wrap: false]
     }

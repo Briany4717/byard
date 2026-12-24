@@ -28,12 +28,12 @@ View Main() {
     on mount => load()
     every 5min => load()
 
-    Column #[bg: 0x14141C, p: 28, gap: 12, grow: 1] {
+    Column #[p: 28, gap: 12, grow: 1] {
         when state == "loading" {
             Text("Asking about Tokyo") #[color: 0x9AA0AC]
         }
         when state == "ok" {
-            Text("{temp}°C in Tokyo") #[color: 0xFFFFFF, size: 32]
+            Text("{temp}°C in Tokyo") #[size: 32]
         }
         when state == "error" {
             Text("Could not reach the forecast: {message}") #[color: 0xC08080]
@@ -153,11 +153,11 @@ View Main() {
 
     on change(query) => search(query)
 
-    Column #[bg: 0x14141C, p: 24, gap: 8, grow: 1] {
+    Column #[p: 24, gap: 8, grow: 1] {
         TextField #[bind: query, placeholder: "Search for a city", height: 40, bg: 0x1E1E2A,
                     color: 0xFFFFFF, radius: 8, p: (horizontal: 12)]
         for hit in found {
-            Text("{hit.name}, {hit.country ?? "at sea"}") #[color: 0xFFFFFF]
+            Text("{hit.name}, {hit.country ?? "at sea"}")
         }
     }
 }
@@ -303,8 +303,8 @@ View Main() {
     every 1s => { seconds = seconds + 1 }
     after 3s => { revealed = true }
 
-    Column #[bg: 0x14141C, p: 28, gap: 16, width: 420] {
-        Text("open for {seconds}s") #[color: 0xFFFFFF, size: 22]
+    Column #[p: 28, gap: 16, width: 420] {
+        Text("open for {seconds}s") #[size: 22]
 
         when revealed {
             Text("`after 3s` fired, and will not fire again") #[color: 0x8FD19E]
@@ -422,7 +422,7 @@ View Main() {
             }
     }
 
-    Column #[bg: 0x14141C, p: 28, gap: 12, width: 480] {
+    Column #[p: 28, gap: 12, width: 480] {
         Row #[gap: 8] {
             TextField #[bind: draft, placeholder: "New task", grow: 1, height: 40, bg: 0x1E1E2A,
                         color: 0xFFFFFF, radius: 8, p: (horizontal: 12)]
@@ -435,7 +435,7 @@ View Main() {
         }
         for t in todos {
             Row #[gap: 12, align: center] {
-                Text(t.text) #[color: 0xFFFFFF, grow: 1]
+                Text(t.text) #[grow: 1]
                 Button("Remove") => {
                     todos = todos.filter(x => x.id != t.id)
                     store.set("todos", todos)

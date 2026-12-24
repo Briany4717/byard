@@ -11,9 +11,9 @@ View Main() {
     var done = 3
     let total = 8
 
-    Column #[bg: #F6F7F8, p: 24, gap: 12, align: start, grow: 1] {
-        Text("{done} of {total} done") #[color: #0E1217, size: 20]
-        Text(done == total ? "All done" : "{total - done} to go") #[color: #454E5A]
+    Column #[p: 24, gap: 12, align: start, grow: 1] {
+        Text("{done} of {total} done") #[size: 20]
+        Text(done == total ? "All done" : "{total - done} to go")
         Button("Done one more") => done = (done + 1).min(total)
     }
 }
@@ -41,11 +41,11 @@ View Main() {
     var done = 3
     let total = 8
 
-    Column #[bg: #F6F7F8, p: 24, gap: 12, align: start, grow: 1] {
-        Text("{done} of {total} done") #[color: #0E1217, size: 20]
-        Text(done == total ? "All done" : "{total - done} to go") #[color: #454E5A]
+    Column #[p: 24, gap: 12, align: start, grow: 1] {
+        Text("{done} of {total} done") #[size: 20]
+        Text(done == total ? "All done" : "{total - done} to go")
         Box #[bg: #ECEEF1, width: 240, height: 8] {
-            Box #[bg: #0E1217, width: 240 * done / total, height: 8] {}
+            Box #[bg: #0B5CC4, width: 240 * done / total, height: 8] {}
         }
         Button("Done one more") => done = (done + 1).min(total)
     }
@@ -78,8 +78,8 @@ given a binding.
 View Main() {
     var volume = 4
 
-    Column #[bg: #F6F7F8, p: 24, gap: 16, align: start, grow: 1] {
-        Text("Volume {volume}") #[color: #0E1217]
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
+        Text("Volume {volume}")
         Stepper(bind: volume)
         Stepper(bind: volume)
     }
@@ -88,7 +88,7 @@ View Main() {
 View Stepper(bind value: Int) {
     Row #[gap: 8, align: center] {
         Button("-") => value = (value - 1).max(0)
-        Text("{value}") #[color: #0E1217, width: 32, align: center]
+        Text("{value}") #[width: 32, align: center]
         Button("+") => value = (value + 1).min(10)
     }
 }
@@ -112,8 +112,8 @@ Add a third `Stepper` that keeps its own value, starting at 0, without a new
 View Main() {
     var volume = 4
 
-    Column #[bg: #F6F7F8, p: 24, gap: 16, align: start, grow: 1] {
-        Text("Volume {volume}") #[color: #0E1217]
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
+        Text("Volume {volume}")
         Stepper(bind: volume)
         Stepper(bind: volume)
         Stepper()
@@ -123,7 +123,7 @@ View Main() {
 View Stepper(bind value: Int = 0) {
     Row #[gap: 8, align: center] {
         Button("-") => value = (value - 1).max(0)
-        Text("{value}") #[color: #0E1217, width: 32, align: center]
+        Text("{value}") #[width: 32, align: center]
         Button("+") => value = (value + 1).min(10)
     }
 }
@@ -145,7 +145,7 @@ handled.
 enum Status { open, blocked, done }
 
 View Main() {
-    Column #[bg: #F6F7F8, p: 24, gap: 8, align: start, grow: 1] {
+    Column #[p: 24, gap: 8, align: start, grow: 1] {
         Task("Write the guide", status: .done)
         Task("Ship 0.2.0", status: .open)
     }
@@ -153,8 +153,8 @@ View Main() {
 
 View Task(title: Str, status: Status) {
     Row #[gap: 12, align: center] {
-        Text(status == Status.done ? "Done" : "Open") #[color: #454E5A, width: 48]
-        Text(title) #[color: #0E1217]
+        Text(status == Status.done ? "Done" : "Open") #[width: 48]
+        Text(title)
     }
 }
 ```
@@ -178,7 +178,7 @@ that is blocked.
 enum Status { open, blocked, done }
 
 View Main() {
-    Column #[bg: #F6F7F8, p: 24, gap: 8, align: start, grow: 1] {
+    Column #[p: 24, gap: 8, align: start, grow: 1] {
         Task("Write the guide", status: .done)
         Task("Ship 0.2.0", status: .open)
         Task("Publish the site", status: .blocked)
@@ -193,8 +193,8 @@ View Task(title: Str, status: Status) {
     }
 
     Row #[gap: 12, align: center] {
-        Text(label) #[color: #454E5A, width: 64]
-        Text(title) #[color: #0E1217]
+        Text(label) #[width: 64]
+        Text(title)
     }
 }
 ```

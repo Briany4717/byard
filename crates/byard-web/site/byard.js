@@ -59,12 +59,15 @@ const LASTS = 10_000;
  * answers with the running app: `stop()` ends it. Its pictures are asked for
  * beside the bundle, or beside the page.
  *
+ * `scheme(dark)` draws it light or dark, for a page with a switch of its own,
+ * and `scheme()` as the system is again. `dark` says how it starts.
+ *
  * In a playground, `replace(bytes)` goes on with another version of it.
  *
  * A browser may take the graphics device back, after a driver crashed, say.
  * The program is then started again, from its beginning and what it stored.
  */
-export async function run(canvas, bundle) {
+export async function run(canvas, bundle, { dark } = {}) {
   let held = bundle instanceof Uint8Array ? bundle : undefined;
   const url = new URL(held ? "." : bundle, document.baseURI);
   const assets = new URL(".", url).href;
@@ -82,6 +85,7 @@ export async function run(canvas, bundle) {
           : Promise.reject(new Error("The browser keeps losing the graphics device."));
       again.catch((error) => tell(canvas, error));
     });
+    if (dark !== undefined) app?.scheme(dark);
     if (stopped) app?.stop();
     // Another version may have come while this one was starting.
     else if (held && held !== program) app?.replace(held);
@@ -91,6 +95,10 @@ export async function run(canvas, bundle) {
     replace(bytes) {
       held = bytes;
       app?.replace(bytes);
+    },
+    scheme(asked) {
+      dark = asked;
+      app?.scheme(asked);
     },
     stop() {
       stopped = true;

@@ -103,7 +103,16 @@ impl Page {
         self.heard.borrow_mut().push(listener);
     }
 
-    fn scheme(&self, dark: bool) {
+    /// Whether the browser says its system is dark.
+    pub(super) fn system_is_dark(&self) -> bool {
+        let query = self.window.match_media("(prefers-color-scheme: dark)");
+        query.ok().flatten().is_some_and(|query| query.matches())
+    }
+
+    /// Tells the program the scheme: the one the page asked for or, if it
+    /// asked for none, the system's.
+    pub(super) fn scheme(&self, system: bool) {
+        let dark = self.asked.get().unwrap_or(system);
         self.send([input::plain(
             EventKind::SystemScheme,
             Some(InputPayload::Bool(dark)),

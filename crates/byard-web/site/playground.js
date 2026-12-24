@@ -19,10 +19,13 @@ export { run };
  * Checks `source`, the whole of a `main.byd` in the newest edition. `said` is
  * what `byard check` says of it, warnings included, and `program` the bytes to
  * run, or undefined when it has an error.
+ *
+ * `like` is the bytes of a program `byard build --web` wrote, its `app.byweb`:
+ * the source then takes that one's theme, fonts and `[http]`.
  */
-export async function check(source) {
+export async function check(source, { like } = {}) {
   const { compile } = await load();
-  const checked = compile(source);
+  const checked = compile(source, like);
   try {
     return { program: checked.bundle(), said: checked.said() };
   } finally {

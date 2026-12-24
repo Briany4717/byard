@@ -109,6 +109,15 @@ impl App {
         page.ask();
         Ok(())
     }
+
+    /// Draws the program light or dark, for a page with a switch of its own,
+    /// or as the system is again when `dark` says nothing.
+    pub fn scheme(&self, dark: Option<bool>) {
+        if let Some(page) = page(self.id) {
+            page.asked.set(dark);
+            page.scheme(page.system_is_dark());
+        }
+    }
 }
 
 /// Runs the program in `bundle` on `canvas`. `assets` is the address its
@@ -215,6 +224,7 @@ pub async fn start(
         running: RefCell::new(Some(Running { logic, engine })),
         input: RefCell::default(),
         cursor: Cell::new(CursorIcon::Default),
+        asked: Cell::new(None),
         focus: Cell::default(),
         coming: Cell::new(None),
         step_due: Cell::new(true),
@@ -264,6 +274,8 @@ struct Page {
     running: RefCell<Option<Running>>,
     input: RefCell<Input>,
     cursor: Cell<CursorIcon>,
+    /// The scheme the page asked for, over the system's.
+    asked: Cell<Option<bool>>,
     focus: Cell<Focus>,
     /// What the browser calls for a turn, and the one asked for, if any.
     on_turn: Closure<dyn FnMut()>,

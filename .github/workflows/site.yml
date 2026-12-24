@@ -15,6 +15,8 @@ on:
     paths:
       - ".github/workflows/site.yml"
       - "ci/site.py"
+      - "ci/playground.py"
+      - "crates/byard-web/**"
       - "site/**"
       - "assets/brand/**"
       - "docs/guide/**"
@@ -43,10 +45,28 @@ jobs:
           fetch-depth: 0
 
       - name: Install the toolchain
-        run: rustup toolchain install --no-self-update
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install Linux GPU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
 
       - name: Install mdbook
         run: cargo install mdbook --version 0.5.4 --locked
+
+      # The version the lock file has: the glue it writes has to fit the module.
+      - name: Install wasm-bindgen
+        run: |
+          version="$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('Cargo.lock', 'rb'))['package'] if p['name'] == 'wasm-bindgen'))")"
+          cargo install wasm-bindgen-cli --locked --version "$version"
 
       - name: Build
         run: python3 ci/site.py "$RUNNER_TEMP/site"

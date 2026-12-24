@@ -11,6 +11,7 @@
 <meta name="theme-color" content="#0b0e13" media="(prefers-color-scheme: dark)">
 <link rel="preload" href="fonts/MonaSans-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="live.css">
 <script>
 document.documentElement.classList.add("js");
 try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
@@ -119,18 +120,18 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
     <div class="sheet" data-glass>
       <div class="code" data-pane="2">
         <div class="file">main.byd <button class="copy" type="button" data-copy="counter"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="counter">View Counter() {
+<pre><code class="language-byld" id="counter" data-view="v-counter">View Counter() {
     var count = 0
 
-    Column #[gap: 20, p: 32, align: center, bg: 0xF6F7F8] {
-        Text("{count} taps") #[size: 24, color: 0x0E1217]
-        Button("+") #[bg: 0x0E1217, color: 0xF6F7F8, radius: 8] =&gt; count++
+    Column #[gap: 20, p: 32, align: center] {
+        Text("{count} taps") #[size: 24]
+        Button("+") #[bg: 0x0B5CC4, color: 0xFFFFFF, radius: 8] =&gt; count++
     }
 }</code></pre>
       </div>
       <figure class="window" data-pane="1">
-        <div class="frame">
-          <img src="shots/counter.png" width="320" height="152" loading="lazy" decoding="async" alt="The counter app after three taps: the text 3 taps above a dark plus button">
+        <div class="frame" id="v-counter">
+          <img src="shots/counter.png" width="320" height="152" loading="lazy" decoding="async" alt="The counter app after three taps: the text 3 taps above a blue plus button">
         </div>
         <figcaption>Drawn by <code>byard shot</code>, after three taps</figcaption>
       </figure>
@@ -204,14 +205,14 @@ Button("Refresh") =&gt; weather.fetch(city)</code></pre>
     <div class="lesson" data-glass id="p-views" role="tabpanel" aria-labelledby="t-views" tabindex="0">
       <div class="code" data-pane="3">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-views"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="c-views">View Main() {
-    Row #[bg: 0xF6F7F8, p: 24, gap: 8, align: start, grow: 1] {
+<pre><code class="language-byld" id="c-views" data-view="v-views">View Main() {
+    Row #[p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
         Tag(label: "In review", tint: 0x454E5A)
     }
 }
 
-View Tag(label: Str, tint: Int = 0x0E1217) {
+View Tag(label: Str, tint: Int = 0x0B5CC4) {
     Box #[bg: tint, radius: 8, p: (4, 10)] {
         Text(label) #[color: 0xF6F7F8, size: 13]
     }
@@ -219,10 +220,10 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
       </div>
       <div class="says">
         <p><strong>A view is a function that returns what to draw.</strong> <code>Tag</code> takes a label and a colour with a default, so it can be called by position or by name.</p>
-        <div class="shots" data-pane="4">
+        <div class="shots" id="v-views" data-pane="4">
           <figure class="shot">
             <div class="frame">
-              <img src="shots/learn-1.png" width="320" height="80" loading="lazy" decoding="async" alt="Two tags: Draft in black and In review in grey">
+              <img src="shots/learn-1.png" width="320" height="80" loading="lazy" decoding="async" alt="Two tags: Draft in blue and In review in grey">
             </div>
             <figcaption>byard shot</figcaption>
           </figure>
@@ -235,17 +236,16 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
     <div class="lesson" data-glass id="p-state" role="tabpanel" aria-labelledby="t-state" tabindex="0" hidden>
       <div class="code" data-pane="3">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-state"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="c-state">View Main() {
+<pre><code class="language-byld" id="c-state" data-view="v-state">View Main() {
 <mark>    var tags = ["Draft", "In review"]</mark>
 <mark>    var name = ""</mark>
 
-<mark>    Column #[bg: 0xF6F7F8, p: 24, gap: 16, align: start, grow: 1] {</mark>
+<mark>    Column #[p: 24, gap: 16, align: start, grow: 1] {</mark>
 <mark>        Row #[gap: 8] {</mark>
 <mark>            for tag in tags key tag { Tag(tag) }</mark>
 <mark>        }</mark>
 <mark>        Row #[gap: 8, align: center] {</mark>
-<mark>            TextField #[bind: name, placeholder: "New tag", width: 160,</mark>
-<mark>                       color: 0x0E1217]</mark>
+<mark>            TextField #[bind: name, placeholder: "New tag", width: 160]</mark>
 <mark>            Button("Add") =&gt; {</mark>
 <mark>                tags = tags.push(name)</mark>
 <mark>                name = ""</mark>
@@ -254,7 +254,7 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
     }
 }
 
-View Tag(label: Str, tint: Int = 0x0E1217) {
+View Tag(label: Str, tint: Int = 0x0B5CC4) {
     Box #[bg: tint, radius: 8, p: (4, 10)] {
         Text(label) #[color: 0xF6F7F8, size: 13]
     }
@@ -262,7 +262,7 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
       </div>
       <div class="says">
         <p><strong><code>var</code> is a value the view keeps.</strong> The field is bound to <code>name</code>, the button adds it to <code>tags</code>, and the row of tags follows the list.</p>
-        <div class="shots" data-pane="4">
+        <div class="shots" id="v-state" data-pane="4">
           <figure class="shot">
             <div class="frame">
               <img src="shots/learn-2-before.png" width="320" height="140" loading="lazy" decoding="async" alt="The two tags above an empty field and an Add button">
@@ -284,7 +284,7 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
     <div class="lesson" data-glass id="p-styles" role="tabpanel" aria-labelledby="t-styles" tabindex="0" hidden>
       <div class="code" data-pane="3">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-styles"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="c-styles">View Main() {
+<pre><code class="language-byld" id="c-styles" data-view="v-styles">View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
@@ -295,13 +295,12 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
 <mark>        on pressed { translate: (0, 2) }</mark>
 <mark>    }</mark>
 
-    Column #[bg: 0xF6F7F8, p: 24, gap: 16, align: start, grow: 1] {
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
         Row #[gap: 8] {
             for tag in tags key tag { Tag(tag) }
         }
         Row #[gap: 8, align: center] {
-            TextField #[bind: name, placeholder: "New tag", width: 160,
-                       color: 0x0E1217]
+            TextField #[bind: name, placeholder: "New tag", width: 160]
 <mark>            Box #[..key, tap =&gt; {</mark>
                 tags = tags.push(name)
                 name = ""
@@ -310,7 +309,7 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
     }
 }
 
-View Tag(label: Str, tint: Int = 0x0E1217) {
+View Tag(label: Str, tint: Int = 0x0B5CC4) {
     Box #[bg: tint, radius: 8, p: (4, 10)] {
         Text(label) #[color: 0xF6F7F8, size: 13]
     }
@@ -318,7 +317,7 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
       </div>
       <div class="says">
         <p><strong>A style is a set of properties with a name.</strong> It says how the key looks on hover and while pressed, and <code>..key</code> spreads it into the box that replaces the button.</p>
-        <div class="shots" data-pane="4">
+        <div class="shots" id="v-styles" data-pane="4">
           <figure class="shot">
             <div class="frame">
               <img src="shots/learn-3.png" width="320" height="140" loading="lazy" decoding="async" alt="The Add key, now white with a border, darker under the pointer">
@@ -334,7 +333,7 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
     <div class="lesson" data-glass id="p-motion" role="tabpanel" aria-labelledby="t-motion" tabindex="0" hidden>
       <div class="code" data-pane="3">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-motion"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code class="language-byld" id="c-motion">View Main() {
+<pre><code class="language-byld" id="c-motion" data-view="v-motion">View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
@@ -345,13 +344,12 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
         on pressed { translate: (0, 2) }
     }
 
-    Column #[bg: 0xF6F7F8, p: 24, gap: 16, align: start, grow: 1] {
+    Column #[p: 24, gap: 16, align: start, grow: 1] {
         Row #[gap: 8] {
             for tag in tags key tag { Tag(tag) }
         }
         Row #[gap: 8, align: center] {
-            TextField #[bind: name, placeholder: "New tag", width: 160,
-                       color: 0x0E1217]
+            TextField #[bind: name, placeholder: "New tag", width: 160]
             Box #[..key, tap =&gt; {
                 tags = tags.push(name)
                 name = ""
@@ -360,7 +358,7 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
     }
 }
 
-View Tag(label: Str, tint: Int = 0x0E1217) {
+View Tag(label: Str, tint: Int = 0x0B5CC4) {
 <mark>    Box #[bg: tint with anim.easeIn(1600ms), radius: 8, p: (4, 10)] {</mark>
 <mark>        on enter { bg: 0xFFC45C }</mark>
 <mark>        Text(label) #[color: 0xF6F7F8 with anim.easeIn(1600ms), size: 13] {</mark>
@@ -370,8 +368,8 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
 }</code></pre>
       </div>
       <div class="says">
-        <p><strong>Put <code>with</code> and an animation after a value,</strong> and the property moves to it instead of jumping. <code>on enter</code> gives a tag the colours it starts at, so each one arrives amber with dark lettering and settles into ink.</p>
-        <div class="shots" data-pane="4">
+        <p><strong>Put <code>with</code> and an animation after a value,</strong> and the property moves to it instead of jumping. <code>on enter</code> gives a tag the colours it starts at, so each one arrives amber with dark lettering and settles into blue.</p>
+        <div class="shots" id="v-motion" data-pane="4">
           <figure class="shot">
             <div class="frame">
               <img src="shots/learn-4-fresh.png" width="320" height="140" loading="lazy" decoding="async" alt="The two tags in amber with ink lettering, a quarter of a second after the app opens">
@@ -380,7 +378,7 @@ View Tag(label: Str, tint: Int = 0x0E1217) {
           </figure>
           <figure class="shot">
             <div class="frame">
-              <img src="shots/learn-4-dry.png" width="320" height="140" loading="lazy" decoding="async" alt="The same tags, settled into black">
+              <img src="shots/learn-4-dry.png" width="320" height="140" loading="lazy" decoding="async" alt="The same tags, settled into blue">
             </div>
             <figcaption>At 2 s</figcaption>
           </figure>
@@ -1253,6 +1251,7 @@ byard dev</code></pre>
 <script src="glass.js" defer></script>
 <script src="stories.js" defer></script>
 <script src="byld.js" defer></script>
+<script src="live.js" data-play="guide/dev/play/" defer></script>
 <script src="versions.js" defer></script>
 </body>
 </html>

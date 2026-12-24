@@ -1455,13 +1455,20 @@ impl<H: PlatformHost> WinitApp<H> {
     /// Applies the menu changes the logic thread queued and hands back what
     /// the platform's menus chose (RFC-0071 §3). Called whenever the loop may
     /// have something new, and after a native context menu returns.
-    fn sync_menus(&mut self) {
+    fn sync_menus(&mut self, event_loop: &ActiveEventLoop) {
         let changes = self.host.take_menu_changes();
         if !changes.is_empty() {
             self.menus.apply(changes);
         }
         for (surface, command) in menus::Menus::take_commands() {
             self.host.on_menu_command(surface, command);
+        }
+        if menus::Menus::take_quit() {
+            if self.multi {
+                self.with_windows(event_loop, |w, b| w.quit_requested(b));
+            } else if self.host.on_close_requested(SurfaceId::MAIN) {
+                event_loop.exit();
+            }
         }
     }
 
@@ -2107,7 +2114,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     /// logic thread opened, changed or closed are made to match, and where the
     /// windows with a new frame are found (RFC-0068 §5).
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        self.sync_menus();
+        self.sync_menus(event_loop);
         match event {
             UserEvent::FramePublished => {
                 #[cfg(target_os = "linux")]
@@ -2199,7 +2206,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.sync_menus();
+        self.sync_menus(event_loop);
         while let Some(req) = self.host.take_drag_out() {
             #[cfg(target_os = "macos")]
             if let Some(slot) = self.slots.get(req.surface) {

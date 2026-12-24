@@ -227,6 +227,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Cmd+Q asks the windows.** On macOS it ended the program at once, so a `close =>` that asks whether to save was never asked. Each window is now asked to close, as its button does.
 - **An app's data on macOS is under its identifier alone.** `com.acme.notes` kept it in `dev.byard.com.acme.notes`. What was there is moved the first time the app looks for it.
 - **`offset: y` on a `ScrollView`, and a side `on measure` has not, are told.** One number is both axes to a pair, so the list did not move where it was sent; it is `offset: (0, y)` or `offset.y: y`. `it.width` was nothing in silence, and the reference said it was right: the sides are `it.w`, `it.h`, `it.x` and `it.y`.
 - **A map is emptied with `[:]`.** `ages = [:]` in an action was refused with `CannotInfer`, though `ages` had its type written. A list could always be emptied with `[]`.

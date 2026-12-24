@@ -45,7 +45,7 @@ such a program anything.
 | `resizable` | `Bool` | `true` | Reactive. |
 | `decorations` | `Bool` | `true` | The platform's title bar and borders. Reactive. |
 | `transparent` | `Bool` | `false` | Undrawn pixels show what is behind the window. |
-| `close =>` | action | ends the program | The close button, Alt+F4, Cmd+W. |
+| `close =>` | action | ends the program | The close button, Alt+F4, Cmd+W, and Cmd+Q for every window. |
 
 `width` and `height` are only the size the window opens at. After that the size is the
 user's, and writing them again does not resize the window; the checker warns when they

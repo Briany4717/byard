@@ -82,7 +82,8 @@ fn said(documents: &Documents) -> String {
 
 #[test]
 fn it_checks_and_tests_a_project() {
-    let lib = "pub fn two() -> i32 {\n    let left = 1;\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    \
+    // Its warning is one also where `RUSTFLAGS` makes errors of them.
+    let lib = "#![warn(warnings)] pub fn two() -> i32 {\n    let left = 1;\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    \
                #[test]\n    fn good() {}\n\n    #[test]\n    fn bad() {\n        \
                assert_eq!(super::two(), 3, \"no three\");\n    }\n}\n";
     let root = package("tested", "fn main() {}\n", lib);

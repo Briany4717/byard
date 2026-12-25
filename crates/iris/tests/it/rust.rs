@@ -41,11 +41,15 @@ fn speaker() -> &'static Path {
     })
 }
 
-/// A package of a program and a library, `app`.
+/// A package of a library, `app`, and a program called as the test: the
+/// tests may all build in one folder, where two programs of one name would
+/// take each other's place.
 fn package(name: &str) -> PathBuf {
     let root = scratch(name).join("app");
     std::fs::create_dir_all(root.join("src")).unwrap();
-    let manifest = "[package]\nname = \"app\"\nedition = \"2024\"\n\n[workspace]\n";
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nedition = \"2024\"\n\n[lib]\nname = \"app\"\n\n[workspace]\n"
+    );
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(root.join("src/main.rs"), MAIN).unwrap();
     std::fs::write(root.join("src/lib.rs"), LIB).unwrap();
@@ -73,9 +77,9 @@ fn a_project_runs_nothing_of_its_own_until_it_is_trusted() {
     glow.wait_until("the question", WAIT, |g| g.shows("Trust this project"));
     // Run asks as well, and goes on once it is answered.
     glow.press_key("f5");
-    glow.wait_until("the dialog", WAIT, |g| g.shows("Trust app?"));
+    glow.wait_until("the dialog", WAIT, |g| g.shows("Trust rust-trust?"));
     glow.tap("Cancel");
-    glow.wait_until("no dialog", WAIT, |g| !g.shows("Trust app?"));
+    glow.wait_until("no dialog", WAIT, |g| !g.shows("Trust rust-trust?"));
     assert!(!root.join("target").exists());
     glow.tap("Trust this project");
     glow.wait_until("its problems", WAIT, |g| g.shows("1 error"));

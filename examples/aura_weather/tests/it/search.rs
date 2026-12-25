@@ -204,11 +204,10 @@ fn an_answer_to_an_older_question_is_dropped() {
     );
     let mut app = searching(&server);
     app.type_text("lis");
-    app.answer();
-    assert!(app.shows("Lisbon"), "{:?}", app.texts());
+    app.answer_until("Lisbon");
     // The late answer, to a question nobody is asking any more.
     server.let_go();
-    app.answer();
+    app.answer_all();
     assert!(app.shows("Lisbon"), "{:?}", app.texts());
     assert!(!app.shows("Lima"), "{:?}", app.texts());
 }

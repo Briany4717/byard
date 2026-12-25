@@ -24,23 +24,62 @@ fn try_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>, byard_test_gpu::
 }
 
 #[test]
-fn encoder_builds_all_pipelines_including_decorated_and_texture() {
+fn a_frame_compiles_only_the_pipelines_it_draws_with() {
     let Some((device, queue, _turn)) = try_device() else {
         eprintln!("no GPU adapter, skipping pipeline build test");
         return;
     };
-    // init() builds SolidBox, clear, text, DecoratedBox and TextureSampler
-    // pipelines. Success means the decorated-box and texture WGSL shaders compiled and their
-    // pipelines passed GPU validation (RFC-0001 §8).
-    let result = pollster::block_on(EncoderSubsystem::init(
-        device,
-        queue,
+    let mut enc = pollster::block_on(EncoderSubsystem::init(
+        Arc::clone(&device),
+        Arc::clone(&queue),
         wgpu::TextureFormat::Rgba8Unorm,
         1.0,
         64,
         64,
-    ));
-    assert!(result.is_ok(), "encoder init failed: {:?}", result.err());
+    ))
+    .unwrap();
+    enc.update_viewport(
+        Viewport {
+            width: 64.0,
+            height: 64.0,
+        },
+        64,
+        64,
+        1.0,
+    );
+    assert_eq!(enc.pipelines_made(), 0, "nothing was drawn yet");
+
+    let mut frame = RenderFrame::new();
+    frame.push_instance(BoxInstance {
+        rect: [10.0, 10.0, 40.0, 40.0],
+        color: [1.0, 0.0, 0.0, 1.0],
+        ..BoxInstance::default()
+    });
+    let pixel = render_and_read(&mut enc, &device, &queue, &frame, 64, 30, 30);
+    assert_eq!(pixel, [255, 0, 0, 255], "the first frame has them already");
+    assert_eq!(enc.pipelines_made(), 2, "the boxes and their fringe");
+
+    for _ in 0..2 {
+        let _ = render_and_read(&mut enc, &device, &queue, &frame, 64, 30, 30);
+        assert_eq!(
+            enc.pipelines_made(),
+            3,
+            "and what clears what changed, once"
+        );
+    }
+
+    frame.push_decorated(DecoratedBox {
+        base: BoxInstance {
+            rect: [10.0, 10.0, 40.0, 40.0],
+            color: [0.0, 0.0, 1.0, 1.0],
+            ..BoxInstance::default()
+        },
+        border_width: 3.0,
+        border_color: [1.0, 1.0, 1.0, 1.0],
+        ..DecoratedBox::default()
+    });
+    let _ = render_and_read(&mut enc, &device, &queue, &frame, 64, 30, 30);
+    assert_eq!(enc.pipelines_made(), 4);
 }
 
 #[test]

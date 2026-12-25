@@ -6,7 +6,9 @@
 //! only when one of those decoration fields is non-trivial; plain solid fills
 //! (radius alone included) stay on the cheaper `SolidBox` pipeline.
 
-use crate::ByardError;
+use std::rc::Rc;
+
+use super::on_demand::{Kit, OnDemand};
 use crate::frame::{DecoratedBox, Stops};
 use crate::light::Light;
 
@@ -151,44 +153,12 @@ impl DecoratedInstance {
     }
 }
 
-/// Compiles the WGSL shader and assembles the `DecoratedBox` pipeline, wrapping
-/// the whole create sequence in a single validation error scope (RFC-0001 §8).
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] if the shader or pipeline fails GPU-side
-/// validation, never a panic, never a software fallback.
-pub async fn build_pipeline(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    build_pipeline_with_cache(
-        device,
-        bind_group_layout,
-        quad_layout,
-        surface_format,
-        depth_stencil,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn build_pipeline_with_cache(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+/// Makes the pipeline.
+fn make(kit: &Kit) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - DecoratedBox Pipeline Layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &[Some(&kit.viewport)],
         immediate_size: 0,
     });
 
@@ -207,20 +177,20 @@ pub(crate) async fn build_pipeline_with_cache(
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(source)),
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ByardCore - DecoratedBox Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[quad_layout, DecoratedInstance::layout()],
+            buffers: &[super::quad_vertex_layout(), DecoratedInstance::layout()],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend: Some(super::STRAIGHT_ALPHA_OVER),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -235,20 +205,11 @@ pub(crate) async fn build_pipeline_with_cache(
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: Some(depth_stencil),
+        depth_stencil: Some(super::draw_depth_stencil_no_write()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: "DecoratedBox".to_string(),
-            reason: error.to_string(),
-        });
-    }
-
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 /// Draws every [`DecoratedBox`], scissored to its content clip (RFC-0005). The
@@ -314,27 +275,23 @@ pub fn stage(
 /// draw-order depth into alternating runs. The lights are entries of the
 /// decorated pool with a pipeline of their own, and make runs of their own too.
 pub struct DecoratedBoxPipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: OnDemand,
     /// The solid boxes' fringe pipeline, drawing the solid pool's own staged
     /// instances.
-    solid_fringe: wgpu::RenderPipeline,
+    solid_fringe: Rc<OnDemand>,
     /// The lights' pipeline, drawing the entries of this pool that are one.
-    light: wgpu::RenderPipeline,
+    light: OnDemand,
 }
 
 impl DecoratedBoxPipeline {
-    /// Wraps a built pipeline, and the solid fringe and light pipelines it
-    /// interleaves with, for registration.
+    /// The pipeline, and the solid fringe and light pipelines it interleaves
+    /// with, each made by the first frame that draws with it.
     #[must_use]
-    pub const fn new(
-        pipeline: wgpu::RenderPipeline,
-        solid_fringe: wgpu::RenderPipeline,
-        light: wgpu::RenderPipeline,
-    ) -> Self {
+    pub const fn new(solid_fringe: Rc<OnDemand>) -> Self {
         Self {
-            pipeline,
+            pipeline: OnDemand::new("DecoratedBox", make),
             solid_fringe,
-            light,
+            light: super::light::pipeline(),
         }
     }
 
@@ -372,7 +329,8 @@ impl DecoratedBoxPipeline {
                     cx.decorated[from..j].chunk_by(|a, b| a.light.is_some() == b.light.is_some())
                 {
                     let lit = run[0].light.is_some();
-                    pass.set_pipeline(if lit { &self.light } else { &self.pipeline });
+                    let pipeline = if lit { &self.light } else { &self.pipeline };
+                    pass.set_pipeline(pipeline.get(cx.kit));
                     draw_run(pass, at, at + run.len(), dec_clips, cx);
                     at += run.len();
                 }
@@ -382,7 +340,7 @@ impl DecoratedBoxPipeline {
                 i += 1;
             }
             if have_sol && i > from {
-                pass.set_pipeline(&self.solid_fringe);
+                pass.set_pipeline(self.solid_fringe.get(cx.kit));
                 pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));
                 pass.set_vertex_buffer(1, cx.arena.slice(cx.staged.solid.0));
                 pass.set_vertex_buffer(2, cx.arena.slice(cx.staged.solid.1));
@@ -424,7 +382,7 @@ impl super::pipeline::RenderPipeline for DecoratedBoxPipeline {
         if cx.instances.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get(cx.kit));
         pass.set_bind_group(0, cx.viewport_bind_group, &[super::clip_offset(None)]);
         pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));
         pass.set_vertex_buffer(1, cx.arena.slice(cx.instances));

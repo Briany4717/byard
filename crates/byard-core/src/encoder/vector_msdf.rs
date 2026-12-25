@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use crate::ByardError;
+use super::on_demand::{Kit, OnDemand};
 use crate::frame::{AtlasUpload, VectorInstance};
 
 /// Edge length, in texels, of the square its cells are addressed in. 2048² holds
@@ -521,44 +521,12 @@ impl StoredCell {
     }
 }
 
-/// Compiles the WGSL shader and assembles the `VectorMSDF` pipeline inside a
-/// single validation error scope (RFC-0001 §8).
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] (`pipeline: "VectorMSDF"`) on GPU-side
-/// validation failure, never a panic.
-pub async fn build_pipeline(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    atlas_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    build_pipeline_with_cache(
-        device,
-        viewport_layout,
-        atlas_layout,
-        quad_layout,
-        surface_format,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn build_pipeline_with_cache(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    atlas_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+/// Makes the pipeline.
+fn make(kit: &Kit) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - VectorMSDF Pipeline Layout"),
-        bind_group_layouts: &[Some(viewport_layout), Some(atlas_layout)],
+        bind_group_layouts: &[Some(&kit.viewport), Some(&kit.vectors)],
         immediate_size: 0,
     });
 
@@ -572,20 +540,20 @@ pub(crate) async fn build_pipeline_with_cache(
         ))),
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ByardCore - VectorMSDF Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[quad_layout, instance_layout()],
+            buffers: &[super::quad_vertex_layout(), instance_layout()],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 // §2-D: premultiplied-alpha output blends correctly with
                 // standard "over"; `PREMULTIPLIED_ALPHA_BLENDING` expects
                 // already-multiplied rgb, which `fs_main` produces.
@@ -609,17 +577,8 @@ pub(crate) async fn build_pipeline_with_cache(
         depth_stencil: Some(crate::encoder::draw_depth_stencil()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: "VectorMSDF".to_string(),
-            reason: error.to_string(),
-        });
-    }
-
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 /// Draws every [`VectorInstance`], batched against the atlas bind group. Group 0
@@ -675,14 +634,22 @@ pub fn screen_px_range(px_range: f32, uv_fwidth: [f32; 2], atlas_dims: [f32; 2])
 
 /// The registered `VectorMSDF` pipeline (RFC-0039).
 pub struct VectorMsdfPipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: OnDemand,
+}
+
+impl Default for VectorMsdfPipeline {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl VectorMsdfPipeline {
-    /// Wraps a built pipeline for registration.
+    /// The pipeline, made by the first frame that draws with it.
     #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline) -> Self {
-        Self { pipeline }
+    pub const fn new() -> Self {
+        Self {
+            pipeline: OnDemand::new("VectorMSDF", make),
+        }
     }
 }
 
@@ -695,12 +662,15 @@ impl super::pipeline::RenderPipeline for VectorMsdfPipeline {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, cx: &super::pipeline::SegmentDraw<'_>) {
+        if cx.staged.vector.is_empty() {
+            return;
+        }
         let range = &cx.ranges.vector;
         draw(
             pass,
             cx.arena,
             cx.staged.vector,
-            &self.pipeline,
+            self.pipeline.get(cx.kit),
             cx.viewport_bind_group,
             cx.quad_buffer,
             cx.vector_atlas,
@@ -714,7 +684,7 @@ impl super::pipeline::RenderPipeline for VectorMsdfPipeline {
         if cx.instances.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get(cx.kit));
         pass.set_bind_group(0, cx.viewport_bind_group, &[super::clip_offset(None)]);
         pass.set_bind_group(1, cx.vector_atlas.bind_group(), &[]);
         pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));

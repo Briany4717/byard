@@ -23,7 +23,7 @@
 //! problem here rather than in somebody's chart library.
 
 use super::fill_edges::EDGE_LIMIT;
-use crate::ByardError;
+use super::on_demand::{Kit, OnDemand};
 use crate::frame::{CanvasFill, Stops, Transform};
 
 /// One tessellated vertex of a filled path.
@@ -166,40 +166,12 @@ const GRADIENT_WGSL: &str = super::wgsl::wgsl!("gradient.wgsl");
 
 const SHAPE_WGSL: &str = super::wgsl::wgsl!("canvas_fill.wgsl");
 
-/// Compiles the shader and assembles the `CanvasFill` pipeline.
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] if the shader or pipeline fails GPU-side
-/// validation, never a panic, never a software fallback.
-pub async fn build_pipeline(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    build_pipeline_with_cache(
-        device,
-        bind_group_layout,
-        surface_format,
-        depth_stencil,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn build_pipeline_with_cache(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+/// Makes the pipeline.
+fn make(kit: &Kit) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - CanvasFill Pipeline Layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &[Some(&kit.viewport)],
         immediate_size: 0,
     });
 
@@ -209,7 +181,7 @@ pub(crate) async fn build_pipeline_with_cache(
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(source)),
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ByardCore - CanvasFill Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
@@ -222,7 +194,7 @@ pub(crate) async fn build_pipeline_with_cache(
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend: Some(super::STRAIGHT_ALPHA_OVER),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -240,20 +212,11 @@ pub(crate) async fn build_pipeline_with_cache(
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: Some(depth_stencil),
+        depth_stencil: Some(super::draw_depth_stencil_no_write()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(crate::encoder::pipeline::build_error(
-            "CanvasFill",
-            &error.to_string(),
-        ));
-    }
-
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 /// One filled path, staged into the arena and ready to draw.
@@ -334,14 +297,22 @@ pub fn draw(
 
 /// The registered `CanvasFill` pipeline (RFC-0039).
 pub struct CanvasFillPipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: OnDemand,
+}
+
+impl Default for CanvasFillPipeline {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CanvasFillPipeline {
-    /// Wraps a built pipeline for registration.
+    /// The pipeline, made by the first frame that draws with it.
     #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline) -> Self {
-        Self { pipeline }
+    pub const fn new() -> Self {
+        Self {
+            pipeline: OnDemand::new("CanvasFill", make),
+        }
     }
 }
 
@@ -354,11 +325,14 @@ impl super::pipeline::RenderPipeline for CanvasFillPipeline {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, cx: &super::pipeline::SegmentDraw<'_>) {
+        if cx.staged.fills.is_empty() {
+            return;
+        }
         draw(
             pass,
             cx.arena,
             &cx.staged.fills,
-            &self.pipeline,
+            self.pipeline.get(cx.kit),
             cx.clip_ctx,
         );
     }

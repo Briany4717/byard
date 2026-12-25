@@ -14,7 +14,7 @@
 //! `path(d: …)` commands never reach this pipeline; they rasterize through
 //! `VectorMSDF` (RFC-0020 §2, Tier 2).
 
-use crate::ByardError;
+use super::on_demand::{Kit, OnDemand};
 use crate::frame::{CanvasShape, Stops};
 
 /// GPU-side per-instance data for the `CanvasShape` pipeline. The field
@@ -154,47 +154,12 @@ impl CanvasShapeInstance {
     }
 }
 
-/// Compiles the WGSL shader and assembles the `CanvasShape` pipeline, wrapping
-/// the whole create sequence in a single validation error scope (RFC-0001 §8).
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] if the shader or pipeline fails
-/// GPU-side validation, never a panic, never a software fallback.
-pub async fn build_pipeline(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    records_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    build_pipeline_with_cache(
-        device,
-        bind_group_layout,
-        records_layout,
-        quad_layout,
-        surface_format,
-        depth_stencil,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn build_pipeline_with_cache(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    records_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+/// Makes the pipeline.
+fn make(kit: &Kit) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - CanvasShape Pipeline Layout"),
-        bind_group_layouts: &[Some(bind_group_layout), Some(records_layout)],
+        bind_group_layouts: &[Some(&kit.viewport), Some(&kit.records)],
         immediate_size: 0,
     });
 
@@ -214,20 +179,20 @@ pub(crate) async fn build_pipeline_with_cache(
         ))),
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ByardCore - CanvasShape Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[quad_layout, CanvasShapeInstance::layout()],
+            buffers: &[super::quad_vertex_layout(), CanvasShapeInstance::layout()],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend: Some(super::STRAIGHT_ALPHA_OVER),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -242,20 +207,11 @@ pub(crate) async fn build_pipeline_with_cache(
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: Some(depth_stencil),
+        depth_stencil: Some(super::draw_depth_stencil_no_write()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: "CanvasShape".to_string(),
-            reason: error.to_string(),
-        });
-    }
-
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 /// Stages this batch's instances into the frame's arena (RFC-0033 §G1).
@@ -341,14 +297,22 @@ pub fn draw(
 /// the binding is rebuilt whenever the arena grows and a pipeline that cached
 /// it would be pointing at a buffer that no longer exists.
 pub struct CanvasShapePipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: OnDemand,
+}
+
+impl Default for CanvasShapePipeline {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CanvasShapePipeline {
-    /// Wraps a built pipeline for registration.
+    /// The pipeline, made by the first frame that draws with it.
     #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline) -> Self {
-        Self { pipeline }
+    pub const fn new() -> Self {
+        Self {
+            pipeline: OnDemand::new("CanvasShape", make),
+        }
     }
 }
 
@@ -361,12 +325,15 @@ impl super::pipeline::RenderPipeline for CanvasShapePipeline {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, cx: &super::pipeline::SegmentDraw<'_>) {
+        if cx.staged.canvas.is_empty() {
+            return;
+        }
         let range = &cx.ranges.canvas;
         draw(
             pass,
             cx.arena,
             cx.staged.canvas,
-            &self.pipeline,
+            self.pipeline.get(cx.kit),
             cx.viewport_bind_group,
             cx.records_bind_group,
             cx.quad_buffer,
@@ -380,7 +347,7 @@ impl super::pipeline::RenderPipeline for CanvasShapePipeline {
         if cx.instances.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get(cx.kit));
         pass.set_bind_group(0, cx.viewport_bind_group, &[super::clip_offset(None)]);
         // Group 1 is the shape-record pool, which the pipeline layout requires
         // whether or not this batch's instances head a group.

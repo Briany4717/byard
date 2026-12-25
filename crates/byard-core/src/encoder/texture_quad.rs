@@ -16,8 +16,8 @@
 //! here the ABI knows it, so the batch carries the texture it names and the
 //! pipeline binds it.
 
+use super::on_demand::{Kit, OnDemand};
 use super::pipeline::{BatchDraw, RenderPipeline, SegmentDraw};
-use crate::ByardError;
 
 /// The per-instance record of a `texture_quad` draw: where the quad goes and
 /// how the texture is fitted into it.
@@ -55,51 +55,31 @@ impl TextureQuadInstance {
 
 /// The registered `texture_quad` pipeline (RFC-0069 §10a).
 pub struct TextureQuadPipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: OnDemand,
 }
 
-impl TextureQuadPipeline {
-    /// Wraps a built pipeline for registration.
-    #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline) -> Self {
-        Self { pipeline }
+impl Default for TextureQuadPipeline {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-/// Compiles the WGSL and builds the `texture_quad` pipeline inside one
-/// validation error scope.
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] on GPU-side validation failure.
-pub async fn build_pipeline(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    texture_layout: &wgpu::BindGroupLayout,
-    surface_format: wgpu::TextureFormat,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    build_pipeline_with_cache(
-        device,
-        viewport_layout,
-        texture_layout,
-        surface_format,
-        None,
-    )
-    .await
+impl TextureQuadPipeline {
+    /// The pipeline, made by the first frame that draws with it.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            pipeline: OnDemand::new("TextureQuad", make),
+        }
+    }
 }
 
-pub(crate) async fn build_pipeline_with_cache(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    texture_layout: &wgpu::BindGroupLayout,
-    surface_format: wgpu::TextureFormat,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+/// Makes the pipeline.
+fn make(kit: &Kit) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - TextureQuad Pipeline Layout"),
-        bind_group_layouts: &[Some(viewport_layout), Some(texture_layout)],
+        bind_group_layouts: &[Some(&kit.viewport), Some(&kit.texture)],
         immediate_size: 0,
     });
 
@@ -112,7 +92,7 @@ pub(crate) async fn build_pipeline_with_cache(
         ))),
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ByardCore - TextureQuad Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
@@ -129,7 +109,7 @@ pub(crate) async fn build_pipeline_with_cache(
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend: Some(super::STRAIGHT_ALPHA_OVER),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -144,16 +124,8 @@ pub(crate) async fn build_pipeline_with_cache(
         depth_stencil: Some(super::draw_depth_stencil_no_write()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: "TextureQuad".to_string(),
-            reason: error.to_string(),
-        });
-    }
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 impl RenderPipeline for TextureQuadPipeline {
@@ -187,7 +159,7 @@ impl RenderPipeline for TextureQuadPipeline {
             // again when it has pixels.
             return;
         };
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get(cx.kit));
         pass.set_bind_group(0, cx.viewport_bind_group, &[super::clip_offset(None)]);
         pass.set_bind_group(1, bind_group, &[]);
         pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));

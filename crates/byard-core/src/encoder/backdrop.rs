@@ -23,7 +23,7 @@
 //! the region size changes, so a steady frosted nav-bar allocates nothing
 //! per frame after the first.
 
-use crate::ByardError;
+use super::on_demand::{Kit, OnDemand};
 use crate::frame::{BLUR_QUALITY_HIGH, BLUR_QUALITY_LOW, BackdropInstance};
 
 /// GPU-side per-instance data for the composite quad. Field order must match
@@ -273,15 +273,13 @@ fn texture_bgl(device: &wgpu::Device, with_uniform: bool) -> wgpu::BindGroupLayo
 }
 
 /// Assembles an off-screen pipeline (`blur.wgsl`, its `entry_point`, fullscreen
-/// triangle, no depth). Called inside [`build_pipelines`]'s validation
-/// error scope, so any GPU-side failure is captured there (RFC-0001 §8).
+/// triangle, no depth). What the GPU says against it is kept by the [`Kit`].
 fn blur_pipeline(
-    device: &wgpu::Device,
+    kit: &Kit,
     blur_bgl: &wgpu::BindGroupLayout,
     entry_point: &str,
-    surface_format: wgpu::TextureFormat,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - Blur WGSL Shader"),
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(super::wgsl::wgsl!(
@@ -306,7 +304,7 @@ fn blur_pipeline(
             module: &shader,
             entry_point: Some(entry_point),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -316,21 +314,13 @@ fn blur_pipeline(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
+        cache: kit.pipeline_cache(),
     })
 }
 
 /// Assembles the in-pass frosted-glass composite pipeline (`backdrop.wgsl`).
-/// Called inside [`build_pipelines`]'s validation error scope (RFC-0001 §8).
-fn composite_pipeline(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    composite_bgl: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> wgpu::RenderPipeline {
+fn composite_pipeline(kit: &Kit, composite_bgl: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - Backdrop WGSL Shader"),
         source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(format!(
@@ -341,7 +331,7 @@ fn composite_pipeline(
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - Backdrop Pipeline Layout"),
-        bind_group_layouts: &[Some(viewport_layout), Some(composite_bgl)],
+        bind_group_layouts: &[Some(&kit.viewport), Some(composite_bgl)],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -350,14 +340,14 @@ fn composite_pipeline(
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[quad_layout, CompositeQuad::layout()],
+            buffers: &[super::quad_vertex_layout(), CompositeQuad::layout()],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend: Some(super::STRAIGHT_ALPHA_OVER),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -372,48 +362,21 @@ fn composite_pipeline(
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: Some(depth_stencil),
+        depth_stencil: Some(super::draw_depth_stencil_no_write()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
+        cache: kit.pipeline_cache(),
     })
 }
 
-/// Compiles both backdrop pipelines, wrapping the whole create sequence in a
-/// single validation error scope (RFC-0001 §8).
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] if a shader or pipeline fails GPU-side
-/// validation, never a panic, never a software fallback.
-pub async fn build_pipelines(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-) -> Result<BackdropPipelines, ByardError> {
-    build_pipelines_with_cache(
-        device,
-        viewport_layout,
-        quad_layout,
-        surface_format,
-        depth_stencil,
-        None,
-    )
-    .await
+/// The pipelines, made by the first frame with a pane of glass in it.
+pub(super) const fn pipelines() -> OnDemand<BackdropPipelines> {
+    OnDemand::new("Backdrop", make)
 }
 
-pub(crate) async fn build_pipelines_with_cache(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<BackdropPipelines, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+/// Makes the pipelines.
+fn make(kit: &Kit) -> BackdropPipelines {
+    let device = &kit.device;
     let blur_bgl = texture_bgl(device, true);
     let composite_bgl = texture_bgl(device, false);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -425,26 +388,10 @@ pub(crate) async fn build_pipelines_with_cache(
         ..Default::default()
     });
 
-    let down = blur_pipeline(device, &blur_bgl, "fs_down", surface_format, pipeline_cache);
-    let blur = blur_pipeline(device, &blur_bgl, "fs_main", surface_format, pipeline_cache);
-    let composite = composite_pipeline(
-        device,
-        viewport_layout,
-        &composite_bgl,
-        quad_layout,
-        surface_format,
-        depth_stencil,
-        pipeline_cache,
-    );
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: "Backdrop".to_string(),
-            reason: error.to_string(),
-        });
-    }
-
-    Ok(BackdropPipelines {
+    let down = blur_pipeline(kit, &blur_bgl, "fs_down");
+    let blur = blur_pipeline(kit, &blur_bgl, "fs_main");
+    let composite = composite_pipeline(kit, &composite_bgl);
+    BackdropPipelines {
         down,
         blur,
         blur_bgl,
@@ -452,7 +399,7 @@ pub(crate) async fn build_pipelines_with_cache(
         composite_bgl,
         sampler,
         bind_groups_created: std::sync::atomic::AtomicU32::new(0),
-    })
+    }
 }
 
 /// The *base* downsample factor of a backdrop's scratch targets (RFC-0023

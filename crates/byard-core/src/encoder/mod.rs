@@ -2,7 +2,8 @@
 //!
 //! Multi-pipeline `wgpu` command dispatch.
 //!
-//! This subsystem owns the specialised render pipelines compiled at startup:
+//! This subsystem owns the specialised render pipelines, each compiled when a
+//! frame first draws with it ([`on_demand`]):
 //!
 //! - **`SolidBox`**, Axis-aligned rectangles with solid fill **and per-corner
 //!   `border-radius` via an analytical SDF**. A single instanced pipeline
@@ -28,11 +29,10 @@
 //! Primitives are batched into Z-bins (stacking contexts) and ordered first by
 //! pipeline, then by local Z-index, to minimise GPU context switches.
 //!
-//! Pipeline creation is wrapped in `Device::push_error_scope` (returns an
-//! `ErrorScopeGuard` in wgpu 28+) and `scope.pop().await` with
-//! `ErrorFilter::Validation`. Failures are surfaced as
-//! [`ByardError::PipelineCompilation`]
-//!, the engine never panics on a GPU error.
+//! Pipeline creation is wrapped in `Device::push_error_scope` with
+//! `ErrorFilter::Validation`. A failure is returned by the frame that asked for
+//! the pipeline, as [`ByardError::PipelineCompilation`]: the engine never panics
+//! on a GPU error.
 //!
 //! # Where the encode time actually goes (RFC-0030 §I1)
 //!
@@ -89,6 +89,7 @@ pub mod gpu_timer;
 pub mod group;
 pub mod instance_arena;
 pub mod light;
+pub mod on_demand;
 pub mod package_shader;
 pub mod persistent_texture;
 pub mod pipeline;
@@ -444,11 +445,11 @@ pub struct EncoderSubsystem {
     queue: Arc<wgpu::Queue>,
     /// The ordered set of pipelines this frame draws through (RFC-0039).
     ///
-    /// Core pipelines are registered here at startup through the same call a
-    /// package's pipeline uses, which is the whole of what RFC-0039 changes at
-    /// this level: the set is data, iterated in a declared order (draw order is
-    /// declared, never incidental), rather than a sequence of names written
-    /// into the pass.
+    /// Core pipelines are registered here at startup, before they are compiled,
+    /// through the same call a package's pipeline uses, which is the whole of
+    /// what RFC-0039 changes at this level: the set is data, iterated in a
+    /// declared order (draw order is declared, never incidental), rather than a
+    /// sequence of names written into the pass.
     pipelines: pipeline::PipelineRegistry,
     /// No-blend variant of `SolidBox`'s pipeline, used only to paint a fully
     /// transparent "clear quad" over a dirty rect before it is repainted.
@@ -463,7 +464,7 @@ pub struct EncoderSubsystem {
     /// `clear_pipeline` uses `blend: None`, so the fragment shader's output
     /// unconditionally **replaces** the destination regardless of its
     /// alpha, making it possible to genuinely wipe a rect.
-    clear_pipeline: wgpu::RenderPipeline,
+    clear_pipeline: on_demand::OnDemand,
     quad_buffer: crate::gpu::Tracked<wgpu::Buffer>,
     viewport_buffer: crate::gpu::Tracked<wgpu::Buffer>,
     /// The frame's clip table, as the fragment shaders read it (RFC-0037 clip
@@ -482,12 +483,10 @@ pub struct EncoderSubsystem {
     /// The opacity-group target and composite (RFC-0011 T4).
     groups: group::GroupCompositor,
     viewport_bind_group: wgpu::BindGroup,
-    /// Kept so the bind group can be rebuilt when the clip buffer grows.
-    viewport_layout: wgpu::BindGroupLayout,
+    /// What the core pipelines are made with, each when it is first drawn with.
+    kit: on_demand::Kit,
     /// Text rendering pipeline, shares the UI render pass with `SolidBox`.
     text_pipeline: TextGlyphPipeline,
-    /// Texture+sampler bind group layout (group 1) for `texture_pipeline`.
-    texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Shared linear sampler for all sampled images.
     image_sampler: wgpu::Sampler,
     /// Path-keyed cache of decoded image textures.
@@ -534,7 +533,7 @@ pub struct EncoderSubsystem {
     /// the draw-order depth buffer (RFC-0017 split).
     /// Backdrop-blur pipelines (RFC-0023 §2, the eighth pipeline pair): the
     /// off-screen blur passes plus the in-pass frosted-glass composite.
-    backdrop_pipelines: backdrop::BackdropPipelines,
+    backdrop_pipelines: on_demand::OnDemand<backdrop::BackdropPipelines>,
     /// Per-backdrop-slot blur scratch textures, cached across frames and
     /// recreated only when a pane's region size changes.
     blur_scratch: backdrop::ScratchCache,
@@ -550,9 +549,6 @@ pub struct EncoderSubsystem {
     /// directly, this is the only place `Queue::write_texture` is called for
     /// it).
     vector_atlas: VectorAtlas,
-    /// Kept so [`VectorAtlas`] can rebuild its bind group when it grows with new
-    /// uploads, or shrinks on critical memory pressure.
-    vector_atlas_layout: wgpu::BindGroupLayout,
     vector_sampler: wgpu::Sampler,
     /// `VectorInstance`s from the most recently encoded frame, used on critical
     /// memory pressure to retain only the working set in [`vector_atlas`].
@@ -572,12 +568,6 @@ pub struct EncoderSubsystem {
     /// images), in that case [`encode_frame_with_decorations`] decodes
     /// synchronously, since there is no I/O pool to offload to.
     io: Option<IoContext>,
-    /// Pixel format shared by `persistent_color` and the swapchain surface.
-    ///
-    /// Stored so [`update_viewport`](Self::update_viewport) can recreate
-    /// `persistent_color` at the new size on resize without requiring the
-    /// caller to pass the format again every time.
-    surface_format: wgpu::TextureFormat,
     /// The one GPU buffer every instanced pipeline's per-frame data lives in
     /// (RFC-0033).
     arena: instance_arena::InstanceArena,
@@ -678,10 +668,7 @@ impl EncoderSubsystem {
         height: u32,
         cache_key: Option<byard_shared::pipeline_cache::PipelineCacheKey>,
     ) -> Result<Self, ByardError> {
-        let pipeline_cache_state = cache_key
-            .as_ref()
-            .and_then(|key| load_wgpu_pipeline_cache(&device, key));
-        let pipeline_cache = pipeline_cache_state.as_ref().map(|(cache, _, _)| cache);
+        let cache = cache_key.and_then(|key| load_wgpu_pipeline_cache(&device, key));
         // Static geometry shared by every SolidBox instance.
         let quad_buffer = crate::gpu::Tracked::buffer_init(
             &device,
@@ -769,15 +756,7 @@ impl EncoderSubsystem {
                 mapped_at_creation: false,
             },
         );
-        let clip_masks =
-            clip_mask::ClipMaskAtlas::new_with_cache(&device, &queue, pipeline_cache).await?;
-        let groups = group::GroupCompositor::new_with_cache(
-            &device,
-            surface_format,
-            quad_vertex_layout(),
-            pipeline_cache,
-        )
-        .await?;
+        let clip_masks = clip_mask::ClipMaskAtlas::new(&device, &queue);
         let viewport_bind_group = build_viewport_bind_group(
             &device,
             &bind_group_layout,
@@ -786,182 +765,15 @@ impl EncoderSubsystem {
             &clip_masks,
         );
 
-        let quad_layout = quad_vertex_layout();
-
-        // `bind_group_layout` is passed into the helper so that `pipeline_layout`
-        // can be created inside the error scope alongside the shader and pipeline,
-        // matching the full sequence required by RFC §8.
-        let render_pipeline = build_solid_box_pipeline(
-            &device,
-            &bind_group_layout,
-            quad_layout,
+        let kit = on_demand::Kit::new(
+            Arc::clone(&device),
             surface_format,
-            Some(STRAIGHT_ALPHA_OVER),
-            draw_depth_stencil(),
-            "fs_main",
-            "ByardCore - SolidBox Render Pipeline",
-            pipeline_cache,
-        )
-        .await?;
-
-        // The fringe of the same instances (see `fs_fringe`): the partially
-        // covered fragments the opaque pipeline above discards, drawn in the
-        // transparent pass in paint order. Same shader module, same layout.
-        let solid_fringe_pipeline = build_solid_box_pipeline(
-            &device,
-            &bind_group_layout,
-            quad_vertex_layout(),
-            surface_format,
-            Some(STRAIGHT_ALPHA_OVER),
-            draw_depth_stencil_fringe(),
-            SOLID_FRINGE_ENTRY,
-            "ByardCore - SolidBox Fringe Pipeline",
-            pipeline_cache,
-        )
-        .await?;
-
-        // See `EncoderSubsystem::clear_pipeline`'s doc comment, same shader
-        // and layout, only the blend state differs (no blending → the
-        // fragment output unconditionally replaces the destination).
-        let clear_pipeline = build_solid_box_pipeline(
-            &device,
-            &bind_group_layout,
-            quad_vertex_layout(),
-            surface_format,
-            None,
-            clear_depth_stencil(),
-            CLEAR_FRAGMENT_ENTRY,
-            "ByardCore - SolidBox Clear Pipeline",
-            pipeline_cache,
-        )
-        .await?;
-
+            bind_group_layout,
+            cache,
+        );
         let text_pipeline = TextGlyphPipeline::new(&device, &queue, surface_format).await?;
-
-        // Decorated-box and texture pipelines (RFC-0001 §3.1).
-        let (decorated_pipeline, texture_pipeline, texture_bind_group_layout, image_sampler) =
-            build_decorated_texture_pipelines(
-                &device,
-                &bind_group_layout,
-                surface_format,
-                pipeline_cache,
-            )
-            .await?;
-        let light_pipeline = light::build_pipeline_with_cache(
-            &device,
-            &bind_group_layout,
-            quad_vertex_layout(),
-            surface_format,
-            draw_depth_stencil_no_write(),
-            pipeline_cache,
-        )
-        .await?;
-        // The draw half of persistent textures (RFC-0069 §10a): one texture
-        // per draw, sampled through the same group-1 layout the image
-        // pipeline uses.
-        let texture_quad_pipeline = texture_quad::build_pipeline_with_cache(
-            &device,
-            &bind_group_layout,
-            &texture_bind_group_layout,
-            surface_format,
-            pipeline_cache,
-        )
-        .await?;
-
-        // `VectorMSDF` pipeline (RFC-0009 §1, the fifth pipeline).
-        let vector_atlas_layout = vector_msdf::bind_group_layout(&device);
+        let image_sampler = texture_sampler::sampler(&device);
         let vector_sampler = vector_msdf::sampler(&device);
-        let vector_pipeline = vector_msdf::build_pipeline_with_cache(
-            &device,
-            &bind_group_layout,
-            &vector_atlas_layout,
-            wgpu::VertexBufferLayout {
-                array_stride: 8,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &[wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                }],
-            },
-            surface_format,
-            pipeline_cache,
-        )
-        .await?;
-        // `CanvasShape` pipeline (RFC-0020, the sixth pipeline). Transparent
-        // geometry (AA strokes/fills), so it uses the no-write depth state,
-        // the same opaque/transparent split as `DecoratedBox` (RFC-0017).
-        let canvas_records_layout = canvas_records::layout(&device);
-        let canvas_pipeline = canvas_shape::build_pipeline_with_cache(
-            &device,
-            &bind_group_layout,
-            &canvas_records_layout,
-            wgpu::VertexBufferLayout {
-                array_stride: 8,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &[wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                }],
-            },
-            surface_format,
-            draw_depth_stencil_no_write(),
-            pipeline_cache,
-        )
-        .await?;
-        // `CanvasFill` pipeline (RFC-0037, Tier-2 filled paths), registered
-        // through the extension ABI like a package's would be (RFC-0039).
-        // Transparent geometry, so the same no-write depth state the other
-        // anti-aliased pipelines use.
-        let canvas_fill_pipeline = canvas_fill::build_pipeline_with_cache(
-            &device,
-            &bind_group_layout,
-            surface_format,
-            draw_depth_stencil_no_write(),
-            pipeline_cache,
-        )
-        .await?;
-        // `Ripple` pipeline (RFC-0023, the seventh pipeline). Transparent
-        // geometry (the ink reveal), so it also uses the no-write depth
-        // state, its stamped depth places it between an element's
-        // background and its children without ever culling either.
-        let ripple_pipeline = ripple::build_pipeline_with_cache(
-            &device,
-            &bind_group_layout,
-            wgpu::VertexBufferLayout {
-                array_stride: 8,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &[wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                }],
-            },
-            surface_format,
-            draw_depth_stencil_no_write(),
-            pipeline_cache,
-        )
-        .await?;
-        // Backdrop blur + composite pipelines (RFC-0023 §2). The composite is
-        // transparent geometry like the decorated pass (no-write depth).
-        let backdrop_pipelines = backdrop::build_pipelines_with_cache(
-            &device,
-            &bind_group_layout,
-            wgpu::VertexBufferLayout {
-                array_stride: 8,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &[wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                }],
-            },
-            surface_format,
-            draw_depth_stencil_no_write(),
-            pipeline_cache,
-        )
-        .await?;
 
         // The atlas is an *array* texture (`vector_msdf::ATLAS_LAYERS` layers):
         // it must be a real `GL_TEXTURE_2D_ARRAY` on the GL backend, so a single
@@ -969,7 +781,7 @@ impl EncoderSubsystem {
         // grows with the icons a program shows.
         let vector_atlas = VectorAtlas::new(
             &device,
-            &vector_atlas_layout,
+            &kit.vectors,
             &vector_sampler,
             vector_msdf::ATLAS_SIZE,
             vector_msdf::ATLAS_LAYERS,
@@ -978,8 +790,7 @@ impl EncoderSubsystem {
         let persistent = PersistentTarget::new(&device, surface_format, width, height);
 
         let arena = instance_arena::InstanceArena::new(&device);
-        let canvas_records =
-            canvas_records::CanvasRecords::new(&device, canvas_records_layout, &arena);
+        let canvas_records = canvas_records::CanvasRecords::new(&device, &kit.records, &arena);
         let presenter =
             present::is_drawn(&device).then(|| present::Presenter::new(&device, surface_format));
 
@@ -989,49 +800,32 @@ impl EncoderSubsystem {
         // the stream it always did (pixel parity with the old path, and a draw
         // order that is declared rather than incidental).
         let mut pipelines = pipeline::PipelineRegistry::new();
-        pipelines.register_core(SolidBoxPipeline::new(
-            render_pipeline,
-            solid_fringe_pipeline.clone(),
-        ))?;
-        pipelines.register_core(decorated_box::DecoratedBoxPipeline::new(
-            decorated_pipeline,
-            solid_fringe_pipeline,
-            light_pipeline,
-        ))?;
-        pipelines.register_core(ripple::RipplePipeline::new(ripple_pipeline))?;
-        pipelines.register_core(canvas_shape::CanvasShapePipeline::new(canvas_pipeline))?;
-        pipelines.register_core(texture_sampler::TextureSamplerPipeline::new(
-            texture_pipeline,
-        ))?;
-        pipelines.register_core(texture_quad::TextureQuadPipeline::new(
-            texture_quad_pipeline,
-        ))?;
-        pipelines.register_core(vector_msdf::VectorMsdfPipeline::new(vector_pipeline))?;
+        let solid_fringe =
+            std::rc::Rc::new(on_demand::OnDemand::new("SolidBox fringe", solid_fringe));
+        pipelines.register_core(SolidBoxPipeline::new(std::rc::Rc::clone(&solid_fringe)))?;
+        pipelines.register_core(decorated_box::DecoratedBoxPipeline::new(solid_fringe))?;
+        pipelines.register_core(ripple::RipplePipeline::new())?;
+        pipelines.register_core(canvas_shape::CanvasShapePipeline::new())?;
+        pipelines.register_core(texture_sampler::TextureSamplerPipeline::new())?;
+        pipelines.register_core(texture_quad::TextureQuadPipeline::new())?;
+        pipelines.register_core(vector_msdf::VectorMsdfPipeline::new())?;
         // RFC-0037 draws after the Tier-1 shapes it shares a canvas with,
         // which is where a fill belongs: a stroke over its own fill is the
         // shape everybody draws, and the depth each carries orders the rest.
-        pipelines.register_core(canvas_fill::CanvasFillPipeline::new(canvas_fill_pipeline))?;
+        pipelines.register_core(canvas_fill::CanvasFillPipeline::new())?;
         // The shaders packages registered, after every core pipeline and in
         // the order they were registered.
         let package_pipelines = package_shader::build_registered(
             &pipeline::PipelineCtx {
                 device: &device,
                 format: surface_format,
-                viewport_layout: &bind_group_layout,
+                viewport_layout: &kit.viewport,
             },
-            pipeline_cache,
+            kit.pipeline_cache(),
         )
         .await?;
         for built in package_pipelines {
             pipelines.register(pipeline::PipelineOrder::Package, built)?;
-        }
-
-        if let (Some((cache, store, previous)), Some(key)) =
-            (pipeline_cache_state, cache_key.as_ref())
-            && let Some(data) = cache.get_data()
-            && previous.as_ref() != Some(&data)
-        {
-            let _ = store.save(key, &data);
         }
 
         let device_lost = device_loss::DeviceLoss::of(&device);
@@ -1042,17 +836,16 @@ impl EncoderSubsystem {
             device,
             queue,
             pipelines,
-            clear_pipeline,
+            clear_pipeline: on_demand::OnDemand::new("SolidBox clear", solid_clear),
             quad_buffer,
             viewport_buffer,
             clip_buffer,
             clip_capacity,
             clip_masks,
-            groups,
+            groups: group::GroupCompositor::new(),
             viewport_bind_group,
-            viewport_layout: bind_group_layout,
+            kit,
             text_pipeline,
-            texture_bind_group_layout,
             image_sampler,
             texture_cache: texture_sampler::TextureCache::default(),
             persistent_textures: persistent_texture::PersistentTextureStore::default(),
@@ -1066,17 +859,15 @@ impl EncoderSubsystem {
             texture_lost_tx: None,
             canvas_records,
             presenter,
-            backdrop_pipelines,
+            backdrop_pipelines: backdrop::pipelines(),
             blur_scratch: backdrop::ScratchCache::new(),
             blur_auto_capable: false,
             vector_atlas,
-            vector_atlas_layout,
             vector_sampler,
             last_vectors: Vec::new(),
             last_clip_count: 0,
             vector_ack_tx: None,
             io: None,
-            surface_format,
             arena,
             staging: FrameStaging::default(),
             gpu_timer: None,
@@ -1204,7 +995,7 @@ impl EncoderSubsystem {
     /// The format every surface of this encoder draws in.
     #[must_use]
     pub const fn target_format(&self) -> wgpu::TextureFormat {
-        self.surface_format
+        self.kit.format
     }
 
     /// How many surfaces this encoder holds state for. `1` for a
@@ -1225,7 +1016,7 @@ impl EncoderSubsystem {
     pub fn add_target(&mut self, phys_w: u32, phys_h: u32, scale: f32) -> TargetKey {
         let key = TargetKey(self.next_target_key);
         self.next_target_key += 1;
-        let persistent = PersistentTarget::new(&self.device, self.surface_format, phys_w, phys_h);
+        let persistent = PersistentTarget::new(&self.device, self.kit.format, phys_w, phys_h);
         let text = self
             .text_pipeline
             .new_target(&self.device, &self.queue, phys_w, phys_h);
@@ -1590,7 +1381,7 @@ impl EncoderSubsystem {
             self.clip_capacity = capacity;
             self.viewport_bind_group = build_viewport_bind_group(
                 &self.device,
-                &self.viewport_layout,
+                &self.kit.viewport,
                 &self.viewport_buffer,
                 &self.clip_buffer,
                 &self.clip_masks,
@@ -1637,7 +1428,7 @@ impl EncoderSubsystem {
             if self.t.persistent.is_some() {
                 self.t.persistent = Some(PersistentTarget::new(
                     &self.device,
-                    self.surface_format,
+                    self.kit.format,
                     phys_w,
                     phys_h,
                 ));
@@ -1825,7 +1616,7 @@ impl EncoderSubsystem {
                     crate::render::OwnedTextureSource::Texture { view, key, desc } => {
                         self.persistent_textures.keep(
                             &self.device,
-                            &self.texture_bind_group_layout,
+                            &self.kit.texture,
                             &self.image_sampler,
                             crate::render::PersistentTextureId {
                                 view: *view,
@@ -1885,7 +1676,7 @@ impl EncoderSubsystem {
                     } => {
                         self.external_textures.import_standalone(
                             &self.device,
-                            &self.texture_bind_group_layout,
+                            &self.kit.texture,
                             &self.image_sampler,
                             crate::render::PersistentTextureId {
                                 view: *view,
@@ -1906,7 +1697,7 @@ impl EncoderSubsystem {
                     } => {
                         self.external_textures.import_chain_slot(
                             &self.device,
-                            &self.texture_bind_group_layout,
+                            &self.kit.texture,
                             &self.image_sampler,
                             crate::render::PersistentTextureId {
                                 view: *view,
@@ -1960,7 +1751,7 @@ impl EncoderSubsystem {
                 vector_msdf::AtlasGpu {
                     device: &self.device,
                     queue: &self.queue,
-                    layout: &self.vector_atlas_layout,
+                    layout: &self.kit.vectors,
                     sampler: &self.vector_sampler,
                 },
                 atlas_uploads,
@@ -2008,7 +1799,7 @@ impl EncoderSubsystem {
         if self.t.persistent.is_none() {
             self.t.persistent = Some(PersistentTarget::new(
                 &self.device,
-                self.surface_format,
+                self.kit.format,
                 self.t.phys_w,
                 self.t.phys_h,
             ));
@@ -2120,19 +1911,14 @@ impl EncoderSubsystem {
         };
         let segments = split_groups(compute_segments(layers, backdrop_marks, &totals), groups);
         let persistent = self.t.persistent.get_or_insert_with(|| {
-            PersistentTarget::new(
-                &self.device,
-                self.surface_format,
-                self.t.phys_w,
-                self.t.phys_h,
-            )
+            PersistentTarget::new(&self.device, self.kit.format, self.t.phys_w, self.t.phys_h)
         });
         // RFC-0011 T4: the offscreen target exists from the first frame that
         // has a group and never before, so an application with no translucent
         // container holds no extra texture at all.
         if !groups.is_empty() {
             let size = (persistent.color.width(), persistent.color.height());
-            self.groups.ensure(&self.device, self.surface_format, size);
+            self.groups.ensure(&self.kit, size);
         }
 
         // ── Who owns what, for the rest of this frame ─────────────────────────
@@ -2196,7 +1982,7 @@ impl EncoderSubsystem {
         // coverage a fragment reads is this frame's and never last frame's.
         // A frame with no path clip records nothing here.
         let masks_moved = self.clip_masks.prepare(
-            &self.device,
+            &self.kit,
             &self.queue,
             &mut encoder,
             clips.masks,
@@ -2206,7 +1992,7 @@ impl EncoderSubsystem {
             // The strip grew, so the bind group that names it is stale.
             self.viewport_bind_group = build_viewport_bind_group(
                 &self.device,
-                &self.viewport_layout,
+                &self.kit.viewport,
                 &self.viewport_buffer,
                 &self.clip_buffer,
                 &self.clip_masks,
@@ -2220,12 +2006,7 @@ impl EncoderSubsystem {
         self.upload_clips(clips.table);
 
         let persistent = self.t.persistent.get_or_insert_with(|| {
-            PersistentTarget::new(
-                &self.device,
-                self.surface_format,
-                self.t.phys_w,
-                self.t.phys_h,
-            )
+            PersistentTarget::new(&self.device, self.kit.format, self.t.phys_w, self.t.phys_h)
         });
         if should_draw {
             let geometry = instances.len()
@@ -2244,7 +2025,7 @@ impl EncoderSubsystem {
                 pipes: &self.backdrop_pipelines,
                 scratch: &mut self.blur_scratch,
                 persistent: &persistent.color,
-                format: self.surface_format,
+                format: self.kit.format,
                 auto_capable: self.blur_auto_capable,
                 backdrops,
             };
@@ -2256,6 +2037,7 @@ impl EncoderSubsystem {
                 &DrawPipelines {
                     registry: &self.pipelines,
                     clear: &self.clear_pipeline,
+                    kit: &self.kit,
                 },
                 &self.viewport_bind_group,
                 &self.quad_buffer,
@@ -2367,7 +2149,16 @@ impl EncoderSubsystem {
         // overlay with its own layer and its own blurred pane adds. It was the
         // single largest unexplained term in `encode.frame`.
         crate::profile_scope!("encode.finish");
+        self.kit.settle()?;
         Ok(encoder.finish())
+    }
+
+    /// How many of the core pipelines have been compiled: those a frame drew
+    /// with. The ones that are only used together count as one, and the text's
+    /// is not counted.
+    #[must_use]
+    pub fn pipelines_made(&self) -> u32 {
+        self.kit.made()
     }
 
     /// How many times the clip-mask strip has been rasterised (RFC-0037
@@ -2384,7 +2175,9 @@ impl EncoderSubsystem {
     /// the instance arena replaces its buffer.
     #[must_use]
     pub fn backdrop_bind_groups_created(&self) -> u32 {
-        self.backdrop_pipelines.bind_groups_created()
+        self.backdrop_pipelines
+            .made()
+            .map_or(0, backdrop::BackdropPipelines::bind_groups_created)
     }
 
     /// How many GPU buffers and bind groups the clip-mask atlas has created,
@@ -2535,7 +2328,7 @@ impl EncoderSubsystem {
                 self.texture_cache.apply_decoded(
                     &self.device,
                     &self.queue,
-                    &self.texture_bind_group_layout,
+                    &self.kit.texture,
                     &self.image_sampler,
                     decoded,
                 );
@@ -2727,7 +2520,7 @@ impl EncoderSubsystem {
         self.texture_cache.apply_decoded(
             &self.device,
             &self.queue,
-            &self.texture_bind_group_layout,
+            &self.kit.texture,
             &self.image_sampler,
             decoded,
         );
@@ -2759,7 +2552,7 @@ impl EncoderSubsystem {
 
         if self.arena.trim_slack(&self.device) {
             self.canvas_records
-                .upload(&self.device, &self.queue, &self.arena);
+                .upload(&self.kit, &self.queue, &self.arena);
         }
 
         let min_clips = self.last_clip_count.max(16).next_power_of_two();
@@ -2777,7 +2570,7 @@ impl EncoderSubsystem {
             self.clip_capacity = min_clips;
             self.viewport_bind_group = build_viewport_bind_group(
                 &self.device,
-                &self.viewport_layout,
+                &self.kit.viewport,
                 &self.viewport_buffer,
                 &self.clip_buffer,
                 &self.clip_masks,
@@ -2792,7 +2585,7 @@ impl EncoderSubsystem {
                 vector_msdf::AtlasGpu {
                     device: &self.device,
                     queue: &self.queue,
-                    layout: &self.vector_atlas_layout,
+                    layout: &self.kit.vectors,
                     sampler: &self.vector_sampler,
                 },
                 &self.last_vectors,
@@ -2916,7 +2709,9 @@ struct DrawPipelines<'a> {
     /// The clear quad's no-blend pipeline. Not a registered pipeline: it draws
     /// no pool and belongs to the incremental-redraw machinery rather than to
     /// the frame's content.
-    clear: &'a wgpu::RenderPipeline,
+    clear: &'a on_demand::OnDemand,
+    /// What each is made with when it is first drawn with.
+    kit: &'a on_demand::Kit,
 }
 
 /// Draw-order depth slices for one frame (RFC-0011 cross-pass paint order),
@@ -3667,7 +3462,7 @@ struct GroupDraw<'a> {
 /// argument-count lint.
 struct BackdropDraw<'a> {
     /// The blur + composite pipelines.
-    pipes: &'a backdrop::BackdropPipelines,
+    pipes: &'a on_demand::OnDemand<backdrop::BackdropPipelines>,
     /// Per-slot scratch texture cache (mutable: recreated on size change).
     scratch: &'a mut backdrop::ScratchCache,
     /// The persistent colour target the regions are copied out of.
@@ -3718,6 +3513,7 @@ fn draw_ui_pass(
     let DrawPipelines {
         registry,
         clear: clear_pipeline,
+        kit,
     } = *pipelines;
     // One dispatch counter per frame (dispatch is per pipeline): the number
     // this ends on must track the pipeline count, never the instance count.
@@ -3840,7 +3636,7 @@ fn draw_ui_pass(
         // After the upload, because that is where a growth replaces the buffer
         // the bind group points at, and before the first pass opens, because
         // `wgpu` resolves a binding eagerly.
-        records.upload(device, queue, arena);
+        records.upload(kit, queue, arena);
     }
 
     let mut pending: Option<(usize, backdrop::PreparedBackdrop)> = None;
@@ -3944,7 +3740,7 @@ fn draw_ui_pass(
                     &mut render_pass,
                     arena,
                     regions,
-                    clear_pipeline,
+                    clear_pipeline.get(kit),
                     viewport_bind_group,
                     quad_buffer,
                 );
@@ -3958,7 +3754,7 @@ fn draw_ui_pass(
             backdrop::draw_composite(
                 &mut render_pass,
                 arena,
-                bd.pipes,
+                bd.pipes.get(kit),
                 viewport_bind_group,
                 quad_buffer,
                 prep,
@@ -4001,6 +3797,7 @@ fn draw_ui_pass(
         registry.draw_segment(
             &mut render_pass,
             &pipeline::SegmentDraw {
+                kit,
                 arena,
                 staged: &staging.segments[i],
                 ranges: seg,
@@ -4032,6 +3829,7 @@ fn draw_ui_pass(
                 &mut render_pass,
                 staged.key,
                 &pipeline::BatchDraw {
+                    kit,
                     arena,
                     instances: staged.instances,
                     depths: staged.depths,
@@ -4098,7 +3896,7 @@ fn draw_ui_pass(
                     queue,
                     arena,
                     staging.backdrops.get(b).copied().unwrap_or_default(),
-                    bd.pipes,
+                    bd.pipes.get(kit),
                     bd.scratch,
                     b,
                     bd.persistent,
@@ -4855,81 +4653,6 @@ fn needs_full_redraw_this_frame(
     sticky || prev_instance_count != instance_count || prev_text_count != text_count
 }
 
-/// Compiles the WGSL shader and assembles a `SolidBox`-shaped render
-/// pipeline, parameterised by `blend` so the same shader and vertex layout
-/// can back both [`EncoderSubsystem::render_pipeline`] (alpha-blended) and
-/// [`EncoderSubsystem::clear_pipeline`] (`blend: None`, unconditional
-/// replace).
-///
-/// Separated from [`EncoderSubsystem::init`] to keep that function under the
-/// 100-line lint threshold.
-///
-/// Per RFC §8, the full creation sequence, `create_pipeline_layout`,
-/// `create_shader_module`, and `create_render_pipeline`, is wrapped inside a
-/// single `push_error_scope` / `pop_error_scope` pair so that any GPU-side
-/// validation failure is captured and returned as
-/// [`ByardError::PipelineCompilation`].
-/// Builds the `DecoratedBox` and `TextureSampler` pipelines plus the texture
-/// bind-group layout and shared sampler. Extracted from
-/// [`EncoderSubsystem::init`] to keep that function under the line-count lint.
-async fn build_decorated_texture_pipelines(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    surface_format: wgpu::TextureFormat,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<
-    (
-        wgpu::RenderPipeline,
-        wgpu::RenderPipeline,
-        wgpu::BindGroupLayout,
-        wgpu::Sampler,
-    ),
-    ByardError,
-> {
-    let quad = || wgpu::VertexBufferLayout {
-        array_stride: 8,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &[wgpu::VertexAttribute {
-            offset: 0,
-            shader_location: 0,
-            format: wgpu::VertexFormat::Float32x2,
-        }],
-    };
-
-    // RFC-0017: the decorated pass is transparent geometry (shadows, borders,
-    // translucent fills), so it *tests* draw-order depth but never *writes* it,
-    // otherwise a translucent box or a shadow halo would cull the app text drawn
-    // beneath it in the later text pass. Only opaque passes write depth.
-    let decorated_pipeline = decorated_box::build_pipeline_with_cache(
-        device,
-        viewport_layout,
-        quad(),
-        surface_format,
-        draw_depth_stencil_no_write(),
-        pipeline_cache,
-    )
-    .await?;
-
-    let texture_bind_group_layout = texture_sampler::bind_group_layout(device);
-    let image_sampler = texture_sampler::sampler(device);
-    let texture_pipeline = texture_sampler::build_pipeline_with_cache(
-        device,
-        viewport_layout,
-        &texture_bind_group_layout,
-        quad(),
-        surface_format,
-        pipeline_cache,
-    )
-    .await?;
-
-    Ok((
-        decorated_pipeline,
-        texture_pipeline,
-        texture_bind_group_layout,
-        image_sampler,
-    ))
-}
-
 /// What every shader that writes a colour starts with: the transfer to sRGB
 /// (`byard_out`, RFC-0060, generated from `color`) and the clip block.
 pub(crate) fn clip_block() -> String {
@@ -5020,28 +4743,47 @@ fn clear_depth_stencil() -> wgpu::DepthStencilState {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn build_solid_box_pipeline(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
+/// The opaque half of the solid boxes: what a box fully covers.
+fn solid_opaque(kit: &on_demand::Kit) -> wgpu::RenderPipeline {
+    solid(
+        kit,
+        Some(STRAIGHT_ALPHA_OVER),
+        draw_depth_stencil(),
+        "fs_main",
+    )
+}
+
+/// The fringe of the same instances (see `fs_fringe`): the partially covered
+/// fragments the opaque one discards, drawn in the transparent pass in paint
+/// order.
+fn solid_fringe(kit: &on_demand::Kit) -> wgpu::RenderPipeline {
+    solid(
+        kit,
+        Some(STRAIGHT_ALPHA_OVER),
+        draw_depth_stencil_fringe(),
+        SOLID_FRINGE_ENTRY,
+    )
+}
+
+/// See `EncoderSubsystem::clear_pipeline`: without blending, what the shader
+/// writes replaces what was there.
+fn solid_clear(kit: &on_demand::Kit) -> wgpu::RenderPipeline {
+    solid(kit, None, clear_depth_stencil(), CLEAR_FRAGMENT_ENTRY)
+}
+
+/// One of the three pipelines of `solid_box.wgsl`, which have the same
+/// instances and differ in how a fragment meets what is under it.
+fn solid(
+    kit: &on_demand::Kit,
     blend: Option<wgpu::BlendState>,
     depth_stencil: wgpu::DepthStencilState,
     fragment_entry: &str,
-    debug_name: &str,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    // --- GPU VALIDATION ERROR SCOPE (RFC §8) ---
-    // Covers create_pipeline_layout + create_shader_module + create_render_pipeline,
-    // the three operations listed in RFC §8 as requiring capture.
-    // wgpu 28+: push_error_scope returns an owned scope handle; pop is on the handle.
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - SolidBox Pipeline Layout"),
         // wgpu 29: bind_group_layouts is now &[Option<&BindGroupLayout>].
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &[Some(&kit.viewport)],
         // wgpu 28: push_constant_ranges removed; replaced by immediate_size: u32.
         immediate_size: 0,
     });
@@ -5056,20 +4798,24 @@ async fn build_solid_box_pipeline(
         ))),
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(debug_name),
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ByardCore - SolidBox Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader_module,
             entry_point: Some("vs_main"),
-            buffers: &[quad_layout, BoxInstance::layout(), solid_depth_layout()],
+            buffers: &[
+                quad_vertex_layout(),
+                BoxInstance::layout(),
+                solid_depth_layout(),
+            ],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader_module,
             entry_point: Some(fragment_entry),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -5087,17 +4833,8 @@ async fn build_solid_box_pipeline(
         depth_stencil: Some(depth_stencil),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: debug_name.to_string(),
-            reason: error.to_string(),
-        });
-    }
-
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 /// Loads a validated `wgpu::PipelineCache` from the shared disk store when
@@ -5105,12 +4842,8 @@ async fn build_solid_box_pipeline(
 #[allow(unsafe_code)]
 fn load_wgpu_pipeline_cache(
     device: &wgpu::Device,
-    key: &byard_shared::pipeline_cache::PipelineCacheKey,
-) -> Option<(
-    wgpu::PipelineCache,
-    byard_shared::pipeline_cache::PipelineCacheStore,
-    Option<Vec<u8>>,
-)> {
+    key: byard_shared::pipeline_cache::PipelineCacheKey,
+) -> Option<on_demand::DiskCache> {
     if std::env::var_os("BYARD_PIPELINE_CACHE").as_deref() != Some(std::ffi::OsStr::new("1"))
         || !device.features().contains(wgpu::Features::PIPELINE_CACHE)
     {
@@ -5118,7 +4851,7 @@ fn load_wgpu_pipeline_cache(
     }
     let store = byard_shared::pipeline_cache::PipelineCacheStore::default_store()?;
     byard_shared::paths::ensure_private_dir(store.dir()).ok()?;
-    let cached = store.load(key);
+    let cached = store.load(&key);
     // SAFETY: explicit opt-in trusts this user's private cache and its writers.
     // We only persist get_data() for this adapter. Owner, mode and digest
     // checks reject foreign files and accidental corruption before driver use.
@@ -5129,7 +4862,7 @@ fn load_wgpu_pipeline_cache(
             fallback: true,
         })
     };
-    Some((cache, store, cached))
+    Some(on_demand::DiskCache::new(cache, store, key, cached))
 }
 
 /// Stages the clear quad's instance and depth (RFC-0033 §G4: the "depth"
@@ -5226,15 +4959,19 @@ fn stage_solid_box_instances(
 /// by `DecoratedBoxPipeline::draw`, in paint order against the translucent
 /// geometry, from the same staged instances (so the fringe costs no staging).
 pub struct SolidBoxPipeline {
-    pipeline: wgpu::RenderPipeline,
-    fringe: wgpu::RenderPipeline,
+    pipeline: on_demand::OnDemand,
+    fringe: std::rc::Rc<on_demand::OnDemand>,
 }
 
 impl SolidBoxPipeline {
-    /// Wraps the built opaque and fringe pipelines for registration.
+    /// The opaque pipeline, made by the first frame with a solid box, and the
+    /// fringe one, which it shares with the decorated boxes.
     #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline, fringe: wgpu::RenderPipeline) -> Self {
-        Self { pipeline, fringe }
+    pub const fn new(fringe: std::rc::Rc<on_demand::OnDemand>) -> Self {
+        Self {
+            pipeline: on_demand::OnDemand::new("SolidBox", solid_opaque),
+            fringe,
+        }
     }
 }
 
@@ -5255,7 +4992,7 @@ impl pipeline::RenderPipeline for SolidBoxPipeline {
             pass,
             cx.arena,
             cx.staged.solid,
-            &self.pipeline,
+            self.pipeline.get(cx.kit),
             cx.viewport_bind_group,
             cx.quad_buffer,
             range.len(),
@@ -5268,7 +5005,7 @@ impl pipeline::RenderPipeline for SolidBoxPipeline {
         if cx.instances.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get(cx.kit));
         pass.set_bind_group(0, cx.viewport_bind_group, &[clip_offset(None)]);
         pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));
         pass.set_vertex_buffer(1, cx.arena.slice(cx.instances));
@@ -5281,7 +5018,7 @@ impl pipeline::RenderPipeline for SolidBoxPipeline {
         pass.draw(0..4, 0..cx.count);
         // A batch is one primitive run with nothing interleaved, so its fringe
         // follows it at once.
-        pass.set_pipeline(&self.fringe);
+        pass.set_pipeline(self.fringe.get(cx.kit));
         pass.draw(0..4, 0..cx.count);
     }
 }

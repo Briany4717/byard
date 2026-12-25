@@ -114,7 +114,6 @@ enum Pool {
 
 /// The pool and its bind group.
 pub(super) struct CanvasRecords {
-    layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     pool: Pool,
 }
@@ -122,23 +121,19 @@ pub(super) struct CanvasRecords {
 impl CanvasRecords {
     pub(super) fn new(
         device: &wgpu::Device,
-        layout: wgpu::BindGroupLayout,
+        layout: &wgpu::BindGroupLayout,
         arena: &InstanceArena,
     ) -> Self {
         let (bind_group, pool) = if has_storage_buffers(device) {
-            let bind_group = bind(device, &layout, arena.buffer().as_entire_binding());
+            let bind_group = bind(device, layout, arena.buffer().as_entire_binding());
             (bind_group, Pool::Arena(arena.buffer_creations()))
         } else {
             let texture = texture(device, 1);
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind_group = bind(device, &layout, wgpu::BindingResource::TextureView(&view));
+            let bind_group = bind(device, layout, wgpu::BindingResource::TextureView(&view));
             (bind_group, Pool::Texture(texture, Vec::new()))
         };
-        Self {
-            layout,
-            bind_group,
-            pool,
-        }
+        Self { bind_group, pool }
     }
 
     pub(super) const fn bind_group(&self) -> &wgpu::BindGroup {
@@ -163,15 +158,16 @@ impl CanvasRecords {
     /// and before any draw binds it.
     pub(super) fn upload(
         &mut self,
-        device: &wgpu::Device,
+        kit: &super::on_demand::Kit,
         queue: &wgpu::Queue,
         arena: &InstanceArena,
     ) {
+        let device = &*kit.device;
         match &mut self.pool {
             Pool::Arena(creations) => {
                 if *creations != arena.buffer_creations() {
                     let buffer = arena.buffer().as_entire_binding();
-                    self.bind_group = bind(device, &self.layout, buffer);
+                    self.bind_group = bind(device, &kit.records, buffer);
                     *creations = arena.buffer_creations();
                 }
             }
@@ -187,7 +183,7 @@ impl CanvasRecords {
                     *held = texture(device, rows.next_power_of_two());
                     let view = held.create_view(&wgpu::TextureViewDescriptor::default());
                     let view = wgpu::BindingResource::TextureView(&view);
-                    self.bind_group = bind(device, &self.layout, view);
+                    self.bind_group = bind(device, &kit.records, view);
                 }
                 queue.write_texture(
                     held.as_image_copy(),

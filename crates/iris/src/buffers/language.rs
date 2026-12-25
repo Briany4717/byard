@@ -1,5 +1,5 @@
 //! The language features of the documents in Code mode (RFC-0079 §6), asked of
-//! what answers for each ([`speaks`](super::speaks)): completion, hover,
+//! what answers for each (`speaks`): completion, hover,
 //! signature help, formatting, where a name is declared and used, its other
 //! names, and what a server offers to change.
 

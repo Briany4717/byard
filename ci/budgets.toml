@@ -140,7 +140,13 @@ web_shell_stripped_bytes = 22_370_000
 # a language read from a file with nineteen more of them.
 # 26_862_904 to 27_513_088 bytes locally. The new ceiling is that measured size
 # plus 1%, rounded up.
-iris_stripped_bytes = 27_790_000
+#
+# Raised from 27_790_000 on 2026-12-25 for the Rust half of a project
+# (RFC-0089): the client of a language server with what it can answer, `cargo`
+# with its messages, its output and its tests, and changes over several files.
+# 27_513_088 to 28_670_904 bytes locally. The new ceiling is that measured size
+# plus 1%, rounded up.
+iris_stripped_bytes = 28_960_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

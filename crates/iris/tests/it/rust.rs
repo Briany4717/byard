@@ -173,9 +173,10 @@ fn a_test_is_run_from_the_line_it_is_on() {
     // its line.
     glow.press_key("mod+f5");
     glow.wait_until("one failed", BUILD, |g| {
-        g.shows_containing("1 failed, 1 passed in") && g.shows_containing("not one")
+        g.shows_containing("1 failed, 1 passed in")
+            && g.shows_containing("not one")
+            && g.has("Run the test tests::bad, which failed")
     });
-    assert!(glow.has("Run the test tests::bad, which failed"));
     glow.tap_control("tests::bad, failed");
     glow.wait_until("its line", WAIT, |g| g.shows("Line 11, column 1"));
 }

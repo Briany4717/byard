@@ -4085,6 +4085,12 @@ impl Checker<'_> {
                     t
                 } else if matches!((&t, &e), (Ty::Shape(_), Ty::Named(_))) {
                     e
+                } else if is_empty_list(els) && matches!(t, Ty::List(_)) {
+                    // `on ? rows : []` is a list of rows, whose first one may
+                    // not be there.
+                    t
+                } else if is_empty_list(then) && matches!(e, Ty::List(_)) {
+                    e
                 } else {
                     Ty::Unknown
                 }
@@ -6526,6 +6532,11 @@ impl Checker<'_> {
             _ => false,
         }
     }
+}
+
+/// Whether `value` is `[]`, a list that says nothing of what is in it.
+fn is_empty_list(value: &Expr) -> bool {
+    matches!(value, Expr::Array(items, _) if items.is_empty())
 }
 
 /// What gave `value`, for a message about it.

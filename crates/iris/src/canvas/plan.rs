@@ -182,10 +182,13 @@ pub(super) fn program_problem(
                 .any(|p| span.start >= p.span.start && span.end <= p.span.end)
     })?;
     let line = match resolved.locate(project, error.span()) {
-        Some((id, start, _)) if id == file => project.text(&id, texts).ok().map_or(0, |text| {
-            let (line, _) = byard_compiler::resolve::line_col(&text, start as usize);
-            i64::try_from(line).unwrap_or(0)
-        }),
+        Some((id, start, _)) if id == file => {
+            let text = project.text(&id, texts).ok().flatten();
+            text.map_or(0, |text| {
+                let (line, _) = byard_compiler::resolve::line_col(&text, start as usize);
+                i64::try_from(line).unwrap_or(0)
+            })
+        }
         _ => 0,
     };
     Some((resolved.program.source_map.render_line(error), line))

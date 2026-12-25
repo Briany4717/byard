@@ -363,6 +363,7 @@ fn a_file_and_a_document_that_both_changed_are_told_apart() {
 }
 
 /// What a server changes: `text` put at the start of `file`.
+#[cfg(unix)]
 fn at_the_start(file: &Path, text: &str) -> lsp_types::WorkspaceEdit {
     let uri = format!("file://{}", file.to_str().unwrap());
     let start = serde_json::json!({ "line": 0, "character": 0 });

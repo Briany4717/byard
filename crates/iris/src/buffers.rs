@@ -530,10 +530,11 @@ impl Buffers {
                 return Arc::clone(a);
             }
         }
-        let analysis = Arc::new(source::analyse(text, Path::new(key), language));
+        let mut analysis = source::analyse(text, Path::new(key), language);
         if let Some(doc) = doc {
-            give(&doc, version, &analysis);
+            give(&doc, version, &mut analysis);
         }
+        let analysis = Arc::new(analysis);
         self.shared
             .lock()
             .analyses
@@ -855,14 +856,16 @@ fn reveal_at(doc: &Document, at: Pos, column: i64) {
 }
 
 /// Gives `doc` what `analysis`, made on its text of `version`, says of its
-/// lines.
-fn give(doc: &Document, version: u64, analysis: &source::Analysis) {
+/// lines, which is not kept in the analysis: nobody else asks for it.
+fn give(doc: &Document, version: u64, analysis: &mut source::Analysis) {
+    let semantic = std::mem::take(&mut analysis.semantic);
+    let sticky = std::mem::take(&mut analysis.sticky);
     doc.update(|b| {
         // Those of what is not byld come from its server, later.
-        if !analysis.semantic.is_empty() {
-            b.set_semantic(version, analysis.semantic.clone());
+        if !semantic.is_empty() {
+            b.set_semantic(version, semantic);
         }
-        b.set_sticky(version, analysis.sticky.clone());
+        b.set_sticky(version, sticky);
     });
 }
 
@@ -1045,8 +1048,8 @@ fn settle(shared: &Arc<Shared>, key: &Arc<str>) -> bool {
             let before = state.analyses.get(key);
             analysis.outline = before.map_or_else(Vec::new, |(_, a)| Vec::clone(&a.outline));
         }
+        give(&doc, snapshot.version, &mut analysis);
         let analysis = Arc::new(analysis);
-        give(&doc, snapshot.version, &analysis);
         shared
             .lock()
             .analyses

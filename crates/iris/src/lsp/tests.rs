@@ -26,13 +26,13 @@ fn nothing_starts_before_the_project_is_trusted() {
     let missing = json!({ "binary": { "path": "/nowhere/rust-analyzer" } });
     let (servers, _) = servers("trust", &missing);
     assert_eq!(state_of(&servers).0, "", "no file of Rust was opened");
-    assert!(servers.of("rust").is_none());
+    assert!(servers.of("Rust").is_none());
     assert_eq!(state_of(&servers).0, "asks");
     assert!(!servers.is_trusted());
 
     servers.trust().unwrap();
     assert!(servers.is_trusted());
-    let client = servers.of("rust").unwrap();
+    let client = servers.of("Rust").unwrap();
     assert!(servers.runs(&client));
     let start = std::time::Instant::now();
     while state_of(&servers).0 == "starting" {
@@ -51,9 +51,9 @@ fn nothing_starts_before_the_project_is_trusted() {
 fn a_language_with_no_server_and_a_folder_with_no_package_have_none() {
     let (servers, project) = servers("none", &Value::Null);
     servers.trust().unwrap();
-    assert!(servers.of("byld").is_none() && servers.of("toml").is_none());
+    assert!(servers.of("byld").is_none() && servers.of("TOML").is_none());
     std::fs::remove_file(project.join("Cargo.toml")).unwrap();
-    assert!(servers.of("rust").is_none());
+    assert!(servers.of("Rust").is_none());
     assert_eq!(state_of(&servers).0, "");
 }
 

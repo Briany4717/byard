@@ -127,7 +127,14 @@ web_shell_stripped_bytes = 22_370_000
 # does not name.
 # 25_002_480 bytes on CI. The new ceiling is that measured size plus 1%,
 # rounded up.
-iris_stripped_bytes = 25_260_000
+#
+# Raised from 25_260_000 on 2026-12-24 for Iris's settings: 156 of them, each
+# with what it says of itself, read from two files with their comments kept,
+# and the search by an expression (`regex`, without the tables and the engines
+# that searching a file line by line has no use for).
+# 26_877_728 bytes locally. The new ceiling is that measured size plus 1%,
+# rounded up.
+iris_stripped_bytes = 27_150_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

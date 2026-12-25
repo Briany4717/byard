@@ -200,7 +200,7 @@ fn the_blocks_of_the_first_line_shown_stay_at_the_top() {
     click(&mut glow, "Code");
     click(&mut glow, "Search everywhere");
     glow.type_text("ProductList");
-    glow.wait_until("the view found", WAIT, |g| g.shows("Views"));
+    glow.wait_until("the view found", WAIT, |g| g.shows("products.byd:4"));
     press(&mut glow, "Enter");
     glow.wait_until("the view open", WAIT, |g| {
         g.shows("query") && g.shows("ProductList")
@@ -215,7 +215,9 @@ fn the_blocks_of_the_first_line_shown_stay_at_the_top() {
     // scrolls the code to show the view's last lines, inside its column.
     click(&mut glow, "Search everywhere");
     glow.type_text("empty");
-    glow.wait_until("the preview found", WAIT, |g| g.shows("Previews"));
+    glow.wait_until("the preview found", WAIT, |g| {
+        g.shows("ProductList, products.byd:106")
+    });
     press(&mut glow, "Enter");
     glow.wait_until("the preview's line", WAIT, |g| {
         !g.has(SEARCH) && g.shows("106")

@@ -8,8 +8,37 @@ use serde::Deserialize;
 
 /// The file that makes a folder a plugin.
 pub const FILE: &str = "plugin.toml";
-/// What a plugin that uses the network asks for, among its commands.
-pub const NETWORK: &str = "the network";
+/// What a plugin whose panels use the network asks for.
+pub const NETWORK: &str = "use the network";
+
+/// What an action that runs `command` asks for. Two that are not the same
+/// command never read the same: a word that could be two, or part of another,
+/// is between quotes.
+#[must_use]
+pub fn asks_to_run(command: &[String]) -> String {
+    command.iter().fold("run".to_owned(), |mut all, word| {
+        all.push(' ');
+        all.push_str(&plain(word));
+        all
+    })
+}
+
+/// What a plugin whose panels may run `program` asks for. It is not what an
+/// action that runs it asks for: a panel gives the program what it wants.
+#[must_use]
+pub fn asks_for_program(program: &str) -> String {
+    format!("let its panels run {} with any words", plain(program))
+}
+
+/// `word`, between quotes unless it reads as one word and nothing else.
+fn plain(word: &str) -> std::borrow::Cow<'_, str> {
+    let is_plain = |c: char| c.is_alphanumeric() || "-_./:=@%+,{}~".contains(c);
+    if !word.is_empty() && word.chars().all(is_plain) {
+        word.into()
+    } else {
+        format!("{word:?}").into()
+    }
+}
 
 /// A plugin, as its file describes it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -177,13 +206,13 @@ impl Manifest {
         Ok(())
     }
 
-    /// Every command it may run, as a person reads it: those of its actions
-    /// whole, and the programs of its panels by name. The network is one more,
-    /// [`NETWORK`], for a plugin whose panels use it.
+    /// Everything it needs a yes for, as a person reads it: what its actions
+    /// run, the programs of its panels, and the network. Each kind begins with
+    /// words of its own, so a yes to one is never a yes to another.
     #[must_use]
-    pub fn commands(&self) -> BTreeSet<String> {
-        let actions = self.actions.iter().map(|a| a.run.join(" "));
-        let programs = self.programs.iter().map(|p| p.trim().to_owned());
+    pub fn asks(&self) -> BTreeSet<String> {
+        let actions = self.actions.iter().map(|a| asks_to_run(&a.run));
+        let programs = self.programs.iter().map(|p| asks_for_program(p.trim()));
         let network = self.network.then(|| NETWORK.to_owned());
         actions.chain(programs).chain(network).collect()
     }
@@ -202,7 +231,7 @@ fn known_by(what: &str, id: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gives, Manifest, Reads};
+    use super::{Gives, Manifest, NETWORK, Reads, asks_for_program, asks_to_run};
 
     const WHOLE: &str = r#"
 id = "json-tools"
@@ -232,10 +261,36 @@ view = "Notes"
         assert_eq!(read.actions[0].reads, Reads::Selection);
         assert_eq!(read.actions[0].gives, Gives::Text);
         assert_eq!(read.panels[0].view, "Notes");
-        let commands: Vec<String> = read.commands().into_iter().collect();
-        assert_eq!(commands, ["git", "jq -S ."]);
+        let asks: Vec<String> = read.asks().into_iter().collect();
+        assert_eq!(
+            asks,
+            ["let its panels run git with any words", "run jq -S ."]
+        );
         let least = Manifest::parse("id = \"a\"\nname = \"A\"").unwrap();
-        assert!(least.commands().is_empty());
+        assert!(least.asks().is_empty());
+    }
+
+    #[test]
+    fn a_yes_to_one_thing_is_not_a_yes_to_another() {
+        let run = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+            asks_to_run(&words)
+        };
+        assert_eq!(run(&["tr", "a-z", "A-Z"]), "run tr a-z A-Z");
+        assert_eq!(run(&["tr", "a-z A-Z"]), "run tr \"a-z A-Z\"");
+        assert_ne!(run(&["git"]), asks_for_program("git"));
+        assert_ne!(
+            run(&["git", "with", "any", "words"]),
+            asks_for_program("git")
+        );
+        assert_ne!(run(&["a", ""]), run(&["a"]));
+        assert_ne!(run(&["a", "\"b", "c\""]), run(&["a", "b c"]));
+        assert!(
+            [run(&["use", "the", "network"]), run(&[])]
+                .iter()
+                .all(|r| r != NETWORK)
+        );
+        assert_ne!(asks_for_program("the network"), NETWORK);
     }
 
     #[test]

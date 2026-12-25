@@ -202,7 +202,9 @@ fn a_panel_runs_a_program_only_after_a_yes() {
     glow.wait_until("the action", WAIT, |g| g.has("Plugins"));
     glow.key("enter");
     glow.wait_until("what it asks for", WAIT, |g| {
-        g.shows("tr") && g.shows("tr a-z A-Z") && g.shows("Let it")
+        g.shows("let its panels run tr with any words")
+            && g.shows("run tr a-z A-Z")
+            && g.shows("Let it")
     });
     glow.tap("Let it");
     glow.wait_until("nothing more to ask", WAIT, |g| !g.shows("Let it"));
@@ -339,4 +341,41 @@ fn the_plugin_iris_writes_to_begin_with_runs() {
         let day = text.split("View").next().unwrap();
         day.len() == 10 && day.split('-').count() == 3
     });
+}
+
+#[test]
+fn a_panel_reaches_the_network_only_after_a_yes() {
+    let (mut glow, _, plugin) = with_plugin("plugin-network");
+    let panel = r#"
+View Notes() {
+    inject System as system
+    Button("Go") => system.openUrl("https://example.com")
+}
+"#;
+    put(&plugin, "src/notes.byd", panel);
+    glow.tap("Notes");
+    let mut panel = Panel::default();
+    panel.wait(&mut glow, "Notes has a mistake");
+    let texts: Vec<&str> = panel
+        .0
+        .iter()
+        .flat_map(|f| f.texts())
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("need `network = true`")),
+        "{texts:?}"
+    );
+
+    let manifest = PLUGIN.replace("programs", "network = true\nprograms");
+    put(&plugin, "plugin.toml", &manifest);
+    glow.key("mod+shift+p");
+    glow.type_text("plugins");
+    glow.wait_until("the action", WAIT, |g| g.has("Plugins"));
+    glow.key("enter");
+    glow.wait_until("the question", WAIT, |g| g.shows("use the network"));
+    glow.tap("Let it");
+    glow.key("escape");
+    panel = Panel::default();
+    panel.wait(&mut glow, "Go");
 }

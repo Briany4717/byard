@@ -74,7 +74,10 @@ fn a_folder_brings_what_is_in_it_and_nothing_runs_without_a_yes() {
         row.brings,
         "1 action, 1 panel, 1 theme, 1 language, 1 snippet"
     );
-    assert_eq!(row.asks, ["git", "tr a-z A-Z"]);
+    assert_eq!(
+        row.asks,
+        ["let its panels run git with any words", "run tr a-z A-Z"]
+    );
     assert_eq!(now.actions[0].id, "tools/loud");
     assert_eq!(now.panels[0].id, "tools/notes");
     assert_eq!(plugins.languages().of(Path::new("a.lox")).name, "Lox");
@@ -94,9 +97,7 @@ fn a_folder_brings_what_is_in_it_and_nothing_runs_without_a_yes() {
         plugins.panel("tools/notes").unwrap().programs,
         Vec::<String>::new()
     );
-    plugins
-        .allow("tools", vec!["tr a-z A-Z".into(), "git".into()])
-        .unwrap();
+    plugins.allow("tools", row.asks.to_vec()).unwrap();
     assert_eq!(plugins.now().rows[0].asks, Vec::<String>::new());
     assert_eq!(plugins.panel("tools/notes").unwrap().programs, ["git"]);
     assert_eq!(
@@ -121,7 +122,7 @@ fn a_folder_brings_what_is_in_it_and_nothing_runs_without_a_yes() {
     let text = std::fs::read_to_string(at.join("plugin.toml")).unwrap();
     put(&at, "plugin.toml", &text.replace("\"tr\"", "\"rm\""));
     plugins.read();
-    assert_eq!(plugins.now().rows[0].asks, ["rm a-z A-Z"]);
+    assert_eq!(plugins.now().rows[0].asks, ["run rm a-z A-Z"]);
 
     // Put aside, it adds nothing, and it is as it was left in the next run.
     plugins.turn("tools", false).unwrap();
@@ -174,6 +175,80 @@ fn what_is_no_plugin_is_said() {
     // One that is installed goes with its folder.
     plugins.remove("bad").unwrap();
     assert!(!bad.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lets the plugin `id` do all it asks for.
+fn let_it(plugins: &Plugins, id: &str) {
+    let rows = plugins.now().rows;
+    let row = rows.into_iter().find(|r| r.id == id).unwrap();
+    plugins.allow(id, row.asks).unwrap();
+}
+
+#[test]
+fn a_plugin_does_not_get_what_was_let_to_another() {
+    let dir = folder("name");
+    let installed = dir.join("data/plugins");
+    tools(&installed.join("tools"));
+    let plugins = Plugins::at(&dir.join("data"));
+    let_it(&plugins, "tools");
+    assert!(plugins.now().rows[0].asks.is_empty());
+
+    // One in another folder that says it is that one.
+    let text = "id = \"tools\"\nname = \"Not tools\"\nprograms = [\"git\"]\n";
+    put(&installed.join("other"), "plugin.toml", text);
+    std::fs::remove_dir_all(installed.join("tools")).unwrap();
+    plugins.read();
+    let now = plugins.now();
+    assert!(now.rows.is_empty(), "{:?}", now.rows);
+    assert_eq!(
+        now.problems,
+        ["other: it says it is \"tools\", and it was added as \"other\""]
+    );
+
+    // Nor one that is added after the first was taken away by hand.
+    put(&dir.join("new"), "plugin.toml", text);
+    std::fs::remove_dir_all(installed.join("other")).unwrap();
+    plugins.read();
+    plugins.add(dir.join("new").to_str().unwrap()).unwrap();
+    assert_eq!(
+        plugins.now().rows[0].asks,
+        ["let its panels run git with any words"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_that_is_being_written_may_change_its_name_and_have_a_mistake() {
+    let dir = folder("rename");
+    let at = dir.join("mine");
+    tools(&at);
+    let plugins = Plugins::at(&dir.join("data"));
+    plugins.add(at.to_str().unwrap()).unwrap();
+    let_it(&plugins, "tools");
+    let text = std::fs::read_to_string(at.join("plugin.toml")).unwrap();
+
+    // Under its new name nothing was let to it, also in the next run.
+    let renamed = text.replace("id = \"tools\"", "id = \"mine\"");
+    put(&at, "plugin.toml", &renamed);
+    plugins.read();
+    for plugins in [&plugins, &Plugins::at(&dir.join("data"))] {
+        let now = plugins.now();
+        assert_eq!((now.rows.len(), now.problems.len()), (1, 0));
+        assert_eq!(
+            (now.rows[0].id.as_str(), now.rows[0].asks.len()),
+            ("mine", 2)
+        );
+    }
+
+    // Its folder is still looked at while it cannot be read.
+    let at = at.canonicalize().unwrap();
+    put(&at, "plugin.toml", "id = ");
+    plugins.read();
+    assert!(plugins.now().rows.is_empty() && plugins.folders().contains(&at));
+    put(&at, "plugin.toml", &renamed);
+    plugins.read();
+    assert_eq!(plugins.now().rows[0].id, "mine");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

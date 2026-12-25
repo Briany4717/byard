@@ -3,8 +3,9 @@
 //! It has a thread, an interpreter and a loop, as an app has, so a panel that
 //! is slow is slow alone. It is made of the views in the plugin's `src/` and of
 //! the package `iris`, which are Iris's own pieces, and it wears what Iris
-//! wears. What it can reach is `Json`, `System`, a `Store` of its own, the
-//! [`Editor`], and `Http` once the person has said yes to the network.
+//! wears. What it can reach is `Json`, a `Store` of its own, the [`Editor`],
+//! and `Http` and `System` once the person has said yes to the network: an
+//! address that is opened takes words out as a request does.
 //!
 //! An edit to its files is in the panel at once and keeps its state, as in
 //! `byard dev`. One with a mistake shows the mistake.
@@ -205,15 +206,19 @@ impl PanelHost {
     fn registry(&self, source: &PanelSource, editor: Arc<dyn Controller>) -> ControllerRegistry {
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(Json));
-        registry.insert(Arc::new(System::new()));
         registry.insert(Arc::new(Store::in_dir(&self.data.join(&source.id))));
         if source.network {
             registry.insert(Arc::new(Http::new()));
+            registry.insert(Arc::new(System::new()));
         }
         registry.insert(editor);
         registry
     }
 }
+
+/// What is said to a panel that wants the network and may not have it.
+const NO_NETWORK: &str =
+    "\nHttp and System need `network = true` in plugin.toml, and then your yes in Plugins.";
 
 /// Tells the panel `id` when its files change, and its view when it is another
 /// panel: one that may do more or less than the one that runs.
@@ -445,7 +450,13 @@ impl Program {
             Ok(views) => self.show(views),
             Err(why) => Some(why),
         };
-        let shown = mistake.map(|why| self.resolve(Some(&why)));
+        let shown = mistake.map(|mut why| {
+            let asks = |name| why.contains(&format!("`{name}` is provided"));
+            if !self.source.network && (asks("Http") || asks("System")) {
+                why.push_str(NO_NETWORK);
+            }
+            self.resolve(Some(&why))
+        });
         if let Some(Ok(views)) = shown {
             self.show(views);
         }

@@ -169,6 +169,8 @@ pub enum Came {
 
 #[derive(Default)]
 struct Held {
+    /// The folder of each, also of one that cannot be read.
+    looked_in: Arc<Vec<PathBuf>>,
     plugins: Arc<Vec<Plugin>>,
     problems: Arc<Vec<String>>,
     /// The user's own snippets.
@@ -228,10 +230,11 @@ impl Plugins {
             self.folder.as_path().to_owned(),
             self.snippets.as_path().to_owned(),
         ];
-        for plugin in self.plugins().iter() {
-            out.push(plugin.folder.as_path().to_owned());
+        let looked_in = Arc::clone(&self.held().looked_in);
+        for plugin in looked_in.iter() {
+            out.push(plugin.as_path().to_owned());
             let within = ["themes", "languages", "snippets", "src"];
-            out.extend(within.iter().map(|w| plugin.folder.join(w)));
+            out.extend(within.iter().map(|w| plugin.join(w)));
         }
         out.retain(|f| f.is_dir());
         out
@@ -259,23 +262,53 @@ impl Plugins {
 
     /// Reads them again from their files.
     pub fn read(&self) {
-        let kept = self.kept();
+        let mut kept = self.kept();
         let mut plugins = Vec::new();
         let mut problems = Vec::new();
-        let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(&self.folder)
+        let mut renamed = false;
+        // Each with what it is known by here: the name of its folder, or what
+        // it was added as. What the person said yes to is kept under it.
+        let mut folders: Vec<(PathBuf, String, bool)> = std::fs::read_dir(&self.folder)
             .into_iter()
             .flatten()
             .filter_map(|e| Some(e.ok()?.path()))
             // One that begins with a dot is not whole yet.
             .filter(|p| p.is_dir() && !name_of(p).starts_with('.'))
-            .map(|p| (p, false))
+            .map(|p| {
+                let id = name_of(&p);
+                (p, id, false)
+            })
             .collect();
-        let linked = kept.values().filter_map(|k| k.linked.as_deref());
-        folders.extend(linked.map(|p| (p.to_owned(), true)));
+        folders.extend(kept.iter().filter_map(|(id, kept)| {
+            let folder = kept.linked.as_deref()?;
+            Some((folder.to_owned(), id.as_str().to_owned(), true))
+        }));
         folders.sort_unstable();
-        for (folder, linked) in folders {
+        let looked_in = folders.iter().map(|f| f.0.as_path().to_owned()).collect();
+        for (folder, id, linked) in folders {
             match Manifest::read(&folder) {
+                // One that takes the name of another would have what the person
+                // let that one do. One that is being written may have a new
+                // name, and begins again with nothing let to it.
+                Ok(manifest)
+                    if manifest.id != id && (!linked || kept.contains_key(&manifest.id)) =>
+                {
+                    problems.push(format!(
+                        "{}: it says it is \"{}\", and it was added as \"{id}\"",
+                        name_of(&folder),
+                        manifest.id
+                    ));
+                }
                 Ok(manifest) => {
+                    if manifest.id != id {
+                        kept.remove(&id);
+                        let new = Kept {
+                            linked: Some(folder.as_path().to_owned()),
+                            ..Kept::default()
+                        };
+                        kept.insert(manifest.id.as_str().to_owned(), new);
+                        renamed = true;
+                    }
                     let none = Kept::default();
                     let kept = kept.get(&manifest.id).unwrap_or(&none);
                     // The one that is being written comes before its copy.
@@ -293,6 +326,9 @@ impl Plugins {
                 Err(why) => problems.push(format!("{}: {why}", name_of(&folder))),
             }
         }
+        if renamed {
+            problems.extend(self.save(&kept).err());
+        }
         plugins.sort_by_key(|p| p.manifest.name.to_lowercase());
         let on = || plugins.iter().filter(|p| p.on);
         self.languages.plug(
@@ -302,6 +338,7 @@ impl Plugins {
         let mut own = Snippets::new();
         snippets::read(&self.snippets, &mut own, &mut problems);
         *self.held() = Held {
+            looked_in: Arc::new(looked_in),
             plugins: Arc::new(plugins),
             problems: Arc::new(problems),
             snippets: Arc::new(own),
@@ -322,14 +359,18 @@ impl Plugins {
     }
 
     fn write(&self, kept: &BTreeMap<String, Kept>) -> Result<(), String> {
+        self.save(kept)?;
+        self.read();
+        Ok(())
+    }
+
+    fn save(&self, kept: &BTreeMap<String, Kept>) -> Result<(), String> {
         let text = serde_json::to_string_pretty(kept).map_err(|e| e.to_string())?;
         if let Some(folder) = self.file.parent() {
             std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         }
         crate::buffers::write_atomically(&self.file, &text)
-            .map_err(|e| format!("{} cannot be written: {e}", tree::shown(&self.file)))?;
-        self.read();
-        Ok(())
+            .map_err(|e| format!("{} cannot be written: {e}", tree::shown(&self.file)))
     }
 
     /// What the views show.
@@ -420,7 +461,7 @@ impl Plugins {
                 let some = action.languages.join(", ");
                 return Err(format!("{} is for {some}", action.title));
             }
-            plugin.may(&action.run.join(" "))?;
+            plugin.may(&manifest::asks_to_run(&action.run))?;
             Ok(action.reads)
         })
     }
@@ -432,7 +473,7 @@ impl Plugins {
     /// Why it was not run, or what went wrong.
     pub fn run(&self, id: &str, place: &Place, input: &str) -> Result<Came, String> {
         self.with_action(id, |plugin, action| {
-            plugin.may(&action.run.join(" "))?;
+            plugin.may(&manifest::asks_to_run(&action.run))?;
             let wrote = run::run(&action.run, &plugin.folder, place, input, LONGEST)?;
             Ok(match action.gives {
                 Gives::Nothing => Came::Nothing,
@@ -475,7 +516,7 @@ impl Plugins {
             view: panel.view.as_str().to_owned(),
             network: plugin.manifest.network && plugin.may(manifest::NETWORK).is_ok(),
             programs: programs
-                .filter(|p| plugin.may(p.trim()).is_ok())
+                .filter(|p| plugin.may(&manifest::asks_for_program(p.trim())).is_ok())
                 .map(|p| p.trim().to_owned())
                 .collect(),
         })
@@ -536,7 +577,14 @@ impl Plugins {
             .map_err(|_| format!("{from} is no folder, and no address of a repository"))?;
         let manifest = Manifest::read(&folder)?;
         self.is_new(&manifest)?;
-        self.keep(&manifest.id, |kept| kept.linked = Some(folder))?;
+        // Nothing that was let to another of its name, taken away by hand, is
+        // let to it.
+        self.keep(&manifest.id, |kept| {
+            *kept = Kept {
+                linked: Some(folder),
+                ..Kept::default()
+            };
+        })?;
         Ok(manifest.id)
     }
 
@@ -568,7 +616,12 @@ impl Plugins {
             let _ = std::fs::remove_dir_all(&new);
         }
         let id = done?;
-        self.keep(&id, |kept| address.clone_into(&mut kept.from))?;
+        self.keep(&id, |kept| {
+            *kept = Kept {
+                from: address.to_owned(),
+                ..Kept::default()
+            };
+        })?;
         Ok(id)
     }
 
@@ -591,6 +644,12 @@ impl Plugins {
         git(&["-C", &at, "pull", "--quiet", "--ff-only"], None)?;
         self.read();
         let now = Manifest::read(&plugin.folder)?;
+        if now.id != id {
+            return Err(format!(
+                "the new one says it is \"{}\", not \"{id}\"",
+                now.id
+            ));
+        }
         Ok((head(), version(&now)) != before && now != plugin.manifest)
     }
 
@@ -645,7 +704,7 @@ impl Plugin {
                 Err(why) => problems.push(format!("languages/{}: {why}", name_of(&path))),
             }
         }
-        let asks = manifest.commands().into_iter();
+        let asks = manifest.asks().into_iter();
         Self {
             asks: asks.filter(|c| !kept.allowed.contains(c)).collect(),
             themes: files(&folder.join("themes"), |e| e == "toml" || e == "json"),
@@ -665,7 +724,7 @@ impl Plugin {
         if self.asks.iter().any(|c| c == command) {
             let name = &self.manifest.name;
             return Err(format!(
-                "{name} waits for your yes to run {command}: it is in Plugins"
+                "{name} waits for your yes to {command}: it is in Plugins"
             ));
         }
         Ok(())

@@ -198,6 +198,79 @@ read from your own file alone, since a project may come from anybody.
 Zed's settings for what Iris does not have, such as calls, AI, remote projects, notebooks, Vim's
 keys, several carets and folding, do nothing here.
 
+## Plugins
+
+A plugin adds to Iris what your project needs: the colours of a language, snippets, a program of
+yours at a key, or a whole panel. **Plugins**, in the list of actions, has the ones there are, and
+adds one from a folder or from the address of a git repository.
+
+**Make one** there writes a small plugin that works and opens it. It is a folder with a
+`plugin.toml`, and each save shows in Iris at once:
+
+```toml
+id = "notes"
+name = "Notes"
+
+# A program, found in the list of actions or run with its keys.
+[[action]]
+id = "sort"
+title = "Sort the lines"
+run = ["sort"]
+reads = "selection"  # or "file", or "nothing"
+gives = "text"       # or "notice", or "nothing"
+keys = "mod+alt+l"
+
+# A view of src/, beside the attributes.
+[[panel]]
+id = "file"
+title = "File"
+view = "FilePanel"
+```
+
+- **Actions.** Each word of `run` goes to the program as it is, with no shell between. `{file}`,
+  `{root}`, `{line}`, `{column}` and `{language}` are where the caret is, and `./tool` is a program
+  in the plugin's folder. What it writes with `gives = "text"` takes the place of what it read, and
+  one undo brings that back.
+- **Themes** go in `themes/`, as Iris's or as Zed's.
+- **Snippets** go in `snippets/`, a file for each language (`rust.json`), as VS Code's. They are in
+  the completion list, and `Tab` goes from one place to the next. Your own, with no plugin, go in
+  the `snippets` folder of Iris's data.
+- **Languages** go in `languages/`, a file for each: its name, its extensions, its words and how its
+  comments and strings are written.
+
+```toml
+name = "Lox"
+extensions = ["lox"]
+comment = "//"
+strings = ['"']
+keywords = "and class else for fun if or print return super this var while"
+values = "true false nil"
+calls = true     # a word before a ( is a function
+blocks = true    # { and } indent
+```
+
+- **Panels** are written in byld. They are drawn with the theme you have on, `use iris` gives them
+  the pieces Iris is made of (`iris.Action`, `iris.Section`, `iris.FieldBox`…), and
+  `inject Editor as editor` is the file in front:
+
+| Call | What it does |
+| --- | --- |
+| `editor.file()` | The file in front, each time it is another: its `path`, `name`, `language`, `line`, `column`, `lines`, `words` and `selection` |
+| `editor.text()` | All its text |
+| `editor.insert(text)` | Writes at the caret, in place of what is selected |
+| `editor.rewrite(text)` | Makes it all the text of the file |
+| `editor.open(path, line)` | Opens a file of the project |
+| `editor.notify(text)` | Says something at the foot of the window |
+| `editor.run(command, input)` | Runs one of the `programs` of `plugin.toml` |
+
+A panel has `Json` and a `Store` of its own too, and `Http` and `System` when `plugin.toml` says
+`network = true`.
+
+A plugin runs nothing until you say so. What it asks for is written in **Plugins** as it is, such as
+`run sort` or `use the network`, and **Let it** says yes to that and to nothing else: a new version
+that runs another command asks again. A program you let run can do what any other of yours can, so
+look at whose it is.
+
 ## With your editor
 
 When the project is open in an editor that runs `byld-lsp` (the VS Code extension or the

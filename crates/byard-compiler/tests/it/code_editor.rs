@@ -71,6 +71,23 @@ fn shift() -> KeyModifiers {
     }
 }
 
+#[test]
+fn a_press_beside_a_line_is_the_apps_when_it_asks_for_it() {
+    let source = SRC.replace(
+        "scroll(s) => top = s.line,",
+        "scroll(s) => top = s.line, gutter_tap(g) => passed = \"beside {g.line}\",",
+    );
+    let mut app = App::with_source(&source, "one\ntwo\nthree\n");
+    let (_, row) = app.at_text("three");
+    app.click((6.0, row));
+    assert_eq!(app.string("passed"), "beside 3");
+    assert!(app.selection().is_empty(), "nothing is selected");
+    // With Shift it selects, as it does when nobody asks.
+    app.t += 1000;
+    app.press((6.0, row), shift());
+    assert!(!app.selection().is_empty());
+}
+
 struct App {
     interp: Interpreter,
     tree: Vec<RenderNode>,

@@ -134,8 +134,8 @@ impl Layout {
         let side = text(o, "side")
             .filter(|m| ["attributes", "live"].contains(&m.as_str()) || m.contains('/'));
         // What a name is used by is not kept.
-        let bottom =
-            text(o, "bottom").filter(|m| ["problems", "output", "tests"].contains(&m.as_str()));
+        let bottom = text(o, "bottom")
+            .filter(|m| ["problems", "output", "tests", "debug"].contains(&m.as_str()));
         let scope = text(o, "scope").filter(|m| ["project", "views", "open"].contains(&m.as_str()));
         Self {
             left_width: number(o, "left_width", 120.0, 900.0).unwrap_or(d.left_width),
@@ -188,6 +188,15 @@ impl Shelf {
     pub fn layout_file(&self, root: &Path) -> PathBuf {
         self.dir
             .join("projects")
+            .join(format!("{}.json", project_stem(root)))
+    }
+
+    /// The file with where the programs of the project at `root` stop when they
+    /// are debugged.
+    #[must_use]
+    pub fn stops_file(&self, root: &Path) -> PathBuf {
+        self.dir
+            .join("stops")
             .join(format!("{}.json", project_stem(root)))
     }
 

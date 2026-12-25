@@ -8,6 +8,7 @@ mod check;
 mod code_editor;
 mod code_shots;
 mod common;
+mod debug;
 mod editor_link;
 mod finder;
 mod finder_shots;

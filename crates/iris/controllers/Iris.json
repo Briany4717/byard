@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "21c21d9559e649f6927c4e53eefd5e4b",
+  "digest": "12525bad8fac80c637a71cec8119bd1f",
   "needs": [],
   "types": {
     "Launch": {
@@ -96,6 +96,8 @@
         "diagnosticsFrom": "Str",
         "diagnosticsInline": "Bool",
         "rustCheck": "Str",
+        "debugger": "Str",
+        "debuggerPanics": "Bool",
         "searchCase": "Bool",
         "searchWords": "Bool",
         "searchRegex": "Bool",
@@ -156,6 +158,11 @@
         "keyCheck": "Str",
         "keyTest": "Str",
         "keyAgain": "Str",
+        "keyDebug": "Str",
+        "keyPause": "Str",
+        "keyOver": "Str",
+        "keyInto": "Str",
+        "keyOut": "Str",
         "keyOutput": "Str",
         "keyProject": "Str",
         "keyProblems": "Str",
@@ -185,6 +192,7 @@
         "keyMade": "Str",
         "keyUses": "Str",
         "keyRename": "Str",
+        "keyStopHere": "Str",
         "keyFixes": "Str",
         "keyParameters": "Str",
         "keyNextProblem": "Str",
@@ -474,8 +482,48 @@
         "filter": "Str",
         "exact": "Bool",
         "release": "Bool",
-        "words": "List<Str>"
+        "words": "List<Str>",
+        "debug": "Bool"
       }
+    },
+    "DebugNow": {
+      "record": {
+        "state": "Str",
+        "why": "Str",
+        "program": "Str",
+        "pauses": "Int",
+        "threads": "List<ThreadRow>",
+        "thread": "Int",
+        "frames": "List<FrameRow>",
+        "frame": "Int",
+        "values": "List<ValueRow>",
+        "stops": "List<StopAt>"
+      }
+    },
+    "ThreadRow": { "record": { "id": "Int", "name": "Str" } },
+    "FrameRow": {
+      "record": {
+        "id": "Int",
+        "name": "Str",
+        "file": "Str",
+        "line": "Int",
+        "ours": "Bool"
+      }
+    },
+    "ValueRow": {
+      "record": {
+        "path": "Str",
+        "name": "Str",
+        "value": "Str",
+        "kind": "Str",
+        "depth": "Int",
+        "opens": "Bool",
+        "open": "Bool",
+        "watched": "Bool"
+      }
+    },
+    "StopAt": {
+      "record": { "id": "Str", "line": "Int", "on": "Bool", "only": "Str", "lost": "Bool" }
     },
     "Listing": { "record": { "apps": "List<RunningApp>", "problems": "List<Str>" } },
     "RunningApp": {
@@ -1028,6 +1076,66 @@
       "err": "Failure",
       "mode": "complete"
     },
+    "debugging": {
+      "doc": "What is debugged of the open project, now and each time it changes: the calls it is in and what they know, and where it stops.",
+      "params": [],
+      "each": "DebugNow"
+    },
+    "debugStep": {
+      "doc": "Has the program that is debugged go on (`go`), over a call (`over`), into it (`into`), out of the one it is in (`out`), stop where it is (`pause`) or end (`end`).",
+      "params": [{ "name": "what", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "showFrame": {
+      "doc": "Shows what the call `frame` knows, of those the program is in.",
+      "params": [{ "name": "frame", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "showThread": {
+      "doc": "Shows the calls that `thread` is in.",
+      "params": [{ "name": "thread", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "selectLine": {
+      "doc": "Selects `line` of document `key`.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "line", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "openValue": {
+      "doc": "Opens or closes the value at `path`, of those the program knows.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "watchValue": {
+      "doc": "Shows what `expression` is each time the program stops, or with `on` false no more.",
+      "params": [{ "name": "expression", "type": "Str" }, { "name": "on", "type": "Bool" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "changeStop": {
+      "doc": "Changes where a program stops, at `line` of file `id` of the project at `root`: `toggle` puts it or takes it away, `switch` turns it on or off, and `when` has it stop only when `text` is so.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "id", "type": "Str" },
+        { "name": "line", "type": "Int" },
+        { "name": "what", "type": "Str" },
+        { "name": "text", "type": "Str" }
+      ],
+      "ok": null,
+      "mode": "complete"
+    },
+    "clearStops": {
+      "doc": "Has the programs of the project stop nowhere.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
     "runAgain": {
       "doc": "Does what `cargo` was asked for last again.",
       "params": [],
@@ -1036,11 +1144,12 @@
       "mode": "complete"
     },
     "runMark": {
-      "doc": "Runs the mark `name` of document `key`: a `test`, the `tests` of a module or its `main` program.",
+      "doc": "Runs the mark `name` of document `key`: a `test`, the `tests` of a module or its `main` program; with `debug`, in the debugger.",
       "params": [
         { "name": "key", "type": "Str" },
         { "name": "kind", "type": "Str" },
-        { "name": "name", "type": "Str" }
+        { "name": "name", "type": "Str" },
+        { "name": "debug", "type": "Bool" }
       ],
       "ok": null,
       "err": "Failure",

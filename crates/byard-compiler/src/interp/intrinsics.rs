@@ -1233,6 +1233,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
                         "scroll",
                         "hover_at",
                         "navigate",
+                        "gutter_tap",
                         "zoom",
                         "text_input",
                     ],

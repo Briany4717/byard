@@ -376,6 +376,22 @@ View CodeView() {
         ).filter(r => r.top > -m.line && r.top < height)
         : []
 
+    // Where a program stops in this file, and the line it is stopped at. Their
+    // places come after those.
+    let stoppable = desk.cargo && desk.language == "Rust"
+    let stopsHere = stoppable ? desk.debug.stops.filter(s => s.id == desk.active) : []
+    let frame = isPaused(desk.debug) ? frameOf(desk.debug) : none
+    let pausedAt = stoppable && frame?.file == desk.active ? (frame?.line ?? 0) : 0
+    let places = desk.previews.len + desk.runs.len
+    let stops = stopsHere.enumerate().map(
+        s => { stop: s.item, top: tops[places + s.index] ?? -100.0 },
+    ).filter(s => s.top > -m.line && s.top < height)
+    let pausedTop = pausedAt == 0 ? -100.0 : (tops[places + stopsHere.len] ?? -100.0)
+    let stopAt = (line: Int) => {
+        iris.changeStop(desk.root, desk.active, line, "toggle", "")
+    }
+    shortcut "f9" #[keys: prefs.keyStopHere, enabled: stoppable] => stopAt(desk.caretLine)
+
     Column #[a11y_role: group, a11y_label: baseName(desk.active)] {
         on measure => { height = it.h }
         when desk.sourceProblem != "" {
@@ -525,7 +541,10 @@ View CodeView() {
                         : (prefs.softWrap == "preferred_line_length" ? "column" : prefs.softWrap),
                     wrap_column: prefs.lineLength,
                     wrap_indent: prefs.softWrapIndent == "indent" ? "more" : prefs.softWrapIndent,
-                    place_lines: desk.previews.map(p => p.line) + desk.runs.map(r => r.line),
+                    place_lines: desk.previews.map(p => p.line)
+                        + desk.runs.map(r => r.line)
+                        + stopsHere.map(s => s.line)
+                        + (pausedAt == 0 ? [] : [pausedAt]),
                     selection: t.selection,
                     caret_color: t.azure,
                     found: t.found,
@@ -601,6 +620,14 @@ View CodeView() {
                         asking = tipLine > 0 && h.message == "" && prefs.hover
                             ? "{tipLine}:{tipColumn}"
                             : ""
+                    },
+                    // A program stops at the line that is pressed beside.
+                    gutter_tap(g) => {
+                        if stoppable {
+                            stopAt(g.line)
+                        } else {
+                            iris.selectLine(desk.docKey, g.line)
+                        }
                     },
                     pointer_move => hidden = false,
                     // The wheel, with Command or Ctrl held.
@@ -907,8 +934,39 @@ View CodeView() {
                 RunMarker(
                     mark: r.mark,
                     outcome: outcomes[r.mark.name] ?? "",
-                    on_tap: { act.runMark(r.mark) },
+                    on_tap: { act.runMark(r.mark, false) },
+                    on_debug: { act.runMark(r.mark, true) },
                 ) #[ml: (gutter - 22).max(0), mt: r.top + (m.line - 20) / 2]
+            }
+            // The line the program is stopped at, over the code.
+            when pausedTop > -m.line && pausedTop < height {
+                Box #[
+                    a11y_role: group,
+                    a11y_label: "Stopped at line {pausedAt}",
+                    width: wide,
+                    height: m.line,
+                    mt: pausedTop,
+                    bg: t.care.alpha(0.18),
+                    interactive: false,
+                ] {}
+            }
+            // And the ones where it stops, round their numbers.
+            for s in stops key s.stop.line {
+                Box #[
+                    a11y_role: group,
+                    a11y_label: "Stops at line {s.stop.line}",
+                    width: (gutter - 32).max(12),
+                    height: m.line - 4,
+                    radius: 7,
+                    ml: 4,
+                    mt: s.top + 2,
+                    bg: t.bad.alpha(s.stop.on && !s.stop.lost ? 0.42 : 0.0),
+                    border: s.stop.on
+                        ? t.bad.alpha(s.stop.only != "" || s.stop.lost ? 0.9 : 0.0)
+                        : t.ink3,
+                    border_width: 1.5,
+                    interactive: false,
+                ] {}
             }
             // A run marker beside each `preview`, over the gutter: a press
             // shows the preview.
@@ -939,8 +997,9 @@ View CodeView() {
     }
 }
 
-// Runs something of a Rust file: a test, those of a module or its program.
-View RunMarker(mark: RunMark, outcome: Str, on_tap: Fn() = {}) {
+// Runs something of a Rust file: a test, those of a module or its program. Its
+// menu debugs it.
+View RunMarker(mark: RunMark, outcome: Str, on_tap: Fn() = {}, on_debug: Fn() = {}) {
     inject Theme as t
 
     let what = match mark.kind {
@@ -963,6 +1022,10 @@ View RunMarker(mark: RunMark, outcome: Str, on_tap: Fn() = {}) {
         tap => on_tap(),
     ] {
         on hover { bg: t.over.alpha(0.16) }
+        ContextMenu {
+            MenuItem("Run") => on_tap()
+            MenuItem("Debug") => on_debug()
+        }
         VectorIcon(icon(outcome == "" ? "play" : testIcon(outcome))) #[
             size: 14,
             color: outcome == "ok" ? t.good : (outcome == "failed" ? t.bad : t.ink3),

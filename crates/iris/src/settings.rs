@@ -72,7 +72,8 @@ impl Setting {
     /// Whether it is the person's alone. What a program runs is no project's to
     /// say, since a project comes from anybody, and neither is what a key does.
     fn is_yours(&self) -> bool {
-        self.kind == Kind::Keys || self.key == "editor_command" || self.key.starts_with("lsp.")
+        let runs = ["editor_command", "debugger.path"].contains(&self.key);
+        runs || self.kind == Kind::Keys || self.key.starts_with("lsp.")
     }
 
     /// What is wrong with `value` for this setting, if anything is.
@@ -417,6 +418,10 @@ settings! {
         rust_check "rustCheck" "rust.check": String = "check",
             Kind::Choice(&[("off", "Nothing"), ("check", "cargo check"), ("clippy", "cargo clippy")]),
             "On saving a Rust file, run", "";
+        debugger "debugger" "debugger.path": String = "", Kind::Text("lldb-dap"), "The debugger",
+            "The path of `lldb-dap`, `codelldb` or `gdb`. With nothing here, the first there is.";
+        debugger_panics "debuggerPanics" "debugger.stop_on_panic": bool = true, ON_OFF,
+            "Stop where a program panics", "";
     }
 
     "Search" / "Find" {
@@ -550,6 +555,11 @@ settings! {
         key_check "keyCheck" "keymap.check": String = "f7", Kind::Keys, "Check the project", "";
         key_test "keyTest" "keymap.test": String = "mod+f5", Kind::Keys, "Run the tests of a Rust project", "";
         key_again "keyAgain" "keymap.again": String = "mod+shift+f5", Kind::Keys, "Run the last one again", "";
+        key_debug "keyDebug" "keymap.debug": String = "alt+f5", Kind::Keys, "Debug a Rust project", "";
+        key_pause "keyPause" "keymap.pause": String = "f6", Kind::Keys, "Pause what is debugged", "";
+        key_over "keyOver" "keymap.step_over": String = "f10", Kind::Keys, "Step over a call", "";
+        key_into "keyInto" "keymap.step_into": String = "f11", Kind::Keys, "Step into it", "";
+        key_out "keyOut" "keymap.step_out": String = "shift+f11", Kind::Keys, "Step out of the one it is in", "";
         key_output "keyOutput" "keymap.output": String = "mod+5", Kind::Keys, "What was run says", "";
         key_project "keyProject" "keymap.project": String = "mod+1", Kind::Keys, "The project's side", "";
         key_problems "keyProblems" "keymap.problems": String = "mod+6", Kind::Keys, "The problems", "";
@@ -585,6 +595,8 @@ settings! {
             "Go to where a trait is implemented", "";
         key_uses "keyUses" "keymap.uses": String = "alt+f7", Kind::Keys, "Where a name is used", "";
         key_rename "keyRename" "keymap.rename": String = "f2", Kind::Keys, "Change a name everywhere", "";
+        key_stop_here "keyStopHere" "keymap.toggle_breakpoint": String = "f9", Kind::Keys,
+            "Stop the program at this line", "";
         key_fixes "keyFixes" "keymap.fixes": String = "mod+.", Kind::Keys, "What can be changed here", "";
         key_parameters "keyParameters" "keymap.parameters": String = "mod+p", Kind::Keys, "The parameters of the call", "";
         key_next_problem "keyNextProblem" "keymap.next_problem": String = "f8", Kind::Keys, "The next problem", "";

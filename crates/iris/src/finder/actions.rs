@@ -156,6 +156,48 @@ pub const ACTIONS: &[Action] = &[
         words: "rust cargo repeat test",
     },
     Action {
+        id: "debug",
+        name: "Debug the program",
+        keys: "keymap.debug",
+        words: "rust cargo breakpoint lldb gdb",
+    },
+    Action {
+        id: "stops",
+        name: "Show where a program stops",
+        keys: "",
+        words: "rust debug breakpoints watch",
+    },
+    Action {
+        id: "step:go",
+        name: "Debug: go on",
+        keys: "keymap.run",
+        words: "continue resume",
+    },
+    Action {
+        id: "step:pause",
+        name: "Debug: pause",
+        keys: "keymap.pause",
+        words: "break",
+    },
+    Action {
+        id: "step:over",
+        name: "Debug: step over the call",
+        keys: "keymap.step_over",
+        words: "next",
+    },
+    Action {
+        id: "step:into",
+        name: "Debug: step into the call",
+        keys: "keymap.step_into",
+        words: "",
+    },
+    Action {
+        id: "step:out",
+        name: "Debug: step out of the call",
+        keys: "keymap.step_out",
+        words: "finish",
+    },
+    Action {
         id: "output",
         name: "Show the output",
         keys: "keymap.output",

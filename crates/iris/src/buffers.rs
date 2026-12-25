@@ -58,6 +58,7 @@ use crate::lsp::trust::Trust;
 use crate::plugins::Plugins;
 use crate::settings::{Prefs, Settings};
 use crate::source;
+use crate::stops::Stops;
 use unsaved::{Held, Unsaved};
 
 pub use analysis::DocInfo;
@@ -143,6 +144,8 @@ struct Shared {
     info: broadcast::Sender<Arc<DocInfo>>,
     link: Option<Arc<EditorLink>>,
     settings: Arc<Settings>,
+    /// Where a program that is debugged stops.
+    stops: Arc<Stops>,
     /// The languages, the snippets and the actions there are.
     plugins: Arc<Plugins>,
     /// Where a text that is not saved waits for the next run.
@@ -242,6 +245,7 @@ impl Buffers {
             info: broadcast::Sender::new(TOLD),
             link,
             settings,
+            stops: Arc::default(),
             plugins,
             unsaved: data.map(Unsaved::at),
         });
@@ -317,6 +321,45 @@ impl Buffers {
     #[must_use]
     pub fn id_in(&self, root: &Path, path: &Path) -> String {
         self.shared.id_in(root, path).0
+    }
+
+    /// Where a program that is debugged stops.
+    #[must_use]
+    pub fn stops(&self) -> &Arc<Stops> {
+        &self.shared.stops
+    }
+
+    /// Has `change` change where a program stops in the file at `path`, whose
+    /// document has them pinned to its lines.
+    pub fn change_stops(&self, path: &Path, change: impl FnOnce(&Stops)) {
+        let stops = &self.shared.stops;
+        let doc = self.shared.docs.get(&Self::key_of(path));
+        if let Some(doc) = &doc {
+            follow_pins(&self.shared, path, doc);
+        }
+        change(stops);
+        if let Some(doc) = doc {
+            doc.update(|b| b.set_pins(stops.pins(path)));
+        }
+    }
+
+    /// Selects `line` (from 1) of document `key`, with where it ends.
+    pub fn select_line(&self, key: &str, line: i64) {
+        let Some(doc) = self.shared.docs.get(key) else {
+            return;
+        };
+        let line = usize::try_from(line - 1).unwrap_or(0);
+        doc.update(|b| {
+            let last = b.text().len_lines() - 1;
+            let (line, below) = (line.min(last), line + 1);
+            let head = if below > last {
+                Pos::new(line, b.text().line(line).chars().count())
+            } else {
+                Pos::new(below, 0)
+            };
+            let anchor = Pos::new(line, 0);
+            b.set_selection(Selection { anchor, head });
+        });
     }
 
     /// The names of what can be run of document `key`.
@@ -415,6 +458,7 @@ impl Buffers {
                 let prefs = self.shared.settings.prefs_of(&language.name);
                 b.set_language(language.highlighter(), language.comment());
                 b.set_settings(typing::typed(&prefs, b));
+                b.set_pins(self.shared.stops.pins(&path));
                 if let Some(held) = &held {
                     b.replace_all(&held.text);
                 }
@@ -790,6 +834,8 @@ fn write(shared: &Shared, key: &str, over: bool, tidied: Option<&Prefs>) -> Resu
         }
     });
     speaks::saved(shared, key);
+    follow_pins(shared, Path::new(key), &doc);
+    shared.stops.keep_moved();
     Ok(true)
 }
 
@@ -867,6 +913,12 @@ fn give(doc: &Document, version: u64, analysis: &mut source::Analysis) {
         }
         b.set_sticky(version, sticky);
     });
+}
+
+/// Has the places where a program stops in the file at `path` be on the lines
+/// they are on in `doc` by now.
+fn follow_pins(shared: &Shared, path: &Path, doc: &Document) {
+    doc.read(|b| shared.stops.follow(path, b.pins()));
 }
 
 /// What tells one text of a file from another, now and in the next run.
@@ -1022,6 +1074,7 @@ fn settle(shared: &Arc<Shared>, key: &Arc<str>) -> bool {
         return unsaved;
     }
     hold(shared, &doc);
+    follow_pins(shared, Path::new(&**key), &doc);
     // A save changes the modified flag without changing the text version.
     // Reuse the analysis, but still tell the tab and release the overlay.
     let cached = shared

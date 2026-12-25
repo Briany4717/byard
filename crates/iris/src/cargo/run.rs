@@ -11,7 +11,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use serde_json::Value;
 
 use super::output::plain;
-use super::{Cargo, TestRow, tests_of::Results, workspace_of};
+use super::{Cargo, TestRow, Then, tests_of::Results, workspace_of};
 use crate::problems::Problem;
 
 /// How long what is written is gathered before it is shown: a program that
@@ -58,7 +58,7 @@ pub(super) fn start(
     program: &Path,
     argv: &[String],
     root: &Path,
-    began: Instant,
+    (began, mut then): (Instant, Option<Then>),
 ) -> std::io::Result<Running> {
     let mut command = Command::new(program);
     crate::programs::with_its_own(&mut command);
@@ -89,7 +89,8 @@ pub(super) fn start(
         cargo: Arc::downgrade(cargo),
         turn,
         is_test: argv.first().is_some_and(|c| c == "test"),
-        runs: argv.first().is_some_and(|c| c == "run" || c == "test"),
+        runs: then.is_none() && argv.first().is_some_and(|c| c == "run" || c == "test"),
+        programs: Vec::new(),
         stage: Stage::Building,
         root: root.to_path_buf(),
         workspace: workspace_of(root).unwrap_or_else(|| root.to_path_buf()),
@@ -116,6 +117,9 @@ pub(super) fn start(
         };
         let stopped = was_stopped.load(Ordering::Acquire);
         reading.end(status, stopped, began.elapsed());
+        if let Some(then) = then.take() {
+            then(reading.built(status.is_some_and(|s| s.success()), stopped));
+        }
     })?;
     Ok(Running {
         child,
@@ -162,6 +166,8 @@ struct Reading {
     /// Whether a program of the project's runs once it is built.
     runs: bool,
     stage: Stage,
+    /// The programs that were built.
+    programs: Vec<PathBuf>,
     root: PathBuf,
     workspace: PathBuf,
     /// The line that has not ended yet, in each stream.
@@ -256,6 +262,13 @@ impl Reading {
                     }
                 }
                 self.news.problems.extend(self.problem(&message));
+            }
+            Some("compiler-artifact") => {
+                // What the tests of a package run is built with them, and is
+                // not one of them.
+                let wanted = !self.is_test || message["profile"]["test"] == true;
+                let program = message["executable"].as_str().filter(|_| wanted);
+                self.programs.extend(program.map(PathBuf::from));
             }
             Some("build-finished") => {
                 self.stage = Stage::Built;
@@ -366,6 +379,24 @@ impl Reading {
         };
         let many = ["ok", "failed", "ignored"].map(many);
         (rows, many)
+    }
+
+    /// The program that was built, to be debugged.
+    fn built(&mut self, done: bool, stopped: bool) -> Result<PathBuf, String> {
+        if stopped {
+            return Err("Stopped".to_owned());
+        }
+        if !done {
+            return Err("It could not be built".to_owned());
+        }
+        let program = self.programs.pop().ok_or("There is no program in it")?;
+        if self.programs.is_empty() {
+            return Ok(program);
+        }
+        let many = self.programs.len() + 1;
+        Err(format!(
+            "It is {many} programs: choose one of them to debug"
+        ))
     }
 
     fn end(&mut self, status: Option<std::process::ExitStatus>, stopped: bool, took: Duration) {

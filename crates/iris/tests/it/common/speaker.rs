@@ -3,7 +3,9 @@
 //! needs it, with nothing but the standard library, so what is asked and what
 //! is answered is text here.
 
-use std::io::{BufRead, Write};
+mod spoken;
+
+use spoken::{number_of, read, text_of, write};
 
 fn main() {
     let mut from = std::io::stdin().lock();
@@ -94,44 +96,8 @@ const CAN: &str = r#"{"capabilities":{
     "semanticTokensProvider":{"full":true,
         "legend":{"tokenTypes":["function"],"tokenModifiers":[]}}}}"#;
 
-fn read(from: &mut impl BufRead) -> Option<String> {
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        if from.read_line(&mut line).ok()? == 0 {
-            return None;
-        }
-        if let Some(n) = line.strip_prefix("Content-Length: ") {
-            length = n.trim().parse().ok()?;
-        }
-        if line.trim().is_empty() {
-            break;
-        }
-    }
-    let mut body = vec![0; length];
-    from.read_exact(&mut body).ok()?;
-    String::from_utf8(body).ok()
-}
-
 fn say(what: &str) {
-    let body = format!(r#"{{"jsonrpc":"2.0",{what}}}"#);
-    let mut out = std::io::stdout().lock();
-    let _ = write!(out, "Content-Length: {}\r\n\r\n{body}", body.len());
-    let _ = out.flush();
-}
-
-/// The text the first `name` of `message` has.
-fn text_of<'a>(message: &'a str, name: &str) -> &'a str {
-    let start = message.find(&format!(r#""{name}":""#));
-    let rest = start.map_or("", |at| &message[at + name.len() + 4..]);
-    rest.split('"').next().unwrap_or("")
-}
-
-fn number_of(message: &str, name: &str) -> Option<i64> {
-    let at = message.find(&format!(r#""{name}":"#))? + name.len() + 3;
-    let rest = &message[at..];
-    let end = rest.find(|c: char| !c.is_ascii_digit())?;
-    rest[..end].parse().ok()
+    write(&format!(r#"{{"jsonrpc":"2.0",{what}}}"#));
 }
 
 fn range(line: u32, from: u32, to: u32) -> String {

@@ -22,11 +22,13 @@ View Bar() {
     // A project with Rust in it is run by `cargo`, which stops what it runs.
     let command = desk.rust.cargo
     let running = desk.cargo && command.command == "run" && isGoing(command)
-    let building = running && command.state == "building"
+    let debugging = isDebugging(desk.debug)
+    let paused = isPaused(desk.debug)
+    let building = (running && command.state == "building") || desk.debug.state == "building"
     let starting = isStarting(desk.launched, desk.apps) || building
-    let going = attachedApp != none || desk.launched != 0 || running
+    let going = attachedApp != none || desk.launched != 0 || running || debugging
     let stop = () => {
-        if running {
+        if running || debugging {
             act.stopCargo()
         } else {
             act.stop(attachedApp?.pid ?? desk.launched)
@@ -54,6 +56,12 @@ View Bar() {
         }
         if id == "again" { act.again() }
         if id == "output" { act.showBottom("output") }
+        if id == "debug" { act.debug() }
+        if id == "stops" { act.showBottom("debug") }
+        if id == "step:go" || id == "step:over" || id == "step:into" || id == "step:out"
+            || id == "step:pause" {
+                act.debugStep(id.slice(5))
+            }
         if id == "editor" { act.openInEditor() }
         if id == "code" || id == "split" || id == "design" {
             desk.mode = id
@@ -95,7 +103,23 @@ View Bar() {
     shortcut "mod+k" #[keys: prefs.keySearch] => search("all")
     shortcut "mod+shift+n" #[keys: prefs.keyFiles] => search("files")
     shortcut "mod+shift+p" #[keys: prefs.keyActions] => search("actions")
-    shortcut "f5" #[keys: prefs.keyRun, enabled: !going] => act.run(false)
+    // What is debugged goes on with the keys that run it.
+    shortcut "f5" #[keys: prefs.keyRun, enabled: !going || paused] => {
+        if paused { act.debugStep("go") } else { act.run(false) }
+    }
+    shortcut "alt+f5" #[keys: prefs.keyDebug, enabled: desk.cargo && !going] => act.debug()
+    shortcut "f6" #[keys: prefs.keyPause, enabled: desk.debug.state == "running"] => {
+        act.debugStep("pause")
+    }
+    shortcut "f10" #[keys: prefs.keyOver, enabled: paused, repeat: true] => {
+        act.debugStep("over")
+    }
+    shortcut "f11" #[keys: prefs.keyInto, enabled: paused, repeat: true] => {
+        act.debugStep("into")
+    }
+    shortcut "shift+f11" #[keys: prefs.keyOut, enabled: paused, repeat: true] => {
+        act.debugStep("out")
+    }
     shortcut "shift+f5" #[keys: prefs.keyStop, enabled: going] => stop()
     shortcut "f7" #[keys: prefs.keyCheck] => runAction("check")
     shortcut "mod+f5" #[keys: prefs.keyTest, enabled: desk.cargo] => act.cargo(asking("test"))

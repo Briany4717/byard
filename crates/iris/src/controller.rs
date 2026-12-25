@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::buffers::{Buffers, DocInfo};
 use crate::cargo::{Cargo, CargoAsk};
+use crate::debug::{DebugNow, Debugger};
 use crate::editor::{CommandEditor, Editor};
 use crate::editor_link::view::LinkView;
 use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
@@ -200,6 +201,8 @@ struct Parts {
     runs: Arc<Runs>,
     /// What `cargo` does for the Rust half of the project.
     cargo: Arc<Cargo>,
+    /// What looks inside its programs.
+    debugger: Arc<Debugger>,
 }
 
 /// Iris's controller. Cloned for every call, so what it holds is shared.
@@ -269,9 +272,15 @@ impl Iris {
             data_dir.join("panels"),
         );
         let cargo = Arc::new(Cargo::new(buffers.documents()));
+        let debugger = Debugger::new(
+            Arc::clone(&cargo),
+            Arc::clone(buffers.stops()),
+            Arc::clone(&settings),
+        );
         Self {
             parts: Arc::new(Parts {
                 cargo,
+                debugger,
                 editor,
                 wardrobe,
                 plugins,
@@ -388,6 +397,9 @@ impl Iris {
         servers.open_project(Some(&root));
         let has_cargo = root.join(crate::cargo::FILE).is_file();
         self.parts.cargo.open_project(has_cargo.then_some(&*root));
+        self.parts.debugger.open_project(Some(&root));
+        let stops = self.parts.shelf.stops_file(&root);
+        self.parts.buffers.stops().open_project(&root, Some(stops));
         let trusted = servers.is_trusted();
         if has_cargo && trusted {
             self.parts.cargo.look();
@@ -780,7 +792,14 @@ impl Iris {
     /// (from 1) of document `key`.
     #[allow(clippy::needless_pass_by_value)]
     fn hover_at(&self, key: String, line: i64, column: i64) -> String {
-        self.parts.buffers.hover(&key, line, column)
+        // In a program that is paused, what it is now says more.
+        let buffers = &self.parts.buffers;
+        let value = self.parts.debugger.is_paused().then(|| {
+            let of = buffers.expression(&key, line, column);
+            self.parts.debugger.value_of(&of)
+        });
+        let value = value.flatten();
+        value.unwrap_or_else(|| buffers.hover(&key, line, column))
     }
 
     /// Where the name at `line` and `column` (from 1) of document `key` is
@@ -920,6 +939,7 @@ impl Iris {
         let closed = self.parts.buffers.close_all(&root);
         // They end even when a file could not be written.
         self.parts.buffers.servers().open_project(None);
+        self.parts.debugger.open_project(None);
         self.parts.cargo.open_project(None);
         closed?;
         self.parts.settings.open_project(None);
@@ -960,29 +980,133 @@ impl Iris {
     #[byard(complete)]
     fn run_cargo(&self, ask: CargoAsk) -> Result<(), Failure> {
         self.trusted()?;
+        self.parts.debugger.stop();
         // What there is to build may be another since it was read.
         self.parts.cargo.look();
+        if ask.debug {
+            return self.parts.debugger.start(ask).map_err(Failure::cargo);
+        }
         self.parts.cargo.start(ask).map_err(Failure::cargo)
+    }
+
+    /// What is debugged of the open project, now and each time it changes: the
+    /// calls it is in and what they know, and where it stops.
+    fn debugging(&self) -> impl byard::Stream<Item = DebugNow> {
+        crate::debug::stream(Arc::downgrade(&self.parts.debugger))
+    }
+
+    /// Has the program that is debugged go on (`go`), over a call (`over`),
+    /// into it (`into`), out of the one it is in (`out`), stop where it is
+    /// (`pause`) or end (`end`).
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn debug_step(&self, what: String) -> Result<(), Failure> {
+        if what == "end" {
+            self.parts.debugger.stop();
+            return Ok(());
+        }
+        self.parts.debugger.step(&what).map_err(Failure::cargo)
+    }
+
+    /// Shows what the call `frame` knows, of those the program is in.
+    #[byard(complete)]
+    fn show_frame(&self, frame: i64) {
+        self.parts.debugger.show_frame(frame);
+    }
+
+    /// Shows the calls that `thread` is in.
+    #[byard(complete)]
+    fn show_thread(&self, thread: i64) {
+        self.parts.debugger.show_thread(thread);
+    }
+
+    /// Selects `line` of document `key`.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn select_line(&self, key: String, line: i64) {
+        self.parts.buffers.select_line(&key, line);
+    }
+
+    /// Opens or closes the value at `path`, of those the program knows.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn open_value(&self, path: String) {
+        self.parts.debugger.open(&path);
+    }
+
+    /// Shows what `expression` is each time the program stops, or with `on`
+    /// false no more.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn watch_value(&self, expression: String, on: bool) {
+        if on {
+            self.parts.debugger.watch(&expression);
+        } else {
+            self.parts.debugger.unwatch(&expression);
+        }
+    }
+
+    /// Changes where a program stops, at `line` of file `id` of the project at
+    /// `root`: `toggle` puts it or takes it away, `switch` turns it on or off,
+    /// and `when` has it stop only when `text` is so.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn change_stop(&self, root: String, id: String, line: i64, what: String, text: String) {
+        // One of a library has the whole path for its id.
+        let path = Path::new(&root).join(&id);
+        let path = path.canonicalize().unwrap_or(path);
+        self.parts
+            .buffers
+            .change_stops(&path, |stops| match &*what {
+                "switch" => stops.switch(&path, line),
+                "when" => stops.only_when(&path, line, &text),
+                _ => stops.toggle(&path, line),
+            });
+        self.parts.debugger.follow_stops(&path);
+    }
+
+    /// Has the programs of the project stop nowhere.
+    #[byard(complete)]
+    fn clear_stops(&self) {
+        for path in self.parts.buffers.stops().clear() {
+            self.parts.buffers.change_stops(&path, |_| {});
+            self.parts.debugger.follow_stops(&path);
+        }
     }
 
     /// Does what `cargo` was asked for last again.
     #[byard(complete)]
     fn run_again(&self) -> Result<(), Failure> {
         self.trusted()?;
+        if let Some(ask) = self.parts.cargo.last_debugged() {
+            return self.parts.debugger.start(ask).map_err(Failure::cargo);
+        }
+        self.parts.debugger.stop();
         self.parts.cargo.again().map_err(Failure::cargo)
     }
 
     /// Runs the mark `name` of document `key`: a `test`, the `tests` of a module
-    /// or its `main` program.
+    /// or its `main` program; with `debug`, in the debugger.
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
-    fn run_mark(&self, key: String, kind: String, name: String) -> Result<(), Failure> {
+    fn run_mark(
+        &self,
+        key: String,
+        kind: String,
+        name: String,
+        debug: bool,
+    ) -> Result<(), Failure> {
         self.trusted()?;
+        self.parts.debugger.stop();
         let cargo = &self.parts.cargo;
         let ask = cargo.ask_of(Path::new(&key), &kind, &name);
-        cargo
-            .start(ask.map_err(Failure::cargo)?)
-            .map_err(Failure::cargo)
+        let ask = ask.map_err(Failure::cargo)?;
+        let started = if debug {
+            self.parts.debugger.start(ask)
+        } else {
+            cargo.start(ask)
+        };
+        started.map_err(Failure::cargo)
     }
 
     /// What became of the tests of document `key` that were run last, by their
@@ -1000,6 +1124,7 @@ impl Iris {
     /// Ends what `cargo` does, and the program it runs.
     #[byard(complete)]
     fn stop_cargo(&self) {
+        self.parts.debugger.stop();
         self.parts.cargo.stop();
     }
 

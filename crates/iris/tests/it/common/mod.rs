@@ -49,6 +49,21 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Builds one of the programs beside this file, which take the place of one
+/// that a computer may not have.
+pub fn built(name: &str) -> PathBuf {
+    let program = scratch(name).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/common");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let built = std::process::Command::new(rustc)
+        .args(["--edition", "2024", "-o"])
+        .args([&program, &here.join(format!("{name}.rs"))])
+        .status()
+        .unwrap();
+    assert!(built.success(), "{name}");
+    program
+}
+
 /// A discovery directory of the test's own, made the way an app makes it:
 /// only its user may open it.
 pub fn run_dir(name: &str) -> PathBuf {

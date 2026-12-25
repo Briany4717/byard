@@ -302,6 +302,30 @@ build scripts and its macros, which can do whatever you can, so nothing of it ru
 - **On saving**, the project is checked with `cargo check`. `rust.check` in the settings makes that
   `clippy`, or nothing.
 
+### Looking inside a program
+
+Press beside a line, or `F9` on it, and the program **stops** there. `Alt+F5` debugs what Run runs;
+the menu of a test's mark, or **Debug it** beside one that failed, debugs that test. When it stops,
+the panel under the code has the calls it is in and what each of them knows:
+
+| Keys | What they do |
+| --- | --- |
+| `F10` | The next line, over the calls in it |
+| `F11` | Into the call. `Shift+F11` goes out of the one it is in |
+| `F5` | On, until the next stop |
+| `F6` | Pauses it where it is |
+| `Shift+F5` | Ends it |
+
+- A value is opened to see what is in it, and stays open from one step to the next. Hold the pointer
+  over a name in the code to see what it is now, and write an expression under the values to
+  **watch** it.
+- **Only when** something is so: write it beside the place in the panel's list, as `n == 3`.
+- A **panic** stops it too, at the line of yours that led to it.
+
+The debugger is one your computer has: Xcode's tools on macOS, `gdb` from its version 14 or
+`lldb-dap` on Linux, LLVM's `lldb-dap` on Windows. `debugger.path` in the settings names another.
+macOS asks for your password before it lets one program look inside another.
+
 What `rust-analyzer` can be told goes in your settings, with the names Zed gives it:
 
 ```json

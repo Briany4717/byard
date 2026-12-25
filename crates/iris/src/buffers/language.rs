@@ -157,6 +157,27 @@ impl Shared {
     }
 }
 
+/// The name of `line` that byte `at` is in, with what is before it that it is a
+/// part of.
+fn expression_in(line: &str, at: usize) -> &str {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let end = line[at..]
+        .find(|c| !is_name(c))
+        .map_or(line.len(), |n| at + n);
+    let before = line[..at].trim_end_matches(|c| is_name(c) || c == '.');
+    let found = line[before.len()..end].trim_start_matches('.');
+    // A number, or a range's two points, is no name.
+    let is_one = found
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_');
+    if is_one && !found.contains("..") {
+        found
+    } else {
+        ""
+    }
+}
+
 /// The path of `location`, as the roots and the open files are named, which on
 /// Windows is not how a URI names them.
 fn path_in(location: &Location) -> Option<PathBuf> {
@@ -335,6 +356,27 @@ impl Buffers {
             .and_then(|v| serde_json::from_value::<Option<lsp_types::Hover>>(v).ok()?)
             .map(|h| hover_text(h.contents))
             .unwrap_or_default()
+    }
+
+    /// What a debugger is asked for at `line` and `column` (from 1) of document
+    /// `key`: the name there with what it is a part of, `self.deck.cards`, or
+    /// the empty text.
+    #[must_use]
+    pub fn expression(&self, key: &str, line: i64, column: i64) -> String {
+        let Some(doc) = self.shared.docs.get(key) else {
+            return String::new();
+        };
+        let line = usize::try_from(line - 1).unwrap_or(0);
+        doc.read(|b| {
+            if line >= b.text().len_lines() {
+                return String::new();
+            }
+            expression_in(
+                b.text().line(line),
+                offset_at(b.text().line(line), 1, column),
+            )
+            .to_owned()
+        })
     }
 
     /// Where the name at `line` and `column` (from 1, in characters) of
@@ -844,6 +886,18 @@ pub(super) fn offset_at(text: &str, line: i64, column: i64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_expression_under_the_pointer_has_what_it_is_part_of() {
+        let line = "    let n = self.deck.cards + 0..len;";
+        let at = |piece: &str| expression_in(line, line.find(piece).unwrap() + 1);
+        assert_eq!(at("cards"), "self.deck.cards");
+        assert_eq!(at("deck"), "self.deck");
+        assert_eq!(at("n ="), "n");
+        assert_eq!(at("= self"), "");
+        assert_eq!(at("0.."), "");
+        assert_eq!(expression_in(line, line.len()), "");
+    }
 
     #[test]
     fn the_word_before_the_caret_is_its_identifier() {

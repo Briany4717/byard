@@ -63,8 +63,8 @@ App::new(dir).share(Arc::clone(&documents));
 The element draws the document named by `document:` and edits it as the user types.
 The Rust half reads `documents.get(key)?.snapshot()` to save, and changes it with
 `update`, which wakes the frame. The view hears `change`, `caret`, `scroll`,
-`hover_at`, `navigate` (Ctrl/Cmd+click) and `text_input`; with `completing: true` the
-keys a completion list needs (arrows, page keys, Enter, Tab, Escape) go to its own
+`hover_at`, `navigate` (Ctrl/Cmd+click), `gutter_tap` (a press beside a line, which no
+longer selects it then) and `text_input`; with `completing: true` the keys a completion list needs (arrows, page keys, Enter, Tab, Escape) go to its own
 `key_down` instead of moving the caret.
 
 The element exists only in builds with the `code-editor` feature of `byard`; without
@@ -106,6 +106,9 @@ nothing, so an app that does not edit code pays nothing in size.
 - Marks (`Mark { start, end, severity, message }`), given for a version and mapped the
   same way, are drawn as squiggles, and the one under the pointer is told by
   `hover_at`.
+- Pins (`Pin { id, line }`) fix something of the app's to a line, as a debugger's
+  breakpoint is. They are not drawn: the app asks where they are by now (`pins`) and
+  puts what it likes there. A pin goes when its line is deleted.
 
 ### §2 Documents
 

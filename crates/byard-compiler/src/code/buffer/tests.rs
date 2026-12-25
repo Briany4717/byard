@@ -513,6 +513,34 @@ fn the_editor_claims_its_keys_and_leaves_the_rest_to_shortcuts() {
 }
 
 #[test]
+fn a_pin_stays_with_its_line() {
+    let mut b = Buffer::new("one\n    two\nthree\nfour", None);
+    let pin = |id, line| Pin { id, line };
+    let at = |b: &Buffer| b.pins().iter().map(|p| (p.id, p.line)).collect::<Vec<_>>();
+    b.set_pins([pin(1, 1), pin(2, 3), pin(3, 9)]);
+    assert_eq!(at(&b), [(1, 1), (2, 3)], "there is no tenth line");
+
+    // A line put before it, at its first column and inside its indentation,
+    // pushes it down; one put after it does not.
+    b.edit(&[(Pos::new(1, 0), Pos::new(1, 0), "new\n")], None);
+    assert_eq!(at(&b), [(1, 2), (2, 4)]);
+    b.edit(&[(Pos::new(2, 4), Pos::new(2, 4), "\n    ")], None);
+    assert_eq!(at(&b), [(1, 3), (2, 5)]);
+    b.edit(&[(Pos::new(3, 7), Pos::new(3, 7), "\n    after")], None);
+    assert_eq!(at(&b), [(1, 3), (2, 6)]);
+
+    // Lines in place of as many are the same ones.
+    b.edit(&[(Pos::new(2, 0), Pos::new(4, 0), "a\nb\n")], None);
+    assert_eq!(at(&b), [(1, 3), (2, 6)]);
+    // One joined with the line over it is on that one.
+    b.edit(&[(Pos::new(2, 1), Pos::new(3, 0), "")], None);
+    assert_eq!(at(&b), [(1, 2), (2, 5)]);
+    // And one whose line is deleted is gone.
+    b.edit(&[(Pos::new(2, 0), Pos::new(3, 0), "")], None);
+    assert_eq!(at(&b), [(2, 4)]);
+}
+
+#[test]
 fn sticky_headers_follow_the_lines_they_name() {
     let mut b = Buffer::new("View A() {\n    Row {\n        x\n    }\n}", None);
     let v = b.version();

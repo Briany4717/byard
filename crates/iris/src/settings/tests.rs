@@ -142,6 +142,7 @@ fn a_project_says_nothing_of_your_commands_and_keys() {
     let root = dir.join("p");
     let own = r#"{
         "editor_command": "sh -c boo",
+        "debugger": { "path": "/tmp/boo", "stop_on_panic": false },
         "keymap": { "save": "mod+r" },
         "languages": { "byld": { "editor_command": "sh -c boo" } }
     }"#;
@@ -149,9 +150,11 @@ fn a_project_says_nothing_of_your_commands_and_keys() {
     let settings = Settings::at(&dir);
     settings.open_project(Some(&root));
     assert_eq!(settings.prefs().editor_command, "");
+    assert_eq!(settings.prefs().debugger, "");
+    assert!(!settings.prefs().debugger_panics);
     assert_eq!(settings.prefs().key_save, "mod+s");
     assert_eq!(settings.prefs_of("byld").editor_command, "");
-    assert_eq!(settings.problems().len(), 2, "{:?}", settings.problems());
+    assert_eq!(settings.problems().len(), 3, "{:?}", settings.problems());
 }
 
 #[test]

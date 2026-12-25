@@ -120,7 +120,6 @@ the project's folder is attached to, as one from `byard dev` is. That needs
 
 ## Unresolved questions
 
-- A debugger, over the protocol the others use for it. It needs the editor to
-  say where its gutter is pressed, and is a proposal of its own.
+- A debugger, over the protocol the others use for it: RFC-0090.
 - Servers for other languages, which a plugin could name. What is here has a
   place for them.

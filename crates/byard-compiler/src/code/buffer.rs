@@ -281,6 +281,43 @@ struct LineMeta {
     sticky: Option<Box<[u32]>>,
 }
 
+/// A line that something beside the text is fixed to, such as a place where a
+/// program stops. It goes where the line goes as the text is edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin {
+    /// What tells it from the others, for who put it.
+    pub id: u32,
+    /// Its line, from 0.
+    pub line: usize,
+}
+
+impl Pin {
+    /// Moves it with the change `c`, which `takes_first` when it reaches the
+    /// first letter of the line it starts on. Says whether its line is there
+    /// still.
+    fn follow(&mut self, c: &Change, takes_first: bool) -> bool {
+        let (from, was, is) = (c.start.line, c.old_end.line, c.new_end.line);
+        // Lines put in place of as many are those lines, changed.
+        if was == is || self.line < from {
+            return true;
+        }
+        if self.line == from {
+            if takes_first && was > from {
+                return false;
+            }
+            if takes_first {
+                self.line = is;
+            }
+            return true;
+        }
+        if self.line < was {
+            return false;
+        }
+        self.line = self.line - was + is;
+        true
+    }
+}
+
 /// The places of a snippet that is being filled in.
 #[derive(Clone, Debug)]
 struct Filling {
@@ -344,6 +381,8 @@ pub struct Buffer {
     lexed_to: usize,
     log: VecDeque<Logged>,
     marks: Vec<Mark>,
+    /// The lines something beside the text is fixed to.
+    pins: Vec<Pin>,
     /// Whether the caret should be scrolled into view at the next paint.
     reveal: bool,
     /// Whether it should be in the middle of it then.
@@ -404,6 +443,7 @@ impl Buffer {
             lexed_to: 0,
             log: VecDeque::new(),
             marks: Vec::new(),
+            pins: Vec::new(),
             reveal: false,
             middle: false,
             scroll: (0.0, 0.0),
@@ -811,6 +851,22 @@ impl Buffer {
         true
     }
 
+    /// Fixes `pins` to their lines, in place of those that were. The ones past
+    /// the end of the text are left out.
+    pub fn set_pins(&mut self, pins: impl IntoIterator<Item = Pin>) {
+        let lines = self.text.len_lines();
+        self.pins.clear();
+        self.pins
+            .extend(pins.into_iter().filter(|p| p.line < lines));
+    }
+
+    /// The pins, each on the line it is on by now. One goes when its line is
+    /// deleted, and the first of two that end on one line stays.
+    #[must_use]
+    pub fn pins(&self) -> &[Pin] {
+        &self.pins
+    }
+
     /// The marks that cover line `line`.
     pub fn marks_on(&self, line: usize) -> impl Iterator<Item = &Mark> {
         self.marks
@@ -901,6 +957,10 @@ impl Buffer {
         for m in &mut self.marks {
             m.start = c.map(m.start);
             m.end = c.map(m.end);
+        }
+        if c.new_end.line != c.old_end.line {
+            self.pins.retain_mut(|p| p.follow(&c, moves_first));
+            self.pins.dedup_by_key(|p| p.line);
         }
         for (a, z) in &mut self.found {
             *a = c.map(*a);

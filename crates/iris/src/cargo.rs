@@ -74,13 +74,19 @@ pub struct CargoAsk {
     pub release: bool,
     /// What the program is given, for `run`.
     pub words: Vec<String>,
+    /// Whether it is only built, for the debugger to run it.
+    pub debug: bool,
 }
 
 impl CargoAsk {
     /// The words `cargo` is given.
     #[must_use]
     pub fn argv(&self) -> Vec<String> {
-        let mut argv = vec![self.command.as_str().to_owned()];
+        let command = match &*self.command {
+            "run" if self.debug => "build",
+            command => command,
+        };
+        let mut argv = vec![command.to_owned()];
         let mut add = |words: &[&str]| argv.extend(words.iter().map(|w| (*w).to_owned()));
         let compiles = matches!(
             &*self.command,
@@ -107,6 +113,8 @@ impl CargoAsk {
             add(&["--message-format", "json"]);
         }
         match &*self.command {
+            "test" if self.debug => add(&["--no-run"]),
+            "run" if self.debug => {}
             "test" => {
                 // What fails first does not hide what else does.
                 add(&["--no-fail-fast"]);
@@ -125,6 +133,34 @@ impl CargoAsk {
             _ => {}
         }
         argv
+    }
+
+    /// What the program is given when the debugger runs it.
+    #[must_use]
+    pub fn program_words(&self) -> Vec<String> {
+        if self.command != "test" {
+            return Vec::clone(&self.words);
+        }
+        let mut words = Vec::new();
+        if !self.filter.is_empty() {
+            words.push(self.filter.as_str().to_owned());
+        }
+        if self.exact {
+            words.push("--exact".to_owned());
+        }
+        // One after another, so a step does not jump from one to the next, and
+        // what they write is seen as they do.
+        words.extend(["--test-threads=1", "--nocapture"].map(ToOwned::to_owned));
+        words
+    }
+
+    /// What it runs, as a person calls it.
+    #[must_use]
+    pub fn names(&self) -> String {
+        let of = [&self.filter, &self.target, &self.package];
+        let name = of.into_iter().find(|n| !n.is_empty());
+        let name = name.map_or("the project", |n| n.trim_end_matches("::"));
+        name.to_owned()
     }
 
     /// The command as a person would write it, which is what is shown of it.
@@ -198,6 +234,9 @@ impl CargoNow {
         matches!(&*self.state, "building" | "running")
     }
 }
+
+/// Who is told of the program that was built, or why it was not.
+pub(crate) type Then = Box<dyn FnOnce(Result<PathBuf, String>) + Send>;
 
 #[derive(Default)]
 struct Held {
@@ -424,6 +463,32 @@ impl Cargo {
     ///
     /// Why it could not be started.
     pub fn start(self: &Arc<Self>, ask: CargoAsk) -> Result<(), String> {
+        self.begin(ask, None)
+    }
+
+    /// [`start`](Self::start)s `ask`, and gives `then` the program it built.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be started, which `then` is not told.
+    pub(crate) fn start_then(self: &Arc<Self>, ask: CargoAsk, then: Then) -> Result<(), String> {
+        self.begin(ask, Some(then))
+    }
+
+    /// What was asked for last, when it was to be debugged.
+    #[must_use]
+    pub fn last_debugged(&self) -> Option<CargoAsk> {
+        let held = self.held();
+        let asked = held.asked.as_ref().filter(|ask| ask.debug)?;
+        Some(CargoAsk::clone(asked))
+    }
+
+    /// Adds `text` to the output, which a program the debugger runs wrote.
+    pub(crate) fn add_output(&self, text: &str) {
+        self.output.add(&output::plain(text));
+    }
+
+    fn begin(self: &Arc<Self>, ask: CargoAsk, then: Option<Then>) -> Result<(), String> {
         let cargo = crate::programs::find("cargo")
             .ok_or("`cargo` is not installed: rustup.rs says how to get Rust")?;
         self.stop();
@@ -450,7 +515,7 @@ impl Cargo {
         };
         self.output.begin(&shown);
         let began = Instant::now();
-        let running = run::start(self, turn, &cargo, &argv, &root, began);
+        let running = run::start(self, turn, &cargo, &argv, &root, (began, then));
         match running {
             Ok(running) => {
                 let mut held = self.held();

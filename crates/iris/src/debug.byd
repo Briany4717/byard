@@ -1,0 +1,450 @@
+// Looking inside a Rust program while it is stopped: the calls it is in, what
+// each of them knows, what is watched, and the lines where it stops.
+
+type ThreadRow = { id: Int, name: Str }
+// A call. `file` is "" for one whose code is not here, and `ours` says whether
+// it is of the project.
+type FrameRow = { id: Int, name: Str, file: Str, line: Int, ours: Bool }
+// Something the program knows, or with `watched` an expression that was asked
+// for. `path` tells it from the others.
+type ValueRow = {
+    path: Str,
+    name: Str,
+    value: Str,
+    kind: Str,
+    depth: Int,
+    opens: Bool,
+    open: Bool,
+    watched: Bool,
+}
+// A line where a program stops: when it is `on`, and when `when` is so.
+// `lost` is one the program that runs does not have.
+type StopAt = { id: Str, line: Int, on: Bool, only: Str, lost: Bool }
+// What is debugged. `state` is "off", "building", "starting", "running" or
+// "paused", and `pauses` how many times it was.
+type DebugNow = {
+    state: Str,
+    why: Str,
+    program: Str,
+    pauses: Int,
+    threads: List<ThreadRow>,
+    thread: Int,
+    frames: List<FrameRow>,
+    frame: Int,
+    values: List<ValueRow>,
+    stops: List<StopAt>,
+}
+
+let noDebug: DebugNow = {
+    state: "off",
+    why: "",
+    program: "",
+    pauses: 0,
+    threads: [],
+    thread: 0,
+    frames: [],
+    frame: 0,
+    values: [],
+    stops: [],
+}
+
+fn isDebugging(now: DebugNow) -> Bool => now.state != "off" && now.state != ""
+fn isPaused(now: DebugNow) -> Bool => now.state == "paused"
+
+// The call that is shown.
+fn frameOf(now: DebugNow) -> FrameRow? => now.frames.filter(f => f.id == now.frame).first()
+
+// What is said of it in a line.
+fn debugSaid(now: DebugNow) -> Str => match now.state {
+    "building" => "{now.program}: building"
+    "starting" => "{now.program}: starting"
+    "running" => now.why == "" ? "{now.program}: running" : now.why
+    "paused" => "{now.program}: {now.why.toLower()}"
+    else => now.program == "" ? "" : "{now.program}: {now.why.toLower()}"
+}
+
+// Goes on, over, into and out of a call, or pauses.
+View DebugButtons() {
+    inject Desk as desk
+    inject Do as act
+
+    let now = desk.debug
+    let paused = isPaused(now)
+
+    when isDebugging(now) {
+        Row #[gap: 2, align: center, shrink: 0] {
+            when paused {
+                IconButton(name: "play", label: "Go on", on_tap: { act.debugStep("go") })
+                IconButton(name: "step-over", label: "Step over the call", on_tap: {
+                    act.debugStep("over")
+                })
+                IconButton(name: "step-into", label: "Step into the call", on_tap: {
+                    act.debugStep("into")
+                })
+                IconButton(name: "step-out", label: "Step out of this one", on_tap: {
+                    act.debugStep("out")
+                })
+            } else {
+                IconButton(
+                    name: "pause",
+                    label: "Pause it",
+                    enabled: now.state == "running",
+                    on_tap: { act.debugStep("pause") },
+                )
+            }
+            IconButton(name: "stop", label: "Stop {now.program}", on_tap: { act.debugStep("end") })
+        }
+    } else {
+        IconButton(name: "bug", label: "Debug", on_tap: { act.debug() })
+    }
+}
+
+// The calls and what they know while it is paused, and else the lines where it
+// stops.
+View DebugPane() {
+    inject Desk as desk
+
+    Column #[a11y_role: group, a11y_label: "Debug"] {
+        FootHead(says: debugSaid(desk.debug)) { DebugButtons() }
+        when isPaused(desk.debug) || desk.debug.frames.len > 0 {
+            Row #[grow: 1, basis: 0, align_self: stretch] {
+                Calls() #[grow: 2, basis: 0, align_self: stretch]
+                Hair()
+                Values() #[grow: 3, basis: 0, align_self: stretch]
+            }
+        } else {
+            Row #[grow: 1, basis: 0, align_self: stretch] {
+                Stops() #[grow: 3, basis: 0, align_self: stretch]
+                Hair()
+                Values() #[grow: 2, basis: 0, align_self: stretch]
+            }
+        }
+    }
+}
+
+View Hair() {
+    inject Theme as t
+
+    Box #[width: 1, align_self: stretch, bg: t.line] {}
+}
+
+// The calls the thread is in, the innermost first. Those of a library are
+// paler, and one with no code here goes nowhere.
+View Calls() {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+
+    let now = desk.debug
+
+    ScrollView #[windowed: true, row_height: 30, a11y_label: "The calls"] {
+        Column #[pb: 8] {
+            when now.threads.len > 1 {
+                for x in now.threads key x.id {
+                    Row #[
+                        a11y_role: button,
+                        a11y_label: "Thread {x.name}",
+                        a11y_selected: x.id == now.thread,
+                        height: 30,
+                        p: (horizontal: 10),
+                        mx: 6,
+                        gap: 8,
+                        radius: 10,
+                        align: center,
+                        bg: t.over.alpha(0.0),
+                        cursor: pointer,
+                        tap => iris.showThread(x.id),
+                    ] {
+                        on hover { bg: t.over.alpha(0.12) }
+                        VectorIcon(icon(x.id == now.thread ? "chevron-down" : "chevron-right")) #[
+                            size: 14,
+                            color: t.ink3,
+                            a11y_hidden: true,
+                        ]
+                        Text(x.name == "" ? "Thread {x.id}" : x.name) #[
+                            typo: t.uiStrong,
+                            color: t.ink2,
+                            grow: 1,
+                            shrink: 1,
+                            basis: 0,
+                            max_lines: 1,
+                            overflow: ellipsis,
+                        ]
+                    }
+                }
+            }
+            for f in now.frames key f.id {
+                Row #[
+                    a11y_role: button,
+                    a11y_label: f.file == ""
+                        ? f.name
+                        : "{f.name}, {baseName(f.file)} line {f.line}",
+                    a11y_selected: f.id == now.frame,
+                    height: 30,
+                    p: (horizontal: 10),
+                    mx: 6,
+                    gap: 10,
+                    radius: 10,
+                    align: center,
+                    bg: f.id == now.frame ? t.tone : t.over.alpha(0.0),
+                    cursor: pointer,
+                    tap => {
+                        iris.showFrame(f.id)
+                        if f.file != "" { act.openAt(f.file, f.line, 1) }
+                    },
+                ] {
+                    on hover { bg: f.id == now.frame ? t.tone : t.over.alpha(0.12) }
+                    Text(f.name) #[
+                        typo: t.codeSmall,
+                        color: f.ours ? t.ink : t.ink3,
+                        grow: 1,
+                        shrink: 1,
+                        basis: 0,
+                        max_lines: 1,
+                        overflow: ellipsis,
+                    ]
+                    when f.file != "" {
+                        Text("{baseName(f.file)}:{f.line}") #[
+                            typo: t.note,
+                            color: t.ink3,
+                            wrap: false,
+                        ]
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What the call that is shown knows, and what is watched, which is asked for
+// under it.
+View Values() {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+
+    let now = desk.debug
+    var asked = ""
+
+    Column {
+        ScrollView #[
+            grow: 1,
+            basis: 0,
+            windowed: true,
+            row_height: 28,
+            a11y_label: "What it knows",
+        ] {
+            Column {
+                for v in now.values key v.path {
+                    ValueLine(value: v)
+                }
+                when now.values.len == 0 {
+                    Text(
+                        isPaused(now)
+                            ? "It knows nothing here."
+                            : "What the program knows is shown when it stops.",
+                    ) #[typo: t.ui, color: t.ink2, p: (horizontal: 16, vertical: 4)]
+                }
+            }
+        }
+        Row #[p: (horizontal: 12, bottom: 8), shrink: 0] {
+            FieldBox(height: 32) #[grow: 1] {
+                TextField #[
+                    bind: asked,
+                    grow: 1,
+                    height: 30,
+                    p: 0,
+                    indicator: none,
+                    typo: t.ui,
+                    color: t.ink,
+                    placeholder: "Watch an expression",
+                    placeholder_color: t.ink3,
+                    a11y_label: "Watch an expression",
+                    submit => {
+                        iris.watchValue(asked, true)
+                        asked = ""
+                    },
+                ]
+            }
+        }
+    }
+}
+
+View ValueLine(value: ValueRow) {
+    inject Theme as t
+    inject Iris as iris
+
+    Row #[
+        a11y_role: value.opens ? button : group,
+        a11y_label: "{value.name}: {value.value == "" ? value.kind : value.value}",
+        a11y_expanded: value.open,
+        height: 28,
+        p: (left: 8 + 16 * value.depth, right: 4),
+        mx: 6,
+        gap: 6,
+        radius: 9,
+        align: center,
+        bg: t.over.alpha(0.0),
+        cursor: value.opens ? pointer : default,
+        tap => {
+            if value.opens { iris.openValue(value.path) }
+        },
+    ] as line {
+        on hover { bg: t.over.alpha(0.12) }
+        Box #[width: 14, height: 14, shrink: 0] {
+            when value.opens {
+                VectorIcon(icon(value.open ? "chevron-down" : "chevron-right")) #[
+                    size: 14,
+                    color: t.ink3,
+                    a11y_hidden: true,
+                ]
+            }
+        }
+        Text(value.name) #[
+            typo: t.codeSmall,
+            color: value.watched ? t.link : t.ink,
+            mr: 4,
+            shrink: 0,
+            wrap: false,
+        ]
+        Text(value.value) #[
+            typo: t.codeSmall,
+            color: t.read,
+            grow: 1,
+            shrink: 1,
+            basis: 0,
+            max_lines: 1,
+            overflow: ellipsis,
+        ]
+        Text(value.kind) #[
+            typo: t.note,
+            color: t.ink3,
+            shrink: 1,
+            max_width: 180,
+            max_lines: 1,
+            overflow: ellipsis,
+        ]
+        when value.watched {
+            IconButton(
+                name: "close",
+                label: "Watch {value.name} no more",
+                size: 24,
+                glyph: 14,
+                on_tap: {
+                    iris.watchValue(value.name, false)
+                },
+            )
+        }
+    }
+}
+
+// The lines where a program stops, in every file.
+View Stops() {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+
+    let stops = desk.debug.stops
+
+    ScrollView #[windowed: true, row_height: 34, a11y_label: "Where it stops"] {
+        Column #[pb: 8] {
+            when stops.len == 0 {
+                Text("Press beside a line of a Rust file, or {desk.keys[desk.prefs.keyStopHere] ?? "F9"} on it, and the program stops there.")
+                    #[typo: t.ui, color: t.ink2, p: (horizontal: 16, vertical: 4)]
+            }
+            for s in stops key "{s.id}:{s.line}" {
+                StopLine(stop: s)
+            }
+            when stops.len > 1 {
+                Row #[p: (horizontal: 12, vertical: 4)] {
+                    Action(label: "Take them all away", height: 28, on_tap: { iris.clearStops() })
+                }
+            }
+        }
+    }
+}
+
+// One of them: whether it is on, where it is, and what has to be so.
+View StopLine(stop: StopAt) {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+
+    var only = stop.only
+    on change(stop.only) => only = stop.only
+
+    Row #[height: 34, p: (left: 10, right: 6), mx: 6, gap: 8, align: center] {
+        Box #[
+            a11y_role: checkbox,
+            a11y_label: "Stop at {baseName(stop.id)} line {stop.line}",
+            a11y_checked: stop.on,
+            width: 24,
+            height: 24,
+            align: center,
+            justify: center,
+            shrink: 0,
+            cursor: pointer,
+            tap => iris.changeStop(desk.root, stop.id, stop.line, "switch", ""),
+        ] {
+            StopDot(stop: stop)
+        }
+        Text("{baseName(stop.id)}:{stop.line}") #[
+            a11y_role: button,
+            typo: t.ui,
+            color: stop.on ? t.ink : t.ink3,
+            wrap: false,
+            shrink: 0,
+            cursor: pointer,
+            tap => act.openAt(stop.id, stop.line, 1),
+        ]
+        FieldBox(height: 28) #[grow: 1, shrink: 1, basis: 0] {
+            TextField #[
+                bind: only,
+                grow: 1,
+                height: 26,
+                p: 0,
+                indicator: none,
+                typo: t.codeSmall,
+                color: t.ink,
+                placeholder: "Always, or only when",
+                placeholder_color: t.ink3,
+                a11y_label: "Only when, at {baseName(stop.id)} line {stop.line}",
+                submit => iris.changeStop(desk.root, stop.id, stop.line, "when", only),
+            ]
+        }
+        IconButton(
+            name: "close",
+            label: "Do not stop at line {stop.line}",
+            size: 28,
+            glyph: 14,
+            on_tap: {
+                iris.changeStop(desk.root, stop.id, stop.line, "toggle", "")
+            },
+        )
+    }
+}
+
+// The mark of one: full, with a hole when something has to be so, and only its
+// edge when it is off or the program does not have it.
+View StopDot(stop: StopAt) {
+    inject Theme as t
+
+    let there = stop.on && !stop.lost
+    Box #[
+        width: 11,
+        height: 11,
+        radius: 5.5,
+        align: center,
+        justify: center,
+        bg: t.bad.alpha(there ? 1.0 : 0.0),
+        border: stop.on ? t.bad : t.ink3,
+        border_width: 1.5,
+        a11y_hidden: true,
+    ] {
+        when stop.only != "" && there {
+            Box #[width: 4, height: 4, radius: 2, bg: t.sheet] {}
+        }
+    }
+}

@@ -34,6 +34,8 @@ type CargoAsk = {
     exact: Bool,
     release: Bool,
     words: List<Str>,
+    // Whether it is only built, for the debugger to run it.
+    debug: Bool,
 }
 // Something of a file that can be run: a "test", the "tests" of a module or
 // the "main" program.
@@ -79,6 +81,7 @@ let noAsk: CargoAsk = {
     exact: false,
     release: false,
     words: [],
+    debug: false,
 }
 let noMark: RunMark = { line: 0, kind: "", name: "" }
 
@@ -92,10 +95,11 @@ fn asking(command: Str) -> CargoAsk => {
     exact: false,
     release: false,
     words: [],
+    debug: false,
 }
 
-// What runs `target`.
-fn runOf(target: Target, release: Bool) -> CargoAsk => {
+// What runs `target`, or with `debug` lets it be looked into.
+fn runOf(target: Target, release: Bool, debug: Bool) -> CargoAsk => {
     command: "run",
     package: target.package,
     kind: target.kind,
@@ -104,6 +108,7 @@ fn runOf(target: Target, release: Bool) -> CargoAsk => {
     exact: false,
     release: release,
     words: [],
+    debug: debug,
 }
 
 fn isGoing(cargo: CargoNow) -> Bool => cargo.state == "building" || cargo.state == "running"
@@ -146,6 +151,8 @@ View Foot() {
     ZStack {
         when desk.bottom == "output" && desk.cargo {
             OutputPane() #[grow: 1, align_self: stretch]
+        } else when desk.bottom == "debug" && desk.cargo {
+            DebugPane() #[grow: 1, align_self: stretch]
         } else when desk.bottom == "tests" && desk.cargo {
             TestsPane() #[grow: 1, align_self: stretch]
         } else when desk.bottom == "uses" && desk.uses.name != "" {
@@ -163,9 +170,15 @@ View FootHead(says: Str = "", closes: Str = "Close the panel", content) {
     inject Desk as desk
     inject Do as act
 
-    let shows = ["problems"] + (desk.cargo ? ["output", "tests"] : [])
+    let shows = ["problems"] + (desk.cargo ? ["output", "tests", "debug"] : [])
         + (desk.uses.name != "" ? ["uses"] : [])
-    let names = ["problems": "Problems", "output": "Output", "tests": "Tests", "uses": "Uses"]
+    let names = [
+        "problems": "Problems",
+        "output": "Output",
+        "tests": "Tests",
+        "debug": "Debug",
+        "uses": "Uses",
+    ]
     let picked = shows.indexOf(desk.bottom).max(0)
 
     Row #[
@@ -213,7 +226,7 @@ View CargoButtons() {
 
     let cargo = desk.rust.cargo
 
-    when isGoing(cargo) {
+    when isGoing(cargo) || isDebugging(desk.debug) {
         IconButton(name: "stop", label: "Stop {cargo.shown}", on_tap: { act.stopCargo() })
     } else when cargo.shown != "" {
         IconButton(name: "refresh", label: "Run {cargo.shown} again", on_tap: { act.again() })
@@ -364,14 +377,27 @@ View TestsPane() {
                 }
             }
             when shown != none {
-                Box #[width: 1, align_self: stretch, bg: t.line] {}
-                ScrollView #[grow: 1, basis: 0, align_self: stretch] {
-                    Text(shown?.said ?? "") #[
-                        typo: t.codeSmall,
-                        color: t.read,
-                        p: (horizontal: 16, vertical: 6),
-                        a11y_label: "What {shown?.name ?? ""} said",
-                    ]
+                Hair()
+                Column #[grow: 1, basis: 0, align_self: stretch] {
+                    ScrollView #[grow: 1, basis: 0] {
+                        Text(shown?.said ?? "") #[
+                            typo: t.codeSmall,
+                            color: t.read,
+                            p: (horizontal: 16, vertical: 6),
+                            a11y_label: "What {shown?.name ?? ""} said",
+                        ]
+                    }
+                    when !isGoing(cargo) {
+                        Row #[p: (horizontal: 12, bottom: 8), shrink: 0] {
+                            Action(
+                                label: "Debug it",
+                                name: "bug",
+                                height: 28,
+                                says: "Debug {shown?.name ?? ""}",
+                                on_tap: { act.debugTest(shown?.name ?? "") },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -569,6 +595,12 @@ View RustMenu(on_close: Fn() = {}) {
                     }
                 }
             }
+            MenuRow(
+                label: "Debug {(first ?? programs[0])?.name ?? ""}",
+                name: "bug",
+                hint: desk.keys[desk.prefs.keyDebug] ?? "",
+                on_tap: { on_close() act.debug() },
+            )
             MenuRow(
                 label: "Built as it is given to people",
                 name: "pulse",

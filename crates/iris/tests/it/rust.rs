@@ -3,14 +3,13 @@
 //! (`common/speaker.rs`); the last test is with `rust-analyzer` itself.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use iris::lsp::trust::Trust;
 
 use crate::code_editor::{click_on, open_in, type_keys};
-use crate::common::{Glow, scratch};
+use crate::common::{Glow, built, scratch};
 
 const WAIT: Duration = Duration::from_secs(20);
 /// How long `cargo` may take to build a package of two small files.
@@ -25,20 +24,7 @@ const LIB: &str = "//! Cards.\npub fn card() {}\n\n#[cfg(test)]\nmod tests {\n  
 /// The server of the tests, built once.
 fn speaker() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let folder = scratch("speaker");
-        std::fs::create_dir_all(&folder).unwrap();
-        let program = folder.join(format!("speaker{}", std::env::consts::EXE_SUFFIX));
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/common/speaker.rs");
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let built = Command::new(rustc)
-            .args(["--edition", "2024", "-o"])
-            .args([&program, &source])
-            .status()
-            .unwrap();
-        assert!(built.success());
-        program
-    })
+    BUILT.get_or_init(|| built("speaker"))
 }
 
 /// A package of a program and a library, `app`.

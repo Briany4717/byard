@@ -79,6 +79,7 @@ const OWN_EVENTS: &[&str] = &[
     "scroll",
     "hover_at",
     "navigate",
+    "gutter_tap",
     "zoom",
     "text_input",
     "key_down",
@@ -559,7 +560,12 @@ impl CodeHandle {
         })
     }
 
-    fn pointer_down(self: Rc<Self>, mut navigate: Vec<Action>, mut user: Vec<Action>) -> Action {
+    fn pointer_down(
+        self: Rc<Self>,
+        mut navigate: Vec<Action>,
+        mut gutter: Vec<Action>,
+        mut user: Vec<Action>,
+    ) -> Action {
         Box::new(move |ctx, payload| {
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
             let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
@@ -609,6 +615,15 @@ impl CodeHandle {
             }
             let in_gutter = x < geom.text_x - TEXT_GAP / 2.0;
             let pos = self.doc.read(|b| self.place_at(b, scroll, (x, y)));
+            // The app does something with a press beside a line, which with
+            // Shift held still selects.
+            if in_gutter && !mods.shift && !gutter.is_empty() {
+                let value = record(&[("line", int(pos.line + 1))]);
+                for action in gutter.iter_mut().chain(&mut user) {
+                    action(ctx, Some(&value));
+                }
+                return;
+            }
             let clicks = {
                 let mut state = self.state.borrow_mut();
                 let view = state.views.entry(Arc::clone(&self.key)).or_default();
@@ -1217,6 +1232,7 @@ impl Interpreter {
         let typed = self.field_actions(attrs, bounds, &["text_input"]);
         let keys = self.field_actions(attrs, bounds, &["key_down"]);
         let navigate = self.field_actions(attrs, bounds, &["navigate"]);
+        let gutter = self.field_actions(attrs, bounds, &["gutter_tap"]);
         let downs = self.field_actions(attrs, bounds, &["pointer_down"]);
         let ups = self.field_actions(attrs, bounds, &["pointer_up"]);
         let hover = self.field_actions(attrs, bounds, &["hover_at"]);
@@ -1235,7 +1251,7 @@ impl Interpreter {
             (EventKind::TextInput, Rc::clone(&handle).text_input(typed)),
             (
                 EventKind::PointerDown,
-                Rc::clone(&handle).pointer_down(navigate, downs),
+                Rc::clone(&handle).pointer_down(navigate, gutter, downs),
             ),
             (EventKind::PointerDrag, Rc::clone(&handle).pointer_drag()),
             (EventKind::PointerUp, Rc::clone(&handle).pointer_up(ups)),

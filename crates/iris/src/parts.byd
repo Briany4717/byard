@@ -11,9 +11,9 @@ let withDrop = [
     "bell", "branch", "bug", "clock", "code", "delete", "design", "device", "duplicate", "edit",
     "element", "extract", "file-byd", "file-font", "file-image", "file-rust", "file-text",
     "file-toml", "file", "fit", "folder", "gear", "info", "live", "lock", "magnet", "match",
-    "matrix", "more-v", "more", "palette", "paste", "pick", "pin", "problems", "project",
-    "refresh", "run", "search", "sides", "split", "state", "stop", "structure", "unwrap", "view",
-    "warning", "when", "wrap", "zoom-in", "zoom-out",
+    "matrix", "more-v", "more", "palette", "paste", "pause", "pick", "pin", "problems", "project",
+    "refresh", "run", "search", "sides", "split", "state", "step-into", "step-out", "step-over",
+    "stop", "structure", "unwrap", "view", "warning", "when", "wrap", "zoom-in", "zoom-out",
 ]
 
 // The icon of a row of the tree, by its kind.

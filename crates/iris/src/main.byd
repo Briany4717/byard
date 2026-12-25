@@ -311,9 +311,12 @@ store Desk {
     trusting: Bool = false
     wanted: CargoAsk = noAsk
     wantedMark: RunMark = noMark
+    wantedDebug: Bool = false
     // The Rust half: its server, what `cargo` does and what there is to run.
     // Which program Run runs, and whether as it is given to people.
     rust: RustNow = noRust
+    // What is debugged of it, and where it stops.
+    debug: DebugNow = noDebug
     target: Str = ""
     release: Bool = false
     // Whether the app that was run is attached to when it shows up.
@@ -381,11 +384,17 @@ context Do {
     stop: Fn(Int) = none
     // Has `cargo` do something, the last thing again, or no more. A test, the
     // tests of a module or the program of the file in the editor is run by its
-    // mark.
+    // mark, and with true debugged.
     cargo: Fn(CargoAsk) = none
     again: Fn() = none
     stopCargo: Fn() = none
-    runMark: Fn(RunMark) = none
+    runMark: Fn(RunMark, Bool) = none
+    // Debugs the program that Run runs, or a test of those run last by its
+    // name; and has what is debugged "go" on, "over", "into" or "out" of a
+    // call, "pause" or "end".
+    debug: Fn() = none
+    debugTest: Fn(Str) = none
+    debugStep: Fn(Str) = none
     // Lets the project run what is its own.
     trust: Fn() = none
     // Opens the panel under the file on one of what it shows.
@@ -964,26 +973,29 @@ View Main() {
                 ok _ => {
                     desk.expecting = ask.command == "run"
                     showBottom(
-                        ask.command == "test"
-                            ? "tests"
-                            : (ask.command == "check" || ask.command == "clippy"
-                                    ? "problems"
-                                    : "output"),
+                        ask.debug
+                            ? "debug"
+                            : (ask.command == "test"
+                                    ? "tests"
+                                    : (ask.command == "check" || ask.command == "clippy"
+                                            ? "problems"
+                                            : "output")),
                     )
                 }
                 err e => { refused(e.kind, e.message) }
         }
     }
 
-    let runMark = (mark: RunMark) => {
+    let runMark = (mark: RunMark, debug: Bool) => {
         desk.wanted = noAsk
         desk.wantedMark = mark
+        desk.wantedDebug = debug
         iris.saveDocuments(desk.root)
             err e => { notify(e.message, "error") }
-        iris.runMark(desk.docKey, mark.kind, mark.name)
+        iris.runMark(desk.docKey, mark.kind, mark.name, debug)
             ok _ => {
                 desk.expecting = mark.kind == "main"
-                showBottom(mark.kind == "main" ? "output" : "tests")
+                showBottom(debug ? "debug" : (mark.kind == "main" ? "output" : "tests"))
             }
             err e => { refused(e.kind, e.message) }
     }
@@ -1003,7 +1015,7 @@ View Main() {
             ok _ => {
                 desk.trusted = true
                 if ask.command != "" { cargo(ask) }
-                if mark.kind != "" { runMark(mark) }
+                if mark.kind != "" { runMark(mark, desk.wantedDebug) }
             }
             err e => { notify(e.message, "warning") }
     }
@@ -1015,7 +1027,8 @@ View Main() {
         desk.rust = now
         if was.problems != now.problems { gather() }
         if was.cargo.turn == now.cargo.turn && isGoing(was.cargo) && !isGoing(now.cargo) {
-            desk.expecting = false
+            // One that is debugged runs after it.
+            desk.expecting = desk.expecting && isDebugging(desk.debug)
             let errors = now.problems.any(p => p.severity == "error")
             if now.cargo.state == "failed" && now.cargo.failed == 0 && errors
                 && desk.bottom != "problems" {
@@ -1031,12 +1044,45 @@ View Main() {
         }
     }
 
+    // The program Run runs is run by `cargo`, or debugged.
+    let runTarget = (debug: Bool) => {
+        let programs = desk.rust.targets.programs
+        let target = programs.filter(p => targetKey(p) == desk.target).first() ?? programs.first()
+        cargo(
+            target == none
+                ? { ..asking("run"), debug: debug }
+                : runOf(target, desk.release, debug),
+        )
+    }
+
+    // Something is debugged, stopped or over. Where it stops is shown.
+    let debugged = (now: DebugNow) => {
+        let was = desk.debug
+        desk.debug = now
+        if isPaused(now) && now.pauses != was.pauses {
+            let at = frameOf(now)
+            if at != none && at.file != "" { show(at.file, at.line, 1) }
+            if desk.bottom != "debug" || !desk.problemsOpen { showBottom("debug") }
+        }
+        if isDebugging(was) && !isDebugging(now) {
+            desk.expecting = false
+            if !desk.problemsOpen { notify(debugSaid(now), "info") }
+        }
+    }
+    let debugTest = (name: Str) => {
+        let test = desk.rust.cargo.tests.filter(x => x.name == name).first()
+        if test != none {
+            cargo({ ..asking("test"), filter: name, exact: true, debug: true })
+        }
+    }
+    let debugStep = (what: Str) => {
+        iris.debugStep(what)
+            err e => { notify(e.message, "error") }
+    }
+
     let run = (trace: Bool) => {
         if desk.root != "" && desk.cargo && !trace {
-            let programs = desk.rust.targets.programs
-            let target = programs.filter(p => targetKey(p) == desk.target).first()
-                ?? programs.first()
-            cargo(target == none ? asking("run") : runOf(target, desk.release))
+            runTarget(false)
         } else if desk.root != "" {
             // What is typed is what runs, as the IDE saves before a run.
             iris.saveDocuments(desk.root)
@@ -1188,7 +1234,10 @@ View Main() {
         cargo: {|ask| cargo(ask) },
         again: { again() },
         stopCargo: { iris.stopCargo() },
-        runMark: {|mark| runMark(mark) },
+        runMark: {|mark, debug| runMark(mark, debug) },
+        debug: { runTarget(true) },
+        debugTest: {|name| debugTest(name) },
+        debugStep: {|what| debugStep(what) },
         trust: { trust() },
         showBottom: {|what| showBottom(what) },
         openInEditor: { openInEditor() },
@@ -1259,6 +1308,8 @@ View Main() {
         each reply => { desk.plugins = reply as PluginsNow }
         iris.rust()
         each reply => { heard(reply as RustNow) }
+        iris.debugging()
+        each reply => { debugged(reply as DebugNow) }
         iris.panelAsks()
         each reply => {
             let ask = reply as PanelAsk

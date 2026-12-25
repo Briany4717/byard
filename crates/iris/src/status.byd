@@ -71,7 +71,14 @@ View StatusBar() {
                 }
             },
         )
-        when desk.cargo && isGoing(desk.rust.cargo) {
+        when desk.cargo && isDebugging(desk.debug) {
+            StatusItem(
+                label: isPaused(desk.debug) ? desk.debug.why : "Debugging",
+                name: "bug",
+                hint: debugSaid(desk.debug),
+                on_tap: { act.showBottom("debug") },
+            )
+        } else when desk.cargo && isGoing(desk.rust.cargo) {
             StatusItem(
                 label: cargoSaid(desk.rust.cargo),
                 name: "run",

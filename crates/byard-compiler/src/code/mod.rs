@@ -20,7 +20,7 @@ pub mod snippet;
 pub mod text;
 
 pub use crate::interp::edit::Keymap;
-pub use buffer::{Buffer, Indent, Mark, NewLine, Outcome, Selection, Settings, Severity};
+pub use buffer::{Buffer, Indent, Mark, NewLine, Outcome, Pin, Selection, Settings, Severity};
 pub use document::{Document, Documents, Snapshot};
 pub use highlight::{Byld, Highlighter, Span, Style};
 pub use rows::{Hang, RowMap, Wrapping};

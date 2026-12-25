@@ -380,6 +380,16 @@ impl Keymap {
         self.shortcut(m) && (self.mac || !m.alt)
     }
 
+    /// Whether this is an arrow with `Alt` and the shortcut modifier held. No
+    /// system edits text with those: programs go back and forward with them, or
+    /// from one tab to the next, so a field leaves them alone.
+    #[must_use]
+    pub fn is_for_the_program(self, key: &str, mods: KeyModifiers) -> bool {
+        mods.alt
+            && self.shortcut(mods)
+            && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown")
+    }
+
     /// What a focused field does with `key` and `mods` when it is one of its
     /// editing keys (RFC-0041's key table), or `None` when the key is not the
     /// field's.
@@ -391,6 +401,7 @@ impl Keymap {
     #[must_use]
     pub fn editing_key(self, key: &str, mods: KeyModifiers) -> Option<&'static str> {
         match key {
+            _ if self.is_for_the_program(key, mods) => None,
             "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp"
             | "PageDown" => Some("moving the caret"),
             "Backspace" | "Delete" => Some("deleting text"),
@@ -869,6 +880,9 @@ impl EditState {
         clipboard: &mut dyn Clipboard,
         mut multi: Option<&mut Multi<'_>>,
     ) -> Outcome {
+        if keys.is_for_the_program(key, mods) {
+            return Outcome::None;
+        }
         let extend = mods.shift;
         #[allow(clippy::needless_option_as_deref)]
         if self.multiline {
@@ -1408,6 +1422,27 @@ mod tests {
 
     fn none() -> KeyModifiers {
         KeyModifiers::default()
+    }
+
+    #[test]
+    fn an_arrow_with_alt_and_the_shortcut_modifier_is_the_programs() {
+        let cmd = KeyModifiers {
+            meta: true,
+            ..none()
+        };
+        for (keys, held) in [(LINUX, ctrl()), (MAC, cmd)] {
+            let both = KeyModifiers { alt: true, ..held };
+            assert_eq!(keys.editing_key("ArrowLeft", both), None);
+            assert_eq!(
+                keys.editing_key("ArrowLeft", held),
+                Some("moving the caret")
+            );
+            let mut state = EditState::default();
+            state.sync("one two");
+            let mut clipboard = MemoryClipboard::new();
+            let outcome = state.on_key("one two", "ArrowRight", both, keys, &mut clipboard);
+            assert!(matches!(outcome, Outcome::None));
+        }
     }
 
     #[test]

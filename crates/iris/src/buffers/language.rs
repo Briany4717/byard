@@ -152,7 +152,7 @@ impl Shared {
 
     fn root_of(&self, key: &str) -> PathBuf {
         let state = self.lock();
-        let root = state.files.get(key).map(|f| f.root.to_path_buf());
+        let root = state.files.get(key).map(|f| f.root.as_path().to_owned());
         root.unwrap_or_default()
     }
 }
@@ -491,8 +491,7 @@ impl Buffers {
         let (start, end) = doc.read(Buffer::selection).range();
         let place = |p| byld_channel::text::position(&asked.text, offset_in(&asked.text, p));
         let range = lsp_types::Range::new(place(start), place(end));
-        let mut there = self.shared.servers.diagnostics(Path::new(key));
-        there.retain(|d| d.range.start <= range.end && d.range.end >= range.start);
+        let there = self.shared.servers.diagnostics(Path::new(key), &range);
         let params = json!({
             "textDocument": { "uri": asked.uri },
             "range": range,

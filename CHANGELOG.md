@@ -12,6 +12,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Back and Forward from inside a text.** An arrow with `mod+alt` held is not one of a field's keys any more, nor of a `CodeEditor`'s, so a program's shortcut on it works with the caret in one.
+
 - **The Rust half of a project in Iris (RFC-0089).** `rust-analyzer` completes, corrects, renames and goes to where things are declared and used, also in libraries. `cargo` checks, builds, runs and tests from the window, with what it says in the problems and in a panel under the code, and each test has a mark beside it that runs it and says how it went. An app with controllers runs with Run now, and a folder with only a `Cargo.toml` opens. Nothing of a project runs until you trust it.
 
 - **Plugins for Iris (RFC-0088).** A folder with a `plugin.toml` adds themes, the colours of a language, snippets, programs run from the search or with a key, and panels written in byld beside the attributes. **Plugins** makes one that works to begin with, adds one from a folder or a git address, and shows each save at once. Nothing a plugin asks for runs until you say yes to it, word by word.

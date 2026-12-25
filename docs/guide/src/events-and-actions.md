@@ -423,7 +423,8 @@ joined by `+`, then one key: a character, or a named key such as `Left`,
 what the nearest key is.
 
 A key press goes to the focused element first. A focused text field keeps its
-editing keys (`mod+a`, `mod+c`, the arrows, and the rest of its table); any
+editing keys (`mod+a`, `mod+c`, the arrows, and the rest of its table), but not
+an arrow with `mod+alt`, which programs go back and forward with; any
 other element with a `key_down` handler keeps every key it is sent. Only a key
 nothing took reaches the shortcut table, where the innermost mounted shortcut
 for the chord runs, if it is enabled.

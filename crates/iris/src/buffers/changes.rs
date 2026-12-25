@@ -5,7 +5,7 @@
 //! and saved when there was nothing else to save in it. Any other is changed
 //! on disk. Nothing outside the project is written.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use byard_compiler::code::Buffer;
@@ -34,9 +34,10 @@ pub(super) fn make(shared: &Shared, edit: WorkspaceEdit) -> Result<usize, String
     let changes = changes(edit)?;
     let roots: Vec<PathBuf> = {
         let state = shared.lock();
-        let mut roots: Vec<PathBuf> = state.files.values().map(|f| f.root.to_path_buf()).collect();
+        let mut roots: Vec<&Path> = state.files.values().map(|f| f.root.as_path()).collect();
         roots.sort_unstable();
         roots.dedup();
+        let mut roots: Vec<PathBuf> = roots.into_iter().map(Path::to_owned).collect();
         // A project may be one of several in a workspace, whose others the
         // name is in too.
         let wide = roots
@@ -47,6 +48,11 @@ pub(super) fn make(shared: &Shared, edit: WorkspaceEdit) -> Result<usize, String
         roots
     };
     let is_ours = |path: &Path| {
+        // One that goes up may leave the project through a folder that is not
+        // there yet, so that where it leads cannot be asked.
+        if path.components().any(|c| c == Component::ParentDir) {
+            return false;
+        }
         let folder = path.parent().unwrap_or(path);
         let folder = folder
             .canonicalize()

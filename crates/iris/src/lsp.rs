@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
+use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -74,7 +74,7 @@ pub struct ServerNow {
 struct How {
     program: PathBuf,
     words: Vec<String>,
-    options: Value,
+    options: Arc<Value>,
 }
 
 #[derive(Default)]
@@ -192,7 +192,7 @@ impl Servers {
         }
         let how = self.how(kind);
         let hears = Arc::clone(self.hears.get()?);
-        let options = how.options.to_owned();
+        let options = Arc::clone(&how.options);
         let client = Client::start(kind.name, &how.program, &how.words, &root, options, hears);
         held.running.insert(kind.name, Arc::clone(&client));
         held.how.insert(kind.name, how);
@@ -222,7 +222,7 @@ impl Servers {
             // One that is not there is told as one that did not start.
             program: program.unwrap_or_else(|| PathBuf::from(kind.name)),
             words: words.unwrap_or_default(),
-            options,
+            options: Arc::new(options),
         }
     }
 
@@ -303,11 +303,14 @@ impl Servers {
         self.changed();
     }
 
-    /// What a server found last in the file at `path`.
+    /// What a server found last in `range` of the file at `path`, as it says
+    /// it.
     #[must_use]
-    pub fn diagnostics(&self, path: &Path) -> Vec<Diagnostic> {
+    pub fn diagnostics(&self, path: &Path, range: &Range) -> Value {
         let held = self.held();
-        held.found.get(path).map(Vec::clone).unwrap_or_default()
+        let found = held.found.get(path).into_iter().flatten();
+        let there = found.filter(|d| d.range.start <= range.end && d.range.end >= range.start);
+        json!(there.collect::<Vec<_>>())
     }
 
     /// What the servers found in the files of the project.

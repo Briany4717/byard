@@ -307,31 +307,27 @@ pub(super) fn look(shared: &Shared, key: &Arc<str>) {
     ) else {
         return;
     };
-    let of = json!({ "textDocument": { "uri": uri } });
+    let of = || json!({ "textDocument": { "uri": uri } });
     if let Some(legend) = can.semantic_tokens_provider.as_ref().map(legend) {
         let (docs, key, text) = (Arc::clone(&shared.docs), Arc::clone(key), Arc::clone(&text));
-        client.ask(
-            "textDocument/semanticTokens/full",
-            of.to_owned(),
-            move |answer| {
-                let tokens = answer
-                    .ok()
-                    .and_then(|mut v| v.get_mut("data").map(Value::take));
-                let tokens = tokens.and_then(|v| serde_json::from_value::<Vec<u32>>(v).ok());
-                // With none, it has not read the project yet: those of before are
-                // better.
-                let tokens = tokens.filter(|t| !t.is_empty());
-                if let (Some(tokens), Some(doc)) = (tokens, docs.get(&key)) {
-                    let lines = colours::lines(&text, &tokens, &legend);
-                    doc.update(|b| b.set_semantic(version, lines));
-                }
-            },
-        );
+        client.ask("textDocument/semanticTokens/full", of(), move |answer| {
+            let tokens = answer
+                .ok()
+                .and_then(|mut v| v.get_mut("data").map(Value::take));
+            let tokens = tokens.and_then(|v| serde_json::from_value::<Vec<u32>>(v).ok());
+            // With none, it has not read the project yet: those of before are
+            // better.
+            let tokens = tokens.filter(|t| !t.is_empty());
+            if let (Some(tokens), Some(doc)) = (tokens, docs.get(&key)) {
+                let lines = colours::lines(&text, &tokens, &legend);
+                doc.update(|b| b.set_semantic(version, lines));
+            }
+        });
     }
     if can.document_symbol_provider.is_some() {
         let weak = Weak::clone(&shared.own);
         let key = Arc::clone(key);
-        client.ask("textDocument/documentSymbol", of, move |answer| {
+        client.ask("textDocument/documentSymbol", of(), move |answer| {
             let symbols = answer.ok().and_then(|v| serde_json::from_value(v).ok());
             if let (Some(shared), Some(symbols)) = (weak.upgrade(), symbols) {
                 super::outlined(&shared, &key, version, outline::rows(symbols));
@@ -455,13 +451,12 @@ impl Asked {
             .sent
             .get(&key)
             .map(|(version, text)| (*version, Arc::clone(text)));
-        let (version, text) = match sent {
-            Some(sent) => sent,
+        let (version, text) = if let Some(sent) = sent {
+            sent
+        } else {
             // The user's editor gives it its text.
-            None => {
-                let snapshot = shared.docs.get(&key)?.snapshot();
-                (snapshot.version, Arc::new(snapshot.text))
-            }
+            let snapshot = shared.docs.get(&key)?.snapshot();
+            (snapshot.version, Arc::new(snapshot.text))
         };
         Some(Self {
             speaks,

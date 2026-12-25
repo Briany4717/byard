@@ -16,6 +16,7 @@ const WAIT: Duration = Duration::from_secs(20);
 /// How long `cargo` may take to build a package of two small files.
 const BUILD: Duration = Duration::from_secs(120);
 
+/// The library is not brought in, which the server says is wrong.
 const MAIN: &str = "fn main() {\n    card();\n}\n";
 const LIB: &str = "//! Cards.\npub fn card() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    \
                    fn good() {}\n\n    #[test]\n    fn bad() {\n        assert_eq!(1, 2, \"not \
@@ -107,7 +108,7 @@ fn the_language_server_says_what_is_wrong_and_changes_the_code() {
     glow.wait_until("the library", WAIT, |g| g.document_text(&lib).is_some());
     glow.wait_until("its line", WAIT, |g| g.shows("Line 2, column 8"));
     glow.key("mod+alt+Left");
-    glow.wait_until("the program again", WAIT, |g| g.shows("Line 2, column 1"));
+    glow.wait_until("the program again", WAIT, |g| g.shows("Line 1, column 1"));
 
     // Where it is used.
     click_on(&mut glow, "card");
@@ -116,8 +117,7 @@ fn the_language_server_says_what_is_wrong_and_changes_the_code() {
         g.shows("card: 2 places") && g.has("pub fn card() {}, src/lib.rs line 2")
     });
 
-    // Another name, in the file that is open and in the one that is not: the
-    // library was opened by going to it, so it is closed first.
+    // Another name, in both files.
     glow.press_key("f2");
     glow.wait_until("the name", WAIT, |g| g.has("New name"));
     glow.key("mod+a");
@@ -158,6 +158,7 @@ fn the_language_server_says_what_is_wrong_and_changes_the_code() {
 #[test]
 fn a_test_is_run_from_the_line_it_is_on() {
     let root = package("rust-tests");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
     let mut glow = open("rust-tests", &root, "src/lib.rs", Some(speaker()), true);
     glow.wait_until("its marks", WAIT, |g| {
         g.has("Run the tests of tests") && g.has("Run the test tests::good")
@@ -201,10 +202,14 @@ fn the_program_is_run_and_talked_to() {
     glow.wait_until("its end", WAIT, |g| says(g, "Stopped.") && g.shows("Run"));
 
     // One that cannot be built says why among the problems.
-    std::fs::write(root.join("src/main.rs"), "fn main() {\n    nothing();\n}\n").unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "fn main() {\n\n    nothing();\n}\n",
+    )
+    .unwrap();
     glow.press_key("mod+shift+f5");
     glow.wait_until("why not", BUILD, |g| {
-        g.has("cannot find function `nothing` in this scope, src/main.rs line 2")
+        g.has("cannot find function `nothing` in this scope, src/main.rs line 3")
     });
 }
 
@@ -225,8 +230,13 @@ fn rust_analyzer_reads_a_project() {
     // Its own problems, and those of `cargo check`.
     glow.wait_until("a warning", long, |g| g.shows("1 warning"));
 
-    // Typed, each change is told to it.
-    click_on(&mut glow, "card();");
+    // Typed, each change is told to it. The first `card` is where it is brought
+    // in, and the second where it is called.
+    let call = |glow: &mut Glow| {
+        let at = glow.places_of("card")[1];
+        glow.tap_at(at);
+    };
+    call(&mut glow);
     glow.key("end");
     type_keys(&mut glow, "\nlet map = HashMa");
     glow.wait_until("the map", long, |g| g.shows("HashMap"));
@@ -238,8 +248,7 @@ fn rust_analyzer_reads_a_project() {
     type_keys(&mut glow, "::<i32, i32>::new();");
     glow.key("mod+s");
 
-    glow.key("mod+alt+Left");
-    click_on(&mut glow, "card();");
+    call(&mut glow);
     glow.press_key("f2");
     glow.wait_until("the name", long, |g| g.has("New name"));
     glow.key("mod+a");

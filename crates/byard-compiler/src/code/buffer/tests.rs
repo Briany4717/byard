@@ -500,6 +500,16 @@ fn the_editor_claims_its_keys_and_leaves_the_rest_to_shortcuts() {
     assert!(!Buffer::claims("s", ctrl(), LINUX));
     assert!(!Buffer::claims("F2", none(), LINUX));
     assert!(Buffer::claims("Enter", none(), LINUX));
+    // Back and Forward are the program's, with the caret in the code too.
+    let both = |ctrl| KeyModifiers {
+        ctrl,
+        meta: !ctrl,
+        alt: true,
+        ..KeyModifiers::default()
+    };
+    assert!(!Buffer::claims("ArrowLeft", both(true), LINUX));
+    assert!(!Buffer::claims("ArrowLeft", both(false), MAC));
+    assert!(Buffer::claims("ArrowLeft", ctrl(), LINUX));
 }
 
 #[test]

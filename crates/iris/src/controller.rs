@@ -125,6 +125,7 @@ pub struct Launch {
 }
 
 /// An open project.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, byard::IntoHostValue)]
 pub struct Project {
     /// Its name: `[project] name`, or its folder's.

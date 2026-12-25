@@ -90,8 +90,7 @@ pub(super) fn start(
         turn,
         is_test: argv.first().is_some_and(|c| c == "test"),
         runs: argv.first().is_some_and(|c| c == "run" || c == "test"),
-        building: true,
-        began: false,
+        stage: Stage::Building,
         root: root.to_path_buf(),
         workspace: workspace_of(root).unwrap_or_else(|| root.to_path_buf()),
         out: Vec::new(),
@@ -145,6 +144,16 @@ struct News {
     tests: bool,
 }
 
+/// How far a command is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Building,
+    /// What it built is there, and nothing of it runs.
+    Built,
+    /// A program of the project's runs.
+    Running,
+}
+
 /// What is made of what a command writes.
 struct Reading {
     cargo: Weak<Cargo>,
@@ -152,9 +161,7 @@ struct Reading {
     is_test: bool,
     /// Whether a program of the project's runs once it is built.
     runs: bool,
-    building: bool,
-    /// Whether that program began.
-    began: bool,
+    stage: Stage,
     root: PathBuf,
     workspace: PathBuf,
     /// The line that has not ended yet, in each stream.
@@ -206,7 +213,8 @@ impl Reading {
     }
 
     fn line(&mut self, which: From, line: &str) {
-        if which == From::Out && self.building && line.starts_with("{\"reason\":") {
+        let building = self.stage == Stage::Building;
+        if which == From::Out && building && line.starts_with("{\"reason\":") {
             if let Ok(message) = serde_json::from_str(line) {
                 self.message(message);
                 return;
@@ -216,7 +224,7 @@ impl Reading {
         self.text.push_str(&line);
         self.text.push('\n');
         match which {
-            From::Err if self.building || self.is_test => self.says(&line),
+            From::Err if building || self.is_test => self.says(&line),
             From::Out if self.is_test => self.news.tests |= self.results.line(&line),
             _ => {}
         }
@@ -250,9 +258,9 @@ impl Reading {
                 self.news.problems.extend(self.problem(&message));
             }
             Some("build-finished") => {
-                self.building = false;
+                self.stage = Stage::Built;
                 if self.runs && message["success"] == true {
-                    self.began = true;
+                    self.stage = Stage::Running;
                     self.news.state = Some("running");
                     self.news.says = Some(String::new());
                 }
@@ -298,7 +306,7 @@ impl Reading {
     /// Shows what came since the last time.
     fn show(&mut self) {
         // What a program asks for is a line that waits for its end.
-        if !self.building {
+        if self.stage != Stage::Building {
             for which in [&mut self.out, &mut self.err] {
                 if !which.is_empty() {
                     self.text.push_str(&plain(&String::from_utf8_lossy(which)));
@@ -361,7 +369,8 @@ impl Reading {
     }
 
     fn end(&mut self, status: Option<std::process::ExitStatus>, stopped: bool, took: Duration) {
-        self.building = false;
+        let ran = self.stage == Stage::Running && !self.is_test;
+        self.stage = Stage::Built;
         let done = status.is_some_and(|s| s.success());
         let state = match (stopped, done) {
             (true, _) => "stopped",
@@ -371,9 +380,7 @@ impl Reading {
         let code = status.and_then(|s| s.code());
         let said = match (state, code) {
             ("stopped", _) => "\nStopped.\n".to_owned(),
-            ("failed", Some(code)) if self.began && !self.is_test => {
-                format!("\nEnded with code {code}.\n")
-            }
+            ("failed", Some(code)) if ran => format!("\nEnded with code {code}.\n"),
             ("failed", None) => "\nEnded by a signal.\n".to_owned(),
             _ => String::new(),
         };

@@ -302,9 +302,7 @@ View OutputPane() {
                             placeholder: "Write a line to the program",
                             placeholder_color: t.ink3,
                             a11y_label: "Write to the program",
-                            key_down(k) => {
-                                if k == "Enter" { say() }
-                            },
+                            submit => say(),
                         ]
                     }
                 }

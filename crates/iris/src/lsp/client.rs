@@ -65,7 +65,7 @@ pub struct Client {
     doing: Mutex<Vec<(String, String)>>,
     can: OnceLock<Box<ServerCapabilities>>,
     /// What it is told when it asks how it is to be.
-    options: Value,
+    options: Arc<Value>,
     child: Mutex<Option<Child>>,
     ending: AtomicBool,
     said: Mutex<VecDeque<String>>,
@@ -95,7 +95,7 @@ impl Client {
         program: &Path,
         words: &[String],
         root: &Path,
-        options: Value,
+        options: Arc<Value>,
         hears: Hears,
     ) -> Arc<Self> {
         let (out, to_write) = unbounded();
@@ -237,7 +237,7 @@ impl Client {
             "clientInfo": { "name": "Iris", "version": env!("CARGO_PKG_VERSION") },
             "rootUri": uri,
             "workspaceFolders": [{ "uri": uri, "name": name }],
-            "initializationOptions": self.options,
+            "initializationOptions": *self.options,
             "capabilities": capabilities(),
         });
         let weak = Arc::downgrade(self);
@@ -318,7 +318,7 @@ impl Client {
         match method {
             "workspace/configuration" => {
                 let items = params["items"].as_array().map_or(0, Vec::len);
-                let options: Vec<&Value> = (0..items).map(|_| &self.options).collect();
+                let options: Vec<&Value> = (0..items).map(|_| &*self.options).collect();
                 (json!(options), None)
             }
             "workspace/applyEdit" => {

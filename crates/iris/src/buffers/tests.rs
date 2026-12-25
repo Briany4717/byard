@@ -361,3 +361,63 @@ fn a_file_and_a_document_that_both_changed_are_told_apart() {
     doc.update(Buffer::undo);
     assert!(doc.snapshot().text.starts_with("// more\n// mine\n"));
 }
+
+/// What a server changes: `text` put at the start of `file`.
+fn at_the_start(file: &Path, text: &str) -> lsp_types::WorkspaceEdit {
+    let uri = format!("file://{}", file.to_str().unwrap());
+    let start = serde_json::json!({ "line": 0, "character": 0 });
+    let edit = serde_json::json!({ "range": { "start": start, "end": start }, "newText": text });
+    serde_json::from_value(serde_json::json!({ "changes": { uri: [edit] } })).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_over_files_stays_in_the_project() {
+    let root = project("changes");
+    let other = root.join("src/other.rs");
+    std::fs::write(&other, "fn a() {}\n").unwrap();
+    let buffers = Buffers::new(None);
+    let info = buffers
+        .open(root.to_str().unwrap(), "src/main.byd", 1, 1)
+        .unwrap();
+    let make = |edit| super::changes::make(&buffers.shared, edit);
+
+    // One that is not open is changed on disk, and one that is, in its
+    // document, whose undo takes it back.
+    assert_eq!(make(at_the_start(&other, "// x\n")), Ok(1));
+    assert!(
+        std::fs::read_to_string(&other)
+            .unwrap()
+            .starts_with("// x\nfn")
+    );
+    let main = root.join("src/main.byd");
+    assert_eq!(make(at_the_start(&main, "// y\n")), Ok(1));
+    let doc = buffers.documents().get(&info.key).unwrap();
+    assert!(doc.snapshot().text.starts_with("// y\nView"));
+    assert!(
+        std::fs::read_to_string(&main)
+            .unwrap()
+            .starts_with("// y\n")
+    );
+    doc.update(Buffer::undo);
+    assert!(doc.snapshot().text.starts_with("View"));
+
+    // Nothing outside is, however it is said.
+    let outside = root.with_extension("outside");
+    std::fs::write(&outside, "mine\n").unwrap();
+    let said = make(at_the_start(&outside, "no")).unwrap_err();
+    assert!(said.contains("is not a file of the project"), "{said}");
+    let around = root.join("not-there/../../around.rs");
+    let uri = format!("file://{}", around.to_str().unwrap());
+    let create = serde_json::json!({ "documentChanges": [{ "kind": "create", "uri": uri }] });
+    let said = make(serde_json::from_value(create).unwrap()).unwrap_err();
+    assert!(said.contains("is not a file of the project"), "{said}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
+    std::fs::remove_file(&outside).unwrap();
+
+    // Nor is a file deleted.
+    let uri = format!("file://{}", other.to_str().unwrap());
+    let delete = serde_json::json!({ "documentChanges": [{ "kind": "delete", "uri": uri }] });
+    assert!(make(serde_json::from_value(delete).unwrap()).is_err());
+    assert!(other.is_file());
+}

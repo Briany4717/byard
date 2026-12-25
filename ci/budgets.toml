@@ -86,14 +86,21 @@ first_frame_ms = 3000
 # Lowered from 26_030_000 on 2026-12-23: a release program is optimized as a
 # whole now, with `lto = "fat"` and one unit per crate. 25_965_136 to 21_282_288
 # bytes locally. The new ceiling is that measured size plus 1%, rounded up.
-aura_weather_stripped_bytes = 21_500_000
+#
+# Raised from 21_500_000 on 2026-12-24 for the colours a program can put over
+# its theme (RFC-0086): 21_527_656 bytes on CI. The new ceiling is that
+# measured size plus 1%, rounded up.
+aura_weather_stripped_bytes = 21_750_000
 
 # Bytes of the stripped release `web-shell`: 25_388_432 bytes on 2026-12-15,
 # plus 10%, rounded up. Read by the `size` job in .github/workflows/ci.yml.
 #
 # Lowered from 28_000_000 on 2026-12-23, for the reason given above:
 # 26_697_208 to 21_898_264 bytes locally, and 1% over that, rounded up.
-web_shell_stripped_bytes = 22_120_000
+#
+# Raised from 22_120_000 on 2026-12-24, for the reason given above:
+# 22_143_904 bytes on CI, and 1% over that, rounded up.
+web_shell_stripped_bytes = 22_370_000
 
 # Bytes of the stripped release `iris` (G17): 27_853_184 bytes on Linux
 # on 2026-12-19, plus 5%, rounded up. Its views are read beside it, so this
@@ -114,7 +121,13 @@ web_shell_stripped_bytes = 22_120_000
 # Lowered from 30_350_000 on 2026-12-23, for the reason given above:
 # 30_104_464 to 24_540_168 bytes locally. The new ceiling is that measured size
 # plus 1%, rounded up.
-iris_stripped_bytes = 24_790_000
+#
+# Raised from 24_790_000 on 2026-12-24 for Iris's themes: the thirteen files
+# that come with it, what reads one of Zed's and what mixes the tones a theme
+# does not name.
+# 25_002_480 bytes on CI. The new ceiling is that measured size plus 1%,
+# rounded up.
+iris_stripped_bytes = 25_260_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

@@ -219,6 +219,29 @@ function behaves(webgpu) {
       assert.equal(await focused(), "after");
     }));
 
+  test("the focus the page gives the canvas late is not taken for a Tab", () =>
+    open(
+      async (page) => {
+        assert.equal(await page.evaluate("document.activeElement === document.body"), true);
+        await page.evaluate(`(() => {
+          const canvas = document.querySelector("canvas");
+          canvas.inert = false;
+          canvas.focus({ focusVisible: true });
+        })()`);
+        await page.key("Tab");
+        assert.equal(
+          await page.evaluate("document.activeElement.getAttribute('aria-label')"),
+          "Tap",
+        );
+      },
+      {
+        first: `new MutationObserver(() => {
+          const canvas = document.querySelector("canvas[autofocus]");
+          if (canvas && !canvas.byard) canvas.inert = true;
+        }).observe(document, { childList: true, subtree: true })`,
+      },
+    ));
+
   test("a screen reader finds the program and can use it", () =>
     open(async (page) => {
       const tree = await page.send("Accessibility.getFullAXTree");

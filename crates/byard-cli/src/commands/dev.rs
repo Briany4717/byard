@@ -2191,13 +2191,13 @@ impl PlatformHost for App {
         }
     }
 
-    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
-        self.engine.as_ref()?.next_visibility_deadline()
+    fn next_release_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_release_deadline()
     }
 
-    fn release_hidden_surfaces(&mut self, now: std::time::Instant) {
+    fn release_idle_surfaces(&mut self, now: std::time::Instant) {
         if let Some(e) = self.engine.as_mut() {
-            e.release_hidden_surfaces(now);
+            e.release_idle_surfaces(now);
         }
     }
 

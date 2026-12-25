@@ -646,13 +646,13 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
         for (id, vis) in shell.visibility.check_wayland_stalls(now) {
             shell.host.on_surface_visibility(id, vis);
         }
-        shell.host.release_hidden_surfaces(now);
+        shell.host.release_idle_surfaces(now);
         let timeout = if shell.retry {
             Some(Duration::ZERO)
         } else {
             let next = [
                 shell.visibility.next_stall_deadline(),
-                shell.host.next_visibility_deadline(),
+                shell.host.next_release_deadline(),
                 shell.host.next_wake_deadline(),
                 #[cfg(feature = "wayland")]
                 shell.door.as_ref().and_then(wayland::Door::deadline),

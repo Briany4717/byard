@@ -257,6 +257,9 @@ meaning while hidden, so a seconds counter reads true when the window comes back
 the first frame after reveal is the current state, drawn whole. Native views in the
 window hear it through `on_visibility`.
 
+A window that can be seen and has drawn nothing for five seconds lets go of its redraw target
+too. What it shows does not change, and the next change makes it again.
+
 How the host knows differs by platform. macOS, Windows and X11 report occlusion and
 minimising directly. On Wayland, programs run on Byard's own Wayland shell backend, which
 owns its Wayland queue and reads the `xdg_toplevel` `suspended` state directly (reported

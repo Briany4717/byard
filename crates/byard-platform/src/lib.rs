@@ -2226,9 +2226,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         self.poll_drag_hover();
         let now = std::time::Instant::now();
         let wants = self.host.wants_frames();
-        self.host.release_hidden_surfaces(now);
+        self.host.release_idle_surfaces(now);
         let deadline = match (
-            self.host.next_visibility_deadline(),
+            self.host.next_release_deadline(),
             self.host.next_wake_deadline(),
         ) {
             (Some(a), Some(b)) => Some(a.min(b)),

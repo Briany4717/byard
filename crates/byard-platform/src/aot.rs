@@ -2047,6 +2047,32 @@ impl<V: View> PlatformHost for Host<V> {
         self.engine.as_ref()?.next_wake()
     }
 
+    fn on_surface_visibility(
+        &mut self,
+        surface: SurfaceId,
+        visibility: byard_core::SurfaceVisibility,
+    ) {
+        if let Some(engine) = &mut self.engine {
+            engine.set_surface_visibility(surface, visibility);
+        }
+    }
+
+    fn next_release_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_release_deadline()
+    }
+
+    fn release_idle_surfaces(&mut self, now: std::time::Instant) {
+        if let Some(engine) = &mut self.engine {
+            engine.release_idle_surfaces(now);
+        }
+    }
+
+    fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        if let Some(engine) = &mut self.engine {
+            engine.on_memory_pressure(level);
+        }
+    }
+
     fn on_access_active(&mut self, active: bool) {
         if let Some(engine) = &self.engine {
             engine.set_access_active(active);

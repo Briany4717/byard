@@ -2142,13 +2142,13 @@ pub trait PlatformHost {
     ) {
     }
 
-    /// The earliest instant at which a hidden surface's grace period elapses
-    /// and its GPU targets should be released, or `None` when nothing is
-    /// waiting on a grace period (RFC-0072 §3).
+    /// The earliest instant at which a surface that is hidden, or has drawn
+    /// nothing for a while, should let go of its GPU targets, or `None` when
+    /// none has any to let go of (RFC-0072 §3).
     ///
     /// A `Wait`-mode event loop uses this to schedule a single wake-up
     /// (`WaitUntil`) instead of polling. Defaults to `None`.
-    fn next_visibility_deadline(&self) -> Option<crate::time::Instant> {
+    fn next_release_deadline(&self) -> Option<crate::time::Instant> {
         None
     }
 
@@ -2160,13 +2160,13 @@ pub trait PlatformHost {
         None
     }
 
-    /// Releases GPU targets of any surface whose hidden grace period has
-    /// elapsed by `now` (RFC-0072 §3).
+    /// Releases the GPU targets of any surface that by `now` has been hidden, or
+    /// at rest, for as long as it keeps them (RFC-0072 §3).
     ///
     /// A host forwards this to
-    /// [`Engine::release_hidden_surfaces`](crate::engine::Engine::release_hidden_surfaces).
+    /// [`Engine::release_idle_surfaces`](crate::engine::Engine::release_idle_surfaces).
     /// Defaults to a no-op.
-    fn release_hidden_surfaces(&mut self, _now: crate::time::Instant) {}
+    fn release_idle_surfaces(&mut self, _now: crate::time::Instant) {}
 
     // ── Memory pressure (RFC-0072 §4) ───────────────────────────────────
 

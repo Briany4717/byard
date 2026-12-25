@@ -1402,13 +1402,13 @@ impl PlatformHost for Host {
         }
     }
 
-    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
-        self.engine.as_ref()?.next_visibility_deadline()
+    fn next_release_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_release_deadline()
     }
 
-    fn release_hidden_surfaces(&mut self, now: std::time::Instant) {
+    fn release_idle_surfaces(&mut self, now: std::time::Instant) {
         if let Some(engine) = self.engine.as_mut() {
-            engine.release_hidden_surfaces(now);
+            engine.release_idle_surfaces(now);
         }
     }
 

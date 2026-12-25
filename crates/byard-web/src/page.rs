@@ -607,7 +607,7 @@ impl Page {
                 SurfaceVisibility::Visible
             },
         );
-        let release = engine.next_visibility_deadline();
+        let release = engine.next_release_deadline();
         drop(running);
         // The turn that was coming may be of the kind that does not come any
         // more.
@@ -623,7 +623,7 @@ impl Page {
                     && let Ok(mut running) = page.running.try_borrow_mut()
                     && let Some(running) = running.as_mut()
                 {
-                    running.engine.release_hidden_surfaces(Instant::now());
+                    running.engine.release_idle_surfaces(Instant::now());
                 }
             });
         }

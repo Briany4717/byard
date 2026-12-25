@@ -75,8 +75,8 @@ pub use platform::{
 };
 pub use relay::Wake;
 pub use surface::{
-    HIDDEN_GRACE, PerSurface, SafeInsets, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind,
-    SurfaceSpec, SurfaceVisibility, Titlebar,
+    HIDDEN_GRACE, PerSurface, REST_GRACE, SafeInsets, ScreenInfo, SurfaceChange, SurfaceId,
+    SurfaceKind, SurfaceSpec, SurfaceVisibility, Titlebar,
 };
 pub use window::{
     WindowContext, WindowEntry, WindowHandleSource, WindowView, WindowViews, Windows,

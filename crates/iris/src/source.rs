@@ -7,11 +7,15 @@
 //! semantic tokens, so the editor and every LSP client agree on what a piece
 //! of source is.
 
+use std::sync::Arc;
+
 use byard_compiler::Token;
 use byard_compiler::diagnostics::Span;
 use byard_compiler::highlight::{self, Highlight, Kind};
 use byard_compiler::parser::ast::{ElementNode, Member};
 use byard_compiler::parser::parse;
+
+use crate::languages::{Language, Languages};
 
 /// The largest file the editor reads. A `.byd` file is a page of views; one
 /// past this is generated or not source at all, and colouring it would hold
@@ -125,12 +129,13 @@ impl std::fmt::Display for SourceError {
 
 impl std::error::Error for SourceError {}
 
-/// Reads the file at `path` for the editor.
+/// Reads the file at `path` for the editor, coloured as the one of `languages`
+/// it is in.
 ///
 /// # Errors
 ///
 /// [`SourceError`] when it cannot be read, is too large or is not text.
-pub fn read(path: &std::path::Path) -> Result<Source, SourceError> {
+pub fn read(path: &std::path::Path, languages: &Languages) -> Result<Source, SourceError> {
     let bytes = std::fs::read(path).map_err(|e| SourceError::Unreadable(e.to_string()))?;
     if bytes.len() > MAX_BYTES {
         return Err(SourceError::TooLarge(bytes.len()));
@@ -139,41 +144,24 @@ pub fn read(path: &std::path::Path) -> Result<Source, SourceError> {
     if text.contains('\0') {
         return Err(SourceError::NotText);
     }
-    let language = language_of(path);
-    Ok(build(&text, language))
+    Ok(build(&text, &languages.of(path)))
 }
 
-/// The language a file is coloured as, from its extension.
-pub(crate) fn language_of(path: &std::path::Path) -> &'static str {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match ext.as_str() {
-        "byd" => "byld",
-        "toml" => "TOML",
-        "rs" => "Rust",
-        "md" => "Markdown",
-        _ => "Text",
-    }
-}
-
-/// The editor's form of `text`, coloured as byld when `language` is.
+/// The editor's form of `text`, coloured as `language`.
 ///
 /// Linear in the size of the file: the line breaks are found once, and the
 /// view, the element and the preview of each line are read in one pass in
 /// line order.
 #[must_use]
-pub fn build(text: &str, language: &str) -> Source {
+pub fn build(text: &str, language: &Arc<Language>) -> Source {
     let starts = line_starts(text);
-    let (kinds, outline, scopes, previews) = if language == "byld" {
+    let (kinds, outline, scopes, previews) = if language.is_byld() {
         let parsed = parse(text);
         let kinds = paint(text, &parsed);
         let (outline, scopes) = structure(text, &starts, &parsed.views);
         (kinds, outline, scopes, previews(text, &starts))
     } else {
-        (vec![0; text.len()], Vec::new(), Vec::new(), Vec::new())
+        (language.paint(text), Vec::new(), Vec::new(), Vec::new())
     };
 
     // A file that ends with a line break has no line after it.
@@ -212,7 +200,7 @@ pub fn build(text: &str, language: &str) -> Source {
         line_ending: line_ending(text).to_string(),
         encoding: "UTF-8".to_string(),
         indent: indent(text),
-        language: language.to_string(),
+        language: language.name.as_str().to_owned(),
     }
 }
 
@@ -239,7 +227,7 @@ pub struct Analysis {
 /// file, like [`build`], with no runs of text made: the editor colours the
 /// lines it draws itself.
 #[must_use]
-pub fn analyse(text: &str, language: &str) -> Analysis {
+pub fn analyse(text: &str, language: &Arc<Language>) -> Analysis {
     let starts = line_starts(text);
     let lines = starts.len();
     let mut out = Analysis {
@@ -255,7 +243,7 @@ pub fn analyse(text: &str, language: &str) -> Analysis {
                 .collect()
         })
         .collect();
-    if language != "byld" {
+    if !language.is_byld() {
         out.semantic = vec![Vec::new(); lines];
         return out;
     }

@@ -178,7 +178,7 @@ View CodeView() {
         let item = items.get(i)
         if item != none {
             accepted = (item?.insert ?? "") != word
-            iris.complete(desk.docKey, item?.insert ?? "")
+            iris.complete(desk.docKey, item?.insert ?? "", item?.snippet ?? false)
         }
     }
     // What is said of the code at a place, if the pointer is still there.

@@ -12,6 +12,7 @@ use byard_compiler::parser::parse;
 
 use super::actions::ACTIONS;
 use crate::globs::Globs;
+use crate::plugins::Plugins;
 use crate::settings::Prefs;
 
 /// The most files a project is searched in. Past it the rest are not read:
@@ -109,12 +110,16 @@ pub struct Index {
     truncated: bool,
     /// The settings it was read with.
     prefs: Arc<Prefs>,
+    /// Which plugins it was read with.
+    plugged: u64,
 }
 
 impl Index {
-    /// Reads the project at `root`, what `prefs` list of it.
+    /// Reads the project at `root`, what `prefs` list of it, with the actions
+    /// of `plugins`.
     #[must_use]
-    pub fn read(root: &Path, prefs: Arc<Prefs>) -> Self {
+    pub fn read(root: &Path, prefs: Arc<Prefs>, plugins: &Plugins) -> Self {
+        let plugged = plugins.generation();
         let (files, truncated) = walk(root, &Globs::new(&prefs.scan_exclusions));
         let stamp = stamp_of(root, &files);
         let mut entries = Vec::with_capacity(files.len() + ACTIONS.len());
@@ -132,19 +137,32 @@ impl Index {
         }
         tokens(root, &mut entries);
         entries.extend(ACTIONS.iter().map(|action| action.entry(&prefs)));
+        plugins.each_action(|id, title, plugin, keys| {
+            entries.push(Entry {
+                kind: Kind::Action,
+                name: title.to_owned(),
+                detail: keys,
+                also: plugin.to_owned(),
+                file: String::new(),
+                line: 0,
+                action: format!("plugin:{id}"),
+            });
+        });
         Self {
             root: root.to_path_buf(),
             stamp,
             entries,
             truncated,
             prefs,
+            plugged,
         }
     }
 
-    /// Whether it was read with these settings.
+    /// Whether it was read with these settings and these plugins.
     #[must_use]
-    pub fn follows(&self, prefs: &Arc<Prefs>) -> bool {
-        Arc::ptr_eq(&self.prefs, prefs) || self.prefs == *prefs
+    pub fn follows(&self, prefs: &Arc<Prefs>, plugins: &Plugins) -> bool {
+        self.plugged == plugins.generation()
+            && (Arc::ptr_eq(&self.prefs, prefs) || self.prefs == *prefs)
     }
 
     /// Whether this is still what the project at `root` holds: the same
@@ -446,7 +464,7 @@ mod tests {
             vec!["byard.toml".to_string(), "src/main.byd".to_string()]
         );
         assert!(!truncated);
-        let index = Index::read(&root, prefs);
+        let index = Index::read(&root, prefs, &Plugins::default());
         assert!(index.is_current(&root));
         std::fs::write(root.join("src/more.byd"), "").unwrap();
         assert!(!index.is_current(&root));

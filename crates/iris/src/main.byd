@@ -149,7 +149,7 @@ type DocInfo = {
     readOnly: Bool,
 }
 // The language server's answers about the code (RFC-0079 §6).
-type Completion = { label: Str, detail: Str, kind: Str, insert: Str }
+type Completion = { label: Str, detail: Str, kind: Str, insert: Str, snippet: Bool }
 type Completions = { items: List<Completion> }
 type Signature = { label: Str, parameter: Str }
 type CodePlace = { id: Str, line: Int, column: Int }
@@ -202,7 +202,11 @@ store Desk {
     keys: Map<Str, Str> = [:]
     // How many times they were read.
     settled: Int = 0
+    // The plugins, and what those that are on add.
+    plugins: PluginsNow = noPlugins
     themeOwn: Bool = false
+    // Counts the times a theme was put on.
+    worn: Int = 0
     recent: List<Recent> = []
     // The line the start screen shows above everything else, such as a folder
     // that is not a project.
@@ -342,6 +346,8 @@ context Do {
     saveAll: Fn() = none
     // Formats the file in the editor as `byard fmt` does.
     reformat: Fn() = none
+    // Runs an action of a plugin, by its id, on the file in the editor.
+    runPlugin: Fn(Str) = none
     back: Fn() = none
     forward: Fn() = none
 }
@@ -429,6 +435,7 @@ View Main() {
     let putOn = (worn: Worn) => {
         t.lightColors = worn.light
         t.darkColors = worn.dark
+        desk.worn++
         desk.themeOwn = worn.own
         follow()
     }
@@ -947,6 +954,15 @@ View Main() {
         }
     }
 
+    // An action of a plugin, on the file in the editor when there is one.
+    let runPlugin = (id: Str) => {
+        iris.runPlugin(id, desk.docKey, desk.root)
+            ok says => {
+                if says != "" { notify(says, "info") }
+            }
+            err e => { notify(e.message, "error") }
+    }
+
     let openFolder = () => {
         system.pickFolder({ title: "Open a Byard project" })
             ok folder => {
@@ -961,6 +977,7 @@ View Main() {
     provide Do(
         openProject: {|path| openProject(path) },
         openFolder: { openFolder() },
+        runPlugin: {|id| runPlugin(id) },
         closeProject: { closeProject() },
         openFile: {|id| openFile(id) },
         glanceAt: {|id| glanceAt(id) },
@@ -1048,6 +1065,14 @@ View Main() {
         }
         iris.settings()
         each reply => { settle(reply as SettingsNow) }
+        iris.plugins()
+        each reply => { desk.plugins = reply as PluginsNow }
+        iris.panelAsks()
+        each reply => {
+            let ask = reply as PanelAsk
+            if ask.file != "" { openAt(ask.file, ask.line, 1) }
+            if ask.says != "" { notify(ask.says, "info") }
+        }
         iris.runningApps()
         each reply => {
             let listing = reply as Listing

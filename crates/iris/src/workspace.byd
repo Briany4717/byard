@@ -179,26 +179,100 @@ View Peek(at: Str, swapped: Bool) {
     }
 }
 
-// The right side: what is chosen on the canvas, or the app that runs.
+// The right side: what is chosen on the canvas, the app that runs, or a panel
+// of a plugin's. The row has a place for one of these, and a menu for the rest.
 View Side() {
     inject Theme as t
     inject Desk as desk
     inject Do as act
 
-    Column #[a11y_role: group, a11y_label: "Attributes and live"] {
-        Row #[height: 40, p: (left: 4, right: 10), align: center, shrink: 0] {
+    var choosing = false
+    let panels = desk.plugins.panels
+    let shown = panels.filter(p => p.id == desk.side)
+    let named = (shown.len > 0 ? shown : panels).slice(0, 1)
+
+    Column #[a11y_role: group, a11y_label: "Attributes, live and panels"] {
+        Row #[height: 40, p: (left: 4, right: 10), gap: 2, align: center, shrink: 0] {
             Segment(
-                names: ["Attributes", "Live"],
-                picked: desk.side == "live" ? 1 : 0,
+                names: ["Attributes", "Live"] + named.map(p => p.title),
+                picked: desk.side == "live" ? 1 : shown.len > 0 ? 2 : 0,
                 label: "What this side shows",
-                on_pick: {|i| act.showSide(i == 1 ? "live" : "attributes") },
+                on_pick: {|i|
+                    act.showSide(i == 0 ? "attributes" : i == 1 ? "live" : named[0]?.id ?? "")
+                },
             ) #[grow: 1]
+            when panels.len > 1 {
+                IconButton(
+                    name: "chevron-down",
+                    label: "More panels",
+                    on: choosing,
+                    on_tap: { choosing = !choosing },
+                ) as more
+            }
         }
         when desk.side == "live" {
             LiveSide() #[grow: 1, basis: 0]
+        } else when shown.len > 0 {
+            for panel in shown key panel.id {
+                PanelSide(panel: panel) #[grow: 1, basis: 0]
+            }
         } else {
             AttributesSide() #[grow: 1, basis: 0]
         }
+        when choosing {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: more,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: 6,
+                    dismiss => choosing = false,
+                ] {
+                    Sheet(width: 240, label: "Panels") {
+                        for panel in panels key panel.id {
+                            MenuRow(
+                                label: panel.title,
+                                on: panel.id == desk.side,
+                                on_tap: {
+                                    choosing = false
+                                    act.showSide(panel.id)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A plugin's panel: a program of its own, told of the file in front.
+View PanelSide(panel: PluginPanelRow) {
+    inject Theme as t
+    inject Desk as desk
+
+    var typing = false
+    let prefs = desk.prefs
+
+    // A box round it, which is what the side gives its room to.
+    Column {
+        PluginPanel #[
+            grow: 1,
+            panel: panel.id,
+            root: desk.root,
+            file: desk.docKey,
+            line: desk.caretLine,
+            column: desk.caretColumn,
+            dark: t.dark,
+            light_look: prefs.themeLight,
+            dark_look: prefs.themeDark,
+            worn: desk.worn,
+            focused: typing,
+            focusable: true,
+            a11y_label: panel.title,
+            focus => typing = true,
+            blur => typing = false,
+        ]
     }
 }
 

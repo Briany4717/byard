@@ -364,6 +364,14 @@ impl App {
         self
     }
 
+    /// Where the project is: what [`new`](Self::new) was given, or the copy
+    /// `byard bundle` put beside the executable when that is not there. For an
+    /// app whose Rust half reads files of its own project.
+    #[must_use]
+    pub fn project_dir(&self) -> &Path {
+        &self.entry
+    }
+
     /// Sets the window title (defaults to the entry file's stem).
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {

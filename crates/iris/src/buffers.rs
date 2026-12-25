@@ -29,6 +29,7 @@
 mod analysis;
 pub mod find;
 pub mod language;
+mod plugged;
 pub mod sink;
 #[cfg(test)]
 mod tests;
@@ -41,12 +42,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use byard_compiler::code::{Buffer, Byld, Document, Documents, Highlighter, Pos, Selection};
+use byard_compiler::code::{Buffer, Document, Documents, Pos, Selection};
 use tokio::sync::broadcast;
 
 use crate::controller::Failure;
 use crate::editor_link::{EditorLink, Heard, Subscription};
 use crate::globs::Globs;
+use crate::languages::Language;
+use crate::plugins::Plugins;
 use crate::settings::{Prefs, Settings};
 use crate::source;
 use unsaved::{Held, Unsaved};
@@ -65,7 +68,7 @@ pub type Listener = Arc<dyn Fn(&Path, Option<Arc<String>>) + Send + Sync>;
 struct File {
     root: PathBuf,
     id: String,
-    language: &'static str,
+    language: Arc<Language>,
     /// The text last sent to the user's editor, when it owns the buffer.
     linked: Option<Arc<String>>,
     /// The text version and saved state last sent to the views.
@@ -120,11 +123,19 @@ struct Shared {
     info: broadcast::Sender<Arc<DocInfo>>,
     link: Option<Arc<EditorLink>>,
     settings: Arc<Settings>,
+    /// The languages, the snippets and the actions there are.
+    plugins: Arc<Plugins>,
     /// Where a text that is not saved waits for the next run.
     unsaved: Option<Unsaved>,
 }
 
 impl Shared {
+    /// What the settings say for the language of document `key`.
+    fn prefs_of(&self, key: &str) -> Arc<Prefs> {
+        let language = self.plugins.languages().of(Path::new(key));
+        self.settings.prefs_of(&language.name)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         // Every change to the state is a few assignments of whole values.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -189,15 +200,17 @@ impl Buffers {
     /// Buffers in step with `link` when there is one, their thread started.
     #[must_use]
     pub fn new(link: Option<Arc<EditorLink>>) -> Self {
-        Self::keeping(link, Arc::new(Settings::usual()), None)
+        Self::keeping(link, Arc::new(Settings::usual()), Arc::default(), None)
     }
 
-    /// [`new`](Self::new), as `settings` say, keeping what is not saved in the
-    /// data directory `data` when there is one.
+    /// [`new`](Self::new), as `settings` say and with what `plugins` add,
+    /// keeping what is not saved in the data directory `data` when there is
+    /// one.
     #[must_use]
     pub fn keeping(
         link: Option<Arc<EditorLink>>,
         settings: Arc<Settings>,
+        plugins: Arc<Plugins>,
         data: Option<&Path>,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -206,6 +219,7 @@ impl Buffers {
             info: broadcast::Sender::new(TOLD),
             link,
             settings,
+            plugins,
             unsaved: data.map(Unsaved::at),
         });
         let following = shared.link.as_ref().map(|link| {
@@ -294,7 +308,7 @@ impl Buffers {
     pub fn open(&self, root: &str, id: &str, line: i64, column: i64) -> Result<DocInfo, Failure> {
         let key = Self::key_in(root, id)?;
         let path = PathBuf::from(&key);
-        let language = source::language_of(&path);
+        let language = self.shared.plugins.languages().of(&path);
         let docs = &self.shared.docs;
         let prefs = self.shared.settings.prefs();
         let doc = if let Some(doc) = docs.get(&key) {
@@ -319,14 +333,12 @@ impl Buffers {
                 Some(held) => held.disk,
                 None => linked.is_none().then(|| digest(&text)),
             };
-            let highlighter: Option<Arc<dyn Highlighter>> =
-                (language == "byld").then(|| Arc::new(Byld) as Arc<dyn Highlighter>);
             self.shared.lock().files.insert(
                 Arc::from(key.as_str()),
                 File {
                     root: PathBuf::from(root),
                     id: id.to_string(),
-                    language,
+                    language: Arc::clone(&language),
                     linked,
                     published: None,
                     disk,
@@ -334,10 +346,11 @@ impl Buffers {
                     read_only: Globs::new(&prefs.read_only_files).name(id),
                 },
             );
-            let doc = docs.open(&key, &text, highlighter);
+            let doc = docs.open(&key, &text, language.highlighter());
             doc.update(|b| {
-                let prefs = self.shared.settings.prefs_of(language);
-                b.set_settings(typing::typed(&prefs, b, language));
+                let prefs = self.shared.settings.prefs_of(&language.name);
+                b.set_language(language.highlighter(), language.comment());
+                b.set_settings(typing::typed(&prefs, b));
                 if let Some(held) = &held {
                     b.replace_all(&held.text);
                 }
@@ -348,7 +361,7 @@ impl Buffers {
         reveal_at(&doc, at, column);
         // The analysis of a document opened now is worked out here, so the
         // views have its structure with its first frame.
-        let analysis = self.analysed(&key, &doc.snapshot().text, language);
+        let analysis = self.analysed(&key, &doc.snapshot().text, &language);
         language::send(&self.shared, &Arc::from(key.as_str()));
         let state = self.shared.lock();
         let file = state.files.get(key.as_str());
@@ -386,6 +399,31 @@ impl Buffers {
         }
     }
 
+    /// Has every document in the language it is of now, when the plugins that
+    /// are on are others.
+    pub fn follow_languages(&self) {
+        let languages = self.shared.plugins.languages();
+        for key in self.shared.docs.keys() {
+            let language = languages.of(Path::new(&*key));
+            let Some(doc) = self.shared.docs.get(&key) else {
+                continue;
+            };
+            {
+                let mut state = self.shared.lock();
+                match state.files.get_mut(&key) {
+                    Some(file) if !Arc::ptr_eq(&file.language, &language) => {
+                        file.language = Arc::clone(&language);
+                    }
+                    _ => continue,
+                }
+                state.analyses.remove(&key);
+            }
+            doc.update(|b| b.set_language(language.highlighter(), language.comment()));
+            self.analysed(&key, &doc.snapshot().text, &language);
+        }
+        self.follow_settings();
+    }
+
     /// Has every document typed in as the settings say now, and tells the views
     /// what of them is another.
     pub fn follow_settings(&self) {
@@ -402,10 +440,9 @@ impl Buffers {
                 continue;
             };
             file.read_only = globs.name(&file.id);
-            let language = file.language;
-            let prefs = self.shared.settings.prefs_of(language);
+            let prefs = self.shared.settings.prefs_of(&file.language.name);
             let was = doc.read(Buffer::settings);
-            let now = doc.read(|b| typing::typed(&prefs, b, language));
+            let now = doc.read(|b| typing::typed(&prefs, b));
             if was != now {
                 doc.update(|b| b.set_settings(now));
             }
@@ -416,7 +453,7 @@ impl Buffers {
         }
     }
 
-    fn analysed(&self, key: &str, text: &str, language: &str) -> Arc<source::Analysis> {
+    fn analysed(&self, key: &str, text: &str, language: &Arc<Language>) -> Arc<source::Analysis> {
         let doc = self.shared.docs.get(key);
         let version = doc.as_ref().map_or(0, |d| d.read(Buffer::version));
         if let Some((made, a)) = self.shared.lock().analyses.get(key) {
@@ -487,8 +524,7 @@ impl Buffers {
     }
 
     fn write(&self, key: &str, over: bool) -> Result<bool, Failure> {
-        let language = source::language_of(Path::new(key));
-        let prefs = self.shared.settings.prefs_of(language);
+        let prefs = self.shared.prefs_of(key);
         if prefs.format_on_save == "on" {
             // With no server there is nobody to ask, and it is saved as it is.
             let _ = self.format(key);
@@ -647,15 +683,16 @@ fn write(shared: &Shared, key: &str, over: bool, tidied: Option<&Prefs>) -> Resu
     };
     let name = Path::new(key).file_name().unwrap_or_default();
     let name = name.to_string_lossy();
-    let language = match shared.lock().files.get(key) {
+    let spaces_say = match shared.lock().files.get(key) {
         Some(file) if file.linked.is_some() => return Ok(false),
         Some(file) if file.read_only => {
             return Err(Failure::io(format!(
                 "{name} is not to be written: it is one of `read_only_files` in the settings."
             )));
         }
-        Some(file) => file.language,
-        None => "",
+        // Two spaces at the end of a line of Markdown are a line break.
+        Some(file) => file.language.name == "Markdown",
+        None => false,
     };
     if !over && follow_disk(shared, Path::new(key)) == Followed::Kept {
         return Err(Failure::changed(format!(
@@ -663,7 +700,7 @@ fn write(shared: &Shared, key: &str, over: bool, tidied: Option<&Prefs>) -> Resu
         )));
     }
     if let Some(prefs) = tidied {
-        doc.update(|b| typing::tidy(prefs, b, language));
+        doc.update(|b| typing::tidy(prefs, b, spaces_say));
     }
     let snapshot = doc.snapshot();
     write_atomically(Path::new(key), &snapshot.text)
@@ -794,7 +831,7 @@ fn read_text(path: &Path) -> Result<String, Failure> {
 
 /// Writes `text` to `path` through a temporary file beside it and a rename,
 /// so a reader never sees half of it.
-fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -901,7 +938,7 @@ fn settle(shared: &Arc<Shared>, key: &Arc<str>) -> bool {
             }
         }
         language::send(shared, key);
-        let analysis = Arc::new(source::analyse(&text, file.language));
+        let analysis = Arc::new(source::analyse(&text, &file.language));
         give(&doc, snapshot.version, &analysis);
         shared
             .lock()

@@ -6,10 +6,16 @@
 //! A block's line is where the statement that opens it starts, not where its
 //! `{` is: `Box #[` written over three lines opens at the `Box`. byld is read
 //! with the compiler's own lexer, so a brace in a string or a comment is not
-//! one; Rust with a scanner that skips strings, characters and comments.
+//! one, and the languages whose blocks are between braces by their colours.
 //! Other files have no blocks.
 
+use std::sync::Arc;
+
 use byard_compiler::Token;
+use byard_compiler::code::highlight::{Style, style_of};
+use byard_compiler::highlight::Kind;
+
+use crate::languages::Language;
 
 /// The most lines kept at the top: the outermost blocks, as the IDE keeps
 /// them.
@@ -30,11 +36,18 @@ enum Mark {
 /// (from 1) of the blocks it is inside, outermost first, at most
 /// [`MAX_STICKY`]. `starts` are the bytes the lines start at.
 #[must_use]
-pub fn sticky_lines(text: &str, starts: &[usize], language: &str, lines: usize) -> Vec<Vec<i64>> {
-    let marks = match language {
-        "byld" => byld_marks(text),
-        "Rust" => scanned_marks(text),
-        _ => return vec![Vec::new(); lines],
+pub fn sticky_lines(
+    text: &str,
+    starts: &[usize],
+    language: &Arc<Language>,
+    lines: usize,
+) -> Vec<Vec<i64>> {
+    let marks = if language.is_byld() {
+        byld_marks(text)
+    } else if language.has_blocks() {
+        painted_marks(text, &language.paint(text))
+    } else {
+        return vec![Vec::new(); lines];
     };
     let line_of = |at: usize| starts.partition_point(|s| *s <= at).saturating_sub(1);
     let mut out = Vec::with_capacity(lines);
@@ -115,89 +128,45 @@ fn byld_marks(text: &str) -> Vec<(Mark, usize)> {
         .collect()
 }
 
-/// The marks of a file with C's comments and strings: Rust's.
-fn scanned_marks(text: &str) -> Vec<(Mark, usize)> {
-    let bytes = text.as_bytes();
+/// The marks of a file whose blocks are between braces, from its colours: a
+/// brace in a comment or a string is none.
+fn painted_marks(text: &str, styles: &[Style]) -> Vec<(Mark, usize)> {
+    let (comment, string) = (style_of(Kind::Comment), style_of(Kind::String));
     let mut out = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        let b = bytes[at];
-        match b {
-            b'/' if bytes.get(at + 1) == Some(&b'/') => {
-                at = memchr_line(bytes, at);
-                continue;
-            }
-            b'/' if bytes.get(at + 1) == Some(&b'*') => {
-                at = find(bytes, at + 2, b"*/").map_or(bytes.len(), |end| end + 2);
-                continue;
-            }
-            b'"' => {
-                out.push((Mark::Word, at));
-                at = string_end(bytes, at + 1);
-                continue;
-            }
-            // A character, not a lifetime: `'x'` or `'\n'`.
-            b'\'' if bytes.get(at + 1) == Some(&b'\\') || bytes.get(at + 2) == Some(&b'\'') => {
-                out.push((Mark::Word, at));
-                at = find(bytes, at + 2, b"'").map_or(bytes.len(), |end| end + 1);
-                continue;
-            }
-            b'{' => out.push((Mark::Open { brace: true }, at)),
-            b'}' => out.push((Mark::Close { brace: true }, at)),
-            b'(' | b'[' => out.push((Mark::Open { brace: false }, at)),
-            b')' | b']' => out.push((Mark::Close { brace: false }, at)),
-            b if b.is_ascii_whitespace() => {}
-            _ => out.push((Mark::Word, at)),
+    for (at, (b, style)) in text.bytes().zip(styles).enumerate() {
+        if *style == comment || b.is_ascii_whitespace() {
+            continue;
         }
-        at += 1;
+        let mark = match b {
+            _ if *style == string => Mark::Word,
+            b'{' => Mark::Open { brace: true },
+            b'}' => Mark::Close { brace: true },
+            b'(' | b'[' => Mark::Open { brace: false },
+            b')' | b']' => Mark::Close { brace: false },
+            _ => Mark::Word,
+        };
+        out.push((mark, at));
     }
     out
-}
-
-/// Where the line that `at` is on ends.
-fn memchr_line(bytes: &[u8], at: usize) -> usize {
-    bytes[at..]
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(bytes.len(), |n| at + n)
-}
-
-fn find(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    bytes
-        .get(from..)?
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .map(|n| from + n)
-}
-
-/// Past the `"` that closes a string whose text starts at `at`.
-fn string_end(bytes: &[u8], mut at: usize) -> usize {
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\\' => at += 2,
-            b'"' => return at + 1,
-            _ => at += 1,
-        }
-    }
-    bytes.len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn of(text: &str, language: &str) -> Vec<Vec<i64>> {
+    fn of(text: &str, file: &str) -> Vec<Vec<i64>> {
+        let language = crate::languages::Languages::default().of(file.as_ref());
         let starts: Vec<usize> = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(at, _)| at + 1))
             .collect();
         let lines = text.lines().count();
-        sticky_lines(text, &starts, language, lines)
+        sticky_lines(text, &starts, &language, lines)
     }
 
     #[test]
     fn each_line_has_the_blocks_it_is_inside() {
         let text = "View Card(title: Str) {\n    Column #[gap: 4] {\n        Text(title)\n        for item in items {\n            Text(item)\n        }\n    }\n}\n";
-        let sticky = of(text, "byld");
+        let sticky = of(text, "a.byd");
         assert_eq!(sticky[0], Vec::<i64>::new());
         assert_eq!(sticky[1], vec![1]);
         assert_eq!(sticky[2], vec![1, 2]);
@@ -209,7 +178,7 @@ mod tests {
     #[test]
     fn a_block_opens_where_its_statement_starts() {
         let text = "View Main() {\n    Box #[\n        p: 8,\n        bg: 0x101010,\n    ] {\n        Text(\"{a} }\")\n    }\n}\n";
-        let sticky = of(text, "byld");
+        let sticky = of(text, "a.byd");
         // Inside the box, the box's line is kept, not the `] {` one; the
         // brace in the string closes nothing.
         assert_eq!(sticky[5], vec![1, 2]);
@@ -220,14 +189,14 @@ mod tests {
     fn braces_in_the_arguments_do_not_move_the_block_line() {
         let text =
             "View List(\n    items: List<Str>,\n    on_new: Fn() = {},\n) {\n    Text(\"a\")\n}\n";
-        let sticky = of(text, "byld");
+        let sticky = of(text, "a.byd");
         assert_eq!(sticky[4], vec![1]);
     }
 
     #[test]
     fn else_opens_a_block_of_its_own() {
         let text = "fn f() {\n    if a {\n        b()\n    } else {\n        c()\n    }\n}\n";
-        let sticky = of(text, "Rust");
+        let sticky = of(text, "a.rs");
         assert_eq!(sticky[2], vec![1, 2]);
         assert_eq!(sticky[4], vec![1, 4]);
     }
@@ -235,7 +204,7 @@ mod tests {
     #[test]
     fn rust_strings_characters_and_comments_hold_no_braces() {
         let text = "fn f() {\n    let s = \"{\"; // {\n    let c = '{'; /* { */\n    g(s, c)\n}\nfn h<'a>(x: &'a str) {\n    x\n}\n";
-        let sticky = of(text, "Rust");
+        let sticky = of(text, "a.rs");
         assert_eq!(sticky[3], vec![1]);
         assert_eq!(sticky[4], vec![1]);
         assert_eq!(sticky[6], vec![6]);
@@ -248,8 +217,8 @@ mod tests {
             text.push_str(&"    ".repeat(n));
             text.push_str("Box {\n");
         }
-        let sticky = of(&text, "byld");
+        let sticky = of(&text, "a.byd");
         assert_eq!(sticky[7], vec![1, 2, 3, 4, 5]);
-        assert!(of("a {\n b\n}\n", "Text").iter().all(Vec::is_empty));
+        assert!(of("a {\n b\n}\n", "a.txt").iter().all(Vec::is_empty));
     }
 }

@@ -72,7 +72,7 @@ impl DocInfo {
             line_ending: analysis.line_ending.as_str().to_string(),
             encoding: "UTF-8".to_string(),
             indent,
-            language: file.language.to_string(),
+            language: file.language.name.as_str().to_owned(),
             read_only: file.read_only,
         }
     }

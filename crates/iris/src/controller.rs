@@ -10,6 +10,9 @@ use crate::editor_link::view::LinkView;
 use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
 use crate::layout::{Layout, Recent, Shelf};
 use crate::live::{Live, Sessions};
+use crate::plugins::editor::PanelAsk;
+use crate::plugins::panel::PanelHost;
+use crate::plugins::{Plugins, PluginsNow};
 use crate::problems::{self, Problem};
 use crate::programs;
 use crate::running::{AppSource, DiscoverySource, Listing};
@@ -162,6 +165,7 @@ struct Parts {
     shelf: Shelf,
     settings: Arc<Settings>,
     wardrobe: Arc<Wardrobe>,
+    plugins: Arc<Plugins>,
     apps: Arc<dyn AppSource>,
     /// The session with the attached app, which the calls that send to it
     /// share with the stream that reads it.
@@ -175,6 +179,8 @@ struct Parts {
     _following: Option<Subscription>,
     /// The files open in Code mode (RFC-0079 §7).
     buffers: Arc<Buffers>,
+    /// What the panels of the plugins are run with (RFC-0088).
+    panels: Arc<PanelHost>,
     /// The runs Iris started.
     runs: Arc<Runs>,
 }
@@ -231,22 +237,33 @@ impl Iris {
             }
             None => (Arc::new(command), None),
         };
-        let buffers = Buffers::keeping(
+        let plugins = Arc::new(Plugins::at(&data_dir));
+        let buffers = Arc::new(Buffers::keeping(
             link.as_ref().map(Arc::clone),
             Arc::clone(&settings),
+            Arc::clone(&plugins),
             Some(&data_dir),
+        ));
+        let wardrobe = Arc::new(Wardrobe::at(&data_dir).with(Arc::clone(&plugins)));
+        let panels = PanelHost::new(
+            Arc::clone(&plugins),
+            Arc::clone(&wardrobe),
+            Arc::clone(&buffers),
+            data_dir.join("panels"),
         );
         Self {
             parts: Arc::new(Parts {
                 editor,
-                wardrobe: Arc::new(Wardrobe::at(&data_dir)),
+                wardrobe,
+                plugins,
+                panels: Arc::new(panels),
                 shelf: Shelf::at(data_dir),
                 apps,
                 sessions,
                 start,
                 link,
                 _following: following,
-                buffers: Arc::new(buffers),
+                buffers,
                 settings,
                 runs: Arc::new(Runs::default()),
             }),
@@ -260,6 +277,18 @@ impl Iris {
         let settings = &self.parts.settings;
         settings.set(chosen).map_err(Failure::io)?;
         Ok(SettingsNow::of(settings, &self.parts.wardrobe))
+    }
+
+    /// The plugins, whose actions the finder finds too.
+    #[must_use]
+    pub fn plugins_held(&self) -> Arc<Plugins> {
+        Arc::clone(&self.parts.plugins)
+    }
+
+    /// What the plugins' panels are run with, for the elements that show them.
+    #[must_use]
+    pub fn panels_held(&self) -> Arc<PanelHost> {
+        Arc::clone(&self.parts.panels)
     }
 
     /// The settings, which the search of the project goes by too.
@@ -353,7 +382,7 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
     fn source(&self, root: String, id: String) -> Result<Source, Failure> {
         let path = inside(Path::new(&root), &id)?;
-        source::read(&path).map_err(|e| match e {
+        source::read(&path, self.parts.plugins.languages()).map_err(|e| match e {
             source::SourceError::NotText | source::SourceError::TooLarge(_) => {
                 Failure::not_text(e.to_string())
             }
@@ -456,6 +485,89 @@ impl Iris {
         Ok(Copied {
             name,
             shown: tree::home_relative(&path),
+        })
+    }
+
+    /// The plugins there are and what they add, now and each time they are
+    /// others.
+    fn plugins(&self) -> impl byard::Stream<Item = PluginsNow> {
+        let p = &self.parts;
+        crate::watch::plugins(Arc::clone(&p.plugins), Arc::downgrade(&p.buffers))
+    }
+
+    /// Adds the plugin at `from`: a folder, which is read where it is, or the
+    /// address of a git repository. Gives its id.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn add_plugin(&self, from: String) -> Result<String, Failure> {
+        self.parts.plugins.add(&from).map_err(Failure::io)
+    }
+
+    /// Writes a plugin to begin with in a new folder of `within` and adds it.
+    /// Gives its folder.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn create_plugin(&self, within: String) -> Result<String, Failure> {
+        let folder = self.parts.plugins.create(Path::new(&within));
+        let folder = folder.map_err(Failure::io)?;
+        // The file is there to open by hand.
+        let file = folder.join(crate::plugins::manifest::FILE);
+        let _ = self.parts.editor.reveal(&file, 1, 1);
+        Ok(tree::home_relative(&folder))
+    }
+
+    /// Puts the plugin `id` in use, or aside.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn turn_plugin(&self, id: String, on: bool) -> Result<(), Failure> {
+        self.parts.plugins.turn(&id, on).map_err(Failure::io)
+    }
+
+    /// Lets the plugin `id` run `commands`, those the person read.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn allow_plugin(&self, id: String, commands: Vec<String>) -> Result<(), Failure> {
+        self.parts.plugins.allow(&id, commands).map_err(Failure::io)
+    }
+
+    /// Takes the plugin `id` away.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn remove_plugin(&self, id: String) -> Result<(), Failure> {
+        self.parts.plugins.remove(&id).map_err(Failure::io)
+    }
+
+    /// Brings the newest of the plugin `id`, and says whether there was one.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn update_plugin(&self, id: String) -> Result<bool, Failure> {
+        self.parts.plugins.update(&id).map_err(Failure::io)
+    }
+
+    /// Runs the action `id` of a plugin on document `key` (empty for none) of
+    /// the project at `root`, and gives what it says.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn run_plugin(&self, id: String, key: String, root: String) -> Result<String, Failure> {
+        self.parts.buffers.run_action(&id, &key, &root)
+    }
+
+    /// What the plugins' panels ask of the window: a file to open, or something
+    /// to say.
+    fn panel_asks(&self) -> impl byard::Stream<Item = PanelAsk> {
+        let mut asked = self.parts.panels.asked();
+        byard::feed(move |tx| async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                let ask = match asked.recv().await {
+                    Ok(ask) => ask,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return,
+                };
+                if tx.send(ask).await.is_err() {
+                    return;
+                }
+            }
         })
     }
 
@@ -611,8 +723,8 @@ impl Iris {
     /// caret.
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
-    fn complete(&self, key: String, insert: String) {
-        self.parts.buffers.complete(&key, &insert);
+    fn complete(&self, key: String, insert: String, snippet: bool) {
+        self.parts.buffers.complete(&key, &insert, snippet);
     }
 
     /// What the language server says of the code at `line` and `column`

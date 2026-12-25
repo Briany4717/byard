@@ -190,7 +190,7 @@ fn a_theme_is_copied_to_be_changed() {
         (path.file_name().unwrap().to_str(), name.as_str()),
         (Some("my-theme.toml"), "My theme")
     );
-    let copied = &read(&path).unwrap()[0];
+    let copied = &read(&path, "").unwrap()[0];
     let from = wardrobe.look("Tokyo Night", true);
     assert_eq!(
         (copied.name.as_str(), copied.dark, copied.own),
@@ -202,7 +202,7 @@ fn a_theme_is_copied_to_be_changed() {
         (path.file_name().unwrap().to_str(), name.as_str()),
         (Some("my-theme-2.toml"), "My theme 2")
     );
-    assert_eq!(read(&path).unwrap()[0].colors, iris(false).colors);
+    assert_eq!(read(&path, "").unwrap()[0].colors, iris(false).colors);
 }
 
 #[test]

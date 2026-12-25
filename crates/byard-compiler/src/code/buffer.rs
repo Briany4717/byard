@@ -18,6 +18,7 @@ use super::motion::{
     self, col_at_visual, indentation, is_word_char, next_grapheme, prev_grapheme, visual_col,
 };
 use super::rows::{RowMap, Rows, Wrapping};
+use super::snippet::Snippet;
 use super::text::{Change, LineEnding, Pos, Text, map_pos, order};
 use crate::highlight::Kind;
 use crate::interp::edit::Keymap;
@@ -152,9 +153,8 @@ pub struct Settings {
     pub new_line: NewLine,
     /// Whether lines pasted go as far in as where they are put.
     pub fit_paste: bool,
-    /// What begins a comment that ends with its line, for Enter in one to go
-    /// on with it, or `None` for a new line to be code.
-    pub comment: Option<&'static str>,
+    /// Whether Enter in a comment that ends with its line goes on with it.
+    pub extend_comment: bool,
 }
 
 impl Default for Settings {
@@ -167,7 +167,7 @@ impl Default for Settings {
             step_over: true,
             new_line: NewLine::Code,
             fit_paste: true,
-            comment: None,
+            extend_comment: false,
         }
     }
 }
@@ -281,6 +281,40 @@ struct LineMeta {
     sticky: Option<Box<[u32]>>,
 }
 
+/// The places of a snippet that is being filled in.
+#[derive(Clone, Debug)]
+struct Filling {
+    /// Each place, with every range of the text it is shown at.
+    places: Vec<Vec<(Pos, Pos)>>,
+    /// The one the caret is in.
+    at: usize,
+}
+
+impl Filling {
+    /// Moves the places with the change `c`. What is typed at the end of the
+    /// one the caret is in is in it, and pushes those after.
+    fn follow(&mut self, c: &Change) {
+        for (i, place) in self.places.iter_mut().enumerate() {
+            for (a, z) in place {
+                let after = i > self.at && *a == c.start && *z >= c.old_end;
+                *a = if after && c.start == c.old_end {
+                    c.new_end
+                } else if *a > c.start && *a < c.old_end {
+                    c.start
+                } else {
+                    c.map(*a)
+                };
+                *z = if *z == c.start && c.start == c.old_end && i >= self.at {
+                    c.new_end
+                } else {
+                    c.map(*z)
+                };
+                *z = (*z).max(*a);
+            }
+        }
+    }
+}
+
 /// The brackets that pair.
 const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
@@ -303,6 +337,8 @@ pub struct Buffer {
     version: u64,
     settings: Settings,
     highlighter: Option<Arc<dyn Highlighter>>,
+    /// What begins a comment that ends with its line, in its language.
+    comment: Option<Arc<str>>,
     /// How many lines from the top have lexical colours read with the right
     /// state.
     lexed_to: usize,
@@ -330,6 +366,8 @@ pub struct Buffer {
     /// The line copied with no selection, so its paste goes above the caret's
     /// line as in every IDE.
     line_copy: Option<String>,
+    /// The snippet that is being filled in.
+    filling: Option<Filling>,
 }
 
 impl std::fmt::Debug for Buffer {
@@ -362,6 +400,7 @@ impl Buffer {
             version: 0,
             settings,
             highlighter,
+            comment: None,
             lexed_to: 0,
             log: VecDeque::new(),
             marks: Vec::new(),
@@ -375,6 +414,7 @@ impl Buffer {
             opened: Vec::new(),
             widest: std::cell::Cell::new(None),
             line_copy: None,
+            filling: None,
         }
     }
 
@@ -421,6 +461,21 @@ impl Buffer {
         let tab = std::mem::replace(&mut self.settings, settings).tab_width;
         if let Some(rows) = self.rows.as_mut().filter(|_| tab != settings.tab_width) {
             *rows = Rows::new(&self.text, rows.wrapping, settings.tab_width);
+        }
+    }
+
+    /// Has it written in another language: coloured by `highlighter`, with
+    /// `comment` beginning a comment that ends with its line.
+    pub fn set_language(
+        &mut self,
+        highlighter: Option<Arc<dyn Highlighter>>,
+        comment: Option<Arc<str>>,
+    ) {
+        self.highlighter = highlighter;
+        self.comment = comment;
+        self.lexed_to = 0;
+        for line in &mut self.meta {
+            line.lexed = None;
         }
     }
 
@@ -851,7 +906,89 @@ impl Buffer {
             *a = c.map(*a);
             *z = c.map(*z);
         }
+        if let Some(filling) = &mut self.filling {
+            filling.follow(&c);
+        }
         c
+    }
+
+    // ── Snippets ────────────────────────────────────────────────────────
+
+    /// Puts `snippet` in place of `a..b`, its lines as far in as the one it
+    /// begins on, with what its first place holds selected. Tab goes on to the
+    /// next one and Shift+Tab back, for as long as the caret is in one.
+    pub fn insert_snippet(&mut self, a: Pos, b: Pos, snippet: &Snippet) -> Outcome {
+        let (a, b) = order(self.text.clamp(a), self.text.clamp(b));
+        let lead = indentation(self.text.line(a.line)).to_owned();
+        let snippet = snippet.indented(&lead, &self.unit());
+        // The places of another are over once this one goes in.
+        self.filling = None;
+        let outcome = self.edit(&[(a, b, snippet.text())], None);
+        let place = |at: usize| {
+            let before = &snippet.text()[..at];
+            match before.rfind('\n') {
+                Some(n) => Pos::new(a.line + before.matches('\n').count(), at - n - 1),
+                None => Pos::new(a.line, a.col + at),
+            }
+        };
+        let filling = Filling {
+            places: snippet
+                .places()
+                .iter()
+                .map(|p| p.iter().map(|r| (place(r.start), place(r.end))).collect())
+                .collect(),
+            at: 0,
+        };
+        self.fill(filling);
+        // What is typed next is a step of its own.
+        self.history.seal();
+        outcome.or(Outcome::Moved)
+    }
+
+    /// Whether the caret is in a place of a snippet that is being filled in.
+    #[must_use]
+    pub fn is_filling(&self) -> bool {
+        self.filling.as_ref().is_some_and(|f| {
+            let (lo, hi) = self.sel.range();
+            f.places[f.at].iter().any(|(a, z)| *a <= lo && hi <= *z)
+        })
+    }
+
+    /// Selects what the place `filling` is at holds. The last is where the caret
+    /// ends, and with it the snippet is filled in.
+    fn fill(&mut self, filling: Filling) {
+        let (a, z) = filling.places[filling.at][0];
+        self.sel = Selection::new(a, z);
+        self.goal = None;
+        self.reveal = true;
+        self.filling = (filling.at + 1 < filling.places.len()).then_some(filling);
+    }
+
+    /// Goes to the next place of the snippet that is being filled in, or to the
+    /// one before. `None` when the caret is in none.
+    fn next_place(&mut self, forward: bool) -> Option<Outcome> {
+        if !self.is_filling() {
+            self.filling = None;
+            return None;
+        }
+        // What was written in it goes where its number is again.
+        let place = self.filling.as_ref().map(|f| f.places[f.at].as_slice())?;
+        let ((a, z), rest) = place.split_first()?;
+        let written = self.text.slice(*a, *z);
+        let again: Vec<(Pos, Pos, &str)> = rest
+            .iter()
+            .map(|(a, z)| (*a, *z, written.as_str()))
+            .collect();
+        let outcome = self.edit(&again, None);
+        let mut filling = self.filling.take()?;
+        filling.at = if forward {
+            filling.at + 1
+        } else {
+            filling.at.saturating_sub(1)
+        };
+        self.fill(filling);
+        self.history.seal();
+        Some(outcome.or(Outcome::Moved))
     }
 
     /// Makes `edits`, each a range of the text as it is now and what goes
@@ -1183,11 +1320,13 @@ impl Buffer {
     /// Enter in a comment that ends with its line: the new line begins as one
     /// too. In one with nothing in it, the comment is over, and its mark goes.
     fn newline_in_comment(&mut self, now: u64) -> Option<Outcome> {
-        let mark = self.settings.comment?;
+        let mark = self.comment.as_deref()?;
         let (lo, hi) = self.sel.range();
         let line = self.text.line(lo.line);
         let lead = indentation(line);
-        let rest = line[lead.len()..].strip_prefix(mark)?;
+        let rest = line[lead.len()..]
+            .strip_prefix(mark)
+            .filter(|_| self.settings.extend_comment)?;
         // `///` and `//!` say what a comment is for, and go on as they are.
         let more = rest.len() - rest.trim_start_matches(['/', '!']).len();
         let gap = usize::from(rest[more..].starts_with(' '));
@@ -1204,6 +1343,50 @@ impl Buffer {
         Some(self.put(&text, StepKind::Other, now, true))
     }
 
+    /// Makes comments of the lines the selection touches, or code again when
+    /// they all are comments, as one step of its undo.
+    pub fn toggle_comment(&mut self, now: u64) -> Outcome {
+        let Some(mark) = self.comment.as_ref().map(Arc::clone) else {
+            return Outcome::None;
+        };
+        let (first, last) = self.touched_lines();
+        // An empty line is neither, unless there is nothing else.
+        let mut written: Vec<usize> = (first..=last)
+            .filter(|i| !self.text.line(*i).trim().is_empty())
+            .collect();
+        if written.is_empty() {
+            written.push(first);
+        }
+        let lead = |i: &usize| indentation(self.text.line(*i)).len();
+        let is_one = |i: &usize| self.text.line(*i)[lead(i)..].starts_with(&*mark);
+        let opens = !written.iter().all(is_one);
+        // All of them at the column of the one that is least far in.
+        let col = written.iter().map(lead).min().unwrap_or(0);
+        let before = self.sel;
+        let mut sel = self.sel;
+        let mut changes = Vec::with_capacity(written.len());
+        for i in written.into_iter().rev() {
+            let c = if opens {
+                let at = Pos::new(i, col);
+                self.change(at, at, &format!("{mark} "))
+            } else {
+                let line = self.text.line(i);
+                let from = indentation(line).len();
+                let to = from + mark.len();
+                let to = to + usize::from(line[to..].starts_with(' '));
+                self.change(Pos::new(i, from), Pos::new(i, to), "")
+            };
+            sel = sel.map(&c);
+            changes.push(c);
+        }
+        self.sel = sel;
+        self.goal = None;
+        self.reveal = true;
+        self.history
+            .record(changes, before, self.sel, StepKind::Other, now, true);
+        Outcome::Edited
+    }
+
     /// The lines a selection touches: a selection that ends at the start of a
     /// line does not take that line.
     fn touched_lines(&self) -> (usize, usize) {
@@ -1216,9 +1399,13 @@ impl Buffer {
         (lo.line, last)
     }
 
-    /// Tab: with nothing selected, indentation up to the next stop at the
-    /// caret; with a selection, one level more on every line it touches.
+    /// Tab: in a snippet that is being filled in, its next place. Else with
+    /// nothing selected, indentation up to the next stop at the caret; with a
+    /// selection, one level more on every line it touches.
     pub fn indent(&mut self, now: u64) -> Outcome {
+        if let Some(outcome) = self.next_place(true) {
+            return outcome;
+        }
         if self.sel.is_empty() {
             let at = self.sel.head;
             let text = match self.settings.indent {
@@ -1262,9 +1449,13 @@ impl Buffer {
         Outcome::Edited
     }
 
-    /// Shift+Tab: one level less on every line the selection touches, or on
-    /// the caret's line.
+    /// Shift+Tab: the place before, in a snippet that is being filled in. Else
+    /// one level less on every line the selection touches, or on the caret's
+    /// line.
     pub fn outdent(&mut self, now: u64) -> Outcome {
+        if let Some(outcome) = self.next_place(false) {
+            return outcome;
+        }
         let (first, last) = self.touched_lines();
         let before = self.sel;
         let mut changes = Vec::new();
@@ -1392,6 +1583,7 @@ impl Buffer {
         };
         let changes: Vec<Change> = step.changes.iter().rev().map(Change::inverse).collect();
         let sel = step.before;
+        self.filling = None;
         for c in changes {
             self.change(c.start, c.old_end, &c.new_text);
         }
@@ -1408,6 +1600,7 @@ impl Buffer {
         };
         let changes = step.changes.clone();
         let sel = step.after;
+        self.filling = None;
         for c in changes {
             self.change(c.start, c.old_end, &c.new_text);
         }
@@ -1691,6 +1884,7 @@ impl Buffer {
                 "z" if shift => self.redo(),
                 "z" => self.undo(),
                 "y" => self.redo(),
+                "/" => self.toggle_comment(now),
                 "backspace" => self.backspace(true, now),
                 "delete" => self.delete(true, now),
                 _ => Outcome::None,
@@ -1745,12 +1939,13 @@ impl Buffer {
 
     /// Whether `key` with `mods` is one of the editor's keys, so it is not
     /// handed on to a shortcut: movement, deletion, Enter, Tab, typing, and
-    /// the clipboard and undo chords.
+    /// the clipboard, undo and comment chords.
     #[must_use]
     pub fn claims(key: &str, mods: KeyModifiers, keymap: Keymap) -> bool {
         match key {
             "Tab" => !(mods.ctrl || mods.alt || mods.meta),
             "Enter" => !keymap.is_shortcut(mods),
+            "/" if keymap.is_shortcut(mods) => true,
             _ => keymap.editing_key(key, mods).is_some(),
         }
     }

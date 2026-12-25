@@ -118,6 +118,7 @@ pub fn register_canvas() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         byard_core::render::registry::register::<iris::canvas::view::PreviewCanvas>();
+        byard_core::render::registry::register::<iris::plugins::view::PluginPanel>();
         byard_core::render::registry::register::<iris::aurora::Aurora>();
     });
 }
@@ -194,6 +195,8 @@ impl Glow {
         );
         let buffers = iris.buffers();
         let settings = iris.settings_held();
+        let plugins = iris.plugins_held();
+        let panels = iris.panels_held();
         registry.insert(Arc::new(iris));
         // As `iris::with` does: the canvas's controller, its preview
         // thread shared with the canvas's native views.
@@ -207,6 +210,7 @@ impl Glow {
         designer.edit_buffers_of(Arc::clone(&buffers));
         let mut shared = byard_core::render::Shared::new();
         shared.insert(buffers.documents());
+        shared.insert(panels);
         if let Some(host) = designer.host() {
             shared.insert(host);
         }
@@ -215,7 +219,7 @@ impl Glow {
         // Locations, whose places the canvas's edits are noted in.
         let finder = iris::Finder::in_memory();
         designer.note_edits_in(finder.locations());
-        finder.go_by(settings);
+        finder.go_by(settings, plugins);
         registry.insert(Arc::new(finder));
         registry.insert(Arc::new(designer));
         register_canvas();
@@ -596,6 +600,13 @@ impl Glow {
     /// Presses and releases at a point of the window, then lets the answers
     /// the tap asked for arrive.
     pub fn tap_at(&mut self, pos: (f32, f32)) {
+        self.press_at(pos);
+        self.answer_all();
+    }
+
+    /// Presses and releases at a point of the window, without waiting for what
+    /// it asks for: a notice goes away by itself, and that is waited for too.
+    pub fn press_at(&mut self, pos: (f32, f32)) {
         let surface = self.window();
         let at = |kind, t| InputEvent {
             surface,
@@ -609,7 +620,6 @@ impl Glow {
             at(EventKind::PointerDown, t),
             at(EventKind::PointerUp, t + 8),
         ]);
-        self.answer_all();
     }
 
     /// Clicks twice at `pos`, as a double click: the second press counts

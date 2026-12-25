@@ -36,6 +36,8 @@ pub struct Completion {
     pub kind: String,
     /// What goes in.
     pub insert: String,
+    /// Whether that has places to fill in.
+    pub snippet: bool,
 }
 
 /// The signature of the call the caret is in.
@@ -78,7 +80,7 @@ impl Shared {
     /// Whether document `key` is byld, the one language the server speaks.
     fn is_byld(&self, key: &str) -> bool {
         let state = self.lock();
-        state.files.get(key).is_some_and(|f| f.language == "byld")
+        state.files.get(key).is_some_and(|f| f.language.is_byld())
     }
 }
 
@@ -92,7 +94,7 @@ pub(super) fn send(shared: &Shared, key: &Arc<str>) {
         return;
     };
     let mut state = shared.lock();
-    let owned = |f: &super::File| f.linked.is_none() && f.language == "byld";
+    let owned = |f: &super::File| f.linked.is_none() && f.language.is_byld();
     if !state.files.get(key).is_some_and(owned) {
         return;
     }
@@ -280,8 +282,7 @@ impl Buffers {
     #[must_use]
     pub fn completions(&self, key: &str) -> Vec<Completion> {
         let mut kept = self.answered(key);
-        let language = crate::source::language_of(std::path::Path::new(key));
-        let prefs = self.shared.settings.prefs_of(language);
+        let prefs = self.shared.prefs_of(key);
         let words = match &*prefs.completion_words {
             "enabled" => true,
             "disabled" => false,
@@ -291,6 +292,7 @@ impl Buffers {
             let least = usize::try_from(prefs.completion_words_min).unwrap_or(0);
             doc.read(|b| add_words(b, least, &mut kept));
         }
+        self.add_snippets(key, &mut kept);
         kept
     }
 
@@ -329,8 +331,8 @@ impl Buffers {
     }
 
     /// Puts `insert` in document `key` in place of the word before its
-    /// caret, as a picked completion does.
-    pub fn complete(&self, key: &str, insert: &str) {
+    /// caret, as a picked completion does. A `snippet` has places to fill in.
+    pub fn complete(&self, key: &str, insert: &str, snippet: bool) {
         let Some(doc) = self.shared.docs.get(key) else {
             return;
         };
@@ -339,7 +341,12 @@ impl Buffers {
             let line = b.text().line(head.line);
             let word = word_before(&line[..head.col], head.col);
             let start = Pos::new(head.line, head.col - word.len());
-            b.edit(&[(start, head, insert)], None);
+            if snippet {
+                let snippet = super::plugged::snippet(insert, key, b, start, head);
+                b.insert_snippet(start, head, &snippet);
+            } else {
+                b.edit(&[(start, head, insert)], None);
+            }
         });
     }
 
@@ -519,6 +526,7 @@ fn add_words(b: &Buffer, least: usize, kept: &mut Vec<Completion>) {
         detail: String::new(),
         kind: "word".to_string(),
         insert: word.to_string(),
+        snippet: false,
     });
     let room = MAX_COMPLETIONS.saturating_sub(kept.len());
     kept.extend(words.take(room).collect::<Vec<_>>());
@@ -547,7 +555,7 @@ fn apply(text: &str, edits: &[TextEdit]) -> String {
 }
 
 /// The identifier that ends at byte `end` of `text`.
-fn word_before(text: &str, end: usize) -> &str {
+pub(super) fn word_before(text: &str, end: usize) -> &str {
     let head = &text[..end.min(text.len())];
     let start = head
         .char_indices()
@@ -567,8 +575,6 @@ fn completion(item: CompletionItem) -> Completion {
             .clone()
             .unwrap_or_else(|| item.label.clone()),
     };
-    // Snippet placeholders are left out: the popup puts in plain text.
-    let insert = plain_snippet(&insert);
     let kind = match item.kind {
         Some(lsp_types::CompletionItemKind::CLASS | lsp_types::CompletionItemKind::STRUCT) => {
             "view"
@@ -597,32 +603,8 @@ fn completion(item: CompletionItem) -> Completion {
         detail,
         kind: kind.to_string(),
         insert,
+        snippet: item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET),
     }
-}
-
-/// A snippet's text with its tab stops and placeholders taken out: `$1`,
-/// `${1:name}` gives `name`, `$0` nothing.
-fn plain_snippet(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('$') {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 1..];
-        if let Some(inner) = after.strip_prefix('{') {
-            let end = inner.find('}').unwrap_or(inner.len());
-            let body = &inner[..end];
-            out.push_str(body.split_once(':').map_or("", |(_, name)| name));
-            rest = inner.get(end + 1..).unwrap_or("");
-        } else {
-            let digits = after.chars().take_while(char::is_ascii_digit).count();
-            if digits == 0 {
-                out.push('$');
-            }
-            rest = &after[digits..];
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 fn hover_text(contents: HoverContents) -> String {
@@ -671,13 +653,6 @@ fn offset_at(text: &str, line: i64, column: i64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_snippet_goes_in_as_plain_text() {
-        assert_eq!(plain_snippet("Text(${1:value})$0"), "Text(value)");
-        assert_eq!(plain_snippet("p: $1"), "p: ");
-        assert_eq!(plain_snippet("cost $"), "cost $");
-    }
 
     #[test]
     fn the_word_before_the_caret_is_its_identifier() {

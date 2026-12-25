@@ -1,0 +1,22 @@
+name = "TypeScript"
+extensions = ["ts", "mts", "cts", "tsx"]
+blocks = true
+comment = "//"
+block = ["/*", "*/"]
+strings = ['"', "'"]
+long_strings = ["`"]
+capitals = true
+calls = true
+keywords = """
+abstract as asserts async await break case catch class const continue debugger declare
+default delete do else enum export extends finally for from function get if implements
+import in infer instanceof interface is keyof let namespace new of override private
+protected public readonly return satisfies set static super switch this throw try type
+typeof var void while with yield
+"""
+values = "true false null undefined NaN Infinity"
+types = "any bigint boolean never number object string symbol unknown"
+
+[[patterns]]
+color = "property"
+like = '^\s*@\w+'

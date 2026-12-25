@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::plugins::Plugins;
 use crate::settings::Settings;
 use crate::source::{self, CodeLine};
 use fuzzy::Matcher;
@@ -95,6 +96,8 @@ struct Inner {
     locations: Arc<Locations>,
     /// What lists the files and has the keys, those of always until it is told.
     settings: OnceLock<Arc<Settings>>,
+    /// What adds languages and actions, once it is told.
+    plugins: OnceLock<Arc<Plugins>>,
 }
 
 impl Finder {
@@ -106,6 +109,7 @@ impl Finder {
                 index: Mutex::new(None),
                 locations,
                 settings: OnceLock::new(),
+                plugins: OnceLock::new(),
             }),
         }
     }
@@ -116,10 +120,18 @@ impl Finder {
         Self::new(Arc::new(Locations::in_memory()))
     }
 
-    /// Goes by `settings` from now on.
-    pub fn go_by(&self, settings: Arc<Settings>) {
+    /// Goes by `settings` and `plugins` from now on.
+    pub fn go_by(&self, settings: Arc<Settings>, plugins: Arc<Plugins>) {
         // Told once, when Iris is put together.
         let _ = self.inner.settings.set(settings);
+        let _ = self.inner.plugins.set(plugins);
+    }
+
+    fn plugins(&self) -> Arc<Plugins> {
+        self.inner
+            .plugins
+            .get()
+            .map_or_else(Arc::default, Arc::clone)
     }
 
     /// The places, which the canvas's edits note too.
@@ -140,14 +152,16 @@ impl Finder {
     fn index(&self, root: &Path, fresh: bool) -> Arc<Index> {
         let settings = self.inner.settings.get();
         let prefs = settings.map_or_else(Arc::default, |s| s.prefs());
+        let plugins = self.plugins();
         // Looked at with the lock let go: the check reads the disk.
         let held = self.lock().as_ref().map(Arc::clone);
         if let Some(index) = held {
-            if index.root() == root && index.follows(&prefs) && (!fresh || index.is_current(root)) {
+            let follows = index.root() == root && index.follows(&prefs, &plugins);
+            if follows && (!fresh || index.is_current(root)) {
                 return index;
             }
         }
-        let made = Arc::new(Index::read(root, prefs));
+        let made = Arc::new(Index::read(root, prefs, &plugins));
         *self.lock() = Some(Arc::clone(&made));
         made
     }
@@ -209,10 +223,11 @@ impl Finder {
         let root = PathBuf::from(root);
         let mut sources: HashMap<&str, Option<source::Source>> = HashMap::new();
         let mut out = Vec::with_capacity(places.len());
+        let plugins = self.plugins();
         for place in &places {
             let read = sources
                 .entry(place.file.as_str())
-                .or_insert_with(|| source::read(&root.join(&place.file)).ok());
+                .or_insert_with(|| source::read(&root.join(&place.file), plugins.languages()).ok());
             // A file that is gone, or now shorter than the place, is not a
             // place any more.
             let Some(read) = read else {

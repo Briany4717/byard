@@ -1,0 +1,12 @@
+name = "JSON"
+extensions = ["json", "jsonc", "json5", "webmanifest", "geojson"]
+files = [".prettierrc", ".babelrc", ".eslintrc"]
+blocks = true
+comment = "//"
+block = ["/*", "*/"]
+strings = ['"']
+values = "true false null"
+
+[[patterns]]
+color = "property"
+like = '("(?:[^"\\]|\\.)*")\s*:'

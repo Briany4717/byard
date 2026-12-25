@@ -1,0 +1,8 @@
+{
+    // What is typed, and what goes in: $1, $2 are gone through with Tab.
+    "A view": {
+        "prefix": "view",
+        "body": ["View ${1:Name}() {", "    inject Theme as t", "", "    $0", "}"],
+        "description": "A view with the theme"
+    }
+}

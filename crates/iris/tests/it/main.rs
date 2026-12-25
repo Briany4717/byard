@@ -22,6 +22,7 @@ mod live;
 mod overflow;
 mod packaging;
 mod pictures;
+mod plugins;
 mod project;
 mod properties;
 mod running;

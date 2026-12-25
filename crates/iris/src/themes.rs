@@ -25,9 +25,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use byard_compiler::interp::theme::{parse_hex, to_camel};
 use serde_json::Value as Json;
+
+use crate::plugins::Plugins;
 
 /// The theme Iris is drawn with when none is chosen, whose colours are those
 /// of its `byard.toml`.
@@ -61,8 +64,17 @@ pub struct Look {
     pub dark: bool,
     /// Whether it is in the user's folder.
     pub own: bool,
+    /// The name of the plugin that brings it, or the empty text.
+    pub plugin: String,
     /// Its colours, `0xRRGGBB`, by token.
     pub colors: BTreeMap<String, i64>,
+}
+
+impl Look {
+    /// Whether its file is one that may change while Iris runs.
+    fn changes(&self) -> bool {
+        self.own || !self.plugin.is_empty()
+    }
 }
 
 /// Every theme there is, and what is wrong with the files that are none.
@@ -82,13 +94,14 @@ pub struct Worn {
     pub light: BTreeMap<String, i64>,
     /// The colours of the dark one.
     pub dark: BTreeMap<String, i64>,
-    /// Whether either is in the user's folder, and may change while Iris runs.
+    /// Whether the file of either may change while Iris runs.
     pub own: bool,
 }
 
-/// The user's folder of themes.
+/// The user's folder of themes, and those the plugins bring.
 pub struct Wardrobe {
     folder: PathBuf,
+    plugins: Arc<Plugins>,
 }
 
 impl Wardrobe {
@@ -97,7 +110,20 @@ impl Wardrobe {
     pub fn at(data_dir: &Path) -> Self {
         Self {
             folder: data_dir.join("themes"),
+            plugins: Arc::default(),
         }
+    }
+
+    /// With the themes of `plugins` too.
+    #[must_use]
+    pub fn with(self, plugins: Arc<Plugins>) -> Self {
+        Self { plugins, ..self }
+    }
+
+    /// The plugins whose themes are there too.
+    #[must_use]
+    pub const fn plugins(&self) -> &Arc<Plugins> {
+        &self.plugins
     }
 
     /// Where the user's themes are.
@@ -106,16 +132,19 @@ impl Wardrobe {
         &self.folder
     }
 
-    /// Every theme there is. One of the user's with the name of another takes
-    /// its place.
+    /// Every theme there is. One of a plugin's with the name of another takes
+    /// its place, and one of the user's that of both.
     #[must_use]
     pub fn all(&self) -> Themes {
         let mut out = Themes::default();
         for look in shipped() {
             out.looks.push(look);
         }
-        for path in self.files() {
-            match read(&path) {
+        let plugged = self.plugins.themes();
+        let files = plugged.iter().map(|(path, by)| (path, by.as_str()));
+        let own = self.files();
+        for (path, plugin) in files.chain(own.iter().map(|path| (path, ""))) {
+            match read(path, plugin) {
                 Ok(looks) => {
                     for look in looks {
                         out.looks
@@ -141,7 +170,7 @@ impl Wardrobe {
         let light = self.look(light, false);
         let dark = self.look(dark, true);
         Worn {
-            own: light.own || dark.own,
+            own: [&light, &dark].iter().any(|look| look.changes()),
             light: light.colors,
             dark: dark.colors,
         }
@@ -149,14 +178,20 @@ impl Wardrobe {
 
     fn look(&self, name: &str, dark: bool) -> Look {
         let is = |look: &Look| look.name == name && look.dark == dark;
-        let own = (name != OWN)
-            .then(|| self.files())
-            .into_iter()
-            .flatten()
-            .filter_map(|path| read(&path).ok())
-            .flatten()
-            .find(is);
-        own.or_else(|| shipped().find(is))
+        let find = |path: &Path, plugin: &str| {
+            let looks = read(path, plugin).unwrap_or_default();
+            looks.into_iter().find(is)
+        };
+        let own = || self.files().iter().find_map(|path| find(path, ""));
+        let plugged = || {
+            let themes = self.plugins.themes();
+            themes.iter().find_map(|(path, plugin)| find(path, plugin))
+        };
+        let shipped = || shipped().find(is);
+        Some(name)
+            .filter(|name| *name != OWN)
+            .and_then(|_| own().or_else(plugged))
+            .or_else(shipped)
             .unwrap_or_else(|| iris(dark))
     }
 
@@ -228,6 +263,7 @@ fn iris(dark: bool) -> Look {
         by: "Byard".to_string(),
         dark,
         own: false,
+        plugin: String::new(),
         colors: table
             .into_iter()
             .flatten()
@@ -236,13 +272,22 @@ fn iris(dark: bool) -> Look {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<Look>, String> {
+/// The looks of the file at `path`, of the plugin named `plugin` when it is
+/// not the user's own.
+fn read(path: &Path, plugin: &str) -> Result<Vec<Look>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    if path.extension().is_some_and(|e| e == "json") {
-        from_zed(&text)
+    let mut read = if path.extension().is_some_and(|e| e == "json") {
+        from_zed(&text)?
     } else {
-        looks(&text, true)
+        looks(&text, true)?
+    };
+    if !plugin.is_empty() {
+        for look in &mut read {
+            look.own = false;
+            plugin.clone_into(&mut look.plugin);
+        }
     }
+    Ok(read)
 }
 
 // ── the colours ──────────────────────────────────────────────────────────
@@ -516,6 +561,7 @@ fn looks(text: &str, own: bool) -> Result<Vec<Look>, String> {
             by: by.to_string(),
             dark,
             own,
+            plugin: String::new(),
             colors: written.colors(dark).ok_or_else(missing)?,
         });
     }
@@ -714,6 +760,7 @@ fn zed_look(theme: &Json, by: &str) -> Option<Look> {
         by: by.to_string(),
         dark,
         own: true,
+        plugin: String::new(),
         colors: out.colors(dark)?,
     })
 }

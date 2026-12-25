@@ -3,10 +3,10 @@
 // try each theme on, Enter and a press wear it, and Escape goes back to the one
 // that was worn.
 
-type Look = { name: Str, by: Str, dark: Bool, own: Bool, colors: Map<Str, Color> }
+type Look = { name: Str, by: Str, dark: Bool, own: Bool, plugin: Str, colors: Map<Str, Color> }
 type Themes = { looks: List<Look>, problems: List<Str> }
 
-let noLook: Look = { name: "", by: "", dark: true, own: false, colors: [:] }
+let noLook: Look = { name: "", by: "", dark: true, own: false, plugin: "", colors: [:] }
 
 // How tall a theme's row is.
 let lookRow = 56.0
@@ -247,7 +247,7 @@ View LookRow(look: Look, tried: Bool, worn: Bool, on_tap: Fn() = {}) {
         }
         Column #[grow: 1, basis: 0, gap: 1] {
             Text(look.name) #[typo: t.uiStrong, color: t.ink, max_lines: 1, overflow: ellipsis]
-            Text(look.own ? "Yours" : look.by) #[
+            Text(look.own ? "Yours" : look.plugin != "" ? look.plugin : look.by) #[
                 typo: t.note,
                 color: t.ink2,
                 max_lines: 1,

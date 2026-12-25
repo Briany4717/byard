@@ -1,0 +1,17 @@
+name = "YAML"
+extensions = ["yaml", "yml"]
+comment = "#"
+strings = ['"', "'"]
+values = "true false null yes no on off"
+
+[[patterns]]
+color = "property"
+like = '''^\s*(?:-\s+)?([\w."'/ -]+?)\s*:(?:\s|$)'''
+
+[[patterns]]
+color = "type"
+like = '[&*!][\w!./-]+'
+
+[[patterns]]
+color = "operator"
+like = '^(?:---|\.\.\.)|^\s*-\s|[|>][+-]?$'

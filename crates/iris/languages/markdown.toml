@@ -1,0 +1,26 @@
+name = "Markdown"
+extensions = ["md", "markdown", "mdx"]
+block = ["<!--", "-->"]
+long_strings = ["```"]
+strings = ["`"]
+escapes = false
+
+[[patterns]]
+color = "keyword"
+like = '^#{1,6} .*$'
+
+[[patterns]]
+color = "comment"
+like = '^\s*>.*$'
+
+[[patterns]]
+color = "operator"
+like = '^\s*(?:[-*+]|\d+[.)])\s'
+
+[[patterns]]
+color = "type"
+like = '\*\*[^*]+\*\*|__[^_]+__'
+
+[[patterns]]
+color = "function"
+like = '!?\[[^\]]*\]\([^)]*\)|<https?://[^>]+>'

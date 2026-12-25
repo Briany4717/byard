@@ -11,7 +11,7 @@ View Bar() {
     let prefs = desk.prefs
 
     // Which menu or panel is open: "", "menu", "search", "recent",
-    // "settings", "themes" or "notifications".
+    // "settings", "themes", "plugins" or "notifications".
     var open = ""
     // The kind the search shows, and whether Recent Locations shows the
     // changed places only.
@@ -62,6 +62,8 @@ View Bar() {
         if id == "settings_file" { act.openSettings(false) }
         if id == "project_settings" { act.openSettings(true) }
         if id == "themes" { open = "themes" }
+        if id == "plugins" { open = "plugins" }
+        if id.startsWith("plugin:") { act.runPlugin(id.slice(7)) }
         if id == "notifications" { open = "notifications" }
         if id == "save" { act.save() }
         if id == "save_all" { act.saveAll() }
@@ -114,6 +116,10 @@ View Bar() {
     on change(desk.asked) => {
         if desk.asked == "notifications" { open = "notifications" }
         desk.asked = ""
+    }
+
+    for action in desk.plugins.actions key action.id {
+        PluginKeys(action: action)
     }
 
     // The bar is the title bar: a press on it moves the window, and the
@@ -286,7 +292,13 @@ View Bar() {
             on_close: { open = "" },
         )
     } else when open == "settings" {
-        SettingsPanel(on_close: { open = "" }, on_themes: { open = "themes" })
+        SettingsPanel(
+            on_close: { open = "" },
+            on_themes: { open = "themes" },
+            on_plugins: { open = "plugins" },
+        )
+    } else when open == "plugins" {
+        PluginsPanel(on_close: { open = "" })
     } else when open == "themes" {
         Overlay #[modal: false] {
             Column #[

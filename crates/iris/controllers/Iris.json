@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "f77aa0b70c5447f154dc874cf2b9751e",
+  "digest": "86f4e070e32199557c013e29bd0b1488",
   "needs": [],
   "types": {
     "Launch": {
@@ -311,10 +311,38 @@
         "by": "Str",
         "dark": "Bool",
         "own": "Bool",
+        "plugin": "Str",
         "colors": "Map<Str, Int>"
       }
     },
     "Copied": { "record": { "name": "Str", "shown": "Str" } },
+    "PluginsNow": {
+      "record": {
+        "rows": "List<PluginRow>",
+        "actions": "List<PluginAction>",
+        "panels": "List<PluginPanel>",
+        "problems": "List<Str>"
+      }
+    },
+    "PluginRow": {
+      "record": {
+        "id": "Str",
+        "name": "Str",
+        "version": "Str",
+        "about": "Str",
+        "by": "Str",
+        "on": "Bool",
+        "linked": "Bool",
+        "updates": "Bool",
+        "shown": "Str",
+        "brings": "Str",
+        "asks": "List<Str>",
+        "problems": "List<Str>"
+      }
+    },
+    "PluginAction": { "record": { "id": "Str", "title": "Str", "keys": "Str" } },
+    "PluginPanel": { "record": { "id": "Str", "title": "Str" } },
+    "PanelAsk": { "record": { "file": "Str", "line": "Int", "says": "Str" } },
     "DocInfo": {
       "record": {
         "key": "Str",
@@ -335,7 +363,13 @@
     "Matches": { "record": { "count": "Int", "current": "Int", "problem": "Str" } },
     "Completions": { "record": { "items": "List<Completion>" } },
     "Completion": {
-      "record": { "label": "Str", "detail": "Str", "kind": "Str", "insert": "Str" }
+      "record": {
+        "label": "Str",
+        "detail": "Str",
+        "kind": "Str",
+        "insert": "Str",
+        "snippet": "Bool"
+      }
     },
     "CodePlace": { "record": { "id": "Str", "line": "Int", "column": "Int" } },
     "Signature": { "record": { "label": "Str", "parameter": "Str" } },
@@ -600,6 +634,72 @@
       "err": "Failure",
       "mode": "complete"
     },
+    "plugins": {
+      "doc": "The plugins there are and what they add, now and each time they are others.",
+      "params": [],
+      "each": "PluginsNow"
+    },
+    "addPlugin": {
+      "doc": "Adds the plugin at `from`: a folder, which is read where it is, or the address of a git repository. Gives its id.",
+      "params": [{ "name": "from", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "createPlugin": {
+      "doc": "Writes a plugin to begin with in a new folder of `within` and adds it. Gives its folder.",
+      "params": [{ "name": "within", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "turnPlugin": {
+      "doc": "Puts the plugin `id` in use, or aside.",
+      "params": [{ "name": "id", "type": "Str" }, { "name": "on", "type": "Bool" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "allowPlugin": {
+      "doc": "Lets the plugin `id` run `commands`, those the person read.",
+      "params": [
+        { "name": "id", "type": "Str" },
+        { "name": "commands", "type": "List<Str>" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "removePlugin": {
+      "doc": "Takes the plugin `id` away.",
+      "params": [{ "name": "id", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "updatePlugin": {
+      "doc": "Brings the newest of the plugin `id`, and says whether there was one.",
+      "params": [{ "name": "id", "type": "Str" }],
+      "ok": "Bool",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "runPlugin": {
+      "doc": "Runs the action `id` of a plugin on document `key` (empty for none) of the project at `root`, and gives what it says.",
+      "params": [
+        { "name": "id", "type": "Str" },
+        { "name": "key", "type": "Str" },
+        { "name": "root", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "panelAsks": {
+      "doc": "What the plugins' panels ask of the window: a file to open, or something to say.",
+      "params": [],
+      "each": "PanelAsk"
+    },
     "forgetRecent": {
       "doc": "Takes the project at `path` off the recent projects, and gives the list that is left.",
       "params": [{ "name": "path", "type": "Str" }],
@@ -697,7 +797,11 @@
     },
     "complete": {
       "doc": "Puts `insert` in document `key` in place of the word before its caret.",
-      "params": [{ "name": "key", "type": "Str" }, { "name": "insert", "type": "Str" }],
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "insert", "type": "Str" },
+        { "name": "snippet", "type": "Bool" }
+      ],
       "ok": null,
       "mode": "complete"
     },

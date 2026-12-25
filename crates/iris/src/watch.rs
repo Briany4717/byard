@@ -21,6 +21,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::buffers::{Buffers, Followed};
 use crate::controller::{branch, describe, git_folder};
+use crate::plugins::{Plugins, PluginsNow};
 use crate::settings::{self, Settings, SettingsNow};
 use crate::themes::{Themes, Wardrobe, is_theme};
 use crate::tree::{self, Listed, TreeRow};
@@ -176,8 +177,65 @@ pub fn settings(
     })
 }
 
+/// The plugins there are and what they add, now and whenever they are others:
+/// changed in Iris, or in one of their files. The documents of `buffers` take
+/// their languages.
+pub fn plugins(
+    plugins: Arc<Plugins>,
+    buffers: Weak<Buffers>,
+) -> impl byard::Stream<Item = PluginsNow> {
+    byard::feed(move |tx| async move {
+        let mut changes = plugins.changes();
+        let (heard, mut events) = unbounded_channel();
+        let watcher = notify::recommended_watcher(move |event| {
+            if let Some(paths) = written(event) {
+                let _ = heard.send(paths);
+            }
+        });
+        // Without a watch they are the ones Iris itself changes.
+        let mut watcher = watcher.ok();
+        plugins.make_folders();
+        let mut looked_in: HashSet<PathBuf> = HashSet::new();
+        let mut told: Option<PluginsNow> = None;
+        loop {
+            changes.borrow_and_update();
+            // Each on its own, and not all there is in a plugin that is being
+            // made: what it builds is no part of it.
+            let folders: HashSet<PathBuf> = plugins.folders().into_iter().collect();
+            if let Some(watcher) = &mut watcher {
+                for gone in looked_in.difference(&folders) {
+                    let _ = watcher.unwatch(gone);
+                }
+                for new in folders.difference(&looked_in) {
+                    let _ = watcher.watch(new, RecursiveMode::NonRecursive);
+                }
+            }
+            looked_in = folders;
+            if let Some(buffers) = buffers.upgrade() {
+                buffers.follow_languages();
+            }
+            let now = plugins.now();
+            if told.as_ref() != Some(&now) {
+                if tx.send(PluginsNow::clone(&now)).await.is_err() {
+                    return;
+                }
+                told = Some(now);
+            }
+            tokio::select! {
+                paths = events.recv() => {
+                    if gathered(paths, &mut events).await.is_none() {
+                        return;
+                    }
+                    plugins.read();
+                }
+                Ok(()) = changes.changed() => {}
+            }
+        }
+    })
+}
+
 /// Every theme there is, now and whenever a file in the folder of `wardrobe`
-/// changes.
+/// changes, or the plugins do.
 pub fn themes(wardrobe: Arc<Wardrobe>) -> impl byard::Stream<Item = Themes> {
     byard::feed(move |tx| async move {
         let (heard, mut events) = unbounded_channel();
@@ -197,14 +255,24 @@ pub fn themes(wardrobe: Arc<Wardrobe>) -> impl byard::Stream<Item = Themes> {
             watcher.watch(folder, RecursiveMode::NonRecursive).ok()?;
             Some(watcher)
         });
+        let mut plugged = wardrobe.plugins().changes();
+        let mut told: Option<Themes> = None;
         loop {
             // Read once what was written is there, and told whole.
-            if tx.send(wardrobe.all()).await.is_err() {
-                return;
+            let all = wardrobe.all();
+            if told.as_ref() != Some(&all) {
+                if tx.send(Themes::clone(&all)).await.is_err() {
+                    return;
+                }
+                told = Some(all);
             }
-            let first = events.recv().await;
-            if gathered(first, &mut events).await.is_none() {
-                return;
+            tokio::select! {
+                first = events.recv() => {
+                    if gathered(first, &mut events).await.is_none() {
+                        return;
+                    }
+                }
+                Ok(()) = plugged.changed() => {}
             }
         }
     })

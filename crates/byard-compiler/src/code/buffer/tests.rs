@@ -598,7 +598,8 @@ fn a_new_line_is_as_far_in_as_it_is_told() {
 fn enter_goes_on_with_a_comment_and_ends_an_empty_one() {
     let entered = |text: &str, col: usize| {
         let mut b = Buffer::new(text, None);
-        with(&mut b, |s| s.comment = Some("//"));
+        b.set_language(None, Some("//".into()));
+        with(&mut b, |s| s.extend_comment = true);
         b.set_selection(Selection::caret(Pos::new(0, col)));
         b.newline(0);
         b.to_text()
@@ -701,4 +702,88 @@ fn brackets_are_counted_from_the_top_and_not_in_a_text() {
     assert_eq!(on(&mut b, 1), [(2, 1), (8, 2), (10, 2), (11, 1)]);
     b.edit(&[(Pos::new(0, 2), Pos::new(0, 3), "")], None);
     assert_eq!(on(&mut b, 1), [(2, 0), (8, 1), (10, 1), (11, 0)]);
+}
+
+fn put_in(ed: &mut Ed, snippet: &str) {
+    let at = ed.b.selection().head;
+    ed.b.insert_snippet(at, at, &Snippet::read(snippet));
+}
+
+#[test]
+fn a_snippet_is_filled_in_place_after_place() {
+    let mut ed = Ed::new("mod a {\n    |\n}");
+    put_in(&mut ed, "fn ${1:name}($2) {\n\t$0\n}");
+    assert_eq!(
+        ed.b.to_text(),
+        "mod a {\n    fn name() {\n        \n    }\n}"
+    );
+    assert_eq!(ed.b.selected_text(), "name");
+    ed.typ("run");
+    ed.key("Tab", none());
+    ed.typ("n: u8");
+    // Back in the first, as it is now.
+    ed.key("Tab", shift());
+    assert_eq!(ed.b.selected_text(), "run");
+    ed.key("Tab", none());
+    assert_eq!(ed.b.selected_text(), "n: u8");
+    ed.key("Tab", none());
+    assert!(!ed.b.is_filling());
+    assert_eq!(ed.b.selection(), Selection::caret(Pos::new(2, 8)));
+    // It is filled in: Tab indents again.
+    ed.key("Tab", none());
+    assert_eq!(
+        ed.b.to_text(),
+        "mod a {\n    fn run(n: u8) {\n            \n    }\n}"
+    );
+}
+
+#[test]
+fn places_side_by_side_keep_apart_and_one_shown_twice_is_the_same() {
+    let mut ed = Ed::new("|");
+    put_in(&mut ed, "$1$2 = $1;$0");
+    ed.typ("ab");
+    ed.key("Tab", none());
+    ed.typ("cd");
+    assert_eq!(ed.b.to_text(), "abcd = ab;");
+    ed.key("Tab", none());
+    assert_eq!(ed.b.selection(), Selection::caret(Pos::new(0, 10)));
+}
+
+#[test]
+fn leaving_a_snippet_or_undoing_it_ends_it() {
+    let mut ed = Ed::new("one\n|");
+    put_in(&mut ed, "a($1)$0");
+    ed.b.set_selection(Selection::caret(Pos::new(0, 0)));
+    ed.key("Tab", none());
+    assert_eq!(ed.b.to_text(), "    one\na()");
+
+    let mut ed = Ed::new("|");
+    put_in(&mut ed, "a(${1:b})$0");
+    ed.typ("c");
+    ed.key("z", ctrl());
+    assert_eq!(ed.b.to_text(), "a(b)");
+    ed.key("z", ctrl());
+    assert_eq!(ed.b.to_text(), "");
+    assert!(!ed.b.is_filling());
+}
+
+#[test]
+fn lines_become_comments_and_code_again() {
+    let mut b = Buffer::new("a {\n    b\n\n  c\n}\n", None);
+    assert_eq!(b.toggle_comment(0), Outcome::None);
+    b.set_language(None, Some("//".into()));
+    b.set_selection(Selection::new(Pos::new(1, 5), Pos::new(4, 0)));
+    assert_eq!(b.toggle_comment(0), Outcome::Edited);
+    assert_eq!(b.to_text(), "a {\n  //   b\n\n  // c\n}\n");
+    assert_eq!(b.selection().anchor, Pos::new(1, 8));
+    b.toggle_comment(0);
+    assert_eq!(b.to_text(), "a {\n    b\n\n  c\n}\n");
+    // One that is not is enough for all to become one.
+    b.set_selection(Selection::caret(Pos::new(0, 0)));
+    b.toggle_comment(0);
+    b.set_selection(Selection::new(Pos::new(0, 0), Pos::new(1, 1)));
+    b.toggle_comment(0);
+    assert_eq!(b.to_text(), "// // a {\n//     b\n\n  c\n}\n");
+    b.undo();
+    assert_eq!(b.to_text(), "// a {\n    b\n\n  c\n}\n");
 }

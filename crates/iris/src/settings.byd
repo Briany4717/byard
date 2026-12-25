@@ -26,7 +26,7 @@ type SettingLine = {
 fn isAbout(line: SettingLine, q: Str) -> Bool =>
     "{line.section} {line.group} {line.title} {line.says} {line.key}".toLower().contains(q)
 
-View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}) {
+View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() = {}) {
     inject Theme as t
     inject Desk as desk
     inject Iris as iris
@@ -87,6 +87,13 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}) {
                 }
                 Spacer
                 Column #[align: start] {
+                    Action(
+                        label: "Plugins",
+                        look: "bare",
+                        height: 30,
+                        says: "Open the plugins",
+                        on_tap: { on_plugins() },
+                    )
                     Action(
                         label: "Open the file",
                         look: "bare",

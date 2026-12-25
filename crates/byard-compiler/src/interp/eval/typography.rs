@@ -516,6 +516,27 @@ impl Interpreter {
         }
     }
 
+    /// Puts `light` and `dark` over the colours of the theme's two schemes,
+    /// each `0xRRGGBB` by its token, as a program does when it writes
+    /// `t.lightColors` and `t.darkColors` (RFC-0086). For a host whose program
+    /// is to wear what the host wears. A no-op if no theme has been installed.
+    pub fn set_theme_colors(
+        &mut self,
+        light: impl IntoIterator<Item = (String, i64)>,
+        dark: impl IntoIterator<Item = (String, i64)>,
+    ) {
+        let map = |colors: &mut dyn Iterator<Item = (String, i64)>| {
+            let pairs = colors.map(|(token, rgb)| (Value::Str(token), Value::Int(rgb)));
+            Value::Map(MapData::from_pairs(pairs.collect()))
+        };
+        if let Some([in_light, in_dark]) = self.theme_colors {
+            let light = map(&mut light.into_iter());
+            self.ctx.write_signal(in_light, light);
+            let dark = map(&mut dark.into_iter());
+            self.ctx.write_signal(in_dark, dark);
+        }
+    }
+
     /// Loads every family the theme declares into the measurement
     /// `FontSystem` and rebuilds the table the render thread reads
     /// (RFC-0034 §Reference "Asset side"). The measuring and painting font

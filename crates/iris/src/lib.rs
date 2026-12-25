@@ -20,8 +20,10 @@ pub mod editor;
 pub mod editor_link;
 pub mod finder;
 pub mod globs;
+pub mod languages;
 pub mod layout;
 pub mod live;
+pub mod plugins;
 pub mod problems;
 pub mod programs;
 pub mod running;
@@ -90,8 +92,9 @@ pub fn with_designer(iris: Iris, designer: Designer) -> byard::App {
 pub fn with_parts(iris: Iris, designer: Designer, finder: Finder) -> byard::App {
     designer.note_edits_in(finder.locations());
     designer.edit_buffers_of(iris.buffers());
-    finder.go_by(iris.settings_held());
+    finder.go_by(iris.settings_held(), iris.plugins_held());
     let documents = iris.buffers().documents();
+    let panels = iris.panels_held();
     let app = byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Iris")
         .size(1440, 810)
@@ -99,12 +102,14 @@ pub fn with_parts(iris: Iris, designer: Designer, finder: Finder) -> byard::App 
         .shader::<aurora::AuroraShader>()
         .native_view::<aurora::Aurora>()
         .native_view::<canvas::view::PreviewCanvas>()
+        .native_view::<plugins::view::PluginPanel>()
         .share(documents)
         .provide(iris)
         .provide(finder);
     // The canvas's native views draw the frames of the controller's preview
     // thread. Without one, the canvas says the previews cannot run.
-    let app = app.share(designer.selection());
+    panels.lives_in(app.project_dir());
+    let app = app.share(panels).share(designer.selection());
     match designer.host() {
         Some(host) => app.share(host).provide(designer),
         None => app.provide(designer),

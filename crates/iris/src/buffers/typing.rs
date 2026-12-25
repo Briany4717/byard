@@ -5,8 +5,8 @@ use byard_compiler::code::{Buffer, Indent, LineEnding, NewLine, Pos, Settings};
 
 use crate::settings::Prefs;
 
-/// How a person who chose `prefs` types in the document `b` of `language`.
-pub(super) fn typed(prefs: &Prefs, b: &Buffer, language: &str) -> Settings {
+/// How a person who chose `prefs` types in the document `b`.
+pub(super) fn typed(prefs: &Prefs, b: &Buffer) -> Settings {
     let width = usize::try_from(prefs.tab_size).unwrap_or(4).max(1);
     let written = |line: &str| line.starts_with([' ', '\t']) && !line.trim().is_empty();
     let indent = if prefs.detect_indentation && b.text().lines().any(written) {
@@ -28,30 +28,21 @@ pub(super) fn typed(prefs: &Prefs, b: &Buffer, language: &str) -> Settings {
             _ => NewLine::Code,
         },
         fit_paste: prefs.indent_paste,
-        comment: comment_of(language).filter(|_| prefs.extend_comment),
-    }
-}
-
-/// What begins a comment that ends with its line in `language`.
-fn comment_of(language: &str) -> Option<&'static str> {
-    match language {
-        "byld" | "Rust" => Some("//"),
-        "TOML" => Some("#"),
-        _ => None,
+        extend_comment: prefs.extend_comment,
     }
 }
 
 /// Does to `b` what `prefs` have done to a document that is saved, as one step
-/// of its undo.
-pub(super) fn tidy(prefs: &Prefs, b: &mut Buffer, language: &str) {
+/// of its undo. The spaces that end its lines stay when they say something in
+/// its language, `spaces_say`.
+pub(super) fn tidy(prefs: &Prefs, b: &mut Buffer, spaces_say: bool) {
     match &*prefs.line_ending {
         "enforce_lf" => b.set_line_ending(LineEnding::Lf),
         "enforce_crlf" => b.set_line_ending(LineEnding::CrLf),
         _ => {}
     }
     let mut edits: Vec<(Pos, Pos, &str)> = Vec::new();
-    // Two spaces at the end of a line of Markdown are a line break.
-    if prefs.trim_on_save && language != "Markdown" {
+    if prefs.trim_on_save && !spaces_say {
         for (i, line) in b.text().lines().enumerate() {
             let kept = line.trim_end_matches([' ', '\t']).len();
             if kept < line.len() {
@@ -80,7 +71,7 @@ mod tests {
         let mut prefs = Prefs::default();
         change(&mut prefs);
         let mut b = Buffer::new(text, None);
-        tidy(&prefs, &mut b, "byld");
+        tidy(&prefs, &mut b, false);
         b.to_text()
     }
 
@@ -103,7 +94,7 @@ mod tests {
         };
         let indent = |prefs: &Prefs, text: &str| {
             let b = Buffer::new(text, None);
-            typed(prefs, &b, "byld").indent
+            typed(prefs, &b).indent
         };
         assert_eq!(indent(&prefs, "a\n  b\n"), Indent::Spaces(2));
         assert_eq!(indent(&prefs, "a\nb\n"), Indent::Spaces(8));

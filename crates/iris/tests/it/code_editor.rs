@@ -36,8 +36,19 @@ fn open_linked(
     mode: &str,
     link: Option<Arc<EditorLink>>,
 ) -> Glow {
-    let data = scratch(name).join("data");
-    Shelf::at(&data)
+    open_in(&scratch(name).join("data"), name, root, file, mode, link)
+}
+
+/// [`open_linked`], with what it keeps between runs in `data`.
+pub fn open_in(
+    data: &Path,
+    name: &str,
+    root: &Path,
+    file: &str,
+    mode: &str,
+    link: Option<Arc<EditorLink>>,
+) -> Glow {
+    Shelf::at(data)
         .save_layout(
             root,
             &Layout {
@@ -53,7 +64,7 @@ fn open_linked(
         project: Some(root.to_path_buf()),
         attach: None,
     };
-    let mut glow = Glow::start_linked(&data, &run_dir(name), start, (1440.0, 900.0), link);
+    let mut glow = Glow::start_linked(data, &run_dir(name), start, (1440.0, 900.0), link);
     glow.answer_all();
     glow.wait_until("the file", WAIT, |g| {
         g.document_text(&root.join(file)).is_some()

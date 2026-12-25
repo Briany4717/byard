@@ -185,6 +185,20 @@ zoom = "float"
 live = "bool"
 focusable = "bool"
 
+# A plugin's panel, a program of its own (crates/iris/src/plugins/view.rs).
+[native_views.PluginPanel]
+panel = "str"
+root = "str"
+file = "str"
+line = "int"
+column = "int"
+dark = "bool"
+light_look = "str"
+dark_look = "str"
+worn = "int"
+focused = "bool"
+focusable = "bool"
+
 # Iris's eye, which closes and goes through Byard's forms while it works, drawn
 # by a shader of Iris's own
 # (crates/iris/src/aurora.rs).

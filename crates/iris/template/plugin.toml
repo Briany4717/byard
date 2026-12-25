@@ -1,0 +1,26 @@
+# A plugin for Iris. Each save shows in the window.
+id = "$ID"
+name = "$NAME"
+version = "0.1.0"
+about = "What it is for, in a line"
+
+# Themes go in themes/, languages in languages/ and snippets in snippets/, a
+# file for each.
+
+# A program that is run from the search, or with its keys. No shell reads it:
+# each word goes as it is, with {file}, {root}, {line}, {column} and {language}
+# in the place of where the caret is. "./tool" is one in this folder.
+[[action]]
+id = "sort"
+title = "Sort the lines"
+run = ["sort"]
+reads = "selection" # or "file", or "nothing"
+gives = "text"      # or "notice", or "nothing"
+# keys = "mod+alt+l"
+# languages = ["rust"]
+
+# A view of src/, which is shown beside the attributes.
+[[panel]]
+id = "file"
+title = "File"
+view = "FilePanel"

@@ -2,6 +2,14 @@ use std::fmt::Write as _;
 
 use super::*;
 
+fn of(file: &str) -> Arc<Language> {
+    Languages::default().of(file.as_ref())
+}
+
+fn byld() -> Arc<Language> {
+    of("a.byd")
+}
+
 fn line_text(line: &CodeLine) -> String {
     line.runs.iter().map(|r| r.text.as_str()).collect()
 }
@@ -17,7 +25,7 @@ const CARD: &str = "// A card.\nView Card(title: Str) {\n    var open = false\n 
 
 #[test]
 fn every_line_keeps_its_text() {
-    let source = build(CARD, "byld");
+    let source = build(CARD, &byld());
     let lines: Vec<String> = source.lines.iter().map(line_text).collect();
     let expected: Vec<&str> = CARD.lines().collect();
     assert_eq!(lines, expected);
@@ -27,7 +35,7 @@ fn every_line_keeps_its_text() {
 
 #[test]
 fn byld_is_coloured_by_the_compiler() {
-    let source = build(CARD, "byld");
+    let source = build(CARD, &byld());
     assert_eq!(source.lines[0].runs[0].kind, "comment");
     let view = &source.lines[1];
     assert_eq!(view.runs[0].kind, "keyword");
@@ -67,7 +75,7 @@ fn byld_is_coloured_by_the_compiler() {
 
 #[test]
 fn a_name_inside_an_interpolation_is_not_coloured_as_the_string() {
-    let source = build(CARD, "byld");
+    let source = build(CARD, &byld());
     let text = &source.lines[4];
     assert!(
         text.runs
@@ -83,7 +91,7 @@ fn a_name_inside_an_interpolation_is_not_coloured_as_the_string() {
 
 #[test]
 fn each_line_knows_its_view_and_element() {
-    let source = build(CARD, "byld");
+    let source = build(CARD, &byld());
     assert_eq!(source.lines[0].view, "");
     assert_eq!(source.lines[2].view, "Card");
     assert_eq!(source.lines[2].element, "");
@@ -93,7 +101,7 @@ fn each_line_knows_its_view_and_element() {
 
 #[test]
 fn the_outline_is_the_element_tree() {
-    let source = build(CARD, "byld");
+    let source = build(CARD, &byld());
     let rows: Vec<(&str, &str, i64)> = source
         .outline
         .iter()
@@ -121,7 +129,7 @@ fn the_outline_is_the_element_tree() {
 fn a_preview_at_the_start_of_a_line_is_marked() {
     let text =
         "View Card() {}\n\npreview \"Card, dark\" {\n    Card()\n}\n// preview \"not one\"\n";
-    let source = build(text, "byld");
+    let source = build(text, &byld());
     let marked: Vec<(i64, &str)> = source
         .lines
         .iter()
@@ -133,15 +141,15 @@ fn a_preview_at_the_start_of_a_line_is_marked() {
 
 #[test]
 fn tabs_become_spaces_to_the_next_stop() {
-    let source = build("a\tb\n\tc\n", "Text");
+    let source = build("a\tb\n\tc\n", &of("a.txt"));
     assert_eq!(line_text(&source.lines[0]), "a   b");
     assert_eq!(line_text(&source.lines[1]), "    c");
     assert_eq!(source.lines[0].runs[0].kind, "plain");
 }
 
 #[test]
-fn a_file_that_is_not_byld_is_plain() {
-    let source = build("[project]\nname = \"x\"\n", "TOML");
+fn a_file_in_no_language_is_plain() {
+    let source = build("[project]\nname = \"x\"\n", &of("a.txt"));
     assert!(
         source
             .lines
@@ -150,32 +158,32 @@ fn a_file_that_is_not_byld_is_plain() {
             .all(|r| r.kind == "plain")
     );
     assert_eq!(source.outline, []);
-    assert_eq!(source.language, "TOML");
+    assert_eq!(source.language, "Text");
 }
 
 #[test]
 fn line_endings_and_indentation_are_read_from_the_file() {
-    assert_eq!(build("a\r\nb\r\n", "Text").line_ending, "CRLF");
-    assert_eq!(build("a\nb\n", "Text").line_ending, "LF");
-    assert_eq!(build(CARD, "byld").indent, "4 spaces");
+    assert_eq!(build("a\r\nb\r\n", &of("a.txt")).line_ending, "CRLF");
+    assert_eq!(build("a\nb\n", &of("a.txt")).line_ending, "LF");
+    assert_eq!(build(CARD, &byld()).indent, "4 spaces");
     assert_eq!(
-        build("a {\n  b {\n    c\n  }\n}\n", "Text").indent,
+        build("a {\n  b {\n    c\n  }\n}\n", &of("a.txt")).indent,
         "2 spaces"
     );
-    assert_eq!(build("a {\n\tb\n\tc\n}\n", "Text").indent, "Tab");
-    assert_eq!(build("flat\n", "Text").indent, "4 spaces");
+    assert_eq!(build("a {\n\tb\n\tc\n}\n", &of("a.txt")).indent, "Tab");
+    assert_eq!(build("flat\n", &of("a.txt")).indent, "4 spaces");
 }
 
 #[test]
 fn a_crlf_line_drops_its_carriage_return() {
-    let source = build("View A() {}\r\n", "byld");
+    let source = build("View A() {}\r\n", &byld());
     assert_eq!(line_text(&source.lines[0]), "View A() {}");
     assert_eq!(source.lines.len(), 1);
 }
 
 #[test]
 fn a_file_that_does_not_parse_is_still_coloured() {
-    let source = build("View A( {\n    var x = 1\n", "byld");
+    let source = build("View A( {\n    var x = 1\n", &byld());
     assert_eq!(source.lines[0].runs[0].kind, "keyword");
     assert_eq!(kind_of(&source.lines[1], "1"), "number");
 }
@@ -186,6 +194,7 @@ fn read_refuses_what_is_not_text() {
     std::fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("x.png");
     std::fs::write(&binary, [0x89, b'P', b'N', b'G', 0, 0xFF]).unwrap();
+    let read = |path: &std::path::Path| super::read(path, &Languages::default());
     assert_eq!(read(&binary), Err(SourceError::NotText));
     let missing = read(&dir.join("missing.byd")).unwrap_err();
     assert!(matches!(missing, SourceError::Unreadable(_)));
@@ -198,7 +207,7 @@ fn read_refuses_what_is_not_text() {
 #[test]
 fn the_scope_of_a_line_follows_siblings_and_a_second_view() {
     let text = "View A() {\n    Column {\n        Row {\n            Text(\"a\")\n        }\n        Text(\"b\")\n    }\n}\n\nView B() {\n    Box {}\n}\n";
-    let source = build(text, "byld");
+    let source = build(text, &byld());
     let at = |n: usize| {
         let line = &source.lines[n - 1];
         (line.view.as_str(), line.element.as_str())
@@ -216,7 +225,7 @@ fn the_scope_of_a_line_follows_siblings_and_a_second_view() {
 #[test]
 fn rows_under_one_parent_after_a_deep_sibling_are_still_its_children() {
     let text = "View A() {\n    Column {\n        Row {\n            Text(\"a\")\n        }\n        Text(\"b\")\n    }\n}\n";
-    let source = build(text, "byld");
+    let source = build(text, &byld());
     let column = source.outline.iter().find(|r| r.name == "Column").unwrap();
     let row = source.outline.iter().find(|r| r.name == "Row").unwrap();
     assert!(column.expandable && row.expandable);
@@ -238,7 +247,7 @@ fn a_large_file_is_built_line_for_line() {
         writeln!(text, "        Text(\"{i}\") #[p: 4]").unwrap();
     }
     text.push_str("    }\n}\n");
-    let source = build(&text, "byld");
+    let source = build(&text, &byld());
     assert_eq!(source.lines.len(), 20_004);
     assert_eq!(source.lines[10_002].element, "Text");
     assert_eq!(source.outline.len(), 20_002);

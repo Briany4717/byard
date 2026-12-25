@@ -174,6 +174,12 @@ pub const ACTIONS: &[Action] = &[
         words: "colours colors dark light appearance palette",
     },
     Action {
+        id: "plugins",
+        name: "Plugins",
+        keys: "",
+        words: "extensions addons snippets languages install",
+    },
+    Action {
         id: "notifications",
         name: "Notifications",
         keys: "",

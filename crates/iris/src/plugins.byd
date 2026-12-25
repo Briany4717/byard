@@ -1,0 +1,332 @@
+// The plugins: those that are installed, what each brings and what it asks to
+// run. One comes from a folder, which is read where it is, or from the address
+// of a git repository. Nothing of theirs runs until it is let to.
+
+type PluginRow = {
+    id: Str,
+    name: Str,
+    version: Str,
+    about: Str,
+    by: Str,
+    on: Bool,
+    linked: Bool,
+    updates: Bool,
+    shown: Str,
+    brings: Str,
+    asks: List<Str>,
+    problems: List<Str>,
+}
+type PluginAction = { id: Str, title: Str, keys: Str }
+type PluginPanelRow = { id: Str, title: Str }
+
+// What a panel asks of the window: a file to open at a line, or something to say.
+type PanelAsk = { file: Str, line: Int, says: Str }
+type PluginsNow = {
+    rows: List<PluginRow>,
+    actions: List<PluginAction>,
+    panels: List<PluginPanelRow>,
+    problems: List<Str>,
+}
+
+let noPlugins: PluginsNow = { rows: [], actions: [], panels: [], problems: [] }
+
+View PluginsPanel(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject System as system
+    inject Do as act
+
+    var from = ""
+    // What is being brought, by its address or its id, while it is.
+    var bringing = ""
+    // The one that is asked about before it is taken away.
+    var leaving = ""
+
+    let plugins = desk.plugins
+
+    let add = (what: Str) => {
+        let what = what.trim()
+        if what != "" && bringing == "" {
+            bringing = what
+            iris.addPlugin(what)
+                ok _ => {
+                    bringing = ""
+                    from = ""
+                }
+                err e => {
+                    bringing = ""
+                    act.notify(e.message, "error")
+                }
+        }
+    }
+    let choose = () => {
+        system.pickFolder({ title: "Add a plugin from its folder" })
+            ok folder => { add(folder ?? "") }
+            err e => { act.notify(e.message, "error") }
+    }
+    let make = () => {
+        system.pickFolder({ title: "Where to write a new plugin" })
+            ok folder => {
+                let within = folder ?? ""
+                if within != "" {
+                    iris.createPlugin(within)
+                        ok shown => {
+                            act.notify("Your plugin is in {shown}: each save shows here.", "info")
+                        }
+                        err e => { act.notify(e.message, "error") }
+                }
+            }
+            err e => { act.notify(e.message, "error") }
+    }
+    let update = (plugin: PluginRow) => {
+        bringing = plugin.id
+        iris.updatePlugin(plugin.id)
+            ok new => {
+                bringing = ""
+                act.notify(
+                    new
+                        ? "{plugin.name} is the newest now."
+                        : "{plugin.name} was the newest already.",
+                    "info",
+                )
+            }
+            err e => {
+                bringing = ""
+                act.notify(e.message, "error")
+            }
+    }
+    let remove = (plugin: PluginRow) => {
+        // One read where it is stays there, and needs no second word.
+        if plugin.linked || leaving == plugin.id {
+            leaving = ""
+            iris.removePlugin(plugin.id)
+                err e => { act.notify(e.message, "error") }
+        } else {
+            leaving = plugin.id
+        }
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => on_close()] {
+        Column #[
+            anchor: center,
+            width: (window.width - 40).min(720),
+            height: (window.height - 60).min(600),
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "Plugins",
+        ] {
+            Row #[height: 60, p: (left: 24, right: 14), gap: 8, align: center, shrink: 0] {
+                Text("Plugins") #[typo: t.title, color: t.ink, grow: 1]
+                Action(
+                    label: "Make one",
+                    look: "bare",
+                    height: 32,
+                    says: "Write a plugin to begin with",
+                    on_tap: { make() },
+                )
+                IconButton(
+                    name: "close",
+                    label: "Close the plugins",
+                    glyph: 16,
+                    on_tap: { on_close() },
+                )
+            }
+            Row #[p: (horizontal: 24), gap: 8, align: center, shrink: 0] {
+                FieldBox(height: 36, lead: "link") #[grow: 1, basis: 0] {
+                    TextField #[
+                        bind: from,
+                        placeholder: "Address of a git repository",
+                        placeholder_color: t.ink3,
+                        indicator: none,
+                        grow: 1,
+                        height: 34,
+                        p: 0,
+                        typo: t.ui,
+                        color: t.ink,
+                        a11y_label: "Address of a plugin",
+                        submit => add(from),
+                    ]
+                }
+                Action(
+                    label: "Add",
+                    height: 36,
+                    enabled: from.trim() != "" && bringing == "",
+                    says: "Add the plugin at this address",
+                    on_tap: { add(from) },
+                )
+                Action(
+                    label: "From a folder",
+                    look: "bare",
+                    height: 36,
+                    enabled: bringing == "",
+                    on_tap: { choose() },
+                )
+            }
+            ScrollView #[grow: 1, basis: 0, mt: 14] {
+                Column #[p: (horizontal: 14, bottom: 18)] {
+                    for problem in plugins.problems key problem {
+                        PluginProblem(says: problem) #[m: (horizontal: 10, vertical: 6)]
+                    }
+                    when plugins.rows.len == 0 {
+                        Nothing(
+                            title: "No plugins yet",
+                            detail: "They bring themes, languages, snippets, actions and panels. Add one by its address, or make your own.",
+                        ) #[mt: 60]
+                    }
+                    for plugin in plugins.rows key plugin.id {
+                        PluginCard(
+                            plugin: plugin,
+                            busy: bringing == plugin.id,
+                            leaving: leaving == plugin.id,
+                            on_update: { update(plugin) },
+                            on_remove: { remove(plugin) },
+                            on_stay: { leaving = "" },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+View PluginProblem(says: Str) {
+    inject Theme as t
+
+    Row #[gap: 10] {
+        Icon(name: "warning", color: t.care, size: 16)
+        Text(says) #[typo: t.note, color: t.ink2, grow: 1, basis: 0]
+    }
+}
+
+// One plugin: what it is, whether it is in use, and what it asks for.
+View PluginCard(
+    plugin: PluginRow,
+    busy: Bool,
+    leaving: Bool,
+    on_update: Fn() = {},
+    on_remove: Fn() = {},
+    on_stay: Fn() = {},
+) {
+    inject Theme as t
+    inject Iris as iris
+    inject Do as act
+
+    let where = plugin.linked
+        ? "read from {plugin.shown}"
+        : (plugin.by != "" ? "by {plugin.by}" : "")
+
+    Column #[
+        p: (horizontal: 10, vertical: 12),
+        gap: 6,
+        radius: 14,
+        opacity: busy ? 0.6 : 1.0,
+        a11y_role: group,
+        a11y_label: plugin.name,
+    ] {
+        Row #[gap: 10, align: center] {
+            Text(plugin.name) #[
+                typo: t.heading,
+                color: t.ink,
+                shrink: 1,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+            Text(plugin.version) #[typo: t.note, color: t.ink3, wrap: false]
+            Text(where) #[
+                typo: t.note,
+                color: t.ink3,
+                grow: 1,
+                basis: 0,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+            when plugin.updates {
+                IconButton(
+                    name: "refresh",
+                    label: "Bring the newest {plugin.name}",
+                    enabled: !busy,
+                    on_tap: { on_update() },
+                )
+            }
+            IconButton(
+                name: "delete",
+                label: plugin.linked ? "Stop reading {plugin.name}" : "Remove {plugin.name}",
+                enabled: !busy,
+                on_tap: { on_remove() },
+            )
+            Switch(
+                on: plugin.on,
+                label: "Use {plugin.name}",
+                on_flip: {|on|
+                    iris.turnPlugin(plugin.id, on)
+                        err e => { act.notify(e.message, "error") }
+                },
+            )
+        }
+        when plugin.about != "" {
+            Text(plugin.about) #[typo: t.ui, color: t.ink2]
+        }
+        when plugin.brings != "" {
+            Text(plugin.brings) #[typo: t.note, color: t.ink3]
+        }
+        for problem in plugin.problems key problem {
+            PluginProblem(says: problem)
+        }
+        when leaving {
+            Row #[mt: 4, gap: 8, align: center] {
+                Text("Its folder is deleted too.") #[typo: t.ui, color: t.ink2, grow: 1, basis: 0]
+                Action(label: "Keep it", look: "bare", height: 30, on_tap: { on_stay() })
+                Action(
+                    label: "Remove",
+                    height: 30,
+                    says: "Remove {plugin.name} for good",
+                    on_tap: { on_remove() },
+                )
+            }
+        } else when plugin.on && plugin.asks.len > 0 {
+            Column #[
+                mt: 4,
+                p: 12,
+                gap: 8,
+                radius: 12,
+                bg: t.over.alpha(0.08),
+                a11y_role: group,
+                a11y_label: "What {plugin.name} asks for",
+            ] {
+                Text("It asks for this, and does with it what you could:") #[
+                    typo: t.ui,
+                    color: t.ink,
+                ]
+                for command in plugin.asks key command {
+                    Text(command) #[typo: t.code, color: t.ink2]
+                }
+                Row #[justify: end] {
+                    Action(
+                        label: "Let it",
+                        height: 30,
+                        says: "Let {plugin.name} have these",
+                        on_tap: {
+                            iris.allowPlugin(plugin.id, plugin.asks)
+                                err e => { act.notify(e.message, "error") }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// The keys of a plugin's action, while the window is there.
+View PluginKeys(action: PluginAction) {
+    inject Do as act
+
+    shortcut "mod+shift+f12" #[keys: action.keys, enabled: action.keys != ""] => {
+        act.runPlugin(action.id)
+    }
+    Box #[width: 0, height: 0, a11y_hidden: true] {}
+}

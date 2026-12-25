@@ -35,7 +35,7 @@ pub struct Layout {
     #[host(rename = "rightOpen")]
     pub right_open: bool,
     /// What that panel shows: `attributes` of what is chosen on the canvas,
-    /// or `live`, the app that runs.
+    /// `live`, the app that runs, or the panel of a plugin, by its id.
     pub side: String,
     /// Whether the problems are open, under the file.
     #[host(rename = "problemsOpen")]
@@ -125,7 +125,9 @@ impl Layout {
             return d;
         };
         let mode = text(o, "mode").filter(|m| ["code", "split", "design"].contains(&m.as_str()));
-        let side = text(o, "side").filter(|m| ["attributes", "live"].contains(&m.as_str()));
+        // Or a plugin's panel, `json-tools/notes`.
+        let side = text(o, "side")
+            .filter(|m| ["attributes", "live"].contains(&m.as_str()) || m.contains('/'));
         let scope = text(o, "scope").filter(|m| ["project", "views", "open"].contains(&m.as_str()));
         Self {
             left_width: number(o, "left_width", 120.0, 900.0).unwrap_or(d.left_width),

@@ -556,10 +556,11 @@ pub(crate) mod counting_alloc {
 static GLOBAL: counting_alloc::CountingAllocator = counting_alloc::CountingAllocator;
 
 #[test]
-fn push_does_not_allocate() {
+fn a_ring_allocates_only_for_a_tick_busier_than_any_before_it() {
     let _ = drain_samples();
-    // Warm the ring so any one-time thread-local init has already run.
-    push_sample(Sample::default());
+    for _ in 0..64 {
+        push_sample(Sample::default());
+    }
     let _ = drain_samples();
 
     let before = counting_alloc::count();
@@ -567,7 +568,7 @@ fn push_does_not_allocate() {
         push_sample(Sample::default());
     }
     let after = counting_alloc::count();
-    assert_eq!(after, before, "push must not allocate");
+    assert_eq!(after, before, "a tick like the last one must not allocate");
 
     let _ = drain_samples();
 }

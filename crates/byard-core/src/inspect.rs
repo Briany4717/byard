@@ -293,8 +293,10 @@ impl InspectChannel {
     pub fn new(wake_logic: ChannelWaker) -> Self {
         let (filled_tx, filled_rx) = crossbeam_channel::bounded(1);
         let (spare_tx, spare_rx) = crossbeam_channel::bounded(SPARE_RECORDS);
-        let (requests_tx, requests_rx) = crossbeam_channel::bounded(REQUESTS);
-        let (answers_tx, answers_rx) = crossbeam_channel::bounded(ANSWERS);
+        // Bounded by who sends, since a bounded channel takes the memory of all
+        // it may hold at once, and most programs are never looked at.
+        let (requests_tx, requests_rx) = crossbeam_channel::unbounded();
+        let (answers_tx, answers_rx) = crossbeam_channel::unbounded();
         Self {
             active: AtomicBool::new(false),
             presented: AtomicU64::new(0),
@@ -407,7 +409,7 @@ impl InspectChannel {
     /// Hands `request` to the logic thread and wakes it. Returns `false` when
     /// too many requests already wait, and the request was not taken.
     pub fn request(&self, request: Request) -> bool {
-        if self.requests_tx.try_send(request).is_err() {
+        if self.requests_tx.len() >= REQUESTS || self.requests_tx.send(request).is_err() {
             return false;
         }
         self.requested.store(true, Ordering::Release);
@@ -432,10 +434,10 @@ impl InspectChannel {
     /// oldest is dropped to make room: a server that stopped reading loses
     /// what is stale, never the app's time.
     pub fn answer(&self, answer: Answer) {
-        if let Err(TrySendError::Full(answer)) = self.answers_tx.try_send(answer) {
+        if self.answers_tx.len() >= ANSWERS {
             let _ = self.answers_rx.try_recv();
-            let _ = self.answers_tx.try_send(answer);
         }
+        let _ = self.answers_tx.send(answer);
         self.wake_server();
     }
 

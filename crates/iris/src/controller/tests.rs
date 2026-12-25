@@ -140,6 +140,22 @@ fn the_editor_command_is_filled_in_and_split_without_a_shell() {
         editor_argv("vi;rm {file}", file, 1, 1),
         ["vi;rm", "/p/src/main.byd"]
     );
+    // A program in a folder with a space in its name is given in quotes.
+    assert_eq!(
+        editor_argv(r#""/My Apps/ed" -g "{file}:{line}" """#, file, 7, 1),
+        ["/My Apps/ed", "-g", "/p/src/main.byd:7", ""]
+    );
+}
+
+/// What a canonical path starts with on Windows is for the system's calls: few
+/// editors open one written so.
+#[cfg(windows)]
+#[test]
+fn an_editor_is_given_a_path_as_a_person_writes_it() {
+    assert_eq!(
+        editor_argv("code {file}", Path::new(r"\\?\C:\p\src\main.byd"), 1, 1),
+        ["code", r"C:\p\src\main.byd"]
+    );
 }
 
 #[test]

@@ -211,14 +211,19 @@ impl Page {
                 )]);
             }
         });
-        self.hear(target, "focusin", |page, _: &FocusEvent| {
+        self.hear(target, "focusin", |page, dom: &FocusEvent| {
             let focus = page.focus.get();
             if focus.moving || focus.place == Place::Here {
                 return;
             }
             page.focused(Place::Here);
+            // A page gives it to an `autofocus` canvas when it first draws,
+            // which may be after the program began to listen.
+            let by_page = !focus.been
+                && dom.related_target().is_none()
+                && page.canvas.has_attribute("autofocus");
             // Tab brought it here, and goes on to the first thing in it.
-            let by_tab = page.canvas.matches(":focus-visible").unwrap_or(false);
+            let by_tab = !by_page && page.canvas.matches(":focus-visible").unwrap_or(false);
             if by_tab && focus.place == Place::Elsewhere && !focus.finger {
                 page.enter();
             }

@@ -90,7 +90,7 @@ wgpu              = "29.0"
 pollster          = "0.4"
 crossbeam-channel = "0.5"
 # Searches a person writes, and the files settings name. In the tree already.
-regex             = "1"
+regex             = { version = "1", default-features = false, features = ["std"] }
 rustc-hash        = "2"
 smallvec          = "1"
 tokio             = "1"

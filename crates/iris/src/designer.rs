@@ -681,7 +681,7 @@ impl Designer {
     }
 
     /// Undoes the last edit: the canvas's, in whatever file it was made, or
-    /// what was typed in the file shown.
+    /// what was typed in the file shown. With none, nothing happens.
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn undo(&self, root: String) -> Result<(), Failure> {
@@ -691,15 +691,16 @@ impl Designer {
                 doc.update(byard_compiler::code::Buffer::undo);
                 Ok(())
             }
-            Some(Kept::Canvas) | None => {
+            Some(Kept::Canvas) => {
                 editor.undo().map_err(Failure::from)?;
                 self.redraw();
                 Ok(())
             }
+            None => Ok(()),
         }
     }
 
-    /// Makes the last undone edit again.
+    /// Makes the last undone edit again. With none, nothing happens.
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn redo(&self, root: String) -> Result<(), Failure> {
@@ -709,11 +710,12 @@ impl Designer {
                 doc.update(byard_compiler::code::Buffer::redo);
                 Ok(())
             }
-            Some(Kept::Canvas) | None => {
+            Some(Kept::Canvas) => {
                 editor.redo().map_err(Failure::from)?;
                 self.redraw();
                 Ok(())
             }
+            None => Ok(()),
         }
     }
 

@@ -323,6 +323,8 @@ struct Focus {
     /// Whether a finger is down. A phone shows its keyboard when the finger
     /// is lifted, or not at all.
     finger: bool,
+    /// Whether it has been on the program since the page opened.
+    been: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -538,8 +540,12 @@ impl Page {
     /// Tells the program whether the page's focus is on it.
     fn focused(&self, place: Place) {
         let focus = self.focus.get();
-        self.focus.set(Focus { place, ..focus });
         let here = place == Place::Here;
+        self.focus.set(Focus {
+            place,
+            been: focus.been || here,
+            ..focus
+        });
         if (focus.place == Place::Here) != here {
             self.send([input::plain(
                 EventKind::WindowFocus,

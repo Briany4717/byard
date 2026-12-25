@@ -499,22 +499,18 @@ impl Planner {
 
     fn rebuild_with(&mut self, project: &ProjectFiles, show: &Show) {
         let file = &show.file;
-        let text = if project.has(file) {
-            match project.text(file, &self.texts) {
-                Ok(text) => Some(text),
-                Err(problem) => {
-                    let root = project.root().to_string_lossy().into_owned();
-                    let file = file.clone();
-                    self.out.publish(|state| {
-                        state.root = root;
-                        state.file = file;
-                        state.problem = problem;
-                    });
-                    return;
-                }
+        let text = match project.text(file, &self.texts) {
+            Ok(text) => text,
+            Err(problem) => {
+                let root = project.root().to_string_lossy().into_owned();
+                let file = file.clone();
+                self.out.publish(|state| {
+                    state.root = root;
+                    state.file = file;
+                    state.problem = problem;
+                });
+                return;
             }
-        } else {
-            None
         };
         let parsed = text.as_deref().map(byard_compiler::parser::parse);
         // A file that does not parse keeps the previews as they last drew,

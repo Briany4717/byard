@@ -74,6 +74,19 @@ impl std::fmt::Debug for Resolved {
     }
 }
 
+impl ProjectFile {
+    fn text<'a>(&self, overlay: &'a Overlay) -> Result<Option<Cow<'a, str>>, String> {
+        if let Some(text) = overlay.get(&self.id) {
+            return Ok(Some(Cow::Borrowed(text.as_str())));
+        }
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => Ok(Some(Cow::Owned(text))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", self.id)),
+        }
+    }
+}
+
 impl ProjectFiles {
     /// The project whose root is `root`.
     ///
@@ -120,26 +133,22 @@ impl ProjectFiles {
             .map(|f| f.id.as_str())
     }
 
-    /// The text of file `id`: the overlay's, or what is on disk.
+    /// The text of file `id`: the overlay's, or what is on disk. `None` for
+    /// one that is not of the project, or not any more: it may have gone since
+    /// the files were listed.
     ///
     /// # Errors
     ///
     /// Why the file cannot be read.
-    pub fn text<'a>(&self, id: &str, overlay: &'a Overlay) -> Result<Cow<'a, str>, String> {
-        if let Some(text) = overlay.get(id) {
-            return Ok(Cow::Borrowed(text.as_str()));
-        }
-        let file = self
-            .files
-            .iter()
-            .find(|f| f.id == id)
-            .ok_or_else(|| format!("{id} is not a file of the project"))?;
-        std::fs::read_to_string(&file.path)
-            .map(Cow::Owned)
-            .map_err(|e| format!("cannot read {id}: {e}"))
+    pub fn text<'a>(&self, id: &str, overlay: &'a Overlay) -> Result<Option<Cow<'a, str>>, String> {
+        let Some(file) = self.files.iter().find(|f| f.id == id) else {
+            return Ok(None);
+        };
+        file.text(overlay)
     }
 
-    /// The program, with `overlay`'s texts in place of their files.
+    /// The program, with `overlay`'s texts in place of their files. A file
+    /// that has gone since they were listed is not in it.
     ///
     /// # Errors
     ///
@@ -147,15 +156,13 @@ impl ProjectFiles {
     pub fn resolve(&self, overlay: &Overlay) -> Result<Resolved, String> {
         let mut sources = Vec::with_capacity(self.files.len());
         for file in &self.files {
-            let source = match overlay.get(&file.id) {
-                // The resolver keeps its own copy of each file's text.
-                Some(text) => String::clone(text),
-                None => std::fs::read_to_string(&file.path)
-                    .map_err(|e| format!("cannot read {}: {e}", file.id))?,
+            let Some(text) = file.text(overlay)? else {
+                continue;
             };
             sources.push(SourceFile {
                 name: file.name.clone(),
-                source,
+                // The resolver keeps its own copy of each file's text.
+                source: text.into_owned(),
             });
         }
         let lock = byard_project::deps::Lockfile::read(&self.manifest.project_root)
@@ -295,7 +302,8 @@ mod tests {
         let before = resolved.program.previews.len();
 
         let mut overlay = Overlay::new();
-        let parts = files.text("src/parts.byd", &overlay).unwrap().into_owned();
+        let parts = files.text("src/parts.byd", &overlay).unwrap().unwrap();
+        let parts = parts.into_owned();
         overlay.insert(
             "src/parts.byd".to_string(),
             Arc::new(format!(
@@ -314,5 +322,27 @@ mod tests {
         assert_eq!(id, "src/parts.byd");
         assert!(start as usize >= parts.len());
         assert_eq!(resolved.source_dir, "src");
+    }
+
+    #[test]
+    fn a_file_that_went_away_since_they_were_listed_is_not_missed() {
+        let name = format!("iris-files-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let manifest = "[project]\nname = \"gone\"\nentry = \"src/main.byd\"\n";
+        std::fs::write(root.join("byard.toml"), manifest).unwrap();
+        let main = "View Main() { Text(\"main\") }\n";
+        std::fs::write(root.join("src/main.byd"), main).unwrap();
+        let other = root.join("src/other.byd");
+        std::fs::write(&other, "View Other() { Text(\"other\") }\n").unwrap();
+        let files = ProjectFiles::open(&root).unwrap();
+        assert!(files.has("src/other.byd"));
+
+        std::fs::remove_file(other).unwrap();
+        assert_eq!(files.text("src/other.byd", &Overlay::new()), Ok(None));
+        let resolved = files.resolve(&Overlay::new()).unwrap();
+        assert_eq!(resolved.program.errors.len(), 0);
+        assert_eq!(resolved.views.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

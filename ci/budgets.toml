@@ -134,7 +134,13 @@ web_shell_stripped_bytes = 22_370_000
 # that searching a file line by line has no use for).
 # 26_877_728 bytes locally. The new ceiling is that measured size plus 1%,
 # rounded up.
-iris_stripped_bytes = 27_150_000
+#
+# Raised from 27_150_000 on 2026-12-24 for Iris's plugins (RFC-0088): their
+# panels, which are programs of their own, what reads and updates a plugin, and
+# a language read from a file with nineteen more of them.
+# 26_862_904 to 27_513_088 bytes locally. The new ceiling is that measured size
+# plus 1%, rounded up.
+iris_stripped_bytes = 27_790_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

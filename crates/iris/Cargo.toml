@@ -25,8 +25,17 @@ byard-desktop  = { workspace = true }
 # (RFC-0077 §1 to §3): the protocol's own client, so nothing of it is
 # written twice.
 byard-inspect-protocol = { workspace = true }
-# What is searched for as an expression, and the files the settings name.
-regex          = { workspace = true }
+# What is searched for as an expression, and the files the settings name. The
+# tables of every script and the largest of its engines would be a third more
+# of it.
+regex          = { workspace = true, features = [
+    "perf-backtrack",
+    "perf-cache",
+    "perf-literal",
+    "unicode-case",
+    "unicode-gencat",
+    "unicode-perl",
+] }
 # The files Iris keeps between runs.
 serde_json     = { workspace = true }
 serde          = { workspace = true }

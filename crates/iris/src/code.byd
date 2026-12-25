@@ -12,8 +12,10 @@ View CodeView() {
 
     let prefs = desk.languagePrefs[desk.language.toLower()] ?? desk.prefs
 
-    // How wide the gutter is and where the lines of the previews are, for the
-    // run markers drawn over it.
+    // Where the editor is scrolled, how wide its gutter is and where the lines
+    // of the previews are, for the run markers drawn over it.
+    var scrollX = 0.0
+    var scrollY = 0.0
     var gutter = 0.0
     var tops: List<Float> = []
     var height: Float = 0.0
@@ -234,6 +236,11 @@ View CodeView() {
     }
     shortcut "mod+p" #[keys: prefs.keyParameters, enabled: desk.docKey != ""] => help()
 
+    on change(desk.docKey) => {
+        closePopup()
+        tip = ""
+    }
+
     on change(desk.caretLine, desk.caretColumn, desk.docKey) => {
         if desk.docKey != "" && (desk.caretLine != toldLine || desk.caretColumn != toldColumn) {
             toldLine = desk.caretLine
@@ -452,10 +459,16 @@ View CodeView() {
                         }
                     },
                     scroll(s) => {
+                        // Told too when only the gutter is another, or where
+                        // the previews are.
+                        if s.x != scrollX || s.y != scrollY {
+                            popup = false
+                            tip = ""
+                        }
+                        scrollX = s.x
+                        scrollY = s.y
                         tops = s.tops
                         gutter = s.gutter
-                        popup = false
-                        tip = ""
                     },
                     hover_at(h) => {
                         tipLine = h.line

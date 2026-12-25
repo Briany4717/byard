@@ -69,21 +69,13 @@ pub fn changes(
             watcher,
             folders: HashSet::new(),
         };
-        // Watched before it is read, so what changes in between is seen.
         watch.start(&root);
         let mut chosen = settings.changes();
-        let (rows, _) = list(&root, &settings);
-        watch.follow(&root, &rows);
-        let mut seen = digest(&rows);
-        let mut on = branch(&root);
+        // What the project says now is told first: it was opened before it was
+        // watched, and what changed in between is no event.
+        let mut paths = open_under(&root, &buffers);
+        let (mut seen, mut on) = (None, String::new());
         loop {
-            let paths = tokio::select! {
-                paths = events.recv() => gathered(paths, &mut events).await,
-                Ok(()) = chosen.changed() => Some(HashSet::new()),
-            };
-            let Some(paths) = paths else {
-                return;
-            };
             let mut changed = Changed::default();
             {
                 // Held no longer than it is read, so they end with the program.
@@ -94,25 +86,36 @@ pub fn changes(
                     read(&root, path, &buffers, &mut changed);
                 }
             }
-            let (rows, truncated) = list(&root, &settings);
-            let now = digest(&rows);
-            changed.listed = now != seen;
-            changed.branch = branch(&root);
             // The folder of its settings may be new, and is not there to be
             // watched before.
             let own = settings.project_folder();
             if own.is_some_and(|own| paths.iter().any(|path| path.starts_with(&own))) {
                 settings.look_again();
             }
+            let (rows, truncated) = watch.list(&root, &settings);
+            let now = Some(digest(&rows));
+            changed.listed = now != seen;
+            changed.branch = branch(&root);
+            let new = changed.listed
+                || changed.branch != on
+                || changed.sources
+                || !changed.kept.is_empty();
             if changed.listed {
-                watch.follow(&root, &rows);
                 (changed.rows, changed.truncated, seen) = (rows, truncated, now);
-            } else if changed.branch == on && !changed.sources && changed.kept.is_empty() {
-                continue;
             }
-            on.clone_from(&changed.branch);
-            if tx.send(changed).await.is_err() {
-                return;
+            if new {
+                on.clone_from(&changed.branch);
+                if tx.send(changed).await.is_err() {
+                    return;
+                }
+            }
+            let more = tokio::select! {
+                paths = events.recv() => gathered(paths, &mut events).await,
+                Ok(()) = chosen.changed() => Some(HashSet::new()),
+            };
+            match more {
+                Some(more) => paths = more,
+                None => return,
             }
         }
     })
@@ -303,11 +306,24 @@ impl Watch {
         }
     }
 
-    /// Watches the folders of the tree `rows` that are not yet.
-    fn follow(&mut self, root: &Path, rows: &[TreeRow]) {
-        if !Self::EACH {
-            return;
+    /// The rows of the tree and whether it was cut short, its folders watched
+    /// before they were read, so what changes after is seen.
+    fn list(&mut self, root: &Path, settings: &Settings) -> (Vec<TreeRow>, bool) {
+        loop {
+            let listed = list(root, settings);
+            if !self.follow(root, &listed.0) {
+                return listed;
+            }
         }
+    }
+
+    /// Watches the folders of the tree `rows` that are not yet, and says
+    /// whether there were any.
+    fn follow(&mut self, root: &Path, rows: &[TreeRow]) -> bool {
+        if !Self::EACH {
+            return false;
+        }
+        let mut new = false;
         // One that is gone took its watch with it.
         self.folders.retain(|f| f.is_dir());
         for row in rows.iter().filter(|r| r.kind == "folder") {
@@ -318,10 +334,19 @@ impl Watch {
                     .watch(&folder, RecursiveMode::NonRecursive)
                     .is_ok()
             {
-                self.folders.insert(folder);
+                new |= self.folders.insert(folder);
             }
         }
+        new
     }
+}
+
+/// The files under `root` that are open.
+fn open_under(root: &Path, buffers: &Weak<Buffers>) -> HashSet<PathBuf> {
+    let buffers = buffers.upgrade();
+    let keys = buffers.map_or_else(Vec::new, |buffers| buffers.documents().keys());
+    let open = keys.iter().map(|key| PathBuf::from(&**key));
+    open.filter(|path| path.starts_with(root)).collect()
 }
 
 /// The paths `event` says were written, made, renamed or removed.
@@ -376,4 +401,38 @@ fn digest(rows: &[TreeRow]) -> u64 {
     let mut hasher = DefaultHasher::new();
     rows.hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+
+    use byard::Stream;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn what_changed_before_it_was_watched_is_told_first() {
+        let root = std::env::temp_dir().join(format!("iris-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("byard.toml"), "[project]\nname = \"w\"\n").unwrap();
+        std::fs::write(root.join("src/main.byd"), "View Main() {}\n").unwrap();
+        let root = root.canonicalize().unwrap();
+        let buffers = Arc::new(Buffers::new(None));
+        let open = buffers.open(root.to_str().unwrap(), "src/main.byd", 1, 1);
+        let key = open.unwrap().key;
+
+        std::fs::write(root.join("src/main.byd"), "View Main() { Box {} }\n").unwrap();
+        std::fs::write(root.join("src/other.byd"), "View Other() {}\n").unwrap();
+        let settings = Arc::new(Settings::usual());
+        let changes = changes(root.join(""), Arc::downgrade(&buffers), settings);
+        let mut changes = std::pin::pin!(changes);
+        let first = poll_fn(|cx| changes.as_mut().poll_next(cx)).await.unwrap();
+        assert!(first.listed && first.sources && first.kept.is_empty());
+        assert!(first.rows.iter().any(|r| r.id == "src/other.byd"));
+        let text = buffers.documents().get(&key).unwrap().snapshot().text;
+        assert_eq!(&*text, "View Main() { Box {} }\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -239,6 +239,7 @@ fn one_item_of_a_latest_stream_waits_for_the_logic_thread() {
     assert_eq!(program.told.given.load(Ordering::SeqCst), given);
     assert!(program.relay.try_recv_io_result().is_none());
     drop(first);
+    let limit = Instant::now() + Duration::from_secs(30);
     while program.relay.try_recv_io_result().is_none() {
         assert!(Instant::now() < limit, "the next one did not arrive");
         std::thread::yield_now();

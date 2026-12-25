@@ -1005,7 +1005,7 @@ pub(crate) fn inside(root: &Path, id: &str) -> Result<PathBuf, Failure> {
 /// without a shell, or the system's opener when the template is empty.
 #[must_use]
 pub fn editor_argv(template: &str, file: &Path, line: i64, column: i64) -> Vec<String> {
-    let file = file.to_string_lossy();
+    let file = tree::shown(file);
     if template.trim().is_empty() {
         let opener: &[&str] = if cfg!(target_os = "macos") {
             &["open"]
@@ -1017,17 +1017,37 @@ pub fn editor_argv(template: &str, file: &Path, line: i64, column: i64) -> Vec<S
         return opener
             .iter()
             .map(|s| (*s).to_string())
-            .chain(std::iter::once(file.into_owned()))
+            .chain(std::iter::once(file))
             .collect();
     }
-    template
-        .split_whitespace()
+    words(template)
+        .iter()
         .map(|word| {
             word.replace("{file}", &file)
                 .replace("{line}", &line.to_string())
                 .replace("{column}", &column.to_string())
         })
         .collect()
+}
+
+/// The words of a command, apart at the spaces that are not between double
+/// quotes: `"C:\Program Files\Code\code.exe" --goto` is two.
+fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    for c in command.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            c if c.is_whitespace() && !quoted => words.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
 }
 
 /// The folder of the repository holding `root`, where its `HEAD` is.

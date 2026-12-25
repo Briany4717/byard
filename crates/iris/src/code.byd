@@ -12,6 +12,7 @@ View CodeView() {
 
     // Where the editor is scrolled, the first line it shows and how wide its
     // gutter is, for the run markers drawn over the gutter.
+    var scrollX = 0.0
     var scrollY = 0.0
     var gutter = 0.0
     var height: Float = 0.0
@@ -207,6 +208,11 @@ View CodeView() {
     shortcut "mod+b" #[enabled: desk.docKey != ""] => goTo(desk.caretLine, desk.caretColumn)
     shortcut "mod+p" #[enabled: desk.docKey != ""] => help()
 
+    on change(desk.docKey) => {
+        closePopup()
+        tip = ""
+    }
+
     on change(desk.caretLine, desk.caretColumn, desk.docKey) => {
         if desk.docKey != "" && (desk.caretLine != toldLine || desk.caretColumn != toldColumn) {
             toldLine = desk.caretLine
@@ -345,10 +351,14 @@ View CodeView() {
                         }
                     },
                     scroll(s) => {
+                        // Told too when only the gutter is another.
+                        if s.x != scrollX || s.y != scrollY {
+                            popup = false
+                            tip = ""
+                        }
+                        scrollX = s.x
                         scrollY = s.y
                         gutter = s.gutter
-                        popup = false
-                        tip = ""
                     },
                     hover_at(h) => {
                         tipLine = h.line

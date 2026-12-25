@@ -47,9 +47,12 @@ View Editor() {
     let redo = () => {
         designer.redo(desk.root) err e => { act.notify(e.message, "error") }
     }
-    shortcut "mod+z" #[enabled: undoes && board.live == "", repeat: true] => undo()
-    shortcut "mod+shift+z" #[enabled: redoes && board.live == "", repeat: true] => redo()
-    shortcut "ctrl+y" #[enabled: redoes && board.live == "" && !desk.apple, repeat: true] => redo()
+    // Not by what can be undone: a key pressed right after another comes
+    // before what the first one did is known here.
+    let keys = canvas && board.live == ""
+    shortcut "mod+z" #[enabled: keys, repeat: true] => undo()
+    shortcut "mod+shift+z" #[enabled: keys, repeat: true] => redo()
+    shortcut "ctrl+y" #[enabled: keys && !desk.apple, repeat: true] => redo()
 
     Clip #[rrect: 16] {
         Column #[

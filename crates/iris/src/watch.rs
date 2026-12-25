@@ -62,31 +62,37 @@ pub fn changes(root: PathBuf, buffers: Arc<Buffers>) -> impl byard::Stream<Item 
             watcher,
             folders: HashSet::new(),
         };
-        // Watched before it is read, so what changes in between is seen.
         watch.start(&root);
-        let (rows, _) = list(&root);
-        watch.follow(&root, &rows);
-        let mut seen = digest(&rows);
-        let mut on = branch(&root);
-        while let Some(paths) = gathered(&mut events).await {
+        // What the project says now is told first: it was opened before it was
+        // watched, and what changed in between is no event.
+        let mut paths = open_under(&root, &buffers);
+        let (mut seen, mut on) = (None, String::new());
+        loop {
             let mut changed = Changed::default();
             for path in &paths {
                 read(&root, path, &buffers, &mut changed);
             }
-            let (rows, truncated) = list(&root);
-            let now = digest(&rows);
+            let (rows, truncated) = watch.list(&root);
+            let now = Some(digest(&rows));
             changed.listed = now != seen;
             changed.branch = branch(&root);
+            let new = changed.listed
+                || changed.branch != on
+                || changed.sources
+                || !changed.kept.is_empty();
             if changed.listed {
-                watch.follow(&root, &rows);
                 (changed.rows, changed.truncated, seen) = (rows, truncated, now);
-            } else if changed.branch == on && !changed.sources && changed.kept.is_empty() {
-                continue;
             }
-            on.clone_from(&changed.branch);
-            if tx.send(changed).await.is_err() {
-                return;
+            if new {
+                on.clone_from(&changed.branch);
+                if tx.send(changed).await.is_err() {
+                    return;
+                }
             }
+            paths = match gathered(&mut events).await {
+                Some(paths) => paths,
+                None => return,
+            };
         }
     })
 }
@@ -146,11 +152,24 @@ impl Watch {
         }
     }
 
-    /// Watches the folders of the tree `rows` that are not yet.
-    fn follow(&mut self, root: &Path, rows: &[TreeRow]) {
-        if !Self::EACH {
-            return;
+    /// The rows of the tree and whether it was cut short, its folders watched
+    /// before they were read, so what changes after is seen.
+    fn list(&mut self, root: &Path) -> (Vec<TreeRow>, bool) {
+        loop {
+            let listed = list(root);
+            if !self.follow(root, &listed.0) {
+                return listed;
+            }
         }
+    }
+
+    /// Watches the folders of the tree `rows` that are not yet, and says
+    /// whether there were any.
+    fn follow(&mut self, root: &Path, rows: &[TreeRow]) -> bool {
+        if !Self::EACH {
+            return false;
+        }
+        let mut new = false;
         // One that is gone took its watch with it.
         self.folders.retain(|f| f.is_dir());
         for row in rows.iter().filter(|r| r.kind == "folder") {
@@ -161,10 +180,18 @@ impl Watch {
                     .watch(&folder, RecursiveMode::NonRecursive)
                     .is_ok()
             {
-                self.folders.insert(folder);
+                new |= self.folders.insert(folder);
             }
         }
+        new
     }
+}
+
+/// The files under `root` that are open.
+fn open_under(root: &Path, buffers: &Buffers) -> HashSet<PathBuf> {
+    let keys = buffers.documents().keys();
+    let open = keys.iter().map(|key| PathBuf::from(&**key));
+    open.filter(|path| path.starts_with(root)).collect()
 }
 
 /// The paths `event` says were written, made, renamed or removed.
@@ -216,4 +243,37 @@ fn digest(rows: &[TreeRow]) -> u64 {
     let mut hasher = DefaultHasher::new();
     rows.hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+
+    use byard::Stream;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn what_changed_before_it_was_watched_is_told_first() {
+        let root = std::env::temp_dir().join(format!("iris-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("byard.toml"), "[project]\nname = \"w\"\n").unwrap();
+        std::fs::write(root.join("src/main.byd"), "View Main() {}\n").unwrap();
+        let root = root.canonicalize().unwrap();
+        let buffers = Arc::new(Buffers::new(None));
+        let open = buffers.open(root.to_str().unwrap(), "src/main.byd", 1, 1);
+        let key = open.unwrap().key;
+
+        std::fs::write(root.join("src/main.byd"), "View Main() { Box {} }\n").unwrap();
+        std::fs::write(root.join("src/other.byd"), "View Other() {}\n").unwrap();
+        let changes = changes(root.join(""), Arc::clone(&buffers));
+        let mut changes = std::pin::pin!(changes);
+        let first = poll_fn(|cx| changes.as_mut().poll_next(cx)).await.unwrap();
+        assert!(first.listed && first.sources && first.kept.is_empty());
+        assert!(first.rows.iter().any(|r| r.id == "src/other.byd"));
+        let text = buffers.documents().get(&key).unwrap().snapshot().text;
+        assert_eq!(&*text, "View Main() { Box {} }\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

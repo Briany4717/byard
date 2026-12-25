@@ -157,13 +157,6 @@ impl Shared {
     }
 }
 
-/// The path of `location`, as the roots and the open files are named, which on
-/// Windows is not how a URI names them.
-fn path_in(location: &Location) -> Option<PathBuf> {
-    let path = byld_channel::text::path_of(&location.uri)?;
-    Some(path.canonicalize().unwrap_or(path))
-}
-
 /// The one a server takes to be the place, of those it gave.
 fn first_place(answer: Value) -> Option<Location> {
     match serde_json::from_value::<Option<GotoDefinitionResponse>>(answer).ok()?? {
@@ -355,7 +348,7 @@ impl Buffers {
         let Some(location) = found.and_then(first_place) else {
             return CodePlace::default();
         };
-        let Some(path) = path_in(&location) else {
+        let Some(path) = super::file_of(&location.uri) else {
             return CodePlace::default();
         };
         let text = self
@@ -400,7 +393,7 @@ impl Buffers {
         // They come file by file, so each is read once.
         let mut read: Option<(PathBuf, String)> = None;
         for location in &found {
-            let Some(path) = path_in(location) else {
+            let Some(path) = super::file_of(&location.uri) else {
                 continue;
             };
             if read.as_ref().is_none_or(|(p, _)| *p != path) {

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use byard_compiler::code::{Buffer, Mark, Pos, Severity};
 use byld_channel::methods;
-use byld_channel::text::{offset, path_of, position, uri_of};
+use byld_channel::text::{offset, position, uri_of};
 use lsp_types::{Diagnostic, DiagnosticSeverity, SemanticTokensServerCapabilities, Uri};
 use serde_json::{Value, json};
 
@@ -252,7 +252,7 @@ pub(super) fn hear(shared: &Arc<Shared>) {
         }
         match told {
             Told::Diagnostics(told) => {
-                let Some(path) = path_of(&told.uri) else {
+                let Some(path) = super::file_of(&told.uri) else {
                     return;
                 };
                 diagnosed(&shared, &path, told.version, &told.diagnostics);

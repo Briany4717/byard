@@ -9,7 +9,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use byard_compiler::code::Buffer;
-use byld_channel::text::path_of;
 use lsp_types::{
     DocumentChangeOperation, DocumentChanges, OneOf, ResourceOp, TextEdit, WorkspaceEdit,
 };
@@ -145,8 +144,7 @@ fn edit_file(shared: &Shared, path: &Path, edits: &[TextEdit]) -> Result<(), Str
 /// The changes of `edit`, in their order.
 fn changes(edit: WorkspaceEdit) -> Result<Vec<Change>, String> {
     let path = |uri: &lsp_types::Uri| {
-        let path = path_of(uri).ok_or_else(|| format!("{} is no file", uri.as_str()))?;
-        Ok::<_, String>(path.canonicalize().unwrap_or(path))
+        super::file_of(uri).ok_or_else(|| format!("{} is no file", uri.as_str()))
     };
     let edited = |e: lsp_types::TextDocumentEdit| {
         let edits = e.edits.into_iter().map(|e| match e {

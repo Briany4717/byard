@@ -915,6 +915,13 @@ fn take(shared: &Shared, key: &str, doc: &Document, text: &str) {
     });
 }
 
+/// The file a server's `uri` is, named as the roots and the open files are,
+/// which on Windows is not how a URI names it.
+fn file_of(uri: &lsp_types::Uri) -> Option<PathBuf> {
+    let path = byld_channel::text::path_of(uri)?;
+    Some(path.canonicalize().unwrap_or(path))
+}
+
 /// Reads the text of the file at `path` for the editor.
 fn read_text(path: &Path) -> Result<String, Failure> {
     let bytes =

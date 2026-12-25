@@ -45,7 +45,7 @@ fn main() {
             }
             // It is answered when the program runs.
             "launch" => {
-                assert!(text_of(&message, "program").contains("app"));
+                assert!(text_of(&message, "program").contains("debug-"));
                 program.launch = seq;
                 continue;
             }

@@ -28,11 +28,11 @@ fn main() {
 }
 ";
 
-/// Iris on the program, with its file in front.
+/// Iris on the program, called `name`, with its file in front.
 fn open(name: &str) -> (Glow, PathBuf) {
     let root = scratch(name).join("app");
     std::fs::create_dir_all(root.join("src")).unwrap();
-    let manifest = "[package]\nname = \"app\"\nedition = \"2024\"\n\n[workspace]\n";
+    let manifest = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n\n[workspace]\n");
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(root.join("src/main.rs"), MAIN).unwrap();
     let root = root.canonicalize().unwrap();
@@ -57,7 +57,7 @@ fn press_beside(glow: &mut Glow, n: &str) {
 
 #[test]
 fn a_program_is_stopped_and_looked_into() {
-    let (mut glow, _) = open("debug");
+    let (mut glow, _) = open("debug-stop");
     glow.wait_until("its mark", WAIT, |g| g.has("Run the program"));
     press_beside(&mut glow, "2");
     glow.wait_until("where it stops", WAIT, |g| g.has("Stops at line 2"));
@@ -69,7 +69,7 @@ fn a_program_is_stopped_and_looked_into() {
     glow.wait_until("the first stop", BUILD, |g| {
         g.has("Stopped at line 2") && g.has("times: 1") && g.has("deck: Deck")
     });
-    assert!(glow.shows("app: at a stop"));
+    assert!(glow.shows("debug-stop: at a stop"));
     assert!(glow.has("draw, main.rs line 2") && glow.has("main, main.rs line 7"));
     assert!(glow.shows("lang_start"));
     assert!(glow.output().contains("drew a card"));
@@ -103,7 +103,7 @@ fn a_program_is_stopped_and_looked_into() {
     });
     glow.press_key("f5");
     glow.wait_until("its end", WAIT, |g| {
-        g.shows("app: ended") && !g.has("Stopped at line 2") && g.shows("Run")
+        g.shows("debug-stop: ended") && !g.has("Stopped at line 2") && g.shows("Run")
     });
 }
 
@@ -125,7 +125,7 @@ fn it_stops_only_when_it_is_told_to() {
         g.has("Stopped at line 2") && g.has("times: 2")
     });
     glow.press_key("shift+f5");
-    glow.wait_until("its end", WAIT, |g| g.shows("app: stopped"));
+    glow.wait_until("its end", WAIT, |g| g.shows("debug-when: stopped"));
 
     // It goes with its line, and one that is off is gone past.
     let main = root.join("src/main.rs");
@@ -141,7 +141,9 @@ fn it_stops_only_when_it_is_told_to() {
     glow.wait_until("the line before", WAIT, |g| g.has("Stops at line 2"));
     glow.tap_control("Stop at main.rs line 2");
     glow.press_key("alt+f5");
-    glow.wait_until("it goes on to its end", BUILD, |g| g.shows("app: ended"));
+    glow.wait_until("it goes on to its end", BUILD, |g| {
+        g.shows("debug-when: ended")
+    });
     glow.tap_control("Do not stop at line 2");
     glow.wait_until("none", WAIT, |g| {
         g.shows_containing("Press beside a line") && !g.has("Stops at line 2")

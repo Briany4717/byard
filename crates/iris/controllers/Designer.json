@@ -315,14 +315,14 @@
       "err": "Failure"
     },
     "undo": {
-      "doc": "Undoes the last edit: the canvas's, in whatever file it was made, or what was typed in the file shown.",
+      "doc": "Undoes the last edit: the canvas's, in whatever file it was made, or what was typed in the file shown. With none, nothing happens.",
       "params": [{ "name": "root", "type": "Str" }],
       "ok": null,
       "err": "Failure",
       "mode": "complete"
     },
     "redo": {
-      "doc": "Makes the last undone edit again.",
+      "doc": "Makes the last undone edit again. With none, nothing happens.",
       "params": [{ "name": "root", "type": "Str" }],
       "ok": null,
       "err": "Failure",

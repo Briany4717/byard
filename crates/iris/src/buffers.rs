@@ -27,18 +27,21 @@
 //! is the editor's then.
 
 mod analysis;
+mod changes;
 pub mod find;
 pub mod language;
+mod outline;
 mod plugged;
 pub mod sink;
+mod speaks;
 #[cfg(test)]
 mod tests;
 mod typing;
 mod unsaved;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -49,6 +52,9 @@ use crate::controller::Failure;
 use crate::editor_link::{EditorLink, Heard, Subscription};
 use crate::globs::Globs;
 use crate::languages::Language;
+use crate::lsp::Servers;
+use crate::lsp::client::Client;
+use crate::lsp::trust::Trust;
 use crate::plugins::Plugins;
 use crate::settings::{Prefs, Settings};
 use crate::source;
@@ -80,6 +86,8 @@ struct File {
     held: bool,
     /// Whether the settings say it is not to be written.
     read_only: bool,
+    /// Whether it is of a library, and not of the project.
+    outside: bool,
 }
 
 /// What came of a document when its file was looked at.
@@ -111,14 +119,26 @@ struct State {
     next: u64,
     /// The text of each document Iris edits itself that the language
     /// server was last given.
-    sent: HashMap<Arc<str>, language::Sent>,
-    /// Whether a language server answered when last looked.
+    sent: HashMap<Arc<str>, speaks::Sent>,
+    /// Whether the server of byld answered when last looked.
     language: bool,
+    /// The server that was given the documents last.
+    ready: Option<Weak<Client>>,
+    /// The files of libraries a server led to, by their id: they are opened
+    /// to be read.
+    outside: HashMap<String, PathBuf>,
+    /// What a server offered last, to complete and to change.
+    offer: Option<language::Offer>,
+    offered: Option<language::Offered>,
 }
 
 /// What the buffers' thread and their callers share.
 struct Shared {
+    /// Itself, for what answers later.
+    own: Weak<Shared>,
     docs: Arc<Documents>,
+    /// The language servers of what is not byld.
+    servers: Servers,
     state: Mutex<State>,
     info: broadcast::Sender<Arc<DocInfo>>,
     link: Option<Arc<EditorLink>>,
@@ -213,7 +233,10 @@ impl Buffers {
         plugins: Arc<Plugins>,
         data: Option<&Path>,
     ) -> Self {
-        let shared = Arc::new(Shared {
+        let trust = data.map(Trust::at).unwrap_or_default();
+        let shared = Arc::new_cyclic(|own| Shared {
+            own: Weak::clone(own),
+            servers: Servers::new(Arc::clone(&settings), trust),
             docs: Arc::new(Documents::new()),
             state: Mutex::new(State::default()),
             info: broadcast::Sender::new(TOLD),
@@ -222,6 +245,7 @@ impl Buffers {
             plugins,
             unsaved: data.map(Unsaved::at),
         });
+        speaks::hear(&shared);
         let following = shared.link.as_ref().map(|link| {
             let weak = Arc::downgrade(&shared);
             link.subscribe(Arc::new(move |heard| {
@@ -234,8 +258,8 @@ impl Buffers {
                         path,
                         version,
                         diagnostics,
-                    } => language::diagnosed(&shared, path, *version, diagnostics),
-                    Heard::Status => language::status(&shared),
+                    } => speaks::diagnosed(&shared, path, *version, diagnostics),
+                    Heard::Status => speaks::status(&shared),
                     Heard::Cursor { .. } | Heard::Show { .. } => {}
                 }
             }))
@@ -282,12 +306,44 @@ impl Buffers {
         self.shared.info.subscribe()
     }
 
-    /// The key file `id` of the project at `root` is open under.
+    /// The language servers of what is not byld.
+    #[must_use]
+    pub fn servers(&self) -> &Servers {
+        &self.shared.servers
+    }
+
+    /// The id of the file at `path` for the project in `root`. One of a library
+    /// can be opened by it from here on, to be read.
+    #[must_use]
+    pub fn id_in(&self, root: &Path, path: &Path) -> String {
+        self.shared.id_in(root, path).0
+    }
+
+    /// The names of what can be run of document `key`.
+    #[must_use]
+    pub fn runs_in(&self, key: &str) -> HashSet<String> {
+        let state = self.shared.lock();
+        let runs = state.analyses.get(key).map(|(_, a)| a.runs.iter());
+        let runs = runs.into_iter().flatten();
+        runs.map(|r| r.name.as_str().to_owned()).collect()
+    }
+
+    /// Gives each document to the server that reads its language, started when
+    /// it does not run: the project was trusted, or they were ended.
+    pub fn begin_servers(&self) {
+        speaks::begin(&self.shared);
+    }
+
+    /// The key file `id` of the project at `root` is open under. A file of a
+    /// library has one once a server led to it.
     ///
     /// # Errors
     ///
     /// [`Failure`] when `id` is not inside `root`.
-    pub fn key_in(root: &str, id: &str) -> Result<String, Failure> {
+    pub fn key_in(&self, root: &str, id: &str) -> Result<String, Failure> {
+        if let Some(path) = self.shared.lock().outside.get(id) {
+            return Ok(Self::key_of(path));
+        }
         let path = crate::controller::inside(Path::new(root), id)?;
         Ok(Self::key_of(&path.canonicalize().unwrap_or(path)))
     }
@@ -306,7 +362,7 @@ impl Buffers {
     ///
     /// [`Failure`] when the file cannot be read or is not text.
     pub fn open(&self, root: &str, id: &str, line: i64, column: i64) -> Result<DocInfo, Failure> {
-        let key = Self::key_in(root, id)?;
+        let key = self.key_in(root, id)?;
         let path = PathBuf::from(&key);
         let language = self.shared.plugins.languages().of(&path);
         let docs = &self.shared.docs;
@@ -333,9 +389,17 @@ impl Buffers {
                 Some(held) => held.disk,
                 None => linked.is_none().then(|| digest(&text)),
             };
+            // What another package of the project's workspace has is as much the
+            // person's as what is in the project.
+            let is_ours = || {
+                let workspace = crate::cargo::workspace_of(Path::new(root));
+                workspace.is_some_and(|w| Path::new(&key).starts_with(w))
+            };
+            let outside = self.shared.lock().outside.contains_key(id) && !is_ours();
             self.shared.lock().files.insert(
                 Arc::from(key.as_str()),
                 File {
+                    outside,
                     root: PathBuf::from(root),
                     id: id.to_string(),
                     language: Arc::clone(&language),
@@ -343,7 +407,7 @@ impl Buffers {
                     published: None,
                     disk,
                     held: held.is_some(),
-                    read_only: Globs::new(&prefs.read_only_files).name(id),
+                    read_only: outside || Globs::new(&prefs.read_only_files).name(id),
                 },
             );
             let doc = docs.open(&key, &text, language.highlighter());
@@ -362,7 +426,9 @@ impl Buffers {
         // The analysis of a document opened now is worked out here, so the
         // views have its structure with its first frame.
         let analysis = self.analysed(&key, &doc.snapshot().text, &language);
-        language::send(&self.shared, &Arc::from(key.as_str()));
+        let known: Arc<str> = Arc::from(key.as_str());
+        speaks::send(&self.shared, &known);
+        speaks::look(&self.shared, &known);
         let state = self.shared.lock();
         let file = state.files.get(key.as_str());
         let file = file.ok_or_else(|| Failure::not_found(format!("{key} was closed")))?;
@@ -439,7 +505,7 @@ impl Buffers {
             let Some(file) = files.get_mut(&key) else {
                 continue;
             };
-            file.read_only = globs.name(&file.id);
+            file.read_only = file.outside || globs.name(&file.id);
             let prefs = self.shared.settings.prefs_of(&file.language.name);
             let was = doc.read(Buffer::settings);
             let now = doc.read(|b| typing::typed(&prefs, b));
@@ -451,6 +517,9 @@ impl Buffers {
                 let _ = self.shared.info.send(Arc::new(info));
             }
         }
+        if self.shared.servers.follow_settings() {
+            speaks::begin(&self.shared);
+        }
     }
 
     fn analysed(&self, key: &str, text: &str, language: &Arc<Language>) -> Arc<source::Analysis> {
@@ -461,7 +530,7 @@ impl Buffers {
                 return Arc::clone(a);
             }
         }
-        let analysis = Arc::new(source::analyse(text, language));
+        let analysis = Arc::new(source::analyse(text, Path::new(key), language));
         if let Some(doc) = doc {
             give(&doc, version, &analysis);
         }
@@ -583,7 +652,7 @@ impl Buffers {
             self.save(key)?;
         }
         hold(&self.shared, &doc);
-        language::closed(&self.shared, key);
+        speaks::closed(&self.shared, key);
         self.shared.docs.close(key);
         let mut state = self.shared.lock();
         state.files.remove(key);
@@ -685,6 +754,11 @@ fn write(shared: &Shared, key: &str, over: bool, tidied: Option<&Prefs>) -> Resu
     let name = name.to_string_lossy();
     let spaces_say = match shared.lock().files.get(key) {
         Some(file) if file.linked.is_some() => return Ok(false),
+        Some(file) if file.outside => {
+            return Err(Failure::io(format!(
+                "{name} is of a library, which is only read."
+            )));
+        }
         Some(file) if file.read_only => {
             return Err(Failure::io(format!(
                 "{name} is not to be written: it is one of `read_only_files` in the settings."
@@ -714,7 +788,30 @@ fn write(shared: &Shared, key: &str, over: bool, tidied: Option<&Prefs>) -> Resu
             b.mark_saved();
         }
     });
+    speaks::saved(shared, key);
     Ok(true)
+}
+
+/// The structure of document `key`, in its text of `version`, as its server
+/// tells it: the views are told when that is still its text.
+fn outlined(shared: &Shared, key: &Arc<str>, version: u64, rows: Vec<source::OutlineRow>) {
+    let Some(doc) = shared.docs.get(key) else {
+        return;
+    };
+    let mut state = shared.lock();
+    let State {
+        files, analyses, ..
+    } = &mut *state;
+    let (Some(file), Some((made, analysis))) = (files.get(key), analyses.get_mut(key)) else {
+        return;
+    };
+    if *made != version || analysis.outline == rows {
+        return;
+    }
+    Arc::make_mut(analysis).outline = rows;
+    let info = DocInfo::of(key, file, &doc, analysis);
+    drop(state);
+    let _ = shared.info.send(Arc::new(info));
 }
 
 /// Keeps the text of `doc` for the next run when it is not saved, and forgets
@@ -761,7 +858,10 @@ fn reveal_at(doc: &Document, at: Pos, column: i64) {
 /// lines.
 fn give(doc: &Document, version: u64, analysis: &source::Analysis) {
     doc.update(|b| {
-        b.set_semantic(version, analysis.semantic.clone());
+        // Those of what is not byld come from its server, later.
+        if !analysis.semantic.is_empty() {
+            b.set_semantic(version, analysis.semantic.clone());
+        }
         b.set_sticky(version, analysis.sticky.clone());
     });
 }
@@ -937,13 +1037,21 @@ fn settle(shared: &Arc<Shared>, key: &Arc<str>) -> bool {
                 send_to_editor(shared, link, key, before, &text);
             }
         }
-        language::send(shared, key);
-        let analysis = Arc::new(source::analyse(&text, &file.language));
+        speaks::send(shared, key);
+        let mut analysis = source::analyse(&text, Path::new(&**key), &file.language);
+        if !file.language.is_byld() {
+            // Its server says it again, and the one of before is nearly that.
+            let state = shared.lock();
+            let before = state.analyses.get(key);
+            analysis.outline = before.map_or_else(Vec::new, |(_, a)| Vec::clone(&a.outline));
+        }
+        let analysis = Arc::new(analysis);
         give(&doc, snapshot.version, &analysis);
         shared
             .lock()
             .analyses
             .insert(Arc::clone(key), (snapshot.version, Arc::clone(&analysis)));
+        speaks::look(shared, key);
         analysis
     };
     let mut state = shared.lock();
@@ -1014,7 +1122,7 @@ fn from_editor(shared: &Shared, path: &Path, text: Option<&Arc<String>>) {
         file.disk = None;
         drop(state);
         follow_disk(shared, path);
-        language::send(shared, &Arc::from(key.as_str()));
+        speaks::send(shared, &Arc::from(key.as_str()));
         return;
     };
     if file.linked.as_deref().map(String::as_str) == Some(text.as_str()) {

@@ -27,6 +27,7 @@ impl Buffers {
         let mut first = 0;
         plugins.snippets(&language.name, &word, |snippet| {
             let made = Completion {
+                id: -1,
                 label: snippet.prefix.as_str().to_owned(),
                 detail: snippet.about.as_str().to_owned(),
                 kind: "snippet".to_owned(),

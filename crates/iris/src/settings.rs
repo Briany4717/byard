@@ -72,7 +72,7 @@ impl Setting {
     /// Whether it is the person's alone. What a program runs is no project's to
     /// say, since a project comes from anybody, and neither is what a key does.
     fn is_yours(&self) -> bool {
-        self.kind == Kind::Keys || self.key == "editor_command"
+        self.kind == Kind::Keys || self.key == "editor_command" || self.key.starts_with("lsp.")
     }
 
     /// What is wrong with `value` for this setting, if anything is.
@@ -414,6 +414,9 @@ settings! {
             "Problems underlined", "";
         diagnostics_inline "diagnosticsInline" "diagnostics.inline.enabled": bool = false, ON_OFF,
             "Problems at the end of their line", "";
+        rust_check "rustCheck" "rust.check": String = "check",
+            Kind::Choice(&[("off", "Nothing"), ("check", "cargo check"), ("clippy", "cargo clippy")]),
+            "On saving a Rust file, run", "";
     }
 
     "Search" / "Find" {
@@ -545,6 +548,9 @@ settings! {
         key_run "keyRun" "keymap.run": String = "f5", Kind::Keys, "Run", "";
         key_stop "keyStop" "keymap.stop": String = "shift+f5", Kind::Keys, "Stop", "";
         key_check "keyCheck" "keymap.check": String = "f7", Kind::Keys, "Check the project", "";
+        key_test "keyTest" "keymap.test": String = "mod+f5", Kind::Keys, "Run the tests of a Rust project", "";
+        key_again "keyAgain" "keymap.again": String = "mod+shift+f5", Kind::Keys, "Run the last one again", "";
+        key_output "keyOutput" "keymap.output": String = "mod+5", Kind::Keys, "What was run says", "";
         key_project "keyProject" "keymap.project": String = "mod+1", Kind::Keys, "The project's side", "";
         key_problems "keyProblems" "keymap.problems": String = "mod+6", Kind::Keys, "The problems", "";
         key_reveal "keyReveal" "keymap.structure": String = "mod+7", Kind::Keys, "Show where the caret is", "";
@@ -574,6 +580,12 @@ settings! {
         key_line "keyLine" "keymap.go_to_line": String = "ctrl+g", Kind::Keys, "Go to a line", "";
         key_complete "keyComplete" "keymap.complete": String = "ctrl+space", Kind::Keys, "Complete", "";
         key_definition "keyDefinition" "keymap.definition": String = "mod+b", Kind::Keys, "Go to where it is declared", "";
+        key_type "keyType" "keymap.type_definition": String = "mod+shift+b", Kind::Keys, "Go to its type", "";
+        key_made "keyMade" "keymap.implementation": String = "mod+alt+b", Kind::Keys,
+            "Go to where a trait is implemented", "";
+        key_uses "keyUses" "keymap.uses": String = "alt+f7", Kind::Keys, "Where a name is used", "";
+        key_rename "keyRename" "keymap.rename": String = "f2", Kind::Keys, "Change a name everywhere", "";
+        key_fixes "keyFixes" "keymap.fixes": String = "mod+.", Kind::Keys, "What can be changed here", "";
         key_parameters "keyParameters" "keymap.parameters": String = "mod+p", Kind::Keys, "The parameters of the call", "";
         key_next_problem "keyNextProblem" "keymap.next_problem": String = "f8", Kind::Keys, "The next problem", "";
         key_previous_problem "keyPreviousProblem" "keymap.previous_problem": String = "shift+f8", Kind::Keys,
@@ -783,6 +795,9 @@ struct State {
     /// letters.
     languages: BTreeMap<String, Arc<Prefs>>,
     problems: Vec<String>,
+    /// What the user's file says of each language server. A project's is not
+    /// read: it would say what runs.
+    servers: Value,
 }
 
 impl Default for Prefs {
@@ -937,6 +952,15 @@ impl Settings {
         Arc::clone(own.unwrap_or(&state.prefs))
     }
 
+    /// What the user's file says of the language server `name`, under `lsp`:
+    /// its `binary` and its `initialization_options`, as in Zed's.
+    #[must_use]
+    pub fn of_server(&self, name: &str) -> Value {
+        let state = self.state();
+        let own = state.servers.get(name);
+        own.map(ToOwned::to_owned).unwrap_or_default()
+    }
+
     /// Those of each language that has some of its own.
     fn languages(&self) -> BTreeMap<String, Prefs> {
         let state = self.state();
@@ -992,10 +1016,14 @@ impl Settings {
             .into_iter()
             .map(|(name, values)| (name, Arc::new(Prefs::of(&values))))
             .collect();
+        let servers = user.get("lsp").map(ToOwned::to_owned).unwrap_or_default();
         let mut state = self.state();
-        let same =
-            *state.prefs == prefs && state.languages == languages && state.problems == problems;
+        let same = *state.prefs == prefs
+            && state.languages == languages
+            && state.problems == problems
+            && state.servers == servers;
         if !same {
+            state.servers = servers;
             state.prefs = Arc::new(prefs);
             (state.languages, state.problems) = (languages, problems);
         }

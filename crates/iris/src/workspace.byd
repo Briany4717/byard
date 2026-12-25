@@ -22,10 +22,16 @@ View Workspace() {
     let swapped = prefs.projectSide == "right"
 
     shortcut "mod+1" #[keys: prefs.keyProject] => act.toggleSide("left")
-    shortcut "mod+6" #[keys: prefs.keyProblems] => {
-        desk.problemsOpen = !desk.problemsOpen
-        act.saveLayout()
+    let bottom = (what: Str) => {
+        if desk.problemsOpen && desk.bottom == what {
+            desk.problemsOpen = false
+            act.saveLayout()
+        } else {
+            act.showBottom(what)
+        }
     }
+    shortcut "mod+6" #[keys: prefs.keyProblems] => bottom("problems")
+    shortcut "mod+5" #[keys: prefs.keyOutput, enabled: desk.cargo] => bottom("output")
     shortcut "mod+7" #[keys: prefs.keyReveal] => act.reveal()
     shortcut "mod+8" #[keys: prefs.keyLive] => {
         if desk.side == "live" {

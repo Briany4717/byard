@@ -7,6 +7,7 @@
 //! semantic tokens, so the editor and every LSP client agree on what a piece
 //! of source is.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use byard_compiler::Token;
@@ -213,6 +214,8 @@ pub struct Analysis {
     pub outline: Vec<OutlineRow>,
     /// The previews it declares, as `(line from 1, name)`.
     pub previews: Vec<(usize, String)>,
+    /// What can be run of a Rust file.
+    pub runs: Vec<crate::cargo::tests_of::RunMark>,
     /// The semantic colours of each line, from 0.
     pub semantic: Vec<Vec<byard_compiler::code::Span>>,
     /// The lines (from 0) of the blocks each line is inside.
@@ -223,11 +226,11 @@ pub struct Analysis {
     pub indent: String,
 }
 
-/// The [`Analysis`] of `text` in `language`. Linear in the size of the
-/// file, like [`build`], with no runs of text made: the editor colours the
-/// lines it draws itself.
+/// The [`Analysis`] of `text`, of the file at `path`, in `language`. Linear in
+/// the size of the file, like [`build`], with no runs of text made: the editor
+/// colours the lines it draws itself.
 #[must_use]
-pub fn analyse(text: &str, language: &Arc<Language>) -> Analysis {
+pub fn analyse(text: &str, path: &Path, language: &Arc<Language>) -> Analysis {
     let starts = line_starts(text);
     let lines = starts.len();
     let mut out = Analysis {
@@ -244,7 +247,10 @@ pub fn analyse(text: &str, language: &Arc<Language>) -> Analysis {
         })
         .collect();
     if !language.is_byld() {
-        out.semantic = vec![Vec::new(); lines];
+        if language.name == "Rust" {
+            use crate::cargo::tests_of::{marks, module_of};
+            out.runs = marks(text, &module_of(path));
+        }
         return out;
     }
     let parsed = parse(text);

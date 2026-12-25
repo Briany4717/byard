@@ -126,6 +126,42 @@ pub const ACTIONS: &[Action] = &[
         words: "start app",
     },
     Action {
+        id: "cargo:test",
+        name: "Run the tests with cargo",
+        keys: "keymap.test",
+        words: "rust test",
+    },
+    Action {
+        id: "cargo:clippy",
+        name: "Look for what can be better with cargo clippy",
+        keys: "",
+        words: "rust lint check",
+    },
+    Action {
+        id: "cargo:build",
+        name: "Build with cargo",
+        keys: "",
+        words: "rust compile",
+    },
+    Action {
+        id: "cargo:fmt",
+        name: "Reformat every Rust file",
+        keys: "",
+        words: "cargo fmt rustfmt",
+    },
+    Action {
+        id: "again",
+        name: "Run the last command again",
+        keys: "keymap.again",
+        words: "rust cargo repeat test",
+    },
+    Action {
+        id: "output",
+        name: "Show the output",
+        keys: "keymap.output",
+        words: "rust cargo console terminal",
+    },
+    Action {
         id: "trace",
         name: "Run with a frame trace",
         keys: "",

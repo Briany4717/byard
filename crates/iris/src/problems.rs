@@ -75,7 +75,7 @@ pub fn check(root: &Path) -> Result<Vec<Problem>, String> {
 }
 
 /// Errors first, then warnings, each in file, line and column order.
-fn order(problems: &mut [Problem]) {
+pub(crate) fn order(problems: &mut [Problem]) {
     problems.sort_by(|a, b| {
         (a.severity != "error", &a.file, a.line, a.column).cmp(&(
             b.severity != "error",

@@ -63,10 +63,25 @@ View StatusBar() {
             name: any ? "warning" : "check",
             ink: any ? (errors > 0 ? t.bad : t.care) : t.ink2,
             on_tap: {
-                desk.problemsOpen = !desk.problemsOpen
-                act.saveLayout()
+                if desk.problemsOpen && desk.bottom == "problems" {
+                    desk.problemsOpen = false
+                    act.saveLayout()
+                } else {
+                    act.showBottom("problems")
+                }
             },
         )
+        when desk.cargo && isGoing(desk.rust.cargo) {
+            StatusItem(
+                label: cargoSaid(desk.rust.cargo),
+                name: "run",
+                hint: "{desk.rust.cargo.shown}: {cargoSaid(desk.rust.cargo)}",
+                on_tap: { act.showBottom("output") },
+            )
+        }
+        when desk.language == "Rust" && desk.rust.server.name != "" {
+            ServerItem()
+        }
         EditorLinkItem()
         when desk.active != "" && desk.lineCount > 0 {
             when desk.readOnly {
@@ -100,6 +115,32 @@ View StatusBar() {
             )
         }
     }
+}
+
+// How the language server of the file is. Pressed, it is started again.
+View ServerItem() {
+    inject Desk as desk
+    inject Iris as iris
+    inject Theme as t
+
+    let server = desk.rust.server
+    let says = match server.state {
+        "starting" => "Starting"
+        "ready" => server.says
+        "asks" => "Not trusted"
+        "gone" => "Not running"
+        else => "Off"
+    }
+
+    StatusItem(
+        label: says == "" ? server.name : says,
+        name: server.state == "gone" ? "warning" : (server.state == "asks" ? "lock" : ""),
+        ink: server.state == "gone" ? t.care : none,
+        hint: server.state == "ready"
+            ? "{server.name}{says == "" ? "" : ": {says}"}. Press to start it again"
+            : "{server.name}: {server.says == "" ? says : server.says}",
+        on_tap: { iris.restartServer() },
+    )
 }
 
 // Stands in for a row of the structure where there is none.

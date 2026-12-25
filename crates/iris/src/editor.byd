@@ -170,11 +170,12 @@ View Editor() {
                     } else {
                         CodeView() #[grow: 1, width: width]
                     }
-                    when desk.active != "" && mode != "design" && desk.language == "byld" {
-                        FileProblems() #[
-                            m: (top: 6, right: mode == "split" ? width - codeWidth + 14 : 14),
-                        ]
-                    }
+                    when desk.active != "" && mode != "design"
+                        && (desk.language == "byld" || desk.language == "Rust") {
+                            FileProblems() #[
+                                m: (top: 6, right: mode == "split" ? width - codeWidth + 14 : 14),
+                            ]
+                        }
                 }
                 Said() #[mb: canvas ? 74 : 18, max_width: width - 32]
             }
@@ -190,7 +191,7 @@ View Editor() {
                     },
                     on_end: { act.saveLayout() },
                 )
-                Problems() #[height: desk.bottomHeight, shrink: 0]
+                Foot() #[height: desk.bottomHeight, shrink: 0]
             }
         }
 

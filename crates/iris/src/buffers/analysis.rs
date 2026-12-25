@@ -3,6 +3,7 @@
 use byard_compiler::code::Document;
 
 use super::File;
+use crate::cargo::tests_of::RunMark;
 use crate::source::{Analysis, OutlineRow};
 
 /// A preview a file declares, for the run marker beside its line.
@@ -32,6 +33,8 @@ pub struct DocInfo {
     pub outline: Vec<OutlineRow>,
     /// The previews it declares.
     pub previews: Vec<PreviewMark>,
+    /// What can be run of it: its tests and its program.
+    pub runs: Vec<RunMark>,
     /// `LF` or `CRLF`.
     #[host(rename = "lineEnding")]
     pub line_ending: String,
@@ -69,6 +72,7 @@ impl DocInfo {
                     name: name.as_str().to_string(),
                 })
                 .collect(),
+            runs: Vec::clone(&analysis.runs),
             line_ending: analysis.line_ending.as_str().to_string(),
             encoding: "UTF-8".to_string(),
             indent,

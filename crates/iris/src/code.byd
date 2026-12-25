@@ -180,8 +180,83 @@ View CodeView() {
         let item = items.get(i)
         if item != none {
             accepted = (item?.insert ?? "") != word
-            iris.complete(desk.docKey, item?.insert ?? "", item?.snippet ?? false)
+            iris.complete(
+                desk.docKey,
+                item?.id ?? -1,
+                item?.insert ?? "",
+                item?.snippet ?? false,
+            )
         }
+    }
+    // The changes the language server offers where the caret is, and the one
+    // picked.
+    var fixing = false
+    var fixes: List<Fix> = []
+    var fixPicked = 0
+    let offerFixes = () => {
+        closePopup()
+        iris.fixesAt(desk.docKey)
+            ok reply => {
+                fixes = (reply as Fixes).items
+                fixPicked = 0
+                fixing = fixes.len > 0
+                if !fixing { act.notify("There is nothing to change here.", "info") }
+            }
+    }
+    let makeFix = (i: Int) => {
+        let fix = fixes.get(i)
+        fixing = false
+        if fix != none {
+            iris.makeFix(desk.docKey, fix.id)
+                err e => { act.notify(e.message, "error") }
+        }
+    }
+    // The name at the caret, while another is written for it.
+    var renaming = false
+    var nameWas = ""
+    var nameTyped = ""
+    var nameFocused = false
+    let beginRename = () => {
+        iris.nameToChange(desk.docKey)
+            ok reply => {
+                nameWas = reply
+                nameTyped = reply
+                renaming = true
+                codeFocused = false
+                nameFocused = true
+            }
+            err e => { act.notify(e.message, "info") }
+    }
+    let endRename = () => {
+        renaming = false
+        nameFocused = false
+        codeFocused = true
+    }
+    let rename = () => {
+        let name = nameTyped.trim()
+        endRename()
+        if name != "" && name != nameWas {
+            iris.changeName(desk.docKey, name)
+                ok n => {
+                    act.notify(
+                        "{nameWas} is {name} in {counted(n as Int, "file", "files")}.",
+                        "info",
+                    )
+                }
+                err e => { act.notify(e.message, "error") }
+        }
+    }
+    let showUses = () => {
+        iris.usesOf(desk.docKey)
+            ok reply => {
+                desk.uses = reply as Uses
+                if desk.uses.places.len == 0 {
+                    act.notify("Nothing here is used by name.", "info")
+                } else {
+                    act.showBottom("uses")
+                }
+            }
+            err e => { act.notify(e.message, "info") }
     }
     // What is said of the code at a place, if the pointer is still there.
     let explain = (line: Int, column: Int) => {
@@ -192,8 +267,9 @@ View CodeView() {
                 }
             }
     }
-    let goTo = (line: Int, column: Int) => {
-        iris.definitionAt(desk.docKey, line, column)
+    // To where the name at a place is declared, its "type" is, or it is "made".
+    let goTo = (line: Int, column: Int, of: Str) => {
+        iris.definitionAt(desk.docKey, line, column, of)
             ok reply => {
                 let place = reply as CodePlace
                 if place.id != "" {
@@ -212,9 +288,13 @@ View CodeView() {
 
     // The shortcuts of the language features.
     shortcut "ctrl+space" #[keys: prefs.keyComplete, enabled: desk.docKey != ""] => complete()
-    shortcut "escape" #[enabled: (signature != "" && !popup) || finding || goingTo] => {
+    shortcut "escape" #[
+        enabled: (signature != "" && !popup) || finding || goingTo || fixing || renaming,
+    ] => {
         signature = ""
         goingTo = false
+        fixing = false
+        if renaming { endRename() }
         if finding {
             closeFind()
         }
@@ -232,13 +312,44 @@ View CodeView() {
         lineFocused = true
     }
     shortcut "mod+b" #[keys: prefs.keyDefinition, enabled: desk.docKey != ""] => {
-        goTo(desk.caretLine, desk.caretColumn)
+        goTo(desk.caretLine, desk.caretColumn, "")
     }
+    shortcut "mod+shift+b" #[keys: prefs.keyType, enabled: desk.docKey != ""] => {
+        goTo(desk.caretLine, desk.caretColumn, "type")
+    }
+    shortcut "mod+alt+b" #[keys: prefs.keyMade, enabled: desk.docKey != ""] => {
+        goTo(desk.caretLine, desk.caretColumn, "made")
+    }
+    shortcut "alt+f7" #[keys: prefs.keyUses, enabled: desk.docKey != ""] => showUses()
+    shortcut "f2" #[keys: prefs.keyRename, enabled: desk.docKey != ""] => beginRename()
+    shortcut "mod+." #[keys: prefs.keyFixes, enabled: desk.docKey != ""] => offerFixes()
     shortcut "mod+p" #[keys: prefs.keyParameters, enabled: desk.docKey != ""] => help()
 
     on change(desk.docKey) => {
         closePopup()
         tip = ""
+        fixing = false
+        renaming = false
+    }
+
+    // What became of the tests of this file that were run last, by their
+    // names.
+    var outcomes: Map<Str, Str> = [:]
+    let command = desk.rust.cargo
+    on change(
+        desk.docKey,
+        desk.runs,
+        command.turn,
+        command.state,
+        command.failed,
+        command.passed,
+    ) => {
+        if desk.runs.len == 0 || command.command != "test" {
+            outcomes = [:]
+        } else {
+            iris.outcomesIn(desk.docKey)
+                ok reply => { outcomes = reply }
+        }
     }
 
     on change(desk.caretLine, desk.caretColumn, desk.docKey) => {
@@ -258,6 +369,12 @@ View CodeView() {
             p => { line: p.item.line, name: p.item.name, top: tops[p.index] ?? -100.0 },
         ).filter(p => p.top > -m.line && p.top < height)
         : []
+    // And what can be run of a Rust file, whose places come after those.
+    let marks = prefs.runnables && desk.cargo
+        ? desk.runs.enumerate().map(
+            r => { mark: r.item, top: tops[desk.previews.len + r.index] ?? -100.0 },
+        ).filter(r => r.top > -m.line && r.top < height)
+        : []
 
     Column #[a11y_role: group, a11y_label: baseName(desk.active)] {
         on measure => { height = it.h }
@@ -266,6 +383,9 @@ View CodeView() {
                 Text("{baseName(desk.active)} cannot be shown") #[typo: t.name, color: t.ink]
                 Text(desk.sourceProblem) #[typo: t.ui, color: t.ink2]
             }
+        }
+        when desk.language == "Rust" && ["asks", "gone"].contains(desk.rust.server.state) {
+            ServerBar()
         }
         when finding && desk.docKey != "" {
             FindBar(
@@ -405,7 +525,7 @@ View CodeView() {
                         : (prefs.softWrap == "preferred_line_length" ? "column" : prefs.softWrap),
                     wrap_column: prefs.lineLength,
                     wrap_indent: prefs.softWrapIndent == "indent" ? "more" : prefs.softWrapIndent,
-                    place_lines: desk.previews.map(p => p.line),
+                    place_lines: desk.previews.map(p => p.line) + desk.runs.map(r => r.line),
                     selection: t.selection,
                     caret_color: t.azure,
                     found: t.found,
@@ -414,7 +534,7 @@ View CodeView() {
                     warning_color: t.care,
                     sticky_lines: prefs.stickyScroll ? 5 : 0,
                     sticky_bg: t.sheet,
-                    completing: popup,
+                    completing: popup || fixing,
                     focused: codeFocused,
                     a11y_label: "{baseName(desk.active)}, code",
                     caret(c) => {
@@ -438,6 +558,7 @@ View CodeView() {
                                 }
                         } else if c.line != desk.caretLine {
                             closePopup()
+                            fixing = false
                             signature = ""
                         } else if c.column != desk.caretColumn && signature != "" {
                             // Out of the call, it has none.
@@ -450,6 +571,7 @@ View CodeView() {
                     },
                     change(c) => {
                         edited = true
+                        fixing = false
                         hidden = prefs.hideMouse == "on_typing"
                         let was = desk.modified.contains(desk.active)
                         if c.modified && !was {
@@ -493,7 +615,17 @@ View CodeView() {
                     // The keys of the completion popup, which the editor
                     // hands here while it is open.
                     key_down(k) => {
-                        if popup {
+                        if fixing {
+                            if k == "ArrowDown" {
+                                fixPicked = (fixPicked + 1).min(fixes.len - 1)
+                            } else if k == "ArrowUp" {
+                                fixPicked = (fixPicked - 1).max(0)
+                            } else if k == "Enter" || k == "Tab" {
+                                makeFix(fixPicked)
+                            } else if k == "Escape" {
+                                fixing = false
+                            }
+                        } else if popup {
                             if k == "ArrowDown" {
                                 pick(picked + 1)
                             } else if k == "ArrowUp" {
@@ -512,7 +644,7 @@ View CodeView() {
                     navigate(n) => {
                         tipLine = n.line
                         tipColumn = n.column
-                        goTo(tipLine, tipColumn)
+                        goTo(tipLine, tipColumn, "")
                     },
                 ]
             }
@@ -670,6 +802,114 @@ View CodeView() {
                     }
                 }
             }
+            // What can be changed where the caret is.
+            when fixing {
+                Column #[
+                    ml: caretX.min(wide - 428).max(0),
+                    mt: caretY + 2 + (fixes.len * 30 + 10).min(240) <= tall
+                        ? caretY + 2
+                        : (caretY - m.line - 4 - (fixes.len * 30 + 10).min(240)).max(0),
+                    width: 420,
+                    max_width: wide,
+                    bg: t.surface2,
+                    radius: 14,
+                    border: t.over.alpha(0.14),
+                    border_width: 1,
+                    shadow: (
+                        y: 14,
+                        blur: 36,
+                        spread: -12,
+                        color: t.shade.alpha(t.dark ? 0.6 : 0.28),
+                    ),
+                    a11y_role: list,
+                    a11y_label: "What can be changed",
+                ] {
+                    ScrollView #[max_height: 240, offset: (0, (fixPicked * 30 - 200).max(0))] {
+                        Column #[p: 5] {
+                            for i, fix in fixes key fix.id {
+                                Row #[
+                                    height: 30,
+                                    p: (horizontal: 10),
+                                    gap: 10,
+                                    radius: 9,
+                                    align: center,
+                                    bg: i == fixPicked ? t.tone : t.over.alpha(0.0),
+                                    a11y_role: list_item,
+                                    a11y_label: fix.title,
+                                    a11y_selected: i == fixPicked,
+                                    cursor: pointer,
+                                    tap => makeFix(i),
+                                ] {
+                                    VectorIcon(icon(fix.kind == "fix" ? "check" : "edit")) #[
+                                        size: 14,
+                                        color: fix.kind == "fix" ? t.link : t.ink3,
+                                        a11y_hidden: true,
+                                    ]
+                                    Text(fix.title) #[
+                                        typo: t.ui,
+                                        color: t.ink,
+                                        grow: 1,
+                                        basis: 0,
+                                        max_lines: 1,
+                                        overflow: ellipsis,
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Another name for the one at the caret.
+            when renaming {
+                Row #[
+                    ml: caretX.min(wide - 308).max(0),
+                    mt: caretY + 6,
+                    width: 300,
+                    p: (horizontal: 10, vertical: 8),
+                    gap: 8,
+                    align: center,
+                    bg: t.surface2,
+                    radius: 14,
+                    border: t.over.alpha(0.14),
+                    border_width: 1,
+                    shadow: (
+                        y: 14,
+                        blur: 36,
+                        spread: -12,
+                        color: t.shade.alpha(t.dark ? 0.6 : 0.28),
+                    ),
+                    a11y_role: dialog,
+                    a11y_label: "Change {nameWas} everywhere",
+                ] {
+                    Text("Name") #[typo: t.uiStrong, color: t.ink2]
+                    TextField #[
+                        bind: nameTyped,
+                        focused: nameFocused,
+                        placeholder: nameWas,
+                        grow: 1,
+                        placeholder_color: t.ink3,
+                        indicator: none,
+                        height: 28,
+                        p: 0,
+                        typo: t.ui,
+                        color: t.ink,
+                        a11y_label: "New name",
+                        key_down(k) => {
+                            if k == "Enter" { rename() }
+                            if k == "Escape" { endRename() }
+                        },
+                    ]
+                }
+            }
+            // And one beside each test and the program of a Rust file, which
+            // runs it. It says how the test went.
+            for r in marks key r.mark.line {
+                RunMarker(
+                    mark: r.mark,
+                    outcome: outcomes[r.mark.name] ?? "",
+                    on_tap: { act.runMark(r.mark) },
+                ) #[ml: (gutter - 22).max(0), mt: r.top + (m.line - 20) / 2]
+            }
             // A run marker beside each `preview`, over the gutter: a press
             // shows the preview.
             for p in shown key p.line {
@@ -696,6 +936,38 @@ View CodeView() {
                 }
             }
         }
+    }
+}
+
+// Runs something of a Rust file: a test, those of a module or its program.
+View RunMarker(mark: RunMark, outcome: Str, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    let what = match mark.kind {
+        "main" => "Run the program"
+        "tests" => "Run the tests of {mark.name}"
+        else => "Run the test {mark.name}"
+    }
+
+    Box #[
+        a11y_role: button,
+        a11y_label: outcome == ""
+            ? what
+            : "{what}, which {outcome == "ok" ? "passed" : (outcome == "failed" ? "failed" : "was not run")}",
+        width: 20,
+        height: 20,
+        radius: 7,
+        align: center,
+        justify: center,
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.over.alpha(0.16) }
+        VectorIcon(icon(outcome == "" ? "play" : testIcon(outcome))) #[
+            size: 14,
+            color: outcome == "ok" ? t.good : (outcome == "failed" ? t.bad : t.ink3),
+            a11y_hidden: true,
+        ]
     }
 }
 

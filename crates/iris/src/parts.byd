@@ -31,6 +31,12 @@ fn rowIcon(kind: Str) -> Str => match kind {
     "when" => "when",
     "for" => "for",
     "match" => "match",
+    // What a file of another language is made of.
+    "function" => "code",
+    "type" => "element",
+    "trait" => "structure",
+    "module" => "folder",
+    "value" => "state",
     else => "file",
 }
 

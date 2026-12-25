@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "86f4e070e32199557c013e29bd0b1488",
+  "digest": "21c21d9559e649f6927c4e53eefd5e4b",
   "needs": [],
   "types": {
     "Launch": {
@@ -95,6 +95,7 @@
         "signatureHelp": "Bool",
         "diagnosticsFrom": "Str",
         "diagnosticsInline": "Bool",
+        "rustCheck": "Str",
         "searchCase": "Bool",
         "searchWords": "Bool",
         "searchRegex": "Bool",
@@ -153,6 +154,9 @@
         "keyRun": "Str",
         "keyStop": "Str",
         "keyCheck": "Str",
+        "keyTest": "Str",
+        "keyAgain": "Str",
+        "keyOutput": "Str",
         "keyProject": "Str",
         "keyProblems": "Str",
         "keyReveal": "Str",
@@ -177,6 +181,11 @@
         "keyLine": "Str",
         "keyComplete": "Str",
         "keyDefinition": "Str",
+        "keyType": "Str",
+        "keyMade": "Str",
+        "keyUses": "Str",
+        "keyRename": "Str",
+        "keyFixes": "Str",
         "keyParameters": "Str",
         "keyNextProblem": "Str",
         "keyPreviousProblem": "Str",
@@ -199,6 +208,9 @@
         "rows": "List<TreeRow>",
         "truncated": "Bool",
         "problem": "Str",
+        "byard": "Bool",
+        "cargo": "Bool",
+        "trusted": "Bool",
         "layout": "Layout",
         "unsaved": "List<Str>"
       }
@@ -223,6 +235,7 @@
         "rightOpen": "Bool",
         "side": "Str",
         "problemsOpen": "Bool",
+        "bottom": "Str",
         "bottomHeight": "Float",
         "scope": "Str",
         "mode": "Str",
@@ -246,7 +259,9 @@
         "editor": { "says": "Str" },
         "open": { "says": "Str" },
         "canvas": { "says": "Str" },
-        "edit": { "says": "Str" }
+        "edit": { "says": "Str" },
+        "untrusted": { "says": "Str" },
+        "cargo": { "says": "Str" }
       }
     },
     "Source": {
@@ -352,6 +367,7 @@
         "lines": "Int",
         "outline": "List<OutlineRow>",
         "previews": "List<PreviewMark>",
+        "runs": "List<RunMark>",
         "lineEnding": "Str",
         "encoding": "Str",
         "indent": "Str",
@@ -360,10 +376,12 @@
       }
     },
     "PreviewMark": { "record": { "line": "Int", "name": "Str" } },
+    "RunMark": { "record": { "line": "Int", "kind": "Str", "name": "Str" } },
     "Matches": { "record": { "count": "Int", "current": "Int", "problem": "Str" } },
     "Completions": { "record": { "items": "List<Completion>" } },
     "Completion": {
       "record": {
+        "id": "Int",
         "label": "Str",
         "detail": "Str",
         "kind": "Str",
@@ -372,6 +390,20 @@
       }
     },
     "CodePlace": { "record": { "id": "Str", "line": "Int", "column": "Int" } },
+    "Uses": { "record": { "name": "Str", "places": "List<Use>" } },
+    "Use": {
+      "record": {
+        "id": "Str",
+        "file": "Str",
+        "line": "Int",
+        "column": "Int",
+        "before": "Str",
+        "name": "Str",
+        "after": "Str"
+      }
+    },
+    "Fixes": { "record": { "items": "List<Fix>" } },
+    "Fix": { "record": { "id": "Int", "title": "Str", "kind": "Str" } },
     "Signature": { "record": { "label": "Str", "parameter": "Str" } },
     "Changed": {
       "record": {
@@ -381,6 +413,68 @@
         "branch": "Str",
         "sources": "Bool",
         "kept": "List<Str>"
+      }
+    },
+    "RustNow": {
+      "record": {
+        "server": "ServerNow",
+        "cargo": "CargoNow",
+        "targets": "Targets",
+        "problems": "List<Problem>"
+      }
+    },
+    "ServerNow": { "record": { "name": "Str", "state": "Str", "says": "Str" } },
+    "CargoNow": {
+      "record": {
+        "turn": "Int",
+        "shown": "Str",
+        "command": "Str",
+        "state": "Str",
+        "says": "Str",
+        "took": "Int",
+        "tests": "List<TestRow>",
+        "passed": "Int",
+        "failed": "Int",
+        "ignored": "Int"
+      }
+    },
+    "TestRow": {
+      "record": {
+        "name": "Str",
+        "program": "Str",
+        "state": "Str",
+        "said": "Str",
+        "file": "Str",
+        "line": "Int"
+      }
+    },
+    "Targets": {
+      "record": { "package": "Str", "programs": "List<Target>", "problem": "Str" }
+    },
+    "Target": {
+      "record": { "package": "Str", "kind": "Str", "name": "Str", "own": "Bool" }
+    },
+    "Problem": {
+      "record": {
+        "severity": "Str",
+        "kind": "Str",
+        "message": "Str",
+        "file": "Str",
+        "inProject": "Bool",
+        "line": "Int",
+        "column": "Int"
+      }
+    },
+    "CargoAsk": {
+      "record": {
+        "command": "Str",
+        "package": "Str",
+        "kind": "Str",
+        "target": "Str",
+        "filter": "Str",
+        "exact": "Bool",
+        "release": "Bool",
+        "words": "List<Str>"
       }
     },
     "Listing": { "record": { "apps": "List<RunningApp>", "problems": "List<Str>" } },
@@ -543,17 +637,6 @@
         "problem": "Str",
         "language": "Bool",
         "own": "Bool"
-      }
-    },
-    "Problem": {
-      "record": {
-        "severity": "Str",
-        "kind": "Str",
-        "message": "Str",
-        "file": "Str",
-        "inProject": "Bool",
-        "line": "Int",
-        "column": "Int"
       }
     },
     "Started": { "record": { "pid": "Int", "command": "Str", "trace": "Str" } },
@@ -796,9 +879,10 @@
       "ok": "Completions"
     },
     "complete": {
-      "doc": "Puts `insert` in document `key` in place of the word before its caret.",
+      "doc": "Puts in document `key`, at its caret, the completion `id` of those that were offered last, which is `insert`.",
       "params": [
         { "name": "key", "type": "Str" },
+        { "name": "id", "type": "Int" },
         { "name": "insert", "type": "Str" },
         { "name": "snippet", "type": "Bool" }
       ],
@@ -815,13 +899,45 @@
       "ok": "Str"
     },
     "definitionAt": {
-      "doc": "Where the name at `line` and `column` (from 1) of document `key` is declared.",
+      "doc": "Where the name at `line` and `column` (from 1) of document `key` is declared; with `of` `type`, where its type is, and with `made`, where a trait's function is made.",
       "params": [
         { "name": "key", "type": "Str" },
         { "name": "line", "type": "Int" },
-        { "name": "column", "type": "Int" }
+        { "name": "column", "type": "Int" },
+        { "name": "of", "type": "Str" }
       ],
       "ok": "CodePlace"
+    },
+    "usesOf": {
+      "doc": "Where the name at the caret of document `key` is used.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Uses",
+      "err": "Failure"
+    },
+    "nameToChange": {
+      "doc": "The name at the caret of document `key`, when it can have another.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure"
+    },
+    "changeName": {
+      "doc": "Changes the name at the caret of document `key` to `name` everywhere it is used, and gives in how many files.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "name", "type": "Str" }],
+      "ok": "Int",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "fixesAt": {
+      "doc": "What the language server offers to change at the caret of document `key`.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Fixes"
+    },
+    "makeFix": {
+      "doc": "Makes the change `id` of those offered last for document `key`, and gives how many files it changed.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "id", "type": "Int" }],
+      "ok": "Int",
+      "err": "Failure",
+      "mode": "complete"
     },
     "signatureAt": {
       "doc": "The signature of the call the caret of document `key` is in.",
@@ -886,6 +1002,72 @@
       "ok": null,
       "err": "Failure",
       "mode": "complete"
+    },
+    "rust": {
+      "doc": "The Rust half of the open project, now and each time it changes: its language server, what `cargo` does and what is wrong in its files.",
+      "params": [],
+      "each": "RustNow"
+    },
+    "trustProject": {
+      "doc": "Lets the open project run what is its own from now on: its build scripts and its macros, which its language server needs, and its programs.",
+      "params": [],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "restartServer": {
+      "doc": "Ends the language server and starts it again.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "runCargo": {
+      "doc": "Has `cargo` do what `ask` says for the open project.",
+      "params": [{ "name": "ask", "type": "CargoAsk" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "runAgain": {
+      "doc": "Does what `cargo` was asked for last again.",
+      "params": [],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "runMark": {
+      "doc": "Runs the mark `name` of document `key`: a `test`, the `tests` of a module or its `main` program.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "kind", "type": "Str" },
+        { "name": "name", "type": "Str" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "outcomesIn": {
+      "doc": "What became of the tests of document `key` that were run last, by their names.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Map<Str, Str>"
+    },
+    "stopCargo": {
+      "doc": "Ends what `cargo` does, and the program it runs.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "sayToProgram": {
+      "doc": "Gives the program that runs a line, as one typed in a terminal.",
+      "params": [{ "name": "text", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "outputPlace": {
+      "doc": "The place that line `line` of the output names, for the project at `root`.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "line", "type": "Int" }],
+      "ok": "CodePlace"
     },
     "runningApps": {
       "doc": "The running apps, now and each time they change.",

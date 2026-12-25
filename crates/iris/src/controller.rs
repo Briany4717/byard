@@ -1,10 +1,12 @@
 //! The controller Iris's views reach with `inject Iris as iris`: the one
 //! place that touches the file system, the running apps and other programs.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::buffers::{Buffers, DocInfo};
+use crate::cargo::{Cargo, CargoAsk};
 use crate::editor::{CommandEditor, Editor};
 use crate::editor_link::view::LinkView;
 use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
@@ -17,6 +19,7 @@ use crate::problems::{self, Problem};
 use crate::programs;
 use crate::running::{AppSource, DiscoverySource, Listing};
 use crate::runs::{Ended, Runs};
+use crate::rust::RustNow;
 use crate::settings::{self, Choice, SettingRow, Settings, SettingsNow};
 use crate::source::{self, Source};
 use crate::themes::{Themes, Wardrobe, Worn};
@@ -83,6 +86,10 @@ failures! {
     Canvas canvas;
     /// The source could not be edited.
     Edit edit;
+    /// The project runs nothing of its own until the person trusts it.
+    Untrusted untrusted;
+    /// `cargo` could not do it.
+    Cargo cargo;
 }
 
 /// A theme made to be changed.
@@ -134,6 +141,13 @@ pub struct Project {
     pub truncated: bool,
     /// What is wrong with its `byard.toml`, or the empty text.
     pub problem: String,
+    /// Whether it has a `byard.toml`: there are views in it to check and to
+    /// draw.
+    pub byard: bool,
+    /// Whether it has a `Cargo.toml`: there is Rust in it to build and to run.
+    pub cargo: bool,
+    /// Whether the person lets it run what is its own.
+    pub trusted: bool,
     /// How its window was arranged when it was last open.
     pub layout: Layout,
     /// Its files with a text that was not saved then, open again with it.
@@ -183,6 +197,8 @@ struct Parts {
     panels: Arc<PanelHost>,
     /// The runs Iris started.
     runs: Arc<Runs>,
+    /// What `cargo` does for the Rust half of the project.
+    cargo: Arc<Cargo>,
 }
 
 /// Iris's controller. Cloned for every call, so what it holds is shared.
@@ -251,8 +267,10 @@ impl Iris {
             Arc::clone(&buffers),
             data_dir.join("panels"),
         );
+        let cargo = Arc::new(Cargo::new(buffers.documents()));
         Self {
             parts: Arc::new(Parts {
+                cargo,
                 editor,
                 wardrobe,
                 plugins,
@@ -268,6 +286,25 @@ impl Iris {
                 runs: Arc::new(Runs::default()),
             }),
         }
+    }
+
+    /// The file at `path` was written: what there is to build may be another,
+    /// and what `cargo` said of it is of its old text once a server reads it.
+    fn saved(&self, path: &Path) {
+        let (cargo, servers) = (&self.parts.cargo, self.parts.buffers.servers());
+        if path.file_name().is_some_and(|n| n == crate::cargo::FILE) && servers.is_trusted() {
+            cargo.look();
+        }
+        if servers.now().state == "ready" {
+            cargo.outdated(path);
+        }
+    }
+
+    fn trusted(&self) -> Result<(), Failure> {
+        if self.parts.buffers.servers().is_trusted() {
+            return Ok(());
+        }
+        Err(Failure::untrusted("the project is not trusted yet"))
     }
 
     fn set<'a>(
@@ -346,6 +383,14 @@ impl Iris {
             .and_then(|e| e.strip_prefix(&root).ok())
             .map(Path::to_path_buf);
         self.parts.settings.open_project(Some(&root));
+        let servers = self.parts.buffers.servers();
+        servers.open_project(Some(&root));
+        let has_cargo = root.join(crate::cargo::FILE).is_file();
+        self.parts.cargo.open_project(has_cargo.then_some(&*root));
+        let trusted = servers.is_trusted();
+        if has_cargo && trusted {
+            self.parts.cargo.look();
+        }
         let prefs = self.parts.settings.prefs();
         let (rows, truncated) = tree::walk(&root, &name, entry_rel.as_deref(), &Listed::of(&prefs))
             .map_err(|e| Failure::not_found(e.to_string()))?;
@@ -367,6 +412,9 @@ impl Iris {
             layout: layout.unwrap_or_else(|| Layout::first(&prefs)),
             unsaved: self.parts.buffers.restore(&root.to_string_lossy()),
             branch: branch(&root),
+            byard: root.join("byard.toml").is_file(),
+            cargo: has_cargo,
+            trusted,
             name,
             root: root.to_string_lossy().into_owned(),
             entry,
@@ -719,12 +767,12 @@ impl Iris {
         }
     }
 
-    /// Puts `insert` in document `key` in place of the word before its
-    /// caret.
+    /// Puts in document `key`, at its caret, the completion `id` of those that
+    /// were offered last, which is `insert`.
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
-    fn complete(&self, key: String, insert: String, snippet: bool) {
-        self.parts.buffers.complete(&key, &insert, snippet);
+    fn complete(&self, key: String, id: i64, insert: String, snippet: bool) {
+        self.parts.buffers.complete(&key, id, &insert, snippet);
     }
 
     /// What the language server says of the code at `line` and `column`
@@ -735,15 +783,54 @@ impl Iris {
     }
 
     /// Where the name at `line` and `column` (from 1) of document `key` is
-    /// declared.
+    /// declared; with `of` `type`, where its type is, and with `made`, where a
+    /// trait's function is made.
     #[allow(clippy::needless_pass_by_value)]
     fn definition_at(
         &self,
         key: String,
         line: i64,
         column: i64,
+        of: String,
     ) -> crate::buffers::language::CodePlace {
-        self.parts.buffers.definition(&key, line, column)
+        self.parts.buffers.definition(&key, line, column, &of)
+    }
+
+    /// Where the name at the caret of document `key` is used.
+    #[allow(clippy::needless_pass_by_value)]
+    fn uses_of(&self, key: String) -> Result<crate::buffers::language::Uses, Failure> {
+        self.parts.buffers.uses(&key)
+    }
+
+    /// The name at the caret of document `key`, when it can have another.
+    #[allow(clippy::needless_pass_by_value)]
+    fn name_to_change(&self, key: String) -> Result<String, Failure> {
+        self.parts.buffers.name_to_change(&key)
+    }
+
+    /// Changes the name at the caret of document `key` to `name` everywhere it
+    /// is used, and gives in how many files.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn change_name(&self, key: String, name: String) -> Result<i64, Failure> {
+        self.parts.buffers.change_name(&key, name.trim())
+    }
+
+    /// What the language server offers to change at the caret of document
+    /// `key`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn fixes_at(&self, key: String) -> crate::buffers::language::Fixes {
+        crate::buffers::language::Fixes {
+            items: self.parts.buffers.fixes(&key),
+        }
+    }
+
+    /// Makes the change `id` of those offered last for document `key`, and
+    /// gives how many files it changed.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn make_fix(&self, key: String, id: i64) -> Result<i64, Failure> {
+        self.parts.buffers.make_fix(&key, id)
     }
 
     /// The signature of the call the caret of document `key` is in.
@@ -765,7 +852,9 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn save_document(&self, key: String) -> Result<bool, Failure> {
-        self.parts.buffers.save(&key)
+        let written = self.parts.buffers.save(&key)?;
+        self.saved(Path::new(&key));
+        Ok(written)
     }
 
     /// Writes document `key` over what its file says, whatever that is.
@@ -797,10 +886,13 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn save_documents(&self, root: String) -> Result<i64, Failure> {
-        self.parts
-            .buffers
-            .save_all(&root)
-            .map(|n| i64::try_from(n).unwrap_or(i64::MAX))
+        let buffers = &self.parts.buffers;
+        let modified = buffers.modified();
+        let written = buffers.save_all(&root);
+        for (path, _) in modified {
+            self.saved(&path);
+        }
+        written.map(|n| i64::try_from(n).unwrap_or(i64::MAX))
     }
 
     /// Closes the document of file `id` of the project at `root`, saved
@@ -808,7 +900,7 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn close_document(&self, root: String, id: String) -> Result<(), Failure> {
-        let key = Buffers::key_in(&root, &id)?;
+        let key = self.parts.buffers.key_in(&root, &id)?;
         self.parts.buffers.close(&key)
     }
 
@@ -824,9 +916,111 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn close_project(&self, root: String) -> Result<(), Failure> {
-        self.parts.buffers.close_all(&root)?;
+        let closed = self.parts.buffers.close_all(&root);
+        // They end even when a file could not be written.
+        self.parts.buffers.servers().open_project(None);
+        self.parts.cargo.open_project(None);
+        closed?;
         self.parts.settings.open_project(None);
         Ok(())
+    }
+
+    /// The Rust half of the open project, now and each time it changes: its
+    /// language server, what `cargo` does and what is wrong in its files.
+    fn rust(&self) -> impl byard::Stream<Item = RustNow> {
+        let p = &self.parts;
+        crate::rust::stream(Arc::downgrade(&p.buffers), Arc::downgrade(&p.cargo))
+    }
+
+    /// Lets the open project run what is its own from now on: its build
+    /// scripts and its macros, which its language server needs, and its
+    /// programs.
+    #[byard(complete)]
+    fn trust_project(&self) -> Result<(), Failure> {
+        let servers = self.parts.buffers.servers();
+        let kept = servers.trust();
+        self.parts.buffers.begin_servers();
+        self.parts.cargo.look();
+        kept.map_err(|e| {
+            Failure::io(format!(
+                "the project is trusted until Iris closes, as that cannot be kept: {e}"
+            ))
+        })
+    }
+
+    /// Ends the language server and starts it again.
+    #[byard(complete)]
+    fn restart_server(&self) {
+        self.parts.buffers.servers().restart();
+        self.parts.buffers.begin_servers();
+    }
+
+    /// Has `cargo` do what `ask` says for the open project.
+    #[byard(complete)]
+    fn run_cargo(&self, ask: CargoAsk) -> Result<(), Failure> {
+        self.trusted()?;
+        // What there is to build may be another since it was read.
+        self.parts.cargo.look();
+        self.parts.cargo.start(ask).map_err(Failure::cargo)
+    }
+
+    /// Does what `cargo` was asked for last again.
+    #[byard(complete)]
+    fn run_again(&self) -> Result<(), Failure> {
+        self.trusted()?;
+        self.parts.cargo.again().map_err(Failure::cargo)
+    }
+
+    /// Runs the mark `name` of document `key`: a `test`, the `tests` of a module
+    /// or its `main` program.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn run_mark(&self, key: String, kind: String, name: String) -> Result<(), Failure> {
+        self.trusted()?;
+        let cargo = &self.parts.cargo;
+        let ask = cargo.ask_of(Path::new(&key), &kind, &name);
+        cargo
+            .start(ask.map_err(Failure::cargo)?)
+            .map_err(Failure::cargo)
+    }
+
+    /// What became of the tests of document `key` that were run last, by their
+    /// names.
+    #[allow(clippy::needless_pass_by_value)]
+    fn outcomes_in(&self, key: String) -> BTreeMap<String, String> {
+        let names = self.parts.buffers.runs_in(&key);
+        let now = self.parts.cargo.now();
+        let tests = now.tests.iter().filter(|t| names.contains(&t.name));
+        tests
+            .map(|t| (t.name.as_str().to_owned(), t.state.as_str().to_owned()))
+            .collect()
+    }
+
+    /// Ends what `cargo` does, and the program it runs.
+    #[byard(complete)]
+    fn stop_cargo(&self) {
+        self.parts.cargo.stop();
+    }
+
+    /// Gives the program that runs a line, as one typed in a terminal.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn say_to_program(&self, text: String) -> Result<(), Failure> {
+        self.parts.cargo.say(&text).map_err(Failure::cargo)
+    }
+
+    /// The place that line `line` of the output names, for the project at
+    /// `root`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn output_place(&self, root: String, line: i64) -> crate::buffers::language::CodePlace {
+        let place = self.parts.cargo.place(line);
+        place.map_or_else(Default::default, |(path, line, column)| {
+            crate::buffers::language::CodePlace {
+                id: self.parts.buffers.id_in(Path::new(&root), &path),
+                line,
+                column,
+            }
+        })
     }
 
     /// The running apps, now and each time they change.
@@ -1187,8 +1381,12 @@ pub(crate) fn describe(path: &Path) -> (PathBuf, String, Option<PathBuf>, String
                 byard_project::ProjectError::NoManifest { .. } => String::new(),
                 other => other.to_string(),
             };
-            let name = folder_name(&root);
-            (root, name, None, problem)
+            // One in Rust alone begins with its program, or its library.
+            let name = crate::cargo::name_of(&root).unwrap_or_else(|| folder_name(&root));
+            let files = ["src/main.rs", "src/lib.rs"].map(|f| root.join(f));
+            let first = files.into_iter().find(|f| f.is_file());
+            let has_cargo = root.join(crate::cargo::FILE).is_file();
+            (root, name, first.filter(|_| has_cargo), problem)
         }
     }
 }

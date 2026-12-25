@@ -1,6 +1,7 @@
 //! Where the programs Iris starts are.
 
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 
 /// The program `name`: beside Iris's own, then on the `PATH`, then where
 /// `cargo install` puts programs. An app opened from the Finder or a launcher
@@ -22,6 +23,40 @@ pub fn find(name: &str) -> Option<PathBuf> {
             .chain(paths.iter().flat_map(std::env::split_paths))
             .chain(cargo),
     )
+}
+
+/// Has what `command` starts be of one group, so that [`end`]ing it ends them.
+pub fn with_its_own(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    // It would open a console of its own over Iris.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+}
+
+/// Ends `child`, started [`with_its_own`], and what it started.
+pub fn end(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(group) = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    // Windows has no groups: the ones a program started are asked for one by
+    // one.
+    #[cfg(windows)]
+    {
+        let mut all = Command::new("taskkill");
+        with_its_own(&mut all);
+        let _ = all
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// The program `name` in the first of `dirs` that has it.

@@ -37,10 +37,13 @@ pub struct Layout {
     /// What that panel shows: `attributes` of what is chosen on the canvas,
     /// `live`, the app that runs, or the panel of a plugin, by its id.
     pub side: String,
-    /// Whether the problems are open, under the file.
+    /// Whether the panel under the file is open.
     #[host(rename = "problemsOpen")]
     pub problems_open: bool,
-    /// How tall the problems are.
+    /// What that panel shows: `problems`, the `output` of what is run, its
+    /// `tests` or the `uses` of a name.
+    pub bottom: String,
+    /// How tall that panel is.
     #[host(rename = "bottomHeight")]
     pub bottom_height: f64,
     /// What the tree lists: `project` (every file), `views`
@@ -70,6 +73,7 @@ impl Default for Layout {
             right_open: true,
             side: "attributes".to_string(),
             problems_open: false,
+            bottom: "problems".to_string(),
             bottom_height: 190.0,
             scope: "project".to_string(),
             mode: "design".to_string(),
@@ -104,6 +108,7 @@ impl Layout {
             "right_open": self.right_open,
             "side": self.side,
             "problems_open": self.problems_open,
+            "bottom": self.bottom,
             "bottom_height": self.bottom_height,
             "scope": self.scope,
             "mode": self.mode,
@@ -128,6 +133,9 @@ impl Layout {
         // Or a plugin's panel, `json-tools/notes`.
         let side = text(o, "side")
             .filter(|m| ["attributes", "live"].contains(&m.as_str()) || m.contains('/'));
+        // What a name is used by is not kept.
+        let bottom =
+            text(o, "bottom").filter(|m| ["problems", "output", "tests"].contains(&m.as_str()));
         let scope = text(o, "scope").filter(|m| ["project", "views", "open"].contains(&m.as_str()));
         Self {
             left_width: number(o, "left_width", 120.0, 900.0).unwrap_or(d.left_width),
@@ -136,6 +144,7 @@ impl Layout {
             right_open: flag(o, "right_open").unwrap_or(d.right_open),
             side: side.unwrap_or(d.side),
             problems_open: flag(o, "problems_open").unwrap_or(d.problems_open),
+            bottom: bottom.unwrap_or(d.bottom),
             bottom_height: number(o, "bottom_height", 80.0, 1200.0).unwrap_or(d.bottom_height),
             scope: scope.unwrap_or(d.scope),
             mode: mode.unwrap_or(d.mode),

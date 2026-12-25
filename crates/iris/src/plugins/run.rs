@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::programs;
@@ -60,9 +60,7 @@ pub fn run(
     let program = program(name, folder).ok_or_else(|| format!("there is no program {name}"))?;
     let root = Some(Path::new(&place.root)).filter(|r| r.is_dir());
     let mut command = Command::new(program);
-    // With what it starts, so that ending it ends them.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    programs::with_its_own(&mut command);
     let mut child = command
         .args(words.iter().map(|w| place.fill(w)))
         .current_dir(root.unwrap_or(folder))
@@ -93,7 +91,7 @@ pub fn run(
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) if began.elapsed() < most => std::thread::sleep(LOOK),
                 Ok(None) => {
-                    end(&mut child);
+                    programs::end(&mut child);
                     break Err(format!("{name} took too long and was ended"));
                 }
                 Err(e) => break Err(e.to_string()),
@@ -115,19 +113,6 @@ pub fn run(
         }
         String::from_utf8(wrote).map_err(|_| format!("what {name} wrote is no text"))
     })
-}
-
-/// Ends `child` and what it started.
-fn end(child: &mut Child) {
-    #[cfg(unix)]
-    if let Some(group) = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// Everything `from` gives, up to the most that is taken.

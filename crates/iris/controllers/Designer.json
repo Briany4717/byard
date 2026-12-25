@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Designer",
   "version": 1,
-  "digest": "9d0e937e59df682f257c3d2d4f5af404",
+  "digest": "2f3941723d7c8ef6b223a23f673438a6",
   "needs": [],
   "types": {
     "Failure": {
@@ -18,7 +18,9 @@
         "editor": { "says": "Str" },
         "open": { "says": "Str" },
         "canvas": { "says": "Str" },
-        "edit": { "says": "Str" }
+        "edit": { "says": "Str" },
+        "untrusted": { "says": "Str" },
+        "cargo": { "says": "Str" }
       }
     },
     "CanvasState": {

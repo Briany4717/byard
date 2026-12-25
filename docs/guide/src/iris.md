@@ -271,6 +271,49 @@ A plugin runs nothing until you say so. What it asks for is written in **Plugins
 that runs another command asks again. A program you let run can do what any other of yours can, so
 look at whose it is.
 
+## Rust
+
+An app with controllers has a half in Rust, and Iris opens that one too. A folder with only a
+`Cargo.toml` is as good.
+
+The first time, Iris asks whether you **trust the project**. To read a Rust project is to run its
+build scripts and its macros, which can do whatever you can, so nothing of it runs until you say so.
+
+**The code** is read by `rust-analyzer` (`rustup component add rust-analyzer` gets it):
+
+| Keys | What they do |
+| --- | --- |
+| `Ctrl+Space` | Completes, with the `use` it needs |
+| `Mod+.` | What can be changed here: an import, a `match` with its arms, a function out of a few lines |
+| `F2` | Another name, everywhere |
+| `Mod+B` | Where it is declared. `Mod+Shift+B` goes to its type and `Mod+Alt+B` to where a trait is implemented |
+| `Alt+F7` | Where it is used, in the panel under the code |
+| `Mod+Shift+I` | Reformats, as `rustfmt` does |
+
+**`cargo`** is in the arrow beside Run: each program and example of the project, the tests, `check`,
+`clippy`, `build`, `fmt` and `doc`. The panel under the code (`Mod+5`) has what they say, where
+`Mod` and a press on a place goes to it, and a line to write to a program that reads.
+
+- **Run** (`F5`) runs the program, and attaches to its window when the app has
+  [`App::inspect`](rust-app.md).
+- **Tests** have a mark beside them. Press it to run one, or the one beside the `mod` for all of
+  them, and it says how it went. `Mod+F5` runs them all, and those that fail are first in the list,
+  each with what it said. `Mod+Shift+F5` does the last thing again.
+- **On saving**, the project is checked with `cargo check`. `rust.check` in the settings makes that
+  `clippy`, or nothing.
+
+What `rust-analyzer` can be told goes in your settings, with the names Zed gives it:
+
+```json
+{
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": { "cargo": { "features": "all" } }
+    }
+  }
+}
+```
+
 ## With your editor
 
 When the project is open in an editor that runs `byld-lsp` (the VS Code extension or the

@@ -80,6 +80,8 @@ type Layout = {
     // "attributes" or "live".
     side: Str,
     problemsOpen: Bool,
+    // "problems", "output", "tests" or "uses".
+    bottom: Str,
     bottomHeight: Float,
     scope: Str,
     mode: Str,
@@ -101,6 +103,11 @@ type Project = {
     rows: List<TreeRow>,
     truncated: Bool,
     problem: Str,
+    // Whether it has views to check, Rust to build, and leave to run what is
+    // its own.
+    byard: Bool,
+    cargo: Bool,
+    trusted: Bool,
     layout: Layout,
     // The files with a text that was not saved the last time.
     unsaved: List<Str>,
@@ -142,6 +149,7 @@ type DocInfo = {
     lines: Int,
     outline: List<OutlineRow>,
     previews: List<PreviewMark>,
+    runs: List<RunMark>,
     lineEnding: Str,
     encoding: Str,
     indent: Str,
@@ -149,7 +157,14 @@ type DocInfo = {
     readOnly: Bool,
 }
 // The language server's answers about the code (RFC-0079 §6).
-type Completion = { label: Str, detail: Str, kind: Str, insert: Str, snippet: Bool }
+type Completion = {
+    id: Int,
+    label: Str,
+    detail: Str,
+    kind: Str,
+    insert: Str,
+    snippet: Bool,
+}
 type Completions = { items: List<Completion> }
 type Signature = { label: Str, parameter: Str }
 type CodePlace = { id: Str, line: Int, column: Int }
@@ -234,6 +249,7 @@ store Desk {
     // The side open over the sheet in a narrow window: "left", "right" or "".
     peek: Str = ""
     problemsOpen: Bool = false
+    bottom: Str = "problems"
     bottomHeight: Float = 190
     scope: Str = "project"
     mode: Str = "design"
@@ -251,6 +267,8 @@ store Desk {
     docKey: Str = ""
     lineCount: Int = 0
     previews: List<PreviewMark> = []
+    // What can be run of it: its tests and its program.
+    runs: List<RunMark> = []
     // The tabs whose files have changes not saved.
     modified: List<Str> = []
     outline: List<OutlineRow> = []
@@ -284,6 +302,27 @@ store Desk {
     // is starting.
     launched: Int = 0
 
+    // Whether there are views in the project, whether there is Rust, and
+    // whether it may run what is its own. What waits for that, and whether it
+    // is asked now.
+    byard: Bool = true
+    cargo: Bool = false
+    trusted: Bool = false
+    trusting: Bool = false
+    wanted: CargoAsk = noAsk
+    wantedMark: RunMark = noMark
+    // The Rust half: its server, what `cargo` does and what there is to run.
+    // Which program Run runs, and whether as it is given to people.
+    rust: RustNow = noRust
+    target: Str = ""
+    release: Bool = false
+    // Whether the app that was run is attached to when it shows up.
+    expecting: Bool = false
+    // Where the name asked about last is used.
+    uses: Uses = { name: "", places: [] }
+
+    // What `byard check` found, and that with what is wrong in the Rust half.
+    checked: List<Problem> = []
     problems: List<Problem> = []
     checking: Bool = false
     checkProblem: Str = ""
@@ -340,6 +379,17 @@ context Do {
     run: Fn(Bool) = none
     // Asks the app with this process id to stop.
     stop: Fn(Int) = none
+    // Has `cargo` do something, the last thing again, or no more. A test, the
+    // tests of a module or the program of the file in the editor is run by its
+    // mark.
+    cargo: Fn(CargoAsk) = none
+    again: Fn() = none
+    stopCargo: Fn() = none
+    runMark: Fn(RunMark) = none
+    // Lets the project run what is its own.
+    trust: Fn() = none
+    // Opens the panel under the file on one of what it shows.
+    showBottom: Fn(Str) = none
     openInEditor: Fn() = none
     // Writes the file in the editor, and every file with changes.
     save: Fn() = none
@@ -414,6 +464,7 @@ View Main() {
                 rightOpen: desk.rightOpen,
                 side: desk.side,
                 problemsOpen: desk.problemsOpen,
+                bottom: desk.bottom,
                 bottomHeight: desk.bottomHeight,
                 scope: desk.scope,
                 mode: desk.mode,
@@ -501,21 +552,36 @@ View Main() {
         desk.reveals++
     }
 
+    let showBottom = (what: Str) => {
+        desk.bottom = what
+        desk.problemsOpen = true
+        saveLayout()
+    }
+
+    // What is wrong in the views and in the Rust half, together.
+    let gather = () => {
+        desk.problems = desk.rust.problems.len == 0
+            ? desk.checked
+            : worstFirst(desk.checked + desk.rust.problems)
+    }
+
     let check = () => {
-        if desk.root != "" {
+        if desk.root != "" && desk.byard {
             desk.checking = true
             let root = desk.root
             iris.problems(root)
                 ok found => {
                     if desk.root == root {
-                        desk.problems = found
+                        desk.checked = found
+                        gather()
                         desk.checkProblem = ""
                         desk.checking = false
                     }
                 }
                 err e => {
                     if desk.root == root {
-                        desk.problems = []
+                        desk.checked = []
+                        gather()
                         desk.checkProblem = e.message
                         desk.checking = false
                     }
@@ -534,6 +600,7 @@ View Main() {
                     desk.lineCount = d.lines
                     desk.outline = d.outline
                     desk.previews = d.previews
+                    desk.runs = d.runs
                     desk.lineEnding = d.lineEnding
                     desk.encoding = d.encoding
                     desk.indent = d.indent
@@ -551,6 +618,7 @@ View Main() {
                     desk.lineCount = 0
                     desk.outline = []
                     desk.previews = []
+                    desk.runs = []
                     desk.language = ""
                     desk.sourceProblem = e.message
                 }
@@ -716,6 +784,14 @@ View Main() {
             ok reply => {
                 desk.opening = ""
                 let p = reply as Project
+                desk.byard = p.byard
+                desk.cargo = p.cargo
+                desk.trusted = p.trusted
+                desk.trusting = false
+                desk.target = ""
+                desk.expecting = false
+                desk.uses = { name: "", places: [] }
+                desk.bottom = p.layout.bottom
                 desk.name = p.name
                 desk.root = p.root
                 desk.entry = p.entry
@@ -748,7 +824,9 @@ View Main() {
                 desk.lineCount = 0
                 desk.modified = p.unsaved
                 desk.outline = []
-                desk.problems = []
+                desk.runs = []
+                desk.checked = []
+                gather()
                 desk.checkProblem = ""
                 desk.notice = ""
                 desk.screen = "workspace"
@@ -788,7 +866,9 @@ View Main() {
         desk.lineCount = 0
         desk.modified = []
         desk.outline = []
+        desk.checked = []
         desk.problems = []
+        desk.cargo = false
         desk.attached = ""
         desk.screen = "welcome"
     }
@@ -829,6 +909,15 @@ View Main() {
                 desk.screen = "welcome"
             }
         }
+        // The one `cargo` runs is known by its project: its process is not the
+        // one that was started.
+        if desk.expecting && desk.attached == "" {
+            let own = apps.filter(a => a.project == desk.root).first()
+            if own != none {
+                desk.expecting = false
+                attach(own.key)
+            }
+        }
         if desk.attachPid != 0 {
             let wanted = apps.filter(a => a.pid == desk.attachPid).get(0)
             if wanted != none {
@@ -853,8 +942,102 @@ View Main() {
         }
     }
 
+    // Asks first when the project may not run what is its own.
+    let refused = (kind: Str, says: Str) => {
+        if kind == "untrusted" {
+            desk.trusting = true
+        } else {
+            notify(says, "error")
+        }
+    }
+
+    let cargo = (ask: CargoAsk) => {
+        if !desk.cargo {
+            notify("There is no Cargo.toml in {desk.name}.", "info")
+        } else {
+            desk.wanted = ask
+            desk.wantedMark = noMark
+            // What is typed is what is built.
+            iris.saveDocuments(desk.root)
+                err e => { notify(e.message, "error") }
+            iris.runCargo(ask)
+                ok _ => {
+                    desk.expecting = ask.command == "run"
+                    showBottom(
+                        ask.command == "test"
+                            ? "tests"
+                            : (ask.command == "check" || ask.command == "clippy"
+                                    ? "problems"
+                                    : "output"),
+                    )
+                }
+                err e => { refused(e.kind, e.message) }
+        }
+    }
+
+    let runMark = (mark: RunMark) => {
+        desk.wanted = noAsk
+        desk.wantedMark = mark
+        iris.saveDocuments(desk.root)
+            err e => { notify(e.message, "error") }
+        iris.runMark(desk.docKey, mark.kind, mark.name)
+            ok _ => {
+                desk.expecting = mark.kind == "main"
+                showBottom(mark.kind == "main" ? "output" : "tests")
+            }
+            err e => { refused(e.kind, e.message) }
+    }
+
+    let again = () => {
+        iris.saveDocuments(desk.root)
+            err e => { notify(e.message, "error") }
+        iris.runAgain()
+            err e => { refused(e.kind, e.message) }
+    }
+
+    let trust = () => {
+        let ask = desk.trusting ? desk.wanted : noAsk
+        let mark = desk.trusting ? desk.wantedMark : noMark
+        desk.trusting = false
+        iris.trustProject()
+            ok _ => {
+                desk.trusted = true
+                if ask.command != "" { cargo(ask) }
+                if mark.kind != "" { runMark(mark) }
+            }
+            err e => { notify(e.message, "warning") }
+    }
+
+    // The Rust half is another. A command that ends says how it went where the
+    // panel does not.
+    let heard = (now: RustNow) => {
+        let was = desk.rust
+        desk.rust = now
+        if was.problems != now.problems { gather() }
+        if was.cargo.turn == now.cargo.turn && isGoing(was.cargo) && !isGoing(now.cargo) {
+            desk.expecting = false
+            let errors = now.problems.any(p => p.severity == "error")
+            if now.cargo.state == "failed" && now.cargo.failed == 0 && errors
+                && desk.bottom != "problems" {
+                    // It was not built, and the problems say why.
+                    desk.bottom = "problems"
+                }
+            if !desk.problemsOpen && now.cargo.state != "stopped" {
+                notify(
+                    "{now.cargo.shown}: {cargoSaid(now.cargo)}.",
+                    now.cargo.state == "failed" ? "error" : "info",
+                )
+            }
+        }
+    }
+
     let run = (trace: Bool) => {
-        if desk.root != "" {
+        if desk.root != "" && desk.cargo && !trace {
+            let programs = desk.rust.targets.programs
+            let target = programs.filter(p => targetKey(p) == desk.target).first()
+                ?? programs.first()
+            cargo(target == none ? asking("run") : runOf(target, desk.release))
+        } else if desk.root != "" {
             // What is typed is what runs, as the IDE saves before a run.
             iris.saveDocuments(desk.root)
                 err e => { notify(e.message, "error") }
@@ -1002,6 +1185,12 @@ View Main() {
         changed: {|now| changed(now) },
         run: {|trace| run(trace) },
         stop: {|pid| stop(pid) },
+        cargo: {|ask| cargo(ask) },
+        again: { again() },
+        stopCargo: { iris.stopCargo() },
+        runMark: {|mark| runMark(mark) },
+        trust: { trust() },
+        showBottom: {|what| showBottom(what) },
         openInEditor: { openInEditor() },
         save: { save() },
         saveAll: { saveAll() },
@@ -1058,6 +1247,7 @@ View Main() {
                 desk.lineCount = d.lines
                 desk.outline = d.outline
                 desk.previews = d.previews
+                desk.runs = d.runs
                 desk.indent = d.indent
                 desk.lineEnding = d.lineEnding
                 desk.readOnly = d.readOnly
@@ -1067,6 +1257,8 @@ View Main() {
         each reply => { settle(reply as SettingsNow) }
         iris.plugins()
         each reply => { desk.plugins = reply as PluginsNow }
+        iris.rust()
+        each reply => { heard(reply as RustNow) }
         iris.panelAsks()
         each reply => {
             let ask = reply as PanelAsk
@@ -1123,6 +1315,7 @@ View Main() {
             ZStack #[grow: 1, bg: t.ground, alignment: top_start] {
                 // Never wider than the window, however much is open in it.
                 Workspace() #[grow: 1, align_self: stretch, min_width: 0]
+                when desk.trusting { TrustDialog() }
                 when leaving {
                     QuitDialog(
                         on_stay: { leaving = false },

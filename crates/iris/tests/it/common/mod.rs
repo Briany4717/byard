@@ -654,6 +654,12 @@ impl Glow {
             .map(|doc| doc.snapshot().text)
     }
 
+    /// What `cargo` and the program it runs wrote.
+    pub fn output(&self) -> String {
+        let doc = self.buffers.documents().get(iris::cargo::output::KEY);
+        doc.map(|doc| doc.snapshot().text).unwrap_or_default()
+    }
+
     /// Asks the window that is open to close, as its close button does.
     pub fn close_window(&mut self) {
         let event = InputEvent {

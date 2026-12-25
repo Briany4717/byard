@@ -1,33 +1,54 @@
-//! The language features of the documents in Code mode, from the project's
-//! language server over the channel (RFC-0079 §6): the text of the
-//! documents Iris edits itself goes to the server, its diagnostics come
-//! back as the editor's marks, and completion, hover, definition, signature
-//! help and formatting are asked of it.
+//! The language features of the documents in Code mode (RFC-0079 §6), asked of
+//! what answers for each ([`speaks`](super::speaks)): completion, hover,
+//! signature help, formatting, where a name is declared and used, its other
+//! names, and what a server offers to change.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use byard_compiler::code::{Buffer, Document, Mark, Pos, Selection, Severity};
-use byld_channel::methods;
+use byard_compiler::code::{Buffer, Pos};
 use lsp_types::{
-    CompletionItem, CompletionResponse, CompletionTextEdit, DiagnosticSeverity, Documentation,
-    GotoDefinitionResponse, HoverContents, MarkedString, Position, TextEdit,
+    CodeAction, CodeActionOrCommand, CompletionItem, CompletionResponse, CompletionTextEdit,
+    Documentation, GotoDefinitionResponse, HoverContents, Location, MarkedString, Position,
+    PrepareRenameResponse, TextEdit, WorkspaceEdit,
 };
 use serde_json::{Value, json};
 
+use super::speaks::{Asked, Speaks};
 use super::{Buffers, Shared};
-use crate::editor_link::EditorLink;
+use crate::controller::Failure;
+use crate::finder::fuzzy::Matcher;
 
-/// How long a request waits for the server.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a question that is asked while one types waits for its answer.
+const SOON: Duration = Duration::from_secs(3);
+/// How long one that a person asked for does: a name is looked for in all of
+/// the project.
+const LATER: Duration = Duration::from_secs(30);
 
 /// The most entries a completion list keeps.
 const MAX_COMPLETIONS: usize = 200;
+/// The most uses of a name that are listed.
+const MAX_USES: usize = 2000;
+
+/// The entries a server offered last, for the one that is picked.
+pub(super) struct Offer {
+    key: Arc<str>,
+    text: Arc<String>,
+    items: Vec<CompletionItem>,
+}
+
+/// The changes a server offered last.
+pub(super) struct Offered {
+    key: Arc<str>,
+    fixes: Vec<CodeAction>,
+}
 
 /// One entry of a completion list, as the popup shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
 pub struct Completion {
+    /// Which of the entries the server offered it is, or -1.
+    pub id: i64,
     /// What is shown, and matched against what was typed.
     pub label: String,
     /// What it is: its type or its signature.
@@ -56,11 +77,11 @@ pub struct Completions {
     pub items: Vec<Completion>,
 }
 
-/// A place in a file of the project.
+/// A place in a file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
 pub struct CodePlace {
-    /// The file's id in its project, empty when there is no place or it is
-    /// outside the project.
+    /// The file's id, empty when there is no place: in its project, or its
+    /// whole path when it is of a library, which is opened only to be read.
     pub id: String,
     /// Its line, from 1.
     pub line: i64,
@@ -68,162 +89,95 @@ pub struct CodePlace {
     pub column: i64,
 }
 
-/// The text of document `key` the server was last given, with its version.
-pub(super) type Sent = (u64, Arc<String>);
+/// A place where a name is used, with its line.
+#[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Use {
+    /// The file's id, as [`CodePlace::id`].
+    pub id: String,
+    /// The file as a person reads it.
+    pub file: String,
+    /// The line, from 1.
+    pub line: i64,
+    /// The column, from 1.
+    pub column: i64,
+    /// What the line says before the name.
+    pub before: String,
+    /// The name as it is there.
+    pub name: String,
+    /// What the line says after it.
+    pub after: String,
+}
+
+/// Where a name is used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Uses {
+    /// The name.
+    pub name: String,
+    /// The places, by file and by line.
+    pub places: Vec<Use>,
+}
+
+/// A change a server offers for the code at the caret.
+#[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Fix {
+    /// Which of those it offered it is.
+    pub id: i64,
+    /// What it does.
+    pub title: String,
+    /// `fix` when it mends something, or else `change`.
+    pub kind: String,
+}
+
+/// The changes a server offers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Fixes {
+    /// The best one first.
+    pub items: Vec<Fix>,
+}
 
 impl Shared {
-    fn language(&self) -> Option<&Arc<EditorLink>> {
-        let wanted = self.settings.prefs().language_server;
-        self.link.as_ref().filter(|l| wanted && l.status().language)
+    /// The id of the file at `path` for the project in `root`, and whether it
+    /// is in it. One of a library is let in from here on, to be read.
+    pub(super) fn id_in(&self, root: &Path, path: &Path) -> (String, bool) {
+        if let Ok(inside) = path.strip_prefix(root) {
+            return (crate::tree::slashed(inside), true);
+        }
+        let id = crate::tree::slashed(path);
+        let mut state = self.lock();
+        state
+            .outside
+            .insert(id.as_str().to_owned(), path.to_path_buf());
+        (id, false)
     }
 
-    /// Whether document `key` is byld, the one language the server speaks.
-    fn is_byld(&self, key: &str) -> bool {
+    fn root_of(&self, key: &str) -> PathBuf {
         let state = self.lock();
-        state.files.get(key).is_some_and(|f| f.language.is_byld())
+        let root = state.files.get(key).map(|f| f.root.to_path_buf());
+        root.unwrap_or_default()
     }
 }
 
-/// Gives the server the text of document `key` when it is byld, Iris edits it
-/// itself and the server has not got this version yet.
-pub(super) fn send(shared: &Shared, key: &Arc<str>) {
-    let Some(link) = shared.language() else {
-        return;
-    };
-    let Some(doc) = shared.docs.get(key) else {
-        return;
-    };
-    let mut state = shared.lock();
-    let owned = |f: &super::File| f.linked.is_none() && f.language.is_byld();
-    if !state.files.get(key).is_some_and(owned) {
-        return;
-    }
-    let version = doc.read(Buffer::version);
-    let first = match state.sent.get(key) {
-        Some((v, _)) if *v == version => return,
-        Some(_) => false,
-        None => true,
-    };
-    let text = Arc::new(doc.snapshot().text);
-    state
-        .sent
-        .insert(Arc::clone(key), (version, Arc::clone(&text)));
-    drop(state);
-    let Some(uri) = byld_channel::text::uri_of(Path::new(&**key)) else {
-        return;
-    };
-    let method = if first {
-        methods::IRIS_OPEN
-    } else {
-        methods::IRIS_CHANGE
-    };
-    link.notify(
-        method,
-        json!({
-            "uri": uri,
-            "version": i32::try_from(version).unwrap_or(i32::MAX),
-            "text": &*text,
-        }),
-    );
+/// The path of `location`, as the roots and the open files are named, which on
+/// Windows is not how a URI names them.
+fn path_in(location: &Location) -> Option<PathBuf> {
+    let path = byld_channel::text::path_of(&location.uri)?;
+    Some(path.canonicalize().unwrap_or(path))
 }
 
-/// Tells the server Iris no longer edits document `key`.
-pub(super) fn closed(shared: &Shared, key: &str) {
-    let was = shared.lock().sent.remove(key).is_some();
-    if let (true, Some(link)) = (was, shared.language()) {
-        if let Some(uri) = byld_channel::text::uri_of(Path::new(key)) {
-            link.notify(methods::IRIS_CLOSE, json!({ "uri": uri }));
-        }
+/// The one a server takes to be the place, of those it gave.
+fn first_place(answer: Value) -> Option<Location> {
+    match serde_json::from_value::<Option<GotoDefinitionResponse>>(answer).ok()?? {
+        GotoDefinitionResponse::Scalar(l) => Some(l),
+        GotoDefinitionResponse::Array(ls) => ls.into_iter().next(),
+        GotoDefinitionResponse::Link(ls) => ls
+            .into_iter()
+            .next()
+            .map(|l| Location::new(l.target_uri, l.target_selection_range)),
     }
-}
-
-/// The link's status changed: a server newly connected is given every
-/// document Iris edits itself.
-pub(super) fn status(shared: &Shared) {
-    let now = shared.language().is_some();
-    let keys: Vec<Arc<str>> = {
-        let mut state = shared.lock();
-        if state.language == now {
-            return;
-        }
-        state.language = now;
-        state.sent.clear();
-        if !now {
-            return;
-        }
-        state.files.keys().map(Arc::clone).collect()
-    };
-    for key in keys {
-        send(shared, &key);
-    }
-}
-
-/// The server's diagnostics of `path` become the marks of its document.
-pub(super) fn diagnosed(
-    shared: &Shared,
-    path: &Path,
-    version: Option<i32>,
-    diagnostics: &[lsp_types::Diagnostic],
-) {
-    let key: Arc<str> = Arc::from(Buffers::key_of(path));
-    let Some(doc) = shared.docs.get(&key) else {
-        return;
-    };
-    // The text the positions count in, and the version it was.
-    let sent = shared.lock().sent.get(&key).cloned();
-    let (at, text) = match sent {
-        Some((v, text))
-            if version.is_none_or(|n| i64::from(n) == i64::try_from(v).unwrap_or(-1)) =>
-        {
-            (v, text)
-        }
-        Some(_) => return,
-        None => {
-            // The editor's document: its text is the one the server read
-            // when the editor's version is still the one the link has.
-            let editors = shared
-                .link
-                .as_ref()
-                .and_then(|l| l.buffer(path))
-                .filter(|(v, _)| version.is_none_or(|n| n == *v));
-            let Some((_, text)) = editors else {
-                return;
-            };
-            let snapshot = doc.snapshot();
-            if snapshot.text != *text {
-                return;
-            }
-            (snapshot.version, text)
-        }
-    };
-    let marks = diagnostics
-        .iter()
-        .map(|d| {
-            let pos = |p: Position| {
-                let offset = byld_channel::text::offset(&text, p);
-                pos_in(&text, offset)
-            };
-            Mark {
-                start: pos(d.range.start),
-                end: pos(d.range.end),
-                severity: match d.severity {
-                    Some(DiagnosticSeverity::WARNING) => Severity::Warning,
-                    Some(DiagnosticSeverity::INFORMATION | DiagnosticSeverity::HINT) => {
-                        Severity::Info
-                    }
-                    _ => Severity::Error,
-                },
-                message: d.message.clone(),
-            }
-        })
-        .collect();
-    doc.update(|b| {
-        b.set_marks(at, marks);
-    });
 }
 
 /// The line and byte column of byte `offset` of `text`.
-fn pos_in(text: &str, offset: usize) -> Pos {
+pub(super) fn pos_in(text: &str, offset: usize) -> Pos {
     let offset = offset.min(text.len());
     let before = &text[..offset];
     let line = before.matches('\n').count();
@@ -232,7 +186,7 @@ fn pos_in(text: &str, offset: usize) -> Pos {
 }
 
 /// The byte offset of `pos` in `text`.
-fn offset_in(text: &str, pos: Pos) -> usize {
+pub(super) fn offset_in(text: &str, pos: Pos) -> usize {
     let mut start = 0;
     for _ in 0..pos.line {
         match text[start..].find('\n') {
@@ -244,41 +198,23 @@ fn offset_in(text: &str, pos: Pos) -> usize {
 }
 
 impl Buffers {
-    /// Asks the server `method` with `params` and waits for its answer.
-    fn ask(&self, method: &'static str, params: Value) -> Option<Value> {
-        let link = self.shared.language()?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        link.ask(method, params, move |answer| {
-            let _ = tx.send(answer);
-        });
-        rx.recv_timeout(ANSWER_TIMEOUT).ok()?.ok()
+    /// Document `key` as its server is asked about it, and the byte its caret
+    /// is at. `None` for one nobody answers for.
+    fn at_caret(&self, key: &str) -> Option<(Asked, usize)> {
+        let asked = Asked::of(&self.shared, key)?;
+        let head = self.shared.docs.get(key)?.read(Buffer::selection).head;
+        let at = offset_in(&asked.text, head);
+        Some((asked, at))
     }
 
-    /// Document `key`, the text the server has of it and where its caret
-    /// is in that text, the server given the latest text first. `None` for one
-    /// the server cannot read.
-    fn at_caret(&self, key: &str) -> Option<(Arc<Document>, String, Position, Selection)> {
-        if !self.shared.is_byld(key) {
-            return None;
-        }
-        let key: Arc<str> = Arc::from(key);
-        send(&self.shared, &key);
-        let doc = self.shared.docs.get(&key)?;
-        let snapshot = doc.snapshot();
-        let sel = doc.read(Buffer::selection);
-        let offset = offset_in(&snapshot.text, sel.head);
-        let position = byld_channel::text::position(&snapshot.text, offset);
-        Some((doc, snapshot.text, position, sel))
-    }
-
-    /// Whether the server answers the language features now.
+    /// Whether the server of byld answers now.
     #[must_use]
     pub fn has_language(&self) -> bool {
-        self.shared.language().is_some()
+        self.shared.has_language()
     }
 
     /// The completions at the caret of document `key`, best first, those
-    /// that start with the word before the caret kept.
+    /// that go with the word before the caret kept.
     #[must_use]
     pub fn completions(&self, key: &str) -> Vec<Completion> {
         let mut kept = self.answered(key);
@@ -298,151 +234,343 @@ impl Buffers {
 
     /// The completions the language server has at the caret of document `key`.
     fn answered(&self, key: &str) -> Vec<Completion> {
-        let Some((_, text, position, sel)) = self.at_caret(key) else {
+        let Some((asked, at)) = self.at_caret(key) else {
             return Vec::new();
         };
-        let Some(uri) = byld_channel::text::uri_of(Path::new(key)) else {
-            return Vec::new();
-        };
-        let answer = self.ask(
-            "textDocument/completion",
-            json!({ "textDocument": { "uri": uri }, "position": position }),
-        );
-        let items = match answer.and_then(|v| serde_json::from_value::<CompletionResponse>(v).ok())
+        let answer = asked
+            .speaks
+            .ask("textDocument/completion", asked.place(at), SOON);
+        let items = match answer
+            .ok()
+            .and_then(|v| serde_json::from_value::<Option<CompletionResponse>>(v).ok())
+            .flatten()
         {
             Some(CompletionResponse::Array(items)) => items,
             Some(CompletionResponse::List(list)) => list.items,
             None => return Vec::new(),
         };
-        let word = word_before(&text, offset_in(&text, sel.head)).to_lowercase();
-        let mut kept: Vec<Completion> = items
-            .into_iter()
-            .map(completion)
-            .filter(|c| c.label.to_lowercase().starts_with(&word))
-            .take(MAX_COMPLETIONS)
+        let kept = best(items, word_before(&asked.text, at));
+        let shown = kept
+            .iter()
+            .zip(0..)
+            .map(|(item, id)| completion(item, id))
             .collect();
-        // What was typed exactly first, then the rest as the server ordered
-        // them.
-        kept.sort_by_key(|c| {
-            !c.label
-                .starts_with(word_before(&text, offset_in(&text, sel.head)))
+        self.shared.lock().offer = Some(Offer {
+            key: Arc::from(key),
+            text: Arc::clone(&asked.text),
+            items: kept,
         });
-        kept
+        shown
     }
 
-    /// Puts `insert` in document `key` in place of the word before its
-    /// caret, as a picked completion does. A `snippet` has places to fill in.
-    pub fn complete(&self, key: &str, insert: &str, snippet: bool) {
+    /// Puts in document `key`, at its caret, the completion `id` of those its
+    /// server offered last, with what it needs elsewhere (a `use` it was
+    /// without). With an `id` of -1, `insert` goes in place of the word before
+    /// the caret. A `snippet` has places to fill in.
+    pub fn complete(&self, key: &str, id: i64, insert: &str, snippet: bool) {
         let Some(doc) = self.shared.docs.get(key) else {
             return;
         };
+        let (start, more) = self.offered(key, id).unwrap_or_default();
         doc.update(|b| {
             let head = b.selection().head;
             let line = b.text().line(head.line);
             let word = word_before(&line[..head.col], head.col);
-            let start = Pos::new(head.line, head.col - word.len());
+            // What was typed since it was offered is a part of it.
+            let start = start
+                .filter(|s| s.line == head.line && s.col <= head.col)
+                .unwrap_or(Pos::new(head.line, head.col - word.len()));
             if snippet {
                 let snippet = super::plugged::snippet(insert, key, b, start, head);
                 b.insert_snippet(start, head, &snippet);
             } else {
                 b.edit(&[(start, head, insert)], None);
             }
+            if !more.is_empty() {
+                b.edit(&more, None);
+            }
         });
+    }
+
+    /// Where the completion `id` offered last for document `key` begins, and
+    /// what else it changes.
+    #[allow(clippy::type_complexity)]
+    fn offered(&self, key: &str, id: i64) -> Option<(Option<Pos>, Vec<(Pos, Pos, String)>)> {
+        let offer = self.shared.lock().offer.take()?;
+        let at = usize::try_from(id).ok().filter(|_| *offer.key == *key)?;
+        let mut item = offer.items.into_iter().nth(at)?;
+        if item.additional_text_edits.is_none() && item.data.is_some() {
+            if let Some(Speaks::Server(client)) = self.shared.speaks(key) {
+                let speaks = Speaks::Server(client);
+                let whole = serde_json::to_value(&item).ok()?;
+                let whole = speaks.ask("completionItem/resolve", whole, SOON).ok();
+                let whole = whole.and_then(|v| serde_json::from_value::<CompletionItem>(v).ok());
+                item.additional_text_edits = whole.and_then(|w| w.additional_text_edits);
+            }
+        }
+        let at = |p| pos_in(&offer.text, byld_channel::text::offset(&offer.text, p));
+        let start = item.text_edit.as_ref().map(|edit| {
+            at(match edit {
+                CompletionTextEdit::Edit(e) => e.range.start,
+                CompletionTextEdit::InsertAndReplace(e) => e.insert.start,
+            })
+        });
+        let more = item.additional_text_edits.into_iter().flatten();
+        let more = more.map(|e| (at(e.range.start), at(e.range.end), e.new_text));
+        Some((start, more.collect()))
     }
 
     /// What the server says of the code at `line` and `column` (from 1) of
     /// document `key`, as plain text; empty when it says nothing.
     #[must_use]
     pub fn hover(&self, key: &str, line: i64, column: i64) -> String {
-        let Some((_, text, _, _)) = self.at_caret(key) else {
+        let Some(asked) = Asked::of(&self.shared, key) else {
             return String::new();
         };
-        let position = byld_channel::text::position(&text, offset_at(&text, line, column));
-        let Some(uri) = byld_channel::text::uri_of(Path::new(key)) else {
-            return String::new();
-        };
-        self.ask(
-            "textDocument/hover",
-            json!({ "textDocument": { "uri": uri }, "position": position }),
-        )
-        .and_then(|v| serde_json::from_value::<lsp_types::Hover>(v).ok())
-        .map(|h| hover_text(h.contents))
-        .unwrap_or_default()
+        let place = asked.place(offset_at(&asked.text, line, column));
+        asked
+            .speaks
+            .ask("textDocument/hover", place, SOON)
+            .ok()
+            .and_then(|v| serde_json::from_value::<Option<lsp_types::Hover>>(v).ok()?)
+            .map(|h| hover_text(h.contents))
+            .unwrap_or_default()
     }
 
     /// Where the name at `line` and `column` (from 1, in characters) of
-    /// document `key` is declared.
+    /// document `key` is declared; with `of` `type`, where its type is, and
+    /// with `made`, where it is made: the function of a trait's.
     #[must_use]
-    pub fn definition(&self, key: &str, line: i64, column: i64) -> CodePlace {
-        let Some((_, text, _, _)) = self.at_caret(key) else {
+    pub fn definition(&self, key: &str, line: i64, column: i64, of: &str) -> CodePlace {
+        let Some(asked) = Asked::of(&self.shared, key) else {
             return CodePlace::default();
         };
-        let position = byld_channel::text::position(&text, offset_at(&text, line, column));
-        let Some(uri) = byld_channel::text::uri_of(Path::new(key)) else {
+        let method = match of {
+            "type" => "textDocument/typeDefinition",
+            "made" => "textDocument/implementation",
+            _ => "textDocument/definition",
+        };
+        let place = asked.place(offset_at(&asked.text, line, column));
+        let found = asked.speaks.ask(method, place, LATER).ok();
+        let Some(location) = found.and_then(first_place) else {
             return CodePlace::default();
         };
-        let found = self
-            .ask(
-                "textDocument/definition",
-                json!({ "textDocument": { "uri": uri }, "position": position }),
-            )
-            .and_then(|v| serde_json::from_value::<GotoDefinitionResponse>(v).ok());
-        let location = match found {
-            Some(GotoDefinitionResponse::Scalar(l)) => Some(l),
-            Some(GotoDefinitionResponse::Array(ls)) => ls.into_iter().next(),
-            Some(GotoDefinitionResponse::Link(ls)) => ls
-                .into_iter()
-                .next()
-                .map(|l| lsp_types::Location::new(l.target_uri, l.target_selection_range)),
-            None => None,
-        };
-        let Some(location) = location else {
+        let Some(path) = path_in(&location) else {
             return CodePlace::default();
         };
-        let Some(path) = byld_channel::text::path_of(&location.uri) else {
-            return CodePlace::default();
-        };
-        // As the roots and the open files are named, which on Windows is not
-        // how a URI names them.
-        let path = path.canonicalize().unwrap_or(path);
         let text = self
             .text_of(&path)
             .or_else(|| std::fs::read_to_string(&path).ok());
         let column = text.map_or(i64::from(location.range.start.character) + 1, |t| {
-            let offset = byld_channel::text::offset(&t, location.range.start);
-            let pos = pos_in(&t, offset);
-            let line = t.lines().nth(pos.line).unwrap_or("");
-            i64::try_from(line[..pos.col.min(line.len())].chars().count()).unwrap_or(0) + 1
+            column_of(&t, location.range.start)
         });
-        let id = self
-            .shared
-            .lock()
-            .files
-            .get(key)
-            .and_then(|f| path.strip_prefix(&f.root).ok().map(id_of))
-            .unwrap_or_default();
         CodePlace {
-            id,
+            id: self.shared.id_in(&self.shared.root_of(key), &path).0,
             line: i64::from(location.range.start.line) + 1,
             column,
         }
     }
 
+    /// Where the name at the caret of document `key` is used, and declared.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`] when no server answers.
+    pub fn uses(&self, key: &str) -> Result<Uses, Failure> {
+        let (asked, at) = self.at_caret(key).ok_or_else(nobody)?;
+        let mut params = asked.place(at);
+        params["context"] = json!({ "includeDeclaration": true });
+        let found = asked
+            .speaks
+            .ask("textDocument/references", params, LATER)
+            .map_err(Failure::edit)?;
+        let found = serde_json::from_value::<Option<Vec<Location>>>(found).ok();
+        let mut found = found.flatten().unwrap_or_default();
+        found.sort_by(|a, b| {
+            let of = |l: &Location| (l.range.start.line, l.range.start.character);
+            (a.uri.as_str(), of(a)).cmp(&(b.uri.as_str(), of(b)))
+        });
+        found.dedup();
+        found.truncate(MAX_USES);
+        let root = self.shared.root_of(key);
+        let mut uses = Uses {
+            name: name_at(&asked.text, at).to_owned(),
+            places: Vec::with_capacity(found.len()),
+        };
+        // They come file by file, so each is read once.
+        let mut read: Option<(PathBuf, String)> = None;
+        for location in &found {
+            let Some(path) = path_in(location) else {
+                continue;
+            };
+            if read.as_ref().is_none_or(|(p, _)| *p != path) {
+                let text = self
+                    .text_of(&path)
+                    .or_else(|| std::fs::read_to_string(&path).ok())
+                    .unwrap_or_default();
+                read = Some((path, text));
+            }
+            let Some((path, text)) = &read else {
+                continue;
+            };
+            let (id, inside) = self.shared.id_in(&root, path);
+            uses.places.push(Use {
+                file: if inside {
+                    id.as_str().to_owned()
+                } else {
+                    crate::tree::home_relative(path)
+                },
+                id,
+                ..used(text, location)
+            });
+        }
+        Ok(uses)
+    }
+
+    /// The name at the caret of document `key`, when it can have another.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`] with why it cannot.
+    pub fn name_to_change(&self, key: &str) -> Result<String, Failure> {
+        let (asked, at) = self.at_caret(key).ok_or_else(nobody)?;
+        let answer = asked
+            .speaks
+            .ask("textDocument/prepareRename", asked.place(at), LATER)
+            .map_err(Failure::edit)?;
+        let own = || name_at(&asked.text, at).to_owned();
+        let name = match serde_json::from_value::<Option<PrepareRenameResponse>>(answer) {
+            Ok(Some(PrepareRenameResponse::RangeWithPlaceholder { placeholder, .. })) => {
+                placeholder
+            }
+            Ok(Some(PrepareRenameResponse::Range(range))) => {
+                let at = |p| byld_channel::text::offset(&asked.text, p);
+                let name = asked.text.get(at(range.start)..at(range.end));
+                name.map_or_else(own, ToOwned::to_owned)
+            }
+            Ok(Some(PrepareRenameResponse::DefaultBehavior { .. })) => own(),
+            _ => String::new(),
+        };
+        if name.is_empty() {
+            return Err(Failure::edit("there is no name here that can be changed"));
+        }
+        Ok(name)
+    }
+
+    /// Changes the name at the caret of document `key` to `name` everywhere it
+    /// is used, and gives in how many files.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`] with why it was not.
+    pub fn change_name(&self, key: &str, name: &str) -> Result<i64, Failure> {
+        let (asked, at) = self.at_caret(key).ok_or_else(nobody)?;
+        let mut params = asked.place(at);
+        params["newName"] = json!(name);
+        let edit = asked
+            .speaks
+            .ask("textDocument/rename", params, LATER)
+            .map_err(Failure::edit)?;
+        let edit = serde_json::from_value::<Option<WorkspaceEdit>>(edit).ok();
+        let edit = edit
+            .flatten()
+            .ok_or_else(|| Failure::edit("there is nothing to change"))?;
+        super::changes::made(&self.shared, edit)
+    }
+
+    /// What the server offers to change where the caret of document `key` is,
+    /// or in what is selected.
+    #[must_use]
+    pub fn fixes(&self, key: &str) -> Vec<Fix> {
+        let Some((asked, _)) = self.at_caret(key) else {
+            return Vec::new();
+        };
+        let Some(doc) = self.shared.docs.get(key) else {
+            return Vec::new();
+        };
+        let (start, end) = doc.read(Buffer::selection).range();
+        let place = |p| byld_channel::text::position(&asked.text, offset_in(&asked.text, p));
+        let range = lsp_types::Range::new(place(start), place(end));
+        let mut there = self.shared.servers.diagnostics(Path::new(key));
+        there.retain(|d| d.range.start <= range.end && d.range.end >= range.start);
+        let params = json!({
+            "textDocument": { "uri": asked.uri },
+            "range": range,
+            "context": { "diagnostics": there, "triggerKind": 1 },
+        });
+        let answer = asked.speaks.ask("textDocument/codeAction", params, SOON);
+        let found = answer
+            .ok()
+            .and_then(|v| serde_json::from_value::<Option<Vec<CodeActionOrCommand>>>(v).ok())
+            .flatten()
+            .unwrap_or_default();
+        let mut found: Vec<CodeAction> = found
+            .into_iter()
+            .filter_map(|f| match f {
+                // A command of the server's is one that its own editors have.
+                CodeActionOrCommand::Command(_) => None,
+                CodeActionOrCommand::CodeAction(a) => {
+                    let changes = a.edit.is_some() || a.data.is_some();
+                    (changes && a.disabled.is_none()).then_some(a)
+                }
+            })
+            .collect();
+        let mends = |a: &CodeAction| {
+            let kind = a.kind.as_ref().map_or("", |k| k.as_str());
+            kind.starts_with("quickfix")
+        };
+        found.sort_by_key(|a| (a.is_preferred != Some(true), !mends(a)));
+        let shown = found.iter().zip(0..).map(|(a, id)| Fix {
+            id,
+            title: a.title.as_str().to_owned(),
+            kind: if mends(a) { "fix" } else { "change" }.to_owned(),
+        });
+        let shown = shown.collect();
+        self.shared.lock().offered = Some(Offered {
+            key: Arc::from(key),
+            fixes: found,
+        });
+        shown
+    }
+
+    /// Makes the change `id` of those offered last for document `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`] with why it was not made.
+    pub fn make_fix(&self, key: &str, id: i64) -> Result<i64, Failure> {
+        let offered = self.shared.lock().offered.take();
+        let fix = offered
+            .filter(|o| *o.key == *key)
+            .and_then(|o| o.fixes.into_iter().nth(usize::try_from(id).ok()?))
+            .ok_or_else(|| Failure::edit("that is no longer offered"))?;
+        let edit = if let Some(edit) = fix.edit {
+            edit
+        } else {
+            let speaks = self.shared.speaks(key).ok_or_else(nobody)?;
+            let whole = serde_json::to_value(&fix).map_err(|e| Failure::edit(e.to_string()))?;
+            let whole = speaks
+                .ask("codeAction/resolve", whole, LATER)
+                .map_err(Failure::edit)?;
+            serde_json::from_value::<CodeAction>(whole)
+                .ok()
+                .and_then(|a| a.edit)
+                .ok_or_else(|| Failure::edit("the language server did not say what to change"))?
+        };
+        super::changes::made(&self.shared, edit)
+    }
+
     /// The signature of the call the caret of document `key` is in.
     #[must_use]
     pub fn signature(&self, key: &str) -> Signature {
-        let Some((_, _, position, _)) = self.at_caret(key) else {
+        let Some((asked, at)) = self.at_caret(key) else {
             return Signature::default();
         };
-        let Some(uri) = byld_channel::text::uri_of(Path::new(key)) else {
-            return Signature::default();
-        };
-        let help = self
-            .ask(
-                "textDocument/signatureHelp",
-                json!({ "textDocument": { "uri": uri }, "position": position }),
-            )
-            .and_then(|v| serde_json::from_value::<lsp_types::SignatureHelp>(v).ok());
+        let help = asked
+            .speaks
+            .ask("textDocument/signatureHelp", asked.place(at), SOON)
+            .ok()
+            .and_then(|v| serde_json::from_value::<Option<lsp_types::SignatureHelp>>(v).ok()?);
         let Some(help) = help else {
             return Signature::default();
         };
@@ -453,14 +581,14 @@ impl Buffers {
         let parameter = sig
             .active_parameter
             .or(help.active_parameter)
-            .and_then(|n| sig.parameters.as_ref()?.get(n as usize).cloned())
-            .map(|p| match p.label {
-                lsp_types::ParameterLabel::Simple(s) => s,
+            .and_then(|n| sig.parameters.as_ref()?.get(n as usize))
+            .map(|p| match &p.label {
+                lsp_types::ParameterLabel::Simple(s) => s.as_str().to_owned(),
                 lsp_types::ParameterLabel::LabelOffsets([a, b]) => sig
                     .label
                     .chars()
-                    .skip(a as usize)
-                    .take(b.saturating_sub(a) as usize)
+                    .skip(*a as usize)
+                    .take(b.saturating_sub(*a) as usize)
                     .collect(),
             })
             .unwrap_or_default();
@@ -470,31 +598,35 @@ impl Buffers {
         }
     }
 
-    /// Formats document `key` as `byard fmt` does, as one undo step. False
-    /// when the server is not there or changed nothing.
+    /// Formats document `key` as its language is (`byard fmt`, `rustfmt`), as
+    /// one undo step. False when the server is not there or changed nothing.
     #[must_use]
     pub fn format(&self, key: &str) -> bool {
-        let Some((doc, text, _, _)) = self.at_caret(key) else {
+        let Some(asked) = Asked::of(&self.shared, key) else {
             return false;
         };
-        let Some(uri) = byld_channel::text::uri_of(Path::new(key)) else {
+        let Some(doc) = self.shared.docs.get(key) else {
             return false;
         };
-        let edits = self
-            .ask(
-                "textDocument/formatting",
-                json!({ "textDocument": { "uri": uri }, "options": { "tabSize": 4, "insertSpaces": true } }),
-            )
-            .and_then(|v| serde_json::from_value::<Vec<TextEdit>>(v).ok())
+        let width = doc.read(|b| b.settings().tab_width);
+        let params = json!({
+            "textDocument": { "uri": asked.uri },
+            "options": { "tabSize": width, "insertSpaces": true },
+        });
+        let edits = asked
+            .speaks
+            .ask("textDocument/formatting", params, LATER)
+            .ok()
+            .and_then(|v| serde_json::from_value::<Option<Vec<TextEdit>>>(v).ok()?)
             .unwrap_or_default();
-        let after = apply(&text, &edits);
-        let Some(edit) = crate::canvas::edits::difference(&text, &after) else {
+        let after = apply(&asked.text, &edits);
+        let Some(edit) = crate::canvas::edits::difference(&asked.text, &after) else {
             return false;
         };
         let mut made = false;
         doc.update(|b| {
             // Typed meanwhile: the server's edit is of an older text.
-            if b.to_text() != text {
+            if b.version() != asked.version {
                 return;
             }
             let (a, z) = (b.text().pos_at(edit.start), b.text().pos_at(edit.end));
@@ -502,6 +634,76 @@ impl Buffers {
         });
         made
     }
+}
+
+fn nobody() -> Failure {
+    Failure::edit("no language server answers for this file")
+}
+
+/// The name byte `at` of `text` is in, or at the end of.
+fn name_at(text: &str, at: usize) -> &str {
+    let start = at - word_before(text, at).len();
+    let rest = &text[start..];
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+    &rest[..end.unwrap_or(rest.len())]
+}
+
+/// The column, from 1 and in characters, of `position` in `text`.
+fn column_of(text: &str, position: Position) -> i64 {
+    let at = pos_in(text, byld_channel::text::offset(text, position));
+    let line = text.lines().nth(at.line).unwrap_or("");
+    i64::try_from(line[..at.col.min(line.len())].chars().count()).unwrap_or(0) + 1
+}
+
+/// The line of `text` that `location` is on, apart at the name, with its place
+/// in it.
+fn used(text: &str, location: &Location) -> Use {
+    let at = |p| pos_in(text, byld_channel::text::offset(text, p));
+    let (start, end) = (at(location.range.start), at(location.range.end));
+    let line = text.lines().nth(start.line).unwrap_or("");
+    let from = start.col.min(line.len());
+    let to = if end.line == start.line {
+        end.col.clamp(from, line.len())
+    } else {
+        line.len()
+    };
+    Use {
+        line: i64::try_from(start.line).unwrap_or(0) + 1,
+        column: column_of(text, location.range.start),
+        before: line[..from].trim_start().to_owned(),
+        name: line[from..to].to_owned(),
+        after: line[to..].trim_end().to_owned(),
+        ..Use::default()
+    }
+}
+
+/// The entries that begin with `word`, one written with the same capitals
+/// first, in the order the server gives them. With none, those that have its
+/// letters in that order.
+fn best(items: Vec<CompletionItem>, word: &str) -> Vec<CompletionItem> {
+    let small = word.to_lowercase();
+    let mut matcher = Matcher::new(word);
+    let mut ranked: Vec<(u8, i32, CompletionItem)> = items
+        .into_iter()
+        .filter_map(|item| {
+            let name = item.filter_text.as_deref().unwrap_or(&item.label);
+            let (group, score) = if name.starts_with(word) {
+                (0, 0)
+            } else if name.to_lowercase().starts_with(&small) {
+                (1, 0)
+            } else {
+                (2, matcher.score(name, None)?)
+            };
+            Some((group, -score, item))
+        })
+        .collect();
+    ranked.sort_by(|a, b| (a.0, a.1, &a.2.sort_text).cmp(&(b.0, b.1, &b.2.sort_text)));
+    // Those that only have its letters are for when nothing begins with it.
+    if ranked.first().is_some_and(|r| r.0 < 2) {
+        ranked.retain(|r| r.0 < 2);
+    }
+    ranked.truncate(MAX_COMPLETIONS);
+    ranked.into_iter().map(|(_, _, item)| item).collect()
 }
 
 /// Adds to `kept` the words of `b` that begin as the one before its caret does,
@@ -522,6 +724,7 @@ fn add_words(b: &Buffer, least: usize, kept: &mut Vec<Completion>) {
         words.remove(known.label.as_str());
     }
     let words = words.into_iter().map(|word| Completion {
+        id: -1,
         label: word.to_string(),
         detail: String::new(),
         kind: "word".to_string(),
@@ -533,7 +736,7 @@ fn add_words(b: &Buffer, least: usize, kept: &mut Vec<Completion>) {
 }
 
 /// `text` with `edits` made, each counted in `text`.
-fn apply(text: &str, edits: &[TextEdit]) -> String {
+pub(super) fn apply(text: &str, edits: &[TextEdit]) -> String {
     let mut spans: Vec<(usize, usize, &str)> = edits
         .iter()
         .map(|e| {
@@ -566,14 +769,11 @@ pub(super) fn word_before(text: &str, end: usize) -> &str {
     &head[start..]
 }
 
-fn completion(item: CompletionItem) -> Completion {
+fn completion(item: &CompletionItem, id: i64) -> Completion {
     let insert = match &item.text_edit {
-        Some(CompletionTextEdit::Edit(e)) => e.new_text.clone(),
-        Some(CompletionTextEdit::InsertAndReplace(e)) => e.new_text.clone(),
-        None => item
-            .insert_text
-            .clone()
-            .unwrap_or_else(|| item.label.clone()),
+        Some(CompletionTextEdit::Edit(e)) => &e.new_text,
+        Some(CompletionTextEdit::InsertAndReplace(e)) => &e.new_text,
+        None => item.insert_text.as_ref().unwrap_or(&item.label),
     };
     let kind = match item.kind {
         Some(lsp_types::CompletionItemKind::CLASS | lsp_types::CompletionItemKind::STRUCT) => {
@@ -588,21 +788,22 @@ fn completion(item: CompletionItem) -> Completion {
         }
         _ => "value",
     };
-    let detail = item
-        .detail
-        .clone()
-        .unwrap_or_else(|| match &item.documentation {
-            Some(Documentation::String(s)) => s.lines().next().unwrap_or("").to_string(),
-            Some(Documentation::MarkupContent(m)) => {
-                m.value.lines().next().unwrap_or("").to_string()
-            }
-            None => String::new(),
-        });
+    let beside = item.label_details.as_ref();
+    let beside = beside.and_then(|d| d.description.as_deref().or(d.detail.as_deref()));
+    let detail = item.detail.as_deref().or(beside).unwrap_or_else(|| {
+        let says = match &item.documentation {
+            Some(Documentation::String(s)) => s,
+            Some(Documentation::MarkupContent(m)) => &m.value,
+            None => "",
+        };
+        says.lines().next().unwrap_or("")
+    });
     Completion {
-        label: item.label,
-        detail,
+        id,
+        label: item.label.as_str().to_owned(),
+        detail: detail.to_owned(),
         kind: kind.to_string(),
-        insert,
+        insert: insert.as_str().to_owned(),
         snippet: item.insert_text_format == Some(lsp_types::InsertTextFormat::SNIPPET),
     }
 }
@@ -626,18 +827,9 @@ fn hover_text(contents: HoverContents) -> String {
         .to_string()
 }
 
-/// A path inside a project as its file id: its parts joined with `/`.
-fn id_of(relative: &Path) -> String {
-    relative
-        .components()
-        .filter_map(|c| c.as_os_str().to_str())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 /// The byte offset of `line` and `column` (from 1, the column in
 /// characters) of `text`.
-fn offset_at(text: &str, line: i64, column: i64) -> usize {
+pub(super) fn offset_at(text: &str, line: i64, column: i64) -> usize {
     let line = usize::try_from(line - 1).unwrap_or(0);
     let column = usize::try_from(column - 1).unwrap_or(0);
     let start = offset_in(text, Pos::new(line, 0));
@@ -674,7 +866,9 @@ mod tests {
         assert_eq!(offset_in(text, Pos::new(1, 1)), 4);
         assert_eq!(offset_at("añb\ncd", 1, 3), 3);
         assert_eq!(offset_at("añb\ncd", 2, 9), 7);
-        assert_eq!(id_of(Path::new("src/main.byd")), "src/main.byd");
+        assert_eq!(name_at("let ab_c = 1", 6), "ab_c");
+        assert_eq!(name_at("let ab_c = 1", 8), "ab_c");
+        assert_eq!(name_at("a = 1", 2), "");
     }
 
     #[test]

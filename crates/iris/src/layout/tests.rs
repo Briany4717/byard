@@ -18,6 +18,7 @@ fn a_layout_comes_back_as_it_was_kept() {
         right_open: false,
         side: "live".to_string(),
         problems_open: true,
+        bottom: "output".to_string(),
         bottom_height: 180.0,
         scope: "views".to_string(),
         mode: "split".to_string(),

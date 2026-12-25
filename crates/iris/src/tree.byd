@@ -34,14 +34,16 @@ type Node = {
     line: Int,
 }
 
-fn nodeOf(r: TreeRow, flat: Bool) -> Node => {
+// `opens` when there is something under it that the project's rows do not say:
+// the structure of a file its language server read.
+fn nodeOf(r: TreeRow, flat: Bool, opens: Bool = false) -> Node => {
     id: r.id,
     name: flat && r.kind != "view" ? r.id : r.name,
     // Where the project is, its menu says.
     says: r.kind == "project" ? "" : r.hint,
     kind: r.kind,
     depth: flat ? (r.kind == "view" ? 1 : 0) : r.depth,
-    expandable: r.expandable,
+    expandable: r.expandable || opens,
     inside: false,
     line: r.line,
 }
@@ -87,10 +89,10 @@ View Tree() {
     let made = desk.outline.filter(o => isShown(o.ancestors, desk.outlineExpanded))
     let rows = files.flatMap(
         r => r.id == desk.active && desk.outline.len > 0 && desk.expanded.contains(r.id)
-            ? [nodeOf(r, flat)] + made.map(o => insideOf(o, (flat ? 0 : r.depth) + 1))
+            ? [nodeOf(r, flat, true)] + made.map(o => insideOf(o, (flat ? 0 : r.depth) + 1))
             : (r.kind == "view" && desk.outline.len > 0 && fileOf(r.id) == desk.active
                     ? []
-                    : [nodeOf(r, flat)]),
+                    : [nodeOf(r, flat, r.id == desk.active && desk.outline.len > 0)]),
     )
     let opened = desk.expanded.contains(desk.active) && desk.outline.len > 0
     let here = opened ? (rowAt(made, desk.caretLine)?.id ?? desk.active) : desk.selected

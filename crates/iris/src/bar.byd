@@ -19,9 +19,19 @@ View Bar() {
     var changedOnly = false
 
     let attachedApp = desk.apps.filter(a => a.key == desk.attached).get(0)
-    let starting = isStarting(desk.launched, desk.apps)
-    let going = attachedApp != none || desk.launched != 0
-    let stop = () => act.stop(attachedApp?.pid ?? desk.launched)
+    // A project with Rust in it is run by `cargo`, which stops what it runs.
+    let command = desk.rust.cargo
+    let running = desk.cargo && command.command == "run" && isGoing(command)
+    let building = running && command.state == "building"
+    let starting = isStarting(desk.launched, desk.apps) || building
+    let going = attachedApp != none || desk.launched != 0 || running
+    let stop = () => {
+        if running {
+            act.stopCargo()
+        } else {
+            act.stop(attachedApp?.pid ?? desk.launched)
+        }
+    }
     let narrow = window.width < leftFrom
 
     let search = (tab: Str) => {
@@ -36,8 +46,14 @@ View Bar() {
         if id == "close" { act.closeProject() }
         if id == "check" {
             act.check()
-            desk.problemsOpen = true
+            act.showBottom("problems")
+            if desk.cargo { act.cargo(checking(prefs)) }
         }
+        if id == "cargo:test" || id == "cargo:clippy" || id == "cargo:build" || id == "cargo:fmt" {
+            act.cargo(asking(id.slice(6)))
+        }
+        if id == "again" { act.again() }
+        if id == "output" { act.showBottom("output") }
         if id == "editor" { act.openInEditor() }
         if id == "code" || id == "split" || id == "design" {
             desk.mode = id
@@ -45,6 +61,7 @@ View Bar() {
         }
         if id == "project" { act.toggleSide("left") }
         if id == "problems" {
+            desk.bottom = "problems"
             desk.problemsOpen = !desk.problemsOpen
             act.saveLayout()
         }
@@ -81,6 +98,8 @@ View Bar() {
     shortcut "f5" #[keys: prefs.keyRun, enabled: !going] => act.run(false)
     shortcut "shift+f5" #[keys: prefs.keyStop, enabled: going] => stop()
     shortcut "f7" #[keys: prefs.keyCheck] => runAction("check")
+    shortcut "mod+f5" #[keys: prefs.keyTest, enabled: desk.cargo] => act.cargo(asking("test"))
+    shortcut "mod+shift+f5" #[keys: prefs.keyAgain, enabled: command.shown != ""] => act.again()
     shortcut "f4" #[keys: prefs.keyEditor] => act.openInEditor()
     shortcut "alt+1" #[keys: prefs.keyDesign] => show("design")
     shortcut "alt+2" #[keys: prefs.keySplit] => show("split")
@@ -220,7 +239,7 @@ View Bar() {
         Row #[grow: 1, basis: 0, gap: 2, align: center, justify: end] {
             when starting {
                 Action(
-                    label: narrow ? "" : "Starting",
+                    label: narrow ? "" : (building ? "Building" : "Starting"),
                     after: "close",
                     says: "Stop {desk.name}",
                     on_tap: { stop() },
@@ -239,7 +258,16 @@ View Bar() {
                     look: "lit",
                     says: "Run {desk.name}",
                     on_tap: { act.run(false) },
-                ) #[mr: 6]
+                ) #[mr: desk.cargo ? 0 : 6]
+            }
+            when desk.cargo {
+                IconButton(
+                    name: "chevron-down",
+                    label: "What to run",
+                    on: open == "rust",
+                    glyph: 16,
+                    on_tap: { open = open == "rust" ? "" : "rust" },
+                ) #[mr: 6] as rustMenu
             }
             IconButton(
                 name: "panel-right",
@@ -270,6 +298,18 @@ View Bar() {
                     on_close: { open = "" },
                     on_open: {|what| open = what },
                 )
+            }
+        }
+    } else when open == "rust" {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: rustMenu,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 6,
+                dismiss => open = "",
+            ] {
+                RustMenu(on_close: { open = "" })
             }
         }
     } else when open == "notifications" {
@@ -363,7 +403,12 @@ View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
             label: "Check the project",
             name: "problems",
             hint: desk.keys[desk.prefs.keyCheck] ?? "",
-            on_tap: { on_close() act.check() desk.problemsOpen = true },
+            on_tap: {
+                on_close()
+                act.check()
+                act.showBottom("problems")
+                if desk.cargo { act.cargo(checking(desk.prefs)) }
+            },
         )
         MenuRow(
             label: "Reformat the code",
@@ -379,12 +424,14 @@ View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
             enabled: desk.active != "",
             on_tap: { on_close() act.openInEditor() },
         )
-        MenuRow(
-            label: "Run with a frame trace",
-            name: "pulse",
-            enabled: desk.launched == 0,
-            on_tap: { on_close() act.run(true) },
-        )
+        when !desk.cargo {
+            MenuRow(
+                label: "Run with a frame trace",
+                name: "pulse",
+                enabled: desk.launched == 0,
+                on_tap: { on_close() act.run(true) },
+            )
+        }
         MenuLine()
         MenuRow(
             label: "Notifications",

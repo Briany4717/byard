@@ -26,6 +26,7 @@ mod plugins;
 mod project;
 mod properties;
 mod running;
+mod rust;
 mod settings;
 mod shot;
 mod state;

@@ -20,6 +20,7 @@
 pub mod aot;
 mod clipboard;
 pub mod cursor;
+mod graphics;
 pub mod icon;
 #[cfg(target_os = "macos")]
 mod macos_dnd;
@@ -1030,12 +1031,16 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
         crate::notify::set_main_window(&window);
         #[cfg(target_os = "macos")]
         macos_dnd::attach(&window, id, app.access_proxy.clone());
-        let Some(instance) = app.instance.take() else {
+        let Some(mut instance) = app.instance.take() else {
             return Err("the program has no graphics instance".to_string());
         };
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| e.to_string())?;
+        let on = |instance: &wgpu::Instance| instance.create_surface(Arc::clone(&window));
+        let surface = if app.slots.is_empty() {
+            graphics::first_surface(&mut instance, on)
+        } else {
+            on(&instance)
+        }
+        .map_err(|e| e.to_string())?;
         let mut size = to_window_size(window.inner_size(), window.scale_factor());
         size.refresh_rate_mhz = window
             .current_monitor()
@@ -1544,11 +1549,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             macos::show_in_dock(&icon);
         }
 
-        // wgpu 29: InstanceDescriptor::default() removed.
-        // `new_without_display_handle_from_env` is the direct equivalent:
-        // reads the WGPU_BACKEND env var and works on Metal/Dx12/Vulkan.
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let mut instance = graphics::instance();
         if self.multi {
             // Before the program lowers, as below. There is no window to ask
             // yet, and its first one is asked again when it is made.
@@ -1591,7 +1592,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
 
         // create_surface requires the window to be Arc'd ('static bound).
         // No `unsafe` needed with wgpu 24+ + winit 0.30.
-        let surface = match instance.create_surface(window.clone()) {
+        let surface = match graphics::first_surface(&mut instance, |instance| {
+            instance.create_surface(Arc::clone(&window))
+        }) {
             Ok(s) => s,
             Err(e) => {
                 self.fail(event_loop, ByardError::Platform(e.to_string()));

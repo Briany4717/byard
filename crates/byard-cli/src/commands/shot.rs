@@ -1860,7 +1860,7 @@ impl Gpu {
             label: Some("byard shot"),
             required_features: wgpu::Features::empty(),
             required_limits: byard_core::engine::device_limits(&adapter),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            memory_hints: byard_core::engine::device_memory(),
             ..Default::default()
         }))
         .map_err(|e| format!("no GPU device: {e}"))?;

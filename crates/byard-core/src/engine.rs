@@ -83,6 +83,20 @@ pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     limits
 }
 
+/// The blocks the GPU's memory is taken in: what a small app keeps between
+/// frames fits in the first, of 4 MB, and each one after it is twice the last.
+///
+/// Its redraw target, which it gives back when it rests, is then in a block of its
+/// own that can go with it. In blocks of 8 MB it shared the first, and the few
+/// kilobytes that came after it needed one of 16.
+#[must_use]
+pub const fn device_memory() -> wgpu::MemoryHints {
+    const MB: u64 = 1024 * 1024;
+    wgpu::MemoryHints::Manual {
+        suballocated_device_memory_block_size: 4 * MB..64 * MB,
+    }
+}
+
 /// The instance census of one frame (RFC-0030 §P6).
 ///
 /// A snapshot, not a counter: it describes the frame it was read from and
@@ -1238,7 +1252,7 @@ impl Engine {
             // other hint takes 128 MB of the GPU's memory and 64 of the
             // computer's for the first buffer of each kind, for a window with
             // a button too.
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            memory_hints: device_memory(),
             ..Default::default()
         };
         let (device, queue) = request_device_with_external_textures(&adapter, &desc)

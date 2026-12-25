@@ -195,6 +195,9 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The layout engine is taffy 0.17**, from 0.10. It answers a question about a size only with what was measured for that same question, and lays out grids and deep trees faster. Nothing changes in how a program is written.
 - **A program's views are kept once.** The host, the interpreter and what a reload is compared with share one copy of them, where each had its own. So is what is in sight where an element is written, which every callback written there copied.
 - **An app takes 33 MB less of graphics memory, and more on a Mac.** The atlas its icons are drawn from is as large as they need, from 32 KB, where every app had one of 33.5 MB. And on a GPU that draws in tiles, as Apple's do, the buffer that puts what is drawn in order takes no memory, where it took as much as the window's picture: 14.7 MB for one of 1280 by 720 on a Retina screen, and as much again while something fades.
+- **A small app takes a fraction of the graphics memory it did.** It asked for its first block as a game does, 192 MB of it, and now takes 4 MB at a time and more as it draws. What it draws with is made by the first frame that needs it, so an app with no pictures, icons or blur has nothing of theirs, and opens sooner. OpenGL is opened only on a computer whose GPU nothing newer drives.
+- **A window at rest gives back the picture it redraws from** after five seconds with nothing to draw, which is as large as the window. The next change makes it again.
+- **For Rust code: a host tells the engine to release what is idle.** `PlatformHost::next_visibility_deadline` and `release_hidden_surfaces` are `next_release_deadline` and `release_idle_surfaces`, with the methods of `Engine` they call, since a window that is seen gives memory back too.
 - **For Rust code: `ViewTable::build`, `Interpreter::load_views` and `apply_program` take `impl Into<SharedViews>`**, which a borrowed list, a `Vec` or an `Arc` of one is.
 - **For Rust code: `RenderFrame::reserve_platform_texture` and `fill_platform_texture`** take the place of `reserve_depth` and `insert_platform_texture_at`.
 - **For Rust code: a mesh for `CanvasFill` is made with `FillMesh::new`**, from points and triangles, which gives it the strip its soft edge is. A `FillVertex` has no `uv`: the box a gradient runs across is the mesh's `ramp`.
@@ -228,6 +231,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A hidden window's graphics memory is given back.** It was let go of, but the driver was not asked to free it until the next frame, which a hidden window has none of.
+- **An app built with `byard build --aot` opens in a Wayland session** without XWayland, and gives memory back when it is hidden or the system asks, as any other.
 - **Cmd+Q asks the windows.** On macOS it ended the program at once, so a `close =>` that asks whether to save was never asked. Each window is now asked to close, as its button does.
 - **An app's data on macOS is under its identifier alone.** `com.acme.notes` kept it in `dev.byard.com.acme.notes`. What was there is moved the first time the app looks for it.
 - **`offset: y` on a `ScrollView`, and a side `on measure` has not, are told.** One number is both axes to a pair, so the list did not move where it was sent; it is `offset: (0, y)` or `offset.y: y`. `it.width` was nothing in silence, and the reference said it was right: the sides are `it.w`, `it.h`, `it.x` and `it.y`.

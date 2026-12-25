@@ -8,6 +8,8 @@
   RFC-0029 (wait mode), RFC-0032 (incremental redraw), RFC-0033 (the instance
   arena), RFC-0046 (resource budgets), RFC-0049 (the clock), RFC-0068 (surfaces).
 - **Issues:** #583, #584, #585.
+- **Amended by:** [erratum `0072-erratum-what-a-small-app-keeps.md`](0072-erratum-what-a-small-app-keeps.md)
+  (a window at rest gives its redraw target back too, and what else the smallest app kept).
 
 > **Placement:** `docs/rfcs/0072-memory-pressure-hidden-surfaces-and-memory-budgets.md`
 

@@ -241,6 +241,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Three presses in a field select all of it**, or the paragraph in one of many lines.
 - **A length read from a parameter checks.** `width: spec.width`, with a record for a parameter, was refused as no length.
 - **An app no longer looks for `.svg`.** `"icons/{name}.svg"` with an empty name was looked for as a file, and told as missing.
+- **A view with DMA-BUF frames goes away without hanging the app.** On Wayland, the thread that waits for the compositor to let go of a frame could sleep for ever when its view was removed, and the app waited for it.
 - **What is written later is painted on top.** Something translucent, with a border or with a gradient was painted under an image, a `Canvas`, a text or a Rust view it covered: in a `ZStack`, with a negative margin, moved by a `translate`, or as the header of a `ScrollView`. So was a circle or a line over a filled `path` of the same `Canvas`. A screen where nothing covers anything is drawn as before, and one where something does still takes a single pass.
 - **A Rust view fills the room it has.** Without a `width` it had none in a `ZStack` or in a parent that centres, and one given a `width` or a `height` alone was not that size.
 - **A long list that appears builds what shows.** One in a `when` or a screen that opens made every row in its first frame, and not only those in its window.

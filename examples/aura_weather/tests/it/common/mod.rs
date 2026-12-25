@@ -384,6 +384,14 @@ impl App {
         self.settle();
     }
 
+    /// Takes what arrives until `text` is on the screen. The first thing to
+    /// arrive may be another's.
+    pub fn answer_until(&mut self, text: &str) {
+        while !self.shows(text) {
+            self.answer();
+        }
+    }
+
     /// Waits until nothing the app asked is still unanswered, by a view
     /// written in `byld` or by the map. Typing three letters asks twice, and
     /// the answers come back in either order.

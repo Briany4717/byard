@@ -97,7 +97,7 @@ fn a_folder_brings_what_is_in_it_and_nothing_runs_without_a_yes() {
         plugins.panel("tools/notes").unwrap().programs,
         Vec::<String>::new()
     );
-    plugins.allow("tools", row.asks.to_vec()).unwrap();
+    let_it(&plugins, "tools");
     assert_eq!(plugins.now().rows[0].asks, Vec::<String>::new());
     assert_eq!(plugins.panel("tools/notes").unwrap().programs, ["git"]);
     assert_eq!(
@@ -192,7 +192,7 @@ fn a_plugin_does_not_get_what_was_let_to_another() {
     tools(&installed.join("tools"));
     let plugins = Plugins::at(&dir.join("data"));
     let_it(&plugins, "tools");
-    assert!(plugins.now().rows[0].asks.is_empty());
+    assert_eq!(plugins.now().rows[0].asks, Vec::<String>::new());
 
     // One in another folder that says it is that one.
     let text = "id = \"tools\"\nname = \"Not tools\"\nprograms = [\"git\"]\n";

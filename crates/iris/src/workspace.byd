@@ -191,7 +191,7 @@ View Side() {
     let shown = panels.filter(p => p.id == desk.side)
     let named = (shown.len > 0 ? shown : panels).slice(0, 1)
 
-    Column #[a11y_role: group, a11y_label: "Attributes, live and panels"] {
+    Column #[a11y_role: group, a11y_label: "Attributes and live"] {
         Row #[height: 40, p: (left: 4, right: 10), gap: 2, align: center, shrink: 0] {
             Segment(
                 names: ["Attributes", "Live"] + named.map(p => p.title),

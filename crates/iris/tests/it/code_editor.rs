@@ -343,7 +343,8 @@ fn the_language_server_marks_completes_and_reformats_the_code() {
         json!([
             { "label": "Toggle", "kind": 7, "detail": "a switch" },
             { "label": "Text", "kind": 7, "detail": "a line of text", "insertText": "Text" },
-            { "label": "TextField", "kind": 7, "insertText": "TextField(${1:value})" }
+            { "label": "TextField", "kind": 7, "insertText": "TextField(${1:value})",
+              "insertTextFormat": 2 }
         ]),
     );
     glow.wait_until("the popup", WAIT, |g| g.shows("a line of text"));

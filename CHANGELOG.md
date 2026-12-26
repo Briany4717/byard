@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **First steps in Iris.** The first project a person opens shows where to press: a picture of a view, its attributes, the code, Run and the search, one tip at a time beside each. Doing what one says brings the next, and they are not shown again unless asked for.
 - **The files of a project from Iris's tree.** A right press on a row, or **+** over it, makes a file or a folder, renames one, puts it in the system's trash or shows it in the file manager. A new `.byd` file begins with a view named after it, what is open keeps its tab under its new name, and the `entry` of `byard.toml` follows a rename.
 - **Create a project in Iris.** The start screen asks for its name, shows the folder it would go in and lets you choose what it begins as: a screen, a list that is kept, or nothing yet. It opens when it is made. **Create a project** is also in the menu under the project's name and in the search.
 - **`byard new --starter`.** `screen` is a view of yours with two previews and is what `byard new` writes now, `list` a list that is kept between runs, and `blank` the window and a word in it. They take their colours from the theme, so they follow light and dark.

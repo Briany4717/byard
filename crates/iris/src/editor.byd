@@ -136,8 +136,21 @@ View Editor() {
                         on_pick: {|i|
                             desk.mode = modes[i] ?? "design"
                             act.saveLayout()
+                            if desk.step == 2 { act.stepTo(3) }
                         },
-                    ) #[ml: 6, shrink: 0]
+                    ) #[ml: 6, shrink: 0] as modeButtons
+                    when desk.step == 2 {
+                        Overlay #[modal: false] {
+                            Column #[
+                                anchor_to: modeButtons,
+                                anchor_edge: below,
+                                anchor_align: end,
+                                anchor_gap: 10,
+                            ] {
+                                FirstStep(at: 2)
+                            }
+                        }
+                    }
                 }
             }
 

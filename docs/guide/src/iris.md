@@ -73,6 +73,10 @@ beside the last project you opened, or in `Byard` in your own folder if it is th
 
 `byard new --starter` writes the same ones from a terminal.
 
+The first project you open shows the first steps: five tips, one at a time, each beside what it is
+about. One gives way to the next when you do what it says, or with **Next**, and **Skip** puts them
+away for good. **First steps**, in the menu under the project's name, shows them again.
+
 ## The canvas
 
 A file is shown as its **Design**, the canvas, as its **Code**, or as both in **Split**. On the

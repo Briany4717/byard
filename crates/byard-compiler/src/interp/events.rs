@@ -320,6 +320,9 @@ struct Handler {
 enum KeyClaim {
     /// Every key that reaches it: an ordinary `key_down` handler.
     All,
+    /// Every key, and no shortcut is to have it: a `chord` handler, which is
+    /// where a person presses the keys they choose.
+    Chord,
     /// Only the keys a focused text field edits with, the fixed table of
     /// [`Keymap::editing_key`](crate::interp::edit::Keymap::editing_key).
     TextEditing,
@@ -1566,6 +1569,26 @@ impl EventRouter {
         self.on_key_claim(elem, rect, KeyClaim::TextEditing, action);
     }
 
+    /// Registers a `KeyDown` handler that is told of whole chords, as they are
+    /// written, and keeps every one from the shortcuts.
+    pub(super) fn on_chord(&mut self, elem: u32, rect: Rect, mut action: Action) {
+        let action: Action = Box::new(move |ctx, payload| {
+            let Some(Value::Str(key)) = payload else {
+                return;
+            };
+            // A modifier alone is a chord that is not finished.
+            if ["Shift", "Control", "Alt", "Meta", "Super", "AltGraph"].contains(&key.as_str()) {
+                return;
+            }
+            let chord = byard_core::KeyChord {
+                mods: CURRENT_EVENT_MODS.with(std::cell::Cell::get),
+                key: key.to_owned(),
+            };
+            action(ctx, Some(&Value::Str(chord.written())));
+        });
+        self.on_key_claim(elem, rect, KeyClaim::Chord, action);
+    }
+
     pub(super) fn on_single_line_key(&mut self, elem: u32, rect: Rect, action: Action) {
         self.on_key_claim(elem, rect, KeyClaim::SingleLine, action);
     }
@@ -2250,7 +2273,7 @@ impl EventRouter {
                         return;
                     }
                 }
-                let blanket = self.focused_takes_every_key();
+                let blanket = self.focused_takes(|claim| matches!(claim, KeyClaim::All));
                 let claimed = self.fire_focused(ctx, EventKind::KeyDown, ev.value.as_ref());
                 if !claimed {
                     unhandled.push(ev.clone());
@@ -2666,15 +2689,14 @@ impl EventRouter {
         }
     }
 
-    /// Whether the focused element's `key_down` is an ordinary handler, which
-    /// is told of every key.
-    fn focused_takes_every_key(&self) -> bool {
+    /// Whether the focused element's handler of keys claims those `which` says.
+    fn focused_takes(&self, which: impl Fn(&KeyClaim) -> bool) -> bool {
         self.focused.is_some_and(|focused| {
             self.handlers
                 .iter()
                 .rev()
                 .find(|h| h.kind == EventKind::KeyDown && h.elem == focused)
-                .is_some_and(|h| matches!(h.key_claim, KeyClaim::All))
+                .is_some_and(|h| which(&h.key_claim))
         })
     }
 

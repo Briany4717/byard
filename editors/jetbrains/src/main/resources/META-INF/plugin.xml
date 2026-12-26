@@ -26,19 +26,19 @@
         <!-- Register LSP server provider -->
         <platform.lsp.serverSupportProvider implementation="com.byld.plugin.ByldLspServerSupportProvider"/>
 
-        <!-- Where byld-lsp and Glowjar are: Settings | Tools | Byld -->
+        <!-- Where byld-lsp and Iris are: Settings | Tools | Byld -->
         <applicationConfigurable parentId="tools" instance="com.byld.plugin.ByldConfigurable"
                                  id="com.byld.plugin.settings" displayName="Byld"/>
 
-        <!-- The caret, sent to Glowjar through byld-lsp (RFC-0077 §8) -->
+        <!-- The caret, sent to Iris through byld-lsp (RFC-0077 §8) -->
         <postStartupActivity implementation="com.byld.plugin.CursorSyncStartup"/>
 
         <notificationGroup id="Byld" displayType="BALLOON"/>
     </extensions>
 
     <actions>
-        <action id="com.byld.plugin.OpenInGlowjar" class="com.byld.plugin.OpenInGlowjarAction"
-                text="Open in Glowjar" description="Show this file, or the project, in Glowjar">
+        <action id="com.byld.plugin.OpenInIris" class="com.byld.plugin.OpenInIrisAction"
+                text="Open in Iris" description="Show this file, or the project, in Iris">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
         </action>

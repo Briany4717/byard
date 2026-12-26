@@ -16,8 +16,9 @@ pub(super) const SHARED: bool = false;
 /// [`Store`](super::Store) writes its file in, and the place for any file an
 /// app keeps beside it.
 ///
-/// macOS `~/Library/Application Support/<app>`, Linux `~/.local/share/<app>`,
-/// Windows `%APPDATA%\<app>`, resolved by the `directories` crate. The
+/// macOS `~/Library/Application Support/<app>`, with `dev.byard.` before an
+/// `<app>` that is a name alone and no identifier of its own (`com.acme.notes`);
+/// Linux `~/.local/share/<app>`; Windows `%APPDATA%\byard\<app>\data`. The
 /// directory is not created; create it before writing (`Store` does so on its
 /// first write).
 ///
@@ -30,10 +31,31 @@ pub(super) const SHARED: bool = false;
 /// the OS reports no data dir (a sandbox, a service account).
 #[must_use]
 pub fn data_dir(app_id: &str) -> PathBuf {
-    directories::ProjectDirs::from("dev", "byard", app_id).map_or_else(
-        || PathBuf::from(".byard").join(app_id),
-        |dirs| dirs.data_dir().to_path_buf(),
-    )
+    let named = |qualifier, maker| {
+        directories::ProjectDirs::from(qualifier, maker, app_id)
+            .map(|dirs| dirs.data_dir().to_path_buf())
+    };
+    let under_byard = named("dev", "byard");
+    let dir = if cfg!(target_os = "macos") && app_id.contains('.') {
+        let own = named("", "");
+        if let (Some(own), Some(before)) = (&own, &under_byard) {
+            moved(before, own);
+        }
+        own
+    } else {
+        under_byard
+    };
+    dir.unwrap_or_else(|| PathBuf::from(".byard").join(app_id))
+}
+
+/// Takes what an app kept at `before`, where an identifier had `dev.byard.`
+/// before it, to `own`. One that has data in both keeps both, and reads `own`.
+fn moved(before: &Path, own: &Path) {
+    if !own.exists() && before.is_dir() {
+        // Another process of the app may be doing the same, and then it is
+        // done.
+        let _ = std::fs::rename(before, own);
+    }
 }
 
 /// Reads and parses the file, or an empty map if it is absent or unreadable.

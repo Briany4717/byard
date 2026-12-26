@@ -1,0 +1,19 @@
+name = "JavaScript"
+extensions = ["js", "mjs", "cjs", "jsx"]
+blocks = true
+comment = "//"
+block = ["/*", "*/"]
+strings = ['"', "'"]
+long_strings = ["`"]
+capitals = true
+calls = true
+keywords = """
+as async await break case catch class const continue debugger default delete do else
+export extends finally for from function get if import in instanceof let new of return
+set static super switch this throw try typeof var void while with yield
+"""
+values = "true false null undefined NaN Infinity"
+
+[[patterns]]
+color = "string"
+like = '(?:^|[=(,:;!&|?{}\[]|return)\s*(/(?:[^/\\\[*]|\\.|\[(?:[^\]\\]|\\.)*\])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.)*\])*/[a-z]*)'

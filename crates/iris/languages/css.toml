@@ -1,0 +1,22 @@
+name = "CSS"
+extensions = ["css", "scss", "less"]
+blocks = true
+block = ["/*", "*/"]
+strings = ['"', "'"]
+calls = true
+
+[[patterns]]
+color = "keyword"
+like = '@[\w-]+|!important'
+
+[[patterns]]
+color = "number"
+like = '#[0-9a-fA-F]{3,8}\b|-?(?:\d+\.?\d*|\.\d+)(?:[a-z]+|%)?'
+
+[[patterns]]
+color = "property"
+like = '(--[\w-]+|[a-z][\w-]*)\s*:(?:\s|$)'
+
+[[patterns]]
+color = "type"
+like = '[.#][A-Za-z_][\w-]*|::?[a-z][\w-]*'

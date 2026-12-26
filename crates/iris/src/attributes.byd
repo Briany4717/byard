@@ -1,0 +1,767 @@
+// The element chosen on the canvas (RFC-0078 §2): its outline and handles on
+// its preview, and, at the right, its attributes and what can be done with
+// it. Every change is one edit of the file, written by the `Designer`
+// controller; an attribute set by an expression is shown with its text and
+// changed in the code.
+
+// The outline, the handles and the hover outline of the selection, drawn
+// over the preview at `zoom`.
+View SelectionLayer(state: Inspected, zoom: Float) {
+    inject Theme as t
+
+    ZStack #[alignment: top_start, a11y_hidden: true, interactive: false] {
+        for area in state.hover key "{area.x},{area.y}" {
+            Outline(area: area, zoom: zoom, ink: t.azure.alpha(0.5))
+        }
+        for area in state.others key "{area.x},{area.y}" {
+            Outline(area: area, zoom: zoom, ink: t.azure)
+        }
+        when state.selected {
+            Outline(
+                area: { x: state.x, y: state.y, w: state.w, h: state.h },
+                zoom: zoom,
+                ink: t.azure,
+                line: 2,
+            )
+            // What it is and its size, above its top left corner.
+            Row #[
+                ml: state.x * zoom,
+                mt: (state.y * zoom - 24).max(0),
+                height: 20,
+                p: (horizontal: 8),
+                gap: 5,
+                align: center,
+                radius: 10,
+                bg: t.azure,
+                interactive: false,
+            ] {
+                Text(state.kind) #[typo: t.label, color: t.onAzure, wrap: false]
+                Text(
+                    state.dragging != ""
+                        ? "{state.dragging} {state.dragValue}"
+                        : "{state.w.round()} × {state.h.round()}",
+                ) #[typo: t.label, color: t.onAzure.alpha(0.75), wrap: false]
+            }
+        }
+    }
+    // The handles are the one part that takes the pointer, each on its own
+    // over the preview: the outlines let it through, so a second click on
+    // the selection reaches the preview and enters its view.
+    when state.selected && state.locked == "" {
+        for h in state.handles key h.name {
+            HandleDot(handle: h, zoom: zoom)
+        }
+    }
+}
+
+View Outline(area: Area, zoom: Float, ink: Color, line: Float = 1) {
+    Box #[
+        ml: area.x * zoom,
+        mt: area.y * zoom,
+        width: area.w * zoom,
+        height: area.h * zoom,
+        border: ink,
+        border_width: line,
+        interactive: false,
+    ] {}
+}
+
+// One handle: it changes its attribute as it is dragged and writes it once,
+// when it is let go. It is drawn small and taken from further away.
+View HandleDot(handle: Handle, zoom: Float) {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    let across = handle.axis == "x"
+    let reach = 18.0
+    let size = 9.0
+
+    Box #[
+        ml: handle.x * zoom - reach / 2,
+        mt: handle.y * zoom - reach / 2,
+        width: reach,
+        height: reach,
+        align: center,
+        justify: center,
+        cursor: across ? resize_ew : resize_ns,
+        a11y_role: slider,
+        a11y_label: "{handle.name}, {handle.value}",
+        // A double click on a handle is one on the element it is on.
+        double_tap => {
+            designer.enterSelection()
+                err problem => { act.notify(problem.message, "error") }
+        },
+        drag_start => board.gesture = board.gesture + 1,
+        drag(e) => {
+            designer.dragHandle(
+                desk.root,
+                handle.name,
+                (across ? e.dx : e.dy) * handle.sign / zoom,
+                board.gesture,
+            )
+                err problem => { act.notify(problem.message, "error") }
+        },
+        drag_end(e) => {
+            designer.releaseHandle(
+                desk.root,
+                handle.name,
+                (across ? e.dx : e.dy) * handle.sign / zoom,
+                board.gesture,
+            )
+                err problem => { act.notify(problem.message, "error") }
+        },
+    ] as grip {
+        Box #[
+            width: size,
+            height: size,
+            radius: handle.name == "radius" ? size / 2 : 3,
+            bg: t.azure,
+            border: 0xFFFFFF,
+            border_width: 1.5,
+            interactive: false,
+        ] {
+            on grip.hover { scale: 1.3 with t.springPress }
+        }
+    }
+}
+
+// What is chosen, or how to choose something.
+View AttributesSide() {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Do as act
+
+    let drawn = extensionOf(desk.active) == "byd"
+
+    Column #[a11y_role: group, a11y_label: "Attributes"] {
+        when !drawn || desk.mode == "code" {
+            Nothing(
+                title: drawn ? "The canvas is not shown" : "Nothing to draw here",
+                detail: drawn
+                    ? "The attributes are those of the element chosen on it."
+                    : "Open a .byd file to change what its views are made of.",
+            ) {
+                when drawn {
+                    Action(label: "Show the design", name: "design", on_tap: {
+                        desk.mode = "design"
+                        act.saveLayout()
+                    }) #[mt: 10]
+                }
+            }
+        } else when let state = board.inspected {
+            when state.selected {
+                Chosen(state: state)
+            } else {
+                NothingChosen()
+            }
+        } else {
+            NothingChosen()
+        }
+    }
+}
+
+View NothingChosen() {
+    inject Theme as t
+    inject Board as board
+
+    ScrollView #[grow: 1, basis: 0, align_self: stretch] {
+        Column {
+            Column #[align: center, justify: center, gap: 6, p: (horizontal: 24, vertical: 48)] {
+                Text("Nothing is chosen") #[typo: t.heading, color: t.ink]
+                Text("Press an element on a preview, or its row in the project. Shift adds to what is chosen.")
+                    #[typo: t.ui, color: t.ink2, align: center, max_width: 230]
+            }
+            when let state = board.inspected {
+                BranchList(state: state)
+            }
+            WrittenOnly()
+        }
+    }
+}
+
+// The chosen element: what it is and where, what can be done with it, and
+// its attributes.
+View Chosen(state: Inspected) {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    var menu = false
+    var naming = false
+    let usable = state.locked == ""
+    let one = usable && state.count == 1
+    let fail = (e: Str) => { act.notify(e, "error") }
+
+    Column #[grow: 1, basis: 0] {
+        Row #[p: (left: 16, right: 10, top: 6, bottom: 8), gap: 2, align: center] {
+            Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+                Text(state.count > 1 ? "{state.kind} and {state.count - 1} more" : state.kind) #[
+                    typo: t.name,
+                    color: t.ink,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                Text(
+                    state.view != ""
+                        ? "in {state.view}, {baseName(state.file)}:{state.line}"
+                        : "{baseName(state.file)}:{state.line}",
+                ) #[typo: t.note, color: t.ink3, max_lines: 1, overflow: ellipsis]
+            }
+            IconButton(
+                name: "arrow-up",
+                label: "Select the parent",
+                enabled: state.parent,
+                on_tap: { designer.selectParent() err e => { fail(e.message) } },
+            )
+            IconButton(
+                name: "more",
+                label: "What to do with it",
+                on: menu,
+                on_tap: { menu = !menu },
+            ) as moreButton
+        }
+        when state.locked != "" {
+            Row #[
+                m: (horizontal: 12, bottom: 8),
+                p: (left: 12, right: 6, vertical: 6),
+                gap: 8,
+                radius: 12,
+                align: center,
+                bg: t.surface2,
+            ] {
+                VectorIcon(icon("lock")) #[size: 16, color: t.ink3, a11y_hidden: true]
+                Text("Not edited here: {state.locked}") #[
+                    typo: t.note,
+                    color: t.ink2,
+                    grow: 1,
+                    basis: 0,
+                ]
+                when state.first {
+                    Action(
+                        label: "Edit the first",
+                        look: "bare",
+                        height: 28,
+                        on_tap: { designer.selectFirst() err e => { fail(e.message) } },
+                    )
+                }
+            }
+        }
+        // The view it is drawn in, entered as a double click enters it.
+        when state.enter != "" {
+            Row #[p: (horizontal: 12, bottom: 8)] {
+                Action(label: "Enter {state.enter}", name: "view", height: 30, on_tap: {
+                    board.trail = board.trail.push({
+                        file: desk.active,
+                        view: baseName(desk.active),
+                        cell: state.cell,
+                        key: state.key,
+                    })
+                    act.openAt(state.enterFile, 1, 1)
+                })
+            }
+        }
+        ScrollView #[grow: 1, basis: 0, align_self: stretch] {
+            Column #[p: (bottom: 16)] {
+                for group in state.groups key group.title {
+                    PropGroupView(group: group, file: state.file)
+                }
+                BranchList(state: state)
+                WrittenOnly()
+            }
+        }
+
+        when menu {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: moreButton,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: 6,
+                    dismiss => menu = false,
+                ] {
+                    Sheet(width: 248, label: "Selection") {
+                        MenuRow(
+                            label: "Duplicate",
+                            name: "duplicate",
+                            hint: desk.keys[desk.prefs.keyDuplicate] ?? "",
+                            enabled: one,
+                            on_tap: {
+                                menu = false
+                                designer.duplicate(desk.root) err e => { fail(e.message) }
+                            },
+                        )
+                        for wrapper in ["Row", "Column", "Box"] key wrapper {
+                            MenuRow(
+                                label: "Wrap in {wrapper}",
+                                name: "wrap",
+                                enabled: usable,
+                                on_tap: {
+                                    menu = false
+                                    designer.wrap(desk.root, wrapper) err e => { fail(e.message) }
+                                },
+                            )
+                        }
+                        MenuRow(label: "Unwrap", name: "unwrap", enabled: one, on_tap: {
+                            menu = false
+                            designer.unwrap(desk.root) err e => { fail(e.message) }
+                        })
+                        MenuRow(label: "Extract a view", name: "extract", enabled: usable, on_tap: {
+                            menu = false
+                            naming = true
+                        })
+                        MenuLine()
+                        MenuRow(label: "Copy as byld", name: "copy", on_tap: {
+                            menu = false
+                            designer.copy() err e => { fail(e.message) }
+                        })
+                        MenuRow(
+                            label: "Paste after the selection",
+                            name: "paste",
+                            enabled: one,
+                            on_tap: {
+                                menu = false
+                                designer.paste(desk.root) err e => { fail(e.message) }
+                            },
+                        )
+                        MenuLine()
+                        MenuRow(label: "Show it in the code", name: "code", on_tap: {
+                            menu = false
+                            if desk.mode == "design" { desk.mode = "split" }
+                            act.openAt(state.file, state.line, state.column)
+                        })
+                        MenuRow(
+                            label: state.snap ? "Move freely" : "Snap to steps",
+                            name: "magnet",
+                            hint: state.snap ? "Handles snap" : "Handles are free",
+                            on_tap: {
+                                menu = false
+                                designer.setSnap(!state.snap) err e => { fail(e.message) }
+                            },
+                        )
+                        MenuLine()
+                        MenuRow(label: "Delete", name: "delete", enabled: usable, on_tap: {
+                            menu = false
+                            designer.delete(desk.root) err e => { fail(e.message) }
+                        })
+                    }
+                }
+            }
+        } else when naming {
+            ExtractView(state: state, on_close: { naming = false })
+        }
+    }
+}
+
+// The name of the view the selection becomes.
+View ExtractView(state: Inspected, on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Designer as designer
+    inject Do as act
+
+    var name = "Extracted"
+    let extract = () => {
+        let wanted = name.trim()
+        if wanted != "" {
+            on_close()
+            designer.extract(desk.root, wanted)
+                ok done => {
+                    act.notify("{wanted} was written to {baseName(state.file)}.", "info")
+                }
+                err e => { act.notify(e.message, "error") }
+        }
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => on_close()] {
+        Column #[
+            anchor: center,
+            width: 400,
+            p: 22,
+            gap: 12,
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "Extract a view",
+        ] {
+            Text("Extract a view") #[typo: t.name, color: t.ink]
+            Text("What is chosen becomes a view of this file, called where it was. Texts and numbers that differ between the chosen elements become its parameters.")
+                #[typo: t.ui, color: t.ink2]
+            FieldBox(height: 40) {
+                TextField #[
+                    bind: name,
+                    autofocus: true,
+                    grow: 1,
+                    height: 38,
+                    p: 0,
+                    indicator: none,
+                    typo: t.ui,
+                    color: t.ink,
+                    a11y_label: "Name of the view",
+                    submit => extract(),
+                ]
+            }
+            Row #[gap: 6, justify: end, mt: 4] {
+                Action(label: "Cancel", look: "bare", on_tap: { on_close() })
+                Action(
+                    label: "Extract",
+                    look: "lit",
+                    enabled: name.trim() != "",
+                    on_tap: { extract() },
+                )
+            }
+        }
+    }
+}
+
+// A group of attributes: the ones the file sets, and the ones it could.
+View PropGroupView(group: PropGroup, file: Str) {
+    inject Theme as t
+
+    // The unset attributes are folded away until asked for, and the ones
+    // asked for stay while the element is chosen.
+    var open = false
+    let written = group.props.filter(p => p.form != "unset")
+    let rest = group.props.filter(p => p.form == "unset")
+
+    Section(title: group.title) {
+        for prop in written key prop.name {
+            PropRowView(prop: prop, file: file)
+        }
+        when rest.len > 0 {
+            Row #[
+                height: 30,
+                gap: 6,
+                align: center,
+                cursor: pointer,
+                a11y_role: button,
+                a11y_label: open
+                    ? "Hide the unset attributes of {group.title}"
+                    : "Add an attribute to {group.title}",
+                a11y_expanded: open,
+                tap => open = !open,
+            ] as add {
+                VectorIcon(icon(open ? "chevron-up" : "plus")) #[
+                    size: 16,
+                    color: t.ink3,
+                    a11y_hidden: true,
+                ]
+                Text(open ? "Fewer" : "Add an attribute") #[
+                    typo: t.uiStrong,
+                    color: t.ink2,
+                    wrap: false,
+                ] {
+                    on add.hover { color: t.ink }
+                }
+            }
+            when open {
+                for prop in rest key prop.name {
+                    PropRowView(prop: prop, file: file)
+                }
+            }
+        }
+    }
+}
+
+// One attribute: its name and the control its kind and form get.
+View PropRowView(prop: PropRow, file: Str) {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    var draft = prop.value
+    on change(prop.value) => draft = prop.value
+    var menu = false
+
+    let fail = (e: Str) => { act.notify(e, "error") }
+    let unset = prop.form == "unset"
+    // A few short names are all in sight; more go in a menu.
+    let few = prop.options.len > 0 && prop.options.len <= 3
+        && prop.options.reduce(0, (n, o) => n + o.len) <= 18
+
+    Row #[
+        min_height: 36,
+        p: (vertical: 3),
+        gap: 8,
+        align: center,
+        a11y_role: group,
+        a11y_label: prop.name,
+    ] {
+        // Dragging the name changes a whole number, as a design tool's
+        // label does; the value is drawn and written on release.
+        Text(prop.name) #[
+            typo: t.ui,
+            color: unset ? t.ink3 : t.ink2,
+            width: 92,
+            shrink: 0,
+            max_lines: 1,
+            overflow: ellipsis,
+            cursor: prop.scrub ? resize_ew : default,
+            drag_start => board.gesture = board.gesture + 1,
+            drag(e) => {
+                if prop.scrub {
+                    designer.dragHandle(desk.root, prop.name, e.dx, board.gesture)
+                        err problem => { fail(problem.message) }
+                }
+            },
+            drag_end(e) => {
+                if prop.scrub {
+                    designer.releaseHandle(desk.root, prop.name, e.dx, board.gesture)
+                        err problem => { fail(problem.message) }
+                }
+            },
+        ]
+        when prop.form == "locked" {
+            Row #[grow: 1, shrink: 1, basis: 0, gap: 2, align: center] {
+                Text(prop.text) #[
+                    typo: t.codeSmall,
+                    color: t.read,
+                    grow: 1,
+                    shrink: 1,
+                    basis: 0,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                IconButton(
+                    name: "code",
+                    label: "Show {prop.name} in the code",
+                    size: 28,
+                    glyph: 16,
+                    on_tap: {
+                        if desk.mode == "design" { desk.mode = "split" }
+                        act.openAt(file, prop.line, prop.column)
+                    },
+                )
+            }
+        } else when prop.kind == "event" {
+            // An event with no handler: the canvas writes an empty one and
+            // the code opens on it, where what it does is written.
+            Spacer
+            Action(label: "Add handler", look: "bare", height: 28, on_tap: {
+                designer.addHandler(desk.root, prop.name)
+                    ok reply => {
+                        let place = reply as Place
+                        if desk.mode == "design" { desk.mode = "split" }
+                        act.openAt(place.file, place.line, place.column)
+                    }
+                    err e => { fail(e.message) }
+            })
+        } else when prop.kind == "bool" {
+            Segment(
+                names: ["Yes", "No"],
+                picked: unset ? -1 : (prop.on ? 0 : 1),
+                label: prop.name,
+                height: 30,
+                on_pick: {|i|
+                    designer.setBool(desk.root, prop.name, i == 0)
+                        err e => { fail(e.message) }
+                },
+            ) #[grow: 1, basis: 0]
+        } else when prop.kind == "choice" && few {
+            Segment(
+                names: prop.options,
+                picked: unset ? -1 : prop.options.indexOf(prop.value),
+                label: prop.name,
+                height: 30,
+                on_pick: {|i|
+                    designer.setCase(desk.root, prop.name, prop.options[i] ?? prop.value)
+                        err e => { fail(e.message) }
+                },
+            ) #[grow: 1, basis: 0]
+        } else when prop.kind == "choice" {
+            Row #[
+                a11y_role: button,
+                a11y_label: unset ? "{prop.name}, not set" : "{prop.name}, {prop.value}",
+                a11y_expanded: menu,
+                grow: 1,
+                basis: 0,
+                height: 30,
+                p: (left: 10, right: 7),
+                gap: 6,
+                radius: 9,
+                align: center,
+                bg: t.dark ? t.surface2 : t.sheet,
+                cursor: pointer,
+                tap => menu = !menu,
+            ] as choice {
+                Text(unset ? "Not set" : prop.value) #[
+                    typo: t.ui,
+                    color: unset ? t.ink3 : t.ink,
+                    grow: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                VectorIcon(icon("chevron-down")) #[size: 14, color: t.ink3, a11y_hidden: true]
+            }
+            when menu {
+                Overlay #[modal: false] {
+                    Column #[
+                        anchor_to: choice,
+                        anchor_edge: below,
+                        anchor_align: end,
+                        anchor_gap: 6,
+                        dismiss => menu = false,
+                    ] {
+                        OptionSheet(
+                            label: prop.name,
+                            options: prop.options,
+                            picked: unset ? "" : prop.value,
+                            on_pick: {|option|
+                                menu = false
+                                designer.setCase(desk.root, prop.name, option)
+                                    err e => { fail(e.message) }
+                            },
+                        )
+                    }
+                }
+            }
+        } else when prop.form == "tuple" {
+            Grid #[columns: "1fr 1fr", gap: 6, grow: 1, basis: 0] {
+                for part in prop.parts key part.name {
+                    PartField(prop: prop, part: part)
+                }
+            }
+        } else {
+            FieldBox(on_ground: true) #[grow: 1, basis: 0] {
+                when prop.swatch >= 0 {
+                    Box #[
+                        width: 14,
+                        height: 14,
+                        radius: 5,
+                        shrink: 0,
+                        bg: prop.swatch,
+                        border: t.over.alpha(0.3),
+                        border_width: 1,
+                    ] {}
+                }
+                TextField #[
+                    bind: draft,
+                    placeholder: unset ? "Not set" : "",
+                    placeholder_color: t.ink3,
+                    indicator: none,
+                    grow: 1,
+                    height: 28,
+                    p: 0,
+                    typo: t.ui,
+                    color: prop.form == "token" ? t.link : t.ink,
+                    a11y_label: prop.name,
+                    submit => {
+                        designer.setValue(desk.root, prop.name, draft)
+                            err e => { fail(e.message) }
+                    },
+                ]
+                when prop.options.len > 0 {
+                    IconButton(
+                        name: "palette",
+                        label: "The theme's tokens for {prop.name}",
+                        size: 24,
+                        glyph: 16,
+                        on: menu,
+                        on_tap: { menu = !menu },
+                    ) as tokens
+                }
+                when prop.kind == "length" && prop.form != "token" {
+                    IconButton(
+                        name: "sides",
+                        label: "Set each side of {prop.name}",
+                        size: 24,
+                        glyph: 16,
+                        on_tap: {
+                            designer.split(desk.root, prop.name)
+                                err e => { fail(e.message) }
+                        },
+                    )
+                }
+            }
+            when menu {
+                Overlay #[modal: false] {
+                    Column #[
+                        anchor_to: tokens,
+                        anchor_edge: below,
+                        anchor_align: end,
+                        anchor_gap: 6,
+                        dismiss => menu = false,
+                    ] {
+                        OptionSheet(
+                            label: "Tokens for {prop.name}",
+                            options: prop.options,
+                            picked: prop.form == "token" ? prop.value : "",
+                            on_pick: {|option|
+                                menu = false
+                                designer.setToken(desk.root, prop.name, option)
+                                    err e => { fail(e.message) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The values an attribute can be given, one of them picked.
+View OptionSheet(label: Str, options: List<Str>, picked: Str, on_pick: Fn(Str)) {
+    Sheet(width: 220, label: label) {
+        ScrollView #[max_height: 320] {
+            Column {
+                for option in options key option {
+                    MenuRow(
+                        label: option,
+                        on: option == picked,
+                        on_tap: { on_pick(option) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// One part of a tuple, `vertical: 24`, as a field of its own.
+View PartField(prop: PropRow, part: Part) {
+    inject Theme as t
+    inject Desk as desk
+    inject Designer as designer
+    inject Do as act
+
+    var draft = "{part.value}"
+    on change(part.value) => draft = "{part.value}"
+
+    FieldBox(on_ground: true) {
+        Text(shortSide(part.name)) #[typo: t.note, color: t.ink3, wrap: false]
+        TextField #[
+            bind: draft,
+            grow: 1,
+            height: 28,
+            p: 0,
+            indicator: none,
+            typo: t.ui,
+            color: t.ink,
+            a11y_label: "{prop.name} {part.name}",
+            submit => {
+                designer.setPart(desk.root, prop.name, part.name, draft.toFloat() ?? part.value)
+                    err e => { act.notify(e.message, "error") }
+            },
+        ]
+    }
+}
+
+// The name of a side where there is room for a word and a number.
+fn shortSide(name: Str) -> Str => match name {
+    "horizontal" => "Across",
+    "vertical" => "Down",
+    "left" => "Left",
+    "right" => "Right",
+    "top" => "Top",
+    "bottom" => "Bottom",
+    else => name,
+}

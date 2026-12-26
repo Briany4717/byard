@@ -441,14 +441,11 @@ impl Interpreter {
             if self.env.lookup(&key).is_some() || self.env.lookup(name).is_some() {
                 continue;
             }
-            let names: Vec<String> = self
+            let names = self
                 .env
-                .snapshot()
-                .into_iter()
-                .filter_map(|(k, _)| k.as_str().strip_prefix('@').map(str::to_string))
-                .collect();
-            let hint = crate::util::closest_match(name.as_str(), names.iter().map(String::as_str))
-                .map(str::to_string);
+                .names()
+                .filter_map(|k| k.as_str().strip_prefix('@'));
+            let hint = crate::util::closest_match(name.as_str(), names).map(str::to_string);
             self.errors.push(CompileError::UnknownStateTarget {
                 span: *span,
                 name: name.as_str().to_string(),
@@ -469,48 +466,88 @@ impl Interpreter {
     /// on the box around the `when`), and marked, so the branch reuses the
     /// identity instead of declaring another (`reuse`). A branch that is not
     /// mounted has nothing at that identity, and the name points at nothing.
+    /// The block given to another view is the same: the first place the view
+    /// puts it has the identity, and any other has its own.
+    ///
+    /// `called` is the identity a call of the view gave its name, when the call
+    /// is tagged `as name`: the first root element has that one, whatever it is
+    /// called inside.
     pub(super) fn declare_state_names(
         &mut self,
         members: &[crate::parser::ast::Member],
         reuse: bool,
+        called: Option<u32>,
     ) {
         use crate::parser::ast::Member;
+        struct Named<'a> {
+            name: &'a Symbol,
+            hoisted: bool,
+            root: bool,
+            element: &'a crate::parser::ast::ElementNode,
+        }
         fn scan<'a>(
+            it: &Interpreter,
             members: &'a [Member],
-            names: &mut Vec<(&'a Symbol, bool, &'a crate::parser::ast::ElementNode)>,
-            in_when: bool,
+            names: &mut Vec<Named<'a>>,
+            hoisted: bool,
+            mut root: bool,
         ) {
             for member in members {
                 match member {
                     Member::Element(el) => {
                         if let Some(name) = &el.anchor_name {
-                            if !names.iter().any(|(n, _, _)| *n == name) {
-                                names.push((name, in_when, el));
+                            if !names.iter().any(|n| n.name == name) {
+                                names.push(Named {
+                                    name,
+                                    hoisted,
+                                    root,
+                                    element: el,
+                                });
+                            }
+                            root = false;
+                        }
+                        let before = names.len();
+                        scan(it, &el.children, names, hoisted, false);
+                        if names.len() > before && it.is_user_view_call(el) {
+                            for name in &mut names[before..] {
+                                name.hoisted = true;
                             }
                         }
-                        scan(&el.children, names, in_when);
-                    }
-                    Member::When { then, els, .. } => {
-                        scan(then, names, true);
-                        if let Some(els) = els {
-                            scan(els, names, true);
+                        for slot in el.slot_members() {
+                            scan(it, slot, names, true, false);
                         }
                     }
-                    Member::For { body, .. } => scan(body, names, true),
+                    Member::When { then, els, .. } => {
+                        let before = names.len();
+                        scan(it, then, names, true, root);
+                        if let Some(els) = els {
+                            scan(it, els, names, true, root);
+                        }
+                        root = root && !names[before..].iter().any(|n| n.root);
+                    }
+                    Member::For { body, .. } => scan(it, body, names, true, false),
                     _ => {}
                 }
             }
         }
         let mut names = Vec::new();
-        scan(members, &mut names, false);
-        for (name, in_when, element) in names {
+        scan(self, members, &mut names, false, true);
+        for Named {
+            name,
+            hoisted,
+            root,
+            element,
+        } in names
+        {
             let key = Symbol::intern(&format!("@{}", name.as_str()));
-            let hoisted = Symbol::intern(&format!("@^{}", name.as_str()));
-            if reuse && self.env.lookup(&hoisted).is_some() && self.env.lookup(&key).is_some() {
+            let mark = Symbol::intern(&format!("@^{}", name.as_str()));
+            if reuse && self.env.lookup(&mark).is_some() && self.env.lookup(&key).is_some() {
                 continue;
             }
             self.state_uses.names = true;
-            let uid = self.fresh_elem_uid();
+            let uid = called
+                .filter(|_| root)
+                .unwrap_or_else(|| self.fresh_elem_uid());
             // What a command call on this name reaches (RFC-0070 §4). The slot
             // is filled when the element lowers; a branch that never shows
             // keeps `None`, which is an ordinary `not_mounted` answer.
@@ -523,8 +560,8 @@ impl Interpreter {
                     generation: self.native_generation,
                 });
             self.env.push(key, Value::Int(i64::from(uid)));
-            if in_when {
-                self.env.push(hoisted, Value::Unit);
+            if hoisted {
+                self.env.push(mark, Value::Unit);
             }
         }
     }
@@ -535,7 +572,7 @@ impl Interpreter {
         members: &[crate::parser::ast::Member],
         known_views: &[&str],
     ) -> Vec<super::RenderNode> {
-        self.declare_state_names(members, false);
+        self.declare_state_names(members, false, None);
         self.lower_members(members, known_views)
     }
 
@@ -611,17 +648,12 @@ impl Interpreter {
                     self.remote_targets.extend(remote.target);
                 } else {
                     remote.target = None;
-                    let names: Vec<String> = self
+                    let names = self
                         .env
-                        .snapshot()
-                        .into_iter()
-                        .filter_map(|(k, _)| k.as_str().strip_prefix('@').map(str::to_string))
-                        .collect();
-                    let hint = crate::util::closest_match(
-                        remote.name.as_str(),
-                        names.iter().map(String::as_str),
-                    )
-                    .map(str::to_string);
+                        .names()
+                        .filter_map(|k| k.as_str().strip_prefix('@'));
+                    let hint =
+                        crate::util::closest_match(remote.name.as_str(), names).map(str::to_string);
                     self.errors.push(CompileError::UnknownStateTarget {
                         span: remote.span,
                         name: remote.name.as_str().to_string(),

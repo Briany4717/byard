@@ -19,7 +19,7 @@
 //! circle. Zero cost when no ripple is live, the draw call is skipped
 //! entirely on an empty pool.
 
-use crate::ByardError;
+use super::on_demand::{Kit, OnDemand};
 use crate::frame::RippleInstance;
 
 impl RippleInstance {
@@ -48,44 +48,12 @@ impl RippleInstance {
     }
 }
 
-/// Compiles the WGSL shader and assembles the `Ripple` pipeline, wrapping the
-/// whole create sequence in a single validation error scope (RFC-0001 §8).
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] if the shader or pipeline fails GPU-side
-/// validation, never a panic, never a software fallback.
-pub async fn build_pipeline(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    build_pipeline_with_cache(
-        device,
-        bind_group_layout,
-        quad_layout,
-        surface_format,
-        depth_stencil,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn build_pipeline_with_cache(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+/// Makes the pipeline.
+fn make(kit: &Kit) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - Ripple Pipeline Layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &[Some(&kit.viewport)],
         immediate_size: 0,
     });
 
@@ -99,20 +67,20 @@ pub(crate) async fn build_pipeline_with_cache(
         ))),
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ByardCore - Ripple Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[quad_layout, RippleInstance::layout()],
+            buffers: &[super::quad_vertex_layout(), RippleInstance::layout()],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 // Premultiplied "over" (the shader outputs `rgb·a`): ink works
                 // on both dark and light surfaces, and overlapping simultaneous
                 // ripples accumulate as `1 − (1−a)ⁿ` where their circles cross.
@@ -130,20 +98,11 @@ pub(crate) async fn build_pipeline_with_cache(
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: Some(depth_stencil),
+        depth_stencil: Some(super::draw_depth_stencil_no_write()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: "Ripple".to_string(),
-            reason: error.to_string(),
-        });
-    }
-
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 /// Draws every [`RippleInstance`], scissored to its content clip (RFC-0005).
@@ -177,14 +136,22 @@ pub fn draw(
 
 /// The registered `Ripple` pipeline (RFC-0039).
 pub struct RipplePipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: OnDemand,
+}
+
+impl Default for RipplePipeline {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RipplePipeline {
-    /// Wraps a built pipeline for registration.
+    /// The pipeline, made by the first frame that draws with it.
     #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline) -> Self {
-        Self { pipeline }
+    pub const fn new() -> Self {
+        Self {
+            pipeline: OnDemand::new("Ripple", make),
+        }
     }
 }
 
@@ -197,12 +164,15 @@ impl super::pipeline::RenderPipeline for RipplePipeline {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, cx: &super::pipeline::SegmentDraw<'_>) {
+        if cx.staged.ripple.is_empty() {
+            return;
+        }
         let range = &cx.ranges.ripple;
         draw(
             pass,
             cx.arena,
             cx.staged.ripple,
-            &self.pipeline,
+            self.pipeline.get(cx.kit),
             cx.viewport_bind_group,
             cx.quad_buffer,
             range.len(),
@@ -215,7 +185,7 @@ impl super::pipeline::RenderPipeline for RipplePipeline {
         if cx.instances.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipeline.get(cx.kit));
         pass.set_bind_group(0, cx.viewport_bind_group, &[super::clip_offset(None)]);
         pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));
         pass.set_vertex_buffer(1, cx.arena.slice(cx.instances));

@@ -1,0 +1,40 @@
+name = "Nord"
+by = "Sven Greb"
+
+[dark]
+ground = "#272C36"
+sheet = "#2E3440"
+ink = "#ECEFF4"
+accent = "#88C0D0"
+raised = "#3B4252"
+raised_2 = "#434C5E"
+line = "#3B4252"
+good = "#A3BE8C"
+care = "#EBCB8B"
+bad = "#E29BA2"
+lights = ["#88C0D0", "#A3BE8C", "#EBCB8B", "#BF616A", "#B48EAD"]
+
+[dark.code]
+keyword = "#81A1C1"
+name = "#8FBCBB"
+string = "#A3BE8C"
+number = "#C7A3C1"
+property = "#88C0D0"
+comment = "#93A0B8"
+
+[light]
+ground = "#D8DEE9"
+sheet = "#ECEFF4"
+ink = "#2E3440"
+accent = "#3F6A94"
+good = "#476331"
+care = "#7A5A12"
+bad = "#A2404B"
+lights = ["#5E81AC", "#A3BE8C", "#EBCB8B", "#BF616A", "#B48EAD"]
+
+[light.code]
+keyword = "#3F6A94"
+name = "#2B6A69"
+string = "#476331"
+number = "#7F4D77"
+property = "#2F6D80"

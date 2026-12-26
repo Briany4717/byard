@@ -1165,10 +1165,11 @@ unused, and `[lints]` in `byard.toml` switches a lint off, by its name:
 
 ```text
 [lints]
-unused-variable  = "allow"
-unused-parameter = "allow"
-unused-view      = "allow"
-untyped-reply    = "allow"
+unused-variable   = "allow"
+unused-parameter  = "allow"
+unused-view       = "allow"
+untyped-reply     = "allow"
+shadowed-shortcut = "allow"
 ```
 
 ### Functions in a view
@@ -1194,7 +1195,8 @@ An element is one of the engine's, a view of yours, or `package.View`. An unknow
 - `#[ … ]` holds attributes, separated by commas; a comma may follow the last. An unknown
   one is `UnknownAttribute`, a value of the wrong kind `AttributeTypeMismatch`.
   `translate.y: 2` sets one part of an attribute that has several.
-- `as name` names the element, for another element's `anchor_to` or `on name.hover`.
+- `as name` names the element, for another element's `anchor_to` or `on name.hover`. On a view of
+  yours it names the element at that view's root.
 - Braces hold children, and the element's `on state { … }` blocks. An element that takes no
   children is `UnexpectedChildren`.
 - `=> action` after an element that has a press of its own, such as `Button`, is its `tap`.
@@ -1315,8 +1317,8 @@ timer     := ("every" | "after") expr "=>" action
 - `on change(a, b)` runs when the value of any of them becomes different from what it was.
   It does not run for the values they have when the view appears, nor for what `on mount`
   wrote. An action that writes what it watches runs again until the value settles.
-- `on measure` runs when the element it is written in changes size, with `it.width`,
-  `it.height`, `it.x` and `it.y`.
+- `on measure` runs when the element it is written in changes size, with `it.w`,
+  `it.h`, `it.x` and `it.y`.
 - `on memory_pressure(level)` runs when the host OS signals memory pressure, after the
   engine has trimmed its own caches (image cache, text measurer, staging belt, arena
   slack, and on `critical`, glyph/vector atlases and hidden surfaces' redraw targets).
@@ -1358,6 +1360,10 @@ shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
   is how a dialog's `Escape` overrides the window's.
 - `enabled: Bool` is reactive, read on every press. `repeat: Bool` (default
   false) lets a held chord fire again; without it a held chord fires once.
+- `keys: Str` is the chord it answers to instead of the one it is written with,
+  for one a person chose. It is reactive, read on every press. With the empty
+  text it has no keys, and with a text that is no chord it has the one it is
+  written with.
 - `byard shot --key` and `byard test`'s `{ key = … }` press the same chord.
 
 ### Menus
@@ -1633,6 +1639,8 @@ evaluates nothing and draws nothing.
 | Name | Is |
 |------|----|
 | `window.width`, `window.height` | The window's size, in logical pixels |
+| `window.focused` | Whether a window of the program has the keyboard. See [windows](windows.md#in-front-or-behind). |
+| `window.system_dark`, `window.reduced_motion` | What the person asked the system for. See [theming](theming.md) and [motion](motion.md). |
 | `screens` | The connected screens. See [panels](panels.md). |
 | `anim` | The curves `with` takes. See [motion](motion.md). |
 | `route` | The parameters of the screen a navigation case draws. See [navigation](navigation.md). |

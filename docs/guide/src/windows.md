@@ -45,7 +45,7 @@ such a program anything.
 | `resizable` | `Bool` | `true` | Reactive. |
 | `decorations` | `Bool` | `true` | The platform's title bar and borders. Reactive. |
 | `transparent` | `Bool` | `false` | Undrawn pixels show what is behind the window. |
-| `close =>` | action | ends the program | The close button, Alt+F4, Cmd+W. |
+| `close =>` | action | ends the program | The close button, Alt+F4, Cmd+W, and Cmd+Q for every window. |
 
 `width` and `height` are only the size the window opens at. After that the size is the
 user's, and writing them again does not resize the window; the checker warns when they
@@ -59,7 +59,7 @@ it by; without one, its title is the name.
 
 | Attribute | Type | Default | |
 |-----------|------|---------|-|
-| `titlebar` | `.visible` or `.hidden` | `.visible` | `.hidden` draws the content under where the title bar was and keeps the platform's window buttons over it. |
+| `titlebar` | `.visible` or `.hidden` | `.visible` | `.hidden` draws the content under where the title bar was and keeps the platform's window buttons over it. It may be a condition, `framed ? visible : hidden`, and follows it. |
 | `titlebar_buttons_offset` | pair | `(0, 0)` | Moves the platform's buttons from their default place. On macOS it moves the traffic lights, to centre them in a taller bar; positive `y` moves them down. |
 
 `drag_region: true` on any element marks it as part of the window's title bar: a press
@@ -108,6 +108,29 @@ What the platform does with `.hidden`:
   area as a placeholder on every platform, and the Windows caption buttons, so a
   layout can be checked headless.
 
+## In front or behind
+
+`window.focused` is whether a window of the program has the keyboard. It turns `false` when the
+person goes to another app, for one that saves then or that pales while it is behind:
+
+```byld
+View Main() {
+    var draft = ""
+    var kept = ""
+
+    on change(window.focused) => {
+        if !window.focused { kept = draft }
+    }
+
+    Column #[p: 24, gap: 12, opacity: window.focused ? 1.0 : 0.6 with anim.ease(150ms)] {
+        TextField #[bind: draft, placeholder: "Write something"]
+        Text("Kept: {kept}")
+    }
+}
+```
+
+It is `true` in `byard shot` and in a test, where there is no window to lose it.
+
 ## Closing
 
 The platform's close request runs the window's `close =>`, which usually sets the
@@ -119,6 +142,10 @@ A window whose `when` becomes false is closed, and one that opens again is a new
 with its content as new: the views inside it start from their first values, as any view
 under a `when` does. What has to outlive the window goes in a `var` of the view that opens
 it, or in a [store](state.md).
+
+A window can give way to another: with one in each branch of a `when`, the one that opens is up
+before the other goes, so the program does not end between them. A small window to choose a
+project in, and a large one for the project, are written so.
 
 ## `window` is the window's own
 
@@ -229,6 +256,9 @@ occluded one keeps its swapchain, for the window switcher). Timers keep their wa
 meaning while hidden, so a seconds counter reads true when the window comes back, and
 the first frame after reveal is the current state, drawn whole. Native views in the
 window hear it through `on_visibility`.
+
+A window that can be seen and has drawn nothing for five seconds lets go of its redraw target
+too. What it shows does not change, and the next change makes it again.
 
 How the host knows differs by platform. macOS, Windows and X11 report occlusion and
 minimising directly. On Wayland, programs run on Byard's own Wayland shell backend, which

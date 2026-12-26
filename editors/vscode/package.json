@@ -82,13 +82,13 @@
           "default": null,
           "markdownDescription": "Path to the `byld-lsp` executable. When empty, the extension looks for `byld-lsp` on `PATH`, then in `~/.cargo/bin`, then in a `target/` folder of the workspace. Install it with `cargo install byld-lsp`."
         },
-        "byld.glowjar.path": {
+        "byld.iris.path": {
           "type": [
             "string",
             "null"
           ],
           "default": null,
-          "markdownDescription": "Path to the `glowjar` executable, for **Open in Glowjar**. When empty, the language server looks next to `byld-lsp`, on `PATH`, then in `~/.cargo/bin`. Install it with `cargo install glowjar`."
+          "markdownDescription": "Path to the `iris` executable, for **Open in Iris**. When empty, the language server looks next to `byld-lsp`, on `PATH`, then in `~/.cargo/bin`. Install it with `cargo install iris`."
         },
         "byld.lsp.trace.server": {
           "type": "string",
@@ -109,8 +109,8 @@
         "category": "Byld"
       },
       {
-        "command": "byld.openInGlowjar",
-        "title": "Open in Glowjar",
+        "command": "byld.openInIris",
+        "title": "Open in Iris",
         "category": "Byld",
         "icon": "$(preview)"
       }
@@ -118,14 +118,14 @@
     "menus": {
       "editor/title": [
         {
-          "command": "byld.openInGlowjar",
+          "command": "byld.openInIris",
           "when": "editorLangId == byld",
           "group": "navigation"
         }
       ],
       "commandPalette": [
         {
-          "command": "byld.openInGlowjar",
+          "command": "byld.openInIris",
           "when": "workspaceFolderCount > 0"
         }
       ]

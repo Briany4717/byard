@@ -184,6 +184,11 @@ impl MapData {
         Self(Arc::new((pairs, index)))
     }
 
+    /// Whether `other` is this very map, and not one with the same entries.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// The entries, in order.
     #[must_use]
     pub fn pairs(&self) -> &[(Value, Value)] {

@@ -371,7 +371,7 @@ fn write_bundle(
     if layout == Layout::App {
         let resources = root.join("Contents/Resources");
         std::fs::create_dir_all(&resources).map_err(|e| io(&resources, &e))?;
-        let icns = icns_from(&square_icon(manifest.icon.as_deref())?)?;
+        let icns = icns_from(square_icon(manifest.icon.as_deref())?)?;
         write_file(&resources.join("icon.icns"), icns)?;
         let plist = info_plist(naming, &exe.to_string_lossy(), &manifest.bundle);
         let path = root.join("Contents/Info.plist");
@@ -926,16 +926,21 @@ fn png_at(picture: &image::DynamicImage, size: u32) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// A macOS icon file from the app's icon: the picture at every size up to its own, so
-/// none is scaled up past what it holds.
-fn icns_from(picture: &image::DynamicImage) -> Result<Vec<u8>, String> {
+/// A macOS icon file from the app's icon, in the shape macOS gives every icon: at
+/// every size up to the picture's own, so none is scaled up past what it holds.
+fn icns_from(picture: image::DynamicImage) -> Result<Vec<u8>, String> {
     let w = picture.width();
+    let icon = byard_platform::icon::MacIcon::new(picture.into_rgba8());
     let mut chunks = Vec::new();
     for (size, kind) in ICNS_SIZES {
         if size > w.max(16) {
             break;
         }
-        chunks.push((kind, png_at(picture, size)?));
+        let mut png = std::io::Cursor::new(Vec::new());
+        icon.at(size)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        chunks.push((kind, png.into_inner()));
     }
     Ok(icns(&chunks))
 }

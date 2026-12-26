@@ -4,7 +4,7 @@
 //! made as the first instance of its name and refusing remote clients.
 //!
 //! Both sides run on a tokio runtime: [`bind`] and [`Listener::accept`] for
-//! the server, [`connect`] for Glowjar. A stream is read and written at once
+//! the server, [`connect`] for Iris. A stream is read and written at once
 //! from two tasks (`tokio::io::split`).
 
 #[cfg(unix)]

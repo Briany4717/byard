@@ -35,8 +35,8 @@ pub fn get_legend() -> SemanticTokensLegend {
 /// Handles `textDocument/semanticTokens/full` request.
 #[must_use]
 pub fn handle_semantic_tokens(doc: &Document) -> Option<SemanticTokensResult> {
-    // The walk is the compiler's, shared with Glowjar's code view, so an
-    // editor and Glowjar colour a file the same way. It comes sorted.
+    // The walk is the compiler's, shared with Iris's code view, so an
+    // editor and Iris colour a file the same way. It comes sorted.
     let raw_tokens = highlight::semantic(&doc.parsed, &doc.content);
 
     // Convert raw tokens into relative LSP SemanticTokens

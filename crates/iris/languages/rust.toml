@@ -1,0 +1,42 @@
+name = "Rust"
+extensions = ["rs"]
+blocks = true
+comment = "//"
+block = ["/*", "*/"]
+nested = true
+long_strings = ['"']
+capitals = true
+calls = true
+keywords = """
+as async await break const continue crate dyn else enum extern fn for if impl in
+let loop match mod move mut pub ref return self static struct super trait type
+unsafe use where while macro_rules union
+"""
+values = "true false"
+types = """
+bool char str u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 Self
+"""
+
+[[patterns]]
+color = "string"
+like = '''b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])''''
+
+[[patterns]]
+color = "string"
+like = '''\b(?:b|c)?r(?:"[^"]*"|#"(?:[^"]|"[^#])*"#)'''
+
+[[patterns]]
+color = "keyword"
+like = "'[a-z_][A-Za-z0-9_]*"
+
+[[patterns]]
+color = "event"
+like = '#!?\[[^\]]*\]'
+
+[[patterns]]
+color = "function"
+like = '\b[a-z_][a-z0-9_]*!'
+
+[[patterns]]
+color = "function"
+like = '\bfn\s+(\w+)'

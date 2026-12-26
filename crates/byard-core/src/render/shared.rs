@@ -3,7 +3,7 @@
 //! A native view is made by the registry from `Default`, so it cannot be
 //! given anything by its constructor. Most views need nothing more: their
 //! props arrive from byld and their I/O goes through a controller. A view
-//! that draws what another part of the same app computes (Glowjar's preview
+//! that draws what another part of the same app computes (Iris's preview
 //! canvas draws the frames its preview thread renders) needs a handle to
 //! that part. [`Shared`] is where the app puts such handles, one per type,
 //! and [`AttachCtx::shared`](super::AttachCtx::shared) is where a view takes

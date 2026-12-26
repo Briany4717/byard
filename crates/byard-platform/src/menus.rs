@@ -73,6 +73,19 @@ impl Menus {
         drop(changes);
     }
 
+    /// Whether the platform's Quit was chosen since the last call. The event
+    /// loop asks each window to close, as its close button would.
+    pub(crate) fn take_quit() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            macos::take_quit()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     /// The commands the platform's menus raised since the last call: what the
     /// event loop hands to the program.
     pub(crate) fn take_commands() -> Vec<(SurfaceId, MenuCommand)> {
@@ -98,6 +111,7 @@ mod macos {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use byard_core::menu::{
         ContextMenuDesc, EditCommand, MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry,
@@ -132,15 +146,20 @@ mod macos {
         EditCommand::SelectAll,
     ];
 
+    /// Whether Quit was chosen since the event loop last asked.
+    static QUIT: AtomicBool = AtomicBool::new(false);
+
     /// Where an edit command starts in a tag; ids below it are item ids.
     const EDIT_TAG: i64 = 0x8000_0000;
+
+    /// The tag of Quit.
+    const QUIT_TAG: i64 = 0xFFFF_FFFF;
 
     /// The selector a role's standard `AppKit` menu item sends, if it has one:
     /// the App and Window menus are the platform's own.
     fn role_selector(role: MenuRole) -> Option<Sel> {
         Some(match role {
             MenuRole::About => sel!(orderFrontStandardAboutPanel:),
-            MenuRole::Quit => sel!(terminate:),
             MenuRole::Hide => sel!(hide:),
             MenuRole::HideOthers => sel!(hideOtherApplications:),
             MenuRole::ShowAll => sel!(unhideAllApplications:),
@@ -149,8 +168,10 @@ mod macos {
             MenuRole::Fullscreen => sel!(toggleFullScreen:),
             MenuRole::CloseWindow => sel!(performClose:),
             // Preferences and the Edit roles go through the program, so the
-            // item's action runs or the focused field edits.
-            MenuRole::Preferences
+            // item's action runs or the focused field edits. So does Quit,
+            // since `terminate:` ends the process with no window asked.
+            MenuRole::Quit
+            | MenuRole::Preferences
             | MenuRole::Undo
             | MenuRole::Redo
             | MenuRole::Cut
@@ -204,6 +225,11 @@ mod macos {
         }
     }
 
+    /// Whether Quit was chosen since the last call.
+    pub(super) fn take_quit() -> bool {
+        QUIT.swap(false, Ordering::Relaxed)
+    }
+
     /// The commands raised so far, taken.
     pub(super) fn take_commands() -> Vec<(SurfaceId, MenuCommand)> {
         COMMANDS
@@ -226,7 +252,9 @@ mod macos {
             #[unsafe(method(byardMenuAction:))]
             fn activate(&self, sender: &NSMenuItem) {
                 let (surface, low) = untag(sender.tag());
-                if low >= EDIT_TAG {
+                if low == QUIT_TAG {
+                    QUIT.store(true, Ordering::Relaxed);
+                } else if low >= EDIT_TAG {
                     if let Some(edit) = edit_at(low - EDIT_TAG) {
                         // A platform view that has the keyboard gets the
                         // standard selector; Byard's own field gets the event.
@@ -526,10 +554,11 @@ mod macos {
                     }
                     let low = match item.role.and_then(MenuRole::edit_command) {
                         Some(edit) => EDIT_TAG + edit_index(edit),
+                        None if item.role == Some(MenuRole::Quit) => QUIT_TAG,
                         None => i64::from(item.id.0),
                     };
                     nsitem.setTag(tag(surface, low));
-                    // Items whose selector the platform owns (About, Quit,
+                    // Items whose selector the platform owns (About, Hide,
                     // the Window commands) go up the responder chain; the
                     // ones that mean something to the program target us.
                     if item.role.and_then(role_selector).is_none() {
@@ -630,8 +659,11 @@ mod macos {
         }
 
         #[test]
-        fn about_hide_and_quit_are_the_platforms_own_items() {
-            assert_eq!(role_selector(MenuRole::Quit), Some(sel!(terminate:)));
+        fn about_and_hide_are_the_platforms_own_items_and_quit_asks_the_windows() {
+            assert_eq!(role_selector(MenuRole::Quit), None);
+            QUIT.store(true, Ordering::Relaxed);
+            assert!(take_quit());
+            assert!(!take_quit(), "it is asked once");
             assert_eq!(
                 role_selector(MenuRole::About),
                 Some(sel!(orderFrontStandardAboutPanel:))

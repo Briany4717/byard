@@ -20,6 +20,8 @@
 pub mod aot;
 mod clipboard;
 pub mod cursor;
+mod graphics;
+pub mod icon;
 #[cfg(target_os = "macos")]
 mod macos_dnd;
 #[cfg(target_os = "macos")]
@@ -79,6 +81,12 @@ mod chrome {
         pub(crate) fn apply(&mut self, _window: &Window, spec: &SurfaceSpec) {
             self.titlebar = spec.titlebar;
         }
+
+        #[allow(
+            clippy::unused_self,
+            reason = "macOS alone moves the buttons of a window"
+        )]
+        pub(crate) fn keep_buttons(&mut self, _window: &Window) {}
 
         pub(crate) fn insets(&self, window: &Window) -> SafeInsets {
             let fullscreen = window.fullscreen().is_some();
@@ -152,6 +160,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 #[cfg(target_os = "linux")]
 use winit::platform::x11::ActiveEventLoopExtX11;
 use winit::window::{Window, WindowId};
@@ -370,7 +379,8 @@ impl WinitHost {
     /// title bar and the taskbar on Windows and on X11 (the Linux backend
     /// `WinitHost` runs on; Wayland apps take their icon from their `.desktop`
     /// file via `app_id`). macOS takes an app's icon from its bundle, and shows
-    /// this one in the Dock for an app that runs outside of one.
+    /// this one in the Dock, in the shape of its own icons
+    /// ([`icon::MacIcon`]), for an app that runs outside of one.
     #[must_use]
     pub fn with_icon(mut self, picture: impl Into<Cow<'static, [u8]>>) -> Self {
         self.icon = Some(picture.into());
@@ -545,6 +555,7 @@ impl WinitHost {
             poll: self.poll,
             waker,
             modifiers: KeyModifiers::default(),
+            chord_keys: byard_core::ChordKeys::default(),
             wheel_phases: WheelPhases::default(),
             swipe: SwipeAccum::default(),
             clock: std::time::Instant::now(),
@@ -937,6 +948,8 @@ struct WinitApp<H: PlatformHost> {
     /// Latest modifier state, tracked so a key event can be offered to the host
     /// as a chord before it reaches the router (RFC-0030 §V3).
     modifiers: KeyModifiers,
+    /// The keys pressed as part of a chord, by the name they had in it.
+    chord_keys: byard_core::ChordKeys,
     /// The wheel stream's phase, so a wheel's own end is told from the
     /// platform's momentum after it (RFC-0073 §3).
     wheel_phases: WheelPhases,
@@ -1018,12 +1031,16 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
         crate::notify::set_main_window(&window);
         #[cfg(target_os = "macos")]
         macos_dnd::attach(&window, id, app.access_proxy.clone());
-        let Some(instance) = app.instance.take() else {
+        let Some(mut instance) = app.instance.take() else {
             return Err("the program has no graphics instance".to_string());
         };
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| e.to_string())?;
+        let on = |instance: &wgpu::Instance| instance.create_surface(Arc::clone(&window));
+        let surface = if app.slots.is_empty() {
+            graphics::first_surface(&mut instance, on)
+        } else {
+            on(&instance)
+        }
+        .map_err(|e| e.to_string())?;
         let mut size = to_window_size(window.inner_size(), window.scale_factor());
         size.refresh_rate_mhz = window
             .current_monitor()
@@ -1443,13 +1460,20 @@ impl<H: PlatformHost> WinitApp<H> {
     /// Applies the menu changes the logic thread queued and hands back what
     /// the platform's menus chose (RFC-0071 §3). Called whenever the loop may
     /// have something new, and after a native context menu returns.
-    fn sync_menus(&mut self) {
+    fn sync_menus(&mut self, event_loop: &ActiveEventLoop) {
         let changes = self.host.take_menu_changes();
         if !changes.is_empty() {
             self.menus.apply(changes);
         }
         for (surface, command) in menus::Menus::take_commands() {
             self.host.on_menu_command(surface, command);
+        }
+        if menus::Menus::take_quit() {
+            if self.multi {
+                self.with_windows(event_loop, |w, b| w.quit_requested(b));
+            } else if self.host.on_close_requested(SurfaceId::MAIN) {
+                event_loop.exit();
+            }
         }
     }
 
@@ -1525,11 +1549,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             macos::show_in_dock(&icon);
         }
 
-        // wgpu 29: InstanceDescriptor::default() removed.
-        // `new_without_display_handle_from_env` is the direct equivalent:
-        // reads the WGPU_BACKEND env var and works on Metal/Dx12/Vulkan.
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let mut instance = graphics::instance();
         if self.multi {
             // Before the program lowers, as below. There is no window to ask
             // yet, and its first one is asked again when it is made.
@@ -1572,7 +1592,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
 
         // create_surface requires the window to be Arc'd ('static bound).
         // No `unsafe` needed with wgpu 24+ + winit 0.30.
-        let surface = match instance.create_surface(window.clone()) {
+        let surface = match graphics::first_surface(&mut instance, |instance| {
+            instance.create_surface(Arc::clone(&window))
+        }) {
             Ok(s) => s,
             Err(e) => {
                 self.fail(event_loop, ByardError::Platform(e.to_string()));
@@ -1685,11 +1707,16 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 // OS views pause with their window (RFC-0069 §2), beside the
                 // visibility the program sees (RFC-0072 §3).
                 self.views.occluded(surface, occluded);
-                if let Some(vis) =
-                    self.visibility
-                        .on_occluded(surface, occluded, window.is_minimized())
-                {
+                let changed = self
+                    .visibility
+                    .on_occluded(surface, occluded, window.is_minimized());
+                if let Some(vis) = changed {
                     self.apply_visibility(surface, vis);
+                } else if !self.visibility.is_hidden(surface) {
+                    // A window that opens is taken for visible before macOS shows
+                    // it, and gives it no texture to draw on until it does: what
+                    // was drawn before this is drawn now.
+                    window.request_redraw();
                 }
             }
 
@@ -1707,7 +1734,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 // RFC-0073 §1: entering or leaving full screen moves the
                 // traffic lights away and back, and resizing can change their
                 // place in a taller bar.
-                if let Some(slot) = self.slots.get(surface) {
+                if let Some(slot) = self.slots.get_mut(surface) {
+                    slot.chrome.keep_buttons(&slot.window);
                     let insets = slot.chrome.insets(&slot.window);
                     self.host.on_safe_insets(surface, insets);
                 }
@@ -2032,7 +2060,17 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 if is_synthetic && pressed {
                     return;
                 }
-                let key_str = key_to_str(&event.logical_key);
+                let physical = to_physical_key(event.physical_key);
+                let key_str = self.chord_keys.name(
+                    physical,
+                    pressed,
+                    self.modifiers,
+                    key_to_str(&event.logical_key),
+                    || match event.key_without_modifiers() {
+                        Key::Character(written) => byard_core::only_char(&written),
+                        _ => None,
+                    },
+                );
                 // The host gets first refusal with the modifier state. A dev
                 // chord that reached the router would be indistinguishable from
                 // the user typing, so a consumed chord stops here, no
@@ -2046,13 +2084,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     return;
                 }
                 if !key_str.is_empty() {
-                    self.host.on_key(
-                        surface,
-                        &key_str,
-                        pressed,
-                        to_physical_key(event.physical_key),
-                        event.repeat,
-                    );
+                    self.host
+                        .on_key(surface, &key_str, pressed, physical, event.repeat);
                 }
                 // Typed text, on press. Read from `text` rather than the logical
                 // key: it is what carries a dead-key combination on Windows.
@@ -2084,7 +2117,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     /// logic thread opened, changed or closed are made to match, and where the
     /// windows with a new frame are found (RFC-0068 §5).
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        self.sync_menus();
+        self.sync_menus(event_loop);
         match event {
             UserEvent::FramePublished => {
                 #[cfg(target_os = "linux")]
@@ -2176,7 +2209,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.sync_menus();
+        self.sync_menus(event_loop);
         while let Some(req) = self.host.take_drag_out() {
             #[cfg(target_os = "macos")]
             if let Some(slot) = self.slots.get(req.surface) {
@@ -2185,15 +2218,20 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             #[cfg(not(target_os = "macos"))]
             let _ = req;
         }
+        // What the turn changed, a title say, may have had AppKit lay a title bar
+        // out, which it has done by now.
+        for (_, slot) in self.slots.iter_mut() {
+            slot.chrome.keep_buttons(&slot.window);
+        }
         // While a file drag hovers an X11 window, follow the pointer; the
         // flow set below keeps the loop waking on a timer only while the
         // hover is on.
         self.poll_drag_hover();
         let now = std::time::Instant::now();
         let wants = self.host.wants_frames();
-        self.host.release_hidden_surfaces(now);
+        self.host.release_idle_surfaces(now);
         let deadline = match (
-            self.host.next_visibility_deadline(),
+            self.host.next_release_deadline(),
             self.host.next_wake_deadline(),
         ) {
             (Some(a), Some(b)) => Some(a.min(b)),

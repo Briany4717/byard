@@ -1,5 +1,5 @@
 //! Writing a new `View` after another, and taking one away (RFC-0078 §4):
-//! what Glowjar's "extract view" writes before it puts calls of the new view
+//! what Iris's "extract view" writes before it puts calls of the new view
 //! where the selection was.
 //!
 //! A view is a declaration of the file, so it goes after the view it was

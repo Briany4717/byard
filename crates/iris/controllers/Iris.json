@@ -1,0 +1,1316 @@
+{
+  "format": [1, 0],
+  "name": "Iris",
+  "version": 1,
+  "digest": "12525bad8fac80c637a71cec8119bd1f",
+  "needs": [],
+  "types": {
+    "Launch": {
+      "record": {
+        "project": "Str",
+        "attach": "Int",
+        "version": "Str",
+        "protocol": "Str",
+        "now": "SettingsNow",
+        "recent": "List<Recent>",
+        "apple": "Bool",
+        "framed": "Bool"
+      }
+    },
+    "SettingsNow": {
+      "record": {
+        "prefs": "Prefs",
+        "languages": "Map<Str, Prefs>",
+        "worn": "Worn",
+        "keys": "Map<Str, Str>",
+        "problems": "List<Str>"
+      }
+    },
+    "Prefs": {
+      "record": {
+        "themeMode": "Str",
+        "themeLight": "Str",
+        "themeDark": "Str",
+        "density": "Str",
+        "hideMouse": "Str",
+        "windowTitle": "Str",
+        "titleSeparator": "Str",
+        "codeFont": "Str",
+        "codeSize": "Int",
+        "codeWeight": "Int",
+        "lineHeight": "Float",
+        "cursorBlink": "Bool",
+        "cursorShape": "Str",
+        "cursorGlides": "Bool",
+        "lineNumbers": "Bool",
+        "relativeNumbers": "Str",
+        "numberDigits": "Int",
+        "runnables": "Bool",
+        "currentLine": "Str",
+        "stickyScroll": "Bool",
+        "indentGuides": "Bool",
+        "guideWidth": "Int",
+        "guideActiveWidth": "Int",
+        "guideColoring": "Str",
+        "whitespaces": "Str",
+        "spaceMark": "Str",
+        "tabMark": "Str",
+        "showRulers": "Bool",
+        "rulers": "List<Str>",
+        "colorizeBrackets": "Bool",
+        "minimap": "Str",
+        "minimapColumns": "Int",
+        "selectionHighlight": "Bool",
+        "roundedSelection": "Bool",
+        "dragSelection": "Bool",
+        "scrollBeyond": "Str",
+        "scrollMarginY": "Int",
+        "scrollMarginX": "Int",
+        "scrollSpeed": "Float",
+        "fastScroll": "Float",
+        "wheelZoom": "Bool",
+        "scrollbar": "Str",
+        "scrollbarFound": "Bool",
+        "scrollbarProblems": "Str",
+        "scrollbarCaret": "Bool",
+        "softWrap": "Str",
+        "softWrapIndent": "Str",
+        "lineLength": "Int",
+        "tabSize": "Int",
+        "hardTabs": "Bool",
+        "detectIndentation": "Bool",
+        "autoIndent": "Str",
+        "indentPaste": "Bool",
+        "autoclose": "Bool",
+        "surround": "Bool",
+        "stepOver": "Bool",
+        "extendComment": "Bool",
+        "completeTyping": "Bool",
+        "completionWords": "Str",
+        "completionWordsMin": "Int",
+        "completionDocs": "Bool",
+        "languageServer": "Bool",
+        "hover": "Bool",
+        "hoverDelay": "Int",
+        "signatureHelp": "Bool",
+        "diagnosticsFrom": "Str",
+        "diagnosticsInline": "Bool",
+        "rustCheck": "Str",
+        "debugger": "Str",
+        "debuggerPanics": "Bool",
+        "searchCase": "Bool",
+        "searchWords": "Bool",
+        "searchRegex": "Bool",
+        "searchSmartcase": "Bool",
+        "searchTyping": "Bool",
+        "searchWrap": "Bool",
+        "searchCenter": "Bool",
+        "searchSeed": "Str",
+        "autosave": "Str",
+        "autosaveDelay": "Int",
+        "formatOnSave": "Str",
+        "trimOnSave": "Bool",
+        "finalNewline": "Bool",
+        "lineEnding": "Str",
+        "restoreOnStartup": "Str",
+        "restoreUnsaved": "Bool",
+        "confirmQuit": "Bool",
+        "closeDeleted": "Bool",
+        "editorCommand": "Str",
+        "scanExclusions": "List<Str>",
+        "readOnlyFiles": "List<Str>",
+        "tabBar": "Bool",
+        "tabCloseSide": "Str",
+        "tabClose": "Str",
+        "tabIcons": "Bool",
+        "tabProblems": "Str",
+        "tabAfterClose": "Str",
+        "maxTabs": "Int",
+        "previewTabs": "Bool",
+        "projectSide": "Str",
+        "projectWidth": "Int",
+        "projectOpen": "Bool",
+        "projectIcons": "Bool",
+        "projectIndent": "Int",
+        "projectReveal": "Bool",
+        "projectFold": "Bool",
+        "projectBold": "Bool",
+        "projectProblems": "Str",
+        "projectGuides": "Str",
+        "projectSort": "Str",
+        "projectHideRoot": "Bool",
+        "projectHideHidden": "Bool",
+        "statusBar": "Bool",
+        "statusLanguage": "Bool",
+        "statusPosition": "Bool",
+        "statusEndings": "Bool",
+        "statusFile": "Bool",
+        "lineIndicator": "Str",
+        "keySearch": "Str",
+        "keyFiles": "Str",
+        "keyActions": "Str",
+        "keyRecent": "Str",
+        "keyOpen": "Str",
+        "keySettings": "Str",
+        "keyThemes": "Str",
+        "keyRun": "Str",
+        "keyStop": "Str",
+        "keyCheck": "Str",
+        "keyTest": "Str",
+        "keyAgain": "Str",
+        "keyDebug": "Str",
+        "keyPause": "Str",
+        "keyOver": "Str",
+        "keyInto": "Str",
+        "keyOut": "Str",
+        "keyOutput": "Str",
+        "keyProject": "Str",
+        "keyProblems": "Str",
+        "keyReveal": "Str",
+        "keyLive": "Str",
+        "keyAttributes": "Str",
+        "keyDesign": "Str",
+        "keySplit": "Str",
+        "keyCode": "Str",
+        "keySave": "Str",
+        "keySaveAll": "Str",
+        "keyClose": "Str",
+        "keyReopen": "Str",
+        "keyNextTab": "Str",
+        "keyPreviousTab": "Str",
+        "keyBack": "Str",
+        "keyForward": "Str",
+        "keyEditor": "Str",
+        "keyFind": "Str",
+        "keyReplace": "Str",
+        "keyNext": "Str",
+        "keyPrevious": "Str",
+        "keyLine": "Str",
+        "keyComplete": "Str",
+        "keyDefinition": "Str",
+        "keyType": "Str",
+        "keyMade": "Str",
+        "keyUses": "Str",
+        "keyRename": "Str",
+        "keyStopHere": "Str",
+        "keyFixes": "Str",
+        "keyParameters": "Str",
+        "keyNextProblem": "Str",
+        "keyPreviousProblem": "Str",
+        "keyReformat": "Str",
+        "keyLarger": "Str",
+        "keySmaller": "Str",
+        "keyDuplicate": "Str"
+      }
+    },
+    "Worn": {
+      "record": { "light": "Map<Str, Int>", "dark": "Map<Str, Int>", "own": "Bool" }
+    },
+    "Recent": { "record": { "name": "Str", "path": "Str", "shown": "Str" } },
+    "Project": {
+      "record": {
+        "name": "Str",
+        "root": "Str",
+        "entry": "Str",
+        "branch": "Str",
+        "rows": "List<TreeRow>",
+        "truncated": "Bool",
+        "problem": "Str",
+        "byard": "Bool",
+        "cargo": "Bool",
+        "trusted": "Bool",
+        "layout": "Layout",
+        "unsaved": "List<Str>"
+      }
+    },
+    "TreeRow": {
+      "record": {
+        "id": "Str",
+        "name": "Str",
+        "depth": "Int",
+        "kind": "Str",
+        "expandable": "Bool",
+        "ancestors": "List<Str>",
+        "hint": "Str",
+        "line": "Int"
+      }
+    },
+    "Layout": {
+      "record": {
+        "leftWidth": "Float",
+        "rightWidth": "Float",
+        "leftOpen": "Bool",
+        "rightOpen": "Bool",
+        "side": "Str",
+        "problemsOpen": "Bool",
+        "bottom": "Str",
+        "bottomHeight": "Float",
+        "scope": "Str",
+        "mode": "Str",
+        "split": "Float",
+        "tabs": "List<Str>",
+        "active": "Str",
+        "expanded": "List<Str>",
+        "deviceFrame": "Bool"
+      }
+    },
+    "Failure": {
+      "error": {
+        "not_found": { "says": "Str" },
+        "not_text": { "says": "Str" },
+        "io": { "says": "Str" },
+        "changed": { "says": "Str" },
+        "check": { "says": "Str" },
+        "run": { "says": "Str" },
+        "stop": { "says": "Str" },
+        "inspect": { "says": "Str" },
+        "editor": { "says": "Str" },
+        "open": { "says": "Str" },
+        "canvas": { "says": "Str" },
+        "edit": { "says": "Str" },
+        "untrusted": { "says": "Str" },
+        "cargo": { "says": "Str" }
+      }
+    },
+    "Source": {
+      "record": {
+        "lines": "List<CodeLine>",
+        "outline": "List<OutlineRow>",
+        "lineEnding": "Str",
+        "encoding": "Str",
+        "indent": "Str",
+        "language": "Str"
+      }
+    },
+    "CodeLine": {
+      "record": {
+        "number": "Int",
+        "runs": "List<Run>",
+        "preview": "Str",
+        "view": "Str",
+        "element": "Str",
+        "sticky": "List<Int>"
+      }
+    },
+    "Run": { "record": { "text": "Str", "kind": "Str" } },
+    "OutlineRow": {
+      "record": {
+        "id": "Str",
+        "name": "Str",
+        "says": "Str",
+        "kind": "Str",
+        "depth": "Int",
+        "line": "Int",
+        "last": "Int",
+        "ancestors": "List<Str>",
+        "expandable": "Bool"
+      }
+    },
+    "SettingRow": {
+      "record": {
+        "key": "Str",
+        "kind": "Str",
+        "section": "Str",
+        "group": "Str",
+        "title": "Str",
+        "says": "Str",
+        "value": "Str",
+        "usual": "Str",
+        "words": "List<Str>",
+        "names": "List<Str>",
+        "least": "Float",
+        "most": "Float",
+        "step": "Float",
+        "example": "Str",
+        "from": "Str",
+        "clash": "Str"
+      }
+    },
+    "Choice": { "record": { "key": "Str", "value": "Str" } },
+    "Themes": { "record": { "looks": "List<Look>", "problems": "List<Str>" } },
+    "Look": {
+      "record": {
+        "name": "Str",
+        "by": "Str",
+        "dark": "Bool",
+        "own": "Bool",
+        "plugin": "Str",
+        "colors": "Map<Str, Int>"
+      }
+    },
+    "Copied": { "record": { "name": "Str", "shown": "Str" } },
+    "PluginsNow": {
+      "record": {
+        "rows": "List<PluginRow>",
+        "actions": "List<PluginAction>",
+        "panels": "List<PluginPanel>",
+        "problems": "List<Str>"
+      }
+    },
+    "PluginRow": {
+      "record": {
+        "id": "Str",
+        "name": "Str",
+        "version": "Str",
+        "about": "Str",
+        "by": "Str",
+        "on": "Bool",
+        "linked": "Bool",
+        "updates": "Bool",
+        "shown": "Str",
+        "brings": "Str",
+        "asks": "List<Str>",
+        "problems": "List<Str>"
+      }
+    },
+    "PluginAction": { "record": { "id": "Str", "title": "Str", "keys": "Str" } },
+    "PluginPanel": { "record": { "id": "Str", "title": "Str" } },
+    "PanelAsk": { "record": { "file": "Str", "line": "Int", "says": "Str" } },
+    "DocInfo": {
+      "record": {
+        "key": "Str",
+        "id": "Str",
+        "modified": "Bool",
+        "version": "Int",
+        "lines": "Int",
+        "outline": "List<OutlineRow>",
+        "previews": "List<PreviewMark>",
+        "runs": "List<RunMark>",
+        "lineEnding": "Str",
+        "encoding": "Str",
+        "indent": "Str",
+        "language": "Str",
+        "readOnly": "Bool"
+      }
+    },
+    "PreviewMark": { "record": { "line": "Int", "name": "Str" } },
+    "RunMark": { "record": { "line": "Int", "kind": "Str", "name": "Str" } },
+    "Matches": { "record": { "count": "Int", "current": "Int", "problem": "Str" } },
+    "Completions": { "record": { "items": "List<Completion>" } },
+    "Completion": {
+      "record": {
+        "id": "Int",
+        "label": "Str",
+        "detail": "Str",
+        "kind": "Str",
+        "insert": "Str",
+        "snippet": "Bool"
+      }
+    },
+    "CodePlace": { "record": { "id": "Str", "line": "Int", "column": "Int" } },
+    "Uses": { "record": { "name": "Str", "places": "List<Use>" } },
+    "Use": {
+      "record": {
+        "id": "Str",
+        "file": "Str",
+        "line": "Int",
+        "column": "Int",
+        "before": "Str",
+        "name": "Str",
+        "after": "Str"
+      }
+    },
+    "Fixes": { "record": { "items": "List<Fix>" } },
+    "Fix": { "record": { "id": "Int", "title": "Str", "kind": "Str" } },
+    "Signature": { "record": { "label": "Str", "parameter": "Str" } },
+    "Changed": {
+      "record": {
+        "listed": "Bool",
+        "rows": "List<TreeRow>",
+        "truncated": "Bool",
+        "branch": "Str",
+        "sources": "Bool",
+        "kept": "List<Str>"
+      }
+    },
+    "RustNow": {
+      "record": {
+        "server": "ServerNow",
+        "cargo": "CargoNow",
+        "targets": "Targets",
+        "problems": "List<Problem>"
+      }
+    },
+    "ServerNow": { "record": { "name": "Str", "state": "Str", "says": "Str" } },
+    "CargoNow": {
+      "record": {
+        "turn": "Int",
+        "shown": "Str",
+        "command": "Str",
+        "state": "Str",
+        "says": "Str",
+        "took": "Int",
+        "tests": "List<TestRow>",
+        "passed": "Int",
+        "failed": "Int",
+        "ignored": "Int"
+      }
+    },
+    "TestRow": {
+      "record": {
+        "name": "Str",
+        "program": "Str",
+        "state": "Str",
+        "said": "Str",
+        "file": "Str",
+        "line": "Int"
+      }
+    },
+    "Targets": {
+      "record": { "package": "Str", "programs": "List<Target>", "problem": "Str" }
+    },
+    "Target": {
+      "record": { "package": "Str", "kind": "Str", "name": "Str", "own": "Bool" }
+    },
+    "Problem": {
+      "record": {
+        "severity": "Str",
+        "kind": "Str",
+        "message": "Str",
+        "file": "Str",
+        "inProject": "Bool",
+        "line": "Int",
+        "column": "Int"
+      }
+    },
+    "CargoAsk": {
+      "record": {
+        "command": "Str",
+        "package": "Str",
+        "kind": "Str",
+        "target": "Str",
+        "filter": "Str",
+        "exact": "Bool",
+        "release": "Bool",
+        "words": "List<Str>",
+        "debug": "Bool"
+      }
+    },
+    "DebugNow": {
+      "record": {
+        "state": "Str",
+        "why": "Str",
+        "program": "Str",
+        "pauses": "Int",
+        "threads": "List<ThreadRow>",
+        "thread": "Int",
+        "frames": "List<FrameRow>",
+        "frame": "Int",
+        "values": "List<ValueRow>",
+        "stops": "List<StopAt>"
+      }
+    },
+    "ThreadRow": { "record": { "id": "Int", "name": "Str" } },
+    "FrameRow": {
+      "record": {
+        "id": "Int",
+        "name": "Str",
+        "file": "Str",
+        "line": "Int",
+        "ours": "Bool"
+      }
+    },
+    "ValueRow": {
+      "record": {
+        "path": "Str",
+        "name": "Str",
+        "value": "Str",
+        "kind": "Str",
+        "depth": "Int",
+        "opens": "Bool",
+        "open": "Bool",
+        "watched": "Bool"
+      }
+    },
+    "StopAt": {
+      "record": { "id": "Str", "line": "Int", "on": "Bool", "only": "Str", "lost": "Bool" }
+    },
+    "Listing": { "record": { "apps": "List<RunningApp>", "problems": "List<Str>" } },
+    "RunningApp": {
+      "record": {
+        "key": "Str",
+        "app": "Str",
+        "pid": "Int",
+        "byard": "Str",
+        "protocol": "Str",
+        "compatible": "Bool",
+        "project": "Str",
+        "folder": "Str",
+        "entry": "Str",
+        "endpoint": "Str"
+      }
+    },
+    "Live": {
+      "record": {
+        "key": "Str",
+        "status": "Str",
+        "message": "Str",
+        "app": "Str",
+        "byard": "Str",
+        "protocol": "Str",
+        "width": "Float",
+        "height": "Float",
+        "frame": "Int",
+        "elements": "Int",
+        "rows": "List<LiveRow>",
+        "files": "List<LiveFile>",
+        "element": "LiveElement",
+        "hovered": "Int",
+        "picked": "Int",
+        "picks": "Int",
+        "state": "LiveState",
+        "calls": "List<LiveCall>",
+        "refused": "Str",
+        "telemetry": "LiveTelemetry"
+      }
+    },
+    "LiveRow": {
+      "record": {
+        "id": "Str",
+        "handle": "Int",
+        "kind": "Str",
+        "name": "Str",
+        "detail": "Str",
+        "depth": "Int",
+        "ancestors": "List<Str>",
+        "expandable": "Bool",
+        "inst": "Int",
+        "x": "Float",
+        "y": "Float",
+        "width": "Float",
+        "height": "Float",
+        "file": "Int",
+        "start": "Int",
+        "end": "Int"
+      }
+    },
+    "LiveFile": { "record": { "path": "Str", "editable": "Bool" } },
+    "LiveElement": {
+      "record": {
+        "handle": "Int",
+        "inputs": "List<LiveFact>",
+        "boxes": "List<LiveFact>",
+        "resolved": "List<LiveStyle>",
+        "states": "List<Str>"
+      }
+    },
+    "LiveFact": { "record": { "name": "Str", "value": "Str" } },
+    "LiveStyle": {
+      "record": {
+        "name": "Str",
+        "value": "Str",
+        "tier": "Str",
+        "state": "Str",
+        "file": "Str",
+        "editable": "Bool",
+        "line": "Int",
+        "start": "Int"
+      }
+    },
+    "LiveState": { "record": { "inst": "Int", "bindings": "List<LiveBinding>" } },
+    "LiveBinding": {
+      "record": { "name": "Str", "kind": "Str", "value": "Str", "edit": "Str" }
+    },
+    "LiveCall": {
+      "record": {
+        "call": "Int",
+        "name": "Str",
+        "args": "Str",
+        "status": "Str",
+        "result": "Str",
+        "at": "Int",
+        "ms": "Int",
+        "items": "Int",
+        "waited": "Int",
+        "ran": "Int"
+      }
+    },
+    "LiveTelemetry": {
+      "record": {
+        "started": "Bool",
+        "back": "Int",
+        "kept": "Int",
+        "fps": "Int",
+        "budget": "Str",
+        "frame": "Str",
+        "scopes": "List<LiveScope>",
+        "bars": "List<LiveBar>",
+        "over": "Int",
+        "overview": "List<LiveBar>",
+        "counts": "Str",
+        "retained": "Str",
+        "events": "List<LiveEvent>",
+        "tracing": "Bool",
+        "trace": "Str",
+        "refusal": "Str"
+      }
+    },
+    "LiveScope": {
+      "record": { "name": "Str", "ms": "Str", "share": "Float", "tool": "Bool" }
+    },
+    "LiveBar": { "record": { "ms": "Float", "share": "Float", "over": "Bool" } },
+    "LiveEvent": {
+      "record": {
+        "id": "Int",
+        "kind": "Str",
+        "title": "Str",
+        "detail": "Str",
+        "at": "Str",
+        "file": "Str",
+        "editable": "Bool",
+        "start": "Int",
+        "line": "Int"
+      }
+    },
+    "LinkView": {
+      "record": {
+        "status": "LinkStatus",
+        "show": "Str",
+        "showLine": "Int",
+        "shows": "Int",
+        "cursor": "Str",
+        "cursorLine": "Int",
+        "cursorColumn": "Int",
+        "moves": "Int"
+      }
+    },
+    "LinkStatus": {
+      "record": {
+        "connected": "Bool",
+        "editor": "Str",
+        "server": "Str",
+        "documents": "Int",
+        "cursor": "Bool",
+        "edits": "Bool",
+        "problem": "Str",
+        "language": "Bool",
+        "own": "Bool"
+      }
+    },
+    "Started": { "record": { "pid": "Int", "command": "Str", "trace": "Str" } },
+    "Ended": { "record": { "failed": "Bool", "said": "Str" } }
+  },
+  "methods": {
+    "launch": {
+      "doc": "What Iris was started with, its settings and its recent projects.",
+      "params": [],
+      "ok": "Launch"
+    },
+    "openProject": {
+      "doc": "Opens the project at `path`: a project folder, its `byard.toml`, a `.byd` file, or any folder. Remembers it among the recent projects.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": "Project",
+      "err": "Failure"
+    },
+    "source": {
+      "doc": "The file `id` of the project at `root`, read for the editor.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "id", "type": "Str" }],
+      "ok": "Source",
+      "err": "Failure"
+    },
+    "saveLayout": {
+      "doc": "Keeps `layout` for the project at `root`.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "layout", "type": "Layout" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "settings": {
+      "doc": "The settings in effect, now and each time they are others: chosen in Iris, or written in one of their files.",
+      "params": [],
+      "each": "SettingsNow"
+    },
+    "settingRows": {
+      "doc": "Every setting there is, with what it is now.",
+      "params": [],
+      "ok": "List<SettingRow>",
+      "mode": "read"
+    },
+    "chooseSettings": {
+      "doc": "Writes each of `chosen` in the user's file, and gives the settings that are in effect then.",
+      "params": [{ "name": "chosen", "type": "List<Choice>" }],
+      "ok": "SettingsNow",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "resetSetting": {
+      "doc": "Takes the setting `key` out of the user's file, so it is what it is when nobody says otherwise.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "SettingsNow",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "openSettings": {
+      "doc": "Opens the user's file of settings in their editor, or writes the one of the project at `root` when there is one open, for Iris to open. Gives where it is: in the project, as its id.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "wear": {
+      "doc": "The colours of the themes named `light` and `dark`, one for each scheme.",
+      "params": [{ "name": "light", "type": "Str" }, { "name": "dark", "type": "Str" }],
+      "ok": "Worn",
+      "mode": "read"
+    },
+    "themes": {
+      "doc": "Every theme there is, now and again whenever a file of the user's folder of themes changes.",
+      "params": [],
+      "each": "Themes"
+    },
+    "copyTheme": {
+      "doc": "Writes a theme of the user's with the colours of `name` in the scheme `dark`, opens its file in their editor when there is one, and gives its name and where it is.",
+      "params": [{ "name": "name", "type": "Str" }, { "name": "dark", "type": "Bool" }],
+      "ok": "Copied",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "plugins": {
+      "doc": "The plugins there are and what they add, now and each time they are others.",
+      "params": [],
+      "each": "PluginsNow"
+    },
+    "addPlugin": {
+      "doc": "Adds the plugin at `from`: a folder, which is read where it is, or the address of a git repository. Gives its id.",
+      "params": [{ "name": "from", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "createPlugin": {
+      "doc": "Writes a plugin to begin with in a new folder of `within` and adds it. Gives its folder.",
+      "params": [{ "name": "within", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "turnPlugin": {
+      "doc": "Puts the plugin `id` in use, or aside.",
+      "params": [{ "name": "id", "type": "Str" }, { "name": "on", "type": "Bool" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "allowPlugin": {
+      "doc": "Lets the plugin `id` run `commands`, those the person read.",
+      "params": [
+        { "name": "id", "type": "Str" },
+        { "name": "commands", "type": "List<Str>" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "removePlugin": {
+      "doc": "Takes the plugin `id` away.",
+      "params": [{ "name": "id", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "updatePlugin": {
+      "doc": "Brings the newest of the plugin `id`, and says whether there was one.",
+      "params": [{ "name": "id", "type": "Str" }],
+      "ok": "Bool",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "runPlugin": {
+      "doc": "Runs the action `id` of a plugin on document `key` (empty for none) of the project at `root`, and gives what it says.",
+      "params": [
+        { "name": "id", "type": "Str" },
+        { "name": "key", "type": "Str" },
+        { "name": "root", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "panelAsks": {
+      "doc": "What the plugins' panels ask of the window: a file to open, or something to say.",
+      "params": [],
+      "each": "PanelAsk"
+    },
+    "forgetRecent": {
+      "doc": "Takes the project at `path` off the recent projects, and gives the list that is left.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": "List<Recent>",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "openDocument": {
+      "doc": "Opens file `id` of the project at `root` in Code mode, with the caret at `line` and `column` (from 1): a file open already shows what was typed in it.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "id", "type": "Str" },
+        { "name": "line", "type": "Int" },
+        { "name": "column", "type": "Int" }
+      ],
+      "ok": "DocInfo",
+      "err": "Failure"
+    },
+    "documentInfo": {
+      "doc": "What the views show beside a document's text, each time a document is read again after a change.",
+      "params": [],
+      "each": "DocInfo"
+    },
+    "revealInDocument": {
+      "doc": "Puts the caret of document `key` at `line` and `column` (from 1).",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "line", "type": "Int" },
+        { "name": "column", "type": "Int" }
+      ],
+      "ok": null
+    },
+    "findIn": {
+      "doc": "Marks the matches of `query` in document `key`, and selects the one at or after the selection.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "query", "type": "Str" },
+        { "name": "case", "type": "Bool" },
+        { "name": "words", "type": "Bool" },
+        { "name": "regex", "type": "Bool" }
+      ],
+      "ok": "Matches"
+    },
+    "findStep": {
+      "doc": "Selects the next match in document `key`, or the previous one.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "forward", "type": "Bool" }],
+      "ok": "Matches"
+    },
+    "replaceMatch": {
+      "doc": "Replaces the current match of `query` in document `key` with `with`.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "query", "type": "Str" },
+        { "name": "with", "type": "Str" },
+        { "name": "case", "type": "Bool" },
+        { "name": "words", "type": "Bool" },
+        { "name": "regex", "type": "Bool" }
+      ],
+      "ok": "Matches",
+      "mode": "complete"
+    },
+    "replaceEvery": {
+      "doc": "Replaces every match of `query` in document `key` with `with`, and gives how many.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "query", "type": "Str" },
+        { "name": "with", "type": "Str" },
+        { "name": "case", "type": "Bool" },
+        { "name": "words", "type": "Bool" },
+        { "name": "regex", "type": "Bool" }
+      ],
+      "ok": "Int",
+      "mode": "complete"
+    },
+    "endFind": {
+      "doc": "Takes the marks of the matches off document `key`.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "selectedText": {
+      "doc": "The selected text of document `key`, when it is on one line.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Str"
+    },
+    "hasLanguage": {
+      "doc": "Whether the language features of the code are there: a language server answers them.",
+      "params": [],
+      "ok": "Bool"
+    },
+    "completions": {
+      "doc": "The completions at the caret of document `key`.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Completions"
+    },
+    "complete": {
+      "doc": "Puts in document `key`, at its caret, the completion `id` of those that were offered last, which is `insert`.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "id", "type": "Int" },
+        { "name": "insert", "type": "Str" },
+        { "name": "snippet", "type": "Bool" }
+      ],
+      "ok": null,
+      "mode": "complete"
+    },
+    "hoverAt": {
+      "doc": "What the language server says of the code at `line` and `column` (from 1) of document `key`.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "line", "type": "Int" },
+        { "name": "column", "type": "Int" }
+      ],
+      "ok": "Str"
+    },
+    "definitionAt": {
+      "doc": "Where the name at `line` and `column` (from 1) of document `key` is declared; with `of` `type`, where its type is, and with `made`, where a trait's function is made.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "line", "type": "Int" },
+        { "name": "column", "type": "Int" },
+        { "name": "of", "type": "Str" }
+      ],
+      "ok": "CodePlace"
+    },
+    "usesOf": {
+      "doc": "Where the name at the caret of document `key` is used.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Uses",
+      "err": "Failure"
+    },
+    "nameToChange": {
+      "doc": "The name at the caret of document `key`, when it can have another.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure"
+    },
+    "changeName": {
+      "doc": "Changes the name at the caret of document `key` to `name` everywhere it is used, and gives in how many files.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "name", "type": "Str" }],
+      "ok": "Int",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "fixesAt": {
+      "doc": "What the language server offers to change at the caret of document `key`.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Fixes"
+    },
+    "makeFix": {
+      "doc": "Makes the change `id` of those offered last for document `key`, and gives how many files it changed.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "id", "type": "Int" }],
+      "ok": "Int",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "signatureAt": {
+      "doc": "The signature of the call the caret of document `key` is in.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Signature"
+    },
+    "formatDocument": {
+      "doc": "Formats document `key`. False when nothing changed or no language server answers.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Bool",
+      "mode": "complete"
+    },
+    "saveDocument": {
+      "doc": "Writes document `key` to its file. False when the user's editor owns it and saves it there.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Bool",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "overwriteDocument": {
+      "doc": "Writes document `key` over what its file says, whatever that is.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Bool",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "reloadDocument": {
+      "doc": "Puts what its file says in document `key`, as a step undo takes back.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "projectChanges": {
+      "doc": "What changes in the project at `root` behind Iris.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "each": "Changed"
+    },
+    "saveDocuments": {
+      "doc": "Writes every modified document of the project at `root`, and gives how many were written.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": "Int",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "closeDocument": {
+      "doc": "Closes the document of file `id` of the project at `root`, saved first when it is modified.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "id", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "keepUnsaved": {
+      "doc": "Keeps the text of what is not saved for the next run, as the window is about to go.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "closeProject": {
+      "doc": "Closes the project at `root`: its documents, those modified saved, and its settings.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "rust": {
+      "doc": "The Rust half of the open project, now and each time it changes: its language server, what `cargo` does and what is wrong in its files.",
+      "params": [],
+      "each": "RustNow"
+    },
+    "trustProject": {
+      "doc": "Lets the open project run what is its own from now on: its build scripts and its macros, which its language server needs, and its programs.",
+      "params": [],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "restartServer": {
+      "doc": "Ends the language server and starts it again.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "runCargo": {
+      "doc": "Has `cargo` do what `ask` says for the open project.",
+      "params": [{ "name": "ask", "type": "CargoAsk" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "debugging": {
+      "doc": "What is debugged of the open project, now and each time it changes: the calls it is in and what they know, and where it stops.",
+      "params": [],
+      "each": "DebugNow"
+    },
+    "debugStep": {
+      "doc": "Has the program that is debugged go on (`go`), over a call (`over`), into it (`into`), out of the one it is in (`out`), stop where it is (`pause`) or end (`end`).",
+      "params": [{ "name": "what", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "showFrame": {
+      "doc": "Shows what the call `frame` knows, of those the program is in.",
+      "params": [{ "name": "frame", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "showThread": {
+      "doc": "Shows the calls that `thread` is in.",
+      "params": [{ "name": "thread", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "selectLine": {
+      "doc": "Selects `line` of document `key`.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "line", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "openValue": {
+      "doc": "Opens or closes the value at `path`, of those the program knows.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "watchValue": {
+      "doc": "Shows what `expression` is each time the program stops, or with `on` false no more.",
+      "params": [{ "name": "expression", "type": "Str" }, { "name": "on", "type": "Bool" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "changeStop": {
+      "doc": "Changes where a program stops, at `line` of file `id` of the project at `root`: `toggle` puts it or takes it away, `switch` turns it on or off, and `when` has it stop only when `text` is so.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "id", "type": "Str" },
+        { "name": "line", "type": "Int" },
+        { "name": "what", "type": "Str" },
+        { "name": "text", "type": "Str" }
+      ],
+      "ok": null,
+      "mode": "complete"
+    },
+    "clearStops": {
+      "doc": "Has the programs of the project stop nowhere.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "runAgain": {
+      "doc": "Does what `cargo` was asked for last again.",
+      "params": [],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "runMark": {
+      "doc": "Runs the mark `name` of document `key`: a `test`, the `tests` of a module or its `main` program; with `debug`, in the debugger.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "kind", "type": "Str" },
+        { "name": "name", "type": "Str" },
+        { "name": "debug", "type": "Bool" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "outcomesIn": {
+      "doc": "What became of the tests of document `key` that were run last, by their names.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": "Map<Str, Str>"
+    },
+    "stopCargo": {
+      "doc": "Ends what `cargo` does, and the program it runs.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "sayToProgram": {
+      "doc": "Gives the program that runs a line, as one typed in a terminal.",
+      "params": [{ "name": "text", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "outputPlace": {
+      "doc": "The place that line `line` of the output names, for the project at `root`.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "line", "type": "Int" }],
+      "ok": "CodePlace"
+    },
+    "runningApps": {
+      "doc": "The running apps, now and each time they change.",
+      "params": [],
+      "each": "Listing"
+    },
+    "attachApp": {
+      "doc": "Attaches to the running app `key` and streams what the Live tool window shows of it: its window, version and element tree, each time they change. Detaching is dropping the stream (the view that reads it goes away), which ends the session.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "each": "Live",
+      "mode": "latest"
+    },
+    "inspectElement": {
+      "doc": "Inspects the element `handle` of the attached app `key`: its layout and style come in the session's stream, and the app outlines it, its padding and gaps tinted when `layout`. Handle 0 stops inspecting.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "handle", "type": "Int" },
+        { "name": "layout", "type": "Bool" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "editorLink": {
+      "doc": "The user's editor as the window shows it, and what it asks of the window, each time either changes.",
+      "params": [],
+      "each": "LinkView"
+    },
+    "pick": {
+      "doc": "Turns picking in the attached app's window on or off.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "on", "type": "Bool" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "watchState": {
+      "doc": "Watches the state of view instance `inst` of the attached app `key`: it comes in the session's stream.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "inst", "type": "Int" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "writeVar": {
+      "doc": "Writes `text` to the `var` `name` of view instance `inst` of the attached app `key`: as JSON when it reads as JSON (`5`, `true`, `\"text\"`, `[1, 2]`), else as the text itself. Whether the app took it comes in the session's stream.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "inst", "type": "Int" },
+        { "name": "name", "type": "Str" },
+        { "name": "text", "type": "Str" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "watchCalls": {
+      "doc": "Turns the attached app `key`'s call log on or off.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "on", "type": "Bool" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "watchTelemetry": {
+      "doc": "Turns the attached app `key`'s telemetry on or off: its frames, reloads, faults and memory pressure come in the session's stream.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "on", "type": "Bool" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "trace": {
+      "doc": "Starts or stops the attached app `key`'s trace; the file it writes comes in the session's stream.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "on", "type": "Bool" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "telemetryAt": {
+      "doc": "The attached app `key`'s Frames pane with its chart ending `back` seconds before now.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "back", "type": "Int" }],
+      "ok": "LiveTelemetry",
+      "err": "Failure"
+    },
+    "openTrace": {
+      "doc": "Opens the attached app `key`'s trace at `path` with the system's handler for it, and says what it ran.",
+      "params": [{ "name": "key", "type": "Str" }, { "name": "path", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure"
+    },
+    "reveal": {
+      "doc": "Opens byte `start` of the file `path` of the project at `root` (or of one of its packages, when not `editable`) in the user's editor, and says what it ran.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "path", "type": "Str" },
+        { "name": "editable", "type": "Bool" },
+        { "name": "start", "type": "Int" }
+      ],
+      "ok": "Str",
+      "err": "Failure"
+    },
+    "problems": {
+      "doc": "What `byard check` says about the project at `root`.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": "List<Problem>",
+      "err": "Failure"
+    },
+    "runApp": {
+      "doc": "Starts the project at `root` with `byard dev`, and gives its process id. With `trace`, the run writes a trace of every frame to a file in Iris's data folder, and the answer says where.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "trace", "type": "Bool" }],
+      "ok": "Started",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "runEnded": {
+      "doc": "Waits for the run `pid`, which Iris started, to end, and says how it did: a program that does not compile ends before it is an app.",
+      "params": [{ "name": "pid", "type": "Int" }],
+      "ok": "Ended",
+      "mode": "read"
+    },
+    "stopApp": {
+      "doc": "Asks the running app `pid` to stop. Only an app that is listed as running, or a run of Iris's that is going, is asked, so a stale id never reaches another process.",
+      "params": [{ "name": "pid", "type": "Int" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "openInEditor": {
+      "doc": "Opens the file `id` of the project at `root` in the user's editor, at `line` and `column` (from 1), and says what it ran.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "id", "type": "Str" },
+        { "name": "line", "type": "Int" },
+        { "name": "column", "type": "Int" }
+      ],
+      "ok": "Str",
+      "err": "Failure"
+    }
+  }
+}

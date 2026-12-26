@@ -368,8 +368,8 @@ fn a_text_takes_opacity() {
     };
     assert!((alpha("half") - 0.5).abs() < 0.01, "{}", alpha("half"));
     assert!((alpha("full") - 1.0).abs() < 0.01);
-    // The row fades as a group, so the run keeps only its own half.
-    assert!((alpha("nested") - 0.5).abs() < 0.01, "{}", alpha("nested"));
+    // The row draws nothing of its own, so its fade goes down to the run.
+    assert!((alpha("nested") - 0.25).abs() < 0.01, "{}", alpha("nested"));
 }
 
 // ── a `let` inside an element ────────────────────────────────────────────

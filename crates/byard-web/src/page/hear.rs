@@ -201,22 +201,29 @@ impl Page {
             page.key_down(dom);
         });
         self.hear(target, "keyup", |page, dom: &KeyboardEvent| {
-            if let Some(key) = input::key_name(dom) {
+            let mods = input::key_modifiers(dom);
+            let key = page.input.borrow_mut().key(dom, false, mods);
+            if let Some(key) = key {
                 page.send([input::plain(
                     EventKind::KeyUp,
                     Some(InputPayload::Key(key)),
-                    input::key_modifiers(dom),
+                    mods,
                 )]);
             }
         });
-        self.hear(target, "focusin", |page, _: &FocusEvent| {
+        self.hear(target, "focusin", |page, dom: &FocusEvent| {
             let focus = page.focus.get();
             if focus.moving || focus.place == Place::Here {
                 return;
             }
             page.focused(Place::Here);
+            // A page gives it to an `autofocus` canvas when it first draws,
+            // which may be after the program began to listen.
+            let by_page = !focus.been
+                && dom.related_target().is_none()
+                && page.canvas.has_attribute("autofocus");
             // Tab brought it here, and goes on to the first thing in it.
-            let by_tab = page.canvas.matches(":focus-visible").unwrap_or(false);
+            let by_tab = !by_page && page.canvas.matches(":focus-visible").unwrap_or(false);
             if by_tab && focus.place == Place::Elsewhere && !focus.finger {
                 page.enter();
             }
@@ -294,10 +301,10 @@ impl Page {
         if dom.is_composing() || dom.key_code() == 229 {
             return;
         }
-        let Some(key) = input::key_name(dom) else {
+        let mods = input::key_modifiers(dom);
+        let Some(key) = self.input.borrow_mut().key(dom, true, mods) else {
             return;
         };
-        let mods = input::key_modifiers(dom);
         let plain = !(mods.ctrl || mods.alt || mods.meta);
         // Past the last stop the focus goes on to the rest of the page: a
         // program one cannot leave with the keyboard is a trap.

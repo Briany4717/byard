@@ -36,6 +36,7 @@ pub mod interp;
 pub mod lexer;
 pub mod menus;
 pub mod names;
+mod order;
 pub mod parser;
 pub mod preview;
 pub mod resolve;

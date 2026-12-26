@@ -55,6 +55,11 @@ impl SurfaceId {
 /// a quick window switch does not thrash (RFC-0072 §3).
 pub const HIDDEN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long a surface that can be seen goes without a frame before its redraw
+/// target is released. Longer than any pause between two things a person does
+/// in a row, since the frame after it is drawn whole.
+pub const REST_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Whether a surface can be seen on screen (RFC-0072 §3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SurfaceVisibility {

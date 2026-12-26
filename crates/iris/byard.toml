@@ -1,0 +1,209 @@
+[project]
+name = "iris"
+entry = "src/main.byd"
+edition = "2027"
+# assets/brand/iris-icon.svg at 1024 px.
+icon = "assets/icon.png"
+
+[bundle]
+name = "Iris"
+id = "dev.byard.iris"
+version = "0.2.0"
+categories = ["Development"]
+summary = "Byard's design and inspection tool"
+license = "MIT OR Apache-2.0"
+
+# The canvas undoes on `mod+z`, and a field being typed in keeps it, which is
+# what is wanted.
+[lints]
+shadowed-shortcut = "allow"
+
+# The identity's two faces (docs/design/identity.md): Mona Sans for the whole
+# interface, Geist Mono for code and nothing else.
+[assets.fonts]
+sans = "assets/fonts/MonaSans-Variable.ttf"
+mono = "assets/fonts/GeistMono-Variable.ttf"
+
+# Three rules keep it easy on the eyes for hours (docs/design/reference/iris):
+# the work sits on one flat sheet that is neither black nor white, what is
+# round it is darker (or greyer) and says little, and nothing is lit or moves
+# but what is chosen and what works.
+[theme]
+name = "iris"
+scheme = "dark"
+transition = 200
+
+[theme.color.dark]
+# The window, the sheet the work is on, and what stands on each.
+ground = "#11151B"
+sheet = "#191E26"
+surface_2 = "#222933"
+surface_3 = "#2E3642"
+line = "#272E38"
+line_strong = "#707C8C"
+# What a hand is over, drawn with an alpha so it works on either.
+over = "#9FB4D0"
+ink = "#E3E8EF"
+read = "#C6CEDA"
+ink_2 = "#A3ADBB"
+ink_3 = "#8590A0"
+# Azure is for what is chosen, what has the focus, links and Run. `link` is
+# the one that is read, `tone` a row chosen on the ground and `tone_in` one on
+# the sheet.
+azure = "#2E9BFF"
+link = "#6CB8FF"
+on_azure = "#FFFFFF"
+tone = "#162C42"
+tone_in = "#1D334B"
+lit = "#1F4061"
+lit_over = "#204870"
+good = "#58CF8C"
+care = "#EAB968"
+bad = "#F08D82"
+# The bars of a chart, and the grid round a preview.
+bar = "#4A5563"
+shade = "#000000"
+# Code: five colours of one lightness and little of each, so no word shouts.
+syn_key = "#B8A6E6"
+syn_name = "#92BFE8"
+syn_string = "#93C7A3"
+syn_number = "#D6B684"
+syn_prop = "#A7B4C6"
+syn_dim = "#7D8898"
+gutter = "#6E7987"
+selection = "#1F4467"
+found = "#474035"
+found_now = "#68593F"
+# What the five lights are when a hand is near.
+light_1 = "#2E9BFF"
+light_2 = "#1BE67E"
+light_3 = "#FFC02E"
+light_4 = "#FF5169"
+light_5 = "#A45CFF"
+# The names Byard's own controls read.
+primary = "#2E9BFF"
+on_primary = "#FFFFFF"
+background = "#11151B"
+on_background = "#E3E8EF"
+surface = "#191E26"
+on_surface = "#E3E8EF"
+on_surface_variant = "#A3ADBB"
+surface_container = "#222933"
+surface_container_high = "#2E3642"
+surface_container_highest = "#2E3642"
+outline = "#707C8C"
+outline_variant = "#272E38"
+error = "#F08D82"
+on_error = "#191E26"
+
+[theme.color.light]
+ground = "#E6E9EE"
+sheet = "#F6F7F8"
+surface_2 = "#ECEEF1"
+surface_3 = "#DDE1E7"
+line = "#DDE1E6"
+line_strong = "#7B8592"
+over = "#5F6E7F"
+ink = "#0E1217"
+read = "#2A323D"
+ink_2 = "#454E5A"
+ink_3 = "#5A636F"
+azure = "#0A7BF0"
+link = "#0B5CC4"
+on_azure = "#FFFFFF"
+tone = "#CCDCEE"
+tone_in = "#D7E7F7"
+lit = "#BDD9F6"
+lit_over = "#AFD2F6"
+good = "#0B6E42"
+care = "#855000"
+bad = "#B32A1B"
+bar = "#B4BDC8"
+shade = "#0E1217"
+syn_key = "#6A4BB8"
+syn_name = "#1F5FA8"
+syn_string = "#2F6B45"
+syn_number = "#85591A"
+syn_prop = "#4C5A6B"
+syn_dim = "#67707C"
+gutter = "#7A828D"
+selection = "#BFDCF8"
+found = "#F3E3BE"
+found_now = "#F0CE84"
+light_1 = "#0A84FF"
+light_2 = "#00C868"
+light_3 = "#FFB020"
+light_4 = "#FF3B58"
+light_5 = "#8B45FF"
+primary = "#0A7BF0"
+on_primary = "#FFFFFF"
+background = "#E6E9EE"
+on_background = "#0E1217"
+surface = "#F6F7F8"
+on_surface = "#0E1217"
+on_surface_variant = "#454E5A"
+surface_container = "#ECEEF1"
+surface_container_high = "#DDE1E7"
+surface_container_highest = "#DDE1E7"
+outline = "#7B8592"
+outline_variant = "#DDE1E6"
+error = "#B32A1B"
+on_error = "#FFFFFF"
+
+# Tracking is in pixels: only the large sizes close up. `code` is the only
+# style of the mono face.
+[theme.typography]
+ui = { size = 14, line_height = 20, family = "sans" }
+ui_strong = { size = 14, line_height = 20, family = "sans", weight = "medium" }
+heading = { size = 14, line_height = 20, family = "sans", weight = "semibold" }
+note = { size = 13, line_height = 18, family = "sans" }
+note_strong = { size = 13, line_height = 18, family = "sans", weight = "medium" }
+label = { size = 11, line_height = 14, family = "sans", weight = "medium" }
+lead = { size = 15, line_height = 22, family = "sans" }
+lead_strong = { size = 15, line_height = 20, family = "sans", weight = "semibold" }
+name = { size = 16, line_height = 22, family = "sans", weight = "semibold" }
+ask = { size = 16, line_height = 22, family = "sans" }
+title = { size = 20, line_height = 28, family = "sans", weight = "semibold" }
+figure = { size = 24, line_height = 30, family = "sans", weight = "semibold", tracking = -0.36 }
+display = { size = 34, line_height = 40, family = "sans", weight = "semibold", tracking = -0.85 }
+code = { size = 14, family = "mono" }
+code_small = { size = 13, line_height = 20, family = "mono" }
+
+# Springs for what moves, a duration for what only fades: `press` is colour and
+# light, which never overshoot, `settle` a body that travels and `form` one
+# that changes shape.
+[theme.motion]
+press = { stiffness = 1600, damping_ratio = 1.0 }
+settle = { stiffness = 260, damping_ratio = 0.78 }
+form = { stiffness = 453, damping_ratio = 0.63 }
+quick = 160
+
+# The canvas's preview, drawn by the Rust half (crates/iris/src/canvas/view.rs).
+[native_views.PreviewCanvas]
+cell = "str"
+zoom = "float"
+live = "bool"
+focusable = "bool"
+
+# A plugin's panel, a program of its own (crates/iris/src/plugins/view.rs).
+[native_views.PluginPanel]
+panel = "str"
+root = "str"
+file = "str"
+line = "int"
+column = "int"
+dark = "bool"
+light_look = "str"
+dark_look = "str"
+worn = "int"
+focused = "bool"
+focusable = "bool"
+
+# Iris's eye, which closes and goes through Byard's forms while it works, drawn
+# by a shader of Iris's own
+# (crates/iris/src/aurora.rs).
+[native_views.Aurora]
+working = "bool"
+rest = "float"
+dark = "bool"
+calm = "bool"

@@ -1,0 +1,445 @@
+{
+  "format": [1, 0],
+  "name": "Designer",
+  "version": 1,
+  "digest": "2f3941723d7c8ef6b223a23f673438a6",
+  "needs": [],
+  "types": {
+    "Failure": {
+      "error": {
+        "not_found": { "says": "Str" },
+        "not_text": { "says": "Str" },
+        "io": { "says": "Str" },
+        "changed": { "says": "Str" },
+        "check": { "says": "Str" },
+        "run": { "says": "Str" },
+        "stop": { "says": "Str" },
+        "inspect": { "says": "Str" },
+        "editor": { "says": "Str" },
+        "open": { "says": "Str" },
+        "canvas": { "says": "Str" },
+        "edit": { "says": "Str" },
+        "untrusted": { "says": "Str" },
+        "cargo": { "says": "Str" }
+      }
+    },
+    "CanvasState": {
+      "record": {
+        "version": "Int",
+        "root": "Str",
+        "file": "Str",
+        "problem": "Str",
+        "problemLine": "Int",
+        "cells": "List<CellState>",
+        "pinned": "List<Str>",
+        "matrix": "Str"
+      }
+    },
+    "CellState": {
+      "record": {
+        "id": "Str",
+        "address": "Str",
+        "view": "Str",
+        "name": "Str",
+        "file": "Str",
+        "group": "Str",
+        "label": "Str",
+        "width": "Int",
+        "height": "Int",
+        "dark": "Bool",
+        "madeUp": "Bool",
+        "madeUpSource": "Str",
+        "fault": "Str",
+        "stopped": "Str",
+        "notRun": "List<Str>",
+        "frames": "Int",
+        "overflows": "List<Overflow>"
+      }
+    },
+    "Overflow": {
+      "record": {
+        "x": "Float",
+        "y": "Float",
+        "w": "Float",
+        "h": "Float",
+        "what": "Str",
+        "note": "Str"
+      }
+    },
+    "InspectorState": {
+      "record": {
+        "version": "Int",
+        "selected": "Bool",
+        "byEditor": "Bool",
+        "cell": "Str",
+        "count": "Int",
+        "kind": "Str",
+        "view": "Str",
+        "file": "Str",
+        "line": "Int",
+        "column": "Int",
+        "locked": "Str",
+        "x": "Float",
+        "y": "Float",
+        "w": "Float",
+        "h": "Float",
+        "others": "List<Area>",
+        "hover": "List<Area>",
+        "parent": "Bool",
+        "handles": "List<Handle>",
+        "groups": "List<PropGroup>",
+        "dragging": "Str",
+        "dragValue": "Int",
+        "snap": "Bool",
+        "canUndo": "Bool",
+        "canRedo": "Bool",
+        "placing": "Str",
+        "aimCell": "Str",
+        "insertion": "List<Area>",
+        "into": "List<Area>",
+        "refused": "Str",
+        "key": "Str",
+        "first": "Bool",
+        "enter": "Str",
+        "enterFile": "Str",
+        "entered": "Int",
+        "branchCell": "Str",
+        "whens": "List<Branches>"
+      }
+    },
+    "Area": { "record": { "x": "Float", "y": "Float", "w": "Float", "h": "Float" } },
+    "Handle": {
+      "record": {
+        "name": "Str",
+        "value": "Int",
+        "x": "Float",
+        "y": "Float",
+        "axis": "Str",
+        "sign": "Float"
+      }
+    },
+    "PropGroup": { "record": { "title": "Str", "props": "List<PropRow>" } },
+    "PropRow": {
+      "record": {
+        "name": "Str",
+        "kind": "Str",
+        "form": "Str",
+        "text": "Str",
+        "value": "Str",
+        "number": "Float",
+        "on": "Bool",
+        "options": "List<Str>",
+        "scrub": "Bool",
+        "parts": "List<Part>",
+        "swatch": "Int",
+        "line": "Int",
+        "column": "Int"
+      }
+    },
+    "Part": { "record": { "name": "Str", "value": "Float" } },
+    "Branches": {
+      "record": {
+        "id": "Str",
+        "file": "Str",
+        "at": "Int",
+        "line": "Int",
+        "label": "Str",
+        "thenDrawn": "Bool",
+        "hasElse": "Bool",
+        "forced": "Str",
+        "area": "List<Area>"
+      }
+    },
+    "PaletteItem": {
+      "record": { "name": "Str", "group": "Str", "source": "Str", "needs": "Str" }
+    },
+    "Place": { "record": { "file": "Str", "line": "Int", "column": "Int" } },
+    "CodeLine": {
+      "record": {
+        "view": "Str",
+        "kind": "Str",
+        "text": "Str",
+        "line": "Int",
+        "column": "Int"
+      }
+    }
+  },
+  "methods": {
+    "show": {
+      "doc": "Shows the previews of `file` of the project at `root`, each in the sizes `sizes` names (`own,wide`) and the schemes `schemes` names (`own`, `light`, `dark` or `both`), with the preview `matrix` (an address, or the empty text) in every variant, and the previews `pinned` whatever file is in focus.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "file", "type": "Str" },
+        { "name": "sizes", "type": "Str" },
+        { "name": "schemes", "type": "Str" },
+        { "name": "matrix", "type": "Str" },
+        { "name": "pinned", "type": "List<Str>" }
+      ],
+      "ok": null,
+      "err": "Failure"
+    },
+    "canvas": {
+      "doc": "The canvas, now and each time it changes.",
+      "params": [],
+      "each": "CanvasState"
+    },
+    "restart": {
+      "doc": "Starts the stopped preview `cell` again.",
+      "params": [{ "name": "cell", "type": "Str" }],
+      "ok": null,
+      "err": "Failure"
+    },
+    "writePreview": {
+      "doc": "Writes the made-up preview of `view` in `file` of the project at `root` into the file, after the view, as a `preview` block.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "file", "type": "Str" },
+        { "name": "view", "type": "Str" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "inspector": {
+      "doc": "The selected element, now and each time it changes: where it is drawn, its handles, and its attributes for the panel.",
+      "params": [],
+      "each": "InspectorState"
+    },
+    "setValue": {
+      "doc": "Sets the selected element's `name` to what was typed for it: a number, a text, a colour (`#1E8E3E`, `0x1E8E3E`) or a theme token, as its kind reads it.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "name", "type": "Str" },
+        { "name": "typed", "type": "Str" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "setBool": {
+      "doc": "Sets the selected element's `name` to `true` or `false`.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "name", "type": "Str" },
+        { "name": "value", "type": "Bool" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "setCase": {
+      "doc": "Sets the selected element's `name` to the case `value`.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "name", "type": "Str" },
+        { "name": "value", "type": "Str" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "setToken": {
+      "doc": "Sets the selected element's `name` to the theme's token `value`.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "name", "type": "Str" },
+        { "name": "value", "type": "Str" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "setPart": {
+      "doc": "Sets the part `part` of the selected element's tuple `name`.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "name", "type": "Str" },
+        { "name": "part", "type": "Str" },
+        { "name": "value", "type": "Float" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "split": {
+      "doc": "Writes the selected element's `name` as a tuple of its sides.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "name", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "dragHandle": {
+      "doc": "Moves the handle `name` to `delta` preview pixels from where the drag `gesture` began; answers the value it snapped to. Each drag names its gesture (a number that counts up), since its calls may arrive out of order.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "name", "type": "Str" },
+        { "name": "delta", "type": "Float" },
+        { "name": "gesture", "type": "Int" }
+      ],
+      "ok": "Int",
+      "err": "Failure"
+    },
+    "releaseHandle": {
+      "doc": "Lets the handle `name` go at `delta` from where the drag `gesture` began, writing its value.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "name", "type": "Str" },
+        { "name": "delta", "type": "Float" },
+        { "name": "gesture", "type": "Int" }
+      ],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "cancelHandle": {
+      "doc": "Drops the dragged handle without writing.",
+      "params": [],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "setSnap": {
+      "doc": "Turns the handles' snapping on or off.",
+      "params": [{ "name": "on", "type": "Bool" }],
+      "ok": null,
+      "err": "Failure"
+    },
+    "selectParent": {
+      "doc": "Selects the element that encloses the selected one.",
+      "params": [],
+      "ok": null,
+      "err": "Failure"
+    },
+    "clearSelection": {
+      "doc": "Selects nothing.",
+      "params": [],
+      "ok": null,
+      "err": "Failure"
+    },
+    "undo": {
+      "doc": "Undoes the last edit: the canvas's, in whatever file it was made, or what was typed in the file shown. With none, nothing happens.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "redo": {
+      "doc": "Makes the last undone edit again. With none, nothing happens.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "palette": {
+      "doc": "What the palette lists: the intrinsics, the project's views and its packages', each with what a drop writes or why it cannot be dropped.",
+      "params": [],
+      "ok": "List<PaletteItem>",
+      "err": "Failure"
+    },
+    "pick": {
+      "doc": "Picks the palette's entry `name`, which writes `source`: the next click on a preview writes it there. The empty name puts it down.",
+      "params": [{ "name": "name", "type": "Str" }, { "name": "source", "type": "Str" }],
+      "ok": null,
+      "err": "Failure"
+    },
+    "wrap": {
+      "doc": "Wraps the selected siblings in a `Row`, a `Column` or a `Box`.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "wrapper", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "unwrap": {
+      "doc": "Replaces the selected container with its children.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "delete": {
+      "doc": "Deletes the selected elements.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "duplicate": {
+      "doc": "Writes a copy of the selected element after it.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "copy": {
+      "doc": "Puts the selected elements on the clipboard as byld, formatted, and answers the text.",
+      "params": [],
+      "ok": "Str",
+      "err": "Failure"
+    },
+    "paste": {
+      "doc": "Writes the byld on the clipboard after the selected element.",
+      "params": [{ "name": "root", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "extract": {
+      "doc": "Makes a view `name` of the selected elements, called where they were.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "name", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "selectFirst": {
+      "doc": "Selects, in place of the selected item of a `for`, the same element in its first item.",
+      "params": [],
+      "ok": null,
+      "err": "Failure"
+    },
+    "enterSelection": {
+      "doc": "Enters the view the selection is drawn in, as a double click on it does.",
+      "params": [],
+      "ok": null,
+      "err": "Failure"
+    },
+    "selectElement": {
+      "doc": "Selects the element `key` (as the panel gave it) in `cell`: the selection a breadcrumb goes back to.",
+      "params": [{ "name": "cell", "type": "Str" }, { "name": "key", "type": "Str" }],
+      "ok": null,
+      "err": "Failure"
+    },
+    "selectWritten": {
+      "doc": "Selects the element written first on `line` of `file`, in the preview selected now if it draws it, else in the first that does: what a row of the tree does. The caret stays where the row put it.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "file", "type": "Str" },
+        { "name": "line", "type": "Int" }
+      ],
+      "ok": null,
+      "err": "Failure"
+    },
+    "forceBranch": {
+      "doc": "Draws the `when` `id` (as the panel lists it) of `cell` with its `then` or `else` branch, or as its condition reads for the empty text. The file does not change.",
+      "params": [
+        { "name": "cell", "type": "Str" },
+        { "name": "id", "type": "Str" },
+        { "name": "take", "type": "Str" }
+      ],
+      "ok": null,
+      "err": "Failure"
+    },
+    "addHandler": {
+      "doc": "Writes an empty handler for the event `name` of the selected element, and answers where, for the editor to open there.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "name", "type": "Str" }],
+      "ok": "Place",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "code": {
+      "doc": "The members of `file` with no visual form, for the code strip.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "file", "type": "Str" }],
+      "ok": "List<CodeLine>",
+      "err": "Failure"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 //! Frames drawn into native views' persistent textures (RFC-0077 §7).
 //!
-//! A view that shows another program's picture, as Glowjar's preview canvas
+//! A view that shows another program's picture, as Iris's preview canvas
 //! shows a preview of a view, hands the engine that program's
 //! [`RenderFrame`] with [`RenderCtx::draw_frame`](crate::render::RenderCtx::draw_frame).
 //! The encoder draws it here, before the window's own frame: each texture
@@ -87,9 +87,9 @@ impl EncoderSubsystem {
         // A frame's pixels are sRGB bytes in a `Unorm` target (RFC-0060). The
         // texture keeps the same bytes under the format's sRGB twin, so
         // sampling decodes them, and the window's shader encodes them once.
-        let kept = self.surface_format.add_srgb_suffix();
+        let kept = self.kit.format.add_srgb_suffix();
         let Some(format) = TextureFormat::from_wgpu(kept) else {
-            refused_format(self.surface_format);
+            refused_format(self.kit.format);
             return Ok(());
         };
         let outer = self.current_target();
@@ -137,7 +137,7 @@ impl EncoderSubsystem {
         }
         self.persistent_textures.keep(
             &self.device,
-            &self.texture_bind_group_layout,
+            &self.kit.texture,
             &self.image_sampler,
             id,
             TextureDesc::new(physical, format),

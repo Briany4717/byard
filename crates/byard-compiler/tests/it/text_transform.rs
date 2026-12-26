@@ -107,3 +107,40 @@ fn a_clip_inside_a_rotated_card_is_cut_upright() {
         );
     }
 }
+
+/// An icon goes where its ancestors' transform puts it, scaled with them, as
+/// a picture does. It used to stay where layout had put it.
+#[test]
+fn an_icon_follows_its_ancestors_transform() {
+    let icon = |attrs: &str| {
+        let frame = frame_of(&format!(
+            "View Main() {{ Column {{ Box #[width: 40, height: 40, origin: top_left{attrs}] {{
+                VectorIcon(\"x.svg\") #[size: 16]
+            }} }} }}"
+        ));
+        frame.vector_instances()[0].screen_rect
+    };
+    assert_eq!(icon(""), [0.0, 0.0, 16.0, 16.0]);
+    assert_eq!(icon(", translate: (30, 12)"), [30.0, 12.0, 16.0, 16.0]);
+    assert_eq!(icon(", scale: 2"), [0.0, 0.0, 32.0, 32.0]);
+}
+
+/// The menu under a button is moved there after it is laid out.
+#[test]
+fn an_icon_goes_with_its_menu_to_the_anchor() {
+    let frame = frame_of(
+        "View Main() { Column #[p: 50] {
+            Box #[width: 80, height: 30] as here {}
+            Overlay #[modal: false] { Column #[anchor_to: here, anchor_edge: below, anchor_align: start] {
+                Box #[width: 60, height: 20, bg: 0xFF0000] {}
+                VectorIcon(\"x.svg\") #[size: 16]
+            } }
+        } }",
+    );
+    let [x, y, ..] = frame.vector_instances()[0].screen_rect;
+    assert_eq!(
+        [x, y],
+        [50.0, 100.0],
+        "under the red box, itself under the button"
+    );
+}

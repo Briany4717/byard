@@ -21,16 +21,16 @@ class ByldLspServerSupportProvider : LspServerSupportProvider {
 
 /** The language server's methods the plugin calls beyond the standard ones. */
 interface ByldLanguageServer : LanguageServer {
-    /** Where the cursor is, for Glowjar (RFC-0077 §8). */
+    /** Where the cursor is, for Iris (RFC-0077 §8). */
     @JsonNotification("byld/cursor")
     fun cursor(params: CursorParams)
 }
 
-/** The client side: the notification the server sends for Glowjar's selection. */
+/** The client side: the notification the server sends for Iris's selection. */
 class ByldClient(private val project: Project, handler: LspServerNotificationsHandler) : Lsp4jClient(handler) {
     @JsonNotification("byld/reveal")
     fun reveal(params: RevealParams) {
-        Glowjar.reveal(project, params)
+        Iris.reveal(project, params)
     }
 }
 
@@ -54,10 +54,10 @@ class ByldLspServerDescriptor(project: Project) : ProjectWideLspServerDescriptor
         return GeneralCommandLine(configured.ifBlank { "byld-lsp" })
     }
 
-    /** Glowjar's path, and that this plugin sends the cursor and takes reveals. */
+    /** Iris's path, and that this plugin sends the cursor and takes reveals. */
     override fun createInitializationOptions(): Any = mapOf(
-        "glowjar" to mapOf(
-            "path" to (Executables.find("glowjar", ByldSettings.get().state.glowjarPath)?.absolutePath ?: ""),
+        "iris" to mapOf(
+            "path" to (Executables.find("iris", ByldSettings.get().state.irisPath)?.absolutePath ?: ""),
             "cursor" to true,
             "reveal" to true,
         ),

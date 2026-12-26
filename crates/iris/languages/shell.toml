@@ -1,0 +1,26 @@
+name = "Shell"
+extensions = ["sh", "bash", "zsh", "fish", "command"]
+files = [".bashrc", ".zshrc", ".profile", ".bash_profile", ".zshenv", "PKGBUILD"]
+long_strings = ['"', "'"]
+keywords = """
+case do done elif else end esac export fi for function if in local readonly return set
+shift source then trap unset until while
+"""
+values = "true false"
+
+# A `#` in the middle of a word is no comment.
+[[patterns]]
+color = "comment"
+like = '(?:^|\s)(#.*)$'
+
+[[patterns]]
+color = "variable"
+like = '\$(?:\{[^}]*\}|[\w@*#?$!-])\w*'
+
+[[patterns]]
+color = "function"
+like = '^\s*([\w-]+)\s*\(\)'
+
+[[patterns]]
+color = "property"
+like = '\s(--?[A-Za-z][\w-]*)'

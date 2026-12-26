@@ -41,7 +41,7 @@ pub(super) enum Stacked {
     /// A direct child of a `ScrollView` that scrolls down.
     Scrolled,
 }
-use crate::parser::ast::{Attr, AttrKind, Member};
+use crate::parser::ast::{Attr, AttrKind, Expr, Member, StrPart};
 use crate::symbol::Symbol;
 
 /// Whether an element is written with a height, or a size to start from, which a
@@ -133,7 +133,7 @@ pub(super) struct WhenPool {
     /// User-view names in scope at lower time.
     pub(super) known_views: Rc<[String]>,
     /// Instance env captured at lower time (RFC-0019), restored when lowering.
-    pub(super) env_snapshot: Vec<(Symbol, super::env::Value)>,
+    pub(super) env_snapshot: Option<super::env::Captured>,
     /// The view instance the `when` was written in, so a branch lowered later
     /// belongs to it and not to whatever was being lowered by then.
     pub(super) inst: u32,
@@ -190,7 +190,7 @@ pub(super) struct ForPool {
     pub(super) known_views: Rc<[String]>,
     /// The instance env captured at lower time (RFC-0019), restored when lowering
     /// a new body so it resolves against the scope the `for` was written in.
-    pub(super) env_snapshot: Vec<(Symbol, super::env::Value)>,
+    pub(super) env_snapshot: Option<super::env::Captured>,
     /// The view instance the `for` was written in (see `WhenPool::inst`).
     pub(super) inst: u32,
     /// The slots of the view instance the `for` was written in (see
@@ -863,8 +863,8 @@ impl Interpreter {
     /// (RFC-0061): its `let`s are defined first, in the body's own scope, so
     /// the elements read them; then the body is lowered as a scope of its own,
     /// with its `as` names declared
-    /// before any element reads them (RFC-0062; a `when` branch reuses the
-    /// ones its enclosing scope declared for it). A view body defines its `let`s
+    /// before any element reads them (RFC-0062; a `when` branch and a slot's
+    /// block reuse the ones their enclosing scope declared for them). A view body defines its `let`s
     /// when the view is instantiated, which is why this is not in
     /// [`lower_members`](Self::lower_members).
     pub(super) fn lower_body_members(
@@ -878,7 +878,7 @@ impl Interpreter {
                 self.eval_member(m);
             }
         }
-        self.declare_state_names(members, reuse_names);
+        self.declare_state_names(members, reuse_names, None);
         self.lower_members(members, known_views)
     }
 
@@ -901,9 +901,7 @@ impl Interpreter {
         let known = self.when_pools[pool].known_views.clone();
         let env_snap = &self.when_pools[pool].env_snapshot;
         let env_base = self.env.len();
-        for (k, v) in env_snap {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snap.as_ref());
         let known_refs: Vec<&str> = known.iter().map(String::as_str).collect();
         // A branch lowered here is lowered *away from where it was written*:
         // the scope it belongs to exists only as the snapshot just pushed, and
@@ -914,7 +912,7 @@ impl Interpreter {
         // has one.
         // A `let` in the branch has to be captured by the elements that read
         // it (RFC-0061), which they only do while the scope counts as restored.
-        let restored = !env_snap.is_empty() || has_lets(&ast);
+        let restored = env_snap.is_some() || has_lets(&ast);
         self.restored_depth += u32::from(restored);
         let enclosing = std::mem::replace(&mut self.cur_inst, self.when_pools[pool].inst);
         let slots = self.when_pools[pool].slots.clone();
@@ -966,9 +964,7 @@ impl Interpreter {
         let body_ast = self.for_pools[pool].body.clone();
         let known = self.for_pools[pool].known_views.clone();
         let env_base = self.env.len();
-        for (k, v) in &self.for_pools[pool].env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(self.for_pools[pool].env_snapshot.as_ref());
         self.env.push(item_var, Value::Signal(slot));
         if let Some(index_var) = index_var {
             // A keyed row's position moves with the list, so it is a signal;
@@ -1232,7 +1228,7 @@ impl Interpreter {
                     ..
                 } => {
                     if name.as_str() == "ScrollView" {
-                        dirtied |= self.prepare_row_window(attrs, children, env_snapshot);
+                        dirtied |= self.prepare_row_window(attrs, children, env_snapshot.as_ref());
                     }
                     let moved = self.reconcile_structure(children, depth + 1);
                     // RFC-0068 §5: a window whose own structure moved has to be
@@ -1946,9 +1942,7 @@ impl Interpreter {
                 ..
             } => {
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(100.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(100.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
@@ -1969,9 +1963,7 @@ impl Interpreter {
                 // Sized from the scope it was instantiated in, like any other
                 // element (see the `Box` arm below).
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(0.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(0.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
@@ -1996,9 +1988,7 @@ impl Interpreter {
                 ..
             } => {
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 let known = byard_core::render::Measure {
                     width: self.eval_px_prop(attrs, "width"),
                     height: self.eval_px_prop(attrs, "height"),
@@ -2022,9 +2012,7 @@ impl Interpreter {
                 ..
             } => {
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 let w = self.eval_px_prop(attrs, "width");
                 let h = self.eval_px_prop(attrs, "height");
                 let id = self.build_view_leaf(attrs, w, h)?;
@@ -2040,9 +2028,7 @@ impl Interpreter {
                 ..
             } => {
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 let s = self.eval_px_prop(attrs, "size").unwrap_or(24.0);
                 let id = self.atlas.add_leaf(LeafSize::new(s, s))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
@@ -2061,9 +2047,7 @@ impl Interpreter {
                 // The scope the run was written in, so a `size:` that reads a
                 // view parameter measures with the instance's value.
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 let out = self.build_text_leaf(attrs, state_blocks, *content, flat_ids);
                 self.env.truncate(env_base);
                 // A run tagged `as name` is found by that name, as a box is.
@@ -2117,9 +2101,7 @@ impl Interpreter {
                 // silently falls back to its default (a `width`-less box fills
                 // its parent). Empty at the top level (no-op).
                 let env_base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 // A `?:` between keywords is read now that the scope is back.
                 let attrs = self.pick_keywords(attrs);
                 let attrs: &[Attr] = &attrs;
@@ -2668,7 +2650,13 @@ impl Interpreter {
             return None;
         };
         let parsed = super::intrinsics::parse_grid_template(&s);
-        if parsed.is_none() {
+        // A view is checked with no arguments, so a template put together from
+        // one has a hole in it then, or nothing.
+        let written = match value {
+            Expr::StrLit(parts, _) => parts.iter().all(|p| matches!(p, StrPart::Text(_))),
+            _ => !s.is_empty(),
+        };
+        if parsed.is_none() && (written || self.expanded_calls.is_none()) {
             self.errors.push(CompileError::InvalidGridTemplate {
                 span: attr.span,
                 template: s,

@@ -105,6 +105,11 @@ chip that is "at least 32 high" are one attribute each, and they hold when the c
 or the window changes, which a `width` does not. Like every layout attribute they take
 a value that may be computed but not animated.
 
+What is in a `Row` is never made narrower than its longest word, so a name or a path that
+is one long word pushes what comes after it out. `min_width: 0` on the element that takes
+the room left (`grow: 1, basis: 0, min_width: 0`) lets it be narrower, and a text in it with
+`max_lines: 1` ends in `…` there.
+
 ```byld,fragment
 Box #[bg: 0x2B2930, radius: 12, p: 16, max_width: 560, min_height: 48] {}
 ```
@@ -412,6 +417,9 @@ overlay is written in, so a view called a hundred times, a tooltip, anchors each
 its own element and needs no name of its own. A text, `anchor_to: "searchField"`, still
 works and is looked up in the whole window; it is a warning, which points at the name
 form. A name no element is tagged with is `UnknownStateTarget`.
+
+The name may be on a view of yours, `SaveButton() as save`, and is then that view's root. It may
+be inside a `when`, and `anchor_to: small ? few : more` picks between two of them.
 
 ### Where focus goes
 

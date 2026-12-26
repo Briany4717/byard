@@ -31,7 +31,7 @@ mod gesture_step;
 mod guide;
 mod icon_font_bundle;
 mod inspect;
-mod jar;
+mod iris;
 mod library_check;
 mod migration;
 mod motion_tokens_check;

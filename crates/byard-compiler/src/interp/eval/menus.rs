@@ -36,7 +36,7 @@ use super::animation::AnimSlot;
 use super::controller::EffectKind;
 use super::layout::{Pools, WhenPool};
 use super::{Interpreter, RenderNode};
-use crate::interp::env::{SignalId, Value};
+use crate::interp::env::{Captured, SignalId, Value};
 use crate::interp::theme::Role;
 use crate::parser::ast::{Attr, AttrKind, Expr, Member};
 use crate::symbol::Symbol;
@@ -194,15 +194,9 @@ impl Interpreter {
 
     /// Runs `f` with `snapshot` pushed onto the environment, as a view
     /// instance's own names, and pops it again.
-    fn in_menu_env<T>(
-        &mut self,
-        snapshot: &[(Symbol, Value)],
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> T {
+    fn in_menu_env<T>(&mut self, snapshot: Option<&Captured>, f: impl FnOnce(&mut Self) -> T) -> T {
         let base = self.env.len();
-        for (name, value) in snapshot {
-            self.env.push(name.clone(), value.clone());
-        }
+        self.env.restore(snapshot);
         let out = f(self);
         self.env.truncate(base);
         out
@@ -305,7 +299,7 @@ impl Interpreter {
             attrs,
             state_blocks: Vec::new(),
             content: self.bind_value(value),
-            env_snapshot: Vec::new(),
+            env_snapshot: None,
             inst: self.cur_inst,
             uid: None,
         }
@@ -403,7 +397,7 @@ impl Interpreter {
                 );
                 let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
                 self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
-                let env_snapshot = self.env.snapshot();
+                let env_snapshot = Some(self.env.snapshot());
                 let popup = self.menu_popup_ast(&anchor, members, Some(open_name), span);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
@@ -561,7 +555,7 @@ impl Interpreter {
                 self.env.push(y_name.clone(), Value::Signal(y));
                 let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
                 self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
-                let env_snapshot = self.env.snapshot();
+                let env_snapshot = Some(self.env.snapshot());
                 let popup = self.context_popup_ast(members, &x_name, &y_name, open_name, span);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
@@ -630,7 +624,7 @@ impl Interpreter {
             children,
             action: None,
             bound_sig: None,
-            env_snapshot: Vec::new(),
+            env_snapshot: None,
             measure: None,
             uid,
             inst,
@@ -865,7 +859,7 @@ impl Interpreter {
 
     /// The text of a menu's title or an item's label, in the environment it
     /// was written in.
-    fn menu_label(&mut self, attrs: &[Attr], env: &[(Symbol, Value)]) -> String {
+    fn menu_label(&mut self, attrs: &[Attr], env: Option<&Captured>) -> String {
         self.in_menu_env(env, |it| it.eval_str_prop(attrs, LABEL))
             .unwrap_or_default()
     }
@@ -891,9 +885,11 @@ impl Interpreter {
         if name.as_str() != MENU {
             return None;
         }
-        let title = self.menu_label(attrs, env_snapshot);
+        let title = self.menu_label(attrs, env_snapshot.as_ref());
         let enabled = self
-            .in_menu_env(env_snapshot, |it| it.eval_bool_prop(attrs, "enabled"))
+            .in_menu_env(env_snapshot.as_ref(), |it| {
+                it.eval_bool_prop(attrs, "enabled")
+            })
             .unwrap_or(true);
         Some(MenuDesc {
             id: MenuId(*uid),
@@ -926,21 +922,28 @@ impl Interpreter {
             };
             match name.as_str() {
                 MENU_ITEM => {
-                    let label = self.menu_label(attrs, env_snapshot);
+                    let label = self.menu_label(attrs, env_snapshot.as_ref());
                     let enabled = self
-                        .in_menu_env(env_snapshot, |it| it.eval_bool_prop(attrs, "enabled"))
+                        .in_menu_env(env_snapshot.as_ref(), |it| {
+                            it.eval_bool_prop(attrs, "enabled")
+                        })
                         .unwrap_or(true);
                     let checked = attrs.iter().any(|a| a.name.as_str() == "checked").then(|| {
-                        self.in_menu_env(env_snapshot, |it| it.eval_bool_prop(attrs, "checked"))
-                            .unwrap_or(false)
+                        self.in_menu_env(env_snapshot.as_ref(), |it| {
+                            it.eval_bool_prop(attrs, "checked")
+                        })
+                        .unwrap_or(false)
                     });
                     let role = Self::enum_prop(attrs, "role")
                         .and_then(MenuRole::from_keyword)
                         .or_else(|| {
-                            self.in_menu_env(env_snapshot, |it| it.eval_str_prop(attrs, "role"))
-                                .and_then(|word| MenuRole::from_keyword(&word))
+                            self.in_menu_env(env_snapshot.as_ref(), |it| {
+                                it.eval_str_prop(attrs, "role")
+                            })
+                            .and_then(|word| MenuRole::from_keyword(&word))
                         });
-                    let icon = self.in_menu_env(env_snapshot, |it| it.eval_str_prop(attrs, "icon"));
+                    let icon = self
+                        .in_menu_env(env_snapshot.as_ref(), |it| it.eval_str_prop(attrs, "icon"));
                     let shortcut = self
                         .menus
                         .as_ref()
@@ -993,7 +996,7 @@ impl Interpreter {
         pools: Pools<'_>,
         slot: AnimSlot,
         attrs: &[Attr],
-        env: &[(Symbol, Value)],
+        env: Option<&Captured>,
     ) -> ContextMenuDesc {
         let enabled = self
             .in_menu_env(env, |it| it.eval_bool_prop(attrs, "enabled"))
@@ -1104,7 +1107,7 @@ impl Interpreter {
                             pools,
                             concrete.slot,
                             attrs,
-                            env_snapshot,
+                            env_snapshot.as_ref(),
                         );
                         contexts.push((*uid, parent, desc));
                     }

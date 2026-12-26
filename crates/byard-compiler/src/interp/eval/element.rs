@@ -14,7 +14,7 @@ use super::layout::{ForPool, WhenPool};
 use super::states::attrs_with_states;
 use super::{Interpreter, RenderNode, controller, members_span};
 use crate::diagnostics::{CompileError, Span};
-use crate::interp::env::Value;
+use crate::interp::env::{Captured, Value};
 use crate::interp::intrinsics::validate_element_in;
 use crate::parser::ast::{Attr, ElementNode, Expr, LifecycleKind, Member, RemoteState, StateBlock};
 use crate::symbol::Symbol;
@@ -36,7 +36,7 @@ impl Interpreter {
         &self,
         attrs: &[crate::parser::ast::Attr],
         state_blocks: &[crate::parser::ast::StateBlock],
-    ) -> Vec<(Symbol, Value)> {
+    ) -> Option<Captured> {
         if state_blocks.is_empty()
             && attrs.iter().all(|attr| {
                 matches!(
@@ -47,7 +47,7 @@ impl Interpreter {
                 )
             })
         {
-            Vec::new()
+            None
         } else {
             self.capture_env_snapshot()
         }
@@ -187,16 +187,11 @@ impl Interpreter {
         // RFC-0062: an element tagged `as name` has the identity its scope
         // declared for the name before lowering began, so that a state block
         // written before the element can name it too.
-        let declared = el.anchor_name.as_ref().and_then(|name| {
-            match self
-                .env
-                .lookup(&Symbol::intern(&format!("@{}", name.as_str())))
-            {
-                Some(Value::Int(uid)) => u32::try_from(*uid).ok(),
-                _ => None,
-            }
-        });
-        let uid = declared.unwrap_or_else(|| self.fresh_elem_uid());
+        let uid = el
+            .anchor_name
+            .as_ref()
+            .and_then(|name| self.declared_uid(name))
+            .unwrap_or_else(|| self.fresh_elem_uid());
         // RFC-0077 §2: where it is written and what it is, for a tool.
         self.inspect_note(uid, &el.name, el.span);
         let el_children: &[Member] = &el_children;
@@ -223,7 +218,7 @@ impl Interpreter {
                             attrs: label_attrs,
                             state_blocks: label_states,
                             content,
-                            env_snapshot: Vec::new(),
+                            env_snapshot: None,
                             inst: self.cur_inst,
                             uid: label_uid,
                         }],
@@ -788,23 +783,24 @@ impl Interpreter {
                     (Ok(lowered), Ok(chord)) => {
                         // `enabled:` is reactive: a memo, read when the chord
                         // is pressed, so a change is seen on the next press.
-                        let enabled =
-                            attrs
-                                .iter()
-                                .find_map(|attr| match (&attr.kind, attr.name.as_str()) {
-                                    (crate::parser::ast::AttrKind::Prop { value }, "enabled") => {
-                                        Some(value)
-                                    }
-                                    _ => None,
-                                });
-                        let enabled = enabled.map(|value| {
+                        // So is `keys:`.
+                        let [enabled, keys] = ["enabled", "keys"].map(|name| {
+                            let value = attrs.iter().find_map(|attr| match &attr.kind {
+                                crate::parser::ast::AttrKind::Prop { value }
+                                    if attr.name.as_str() == name =>
+                                {
+                                    Some(value)
+                                }
+                                _ => None,
+                            })?;
                             let compute = self.lower_expr(value, None);
-                            self.ctx.open_memo(compute)
+                            Some(self.ctx.open_memo(compute))
                         });
                         let repeat = self.eval_bool_prop(attrs, "repeat").unwrap_or(false);
                         let index = self.register_effect(
                             controller::EffectKind::Shortcut {
                                 chord,
+                                keys,
                                 enabled,
                                 repeat,
                             },

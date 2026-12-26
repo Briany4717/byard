@@ -149,6 +149,9 @@ export async function launch(flags = []) {
       await page.send("Page.addScriptToEvaluateOnNewDocument", { source: COUNTERS });
       const gpu = webgpu ? ANY_WEBGPU : NO_WEBGPU;
       await page.send("Page.addScriptToEvaluateOnNewDocument", { source: gpu });
+      if (options.first) {
+        await page.send("Page.addScriptToEvaluateOnNewDocument", { source: options.first });
+      }
       await page.send("Page.navigate", { url });
       return page;
     },

@@ -1934,9 +1934,9 @@ error[ShapeOutsideCanvas]: shape command `arc` is only valid inside a `Canvas` b
 
 ## ShortcutShadowedByTextEditing
 
-*A warning*: the program still runs, the shortcut just never fires while a text field has focus.
+*A warning* (lint `shadowed-shortcut`, set in `[lints]` of `byard.toml`): the program still runs, the shortcut just never fires while a text field has focus.
 
-A `shortcut` uses a chord a focused `TextField` keeps for editing (`mod+a`, `mod+c`, the arrows, and the rest of its key table), so the field takes the key first.
+A `shortcut` uses a chord a focused `TextField` keeps for editing (`mod+a`, `mod+c`, the arrows, and the rest of its key table), so the field takes the key first. When that is what you want, as for an undo of the program's own that leaves a field's alone, switch the lint off.
 
 ```byld,fails
 View Main() {

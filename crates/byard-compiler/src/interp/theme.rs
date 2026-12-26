@@ -154,6 +154,27 @@ pub fn to_camel(snake: &str) -> String {
     out
 }
 
+/// Reads a colour written as `#RRGGBB` or `#RGB`, the `#` optional, as
+/// `0xRRGGBB`.
+#[must_use]
+pub fn parse_hex(text: &str) -> Option<i64> {
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rgb = i64::from_str_radix(digits, 16).ok()?;
+    match digits.len() {
+        6 => Some(rgb),
+        // Each digit counts twice.
+        3 => Some(
+            [8, 4, 0]
+                .iter()
+                .fold(0, |all, shift| (all << 8) | (((rgb >> shift) & 0xF) * 0x11)),
+        ),
+        _ => None,
+    }
+}
+
 /// The Material 3 typography scale: `camelCase` token → (size, weight, tracking).
 /// Line height is derived (`plain`) unless a manifest overrides the whole token.
 /// Used both for `byard-base` typography and as the fallback for a bare
@@ -497,6 +518,9 @@ pub struct Theme {
     pub name: String,
     /// `scheme name → (camelCase token → 0xRRGGBB)`.
     schemes: Arc<BTreeMap<String, BTreeMap<String, i64>>>,
+    /// The colours the running program put over those of `schemes`, in the
+    /// same form (RFC-0086). Nothing a manifest declares.
+    over: Arc<BTreeMap<String, BTreeMap<String, i64>>>,
     /// `camelCase token → typography`.
     typography: Arc<BTreeMap<String, TypoToken>>,
     /// `camelCase token → corner radii`.
@@ -546,7 +570,7 @@ pub struct Theme {
 // a manifest to read one from.
 crate::wire::wire_struct! {
     Theme {
-        name, schemes, typography, shapes, motion, fonts, breakpoints, active_dark,
+        name, schemes, over, typography, shapes, motion, fonts, breakpoints, active_dark,
         follows_system, font_size, button_padding, button_min_size, transition_ms, unapplied,
         extended,
     }
@@ -663,6 +687,7 @@ impl Theme {
         Self {
             name: "byard-base".to_string(),
             schemes: Arc::new(schemes),
+            over: Arc::default(),
             typography: Arc::new(typography),
             shapes: Arc::new(shapes),
             motion: Arc::new(motion),
@@ -714,9 +739,16 @@ impl Theme {
 
     /// Resolves a `camelCase` color token in the given scheme, falling back to
     /// the light scheme, then to `byard-base`. Returns `None` for an unknown
-    /// token.
+    /// token. What the program put over the token comes first.
     #[must_use]
     pub fn color(&self, token: &str, dark: bool) -> Option<i64> {
+        let scheme = if dark { SCHEME_DARK } else { SCHEME_LIGHT };
+        let over = self.over.get(scheme).and_then(|m| m.get(token));
+        over.copied().or_else(|| self.own_color(token, dark))
+    }
+
+    /// [`color`](Self::color) as the theme declares it.
+    pub(crate) fn own_color(&self, token: &str, dark: bool) -> Option<i64> {
         let scheme = self.scheme_name(dark);
         self.schemes
             .get(scheme)
@@ -841,6 +873,23 @@ impl Theme {
             .into_iter()
             .flat_map(BTreeMap::keys)
             .map(String::as_str)
+    }
+
+    /// The colour token names of either scheme, `camelCase` and possibly twice.
+    pub(crate) fn declared_colors(&self) -> impl Iterator<Item = &str> {
+        self.schemes
+            .values()
+            .flat_map(BTreeMap::keys)
+            .map(String::as_str)
+    }
+
+    /// Puts `light` and `dark` over the colours each scheme declares, in place
+    /// of what was put there before.
+    pub(crate) fn put_over(&mut self, light: BTreeMap<String, i64>, dark: BTreeMap<String, i64>) {
+        self.over = Arc::new(BTreeMap::from([
+            (SCHEME_LIGHT.to_string(), light),
+            (SCHEME_DARK.to_string(), dark),
+        ]));
     }
 
     /// The typography token names, `camelCase`, sorted.
@@ -1231,6 +1280,29 @@ mod tests {
         // A custom token defined only in light resolves in dark via fallback.
         t.set_color("light", "brand", 0x0012_3456);
         assert_eq!(t.color("brand", true), Some(0x0012_3456));
+    }
+
+    #[test]
+    fn a_colour_is_read_whole_and_short() {
+        assert_eq!(parse_hex("#6750A4"), Some(0x0067_50A4));
+        assert_eq!(parse_hex("6750a4"), Some(0x0067_50A4));
+        assert_eq!(parse_hex("#1F0"), Some(0x0011_FF00));
+        for wrong in ["#12", "#GGGGGG", "+12345", "", "#é1"] {
+            assert_eq!(parse_hex(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_colour_put_over_one_scheme_leaves_the_other_as_it_was() {
+        let mut t = Theme::byard_base();
+        let own = [false, true].map(|dark| t.color("primary", dark));
+        let red = BTreeMap::from([("primary".to_string(), 0x00FF_0000)]);
+        t.put_over(BTreeMap::new(), red);
+        assert_eq!(t.color("primary", false), own[0]);
+        assert_eq!(t.color("primary", true), Some(0x00FF_0000));
+        assert_eq!(t.own_color("primary", true), own[1]);
+        t.put_over(BTreeMap::new(), BTreeMap::new());
+        assert_eq!(t.color("primary", true), own[1]);
     }
 
     #[test]

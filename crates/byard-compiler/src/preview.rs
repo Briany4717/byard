@@ -16,7 +16,7 @@
 //!
 //! # Drawing one
 //!
-//! What `byard shot --preview` does, and what another tool (Glowjar) does to
+//! What `byard shot --preview` does, and what another tool (Iris) does to
 //! draw a preview of its own:
 //!
 //! ```text

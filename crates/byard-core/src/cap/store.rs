@@ -110,17 +110,18 @@ impl std::fmt::Debug for Store {
 impl Store {
     /// A store in [`data_dir`]`(app_name)`, the platform's data directory for the app.
     ///
-    /// macOS `~/Library/Application Support/<app>`, Linux
-    /// `~/.local/share/<app>`, Windows `%APPDATA%\<app>`, resolved by the
-    /// `directories` crate rather than hand-rolled, because every one of those
-    /// paths has an exception nobody remembers.
-    ///
     /// Falls back to a `.byard` directory under the current working directory
     /// when the OS reports no data dir (a sandbox, a service account). A store
     /// that writes somewhere is better than a capability that vanishes.
     #[must_use]
     pub fn for_app(app_name: &str) -> Self {
-        Self::at(data_dir(app_name).join(FILE_NAME))
+        Self::in_dir(&data_dir(app_name))
+    }
+
+    /// A store in `dir`, in the file one for an app has in its own.
+    #[must_use]
+    pub fn in_dir(dir: &Path) -> Self {
+        Self::at(dir.join(FILE_NAME))
     }
 
     /// A store backed by an explicit file. Used by tests and by an app that
@@ -339,6 +340,19 @@ impl Controller for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name alone is under Byard's, an identifier is the app's own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_identifier_is_not_put_under_another() {
+        let last = |id: &str| {
+            let dir = data_dir(id);
+            dir.file_name().unwrap().to_string_lossy().into_owned()
+        };
+        assert_eq!(last("notes"), "dev.byard.notes");
+        assert_eq!(last("com.example.notes"), "com.example.notes");
+        assert_eq!(last("dev.byard.example"), "dev.byard.example");
+    }
 
     #[test]
     fn a_store_for_an_app_lives_in_the_apps_data_dir() {

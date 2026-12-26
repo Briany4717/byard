@@ -1986,12 +1986,33 @@ pub fn run(
 ) -> Result<(), ByardError> {
     controllers::check(&view, &registry)?;
     byard_core::telemetry::limit_heap_arenas();
-    WinitHost::new(title, width, height).run(Host {
+    let host = Host {
         engine: None,
         view: Some(view),
         registry,
         mods: KeyModifiers::default(),
-    })
+    };
+    // As `App::run` does: Byard's own backend in a Wayland session, which winit
+    // is built without, and winit anywhere else.
+    if let crate::Backend::Shell { connection, .. } = crate::choose_backend(false) {
+        let mut shell = crate::ShellHost::new(title, app_id())
+            .with_size(width, height)
+            .windows_only();
+        if let Some(connection) = connection {
+            shell = shell.with_connection(connection);
+        }
+        return shell.run(host);
+    }
+    WinitHost::new(title, width, height).run(host)
+}
+
+/// The id a desktop tells the window by: the program's own name, as for an app
+/// that is not bundled.
+fn app_id() -> String {
+    let exe = std::env::current_exe().ok();
+    let name = exe.as_deref().and_then(std::path::Path::file_stem);
+    let name = name.map_or("app".into(), std::ffi::OsStr::to_string_lossy);
+    format!("dev.byard.{name}")
 }
 
 struct Host<V> {
@@ -2024,6 +2045,32 @@ impl<V: View> PlatformHost for Host<V> {
 
     fn next_wake_deadline(&self) -> Option<std::time::Instant> {
         self.engine.as_ref()?.next_wake()
+    }
+
+    fn on_surface_visibility(
+        &mut self,
+        surface: SurfaceId,
+        visibility: byard_core::SurfaceVisibility,
+    ) {
+        if let Some(engine) = &mut self.engine {
+            engine.set_surface_visibility(surface, visibility);
+        }
+    }
+
+    fn next_release_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_release_deadline()
+    }
+
+    fn release_idle_surfaces(&mut self, now: std::time::Instant) {
+        if let Some(engine) = &mut self.engine {
+            engine.release_idle_surfaces(now);
+        }
+    }
+
+    fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        if let Some(engine) = &mut self.engine {
+            engine.on_memory_pressure(level);
+        }
     }
 
     fn on_access_active(&mut self, active: bool) {

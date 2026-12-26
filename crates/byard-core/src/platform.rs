@@ -200,6 +200,19 @@ impl KeyModifiers {
         Ok((mods, name))
     }
 
+    /// Whether a key pressed with these held is part of a chord, and types nothing.
+    ///
+    /// Alt alone is not: Option types on macOS. Nor are Ctrl and Alt together
+    /// elsewhere, which is what `AltGr` is on Windows.
+    #[must_use]
+    pub fn makes_chord(self) -> bool {
+        if crate::keyboard::is_mac() {
+            self.meta || self.ctrl
+        } else {
+            self.meta || self.ctrl != self.alt
+        }
+    }
+
     /// Whether this is the `Mod+Shift` prefix every dev chord uses.
     #[must_use]
     pub fn is_dev_chord(self) -> bool {
@@ -239,6 +252,37 @@ impl KeyChord {
     #[must_use]
     pub fn matches(&self, mods: KeyModifiers, key: &str) -> bool {
         self.mods == mods && self.key == key
+    }
+
+    /// The chord as a person writes it, `mod+shift+k`, which
+    /// [`parse`](Self::parse) reads as this one. The platform's shortcut key
+    /// is `mod`, so what is written on one computer means the same on another.
+    #[must_use]
+    pub fn written(&self) -> String {
+        let mac = crate::keyboard::is_mac();
+        let KeyModifiers {
+            shift,
+            ctrl,
+            alt,
+            meta,
+        } = self.mods;
+        let (shortcut, other) = if mac { (meta, ctrl) } else { (ctrl, meta) };
+        let mut out = String::new();
+        for (held, name) in [
+            (shortcut, "mod+"),
+            (other, if mac { "ctrl+" } else { "meta+" }),
+            (alt, "alt+"),
+            (shift, "shift+"),
+        ] {
+            if held {
+                out.push_str(name);
+            }
+        }
+        out.push_str(match self.key.as_str() {
+            " " => "Space",
+            key => key.strip_prefix("Arrow").unwrap_or(key),
+        });
+        out
     }
 
     /// The chord as a menu shows it: the platform's names for the modifiers,
@@ -437,6 +481,49 @@ pub enum PhysicalKey {
     /// The host could not say.
     #[default]
     Unidentified,
+}
+
+/// Names the keys of a chord as a chord is written.
+///
+/// A windowing layer names a key by what it types: `E` with Shift or Caps Lock,
+/// `}` for the `]` key with Shift. In a chord it types nothing, and is the key
+/// it is: `mod+shift+e`, `mod+shift+]`. A key let go has the name it was pressed
+/// with, whatever was let go before it.
+#[derive(Debug, Default)]
+pub struct ChordKeys(Vec<(PhysicalKey, char)>);
+
+impl ChordKeys {
+    /// The name of the key at `physical`, which types `typed` with `mods` held.
+    /// `written` is what it types with nothing held, if the host can say.
+    pub fn name(
+        &mut self,
+        physical: PhysicalKey,
+        pressed: bool,
+        mods: KeyModifiers,
+        typed: String,
+        written: impl FnOnce() -> Option<char>,
+    ) -> String {
+        let held = self.0.iter().position(|(key, _)| *key == physical);
+        let held = held.map(|at| self.0.swap_remove(at).1);
+        if !pressed {
+            return held.map_or(typed, String::from);
+        }
+        let Some(letter) = only_char(&typed).filter(|_| mods.makes_chord()) else {
+            return typed;
+        };
+        let name = written()
+            .or_else(|| only_char(&typed.to_lowercase()))
+            .unwrap_or(letter);
+        self.0.push((physical, name));
+        String::from(name)
+    }
+}
+
+/// The one character `text` is, or `None`.
+#[must_use]
+pub fn only_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    chars.next().filter(|_| chars.next().is_none())
 }
 
 /// Counts consecutive presses into a click count (RFC-0069 section 10c).
@@ -2055,13 +2142,13 @@ pub trait PlatformHost {
     ) {
     }
 
-    /// The earliest instant at which a hidden surface's grace period elapses
-    /// and its GPU targets should be released, or `None` when nothing is
-    /// waiting on a grace period (RFC-0072 §3).
+    /// The earliest instant at which a surface that is hidden, or has drawn
+    /// nothing for a while, should let go of its GPU targets, or `None` when
+    /// none has any to let go of (RFC-0072 §3).
     ///
     /// A `Wait`-mode event loop uses this to schedule a single wake-up
     /// (`WaitUntil`) instead of polling. Defaults to `None`.
-    fn next_visibility_deadline(&self) -> Option<crate::time::Instant> {
+    fn next_release_deadline(&self) -> Option<crate::time::Instant> {
         None
     }
 
@@ -2073,13 +2160,13 @@ pub trait PlatformHost {
         None
     }
 
-    /// Releases GPU targets of any surface whose hidden grace period has
-    /// elapsed by `now` (RFC-0072 §3).
+    /// Releases the GPU targets of any surface that by `now` has been hidden, or
+    /// at rest, for as long as it keeps them (RFC-0072 §3).
     ///
     /// A host forwards this to
-    /// [`Engine::release_hidden_surfaces`](crate::engine::Engine::release_hidden_surfaces).
+    /// [`Engine::release_idle_surfaces`](crate::engine::Engine::release_idle_surfaces).
     /// Defaults to a no-op.
-    fn release_hidden_surfaces(&mut self, _now: crate::time::Instant) {}
+    fn release_idle_surfaces(&mut self, _now: crate::time::Instant) {}
 
     // ── Memory pressure (RFC-0072 §4) ───────────────────────────────────
 
@@ -2454,6 +2541,31 @@ mod tests {
         assert!(!KeyModifiers::default().is_dev_chord());
     }
 
+    /// `E` is what Shift+E types, and `e` is the key of `mod+shift+e`.
+    #[test]
+    fn a_key_of_a_chord_is_named_as_the_chord_is_written() {
+        let mut keys = ChordKeys::default();
+        let mut name = |code, pressed, chord: &str, typed: &str, written| {
+            let (mods, _) = KeyModifiers::parse_chord(chord).unwrap();
+            let key = PhysicalKey::Code(code);
+            keys.name(key, pressed, mods, typed.to_string(), || written)
+        };
+        assert_eq!(name(1, true, "mod+shift+e", "E", Some('e')), "e");
+        // Let go once Mod was, it is still the key that was pressed.
+        assert_eq!(name(1, false, "shift+e", "E", Some('e')), "e");
+        assert_eq!(name(2, true, "mod+shift+]", "}", Some(']')), "]");
+        assert_eq!(name(2, false, "shift+]", "}", Some(']')), "]");
+        // A host that cannot say what is written on the key.
+        assert_eq!(name(1, true, "mod+shift+e", "E", None), "e");
+        // What types is what it types.
+        assert_eq!(name(3, true, "shift+e", "E", Some('e')), "E");
+        assert_eq!(name(3, false, "shift+e", "E", Some('e')), "E");
+        assert_eq!(
+            name(4, true, "mod+shift+Left", "ArrowLeft", None),
+            "ArrowLeft"
+        );
+    }
+
     #[test]
     fn function_keys_are_named_as_the_platform_names_them() {
         assert_eq!(KeyChord::parse("F5").unwrap().key, "F5");
@@ -2463,6 +2575,22 @@ mod tests {
         assert!(KeyChord::parse("F25").is_err());
         assert!(KeyChord::parse("F0").is_err());
         assert_eq!(KeyChord::parse("F5").unwrap().label(), "F5");
+    }
+
+    #[test]
+    fn a_chord_is_written_as_it_is_read() {
+        for written in [
+            "mod+shift+k",
+            "mod+alt+Left",
+            "alt+1",
+            "mod+Space",
+            "mod++",
+            "+",
+            "F5",
+            "mod+PageUp",
+        ] {
+            assert_eq!(KeyChord::parse(written).unwrap().written(), written);
+        }
     }
 
     #[test]

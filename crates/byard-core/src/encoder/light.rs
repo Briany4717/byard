@@ -9,7 +9,7 @@
 //! box with no light runs none of this shader.
 
 use super::decorated_box::DecoratedInstance;
-use crate::ByardError;
+use super::on_demand::{Kit, OnDemand};
 use crate::color::{linear_to_srgb, pack_srgb};
 use crate::frame::DecoratedBox;
 use crate::light::Light;
@@ -124,26 +124,17 @@ impl LightInstance {
     }
 }
 
-/// Compiles the WGSL shader and assembles the `Light` pipeline, wrapping the
-/// whole create sequence in a single validation error scope (RFC-0001 §8).
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] if the shader or pipeline fails GPU-side
-/// validation, never a panic, never a software fallback.
-pub(crate) async fn build_pipeline_with_cache(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    depth_stencil: wgpu::DepthStencilState,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+/// The pipeline, made by the first frame with a light in it.
+pub(super) const fn pipeline() -> OnDemand {
+    OnDemand::new("Light", make)
+}
 
+/// Makes the pipeline.
+fn make(kit: &Kit) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - Light Pipeline Layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &[Some(&kit.viewport)],
         immediate_size: 0,
     });
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -155,20 +146,20 @@ pub(crate) async fn build_pipeline_with_cache(
             super::wgsl::wgsl!("light.wgsl")
         ))),
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ByardCore - Light Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[quad_layout, LightInstance::layout()],
+            buffers: &[super::quad_vertex_layout(), LightInstance::layout()],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -178,19 +169,11 @@ pub(crate) async fn build_pipeline_with_cache(
             topology: wgpu::PrimitiveTopology::TriangleStrip,
             ..wgpu::PrimitiveState::default()
         },
-        depth_stencil: Some(depth_stencil),
+        depth_stencil: Some(super::draw_depth_stencil_no_write()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: "Light".to_string(),
-            reason: error.to_string(),
-        });
-    }
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 #[cfg(test)]

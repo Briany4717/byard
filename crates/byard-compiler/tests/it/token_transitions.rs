@@ -23,11 +23,16 @@ struct App {
 
 impl App {
     fn new(transition_ms: u32) -> Self {
+        Self::of(SRC, transition_ms)
+    }
+
+    fn of(source: &str, transition_ms: u32) -> Self {
         let mut theme = Theme::byard_base();
         theme.transition_ms = transition_ms;
-        let parsed = parse(SRC);
+        let parsed = parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let mut interp = Interpreter::new();
+        interp.use_virtual_timers();
         interp.set_theme(theme);
         let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
         interp.load_views(&parsed.views);
@@ -173,5 +178,157 @@ fn the_frames_of_a_crossfade_do_not_rebuild_layout() {
     assert_eq!(
         counts.full_computes, 0,
         "mid-crossfade frames must not rebuild layout: {counts:?}"
+    );
+}
+
+// ── colours put over the theme's (RFC-0086) ─────────────────────────────
+
+/// The primary the program gives its theme at each second: red over the light
+/// scheme with a name the theme does not have, blue over it, none, and then the
+/// dark scheme, which had a colour put over it from the start.
+const PAINTED: &str = "View Main() {
+    inject Theme as t
+    var step = 0
+    on mount => { t.darkColors = [\"primary\": 0x112233] }
+    every 1000ms => {
+        step = step + 1
+        if step == 1 { t.lightColors = [\"primary\": \"#FF0000\", \"no_such\": \"#000\"] }
+        if step == 2 { t.lightColors = [\"primary\": \"#0000FF\"] }
+        if step == 3 { t.lightColors = [:] }
+        if step == 4 { t.dark = true }
+    }
+    Column { Box #[bg: t.primary, width: 60, height: 60] {} }
+}";
+
+fn encoded(rgb: [u8; 3]) -> [f32; 3] {
+    rgb.map(|c| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+#[test]
+fn colours_put_over_a_scheme_fade_in_and_go() {
+    let (light, _) = endpoints();
+    let (red, blue) = (encoded([255, 0, 0]), encoded([0, 0, 255]));
+    let mut app = App::of(PAINTED, 300);
+    assert!(dist(app.colour_at(900), light) < 1e-3, "the theme's own");
+
+    let first = app.colour_at(1000);
+    assert!(dist(first, light) < 0.02, "no flash: {first:?}");
+    let half = app.colour_at(1150);
+    assert!(
+        dist(half, light) > 1e-2 && dist(half, red) > 1e-2,
+        "{half:?}"
+    );
+    assert!(app.interp.has_active_animations());
+    assert!(dist(app.colour_at(1400), red) < 1e-4);
+
+    // One over another goes from the one to the other, and not by the theme's.
+    let first = app.colour_at(2000);
+    assert!(dist(first, red) < 0.02, "{first:?}");
+    assert!(dist(app.colour_at(2400), blue) < 1e-4);
+
+    assert!(dist(app.colour_at(3000), blue) < 0.02);
+    assert!(
+        dist(app.colour_at(3400), light) < 1e-4,
+        "none is the theme's"
+    );
+
+    let _ = app.colour_at(4000);
+    let dark = app.colour_at(4400);
+    assert!(dist(dark, encoded([0x11, 0x22, 0x33])) < 1e-4, "{dark:?}");
+    assert!(!app.interp.has_active_animations());
+}
+
+/// What a program sets as it appears is what it begins with.
+#[test]
+fn a_look_set_on_mount_does_not_fade_in() {
+    let src = "View Main() {
+        inject Theme as t
+        on mount => {
+            t.dark = true
+            t.darkColors = [\"primary\": \"#FF0000\"]
+        }
+        Column { Box #[bg: t.primary, width: 60, height: 60] {} }
+    }";
+    let mut app = App::of(src, 300);
+    assert!(dist(app.colour_at(0), encoded([255, 0, 0])) < 1e-4);
+    assert!(!app.interp.has_active_animations());
+}
+
+/// Another colour while one fades in starts from the picture.
+#[test]
+fn colours_put_over_half_way_pick_up_where_the_picture_was() {
+    let src = PAINTED.replace("every 1000ms", "every 150ms");
+    let mut app = App::of(&src, 300);
+    let _ = app.colour_at(0);
+    let _ = app.colour_at(150);
+    let before = app.colour_at(299);
+    let after = app.colour_at(300);
+    assert!(dist(before, after) < 0.05, "{before:?} → {after:?}");
+}
+
+#[test]
+fn colours_put_over_a_theme_with_no_transition_cut() {
+    let mut app = App::of(PAINTED, 0);
+    assert!(dist(app.colour_at(1000), encoded([255, 0, 0])) < 1e-4);
+    assert!(!app.interp.has_active_animations());
+}
+
+/// What is drawn in the theme's colour with no token written follows as well.
+#[test]
+fn text_with_no_colour_follows_the_scheme_and_what_is_over_it() {
+    let src = "View Main() {
+        inject Theme as t
+        var step = 0
+        every 1000ms => {
+            step = step + 1
+            if step == 1 { t.dark = true }
+            if step == 2 { t.darkColors = [\"on_surface\": \"#00FF00\"] }
+        }
+        Column { Text(\"plain\") Box #[bg: t.primary, width: 60, height: 60] {} }
+    }";
+    let mut app = App::of(src, 0);
+    let ink = |app: &mut App, ms| {
+        app.interp.set_now_ms(ms);
+        app.interp.tick();
+        let mut f = RenderFrame::new();
+        app.interp.render(&app.tree, &mut f, 400.0, 300.0);
+        f.texts()[0].color
+    };
+    let theme = Theme::byard_base();
+    let of = |rgb: i64| {
+        let [_, r, g, b] = u32::try_from(rgb).unwrap().to_be_bytes();
+        encoded([r, g, b])
+    };
+    let light = ink(&mut app, 500);
+    assert!(dist([light[0], light[1], light[2]], of(theme.on_surface())) < 1e-3);
+    let dark = ink(&mut app, 1000);
+    let wanted = of(theme.color("onSurface", true).unwrap());
+    assert!(dist([dark[0], dark[1], dark[2]], wanted) < 1e-3, "{dark:?}");
+    let green = ink(&mut app, 2000);
+    assert!(
+        dist([green[0], green[1], green[2]], [0.0, 1.0, 0.0]) < 1e-3,
+        "{green:?}"
+    );
+}
+
+#[test]
+fn a_program_reads_the_appearance_of_the_system() {
+    let src = "View Main() {
+        Column { Box #[bg: window.system_dark ? 0x0000FF : 0xFF0000, width: 60, height: 60] {} }
+    }";
+    let mut app = App::of(src, 0);
+    assert!(dist(app.colour_at(10), [1.0, 0.0, 0.0]) < 1e-4);
+    app.interp.set_system_dark(true);
+    assert!(dist(app.colour_at(20), [0.0, 0.0, 1.0]) < 1e-4);
+    assert!(
+        !app.interp.theme_is_dark(),
+        "the theme has a scheme of its own"
     );
 }

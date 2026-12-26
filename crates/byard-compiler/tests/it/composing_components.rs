@@ -582,6 +582,19 @@ fn remote_states_combine_with_each_other_and_with_the_elements_own() {
 }
 
 #[test]
+fn a_named_call_of_a_view_has_the_states_of_its_root_element() {
+    let mut app = App::new(
+        "View Main() { Column #[width: 400, p: 20, gap: 10] { Field() as field \
+         Box #[width: 60, height: 20, bg: 0x00FF00] { on field.hover { bg: 0xFF0000 } } } } \
+         View Field() { Box #[width: 100, height: 40, bg: 0x888888, a11y_role: button, tap => {}] {} }",
+    );
+    app.hover(centre(&app, 100.0, 40.0));
+    assert!(has_box(&app, 60.0, 20.0, 0xFF0000), "hovering the view");
+    app.hover((390.0, 390.0));
+    assert!(has_box(&app, 60.0, 20.0, 0x00FF00), "the pointer left");
+}
+
+#[test]
 fn two_instances_of_a_view_keep_their_own_named_states() {
     let mut app = App::new(
         "View Main() { Column #[width: 400, p: 20, gap: 10] { F(w: 61) F(w: 62) } } \

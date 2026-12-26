@@ -1,0 +1,23 @@
+name = "TOML"
+extensions = ["toml"]
+files = ["Cargo.lock", "Pipfile"]
+comment = "#"
+strings = ['"', "'"]
+long_strings = ['"""', "'''"]
+values = "true false inf nan"
+
+[[patterns]]
+color = "type"
+like = '^\s*\[\[?[^\]]*\]\]?'
+
+[[patterns]]
+color = "property"
+like = '''^\s*([\w."'-]+)\s*='''
+
+[[patterns]]
+color = "property"
+like = '[{,]\s*([\w-]+)\s*='
+
+[[patterns]]
+color = "number"
+like = '\d{4}-\d\d-\d\d(?:[T ][\d:.]+(?:Z|[+-]\d\d:\d\d)?)?'

@@ -166,7 +166,7 @@ impl Interpreter {
                 },
                 Expr::Member { base, field, .. } => {
                     if let Some(sig) = self
-                        .resolve_theme_scheme_target(at)
+                        .resolve_theme_target(at)
                         .or_else(|| self.store_signal(base, field))
                     {
                         break sig;

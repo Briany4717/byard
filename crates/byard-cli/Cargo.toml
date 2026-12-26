@@ -39,7 +39,7 @@ serde_json.workspace = true
 # server. An app's own binary does not: only the `byard` binary uses this
 # crate.
 byard-inspect.workspace = true
-# RFC-0077 §10: `byard jar` starts only a Glowjar that speaks this protocol's
+# RFC-0077 §10: `byard iris` starts only an Iris that speaks this protocol's
 # major version (and the tests are a client of `byard dev`'s server).
 byard-inspect-protocol.workspace = true
 clap           = { version = "4", features = ["derive"] }

@@ -310,6 +310,9 @@ pub struct EditState {
     /// Whether a press began in this field and has not been released: the
     /// pointer is dragging a selection.
     pub dragging: bool,
+    /// When a double press last selected a word, for the press that makes it
+    /// a triple one.
+    pub word_pressed: Option<u64>,
     /// Whether the field is multiline (RFC-0064): Enter inserts a line break,
     /// and typed and pasted text keeps its own. Set by whoever hands the state
     /// an event, from the field's attributes.
@@ -334,6 +337,9 @@ pub struct EditState {
     /// rendered any more is dropped.
     pub seen: u64,
 }
+
+/// Presses this close in time are one gesture: a double or a triple press.
+pub const MULTI_PRESS_MS: u64 = 400;
 
 /// Which keys are the shortcut, word and line modifiers on this platform
 /// (RFC-0041 §Q5). A value rather than a `cfg!` so both platforms' mapping is
@@ -374,6 +380,16 @@ impl Keymap {
         self.shortcut(m) && (self.mac || !m.alt)
     }
 
+    /// Whether this is an arrow with `Alt` and the shortcut modifier held. No
+    /// system edits text with those: programs go back and forward with them, or
+    /// from one tab to the next, so a field leaves them alone.
+    #[must_use]
+    pub fn is_for_the_program(self, key: &str, mods: KeyModifiers) -> bool {
+        mods.alt
+            && self.shortcut(mods)
+            && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown")
+    }
+
     /// What a focused field does with `key` and `mods` when it is one of its
     /// editing keys (RFC-0041's key table), or `None` when the key is not the
     /// field's.
@@ -385,6 +401,7 @@ impl Keymap {
     #[must_use]
     pub fn editing_key(self, key: &str, mods: KeyModifiers) -> Option<&'static str> {
         match key {
+            _ if self.is_for_the_program(key, mods) => None,
             "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp"
             | "PageDown" => Some("moving the caret"),
             "Backspace" | "Delete" => Some("deleting text"),
@@ -863,6 +880,9 @@ impl EditState {
         clipboard: &mut dyn Clipboard,
         mut multi: Option<&mut Multi<'_>>,
     ) -> Outcome {
+        if keys.is_for_the_program(key, mods) {
+            return Outcome::None;
+        }
         let extend = mods.shift;
         #[allow(clippy::needless_option_as_deref)]
         if self.multiline {
@@ -1207,6 +1227,36 @@ impl EditState {
         self.move_to(value, to, extend)
     }
 
+    /// The press at `now` when it is the third of a triple press: it selects
+    /// the whole text, or in a multiline field the paragraph the word is in,
+    /// up to its line break. `None` when it is a press of its own.
+    pub fn third_press(&mut self, value: &str, now: u64) -> Option<Outcome> {
+        let at = self.word_pressed.take()?;
+        if now.saturating_sub(at) > MULTI_PRESS_MS {
+            return None;
+        }
+        self.check(value);
+        let (lo, hi) = if self.multiline {
+            let from = self.anchor.min(self.caret);
+            (
+                value[..from].rfind('\n').map_or(0, |i| i + 1),
+                value[from..].find('\n').map_or(value.len(), |i| from + i),
+            )
+        } else {
+            (0, value.len())
+        };
+        let before = (self.caret, self.anchor);
+        (self.anchor, self.caret) = (lo, hi);
+        self.typing = None;
+        self.goal_x = None;
+        self.dragging = false;
+        Some(if before == (self.caret, self.anchor) {
+            Outcome::None
+        } else {
+            Outcome::Moved
+        })
+    }
+
     /// The pointer moved with the press held: the caret follows it and the
     /// anchor stays. Past either edge of the field (`edge`) it steps one
     /// grapheme that way instead (§4).
@@ -1372,6 +1422,27 @@ mod tests {
 
     fn none() -> KeyModifiers {
         KeyModifiers::default()
+    }
+
+    #[test]
+    fn an_arrow_with_alt_and_the_shortcut_modifier_is_the_programs() {
+        let cmd = KeyModifiers {
+            meta: true,
+            ..none()
+        };
+        for (keys, held) in [(LINUX, ctrl()), (MAC, cmd)] {
+            let both = KeyModifiers { alt: true, ..held };
+            assert_eq!(keys.editing_key("ArrowLeft", both), None);
+            assert_eq!(
+                keys.editing_key("ArrowLeft", held),
+                Some("moving the caret")
+            );
+            let mut state = EditState::default();
+            state.sync("one two");
+            let mut clipboard = MemoryClipboard::new();
+            let outcome = state.on_key("one two", "ArrowRight", both, keys, &mut clipboard);
+            assert!(matches!(outcome, Outcome::None));
+        }
     }
 
     #[test]

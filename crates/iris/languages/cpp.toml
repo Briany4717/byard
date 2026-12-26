@@ -1,0 +1,29 @@
+name = "C++"
+extensions = ["cpp", "cc", "cxx", "hpp", "hh", "hxx", "mm"]
+blocks = true
+comment = "//"
+block = ["/*", "*/"]
+strings = ['"', "'"]
+capitals = true
+calls = true
+keywords = """
+alignas alignof auto break case catch class co_await co_return co_yield concept const
+consteval constexpr constinit continue decltype default delete do else enum explicit
+export extern final for friend goto if import inline module mutable namespace new
+noexcept operator override private protected public requires return sizeof static
+static_assert static_cast struct switch template this throw try typedef typename union
+using virtual volatile while
+"""
+values = "true false NULL nullptr"
+types = """
+bool char char8_t char16_t char32_t double float int long short signed unsigned void
+wchar_t size_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t
+"""
+
+[[patterns]]
+color = "event"
+like = '^\s*#\s*\w+'
+
+[[patterns]]
+color = "string"
+like = '^\s*#\s*include\s*(<[^>]+>)'

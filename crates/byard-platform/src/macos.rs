@@ -49,19 +49,62 @@ pub(crate) fn show_in_dock(picture: &[u8]) {
     let Some(main) = MainThreadMarker::new() else {
         return;
     };
-    let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(picture)) else {
+    let Some(png) = icon_png(picture) else {
+        return;
+    };
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&png)) else {
         return;
     };
     // SAFETY: the image is a whole one, and the application keeps it.
     unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };
 }
 
-/// What a macOS window's chrome is: the title bar style and the traffic
-/// lights' offset, as requested and as applied.
+/// `picture` as a PNG of the shape macOS gives every icon, or nothing when it
+/// is no picture.
+fn icon_png(picture: &[u8]) -> Option<Vec<u8>> {
+    /// As large as the Dock shows one, on a Retina screen.
+    const LARGEST: u32 = 256;
+    let picture = image::load_from_memory(picture)
+        .map_err(|e| eprintln!("  the app's icon was not used: {e}"))
+        .ok()?
+        .into_rgba8();
+    let mut png = std::io::Cursor::new(Vec::new());
+    crate::icon::MacIcon::new(picture)
+        .at(LARGEST)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .ok()?;
+    Some(png.into_inner())
+}
+
+/// What a macOS window's chrome is: the title bar style and where the traffic
+/// lights go.
 #[derive(Debug, Default)]
 pub(crate) struct Chrome {
     titlebar: Titlebar,
-    applied_offset: (f32, f32),
+    buttons: Buttons,
+}
+
+/// Where the traffic lights go, and where they were left.
+#[derive(Debug, Default)]
+struct Buttons {
+    /// How far from the place `AppKit` has for them they are asked to be.
+    offset: (f32, f32),
+    /// The offset they were last moved to, and the first one's origin then.
+    /// `None` until they are moved.
+    left: Option<((f32, f32), (f64, f64))>,
+}
+
+impl Buttons {
+    /// How far they have to go when the first of them is at `now`. `AppKit` puts
+    /// them back in its own place whenever it lays the title bar out, so where
+    /// they were moved to counts only while they are still there.
+    fn delta(&self, now: (f64, f64)) -> (f32, f32) {
+        let (x, y) = match self.left {
+            Some((offset, at)) if at == now => offset,
+            _ => (0.0, 0.0),
+        };
+        (self.offset.0 - x, self.offset.1 - y)
+    }
 }
 
 impl Chrome {
@@ -74,14 +117,8 @@ impl Chrome {
     /// when the window is made and whenever the spec changes.
     pub(crate) fn apply(&mut self, window: &Window, spec: &SurfaceSpec) {
         let titlebar = spec.titlebar;
-        let offset = spec.titlebar_buttons_offset;
-        let delta = (
-            offset.0 - self.applied_offset.0,
-            offset.1 - self.applied_offset.1,
-        );
-        let moved = delta != (0.0, 0.0);
         self.titlebar = titlebar;
-        self.applied_offset = offset;
+        self.buttons.offset = spec.titlebar_buttons_offset;
         let _ = with_ns_window(window, |ns| {
             let hidden = titlebar == Titlebar::Hidden;
             ns.setTitlebarAppearsTransparent(hidden);
@@ -93,9 +130,30 @@ impl Chrome {
             let mut mask = ns.styleMask();
             mask.set(NSWindowStyleMask::FullSizeContentView, hidden);
             ns.setStyleMask(mask);
-            if moved {
+        });
+        self.keep_buttons(window);
+    }
+
+    /// Moves the traffic lights to their place if they are not in it. `AppKit` lays
+    /// its title bar out again when the window's title, size or screen changes,
+    /// and puts them back in its own.
+    pub(crate) fn keep_buttons(&mut self, window: &Window) {
+        let buttons = &mut self.buttons;
+        if buttons.offset == (0.0, 0.0) && buttons.left.is_none() {
+            return;
+        }
+        let _ = with_ns_window(window, |ns| {
+            let first = ns.standardWindowButton(NSWindowButton::NSWindowCloseButton)?;
+            let origin = || {
+                let origin = first.frame().origin;
+                (origin.x, origin.y)
+            };
+            let delta = buttons.delta(origin());
+            if delta != (0.0, 0.0) {
                 move_buttons(ns, delta);
+                buttons.left = Some((buttons.offset, origin()));
             }
+            Some(())
         });
     }
 
@@ -237,6 +295,22 @@ mod tests {
             double_click_action(Some("None")),
             DoubleClickAction::Nothing
         );
+    }
+
+    /// The buttons are moved from where they are: from the place `AppKit` puts
+    /// them back in, or from where they were left.
+    #[test]
+    fn the_buttons_go_the_way_that_is_left() {
+        let mut buttons = Buttons {
+            offset: (6.0, 10.0),
+            left: None,
+        };
+        assert_eq!(buttons.delta((8.0, 6.0)), (6.0, 10.0));
+        buttons.left = Some(((6.0, 10.0), (14.0, -4.0)));
+        assert_eq!(buttons.delta((14.0, -4.0)), (0.0, 0.0));
+        assert_eq!(buttons.delta((8.0, 6.0)), (6.0, 10.0));
+        buttons.offset = (0.0, 0.0);
+        assert_eq!(buttons.delta((14.0, -4.0)), (-6.0, -10.0));
     }
 
     #[test]

@@ -371,10 +371,9 @@ impl<'a> Walk<'a, '_> {
                 Member::Element(el) => {
                     let what = if el.name.as_str() == "TextField" {
                         Some("TextField")
-                    } else if el.attrs.iter().any(|a| a.name.as_str() == "key_down") {
-                        Some("key_down")
                     } else {
-                        None
+                        let takes = |name: &&str| el.attrs.iter().any(|a| a.name.as_str() == *name);
+                        ["key_down", "chord"].into_iter().find(takes)
                     };
                     if let Some(what) = what {
                         if !seen.contains(&el.span) {

@@ -1,0 +1,377 @@
+// The project, in one tree: its files, the views each `.byd` file declares,
+// and, under the file in the editor, what each of its views is made of, as it
+// is typed. The row the caret is in is the one chosen.
+
+// Whether a row is shown under `expanded`: when every row above it is.
+fn isShown(ancestors: List<Str>, expanded: List<Str>) -> Bool =>
+    ancestors.all(a => expanded.contains(a))
+
+// The ids of the rows above `id` and `id` itself: what has to be expanded
+// for it to be seen.
+fn pathTo(rows: List<TreeRow>, id: Str) -> List<Str> =>
+    (rows.filter(r => r.id == id).get(0)?.ancestors ?? []).push(id)
+
+// The innermost row the line `line` is in, or none.
+fn rowAt(outline: List<OutlineRow>, line: Int) -> OutlineRow? =>
+    outline.filter(o => o.line <= line && line <= o.last).last()
+
+let scopes = [
+    { id: "project", name: "Project" },
+    { id: "views", name: "Views" },
+    { id: "open", name: "Open files" },
+]
+
+// A row as it is drawn: one of the project's, or one of what a view is made
+// of (`inside`), which is at `line` of the file in the editor.
+type Node = {
+    id: Str,
+    name: Str,
+    says: Str,
+    kind: Str,
+    depth: Int,
+    expandable: Bool,
+    inside: Bool,
+    line: Int,
+}
+
+// `opens` when there is something under it that the project's rows do not say:
+// the structure of a file its language server read.
+fn nodeOf(r: TreeRow, flat: Bool, opens: Bool = false) -> Node => {
+    id: r.id,
+    name: flat && r.kind != "view" ? r.id : r.name,
+    // Where the project is, its menu says.
+    says: r.kind == "project" ? "" : r.hint,
+    kind: r.kind,
+    depth: flat ? (r.kind == "view" ? 1 : 0) : r.depth,
+    expandable: r.expandable || opens,
+    inside: false,
+    line: r.line,
+}
+
+fn insideOf(o: OutlineRow, depth: Int) -> Node => {
+    id: o.id,
+    name: o.name,
+    says: o.says,
+    kind: o.kind,
+    depth: depth + o.depth,
+    expandable: o.expandable,
+    inside: true,
+    line: o.line,
+}
+
+View Tree() {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+    inject Do as act
+    inject Designer as designer
+
+    let prefs = desk.prefs
+    var scopeMenu = false
+    var scroll = 0.0
+    var height = 0.0
+
+    let title = scopes.filter(s => s.id == desk.scope).get(0)?.name ?? "Project"
+    // In the flat lists a file is at the first level and a view under it.
+    let flat = desk.scope != "project"
+    let files = desk.scope == "views"
+        ? desk.rows.filter(
+            r => r.kind == "byd" || (r.kind == "view" && desk.expanded.contains(fileOf(r.id))),
+        )
+        : desk.scope == "open"
+        ? desk.rows.filter(r => desk.tabs.contains(r.id))
+        : desk.rows.filter(
+            r => isShown(r.ancestors, desk.expanded)
+                && !(prefs.projectHideRoot && r.kind == "project"),
+        )
+    // The file in the editor is shown as it is typed, and not as it was when
+    // the project was read.
+    let made = desk.outline.filter(o => isShown(o.ancestors, desk.outlineExpanded))
+    let rows = files.flatMap(
+        r => r.id == desk.active && desk.outline.len > 0 && desk.expanded.contains(r.id)
+            ? [nodeOf(r, flat, true)] + made.map(o => insideOf(o, (flat ? 0 : r.depth) + 1))
+            : (r.kind == "view" && desk.outline.len > 0 && fileOf(r.id) == desk.active
+                    ? []
+                    : [nodeOf(r, flat, r.id == desk.active && desk.outline.len > 0)]),
+    )
+    let opened = desk.expanded.contains(desk.active) && desk.outline.len > 0
+    let here = opened ? (rowAt(made, desk.caretLine)?.id ?? desk.active) : desk.selected
+
+    let flip = (n: Node) => {
+        if n.inside {
+            desk.outlineExpanded = desk.outlineExpanded.contains(n.id)
+                ? desk.outlineExpanded.filter(x => x != n.id)
+                : desk.outlineExpanded.push(n.id)
+        } else {
+            desk.expanded = desk.expanded.contains(n.id)
+                ? desk.expanded.filter(x => x != n.id)
+                : desk.expanded.push(n.id)
+            act.saveLayout()
+        }
+    }
+
+    // A row pressed: a folder opens, a file goes to the editor with its views
+    // under it, and a piece of a view is chosen on the canvas too.
+    let pick = (n: Node) => {
+        desk.peek = ""
+        if n.inside {
+            if n.kind == "view" && !desk.outlineExpanded.contains(n.id) { flip(n) }
+            act.openAt(desk.active, n.line, 1)
+            let first = n.kind == "view"
+                ? desk.outline.filter(o => o.ancestors.contains(n.id) && o.kind == "element").get(0)
+                : none
+            if desk.mode != "code" {
+                designer.selectWritten(desk.root, desk.active, first?.line ?? n.line)
+                    err e => { act.notify(e.message, "error") }
+            }
+        } else if n.kind == "folder" || n.kind == "project" {
+            flip(n)
+        } else {
+            desk.selected = n.id
+            let file = fileOf(n.id)
+            if n.expandable && !desk.expanded.contains(file) {
+                desk.expanded = desk.expanded.push(file)
+            }
+            if n.kind == "view" {
+                act.openAt(file, n.line, 1)
+            } else {
+                act.glanceAt(n.id)
+            }
+        }
+    }
+
+    // Shows where the caret is: everything above it is expanded, and the list
+    // scrolls to it.
+    let locate = () => {
+        if desk.active != "" {
+            desk.scope = "project"
+            let wanted = pathTo(desk.rows, desk.active)
+            desk.expanded = desk.expanded + wanted.filter(id => !desk.expanded.contains(id))
+            let row = rowAt(desk.outline, desk.caretLine)
+            let above = row?.ancestors ?? []
+            desk.outlineExpanded = desk.outlineExpanded
+                + above.filter(id => !desk.outlineExpanded.contains(id))
+            desk.selected = desk.active
+            let before = desk.rows.filter(
+                r => isShown(r.ancestors, desk.expanded)
+                    && !(r.kind == "view" && fileOf(r.id) == desk.active),
+            ).map(r => r.id).indexOf(desk.active)
+            let into = desk.outline.filter(o => isShown(o.ancestors, desk.outlineExpanded)).map(
+                o => o.id,
+            ).indexOf(row?.id ?? "")
+            scroll = ((before + 1 + into).toFloat() * m.row - height / 3.0).max(0.0)
+            act.saveLayout()
+        }
+    }
+    // Another file is in front: it is shown here too.
+    on change(desk.active) => {
+        if prefs.projectReveal && desk.active != "" && desk.scope == "project"
+            && desk.selected == desk.active
+            && !isShown(pathTo(desk.rows, desk.active), desk.expanded + [desk.active]) {
+                locate()
+            }
+    }
+    var located = 0
+    on mount => {
+        located = desk.reveals
+        if desk.reveals > 0 { locate() }
+    }
+    on change(desk.reveals) => {
+        if desk.reveals != located {
+            located = desk.reveals
+            locate()
+        }
+    }
+
+    Column #[a11y_role: group, a11y_label: "Project"] {
+        Row #[height: 40, p: (left: 8, right: 2), gap: 2, align: center, shrink: 0] {
+            Row #[
+                a11y_role: button,
+                a11y_label: "{title}, choose what it shows",
+                a11y_expanded: scopeMenu,
+                height: 30,
+                p: (horizontal: 8),
+                gap: 4,
+                radius: 9,
+                align: center,
+                bg: t.over.alpha(scopeMenu ? 0.16 : 0.0),
+                cursor: pointer,
+                tap => scopeMenu = !scopeMenu,
+            ] as titleButton {
+                on hover { bg: t.over.alpha(0.12) }
+                Text(title) #[typo: t.heading, color: t.ink, wrap: false]
+                VectorIcon(icon("chevron-down")) #[size: 14, color: t.ink3, a11y_hidden: true]
+            }
+            Spacer
+            IconButton(
+                name: "pick",
+                label: "Show where the caret is",
+                enabled: desk.active != "",
+                on_tap: { locate() },
+            )
+            IconButton(name: "collapse", label: "Collapse all", on_tap: {
+                desk.expanded = [""]
+                desk.outlineExpanded = []
+                act.saveLayout()
+            })
+        }
+        ScrollView #[grow: 1, basis: 0, windowed: true, row_height: m.row, offset: (0, scroll)] {
+            on measure => { height = it.h }
+            Column {
+                for n in rows key "{n.inside}{n.id}" {
+                    NodeRow(
+                        node: n,
+                        open: (n.inside ? desk.outlineExpanded : desk.expanded).contains(n.id),
+                        selected: n.id == here,
+                        on_pick: { pick(n) },
+                        on_flip: { flip(n) },
+                    )
+                }
+            }
+        }
+        when rows.len == 0 && desk.scope == "open" {
+            Text("No file is open.") #[typo: t.ui, color: t.ink3, p: (horizontal: 16, vertical: 10)]
+        }
+        when desk.truncated {
+            Text("Only the first 20,000 entries are listed.") #[
+                typo: t.note,
+                color: t.care,
+                p: (horizontal: 16, vertical: 6),
+            ]
+        }
+
+        when scopeMenu {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: titleButton,
+                    anchor_edge: below,
+                    anchor_align: start,
+                    anchor_gap: 6,
+                    dismiss => scopeMenu = false,
+                ] {
+                    Sheet(width: 200, label: "What it shows") {
+                        for s in scopes key s.id {
+                            MenuRow(label: s.name, on: desk.scope == s.id, on_tap: {
+                                desk.scope = s.id
+                                scopeMenu = false
+                                act.saveLayout()
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One row: how deep it is, the arrow of one that opens, its icon, its name,
+// and what else to say of it. The chosen one is rounder, on azure.
+View NodeRow(
+    node: Node,
+    open: Bool,
+    selected: Bool,
+    on_pick: Fn() = {},
+    on_flip: Fn() = {},
+) {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+
+    let prefs = desk.prefs
+    let element = node.kind == "element"
+    let folder = node.kind == "folder" || node.kind == "project"
+    let strong = node.kind == "project" || node.kind == "view" || node.id == desk.active
+        || (node.kind == "folder" && prefs.projectBold)
+    let wrong = node.inside || folder ? "" : worst(desk.problems, node.id, prefs.projectProblems)
+    // With no row of the project's its files begin at the edge.
+    let depth = (node.depth - (prefs.projectHideRoot && desk.scope == "project" ? 1 : 0)).max(0)
+    let step = prefs.projectIndent
+
+    Row #[
+        a11y_role: list_item,
+        a11y_label: node.inside && node.says != "" ? "{node.name} {node.says}" : node.name,
+        a11y_selected: selected,
+        a11y_expanded: node.expandable ? open : none,
+        height: m.row,
+        mx: 8,
+        p: (left: 4 + depth * step, right: 10),
+        gap: 7,
+        radius: selected ? m.row / 2 : 8 with t.springForm,
+        align: center,
+        bg: selected ? t.tone : t.over.alpha(0.0),
+        cursor: pointer,
+        tap => on_pick(),
+    ] {
+        on hover { bg: selected ? t.tone : t.over.alpha(0.12) }
+        when prefs.projectGuides == "always" && depth > 0 {
+            Row #[ml: -depth * step, mr: -7, height: m.row, shrink: 0, a11y_hidden: true] {
+                for i in 0..depth {
+                    Box #[width: step, height: m.row] {
+                        Box #[width: 1, height: m.row, ml: 7, bg: t.line] {}
+                    }
+                }
+            }
+        }
+        Box #[
+            width: 14,
+            height: m.row,
+            mr: -3,
+            align: center,
+            justify: center,
+            shrink: 0,
+            tap => {
+                if node.expandable {
+                    on_flip()
+                } else {
+                    on_pick()
+                }
+            },
+        ] {
+            when node.expandable {
+                VectorIcon(icon(open ? "chevron-down" : "chevron-right")) #[
+                    size: 14,
+                    color: t.ink3,
+                    a11y_hidden: true,
+                ]
+            }
+        }
+        when !element && (prefs.projectIcons || node.inside || folder) {
+            Icon(
+                name: rowIcon(node.kind),
+                color: selected ? t.link : t.ink3,
+                size: 16,
+                lit: selected,
+            )
+        }
+        Text(node.name) #[
+            typo: node.kind == "folder" && prefs.projectBold ? t.uiStrong : t.ui,
+            color: (selected || strong) ? t.ink : t.ink2,
+            wrap: false,
+            shrink: 0,
+        ]
+        // What is said of it gives way first: it is cut, the name is not.
+        when node.says != "" {
+            Text(node.says) #[
+                typo: t.note,
+                color: t.ink3,
+                max_lines: 1,
+                overflow: ellipsis,
+                shrink: 1,
+                basis: 0,
+                grow: 1,
+            ]
+        }
+        when wrong != "" {
+            when node.says == "" { Spacer }
+            Box #[
+                width: 7,
+                height: 7,
+                radius: 4,
+                bg: wrong == "error" ? t.bad : t.care,
+                shrink: 0,
+                a11y_role: image,
+                a11y_label: "Has a problem",
+            ] {}
+        }
+    }
+}

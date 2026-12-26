@@ -23,11 +23,23 @@ delegate_noop!(Events: ignore Manager);
 delegate_noop!(Events: ignore Surface);
 delegate_noop!(Events: ignore Timeline);
 
+/// What the release loop is told.
+enum Told {
+    /// To say that the frame is released once the descriptor can be read.
+    Watch(OwnedFd, Completion),
+    /// To end.
+    ///
+    /// Closing the channel is not enough: `calloop` 0.13 wakes the loop before
+    /// the last sender is gone, so a loop that is quick to look finds the
+    /// channel empty and still open, and nothing wakes it again.
+    Stop,
+}
+
 pub(super) struct Sync {
     device: File,
     manager: Manager,
     surface: Surface,
-    watches: Mutex<Option<channel::Sender<(OwnedFd, Completion)>>>,
+    watches: Mutex<Option<channel::Sender<Told>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -71,7 +83,7 @@ impl Sync {
             .clone()
             .ok_or_else(|| io::Error::other("release loop stopped"))?;
         sender
-            .send((release, completion))
+            .send(Told::Watch(release, completion))
             .map_err(|_| io::Error::other("release loop stopped"))?;
         let timeline = self.manager.import_timeline(fd.as_fd(), queue, ());
         self.surface.set_acquire_point(&timeline, 0, 1);
@@ -81,12 +93,14 @@ impl Sync {
     }
 
     pub(super) fn destroy(&self) {
-        drop(
-            self.watches
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+        let watches = self
+            .watches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(watches) = watches {
+            let _ = watches.send(Told::Stop);
+        }
         if let Some(thread) = self
             .thread
             .lock()
@@ -100,7 +114,7 @@ impl Sync {
     }
 }
 
-fn watch(receiver: channel::Channel<(OwnedFd, Completion)>) {
+fn watch(receiver: channel::Channel<Told>) {
     let Ok(mut events) = EventLoop::<bool>::try_new() else {
         return;
     };
@@ -108,7 +122,7 @@ fn watch(receiver: channel::Channel<(OwnedFd, Completion)>) {
     let Ok(token) = events
         .handle()
         .insert_source(receiver, move |event, (), stopped| {
-            let channel::Event::Msg((fd, completion)) = event else {
+            let channel::Event::Msg(Told::Watch(fd, completion)) = event else {
                 *stopped = true;
                 return;
             };
@@ -283,19 +297,15 @@ mod tests {
             })
             .unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
-        watches
-            .send((
-                event_fd,
-                Completion {
-                    callbacks: Arc::new(ReleaseRecorder(tx)),
-                    id: 42,
-                },
-            ))
-            .unwrap();
+        let completion = Completion {
+            callbacks: Arc::new(ReleaseRecorder(tx)),
+            id: 42,
+        };
+        watches.send(Told::Watch(event_fd, completion)).unwrap();
 
         signal();
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(42));
-        drop(watches);
+        watches.send(Told::Stop).unwrap();
         assert_eq!(stopped.recv_timeout(Duration::from_secs(2)), Ok(()));
         thread.join().unwrap();
         assert!(rx.try_recv().is_err());

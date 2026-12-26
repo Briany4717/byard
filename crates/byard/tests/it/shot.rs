@@ -1,4 +1,5 @@
-//! `App::shot` at a scale other than two device pixels per logical pixel.
+//! `App::shot` at a scale other than two device pixels per logical pixel, and
+//! with its data in a folder of its own.
 
 use byard::{App, ByardError, Shot};
 
@@ -55,5 +56,31 @@ fn a_scale_that_is_not_a_positive_number_is_refused() {
         }
     }
     assert!(!dir.join("shot.png").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a shot saves is where it says, and nowhere else.
+#[test]
+fn what_is_saved_is_in_the_data_dir_that_was_set() {
+    let dir = project("data");
+    std::fs::write(
+        dir.join("src/main.byd"),
+        "View Main() {\n    inject Store as store\n    on mount => { store.set(\"seen\", true) }\n    Box #[grow: 1, bg: 0x0000FF]\n}\n",
+    )
+    .unwrap();
+    let id = format!("byard-shot-data-{}", std::process::id());
+    let saved = dir.join("saved");
+    let res = App::new(&dir)
+        .size(60, 20)
+        .app_id(&id)
+        .data_dir(&saved)
+        .shot(dir.join("shot.png"), &Shot::after(16));
+    let skipped = matches!(&res, Err(ByardError::Platform(msg)) if msg.starts_with("no GPU"));
+    if !skipped {
+        res.unwrap();
+        let text = std::fs::read_to_string(saved.join("store.json")).unwrap();
+        assert!(text.contains("\"seen\""), "{text}");
+        assert!(!byard::data_dir(&id).exists());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

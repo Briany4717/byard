@@ -1,0 +1,44 @@
+name = "Catppuccin"
+by = "Catppuccin"
+
+# Mocha.
+[dark]
+ground = "#181825"
+sheet = "#1E1E2E"
+ink = "#CDD6F4"
+accent = "#89B4FA"
+raised = "#28283B"
+raised_2 = "#313244"
+good = "#A6E3A1"
+care = "#F9E2AF"
+bad = "#F38BA8"
+lights = ["#89B4FA", "#A6E3A1", "#F9E2AF", "#F38BA8", "#CBA6F7"]
+
+[dark.code]
+keyword = "#CBA6F7"
+name = "#89B4FA"
+string = "#A6E3A1"
+number = "#FAB387"
+property = "#B4BEFE"
+comment = "#9399B2"
+found_now = "#5E5850"
+
+# Latte.
+[light]
+ground = "#E6E9EF"
+sheet = "#EFF1F5"
+ink = "#3F4259"
+accent = "#1E66F5"
+raised = "#E3E6EC"
+raised_2 = "#D5D9E2"
+good = "#2C7A1D"
+care = "#8F5A0E"
+bad = "#C40D35"
+lights = ["#1E66F5", "#40A02B", "#DF8E1D", "#D20F39", "#8839EF"]
+
+[light.code]
+keyword = "#8839EF"
+name = "#1A5AD9"
+string = "#2C7A1D"
+number = "#B34A05"
+property = "#4F5AA8"

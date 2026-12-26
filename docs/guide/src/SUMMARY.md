@@ -6,7 +6,7 @@
 
 - [Install and first run](getting-started.md)
 - [The dev loop](dev-loop.md)
-- [Designing and inspecting with Glowjar](glowjar.md)
+- [Designing and inspecting with Iris](iris.md)
 
 # Learn
 

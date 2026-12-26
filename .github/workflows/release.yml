@@ -1,6 +1,6 @@
 name: Release
 
-# A tag `v<version>` builds the `byard` command, the language server and Glowjar
+# A tag `v<version>` builds the `byard` command, the language server and Iris
 # for each platform, the editor extension and the guide, and publishes them as a GitHub
 # release (a pre-release when the version has a `-`). A pull request that changes
 # this workflow or what it packages builds everything and publishes nothing, and
@@ -108,8 +108,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     env:
@@ -142,20 +140,18 @@ jobs:
           fi
           # In turns: each is linked as a whole, in up to 3 GB of memory, and a
           # runner has room for one at a time.
-          for program in byard byld-lsp glowjar; do
+          for program in byard byld-lsp iris; do
             cargo build --release --locked --target "$TARGET" -p "$program"
           done
 
-      # What a person does first, with the file they will be given. Not for the
-      # Intel Mac, which the runner cannot be relied on to execute.
+      # What a person does first, with the file they will be given.
       - name: Try it
-        if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: |
           bin="$PWD/target/$TARGET/release/byard"
           "$bin" --version
-          # Its version names the inspect protocol `byard jar` checks.
-          "$PWD/target/$TARGET/release/glowjar" --version
+          # Its version names the inspect protocol `byard iris` checks.
+          "$PWD/target/$TARGET/release/iris" --version
           cd "$RUNNER_TEMP"
           "$bin" new hello
           "$bin" check hello
@@ -176,39 +172,33 @@ jobs:
             tar -czf "$NAME.tar.gz" "$NAME"
           fi
 
-      # Glowjar reads its views beside itself, so it ships as `byard bundle`
+      # Iris reads its views beside itself, so it ships as `byard bundle`
       # lays it out: a freedesktop.org prefix with its launcher entry and icons
-      # on Linux (RFC-0045), Glowjar.app on macOS and a folder on Windows.
-      - name: Package Glowjar
+      # on Linux (RFC-0045), Iris.app on macOS and a folder on Windows.
+      - name: Package Iris
         shell: bash
         env:
-          GLOWJAR: glowjar-${{ needs.notes.outputs.version }}-${{ matrix.target }}
+          IRIS: iris-${{ needs.notes.outputs.version }}-${{ matrix.target }}
         run: |
           exe=""
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
-          # `bundle` copies files and runs nothing it packs, so it is the
-          # runner's own byard: the Intel Mac's is not run on the Arm runner.
           byard="target/$TARGET/release/byard$exe"
-          if [ "$TARGET" != "$(rustc -vV | sed -n 's/^host: //p')" ]; then
-            cargo build --release --locked -p byard
-            byard="target/release/byard$exe"
-          fi
           dist="$PWD/dist"
-          out="$RUNNER_TEMP/glowjar"
-          bin="target/$TARGET/release/glowjar$exe"
+          out="$RUNNER_TEMP/iris"
+          bin="target/$TARGET/release/iris$exe"
           case "$RUNNER_OS" in
             Linux)
-              "$byard" bundle crates/glowjar --bin "$bin" --layout linux --archive --out "$out"
-              mv "$out"/glowjar-*-linux-*.tar.gz "$dist/$GLOWJAR.tar.gz"
+              "$byard" bundle crates/iris --bin "$bin" --layout linux --archive --out "$out"
+              mv "$out"/iris-*-linux-*.tar.gz "$dist/$IRIS.tar.gz"
               ;;
             macOS)
-              "$byard" bundle crates/glowjar --bin "$bin" --layout app --out "$out"
-              (cd "$out" && ditto -c -k --keepParent Glowjar.app "$dist/$GLOWJAR.zip")
+              "$byard" bundle crates/iris --bin "$bin" --layout app --out "$out"
+              (cd "$out" && ditto -c -k --keepParent Iris.app "$dist/$IRIS.zip")
               ;;
             Windows)
-              "$byard" bundle crates/glowjar --bin "$bin" --layout dir --out "$out"
-              mv "$out/glowjar" "$out/$GLOWJAR"
-              (cd "$out" && 7z a "$dist/$GLOWJAR.zip" "$GLOWJAR")
+              "$byard" bundle crates/iris --bin "$bin" --layout dir --out "$out"
+              mv "$out/iris" "$out/$IRIS"
+              (cd "$out" && 7z a "$dist/$IRIS.zip" "$IRIS")
               ;;
           esac
 
@@ -300,9 +290,9 @@ jobs:
           (cd release/assets && sha256sum -- * > SHA256SUMS)
           { cat release/notes.md; echo; cat ci/release-readme.md; } > release/body.md
           ls -l release/assets
-          # Byard and Glowjar for four targets, the module for the web, the
+          # Byard and Iris for three targets, the module for the web, the
           # guide, the extension and the checksums.
-          test "$(find release/assets -maxdepth 1 -type f | wc -l)" -eq 12
+          test "$(find release/assets -maxdepth 1 -type f | wc -l)" -eq 10
 
       - uses: actions/upload-artifact@v7
         with:

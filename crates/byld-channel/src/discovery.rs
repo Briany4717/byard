@@ -1,10 +1,10 @@
-//! Where a language server says Glowjar can reach it (RFC-0077 §8).
+//! Where a language server says Iris can reach it (RFC-0077 §8).
 //!
 //! Each `byld-lsp` writes `lsp-<pid>.json`, a [`Server`], into [`dir`]: the
 //! `lsp` folder of the inspect protocol's discovery directory, made and
 //! checked by the same rules (`0700`, owned by the user). It is a folder of
 //! its own because the apps' folder holds only apps' files, and a reader of
-//! it reports any other file as a problem. Glowjar lists the folder with
+//! it reports any other file as a problem. Iris lists the folder with
 //! [`list`] and connects to the servers whose workspace holds its project
 //! ([`Server::serves`]).
 

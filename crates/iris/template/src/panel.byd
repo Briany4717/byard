@@ -1,0 +1,44 @@
+// A panel is drawn with Iris's colours (`t.ink`, `t.sheet`…), and `iris` has the
+// pieces it is made of: Action, IconButton, FieldBox, Section and the rest.
+// `Editor` is the file in front: file, text, insert, rewrite, open, notify and
+// run, for the `programs` of plugin.toml.
+use iris
+
+type File = {
+    path: Str,
+    name: Str,
+    language: Str,
+    line: Int,
+    column: Int,
+    lines: Int,
+    words: Int,
+    selection: Str,
+}
+
+View FilePanel() {
+    inject Theme as t
+    inject Editor as editor
+
+    var file: File? = none
+    on mount => {
+        editor.file() each now => { file = now as File }
+    }
+
+    ScrollView {
+        when let f = file {
+            iris.Section(title: f.name == "" ? "No file is open" : f.name, rule: false) {
+                Text("{f.lines} lines, {f.words} words") #[typo: t.ui, color: t.ink2]
+                when f.selection != "" {
+                    Text("{f.selection.len} letters selected") #[typo: t.ui, color: t.ink2]
+                }
+                iris.Action(
+                    label: "Write the date here",
+                    on_tap: {
+                        editor.insert(now().formatDate("YYYY-MM-DD"))
+                            err e => { editor.notify(e.message) }
+                    },
+                )
+            }
+        }
+    }
+}

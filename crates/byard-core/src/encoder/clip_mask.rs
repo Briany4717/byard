@@ -31,6 +31,7 @@
 //! event, and the high-water mark of one session is a good predictor of the
 //! next frame.
 
+use super::on_demand::{Kit, OnDemand};
 use crate::frame::ClipMask;
 
 /// Samples per pixel in the mask attachment.
@@ -72,8 +73,7 @@ pub struct ClipMaskAtlas {
     /// Allocated size in physical pixels.
     size: (u32, u32),
     /// The pipeline that writes coverage, and the per-mask uniform it reads.
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
+    drawing: OnDemand<Drawing>,
     sampler: wgpu::Sampler,
     /// Where each mask of the last [`prepare`](Self::prepare) landed.
     slots: Vec<MaskSlot>,
@@ -163,25 +163,8 @@ impl ClipMaskAtlas {
     /// something, so an unclipped fragment and a path-clipped one take the same
     /// instructions. A frame with no path clips allocates a single texel and
     /// never draws into it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ByardError::PipelineCompilation`](crate::ByardError::PipelineCompilation)
-    /// if the mask shader fails GPU-side validation.
-    pub async fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> Result<Self, crate::ByardError> {
-        Self::new_with_cache(device, queue, None).await
-    }
-
-    pub(crate) async fn new_with_cache(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pipeline_cache: Option<&wgpu::PipelineCache>,
-    ) -> Result<Self, crate::ByardError> {
-        let (pipeline, layout) = build_pipeline(device, pipeline_cache).await?;
-
+    #[must_use]
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ByardCore - ClipMask Sampler"),
             // Linear, so a fragment between two texels reads the coverage in
@@ -227,14 +210,13 @@ impl ClipMaskAtlas {
             },
         );
 
-        Ok(Self {
+        Self {
             texture,
             view,
             msaa,
             msaa_view,
             size: (1, 1),
-            pipeline,
-            layout,
+            drawing: OnDemand::new("ClipMask", make),
             sampler,
             slots: Vec::new(),
             drawn: Vec::new(),
@@ -242,7 +224,7 @@ impl ClipMaskAtlas {
             rasterised: 0,
             gpu: MaskBuffers::default(),
             gpu_creations: 0,
-        })
+        }
     }
 
     /// The resolved coverage texture, for the shared viewport bind group.
@@ -292,12 +274,13 @@ impl ClipMaskAtlas {
     #[allow(clippy::missing_panics_doc)]
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
+        kit: &Kit,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         masks: &[ClipMask],
         scale: f32,
     ) -> bool {
+        let device = &*kit.device;
         if masks.is_empty() {
             self.slots.clear();
             self.drawn.clear();
@@ -322,7 +305,7 @@ impl ClipMaskAtlas {
         self.rasterised += 1;
         let reallocated = self.layout_strip(device, masks, scale);
 
-        self.write_mask_uniforms(device, queue, masks);
+        self.write_mask_uniforms(kit, queue, masks);
 
         // The meshes, concatenated into one vertex and one index buffer, so
         // the pass is one binding and N draws rather than N of each.
@@ -382,7 +365,7 @@ impl ClipMaskAtlas {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.drawing.get(kit).pipeline);
         pass.set_vertex_buffer(0, vertex_buffer.slice(..));
         pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         #[allow(clippy::cast_precision_loss)]
@@ -459,12 +442,8 @@ impl ClipMaskAtlas {
     /// One uniform per mask at the dynamic-offset stride, written into the
     /// retained uniform buffer; the bind group over it is rebuilt only when the
     /// buffer was replaced by a larger one.
-    fn write_mask_uniforms(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        masks: &[ClipMask],
-    ) {
+    fn write_mask_uniforms(&mut self, kit: &Kit, queue: &wgpu::Queue, masks: &[ClipMask]) {
+        let device = &*kit.device;
         let stride = usize::try_from(UNIFORM_STRIDE).unwrap_or(256);
         let mut uniforms = vec![0.0_f32; (stride / 4) * masks.len()];
         for (i, m) in masks.iter().enumerate() {
@@ -487,7 +466,7 @@ impl ClipMaskAtlas {
             self.gpu_creations += 2;
             self.gpu.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ByardCore - ClipMask Bind Group"),
-                layout: &self.layout,
+                layout: &self.drawing.get(kit).layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -501,14 +480,16 @@ impl ClipMaskAtlas {
     }
 }
 
-/// The coverage pipeline and the layout of its per-mask uniform, built inside
-/// one validation scope so a shader error is reported as this pipeline's.
-async fn build_pipeline(
-    device: &wgpu::Device,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<(wgpu::RenderPipeline, wgpu::BindGroupLayout), crate::ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+/// What the coverage of the masks is drawn with.
+struct Drawing {
+    pipeline: wgpu::RenderPipeline,
+    /// The layout of the uniform each mask has.
+    layout: wgpu::BindGroupLayout,
+}
 
+/// Makes what the coverage of the masks is drawn with.
+fn make(kit: &Kit) -> Drawing {
+    let device = &kit.device;
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("ByardCore - ClipMask Layout"),
         entries: &[wgpu::BindGroupLayoutEntry {
@@ -568,16 +549,10 @@ async fn build_pipeline(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: pipeline_cache,
+        cache: kit.pipeline_cache(),
     });
 
-    if let Some(error) = scope.pop().await {
-        return Err(crate::ByardError::PipelineCompilation {
-            pipeline: "ClipMask".to_string(),
-            reason: error.to_string(),
-        });
-    }
-    Ok((pipeline, layout))
+    Drawing { pipeline, layout }
 }
 
 /// Stride between per-mask uniforms: the 256 every adapter's dynamic-offset

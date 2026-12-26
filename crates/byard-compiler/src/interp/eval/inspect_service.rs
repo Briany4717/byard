@@ -21,7 +21,7 @@ use byard_core::platform::{EventKind, InputEvent, InputPayload};
 use rustc_hash::FxHashMap;
 
 use super::{Interpreter, RenderNode};
-use crate::interp::env::Value;
+use crate::interp::env::{Captured, Value};
 use crate::parser::ast::{Attr, AttrKind, Expr, StateBlock};
 use crate::symbol::Symbol;
 
@@ -212,9 +212,7 @@ impl Interpreter {
             return;
         };
         let env_base = self.env.len();
-        for (k, v) in env {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env);
         let index = self.atlas.node_index(atlas_node);
         let active = index
             .map_or(crate::interp::events::StyleState::empty(), |i| {
@@ -550,7 +548,7 @@ impl RenderNode {
     /// The attributes, state blocks and captured environment of a drawn node
     /// that has them.
     #[allow(clippy::type_complexity)]
-    pub(super) fn inspect_attrs(&self) -> Option<(&[Attr], &[StateBlock], &[(Symbol, Value)])> {
+    pub(super) fn inspect_attrs(&self) -> Option<(&[Attr], &[StateBlock], Option<&Captured>)> {
         match self {
             Self::Box {
                 attrs,
@@ -587,7 +585,7 @@ impl RenderNode {
                 state_blocks,
                 env_snapshot,
                 ..
-            } => Some((attrs, state_blocks, env_snapshot)),
+            } => Some((attrs, state_blocks, env_snapshot.as_ref())),
             Self::Vector {
                 attrs,
                 env_snapshot,
@@ -597,8 +595,8 @@ impl RenderNode {
                 attrs,
                 env_snapshot,
                 ..
-            } => Some((attrs, &[], env_snapshot)),
-            Self::Spacer { attrs, .. } => Some((attrs, &[], &[])),
+            } => Some((attrs, &[], env_snapshot.as_ref())),
+            Self::Spacer { attrs, .. } => Some((attrs, &[], None)),
             _ => None,
         }
     }

@@ -1,0 +1,224 @@
+// The status line: where the caret is, from the file to the element, and on
+// the right what works, the problems, the user's editor and the line.
+
+View StatusBar() {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+    inject Do as act
+    inject Designer as designer
+
+    let here = rowAt(desk.outline, desk.caretLine)
+    // The rows above the caret's and its own; the ones between the view and
+    // the last three give way.
+    let above = here == none
+        ? []
+        : desk.outline.filter(o => (here?.ancestors ?? []).contains(o.id)).push(here ?? noRow)
+    let crumbs = above.len > 4 ? above.slice(0, 1) + above.slice(above.len - 3, above.len) : above
+    let errors = desk.problems.filter(p => p.severity == "error").len
+    let warnings = desk.problems.len - errors
+    let any = desk.problems.len > 0 || desk.checkProblem != ""
+    let prefs = desk.prefs
+
+    Row #[
+        height: m.status,
+        p: (left: 12, right: 8),
+        gap: 2,
+        align: center,
+        shrink: 0,
+        a11y_role: toolbar,
+        a11y_label: "Status",
+    ] {
+        Clip #[grow: 1, shrink: 1, basis: 0, height: 22] {
+            Row #[gap: 1, align: center, height: 22] {
+                when desk.active != "" && prefs.statusFile {
+                    CrumbButton(label: baseName(desk.active), first: true, on_tap: { act.reveal() })
+                }
+                for i, c in crumbs key c.id {
+                    CrumbButton(label: c.name, first: i == 0 && !prefs.statusFile, on_tap: {
+                        act.openAt(desk.active, c.line, 1)
+                        if desk.mode != "code" {
+                            designer.selectWritten(desk.root, desk.active, c.line)
+                                err e => { act.notify(e.message, "error") }
+                        }
+                    })
+                }
+            }
+        }
+        when isStarting(desk.launched, desk.apps) {
+            StatusItem(label: "Starting {desk.name}", on_tap: { act.showSide("live") })
+        } else when desk.attached != "" && desk.side != "live" {
+            StatusItem(
+                label: desk.apps.filter(a => a.key == desk.attached).get(0)?.app ?? "",
+                name: "live",
+                hint: "Show the app that runs",
+                on_tap: { act.showSide("live") },
+            )
+        }
+        StatusItem(
+            label: desk.checking
+                ? "Checking"
+                : (any ? (desk.checkProblem != "" ? "Not checked" : problemCount(errors, warnings))
+                        : "No problems"),
+            name: any ? "warning" : "check",
+            ink: any ? (errors > 0 ? t.bad : t.care) : t.ink2,
+            on_tap: {
+                if desk.problemsOpen && desk.bottom == "problems" {
+                    desk.problemsOpen = false
+                    act.saveLayout()
+                } else {
+                    act.showBottom("problems")
+                }
+            },
+        )
+        when desk.cargo && isDebugging(desk.debug) {
+            StatusItem(
+                label: isPaused(desk.debug) ? desk.debug.why : "Debugging",
+                name: "bug",
+                hint: debugSaid(desk.debug),
+                on_tap: { act.showBottom("debug") },
+            )
+        } else when desk.cargo && isGoing(desk.rust.cargo) {
+            StatusItem(
+                label: cargoSaid(desk.rust.cargo),
+                name: "run",
+                hint: "{desk.rust.cargo.shown}: {cargoSaid(desk.rust.cargo)}",
+                on_tap: { act.showBottom("output") },
+            )
+        }
+        when desk.language == "Rust" && desk.rust.server.name != "" {
+            ServerItem()
+        }
+        EditorLinkItem()
+        when desk.active != "" && desk.lineCount > 0 {
+            when desk.readOnly {
+                StatusItem(
+                    label: "",
+                    name: "lock",
+                    hint: "This file is not to be written, by read_only_files in the settings",
+                )
+            }
+            when prefs.statusPosition {
+                StatusItem(
+                    label: prefs.lineIndicator == "short"
+                        ? "{desk.caretLine}:{desk.caretColumn}"
+                        : "Line {desk.caretLine}, column {desk.caretColumn}",
+                    hint: "Line {desk.caretLine}, column {desk.caretColumn}. {desk.encoding}, {desk.indent}",
+                )
+            }
+            when prefs.statusEndings {
+                StatusItem(label: desk.lineEnding, hint: "The lines end with {desk.lineEnding}")
+            }
+            when prefs.statusLanguage && desk.language != "" {
+                StatusItem(label: desk.language)
+            }
+        }
+        when desk.unread > 0 {
+            StatusItem(
+                label: "",
+                name: "bell",
+                hint: "{desk.unread} new notifications",
+                on_tap: { desk.asked = "notifications" },
+            )
+        }
+    }
+}
+
+// How the language server of the file is. Pressed, it is started again.
+View ServerItem() {
+    inject Desk as desk
+    inject Iris as iris
+    inject Theme as t
+
+    let server = desk.rust.server
+    let says = match server.state {
+        "starting" => "Starting"
+        "ready" => server.says
+        "asks" => "Not trusted"
+        "gone" => "Not running"
+        else => "Off"
+    }
+
+    StatusItem(
+        label: says == "" ? server.name : says,
+        name: server.state == "gone" ? "warning" : (server.state == "asks" ? "lock" : ""),
+        ink: server.state == "gone" ? t.care : none,
+        hint: server.state == "ready"
+            ? "{server.name}{says == "" ? "" : ": {says}"}. Press to start it again"
+            : "{server.name}: {server.says == "" ? says : server.says}",
+        on_tap: { iris.restartServer() },
+    )
+}
+
+// Stands in for a row of the structure where there is none.
+let noRow: OutlineRow = {
+    id: "",
+    name: "",
+    says: "",
+    kind: "",
+    depth: 0,
+    line: 0,
+    last: 0,
+    ancestors: [],
+    expandable: false,
+}
+
+// A step of where the caret is, which goes there.
+View CrumbButton(label: Str, first: Bool = false, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[align: center, shrink: 0] {
+        when !first {
+            Text("/") #[typo: t.note, color: t.ink3, a11y_hidden: true]
+        }
+        Box #[
+            a11y_role: button,
+            a11y_label: label,
+            height: 22,
+            p: (horizontal: 6),
+            radius: 7,
+            align: center,
+            justify: center,
+            bg: t.over.alpha(0.0),
+            cursor: pointer,
+            tap => on_tap(),
+        ] as crumb {
+            on hover { bg: t.over.alpha(0.12) }
+            Text(label) #[typo: t.note, color: t.ink2, wrap: false] {
+                on crumb.hover { color: t.ink }
+            }
+        }
+    }
+}
+
+View StatusItem(
+    label: Str,
+    name: Str = "",
+    hint: Str = "",
+    ink: Color? = none,
+    on_tap: Fn() = none,
+) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: on_tap != none ? button : group,
+        a11y_label: hint != "" ? hint : label,
+        height: 22,
+        p: (horizontal: 7),
+        gap: 6,
+        radius: 7,
+        shrink: 0,
+        align: center,
+        bg: t.over.alpha(0.0),
+        cursor: on_tap != none ? pointer : default,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.over.alpha(on_tap != none ? 0.12 : 0.0) }
+        when name != "" {
+            VectorIcon(icon(name)) #[size: 14, color: ink ?? t.ink2, a11y_hidden: true]
+        }
+        when label != "" {
+            Text(label) #[typo: t.note, color: ink ?? t.ink2, wrap: false]
+        }
+    }
+}

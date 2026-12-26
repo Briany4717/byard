@@ -3,7 +3,7 @@
 //! A Byard app with inspect on (`byard dev`, or `App::inspect(true)` with the
 //! `inspect` feature) runs a server, `byard-inspect`, on a local endpoint only
 //! the same user can open. This crate is what that server and every client
-//! share, so a client (Glowjar, a test, a script) depends on it and never on
+//! share, so a client (Iris, a test, a script) depends on it and never on
 //! the server:
 //!
 //! - [`version`]: the `[major, minor]` version and [`negotiate`].
@@ -67,7 +67,7 @@ pub use version::{PROTOCOL, Version, negotiate};
 /// The encoding every side reads, and the only one this version writes.
 pub const JSON: &str = "json";
 
-/// How many clients one app takes at once (Glowjar, and three more for
+/// How many clients one app takes at once (Iris, and three more for
 /// scripts and tests). One more is refused with [`Reason::Clients`].
 pub const MAX_CLIENTS: usize = 4;
 

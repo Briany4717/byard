@@ -1,0 +1,22 @@
+name = "Dracula"
+by = "Zeno Rocha"
+
+[dark]
+ground = "#21222C"
+sheet = "#282A36"
+ink = "#F8F8F2"
+accent = "#BD93F9"
+raised_2 = "#44475A"
+good = "#50FA7B"
+care = "#FFB86C"
+bad = "#FF7979"
+lights = ["#BD93F9", "#50FA7B", "#F1FA8C", "#FF5555", "#FF79C6"]
+
+[dark.code]
+keyword = "#FF79C6"
+name = "#8BE9FD"
+string = "#F1FA8C"
+number = "#BD93F9"
+property = "#50FA7B"
+comment = "#8593C4"
+selection = "#44475A"

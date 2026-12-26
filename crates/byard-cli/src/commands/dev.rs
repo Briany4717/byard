@@ -17,6 +17,7 @@ use byard_compiler::interp::reload::{Gated, ViewReload};
 use byard_compiler::interp::reload::{
     LatestWins, ParsedFile, ReloadKind, diff_program, gate, start_watcher,
 };
+use byard_compiler::interp::views::SharedViews;
 use byard_compiler::parser::ast::ViewDecl;
 use byard_core::bridge::Controller;
 use byard_core::frame::{BoxInstance, RenderFrame, TargetId, TextLine};
@@ -106,7 +107,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     let watch_paths = byard_project::live::watch_paths(&manifest, &provider);
 
     let asset_root = manifest.project_root.clone();
-    let initial_views = program.views;
+    let initial_views = SharedViews::from(program.views);
     let initial_errors = program.errors;
     let vector_cache_dir = manifest
         .project_root
@@ -297,7 +298,7 @@ impl Desktop {
 fn reload_views(
     interp: &mut Interpreter,
     old: &[ViewDecl],
-    new: &[ViewDecl],
+    new: &SharedViews,
 ) -> Option<Vec<RenderNode>> {
     byard_compiler::interp::reload::apply_program(interp, old, new)
 }
@@ -486,7 +487,7 @@ impl ReloadFlash {
 struct ByldRuntime {
     interp: Interpreter,
     tree: Vec<RenderNode>,
-    current_views: Vec<ViewDecl>,
+    current_views: SharedViews,
     reload_channel: Arc<LatestWins<ParsedFile>>,
     /// Changed `.svg` paths from the file watcher: each is invalidated in the
     /// vector JIT so the field regenerates live (RFC-0009 §3).
@@ -595,7 +596,7 @@ impl ByldRuntime {
         (self.waker)();
     }
 
-    fn apply_reload(&mut self, new_views: &[ViewDecl], kind: ReloadKind, deferred: bool) {
+    fn apply_reload(&mut self, new_views: SharedViews, kind: ReloadKind, deferred: bool) {
         let started = std::time::Instant::now();
         // The flash is triggered here rather than at the call sites so it
         // cannot be forgotten by one of them, and so it fires on *every*
@@ -614,16 +615,15 @@ impl ByldRuntime {
             self.interp
                 .set_inspect_sources(map, &self.inspect_source_dir);
         }
-        if let Some(tree) = reload_views(&mut self.interp, &self.current_views, new_views) {
+        if let Some(tree) = reload_views(&mut self.interp, &self.current_views, &new_views) {
             self.tree = tree;
         }
         // RFC-0077 §6: a tool that watches telemetry is told what changed.
         self.interp.inspect_note_reload(
             &self.current_views,
-            new_views,
+            &new_views,
             byard_compiler::interp::eval::AppliedReload { started, deferred },
         );
-        self.current_views = new_views.to_vec();
         self.error_state = None;
         // The new program's faults are its own.
         if let Some(map) = self.next_source_map.take() {
@@ -633,6 +633,7 @@ impl ByldRuntime {
         self.reload_count = self.reload_count.saturating_add(1);
         self.reloads_pub.store(self.reload_count, Ordering::Relaxed);
         crate::style::reload(&format!("reloaded {} view(s)", new_views.len()));
+        self.current_views = new_views;
     }
 }
 
@@ -962,7 +963,7 @@ impl ByldRuntime {
                         });
                 match gate(worst, pointer_pressed) {
                     Gated::Apply => {
-                        self.apply_reload(&parsed.views, worst, false);
+                        self.apply_reload(parsed.views.into(), worst, false);
                         // A reload changes the frame with no input behind it, so
                         // an idle loop has to be told to present it.
                         self.wake_render_loop();
@@ -984,7 +985,7 @@ impl ByldRuntime {
         // ── Step 0b: apply deferred reload once pointer released ───────────────
         let pressed = self.interp.router.is_pointer_pressed();
         if let Some((new_views, kind)) = self.pending_reload.take_if_released(pressed) {
-            self.apply_reload(&new_views, kind, true);
+            self.apply_reload(new_views.into(), kind, true);
             self.wake_render_loop();
         }
 
@@ -1280,7 +1281,7 @@ struct App {
     vector_cache_dir: PathBuf,
     /// The project's directory, where pictures and icons are looked for.
     asset_root: PathBuf,
-    initial_views: Vec<ViewDecl>,
+    initial_views: SharedViews,
     initial_errors: Vec<CompileError>,
     /// The resolved design-token theme (RFC-0022), installed on the interpreter
     /// so `inject Theme as t` resolves and `t.token` references paint.
@@ -1494,7 +1495,7 @@ impl App {
         let (reload_channel, asset_rx) = self.start_file_watcher()?;
         reload_channel.wake_on_change(engine.input_sender());
 
-        let initial_views = self.initial_views.clone();
+        let initial_views = SharedViews::from(&self.initial_views);
         let initial_theme = self.initial_theme.clone();
         let initial_errors = if self.initial_errors.is_empty() {
             None
@@ -1554,7 +1555,7 @@ impl App {
                     interp.set_default_window_title(&title);
                     interp.set_default_namespace(&namespace);
                 }
-                (interp, vec![], vec![])
+                (interp, vec![], initial_views)
             } else {
                 let mut interp = Interpreter::new();
                 // Before lowering, so every element lowered is noted
@@ -1944,6 +1945,8 @@ impl App {
     /// trace and the HUD's reading.
     fn after_render(&mut self) {
         if let Some(e) = self.engine.as_mut() {
+            // The statusline, the HUD and a trace show what the GPU took.
+            e.time_gpu(true);
             // Drained every redraw (see `last_render_telemetry`'s doc comment),
             // independent of any print throttle.
             self.last_render_telemetry = byard_core::telemetry::drain_samples();
@@ -2188,13 +2191,13 @@ impl PlatformHost for App {
         }
     }
 
-    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
-        self.engine.as_ref()?.next_visibility_deadline()
+    fn next_release_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_release_deadline()
     }
 
-    fn release_hidden_surfaces(&mut self, now: std::time::Instant) {
+    fn release_idle_surfaces(&mut self, now: std::time::Instant) {
         if let Some(e) = self.engine.as_mut() {
-            e.release_hidden_surfaces(now);
+            e.release_idle_surfaces(now);
         }
     }
 
@@ -2889,7 +2892,7 @@ mod tests {
         };
         let before = paint(&mut interp, &tree);
         assert_eq!(before.len(), 1, "the primary box");
-        if let Some(t) = reload_views(&mut interp, &old, &new) {
+        if let Some(t) = reload_views(&mut interp, &old, &new.into()) {
             tree = t;
         }
         assert_eq!(paint(&mut interp, &tree), before);

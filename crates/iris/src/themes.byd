@@ -1,0 +1,280 @@
+// The panel a theme is chosen in. It stands at the side and dims nothing, since
+// what is looked at while one is chosen is the rest of the window. The arrows
+// try each theme on, Enter and a press wear it, and Escape goes back to the one
+// that was worn.
+
+type Look = { name: Str, by: Str, dark: Bool, own: Bool, plugin: Str, colors: Map<Str, Color> }
+type Themes = { looks: List<Look>, problems: List<Str> }
+
+let noLook: Look = { name: "", by: "", dark: true, own: false, plugin: "", colors: [:] }
+
+// How tall a theme's row is.
+let lookRow = 56.0
+
+View ThemePicker(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+
+    var looks: List<Look> = []
+    var problems: List<Str> = []
+    var query = ""
+    var typing = false
+    // The one tried on, or -1 while the ones worn are shown.
+    var at = -1
+    var scroll = 0.0
+    var height = 0.0
+
+    let q = query.trim().toLower()
+    let shown = looks.filter(
+        l => q == "" || l.name.toLower().contains(q) || l.by.toLower().contains(q),
+    )
+    fn worn(l: Look) -> Bool => l.name == (l.dark ? desk.prefs.themeDark : desk.prefs.themeLight)
+
+    // Has the one tried on in sight, whole.
+    let follow = () => {
+        let top = lookRow * at.max(0)
+        if top < scroll { scroll = top }
+        // Until the list has a height nothing is out of sight.
+        if height >= lookRow && top + lookRow > scroll + height {
+            scroll = top + lookRow - height
+        }
+    }
+
+    // The list begins at the theme that is worn now.
+    let start = () => {
+        at = shown.map(l => l.dark == t.dark && worn(l)).indexOf(true)
+        follow()
+    }
+
+    let tryOn = (i: Int) => {
+        at = i.max(0).min(shown.len - 1)
+        let look = shown[at] ?? noLook
+        if look.name != "" {
+            if look.dark { t.darkColors = look.colors } else { t.lightColors = look.colors }
+            t.dark = look.dark
+            follow()
+        }
+    }
+
+    let wear = (look: Look) => {
+        if look.name != "" {
+            let theme = { key: look.dark ? "theme.dark" : "theme.light", value: look.name }
+            // One of the other scheme is not what the system asks for now.
+            let mode = desk.prefs.themeMode != "system" || look.dark != window.system_dark
+                ? [{ key: "theme.mode", value: look.dark ? "dark" : "light" }]
+                : []
+            act.chooseAll([theme] + mode)
+        }
+    }
+
+    let leave = () => {
+        act.wear()
+        on_close()
+    }
+
+    let copy = () => {
+        let dark = t.dark
+        iris.copyTheme(dark ? desk.prefs.themeDark : desk.prefs.themeLight, dark)
+            ok mine => {
+                act.choose(dark ? "theme.dark" : "theme.light", mine.name)
+                act.notify("{mine.name} is yours to change: save {mine.shown} to see it.", "info")
+                on_close()
+            }
+            err e => { act.notify(e.message, "error") }
+    }
+
+    on mount => {
+        typing = true
+        iris.themes()
+        each reply => {
+            let list = reply as Themes
+            let first = looks.len == 0
+            looks = list.looks
+            problems = list.problems
+            if first { start() }
+        }
+    }
+    // What is found is tried on, and with nothing written the one worn is back.
+    on change(query) => {
+        if q == "" {
+            act.wear()
+            start()
+        } else {
+            tryOn(0)
+        }
+    }
+
+    shortcut "escape" => leave()
+
+    Column #[
+        width: 344,
+        radius: 22,
+        bg: t.surface2,
+        border: t.over.alpha(0.14),
+        border_width: 1,
+        shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(t.dark ? 0.6 : 0.3)),
+        translate: (0, 0) with t.springSettle,
+        a11y_role: dialog,
+        a11y_label: "Themes",
+    ] {
+        on enter { translate: (12, 0), opacity: 0.0 }
+        Row #[height: 52, p: (left: 18, right: 12), gap: 10, align: center] {
+            Icon(name: "palette", color: t.ink2)
+            TextField #[
+                bind: query,
+                autofocus: true,
+                focused: typing,
+                placeholder: "Find a theme",
+                placeholder_color: t.ink3,
+                indicator: none,
+                grow: 1,
+                height: 38,
+                p: 0,
+                typo: t.lead,
+                color: t.ink,
+                a11y_label: "Find a theme",
+                key_down(k) => {
+                    if k == "ArrowDown" { tryOn(at + 1) }
+                    if k == "ArrowUp" { tryOn(at - 1) }
+                    if k == "Escape" { leave() }
+                },
+                submit => {
+                    wear(shown[at] ?? noLook)
+                    on_close()
+                },
+            ]
+        }
+        Box #[height: 1, bg: t.line] {}
+        when shown.len == 0 && looks.len > 0 {
+            Text("No theme is called that.") #[
+                typo: t.ui,
+                color: t.ink2,
+                p: (horizontal: 18, vertical: 14),
+            ]
+        }
+        ScrollView #[
+            max_height: (window.height - 230.0).max(160.0).min(560.0),
+            offset: (0, scroll),
+        ] {
+            on measure => {
+                height = it.h
+                follow()
+            }
+            Column #[p: (horizontal: 8)] {
+                for i, look in shown key "{look.name}:{look.dark}" {
+                    LookRow(
+                        look: look,
+                        tried: i == at,
+                        worn: worn(look),
+                        on_tap: { at = i wear(look) },
+                    )
+                }
+            }
+        }
+        for problem in problems key problem {
+            Row #[p: (horizontal: 18, vertical: 6), gap: 10] {
+                Icon(name: "warning", color: t.care, size: 16)
+                Text(problem) #[typo: t.note, color: t.ink2, grow: 1, basis: 0]
+            }
+        }
+        Box #[height: 1, bg: t.line] {}
+        Row #[height: 50, p: (left: 18, right: 10), gap: 8, align: center] {
+            Text("Yours are files you can change") #[
+                typo: t.note,
+                color: t.ink3,
+                grow: 1,
+                basis: 0,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+            Action(label: "Copy this one", look: "bare", height: 30, on_tap: { copy() })
+        }
+    }
+}
+
+// A theme in the list: the window in small, its name and who made it.
+View LookRow(look: Look, tried: Bool, worn: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    fn of(token: Str) -> Color => look.colors[token] ?? t.ink
+
+    Row #[
+        height: lookRow,
+        p: (horizontal: 10),
+        gap: 14,
+        radius: 14,
+        align: center,
+        bg: tried ? t.toneIn : t.over.alpha(0.0),
+        cursor: pointer,
+        a11y_role: radio,
+        a11y_label: "{look.name}, {look.dark ? "dark" : "light"}",
+        a11y_checked: worn,
+        a11y_selected: tried,
+        tap => on_tap(),
+    ] {
+        on hover { bg: tried ? t.toneIn : t.over.alpha(0.1) }
+        Row #[
+            width: 58,
+            height: 38,
+            radius: 9,
+            shrink: 0,
+            p: (left: 13, top: 6),
+            bg: of("ground"),
+            border: t.over.alpha(0.2),
+            border_width: 1,
+            interactive: false,
+        ] {
+            Column #[
+                grow: 1,
+                align_self: stretch,
+                p: (left: 7, top: 8),
+                gap: 4,
+                radius: (5, 0, 8, 0),
+                bg: of("sheet"),
+            ] {
+                Row #[gap: 3] {
+                    Box #[width: 9, height: 3, radius: 1.5, bg: of("synKey")] {}
+                    Box #[width: 14, height: 3, radius: 1.5, bg: of("synName")] {}
+                }
+                Row #[gap: 3] {
+                    Box #[width: 14, height: 3, radius: 1.5, bg: of("synString")] {}
+                    Box #[width: 6, height: 3, radius: 1.5, bg: of("synNumber")] {}
+                }
+                Box #[width: 17, height: 4, radius: 2, bg: of("azure")] {}
+            }
+        }
+        Column #[grow: 1, basis: 0, gap: 1] {
+            Text(look.name) #[typo: t.uiStrong, color: t.ink, max_lines: 1, overflow: ellipsis]
+            Text(look.own ? "Yours" : look.plugin != "" ? look.plugin : look.by) #[
+                typo: t.note,
+                color: t.ink2,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+        }
+        VectorIcon(icon(look.dark ? "moon" : "sun")) #[size: 16, color: t.ink3, a11y_hidden: true]
+        when worn {
+            VectorIcon(icon("check")) #[size: 18, color: t.link, a11y_hidden: true]
+        } else {
+            Box #[width: 18, height: 18, shrink: 0] {}
+        }
+    }
+}
+
+// The user's own theme is read again when its file is saved.
+View ThemeLink() {
+    inject Iris as iris
+    inject Do as act
+
+    // The first is what is worn already.
+    var known = false
+    on mount => {
+        iris.themes()
+        each reply => {
+            if known { act.wear() }
+            known = true
+        }
+    }
+}

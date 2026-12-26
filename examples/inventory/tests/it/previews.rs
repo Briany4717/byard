@@ -1,5 +1,5 @@
 //! The previews written next to Stockroom's views (RFC-0077 §7): each one
-//! checks, runs headlessly with none of the app's Rust, as Glowjar runs it,
+//! checks, runs headlessly with none of the app's Rust, as Iris runs it,
 //! and draws one picture a preview, at its own size.
 
 use std::path::Path;
@@ -22,7 +22,7 @@ fn previews() -> Vec<byard_compiler::preview::Preview> {
     project().1.previews
 }
 
-/// Each preview run the way Glowjar runs one: its own interpreter, the
+/// Each preview run the way Iris runs one: its own interpreter, the
 /// project's theme in the preview's scheme, the preview's answers in place
 /// of the app's controllers, a second of the app clock, then one frame at
 /// the preview's size. No GPU and none of Stockroom's Rust is needed, and

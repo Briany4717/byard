@@ -337,7 +337,10 @@ mod tests {
                 .is_err()
         );
 
-        assert_eq!(session.clone().into_primary_app().unwrap().size, (1440, 32));
+        assert_eq!(
+            session.clone().into_primary_app().unwrap().size,
+            Some((1440, 32))
+        );
         let launcher = AppletSpec::new("launcher", "launcher.byd")
             .title("Launcher")
             .size(600, 420);

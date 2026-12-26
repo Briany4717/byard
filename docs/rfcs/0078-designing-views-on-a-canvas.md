@@ -15,7 +15,7 @@
   RFC-0022 (the theme and its shape scale), RFC-0036 (anchors), RFC-0044 (the formatter
   and its comment rule), RFC-0062 (slots), RFC-0068 (keyed `for`), RFC-0069 (native and
   platform views), RFC-0077 (the source map, previews, editor integration).
-- **Issues:** the Glowjar milestone: G04 (§1), G10 and G12 (§2, §3), G11 (§4).
+- **Issues:** the Iris milestone: G04 (§1), G10 and G12 (§2, §3), G11 (§4).
 
 > **Placement:** `docs/rfcs/0078-designing-views-on-a-canvas.md`
 
@@ -23,7 +23,7 @@
 
 ## Summary
 
-Glowjar's canvas (RFC-0077) draws a view through a preview, and this RFC lets the
+Iris's canvas (RFC-0077) draws a view through a preview, and this RFC lets the
 developer change the view there: select an element and change its properties, drag a
 handle to change a padding, drag a `Button` from a palette into a `Row`, move, wrap,
 unwrap, duplicate and delete. The `.byd` file stays the only source of truth. Every
@@ -61,7 +61,7 @@ not per file, the way Qt Design Studio does.
 
 ### Changing a property
 
-Open `examples/inventory/src/parts.byd` in Glowjar. The canvas shows its previews.
+Open `examples/inventory/src/parts.byd` in Iris. The canvas shows its previews.
 Click the `Column` inside `Card`. The property panel lists its attributes, grouped as
 layout, look, text and events, with the values the file gives:
 
@@ -230,7 +230,7 @@ nothing is written (Q3). Nothing is guessed.
    merged into one list in source order.
 
 `format_range` formats the whole file to compute its changes; that is a few
-milliseconds for the largest example, once per gesture, in Glowjar, not in the app.
+milliseconds for the largest example, once per gesture, in Iris, not in the app.
 
 **The comment rule.** RFC-0044's rule is that a comment belongs to the token after it,
 and a line comment at the end of a line stays at the end of that line. For an element,
@@ -304,13 +304,13 @@ Designer.
 **Checked before written.** Every edit is checked before it is written: the edited
 file is parsed and checked in memory, in the resolved program of its project, with the
 other files as they are. An edit after which the file has an error it did not have
-before is refused, with the error's message, and nothing is written (Q5). Glowjar keeps
+before is refused, with the error's message, and nothing is written (Q5). Iris keeps
 the resolved program and checks only the edited file again, so this costs one file's
 check, not the project's.
 
-**Drawing before the editor answers.** Glowjar applies its edit to its own copy of the
+**Drawing before the editor answers.** Iris applies its edit to its own copy of the
 document and redraws at once. If the editor refuses the `workspace/applyEdit` (its
-version moved on), Glowjar drops its copy, takes the editor's text, redraws, and says
+version moved on), Iris drops its copy, takes the editor's text, redraws, and says
 the edit was not made (Q11).
 
 *As built (G10):* a click on a preview that is not live is picked by `PreviewCanvas`
@@ -610,7 +610,7 @@ inserted); (b) undo puts back the bytes the edit replaced; (c) both, for differe
 purposes.
 
 **Resolution: (c).** `Applied::undo` holds the replaced bytes for the ranges written, so
-undo is exact on any file, formatted or not, and it is what Glowjar's own undo applies
+undo is exact on any file, formatted or not, and it is what Iris's own undo applies
 when no editor is attached; with an editor attached, the editor's undo does the same.
 `Applied::inverse` is the structural opposite (`MoveTo` back, `RemoveAttr` for an added
 attribute, `Unwrap` for a `Wrap`), and on a file that is already formatted it gives back
@@ -657,7 +657,7 @@ How does the developer see and edit the other?
 override the condition for the preview only, from a switch on the outline; (c) draw
 every branch at once.
 
-**Resolution: (b).** The override is a value in Glowjar, held for that preview, not an
+**Resolution: (b).** The override is a value in Iris, held for that preview, not an
 edit: the file does not change, and a reload keeps it. (a) asks the developer to know
 which values pick which branch, which is what the canvas is supposed to show. (c) draws
 a layout that never occurs, with both badges on top of each other.
@@ -732,12 +732,12 @@ edit the developer can see and change.
 a document change. Waiting for that round trip before redrawing costs a few
 milliseconds and makes every drag feel late.
 
-**Options.** (a) Wait for the editor's answer; (b) apply to Glowjar's own copy and
+**Options.** (a) Wait for the editor's answer; (b) apply to Iris's own copy and
 redraw at once, and take the editor's text if it refuses.
 
 **Resolution: (b).** The editor refuses only when its document moved on since the edit
 was computed (a stale version), which is rare and is then corrected from the editor's
-text. In every other case, the edit Glowjar applied is the text the editor will hold.
+text. In every other case, the edit Iris applied is the text the editor will hold.
 
 ## Future possibilities
 

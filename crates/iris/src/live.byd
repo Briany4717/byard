@@ -1,0 +1,323 @@
+// The app that runs, at the right (RFC-0077 §3): how to run one or attach to
+// one, and, of the attached one, its window as a wireframe over its
+// elements, its frames and its calls to Rust, as the inspect connection
+// sends them.
+
+View LiveSide() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    let app = desk.apps.filter(a => a.key == desk.attached).get(0)
+
+    Column #[a11y_role: group, a11y_label: "Live"] {
+        when app != none {
+            LiveAttached(app: app ?? emptyApp) #[grow: 1, basis: 0]
+        } else when isStarting(desk.launched, desk.apps) {
+            Nothing(
+                title: "Starting {desk.name}",
+                detail: "Its Rust half is built first, if it has one.",
+                working: true,
+            )
+        } else {
+            NotAttached() #[grow: 1, basis: 0]
+        }
+    }
+}
+
+// Nothing is attached: Run, and the apps that run already.
+View NotAttached() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    // Run from here, or by hand from the project's folder.
+    let going = desk.launched != 0 || desk.apps.filter(a => a.project == desk.root).len > 0
+
+    ScrollView {
+        Column {
+            Column #[align: center, justify: center, gap: 6, p: (horizontal: 24, vertical: 48)] {
+                Text(going ? "Not attached to {desk.name}" : "{desk.name} is not running") #[
+                    typo: t.heading,
+                    color: t.ink,
+                    align: center,
+                ]
+                Text(
+                    going
+                        ? "Attach to see its elements, its frames and its calls."
+                        : "Run it to see its elements, its frames and its calls here.",
+                ) #[typo: t.ui, color: t.ink2, align: center, max_width: 220]
+                when !going {
+                    Action(
+                        label: "Run",
+                        name: "run",
+                        look: "lit",
+                        says: "Run {desk.name} from here",
+                        on_tap: { act.run(false) },
+                    ) #[mt: 12]
+                }
+            }
+            when desk.apps.len > 0 || desk.appProblems.len > 0 {
+                Section(title: "Running now") {
+                    for a in desk.apps key a.key {
+                        RunningRow(app: a, inset: 0, on_attach: { act.attach(a.key) })
+                    }
+                    for p in desk.appProblems {
+                        Text(p) #[typo: t.note, color: t.care, p: (vertical: 4)]
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A running app: its name, where its project is, and Attach.
+// `inset` is the room at its left, for what it is under to line up with it.
+View RunningRow(app: RunningApp, inset: Float = 14, on_attach: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+
+    Row #[
+        min_height: 52,
+        p: (left: inset, right: 2, vertical: 6),
+        gap: 12,
+        radius: 12,
+        align: center,
+        bg: t.over.alpha(0.0),
+    ] {
+        on hover { bg: t.over.alpha(0.08) }
+        Box #[width: 8, height: 8, radius: 4, shrink: 0, bg: app.compatible ? t.good : t.care] {}
+        Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+            Text(app.app) #[typo: t.uiStrong, color: t.ink, max_lines: 1, overflow: ellipsis]
+            Text(
+                app.compatible
+                    ? app.folder
+                    : "{app.app} speaks inspect protocol {app.protocol} and Iris {desk.protocol}: run the Iris of Byard {app.byard}",
+            ) #[
+                typo: t.note,
+                color: app.compatible ? t.ink3 : t.care,
+                max_lines: app.compatible ? 1 : 4,
+                overflow: ellipsis,
+            ]
+        }
+        when app.compatible {
+            Action(
+                label: "Attach",
+                height: 30,
+                look: "bare",
+                says: "Attach to {app.app}",
+                on_tap: { on_attach() },
+            )
+        }
+    }
+}
+
+// Stands in for the app while none is chosen.
+let emptyApp: RunningApp = {
+    key: "",
+    app: "",
+    pid: 0,
+    byard: "",
+    protocol: "",
+    compatible: false,
+    project: "",
+    folder: "",
+    entry: "",
+    endpoint: "",
+}
+
+// How wide the wireframe is drawn in `room`: no taller than `tall`.
+fn wireframeFit(width: Float, height: Float, room: Float, tall: Float) -> Float =>
+    height > 0 ? (tall * width / height).min(room) : room
+
+// What the lower part shows, by the name `Inspector.pane` has.
+let panes = ["elements", "frames", "calls"]
+
+// An attached app. Until its first tree arrives it is connecting, and a
+// session that could not start or has ended says why.
+View LiveAttached(app: RunningApp) {
+    inject Theme as t
+    inject Desk as desk
+    inject Inspector as ins
+    inject Iris as iris
+    inject Do as act
+
+    var menu = false
+    var room = 0.0
+    let live = ins.status == "live"
+    let fail = (e: Str) => { act.notify(e, "error") }
+
+    // The app measures its frames and logs its calls only while they are
+    // shown.
+    let show = (pane: Str) => {
+        if ins.pane == "frames" && pane != "frames" {
+            iris.watchTelemetry(ins.key, false) err e => { fail(e.message) }
+        }
+        if ins.pane == "calls" && pane != "calls" {
+            iris.watchCalls(ins.key, false) err e => { fail(e.message) }
+        }
+        if pane == "frames" && ins.pane != "frames" {
+            iris.watchTelemetry(ins.key, true) err e => { fail(e.message) }
+        }
+        if pane == "calls" && ins.pane != "calls" {
+            iris.watchCalls(ins.key, true) err e => { fail(e.message) }
+        }
+        ins.pane = pane
+    }
+
+    Column {
+        on measure => { room = it.w }
+        Row #[p: (left: 16, right: 10, top: 6, bottom: 8), gap: 2, align: center] {
+            Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+                Row #[gap: 8, align: center] {
+                    Text(app.app) #[
+                        typo: t.name,
+                        color: t.ink,
+                        shrink: 1,
+                        max_lines: 1,
+                        overflow: ellipsis,
+                    ]
+                    Box #[
+                        width: 8,
+                        height: 8,
+                        radius: 4,
+                        shrink: 0,
+                        bg: live ? t.good : (ins.status == "connecting" ? t.care : t.bad),
+                        a11y_role: image,
+                        a11y_label: live ? "Attached" : "Not attached",
+                    ] {}
+                }
+                Text(
+                    live
+                        ? "Window {windowSize(ins.width, ins.height)}, Byard {ins.byard}"
+                        : "Process {app.pid}, Byard {app.byard}",
+                ) #[typo: t.note, color: t.ink3, max_lines: 1, overflow: ellipsis]
+            }
+            when live {
+                IconButton(
+                    name: "pick",
+                    label: ins.picking ? "Stop picking" : "Pick an element in the app",
+                    on: ins.picking,
+                    on_tap: {
+                        let on = !ins.picking
+                        ins.picking = on
+                        iris.pick(ins.key, on)
+                            err e => {
+                                ins.picking = false
+                                fail(e.message)
+                            }
+                    },
+                )
+            }
+            IconButton(
+                name: "more",
+                label: "What to do with {app.app}",
+                on: menu,
+                on_tap: { menu = !menu },
+            ) as moreButton
+        }
+        when live {
+            when ins.message != "" {
+                Text(ins.message) #[typo: t.note, color: t.ink2, p: (horizontal: 16, bottom: 8)]
+            }
+            Column #[align: center, p: (horizontal: 16, bottom: 12)] {
+                Column #[
+                    p: desk.deviceFrame ? 6 : 0,
+                    radius: desk.deviceFrame ? 16 : 6,
+                    bg: desk.deviceFrame ? t.surface3 : t.sheet,
+                    a11y_role: group,
+                    a11y_label: "Window of {app.app}",
+                ] {
+                    Clip #[rrect: desk.deviceFrame ? 10 : 6] {
+                        Wireframe(
+                            fit: wireframeFit(
+                                ins.width,
+                                ins.height,
+                                (room - (desk.deviceFrame ? 44 : 32)).max(80.0),
+                                150.0,
+                            ),
+                        )
+                    }
+                }
+            }
+            Segment(
+                names: ["Elements", "Frames", "Calls"],
+                picked: panes.indexOf(ins.pane),
+                label: "What of it is shown",
+                height: 30,
+                on_pick: {|i| show(panes[i] ?? "elements") },
+            ) #[m: (horizontal: 12, bottom: 4), shrink: 0]
+            when ins.pane == "calls" {
+                CallsPane() #[grow: 1, basis: 0]
+            } else when ins.pane == "frames" {
+                FramesPane(project: app.project) #[grow: 1, basis: 0]
+            } else {
+                ElementTree() #[grow: 1, basis: 0]
+                when ins.inspected != 0 {
+                    ElementAttributes(project: app.project) #[grow: 1, basis: 0]
+                }
+            }
+        } else when ins.status == "connecting" {
+            Nothing(
+                title: "Connecting to {app.app}",
+                detail: "Waiting for its first frame.",
+                working: true,
+            )
+        } else {
+            Nothing(
+                title: ins.status == "ended" ? "The session ended" : "Not attached",
+                detail: ins.message,
+            ) {
+                Action(label: "Detach", on_tap: { act.detach() }) #[mt: 10]
+            }
+        }
+
+        when menu {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: moreButton,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: 6,
+                    dismiss => menu = false,
+                ] {
+                    Sheet(width: 236, label: "The app that runs") {
+                        MenuRow(
+                            label: "Detach",
+                            name: "plug",
+                            on_tap: { menu = false act.detach() },
+                        )
+                        MenuRow(label: "Stop {app.app}", name: "stop", on_tap: {
+                            menu = false
+                            act.stop(app.pid)
+                        })
+                        MenuLine()
+                        MenuRow(
+                            label: "Device frame",
+                            name: "device",
+                            on: desk.deviceFrame,
+                            on_tap: {
+                                menu = false
+                                desk.deviceFrame = !desk.deviceFrame
+                                act.saveLayout()
+                            },
+                        )
+                        MenuRow(
+                            label: "Show padding and gaps",
+                            name: "fit",
+                            on: ins.outline,
+                            on_tap: {
+                                menu = false
+                                ins.outline = !ins.outline
+                                if ins.inspected != 0 {
+                                    iris.inspectElement(ins.key, ins.inspected, ins.outline)
+                                        err e => { fail(e.message) }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

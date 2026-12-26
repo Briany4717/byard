@@ -801,6 +801,7 @@ fn resolve_root(
     }
     let editions = std::sync::Arc::new(std::mem::take(&mut r.editions));
     for view in &mut views {
+        crate::order::by_reading(&mut view.body);
         view.editions = std::sync::Arc::clone(&editions);
         view.helpers = std::sync::Arc::clone(&helpers);
         view.records = std::sync::Arc::clone(&records);

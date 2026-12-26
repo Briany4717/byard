@@ -1,0 +1,39 @@
+name = "Gruvbox"
+by = "Pavel Pertsev"
+
+[dark]
+ground = "#1D2021"
+sheet = "#282828"
+ink = "#EBDBB2"
+accent = "#83A598"
+raised = "#32302F"
+raised_2 = "#3C3836"
+good = "#B8BB26"
+care = "#FABD2F"
+bad = "#FC7A69"
+lights = ["#83A598", "#B8BB26", "#FABD2F", "#FB4934", "#D3869B"]
+
+[dark.code]
+keyword = "#FC7A69"
+name = "#FABD2F"
+string = "#B8BB26"
+number = "#D3869B"
+property = "#8EC07C"
+comment = "#A89984"
+
+[light]
+ground = "#EBDBB2"
+sheet = "#FBF1C7"
+ink = "#3C3836"
+accent = "#076678"
+good = "#5F5B0B"
+care = "#8A5208"
+bad = "#9D0006"
+lights = ["#458588", "#98971A", "#D79921", "#CC241D", "#B16286"]
+
+[light.code]
+keyword = "#9D0006"
+name = "#8A5208"
+string = "#5F5B0B"
+number = "#8F3F71"
+property = "#33684A"

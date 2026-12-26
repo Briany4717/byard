@@ -14,17 +14,17 @@ import {
     CURSOR,
     CURSOR_INTERVAL_MS,
     CursorParams,
-    GLOWJAR_MISSING,
+    IRIS_MISSING,
     REVEAL,
     RevealParams,
     SHOW_COMMAND,
     ShowArgument,
     Throttle,
     cursorParams,
-    findGlowjar,
+    findIris,
     initializationOptions,
     installCommand,
-} from './glowjar';
+} from './iris';
 
 // The guide is not served from byard.dev yet; its editor section on GitHub is.
 const GUIDE_URL = 'https://github.com/Briany4717/byard/blob/main/docs/guide/src/dev-loop.md#in-your-editor';
@@ -117,45 +117,45 @@ async function showMissing(context: vscode.ExtensionContext): Promise<void> {
     }
 }
 
-// Where Glowjar is, as the `byld.glowjar.path` setting or a search finds it.
-function glowjarPath(): string | undefined {
+// Where Iris is, as the `byld.iris.path` setting or a search finds it.
+function irisPath(): string | undefined {
     const configured = vscode.workspace
         .getConfiguration('byld')
-        .get<string | null>('glowjar.path');
-    return findGlowjar(configured, process.env, os.homedir(), process.platform, isFile);
+        .get<string | null>('iris.path');
+    return findIris(configured, process.env, os.homedir(), process.platform, isFile);
 }
 
-// Says Glowjar is missing, with the one command that installs the version
+// Says Iris is missing, with the one command that installs the version
 // that matches the language server, and runs it on a click.
-async function showGlowjarMissing(): Promise<void> {
+async function showIrisMissing(): Promise<void> {
     const command = installCommand(client?.initializeResult?.serverInfo?.version);
     const install = 'Install';
     const setPath = 'Set path';
     const choice = await vscode.window.showWarningMessage(
-        `Byld: Glowjar was not found. Install it with \`${command}\`.`,
+        `Byld: Iris was not found. Install it with \`${command}\`.`,
         install,
         setPath
     );
     if (choice === install) {
         const task = new vscode.Task(
-            { type: 'shell', task: 'install glowjar' },
+            { type: 'shell', task: 'install iris' },
             vscode.TaskScope.Global,
-            'install glowjar',
+            'install iris',
             'byld',
             new vscode.ShellExecution(command)
         );
         await vscode.tasks.executeTask(task);
     } else if (choice === setPath) {
-        await vscode.commands.executeCommand('workbench.action.openSettings', 'byld.glowjar.path');
+        await vscode.commands.executeCommand('workbench.action.openSettings', 'byld.iris.path');
     }
 }
 
-// Runs `byld.glowjar.show`, which the server serves: the connected Glowjar
+// Runs `byld.iris.show`, which the server serves: the connected Iris
 // shows it, or one is started on it.
-async function showInGlowjar(argument: ShowArgument): Promise<void> {
+async function showInIris(argument: ShowArgument): Promise<void> {
     const current = client;
     if (!current) {
-        void vscode.window.showWarningMessage('Byld: the language server is not running, so Glowjar cannot be opened from here.');
+        void vscode.window.showWarningMessage('Byld: the language server is not running, so Iris cannot be opened from here.');
         return;
     }
     try {
@@ -164,20 +164,20 @@ async function showInGlowjar(argument: ShowArgument): Promise<void> {
             arguments: [argument],
         });
     } catch (err) {
-        if (err instanceof ResponseError && err.code === GLOWJAR_MISSING) {
-            await showGlowjarMissing();
+        if (err instanceof ResponseError && err.code === IRIS_MISSING) {
+            await showIrisMissing();
         } else {
-            void vscode.window.showErrorMessage(`Byld: Glowjar could not be opened (${String(err)})`);
+            void vscode.window.showErrorMessage(`Byld: Iris could not be opened (${String(err)})`);
         }
     }
 }
 
-// "Open in Glowjar" from the palette: the file in front, at its cursor, or
+// "Open in Iris" from the palette: the file in front, at its cursor, or
 // the workspace's folder.
-async function openInGlowjar(): Promise<void> {
+async function openInIris(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (editor && editor.document.languageId === 'byld') {
-        await showInGlowjar({
+        await showInIris({
             uri: editor.document.uri.toString(),
             line: editor.selection.active.line,
         });
@@ -188,10 +188,10 @@ async function openInGlowjar(): Promise<void> {
         void vscode.window.showWarningMessage('Byld: open a Byard project first.');
         return;
     }
-    await showInGlowjar({ uri: folder.uri.toString(), line: 0 });
+    await showInIris({ uri: folder.uri.toString(), line: 0 });
 }
 
-// Glowjar's selection, shown here without taking the focus from Glowjar
+// Iris's selection, shown here without taking the focus from Iris
 // unless it asked for it ("Open in editor").
 async function reveal(params: RevealParams): Promise<void> {
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(params.uri));
@@ -231,23 +231,23 @@ async function startServer(context: vscode.ExtensionContext, explicit: boolean):
     const serverOptions: ServerOptions = { run, debug: run };
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ scheme: 'file', language: 'byld' }],
-        // Glowjar's path, and that this plugin sends the cursor and shows
-        // what Glowjar selects (RFC-0077 §8).
-        initializationOptions: initializationOptions(glowjarPath()),
+        // Iris's path, and that this plugin sends the cursor and shows
+        // what Iris selects (RFC-0077 §8).
+        initializationOptions: initializationOptions(irisPath()),
         synchronize: {
             fileEvents: vscode.workspace.createFileSystemWatcher('**/*.byd'),
-            // A change of `byld.glowjar.path` reaches the server as it is.
+            // A change of `byld.iris.path` reaches the server as it is.
             configurationSection: 'byld',
         },
         middleware: {
-            // The code lens "Open in Glowjar" runs the server's command; a
-            // missing Glowjar is said with the command that installs it.
+            // The code lens "Open in Iris" runs the server's command; a
+            // missing Iris is said with the command that installs it.
             executeCommand: async (command, args, next) => {
                 try {
                     return await next(command, args);
                 } catch (err) {
-                    if (err instanceof ResponseError && err.code === GLOWJAR_MISSING) {
-                        await showGlowjarMissing();
+                    if (err instanceof ResponseError && err.code === IRIS_MISSING) {
+                        await showIrisMissing();
                         return undefined;
                     }
                     throw err;
@@ -331,7 +331,7 @@ function colorProvider(): vscode.DocumentColorProvider {
     };
 }
 
-// The cursor of a byld document, sent to the server for Glowjar at most
+// The cursor of a byld document, sent to the server for Iris at most
 // every 50 ms while it moves.
 const cursor = new Throttle<CursorParams>(
     CURSOR_INTERVAL_MS,
@@ -352,7 +352,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.commands.registerCommand('byld.restartServer', () => restartServer(context))
     );
     context.subscriptions.push(
-        vscode.commands.registerCommand('byld.openInGlowjar', () => openInGlowjar())
+        vscode.commands.registerCommand('byld.openInIris', () => openInIris())
     );
     context.subscriptions.push(
         vscode.window.onDidChangeTextEditorSelection((e) => {

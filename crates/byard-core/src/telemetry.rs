@@ -2,8 +2,9 @@
 //!
 //! Each engine thread owns a fixed-capacity, thread-local ring of
 //! [`Sample`]s. [`profile_scope!`](crate::profile_scope) wraps a block in an RAII [`Guard`] that
-//! writes one sample on drop; the ring never grows and never allocates on
-//! the hot path (P1). At end-of-tick, [`crate::relay::Relay::publish`] calls
+//! writes one sample on drop; the ring grows to what the busiest tick of its
+//! thread has needed and allocates nothing after that (P1). At end-of-tick,
+//! [`crate::relay::Relay::publish`] calls
 //! [`crate::frame::RenderFrame::drain_telemetry`], which pulls the calling
 //! thread's ring into the frame's own [`SampleBlock`], piggybacking on the
 //! existing atomic frame swap instead of opening a new channel.
@@ -71,7 +72,7 @@ pub enum Owner {
     /// An inspect tool attached to the app (RFC-0077 §6): the record of what
     /// it draws, the work the server asks of the logic thread, and the
     /// telemetry and trace sent to it. Kept apart from [`Owner::DevTools`] so
-    /// that the cost of watching an app from Glowjar is shown as its own
+    /// that the cost of watching an app from Iris is shown as its own
     /// figure and never added to the app's or to the HUD's.
     Inspect = 2,
 }
@@ -559,36 +560,32 @@ impl SampleBlock {
 /// dropped (not the oldest) so an in-flight capture is never overwritten
 /// mid-frame (RFC-0013 **P1**).
 struct Ring {
-    buf: Box<[Sample]>,
-    len: usize,
+    /// Grows with what a tick records, up to [`RING_CAPACITY`]: a small program
+    /// has a few dozen scopes, and every thread that records has a ring.
+    buf: Vec<Sample>,
     dropped: u64,
 }
 
 impl Ring {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
-            // Built directly on the heap (never as a stack array first),
-            // `RING_CAPACITY * size_of::<Sample>()` is too large to build on
-            // the stack before boxing.
-            buf: vec![Sample::default(); RING_CAPACITY].into_boxed_slice(),
-            len: 0,
+            buf: Vec::new(),
             dropped: 0,
         }
     }
 
-    /// Pushes a sample. Never allocates: writes into the preallocated
-    /// buffer, or increments the dropped counter once full.
+    /// Pushes a sample, or increments the dropped counter once full. Allocates
+    /// only for a tick with more scopes than any before it on this thread.
     fn push(&mut self, sample: Sample) {
-        if self.len < RING_CAPACITY {
-            self.buf[self.len] = sample;
-            self.len += 1;
+        if self.buf.len() < RING_CAPACITY {
+            self.buf.push(sample);
         } else {
             self.dropped += 1;
         }
     }
 
     fn len(&self) -> usize {
-        self.len
+        self.buf.len()
     }
 
     fn dropped(&self) -> u64 {
@@ -605,18 +602,18 @@ impl Ring {
     /// allocation once its capacity has grown to fit a typical tick.
     fn drain_into(&mut self, out: &mut SampleBlock) {
         out.samples.clear();
-        out.samples.extend_from_slice(&self.buf[..self.len]);
+        out.samples.extend_from_slice(&self.buf);
         out.dropped = self.dropped;
-        self.len = 0;
+        self.buf.clear();
         self.dropped = 0;
     }
 }
 
 thread_local! {
-    static RING: RefCell<Ring> = RefCell::new(Ring::new());
+    static RING: RefCell<Ring> = const { RefCell::new(Ring::new()) };
 }
 
-/// Writes one [`Sample`] into the calling thread's ring. Never allocates.
+/// Writes one [`Sample`] into the calling thread's ring.
 pub fn push_sample(sample: Sample) {
     RING.with(|r| r.borrow_mut().push(sample));
 }

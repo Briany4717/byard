@@ -3,41 +3,41 @@
 //!
 //! | Method | Kind | From, to | Carries |
 //! |---|---|---|---|
-//! | `byld/hello` | request | Glowjar, server | [`Hello`], answered with [`Welcome`] |
-//! | `byld/didOpen` | notification | server, Glowjar | [`Document`] |
-//! | `byld/didChange` | notification | server, Glowjar | [`Changed`] |
-//! | `byld/didClose` | notification | server, Glowjar | [`Closed`] |
-//! | `byld/applyEdit` | request | Glowjar, server | `ApplyWorkspaceEditParams`, answered with `ApplyWorkspaceEditResponse` |
-//! | `byld/documentText` | request | Glowjar, server | [`Closed`] (a document), answered with a [`Document`] or null |
-//! | `byld/reveal` | request | Glowjar, server | [`Reveal`], answered with [`Revealed`] |
+//! | `byld/hello` | request | Iris, server | [`Hello`], answered with [`Welcome`] |
+//! | `byld/didOpen` | notification | server, Iris | [`Document`] |
+//! | `byld/didChange` | notification | server, Iris | [`Changed`] |
+//! | `byld/didClose` | notification | server, Iris | [`Closed`] |
+//! | `byld/applyEdit` | request | Iris, server | `ApplyWorkspaceEditParams`, answered with `ApplyWorkspaceEditResponse` |
+//! | `byld/documentText` | request | Iris, server | [`Closed`] (a document), answered with a [`Document`] or null |
+//! | `byld/reveal` | request | Iris, server | [`Reveal`], answered with [`Revealed`] |
 //! | `byld/reveal` | notification | server, editor plugin | [`Reveal`] |
-//! | `byld/cursor` | notification | editor plugin, server, Glowjar | [`Cursor`] |
-//! | `byld/show` | notification | server, Glowjar | [`Show`] |
-//! | `byld/glowjarOpen` | notification | Glowjar, server | [`Document`] (1.1) |
-//! | `byld/glowjarChange` | notification | Glowjar, server | [`Document`] (1.1) |
-//! | `byld/glowjarClose` | notification | Glowjar, server | [`Closed`] (1.1) |
-//! | `byld/diagnostics` | notification | server, Glowjar | `PublishDiagnosticsParams` (1.1) |
-//! | `textDocument/completion`, `textDocument/hover`, `textDocument/definition`, `textDocument/signatureHelp`, `textDocument/formatting` | request | Glowjar, server | as the language server protocol has them (1.1) |
+//! | `byld/cursor` | notification | editor plugin, server, Iris | [`Cursor`] |
+//! | `byld/show` | notification | server, Iris | [`Show`] |
+//! | `byld/irisOpen` | notification | Iris, server | [`Document`] (1.1) |
+//! | `byld/irisChange` | notification | Iris, server | [`Document`] (1.1) |
+//! | `byld/irisClose` | notification | Iris, server | [`Closed`] (1.1) |
+//! | `byld/diagnostics` | notification | server, Iris | `PublishDiagnosticsParams` (1.1) |
+//! | `textDocument/completion`, `textDocument/hover`, `textDocument/definition`, `textDocument/signatureHelp`, `textDocument/formatting` | request | Iris, server | as the language server protocol has them (1.1) |
 //!
-//! Since 1.1 Glowjar edits the files the editor does not have open itself
-//! (RFC-0079 §6): it hands the server their text with `byld/glowjarOpen`
-//! and `byld/glowjarChange`, and asks the server's language features of
+//! Since 1.1 Iris edits the files the editor does not have open itself
+//! (RFC-0079 §6): it hands the server their text with `byld/irisOpen`
+//! and `byld/irisChange`, and asks the server's language features of
 //! them, and of the editor's documents, with the protocol's own requests.
 //! The server answers diagnostics of every document it knows with
 //! `byld/diagnostics`.
 //!
 //! The server also offers the command [`SHOW_COMMAND`] through
 //! `workspace/executeCommand`, with one [`Show`] as its argument: the code
-//! lens "Open in Glowjar" runs it, and so do the plugins' commands.
+//! lens "Open in Iris" runs it, and so do the plugins' commands.
 
 use lsp_types::{Position, Range, TextDocumentContentChangeEvent, TextDocumentIdentifier, Uri};
 use serde::{Deserialize, Serialize};
 
 use crate::Version;
 
-/// Glowjar's first request on a connection.
+/// Iris's first request on a connection.
 pub const HELLO: &str = "byld/hello";
-/// A document the editor has open, sent once for each when Glowjar connects
+/// A document the editor has open, sent once for each when Iris connects
 /// and again when the editor opens one.
 pub const DID_OPEN: &str = "byld/didOpen";
 /// Changes the editor made to an open document, in the order the server
@@ -53,20 +53,20 @@ pub const DOCUMENT_TEXT: &str = "byld/documentText";
 pub const REVEAL: &str = "byld/reveal";
 /// Where the editor's cursor is.
 pub const CURSOR: &str = "byld/cursor";
-/// A file, view or preview for Glowjar to show.
+/// A file, view or preview for Iris to show.
 pub const SHOW: &str = "byld/show";
-/// A document Glowjar edits itself, with its whole text: one the editor
+/// A document Iris edits itself, with its whole text: one the editor
 /// does not have open (1.1).
-pub const GLOWJAR_OPEN: &str = "byld/glowjarOpen";
-/// The whole text of a document Glowjar edits, after a change (1.1).
-pub const GLOWJAR_CHANGE: &str = "byld/glowjarChange";
-/// A document Glowjar stopped editing: the file on disk speaks for it
+pub const IRIS_OPEN: &str = "byld/irisOpen";
+/// The whole text of a document Iris edits, after a change (1.1).
+pub const IRIS_CHANGE: &str = "byld/irisChange";
+/// A document Iris stopped editing: the file on disk speaks for it
 /// again (1.1).
-pub const GLOWJAR_CLOSE: &str = "byld/glowjarClose";
+pub const IRIS_CLOSE: &str = "byld/irisClose";
 /// The diagnostics of a document, as `textDocument/publishDiagnostics`
 /// carries them (1.1).
 pub const DIAGNOSTICS: &str = "byld/diagnostics";
-/// The language server protocol's requests Glowjar may send since 1.1.
+/// The language server protocol's requests Iris may send since 1.1.
 pub const LANGUAGE_REQUESTS: [&str; 5] = [
     "textDocument/completion",
     "textDocument/hover",
@@ -74,28 +74,28 @@ pub const LANGUAGE_REQUESTS: [&str; 5] = [
     "textDocument/signatureHelp",
     "textDocument/formatting",
 ];
-/// The command that opens Glowjar on a file, a view or a preview.
-pub const SHOW_COMMAND: &str = "byld.glowjar.show";
+/// The command that opens Iris on a file, a view or a preview.
+pub const SHOW_COMMAND: &str = "byld.iris.show";
 
 /// The error code of a `byld/hello` from a client whose channel major
 /// version differs from the server's. Its data is a [`Mismatch`].
 pub const VERSION_MISMATCH: i32 = -32_100;
 /// The error code of a request made before `byld/hello`.
 pub const NOT_INTRODUCED: i32 = -32_101;
-/// The error code of `byld.glowjar.show` when no Glowjar is connected and
+/// The error code of `byld.iris.show` when no Iris is connected and
 /// none can be started; its message names the command that installs one.
-pub const GLOWJAR_MISSING: i32 = -32_102;
+pub const IRIS_MISSING: i32 = -32_102;
 
-/// What Glowjar says first.
+/// What Iris says first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     /// The channel version it speaks.
     pub channel: Version,
-    /// Its name, `glowjar`.
+    /// Its name, `iris`.
     pub client: String,
     /// Its version.
     pub version: String,
-    /// The folder of the project it has open, so a server that two Glowjars
+    /// The folder of the project it has open, so a server that two windows of Iris
     /// reach shows a file in the one whose project holds it.
     pub project: String,
 }
@@ -129,7 +129,7 @@ pub struct EditorInfo {
     pub name: String,
     /// Its version, or the empty text.
     pub version: String,
-    /// Whether it takes `workspace/applyEdit`. Without it Glowjar cannot
+    /// Whether it takes `workspace/applyEdit`. Without it Iris cannot
     /// edit a document the editor has open, and says so.
     pub apply_edit: bool,
     /// Whether it takes `window/showDocument`.
@@ -153,7 +153,7 @@ impl std::fmt::Display for Mismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "byld-lsp speaks channel {} and Glowjar speaks {}",
+            "byld-lsp speaks channel {} and Iris speaks {}",
             self.server, self.client
         )
     }
@@ -211,7 +211,7 @@ pub enum Revealed {
     ShowDocument,
     /// As the `byld/reveal` notification, which the editor's plugin handles.
     Notification,
-    /// Not at all: the editor takes neither, or refused. Glowjar opens the
+    /// Not at all: the editor takes neither, or refused. Iris opens the
     /// place its own way.
     Unsupported,
 }
@@ -226,7 +226,7 @@ pub struct Cursor {
     pub position: Position,
 }
 
-/// A file, and in it a view or a preview, for Glowjar to show.
+/// A file, and in it a view or a preview, for Iris to show.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Show {
     /// The file.
@@ -246,9 +246,9 @@ pub struct Show {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Shown {
-    /// A connected Glowjar was asked to show it.
+    /// A connected Iris was asked to show it.
     Connected,
-    /// Glowjar was started, with it open.
+    /// Iris was started, with it open.
     Started,
 }
 
@@ -306,7 +306,7 @@ mod tests {
         };
         assert_eq!(
             m.to_string(),
-            "byld-lsp speaks channel 2.0 and Glowjar speaks 1.0"
+            "byld-lsp speaks channel 2.0 and Iris speaks 1.0"
         );
     }
 }

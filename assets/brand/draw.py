@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the marks of Byard and byld, with their logos and icons, from one description.
+"""Draws the marks of Byard, byld and Iris, with their logos and icons, from one description.
 
     python3 assets/brand/draw.py
 
@@ -11,10 +11,14 @@ byld's mark is what one of its attributes looks like while it is written: the
 brackets, and the caret between them as a line of light. It has the same five
 lights. The file icons are the same drawing for 16 px, with no halo.
 
+Iris's mark is the second form Aurora takes, a circle with two of its corners left
+sharp, with a hole in it: an eye. It has the same lights in the same places.
+
 The name is set in Mona Sans (weight 640, width 112) and written as outlines,
 which needs `fonttools` and `brotli`. The PNG files are drawn from the SVG by a
-browser: open `byard-icon.svg` at 512 px, `favicon.svg` at 64 px and
-`byld-icon.svg` at 128 px, which is the VS Code extension's `icon.png`.
+browser: open `byard-icon.svg` at 1024 px, `favicon.svg` at 64 px,
+`byld-icon.svg` at 128 px, which is the VS Code extension's `icon.png`, and
+`iris-icon.svg` at 1024 px, which is `crates/iris/assets/icon.png`.
 """
 import math
 from pathlib import Path
@@ -68,12 +72,21 @@ def lights():
     return out
 
 
-def aurora(glow=0.0):
-    """The mark's definitions and drawing. `glow` is the strength of its halo."""
+# An eye: a circle with two of its corners left sharp, and the hole of its pupil.
+EYE = (
+    "M38 128A90 90 0 0 1 128 38H202Q218 38 218 54V128A90 90 0 0 1 128 218H54Q38 218 38 202Z"
+    "M89 128a39 39 0 1 0 78 0a39 39 0 1 0 -78 0Z"
+)
+
+
+def aurora(glow=0.0, shape=SHAPE):
+    """The mark's definitions and drawing. `glow` is the strength of its halo, and
+    `shape` the outline its lights fill."""
+    rule = "" if shape is SHAPE else ' clip-rule="evenodd"'
     defs = (
         '<filter id="m" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="16.5"/></filter>'
         '<filter id="e" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="2.2"/></filter>'
-        f'<clipPath id="a"><path d="{SHAPE}"/></clipPath>'
+        f'<clipPath id="a"><path{rule} d="{shape}"/></clipPath>'
     )
     halo = ""
     if glow:
@@ -81,7 +94,7 @@ def aurora(glow=0.0):
         halo = f'<g filter="url(#h)" opacity="{glow}"><g clip-path="url(#a)"><g filter="url(#m)">{lights()}</g></g></g>'
     body = (
         f'{halo}<g clip-path="url(#a)"><g filter="url(#m)">{lights()}</g>'
-        f'<path d="{SHAPE}" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="6.5" filter="url(#e)"/></g>'
+        f'<path d="{shape}" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="6.5" filter="url(#e)"/></g>'
     )
     return defs, body
 
@@ -192,6 +205,10 @@ def main():
     icon = svg(f'<path fill="{NIGHT}" d="{tile}"/>{scaled(body, 0.7)}', defs, label="byld")
     write(BRAND / "byld-icon.svg", icon)
     write(VSCODE / "icon.svg", icon)
+
+    defs, body = aurora(0.75, EYE)
+    eye = f'{body}<circle cx="128" cy="128" r="16" fill="#fff"/>'
+    write(BRAND / "iris-icon.svg", svg(f'<path fill="{NIGHT}" d="{tile}"/>{scaled(eye, 0.82)}', defs, label="Iris"))
 
 
 if __name__ == "__main__":

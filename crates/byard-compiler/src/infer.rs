@@ -360,7 +360,14 @@ fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
         "Point" => Some(&["x", "y"]),
         // RFC-0067: the built-in `window`. RFC-0073 §1 adds the platform's
         // safe insets, a record of its own.
-        "Window" => Some(&["width", "height", "safe_insets", "reduced_motion"]),
+        "Window" => Some(&[
+            "width",
+            "height",
+            "safe_insets",
+            "reduced_motion",
+            "system_dark",
+            "focused",
+        ]),
         "Insets" => Some(&["top", "left", "bottom", "right"]),
         // RFC-0068 §4: a screen of `screens`. `name` and `description` are
         // text (see `screen_field_ty`), the rest are `Float`.
@@ -2668,6 +2675,18 @@ impl Checker<'_> {
                         self.read_as_it_is(value, ty)
                     } else {
                         let ty = self.word(value);
+                        if attr.name.as_str() == "offset"
+                            && attr.axis.is_none()
+                            && matches!(ty, Ty::Int | Ty::Float)
+                        {
+                            // One number is both axes to a pair, which for
+                            // where a list is says nothing anybody means.
+                            self.errors.push(CompileError::AttributeTypeMismatch {
+                                span: value.span(),
+                                expected: "a pair, `(0, y)`, or one axis, `offset.y: y`"
+                                    .to_string(),
+                            });
+                        }
                         self.read_as_it_is(value, ty)
                     }
                 }
@@ -3036,8 +3055,13 @@ impl Checker<'_> {
             Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..) | Expr::Array(..) => {
                 Some(("a literal".to_string(), BindTarget::Literal))
             }
-            // `theme.dark` is the scheme flag, which is writable.
-            Expr::Member { field, .. } if field.as_str() == "dark" => None,
+            // `theme.dark` is the scheme flag, which is writable, and the others
+            // are the colours put over each scheme's.
+            Expr::Member { field, .. }
+                if matches!(field.as_str(), "dark" | "lightColors" | "darkColors") =>
+            {
+                None
+            }
             Expr::Member { base, field, .. } if strict => {
                 let target = match base.as_ref() {
                     Expr::Ident(b, _) => format!("`{}.{}`", b.as_str(), field.as_str()),
@@ -3478,10 +3502,16 @@ impl Checker<'_> {
                             let found = self.read_as_it_is(value, found);
                             self.must_be_bool(&found, value.span());
                         }
+                        // The chord a person chose instead (RFC-0087 §7).
+                        AttrKind::Prop { value } if attr.name.as_str() == "keys" => {
+                            let found = self.value(value);
+                            let found = self.read_as_it_is(value, found);
+                            self.must_fit(&Ty::Str, &found, value.span());
+                        }
                         AttrKind::Prop { .. } | AttrKind::Spread { .. } => {
                             let hint = crate::util::closest_match(
                                 attr.name.as_str(),
-                                ["enabled", "repeat"],
+                                ["enabled", "keys", "repeat"],
                             )
                             .map(str::to_string);
                             self.errors.push(CompileError::UnknownAttribute {
@@ -3513,7 +3543,13 @@ impl Checker<'_> {
             }
             // The measured rect arrives as `it`.
             Member::Measure { action, .. } => {
-                self.check_shadowed(action, &[&Symbol::intern("it")]);
+                let mark = self.undo.len();
+                // Its sides are known by name. What they are is not said, since
+                // one kept in an `Int` always could be.
+                let rect = ["w", "h", "x", "y"].map(|side| (Symbol::intern(side), Ty::Unknown));
+                self.bind(Symbol::intern("it"), Ty::Shape(rect.into()));
+                self.value(action);
+                self.leave(mark);
             }
             // The system pressure level arrives as `MemoryPressure`.
             Member::MemoryPressure { param, action, .. } => {
@@ -3601,6 +3637,10 @@ impl Checker<'_> {
         }
         match init {
             Expr::Array(elems, _) => self.infer_array(elems, span),
+            Expr::MapLit(pairs, _) if pairs.is_empty() => {
+                self.errors.push(CompileError::CannotInfer { span });
+                Ty::Unknown
+            }
             other => self.value(other),
         }
     }
@@ -3742,6 +3782,10 @@ impl Checker<'_> {
             let Some(Ty::Named(store)) = self.env.get(handle) else {
                 return None;
             };
+            // What a program puts over its theme's colours (RFC-0086).
+            if store.as_str() == "Theme" && matches!(field.as_str(), "lightColors" | "darkColors") {
+                return Some(Ty::Map(Box::new(Ty::Str), Box::new(Ty::Unknown)));
+            }
             if !self.stores.contains(store) {
                 return None;
             }
@@ -4085,6 +4129,12 @@ impl Checker<'_> {
                     t
                 } else if matches!((&t, &e), (Ty::Shape(_), Ty::Named(_))) {
                     e
+                } else if is_empty_list(els) && matches!(t, Ty::List(_)) {
+                    // `on ? rows : []` is a list of rows, whose first one may
+                    // not be there.
+                    t
+                } else if is_empty_list(then) && matches!(e, Ty::List(_)) {
+                    e
                 } else {
                     Ty::Unknown
                 }
@@ -4423,10 +4473,9 @@ impl Checker<'_> {
             }
             // `["ada": 36]`: the keys are of one type and so are the values.
             Expr::MapLit(pairs, span) => {
-                if pairs.is_empty() {
-                    self.errors.push(CompileError::CannotInfer { span: *span });
-                    return Ty::Unknown;
-                }
+                // One with nothing in it is a map of anything, as `[]` is a list
+                // of anything: only a binding with no type cannot be told
+                // (`infer_binding`).
                 let mut key: Option<Ty> = None;
                 let mut value: Option<Ty> = None;
                 let mut mixed = false;
@@ -4918,9 +4967,11 @@ impl Checker<'_> {
                     }
                     return match (record.as_str(), field.as_str()) {
                         ("Screen", "name" | "description") => Ty::Str,
-                        // Whether the person asked the system for less motion, and
+                        // Whether the person asked the system for less motion or for
+                        // the dark, whether a window of the program has the keyboard, and
                         // RFC-0073 §2: whether a drag came from another app.
-                        ("Window", "reduced_motion") | ("DragEvent", "outside") => Ty::Bool,
+                        ("Window", "reduced_motion" | "system_dark" | "focused")
+                        | ("DragEvent", "outside") => Ty::Bool,
                         ("DragEvent", "screen") | ("DropEvent", "at") => {
                             Ty::Named(Symbol::intern("Point"))
                         }
@@ -6526,6 +6577,11 @@ impl Checker<'_> {
             _ => false,
         }
     }
+}
+
+/// Whether `value` is `[]`, a list that says nothing of what is in it.
+fn is_empty_list(value: &Expr) -> bool {
+    matches!(value, Expr::Array(items, _) if items.is_empty())
 }
 
 /// What gave `value`, for a message about it.

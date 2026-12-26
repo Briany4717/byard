@@ -1,0 +1,41 @@
+name = "Solarized"
+by = "Ethan Schoonover"
+
+[dark]
+ground = "#00212B"
+sheet = "#002B36"
+ink = "#D6DEDB"
+accent = "#268BD2"
+read = "#A9B6B6"
+raised = "#073642"
+raised_2 = "#0E4452"
+good = "#A3B414"
+care = "#CFA01A"
+bad = "#F0716D"
+lights = ["#268BD2", "#859900", "#B58900", "#DC322F", "#6C71C4"]
+
+[dark.code]
+keyword = "#A3B414"
+name = "#4BA6E3"
+string = "#3DB5AB"
+number = "#E77BAE"
+property = "#CFA01A"
+comment = "#839496"
+
+[light]
+ground = "#EEE8D5"
+sheet = "#FDF6E3"
+ink = "#073642"
+accent = "#1A6FB0"
+read = "#475B62"
+good = "#5A6800"
+care = "#7D5E00"
+bad = "#C02825"
+lights = ["#268BD2", "#859900", "#B58900", "#DC322F", "#6C71C4"]
+
+[light.code]
+keyword = "#5A6800"
+name = "#1A6FB0"
+string = "#1B7169"
+number = "#B92A6D"
+property = "#7D5E00"

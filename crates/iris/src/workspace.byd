@@ -1,0 +1,370 @@
+// The window with a project open: the bar, the tree at the left, the sheet
+// the work is on, the attributes of what is chosen (or the app that runs) at
+// the right, and the status line. Only the sheet is a surface; what is round
+// it stands on the window. In a narrow window a side opens over the sheet.
+
+// The narrowest a window can be for each side to stand beside the sheet.
+let leftFrom = 760.0
+let rightFrom = 1000.0
+
+View Workspace() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Finder as finder
+
+    let left = desk.leftOpen && window.width >= leftFrom
+    let right = desk.rightOpen && window.width >= rightFrom
+
+    let prefs = desk.prefs
+    // The project's side stands at the right when the settings say so, and the
+    // other one where it was.
+    let swapped = prefs.projectSide == "right"
+
+    shortcut "mod+1" #[keys: prefs.keyProject] => act.toggleSide("left")
+    let bottom = (what: Str) => {
+        if desk.problemsOpen && desk.bottom == what {
+            desk.problemsOpen = false
+            act.saveLayout()
+        } else {
+            act.showBottom(what)
+        }
+    }
+    shortcut "mod+6" #[keys: prefs.keyProblems] => bottom("problems")
+    shortcut "mod+5" #[keys: prefs.keyOutput, enabled: desk.cargo] => bottom("output")
+    shortcut "mod+7" #[keys: prefs.keyReveal] => act.reveal()
+    shortcut "mod+8" #[keys: prefs.keyLive] => {
+        if desk.side == "live" {
+            act.toggleSide("right")
+        } else {
+            act.showSide("live")
+        }
+    }
+    shortcut "mod+9" #[keys: prefs.keyAttributes] => {
+        if desk.side == "attributes" {
+            act.toggleSide("right")
+        } else {
+            act.showSide("attributes")
+        }
+    }
+
+    // The size of the code by one, from the keys or the wheel.
+    let resize = (by: Int) => {
+        act.choose("buffer_font_size", "{(prefs.codeSize + by).max(8).min(32)}")
+    }
+    shortcut "mod+=" #[keys: prefs.keyLarger, repeat: true] => resize(1)
+    shortcut "mod+-" #[keys: prefs.keySmaller, repeat: true] => resize(-1)
+
+    // Where the caret is, for Recent Locations: when it moves, and when a
+    // file is shown, whose lines and caret come together (the file's name
+    // comes before them, with the caret of the file before).
+    on change(desk.docKey, desk.caretLine) => {
+        finder.visited(desk.root, desk.active, desk.caretLine, desk.caretColumn)
+    }
+
+    Column #[grow: 1, bg: t.ground] {
+        // The attached app's session, kept while attached whatever is shown.
+        for attached in [desk.attached].filter(k => k != "") key attached {
+            LiveLink(key: attached)
+        }
+        for root in [desk.root].filter(r => r != "") key root {
+            ProjectLink(root: root)
+            when desk.themeOwn { ThemeLink() }
+        }
+        when desk.clash != "" {
+            ClashDialog()
+        }
+        Bar()
+        ZStack #[grow: 1, basis: 0, alignment: top_start] {
+            // As wide as the window whatever is open: many tabs or a large
+            // canvas are cut in the sheet, and push nothing out.
+            Row #[
+                grow: 1,
+                align_self: stretch,
+                min_width: 0,
+                p: (
+                    left: (swapped ? right : left) ? 0 : 10,
+                    right: (swapped ? left : right) ? 0 : 10,
+                ),
+            ] {
+                when left && !swapped { TreeSide(first: true) }
+                when right && swapped { OtherSide(first: true) }
+                Editor() #[grow: 1, basis: 0, min_width: 0]
+                when right && !swapped { OtherSide(first: false) }
+                when left && swapped { TreeSide(first: false) }
+            }
+            when desk.peek != "" {
+                Peek(at: desk.peek, swapped: swapped) #[grow: 1, align_self: stretch]
+            }
+        }
+        when prefs.statusBar {
+            StatusBar()
+        } else {
+            Box #[height: 10, shrink: 0] {}
+        }
+    }
+}
+
+// The project's side with the edge that resizes it, at the left of the sheet
+// when it is the `first`.
+View TreeSide(first: Bool) {
+    inject Desk as desk
+    inject Do as act
+
+    // The width it had when a drag of its edge began.
+    var from = 0.0
+
+    Row #[align_self: stretch, shrink: 0] {
+        when first { Tree() #[width: desk.leftWidth, align_self: stretch] }
+        Splitter(
+            on_start: { from = desk.leftWidth },
+            on_move: {|d|
+                let wide = first ? from + d : from - d
+                desk.leftWidth = wide.max(180).min(window.width * 0.4)
+            },
+            on_end: { act.saveLayout() },
+        )
+        when !first { Tree() #[width: desk.leftWidth, align_self: stretch] }
+    }
+}
+
+// The same for the side of the attributes and the app that runs.
+View OtherSide(first: Bool) {
+    inject Desk as desk
+    inject Do as act
+
+    var from = 0.0
+
+    Row #[align_self: stretch, shrink: 0] {
+        when first { Side() #[width: desk.rightWidth, align_self: stretch] }
+        Splitter(
+            on_start: { from = desk.rightWidth },
+            on_move: {|d|
+                let wide = first ? from + d : from - d
+                desk.rightWidth = wide.max(260).min(window.width * 0.45)
+            },
+            on_end: { act.saveLayout() },
+        )
+        when !first { Side() #[width: desk.rightWidth, align_self: stretch] }
+    }
+}
+
+// A side over the sheet, in a window too narrow for it to stand beside it. A
+// press outside puts it away.
+View Peek(at: Str, swapped: Bool) {
+    inject Theme as t
+    inject Desk as desk
+
+    let left = (at == "left") != swapped
+
+    Row #[
+        grow: 1,
+        align_self: stretch,
+        p: (horizontal: 10),
+        justify: left ? start : end,
+        tap => desk.peek = "",
+    ] {
+        Column #[
+            width: (window.width - 20.0).min(at == "left" ? 270.0 : 300.0),
+            align_self: stretch,
+            radius: 16,
+            bg: t.ground,
+            border: t.line,
+            border_width: 1,
+            shadow: (y: 20, blur: 60, spread: -20, color: t.shade.alpha(0.7)),
+            translate: (0, 0) with t.springSettle,
+            tap => {},
+        ] {
+            on enter { translate: (left ? -24 : 24, 0), opacity: 0.0 }
+            when at == "left" {
+                Tree() #[grow: 1, basis: 0]
+            } else {
+                Side() #[grow: 1, basis: 0]
+            }
+        }
+    }
+}
+
+// The right side: what is chosen on the canvas, the app that runs, or a panel
+// of a plugin's. The row has a place for one of these, and a menu for the rest.
+View Side() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    var choosing = false
+    let panels = desk.plugins.panels
+    let shown = panels.filter(p => p.id == desk.side)
+    let named = (shown.len > 0 ? shown : panels).slice(0, 1)
+
+    Column #[a11y_role: group, a11y_label: "Attributes and live"] {
+        Row #[height: 40, p: (left: 4, right: 10), gap: 2, align: center, shrink: 0] {
+            Segment(
+                names: ["Attributes", "Live"] + named.map(p => p.title),
+                picked: desk.side == "live" ? 1 : shown.len > 0 ? 2 : 0,
+                label: "What this side shows",
+                on_pick: {|i|
+                    act.showSide(i == 0 ? "attributes" : i == 1 ? "live" : named[0]?.id ?? "")
+                },
+            ) #[grow: 1]
+            when panels.len > 1 {
+                IconButton(
+                    name: "chevron-down",
+                    label: "More panels",
+                    on: choosing,
+                    on_tap: { choosing = !choosing },
+                ) as more
+            }
+        }
+        when desk.side == "live" {
+            LiveSide() #[grow: 1, basis: 0]
+        } else when shown.len > 0 {
+            for panel in shown key panel.id {
+                PanelSide(panel: panel) #[grow: 1, basis: 0]
+            }
+        } else {
+            AttributesSide() #[grow: 1, basis: 0]
+        }
+        when choosing {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: more,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: 6,
+                    dismiss => choosing = false,
+                ] {
+                    Sheet(width: 240, label: "Panels") {
+                        for panel in panels key panel.id {
+                            MenuRow(
+                                label: panel.title,
+                                on: panel.id == desk.side,
+                                on_tap: {
+                                    choosing = false
+                                    act.showSide(panel.id)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A plugin's panel: a program of its own, told of the file in front.
+View PanelSide(panel: PluginPanelRow) {
+    inject Theme as t
+    inject Desk as desk
+
+    var typing = false
+    let prefs = desk.prefs
+
+    // A box round it, which is what the side gives its room to.
+    Column {
+        PluginPanel #[
+            grow: 1,
+            panel: panel.id,
+            root: desk.root,
+            file: desk.docKey,
+            line: desk.caretLine,
+            column: desk.caretColumn,
+            dark: t.dark,
+            light_look: prefs.themeLight,
+            dark_look: prefs.themeDark,
+            worn: desk.worn,
+            focused: typing,
+            focusable: true,
+            a11y_label: panel.title,
+            focus => typing = true,
+            blur => typing = false,
+        ]
+    }
+}
+
+// What was just said, over the foot of the sheet for as long as it takes to
+// read. What went wrong stays longer.
+View Said() {
+    inject Desk as desk
+
+    for n in desk.notices.filter(n => n.id == desk.said) key n.id {
+        SaidLine(notice: n)
+    }
+}
+
+View SaidLine(notice: Notice) {
+    inject Theme as t
+    inject Desk as desk
+
+    let wrong = notice.kind == "error"
+    let done = () => {
+        if desk.said == notice.id { desk.said = 0 }
+    }
+    after 5s => {
+        if !wrong { done() }
+    }
+    after 15s => done()
+
+    Row #[
+        a11y_role: alert,
+        a11y_label: notice.text,
+        min_height: 44,
+        max_width: 560,
+        p: (left: 18, right: 6, vertical: 6),
+        gap: 12,
+        radius: 22,
+        align: center,
+        bg: t.surface3,
+        shadow: (y: 14, blur: 36, spread: -14, color: t.shade.alpha(0.6)),
+        opacity: 1.0 with anim.ease(t.durationQuick),
+        translate: (0, 0) with t.springSettle,
+    ] {
+        on enter { opacity: 0.0, translate: (0, 12) }
+        when notice.kind != "info" {
+            VectorIcon(icon("warning")) #[
+                size: 18,
+                color: wrong ? t.bad : t.care,
+                a11y_hidden: true,
+            ]
+        }
+        Text(notice.text) #[typo: t.ui, color: t.ink, shrink: 1]
+        IconButton(name: "close", label: "Dismiss", glyph: 16, on_tap: { done() })
+    }
+}
+
+// A project is being opened. A small one is open before this has come up.
+View Opening(name: Str) {
+    inject Theme as t
+
+    // The mark takes less of a small window.
+    let small = window.height < 560
+    Column #[
+        drag_region: true,
+        grow: 1,
+        align: center,
+        justify: center,
+        gap: 8,
+        bg: t.ground,
+        opacity: 1.0 with anim.ease(200ms, delay: 180ms),
+    ] {
+        on enter { opacity: 0.0 }
+        Mark(size: small ? 96 : 132, working: true, rest: 0.62, label: "Opening {name}") #[
+            m: (top: small ? 20 : 40, bottom: small ? 64 : 92),
+        ]
+        Text("Opening {name}") #[typo: t.title, color: t.ink]
+        Text("Reading its files and drawing its previews") #[typo: t.ui, color: t.ink2]
+    }
+}
+
+// What changes in the project's folder while it is open.
+View ProjectLink(root: Str) {
+    inject Iris as iris
+    inject Do as act
+
+    on mount => {
+        iris.projectChanges(root)
+        each now => { act.changed(now as Changed) }
+    }
+
+    Box #[width: 0, height: 0, a11y_hidden: true] {}
+}

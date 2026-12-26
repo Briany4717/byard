@@ -1,0 +1,365 @@
+// The attached app's frames (RFC-0077 §6, G15): a chart of each frame's work
+// against the frame budget, the same per-scope figures the app's HUD shows,
+// the last ten minutes a second at a time to look back through, and a
+// timeline of reloads, faults and memory pressure. The app measures and
+// sends them only while this pane is open.
+
+// One bar of a chart: a frame, or the worst frame of a second. `share` is
+// its work against the budget, 1 for the whole budget.
+type LiveBar = { ms: Float, share: Float, over: Bool }
+
+// One row of the breakdown; `tool` marks what a dev tool cost, which the
+// app's figures leave out.
+type LiveScope = { name: Str, ms: Str, share: Float, tool: Bool }
+
+// A reload, a fault or memory pressure. A fault has a place to open.
+type LiveEvent = {
+    id: Int,
+    kind: Str,
+    title: Str,
+    detail: Str,
+    at: Str,
+    file: Str,
+    editable: Bool,
+    start: Int,
+    line: Int,
+}
+
+type LiveTelemetry = {
+    started: Bool,
+    back: Int,
+    kept: Int,
+    fps: Int,
+    budget: Str,
+    frame: Str,
+    scopes: List<LiveScope>,
+    bars: List<LiveBar>,
+    over: Int,
+    overview: List<LiveBar>,
+    counts: Str,
+    retained: Str,
+    events: List<LiveEvent>,
+    tracing: Bool,
+    trace: Str,
+    refusal: Str,
+}
+
+let noTelemetry: LiveTelemetry = {
+    started: false,
+    back: 0,
+    kept: 0,
+    fps: 0,
+    budget: "",
+    frame: "",
+    scopes: [],
+    bars: [],
+    over: 0,
+    overview: [],
+    counts: "",
+    retained: "",
+    events: [],
+    tracing: false,
+    trace: "",
+    refusal: "",
+}
+
+fn eventIcon(kind: Str) -> Str => match kind {
+    "fault" => "problems",
+    "pressure" => "warning",
+    else => "refresh",
+}
+
+// How tall the chart is, and the bar it draws for a share of the budget: the
+// budget's line sits at two thirds of the height.
+let chartHeight = 72.0
+
+fn barHeight(share: Float, height: Float) -> Float =>
+    (share * height * 2.0 / 3.0).max(1.0).min(height)
+
+View FramesPane(project: Str) {
+    inject Theme as t
+    inject Inspector as ins
+    inject Iris as iris
+    inject Do as act
+
+    // How many seconds back the chart ends, 0 for now, and what the app
+    // sent up to then, fetched when it moves.
+    var back = 0
+    var past = noTelemetry
+    let tel = back == 0 ? ins.telemetry : past
+    let over = (tel.frame.toFloat() ?? 0.0) > (tel.budget.toFloat() ?? 0.0)
+
+    Column #[a11y_role: group, a11y_label: "Frames"] {
+        when !ins.telemetry.started {
+            Row #[gap: 8, p: (horizontal: 16, top: 8), align: center] {
+                Text("No frames yet. The app sends them as it draws.") #[
+                    typo: t.ui,
+                    color: t.ink2,
+                    grow: 1,
+                    basis: 0,
+                ]
+                TraceButtons()
+            }
+        } else {
+            ScrollView #[grow: 1, basis: 0] {
+                Column #[p: (bottom: 12)] {
+                    Column #[p: (horizontal: 16, top: 8, bottom: 8), gap: 8] {
+                        Row #[gap: 8, align: center] {
+                            Text("{tel.frame} ms") #[typo: t.figure, color: t.ink, wrap: false]
+                            Text("{over ? "over the" : "of the"} {tel.budget} a frame has") #[
+                                typo: t.note,
+                                color: over ? t.care : t.ink3,
+                                grow: 1,
+                                basis: 0,
+                            ]
+                            TraceButtons()
+                        }
+                        when ins.telemetry.refusal != "" {
+                            Text(ins.telemetry.refusal) #[typo: t.note, color: t.bad]
+                        }
+                        FrameChart(tel: tel)
+                        Breakdown(tel: tel)
+                    }
+                    Section(title: "The last ten minutes") {
+                        History(
+                            tel: ins.telemetry,
+                            back: back,
+                            on_back: {|seconds|
+                                back = seconds
+                                if seconds > 0 {
+                                    iris.telemetryAt(ins.key, seconds)
+                                        ok v => { past = v as LiveTelemetry }
+                                        err e => { act.notify(e.message, "error") }
+                                }
+                            },
+                        )
+                    }
+                    Section(title: "Reloads and faults") {
+                        when ins.telemetry.events.len == 0 {
+                            Text("None so far.") #[typo: t.ui, color: t.ink2]
+                        }
+                        for e in ins.telemetry.events.reverse() key e.id {
+                            EventLine(event: e, project: project)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Starts and stops a trace of the app's frames, and opens the last one.
+View TraceButtons() {
+    inject Inspector as ins
+    inject Iris as iris
+    inject Do as act
+
+    Row #[gap: 2, shrink: 0] {
+        when ins.telemetry.trace != "" && !ins.telemetry.tracing {
+            IconButton(
+                name: "open",
+                label: "Open the trace",
+                on_tap: {
+                    iris.openTrace(ins.key, ins.telemetry.trace)
+                        ok command => { act.notify("Ran {command}.", "info") }
+                        err e => { act.notify(e.message, "error") }
+                },
+            )
+        }
+        IconButton(
+            name: ins.telemetry.tracing ? "stop" : "pulse",
+            label: ins.telemetry.tracing ? "Stop the trace" : "Start a trace",
+            on: ins.telemetry.tracing,
+            on_tap: {
+                iris.trace(ins.key, !ins.telemetry.tracing)
+                    err e => { act.notify(e.message, "error") }
+            },
+        )
+    }
+}
+
+// Each frame's work as a bar, the budget as a line across them. A frame over
+// it is drawn in the colour of what needs care.
+View FrameChart(tel: LiveTelemetry) {
+    inject Theme as t
+
+    var width = 0.0
+    // A few hundred frames, or as many as there are pixels for.
+    let shown = tel.bars.slice((tel.bars.len - ((width / 2.0).floor() ?? 0)).max(0), tel.bars.len)
+    let step = width / shown.len.max(60)
+    let budgetY = chartHeight / 3.0
+
+    Column #[gap: 6] {
+        on measure => { width = it.w }
+        when width > 0 {
+            Canvas #[
+                width: width,
+                height: chartHeight,
+                a11y_role: image,
+                a11y_label: "Work of the last {tel.bars.len} frames against a budget of {tel.budget} ms",
+            ] {
+                for i, b in shown {
+                    rect(
+                        x: i * step,
+                        y: chartHeight - barHeight(b.share, chartHeight),
+                        w: (step - 0.5).max(1.0),
+                        h: barHeight(b.share, chartHeight),
+                        fill: b.over ? t.care : t.bar,
+                    )
+                }
+                line(
+                    x1: 0,
+                    y1: budgetY,
+                    x2: width,
+                    y2: budgetY,
+                    stroke: t.ink3,
+                    stroke_width: 1,
+                    dash: (3, 3),
+                )
+            }
+        }
+        Row #[gap: 8, align: center] {
+            Text("{tel.fps} frames a second") #[typo: t.note, color: t.ink3, grow: 1, wrap: false]
+            Text(tel.over == 0 ? "none over" : "{tel.over} over") #[
+                typo: t.note,
+                color: tel.over == 0 ? t.ink3 : t.care,
+                wrap: false,
+                a11y_label: tel.over == 0
+                    ? "No frame over budget"
+                    : counted(tel.over, "frame over budget", "frames over budget"),
+            ]
+        }
+    }
+}
+
+// A bar for the worst frame of each second, and a slider that moves the
+// chart back through them.
+View History(tel: LiveTelemetry, back: Int, on_back: Fn(Int) = {|_| }) {
+    inject Theme as t
+
+    var width = 0.0
+    let step = width / tel.overview.len.max(60)
+    // Seconds from now, negative into the past, so the slider's right end
+    // is now as the bars' is.
+    var ago: Float = 0.0
+    on change(ago) => { on_back(((0.0 - ago).round() ?? 0).max(0)) }
+
+    Column #[gap: 6] {
+        on measure => { width = it.w }
+        when width > 0 {
+            Canvas #[
+                width: width,
+                height: 28,
+                a11y_role: image,
+                a11y_label: "The worst frame of each second",
+            ] {
+                for i, b in tel.overview {
+                    rect(
+                        x: i * step,
+                        y: 28 - barHeight(b.share, 28.0),
+                        w: (step - 0.5).max(1.0),
+                        h: barHeight(b.share, 28.0),
+                        fill: b.over ? t.care : t.bar,
+                    )
+                }
+            }
+            when tel.kept > 0 {
+                Slider #[
+                    bind: ago,
+                    min: 0.0 - tel.kept,
+                    max: 0.0,
+                    step: 1.0,
+                    width: width,
+                    height: 24,
+                    a11y_label: "Look back",
+                ]
+            }
+        }
+        Row #[gap: 8, align: center, min_height: 28] {
+            Text(back == 0 ? "Now" : "{back} s ago") #[
+                typo: t.note,
+                color: back == 0 ? t.ink3 : t.ink,
+                grow: 1,
+                wrap: false,
+                a11y_label: "Chart ends",
+            ]
+            when back != 0 {
+                Action(label: "Back to now", look: "bare", height: 28, on_tap: {
+                    ago = 0.0
+                    on_back(0)
+                })
+            }
+        }
+    }
+}
+
+// Where the last frame's work went. What a dev tool cost is shown apart: the
+// app's figures leave it out.
+View Breakdown(tel: LiveTelemetry) {
+    inject Theme as t
+
+    Column #[p: (top: 4), gap: 2] {
+        for s in tel.scopes key s.name {
+            Row #[
+                gap: 12,
+                align: center,
+                min_height: 24,
+                a11y_role: list_item,
+                a11y_label: "{s.name} {s.ms} ms",
+            ] {
+                Text(s.name) #[typo: t.ui, color: s.tool ? t.ink3 : t.ink2, grow: 1, wrap: false]
+                Text(s.ms) #[
+                    typo: t.uiStrong,
+                    color: s.share >= 1.0 && !s.tool ? t.care : (s.tool ? t.ink3 : t.ink),
+                    wrap: false,
+                ]
+            }
+        }
+        Text("{tel.counts}. Layout kept: {tel.retained}.") #[
+            typo: t.note,
+            color: t.ink3,
+            m: (top: 4),
+        ]
+    }
+}
+
+// A reload, a fault or memory pressure. A fault opens its line.
+View EventLine(event: LiveEvent, project: Str) {
+    inject Theme as t
+    inject Iris as iris
+    inject Do as act
+
+    let ink = event.kind == "fault" ? t.bad : (event.kind == "pressure" ? t.care : t.ink3)
+
+    Row #[
+        gap: 10,
+        align: start,
+        p: (vertical: 5),
+        a11y_role: list_item,
+        a11y_label: "{event.kind} {event.title}",
+    ] {
+        Icon(name: eventIcon(event.kind), color: ink, size: 16) #[mt: 1]
+        Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+            Text(event.title) #[typo: t.ui, color: t.ink, max_lines: 3, overflow: ellipsis]
+            Text(event.detail == "" ? event.at : "{event.at}, {event.detail}") #[
+                typo: t.note,
+                color: t.ink3,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+        }
+        when event.file != "" {
+            IconButton(
+                name: "open",
+                label: "Open {event.detail}",
+                size: 28,
+                glyph: 16,
+                on_tap: {
+                    iris.reveal(project, event.file, event.editable, event.start)
+                        ok command => { act.notify("Ran {command}.", "info") }
+                        err e => { act.notify(e.message, "error") }
+                },
+            )
+        }
+    }
+}

@@ -272,7 +272,8 @@ impl FieldHandle {
         })
     }
 
-    /// The `PointerDown` handler: the caret goes where the press landed, and
+    /// The `PointerDown` handler: the caret goes where the press landed, the
+    /// third press in a row selects the whole text or the paragraph, and
     /// Shift extends the selection from where it was. The press that focuses
     /// the field does this too: focus is taken after the handler runs.
     pub(super) fn pointer_down(self, mut user: Vec<Action>) -> Action {
@@ -280,7 +281,11 @@ impl FieldHandle {
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
             let (x, y) = self.pointer();
             let geom = &self.geom;
+            let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
             self.edit(ctx, |state, value| {
+                if let Some(whole) = state.third_press(value, now) {
+                    return whole;
+                }
                 if let Some(g) = geom.multi {
                     let (at_x, at_y) = (x - geom.text_x, y - g.text_y + state.scroll_y);
                     return self.with_multi(|m| match m {
@@ -365,12 +370,15 @@ impl FieldHandle {
         })
     }
 
-    /// The `DoubleTap` handler: selects the word under the pointer.
+    /// The `DoubleTap` handler: selects the word under the pointer. A press
+    /// right after it selects it all.
     pub(super) fn double_tap(self, mut user: Vec<Action>) -> Action {
         Box::new(move |ctx, payload| {
             let (x, y) = self.pointer();
             let geom = &self.geom;
+            let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
             self.edit(ctx, |state, value| {
+                state.word_pressed = Some(now);
                 if let Some(g) = geom.multi {
                     let (at_x, at_y) = (x - geom.text_x, y - g.text_y + state.scroll_y);
                     return self.with_multi(|m| match m {

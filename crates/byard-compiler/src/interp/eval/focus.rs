@@ -88,9 +88,7 @@ impl Interpreter {
             };
             if attrs.iter().any(|a| a.name.as_str() == "a11y_role") {
                 let base = self.env.len();
-                for (k, v) in env_snapshot {
-                    self.env.push(k.clone(), v.clone());
-                }
+                self.env.restore(env_snapshot.as_ref());
                 let role = self.declared_role(attrs);
                 self.env.truncate(base);
                 return role;

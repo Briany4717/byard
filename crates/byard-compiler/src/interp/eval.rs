@@ -83,13 +83,16 @@ mod states;
 mod surfaces;
 mod text_field;
 mod text_size;
+mod theme_look;
 mod typography;
 mod wiring;
 
 /// What a wheel over an element that scrolls its own content does: scrolls
-/// it by `(dx, dy)` and says whether it moved (RFC-0079).
-pub(super) type WheelHandler =
-    std::rc::Rc<dyn Fn(&mut crate::interp::reactive::ReactiveCtx, (f32, f32)) -> bool>;
+/// it by `(dx, dy)`, with the keys held, and says whether it took the turn
+/// (RFC-0079).
+pub(super) type WheelHandler = std::rc::Rc<
+    dyn Fn(&mut crate::interp::reactive::ReactiveCtx, (f32, f32), byard_core::KeyModifiers) -> bool,
+>;
 
 pub use inspect_events::AppliedReload;
 pub use record::{Recorded, RecordedControl};
@@ -252,7 +255,7 @@ pub enum RenderNode {
         /// user-view instance this snapshot restores the callee's `Fn` params
         /// and argument bindings, so a forwarded callback (`tap => on_tap()`)
         /// resolves against the scope it was instantiated in.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// `as <name>`, this element's anchor tag (RFC-0036), carried through
         /// lowering so the overlay pass can find its laid-out rect.
         anchor_name: Option<Symbol>,
@@ -297,7 +300,7 @@ pub enum RenderNode {
         /// that reads a view parameter resolves against the instance it was
         /// written in. Empty at the top level and for a `Text` with no
         /// attributes, which read nothing.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -334,7 +337,7 @@ pub enum RenderNode {
         /// The instance environment captured at lower time, restored while the
         /// image is sized and painted so `width: w` or `opacity: o` reading a
         /// view parameter resolves in the instance it was written in.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -363,7 +366,7 @@ pub enum RenderNode {
         /// The instance environment captured at lower time (RFC-0019 §2), so a
         /// prop expression resolves against the scope the element was written
         /// in even though it is re-evaluated every tick.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// This element's view instance, as an index into the interpreter's
         /// live views.
         ///
@@ -395,7 +398,7 @@ pub enum RenderNode {
         /// `on <state> { … }` blocks (RFC-0016) overlaid at render time.
         state_blocks: Vec<StateBlock>,
         /// The instance environment captured at lower time (RFC-0019 §2).
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The platform-view table slot this element owns.
         slot: usize,
         /// The view instance this node was lowered inside, as on `Native`.
@@ -412,7 +415,7 @@ pub enum RenderNode {
         /// The reactive scope evaluating to the asset handle (a `Str` path).
         src: ScopeId,
         /// The instance environment captured at lower time, as on `Image`.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -443,7 +446,7 @@ pub enum RenderNode {
         /// The instance environment captured at lower time (RFC-0019 §2), so
         /// shape parameters and event actions referencing instance vars
         /// resolve against the scope the canvas was instantiated in.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -467,7 +470,7 @@ pub enum RenderNode {
         /// The instance environment captured at lower time (RFC-0019 §2), so a
         /// `dismiss` action or a child's forwarded callback resolves against the
         /// scope the overlay was instantiated in. Empty at the top level.
-        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        env_snapshot: Option<super::env::Captured>,
         /// The view instance this node was lowered inside (`AnimKey`'s other
         /// half): the call-site path that mounted it, `0` outside any user view.
         /// Fixed at lowering and kept for as long as the node lives, which is
@@ -612,6 +615,9 @@ pub(crate) struct SlotSource {
     /// The slots of the view that wrote the block, for a slot it passes on.
     pub(crate) outer: Option<std::rc::Rc<SlotFrame>>,
     pub(crate) known_views: Vec<String>,
+    /// Whether it was placed once already. What the calling view named in the
+    /// block is the element of the first place.
+    pub(crate) placed: std::cell::Cell<bool>,
 }
 
 /// The RFC-0062 state features lowering found in use.
@@ -769,6 +775,14 @@ pub struct Interpreter {
     /// The scheme the mix is currently heading towards, so a flip is noticed
     /// in the tick it happens in.
     theme_mix_dark: Option<bool>,
+    /// Whether a window was drawn in the theme, so that a change of its colours
+    /// is seen.
+    theme_shown: bool,
+    /// The signals behind `theme.lightColors` and `theme.darkColors`, the maps
+    /// a program puts over the theme's own colours (RFC-0086).
+    theme_colors: Option<[SignalId; 2]>,
+    /// What the tokens read of them, shared with every binding made from one.
+    theme_painted: std::rc::Rc<std::cell::RefCell<theme_look::Painted>>,
     /// Parameterized `fn` definitions (`fn f(params) => body`) *and*
     /// callback-prop bindings (RFC-0019): stored as `(param names, body expr,
     /// is_callback, captured names)` and indexed by `AstId`. Both share the
@@ -1456,6 +1470,19 @@ pub struct Interpreter {
     /// The signal behind `window.reduced_motion`, `None` until a program reads
     /// it. One for every window: the setting is the system's.
     reduced_motion_signal: Option<SignalId>,
+    /// Whether the system's appearance is dark, whatever the theme follows.
+    system_dark: bool,
+    /// The signal behind `window.system_dark`, `None` until a program reads
+    /// it.
+    system_dark_signal: Option<SignalId>,
+    /// The families of the computer an app asked for by name, and `None` for
+    /// those it does not have.
+    installed_fonts:
+        std::collections::HashMap<String, Option<std::rc::Rc<byard_core::text::Installed>>>,
+    /// Whether the host said that no window of the program has the keyboard.
+    window_away: bool,
+    /// The signal behind `window.focused`, `None` until a program reads it.
+    window_focused_signal: Option<SignalId>,
     /// Where each `Window` is written, by source span: its view and its place
     /// among that view's windows (RFC-0068 §2, identity). Rebuilt by
     /// `load_views`, so a reload reads the new program's.
@@ -1873,7 +1900,15 @@ impl Interpreter {
     /// Returns the load-time diagnostics, `IntrinsicShadowed` and any
     /// unguarded-cycle `RecursiveView` (RFC-0007 §4), which are also
     /// recorded in [`Interpreter::errors`].
-    pub fn load_views(&mut self, views: &[ViewDecl]) -> Vec<CompileError> {
+    ///
+    /// The interpreter keeps the views: [`SharedViews`](super::views::SharedViews)
+    /// are shared with it, and a borrowed list is copied.
+    pub fn load_views(&mut self, views: impl Into<super::views::SharedViews>) -> Vec<CompileError> {
+        self.load_shared_views(views.into())
+    }
+
+    fn load_shared_views(&mut self, shared: super::views::SharedViews) -> Vec<CompileError> {
+        let views: &[ViewDecl] = &shared;
         self.action_cache.clear();
         self.deferred_names = std::rc::Rc::default();
         self.fn_cache.clear();
@@ -1973,7 +2008,7 @@ impl Interpreter {
             }
             self.env = caller;
         }
-        let (table, mut diags) = super::views::ViewTable::build(views);
+        let (table, mut diags) = super::views::ViewTable::build(shared);
         // Static cycle detection over the call graph.
         let graph = super::views::CallGraph::build(&table);
         if let Some((view, path)) = graph.unguarded_cycle(&table) {
@@ -2753,9 +2788,6 @@ impl Interpreter {
         // is `Arc`-shared, so carrying all of it is a pointer clone and the
         // render thread skips what it already holds.
         frame.set_fonts(self.fonts.clone());
-        if let Some(ground) = self.window_ground() {
-            frame.set_ground(ground);
-        }
 
         // RFC-0042: reads the frame's flag once. Every accessibility hook in
         // the walk below starts with the plain `bool` this leaves behind.
@@ -2907,10 +2939,16 @@ impl Interpreter {
         // would otherwise read stale (false/empty) for a frame. Re-pull and
         // re-reconcile until nothing new mounts. Bounded by the reconcile depth
         // guard, so a runaway recursion still terminates (with a diagnostic).
-        let structure_changed = match &shared {
-            Some(shared) => shared.structure_changed,
-            None => self.settle_structure(tree),
+        let structure_changed = if let Some(shared) = &shared {
+            shared.structure_changed
+        } else {
+            let settled = self.settle_structure(tree);
+            self.begin_look();
+            settled
         };
+        if let Some(ground) = self.window_ground() {
+            frame.set_ground(ground);
+        }
         // Phase B is read-only over the pools: take them out so `&mut self`
         // (atlas, router, …) stays free while build/paint borrow them.
         let (for_pools, when_pools, nav_pools) = if shared.is_some() {

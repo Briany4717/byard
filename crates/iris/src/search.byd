@@ -1,0 +1,315 @@
+// One field that finds anything: the project's files, views, previews and
+// theme tokens, and Iris's actions, ranked by the `Finder` controller. The
+// kinds under the field narrow it to one; the arrows move through what was
+// found, Enter opens it, Ctrl+Tab goes to the next kind and Escape closes.
+// The bar holds the kind.
+
+// A piece of a found name, its matched letters `hit`, and a result.
+type NamePart = { text: Str, hit: Bool }
+type Found = {
+    kind: Str,
+    parts: List<NamePart>,
+    name: Str,
+    detail: Str,
+    file: Str,
+    line: Int,
+    action: Str,
+    heading: Str,
+}
+
+// The kinds, by the name the controller reads.
+let searchTabs = ["all", "files", "views", "previews", "tokens", "actions"]
+
+fn searchTabLabel(tab: Str) -> Str => match tab {
+    "files" => "Files",
+    "views" => "Views",
+    "previews" => "Previews",
+    "tokens" => "Tokens",
+    "actions" => "Actions",
+    else => "All",
+}
+
+// The icon a result is drawn with.
+fn foundIcon(f: Found) -> Str => match f.kind {
+    "view" => "view",
+    "preview" => "design",
+    "token" => "palette",
+    "action" => "gear",
+    else => fileIcon(f.name),
+}
+
+// The icon of a file, by its extension.
+fn fileIcon(name: Str) -> Str =>
+    name.endsWith(".byd")
+    ? "file-byd"
+    : (name.endsWith(".toml")
+            ? "file-toml"
+            : (name.endsWith(".rs")
+                    ? "file-rust"
+                    : ((name.endsWith(".png") || name.endsWith(".svg")) ? "file-image" : "file")))
+
+// Stands in for a result where a list may have none.
+let noFound: Found = {
+    kind: "",
+    parts: [],
+    name: "",
+    detail: "",
+    file: "",
+    line: 0,
+    action: "",
+    heading: "",
+}
+
+fn searchTabIndex(tab: Str) -> Int => match tab {
+    "files" => 1,
+    "views" => 2,
+    "previews" => 3,
+    "tokens" => 4,
+    "actions" => 5,
+    else => 0,
+}
+
+// How tall a result is. Every row is as tall, so the list draws only the
+// rows in sight; a kind's name stands at the right of its first row.
+let foundRow = 36.0
+
+// The tab `step` tabs after `tab`, going round.
+fn searchTabAfter(tab: Str, step: Int) -> Str =>
+    searchTabs[(searchTabIndex(tab) + step + searchTabs.len) % searchTabs.len] ?? "all"
+
+View SearchEverywhere(
+    tab: Str = "all",
+    on_tab: Fn(Str),
+    on_close: Fn() = {},
+    on_action: Fn(Str),
+) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Finder as finder
+
+    var query = ""
+    var found: List<Found> = []
+    var at = 0
+    // How many searches were asked for: an answer to an older one is late
+    // and is dropped.
+    var asked = 0
+    var scroll = 0.0
+    var height = 0.0
+
+    let load = () => {
+        asked++
+        let mine = asked
+        finder.search(desk.root, query, tab)
+            ok list => {
+                if mine == asked {
+                    found = list
+                    at = 0
+                    scroll = 0.0
+                }
+            }
+            err e => {
+                if mine == asked { found = [] }
+            }
+    }
+    // The project is read again when its files changed since it was last
+    // searched, before the first search.
+    var ready = false
+    // The field takes the focus each time the panel opens.
+    var typing = false
+    on mount => {
+        // Each opening starts from an empty field on the tab asked for.
+        query = ""
+        typing = true
+        finder.open(desk.root)
+            ok n => { ready = true }
+            err e => { ready = true }
+    }
+    on change(ready, query, tab) => {
+        if ready { load() }
+    }
+
+    let pick = (f: Found) => {
+        if f.kind == "action" {
+            on_close()
+            on_action(f.action)
+        } else if f.file != "" {
+            on_close()
+            act.openAt(f.file, f.line.max(1), 1)
+        }
+    }
+
+    // The selected result is scrolled into sight as the arrows move it.
+    on change(at) => {
+        let top = at.toFloat() * foundRow
+        if top + foundRow > scroll + height {
+            scroll = top + foundRow - height
+        }
+        if top < scroll {
+            scroll = top
+        }
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => on_close()] {
+        Column #[
+            anchor: top,
+            mt: (window.height * 0.12).min(120.0),
+            width: (window.width - 32.0).min(600.0),
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            translate: (0, 0) with t.springSettle,
+            a11y_role: dialog,
+            a11y_label: "Search everywhere",
+        ] {
+            on enter { translate: (0, -8), opacity: 0.0 }
+            Row #[height: 56, p: (horizontal: 20), gap: 12, align: center] {
+                VectorIcon(icon("search")) #[size: 20, color: t.ink2, a11y_hidden: true]
+                TextField #[
+                    bind: query,
+                    autofocus: true,
+                    focused: typing,
+                    placeholder: tab == "all"
+                        ? "Find a view, a file or an action"
+                        : "Find in the {searchTabLabel(tab).toLower()} of {desk.name}",
+                    placeholder_color: t.ink3,
+                    indicator: none,
+                    grow: 1,
+                    height: 40,
+                    p: 0,
+                    typo: t.ask,
+                    color: t.ink,
+                    a11y_label: "Search",
+                    key_down(k) => {
+                        if k == "ArrowDown" { at = (at + 1).min((found.len - 1).max(0)) }
+                        if k == "ArrowUp" { at = (at - 1).max(0) }
+                        if k == "PageDown" { at = (at + 10).min((found.len - 1).max(0)) }
+                        if k == "PageUp" { at = (at - 10).max(0) }
+                        // The field keeps the keys it is sent, so the panel's
+                        // own keys are read here. A Tab that reaches it is
+                        // held with Ctrl: a plain one moves the focus.
+                        if k == "Tab" { on_tab(searchTabAfter(tab, 1)) }
+                        if k == "Escape" { on_close() }
+                    },
+                    submit => {
+                        if at < found.len {
+                            pick(found[at] ?? noFound)
+                        }
+                    },
+                ]
+            }
+            Row #[
+                p: (left: 14, right: 14, bottom: 10),
+                gap: 2,
+                align: center,
+                a11y_role: tab_list,
+                a11y_label: "What to look for",
+            ] {
+                for name in searchTabs key name {
+                    KindPill(
+                        label: searchTabLabel(name),
+                        on: tab == name,
+                        on_tap: { on_tab(name) },
+                    )
+                }
+            }
+            when found.len > 0 {
+                Box #[height: 1, bg: t.line] {}
+                ScrollView #[
+                    height: (found.len.toFloat() * foundRow).min(432.0).min(window.height * 0.6),
+                    m: (horizontal: 8, vertical: 8),
+                    windowed: true,
+                    row_height: foundRow,
+                    offset: (0, scroll),
+                ] {
+                    on measure => { height = it.h }
+                    Column {
+                        for i, f in found key "{f.kind}:{f.file}:{f.line}:{f.name}:{f.action}" {
+                            FoundRow(found: f, on: i == at, on_tap: {
+                                at = i
+                                pick(f)
+                            })
+                        }
+                    }
+                }
+            } else when query.trim() != "" {
+                Box #[height: 1, bg: t.line] {}
+                Text("Nothing in {desk.name} matches that.") #[
+                    typo: t.ui,
+                    color: t.ink2,
+                    p: (horizontal: 20, vertical: 16),
+                ]
+            }
+        }
+    }
+}
+
+// A kind to look for, under the field.
+View KindPill(label: Str, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        a11y_role: tab,
+        a11y_label: label,
+        a11y_selected: on,
+        height: 28,
+        p: (horizontal: 11),
+        radius: 14,
+        align: center,
+        justify: center,
+        bg: on ? t.tone : t.over.alpha(0.0),
+        cursor: pointer,
+        tap => on_tap(),
+    ] as pill {
+        on hover { bg: on ? t.tone : t.over.alpha(0.12) }
+        Text(label) #[typo: t.uiStrong, color: on ? t.link : t.ink2, wrap: false] {
+            on pill.hover { color: on ? t.link : t.ink }
+        }
+    }
+}
+
+// One result: its icon, its name with the letters that matched, and where it
+// is or what it is.
+View FoundRow(found: Found, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: button,
+        a11y_label: found.name,
+        a11y_selected: on,
+        height: foundRow,
+        p: (horizontal: 12),
+        gap: 10,
+        radius: on ? foundRow / 2 : 10 with t.springForm,
+        align: center,
+        cursor: pointer,
+        bg: on ? t.tone : t.over.alpha(0.0),
+        tap => on_tap(),
+    ] {
+        on hover { bg: on ? t.tone : t.over.alpha(0.12) }
+        Icon(name: foundIcon(found), color: on ? t.link : t.ink3, size: 16, lit: on)
+        Row #[shrink: 0] {
+            for p in found.parts {
+                Text(p.text) #[
+                    typo: p.hit ? t.uiStrong : t.ui,
+                    color: p.hit ? t.link : t.ink,
+                    wrap: false,
+                ]
+            }
+        }
+        Text(found.detail) #[
+            typo: t.note,
+            color: t.ink3,
+            grow: 1,
+            shrink: 1,
+            basis: 0,
+            max_lines: 1,
+            overflow: ellipsis,
+        ]
+        when found.heading != "" {
+            Text(found.heading) #[typo: t.note, color: t.ink3, wrap: false, shrink: 0]
+        }
+    }
+}

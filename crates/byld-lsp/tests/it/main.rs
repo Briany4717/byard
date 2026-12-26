@@ -8,7 +8,7 @@ mod client;
 mod colors;
 mod examples;
 mod folding;
-mod glowjar;
+mod iris;
 mod package_language;
 mod package_names;
 mod previews;

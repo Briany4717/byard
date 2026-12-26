@@ -1,5 +1,5 @@
 //! Every integration test of `byard-inspect`, in one binary: a real server on
-//! a real endpoint, with clients that connect to it as Glowjar would.
+//! a real endpoint, with clients that connect to it as Iris would.
 
 mod common;
 mod element;

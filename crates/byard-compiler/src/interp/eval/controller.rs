@@ -213,8 +213,10 @@ pub(crate) enum EffectKind {
     /// chord is in the program-wide table, and a press runs the action. It has
     /// no mount action of its own, mounting *is* registering it.
     Shortcut {
-        /// The chord it answers to.
+        /// The chord it is written with.
         chord: byard_core::KeyChord,
+        /// The memo of `keys:`, the chord it answers to instead (RFC-0087 §7).
+        keys: Option<ScopeId>,
         /// The memo of `enabled:`, read when the chord is pressed so a change
         /// takes effect on the next press.
         enabled: Option<ScopeId>,
@@ -619,15 +621,20 @@ impl Interpreter {
 
     /// Seeds one ambient `Value::Controller` per registered controller into
     /// the root environment, so `resolve_inject` (unchanged since RFC-0002)
-    /// finds a handle where it used to find only values.
+    /// finds a handle where it used to find only values. The ones a check or
+    /// a preview [declared](Self::declare_controllers) come first, so a reload
+    /// keeps them and one that is registered as well is the one found.
     pub(super) fn provide_controllers(&mut self) {
-        let Some(dispatcher) = self.bridge.dispatcher.clone() else {
-            return;
-        };
-        for (index, name) in dispatcher.registry().names().enumerate() {
-            let id = ControllerId(u32::try_from(index).unwrap_or(u32::MAX));
+        for (&id, name) in &self.bridge.declared_names {
             self.env
-                .provide(Symbol::intern(name), Value::Controller(id));
+                .provide(name.clone(), Value::Controller(ControllerId(id)));
+        }
+        if let Some(dispatcher) = &self.bridge.dispatcher {
+            for (index, name) in dispatcher.registry().names().enumerate() {
+                let id = ControllerId(u32::try_from(index).unwrap_or(u32::MAX));
+                self.env
+                    .provide(Symbol::intern(name), Value::Controller(id));
+            }
         }
     }
 
@@ -2043,6 +2050,18 @@ impl Interpreter {
             .continuations
             .len()
             .saturating_sub(self.bridge.engine_timers)
+    }
+
+    /// How many calls with one reply are waiting for it: those of
+    /// [`outstanding_continuations`](Self::outstanding_continuations) that are
+    /// no stream, which stays open for as long as what asked for it is on
+    /// screen. Test-facing: what a harness waits for.
+    #[must_use]
+    pub fn outstanding_replies(&self) -> usize {
+        let calls = self.bridge.continuations.values();
+        calls
+            .filter(|c| !c.repeating && c.arms.borrow().each.is_none())
+            .count()
     }
 
     /// How many requests native views have made that are not yet answered

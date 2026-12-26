@@ -549,7 +549,7 @@ With no file, everything stays as it is, and `UncheckableInject` gains the help 
 
 The language server watches `controllers/` and offers controllers after `inject`,
 methods with their signature and doc after `stock.`, and the parameter being written. It
-uses the checker's own tables, so the two cannot disagree. Glowjar gets this through
+uses the checker's own tables, so the two cannot disagree. Iris gets this through
 `byld-lsp`, as it gets the rest.
 
 The inspect protocol's `call` events (RFC-0077 §5) gain two phases, `cancelled` and

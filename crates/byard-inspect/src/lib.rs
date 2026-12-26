@@ -2,7 +2,7 @@
 //!
 //! `byard dev` runs one in every app, and an app built with `byard`'s
 //! `inspect` feature runs one when it asks with `App::inspect(true)`. A tool
-//! (Glowjar, a test, a script) finds the app through its discovery file,
+//! (Iris, a test, a script) finds the app through its discovery file,
 //! connects to its endpoint, and speaks the protocol of
 //! [`byard_inspect_protocol`]: the tree of what the app draws, where each
 //! element is written, and what changes from frame to frame.

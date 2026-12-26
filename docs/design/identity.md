@@ -100,21 +100,39 @@ any line of light.
   `editors/vscode/images`. The extension's `icon.png` is `byld-icon.svg` at
   128 px, drawn by a browser with a transparent ground.
 
+## Iris's mark
+
+Iris, the design and inspection tool, has the mark's drop with an **eye** in it: a round of
+the five lights with one tight corner, a white ring and a night pupil. It is what you look
+through.
+
+| File | Use |
+|------|-----|
+| `assets/brand/iris-icon.svg` | The app's icon, on its dark tile, drawn by `assets/brand/draw.py` |
+| `crates/iris/assets/icon.png` | The same at 1024 px, for the bundle and the window |
+| `crates/iris/src/aurora.wgsl` | The live one: at rest the eye, and while Iris works it closes and goes through Aurora's forms |
+
+- It stands for Iris alone, at the top of its window and on the Dock. The framework is Aurora.
+- In Iris it is the loader too, and the only thing there with the five lights at rest.
+- [`reference/iris`](reference/iris) was drawn before it, so it has Aurora in its place.
+
 ## Icons
 
-Byard's icons are in `assets/icons`, one SVG each, drawn by
-`assets/icons/draw.py` from the centre lines of their strokes.
+**Byard Icons** are in `assets/icons`, one SVG each, drawn by `assets/icons/draw.swift` from
+the lines written in `assets/icons/icons.txt`. [`reference/icons`](reference/icons) shows them
+all, with a search.
 
-- A 24 px grid, with 3 px kept clear at the edges.
-- Strokes 1.5 px, with square ends and mitred corners. An arrow has a solid
-  head.
+- A 24 px grid, with 3.5 px or so kept clear at the edges.
+- Strokes 1.75 px with round ends. Where strokes meet they melt into each other, as Byard's
+  surfaces do, and the whole icon is one silhouette.
+- One detail of an icon may be a **drop**, a round with one tight corner, which keeps clear of
+  the lines round it. `assets/icons/drops` has it on its own, for what lights it while a thing is
+  chosen or works.
 - Filled paths only, painted with `currentColor`, so `VectorIcon` reads them
   and the icon takes the colour of the text beside it.
-- Separate strokes never overlap. Where two meet, one stops flat on the other's
-  edge, because overlapping outlines leave marks in the engine's atlas.
-- Icons are ink, never one of the lights.
-- Add an icon to `ICONS` in `draw.py` and run it; do not edit the SVG files by
-  hand.
+- Icons are ink. A drop may take one light, for a state, and never all five.
+- Add a line to `icons.txt` and run `draw.swift`; do not edit the SVG files by hand. It writes the
+  copies the apps of this repository carry as well.
 
 ## Colour
 
@@ -320,7 +338,8 @@ sentence case for every label.
 | The programs in `examples/`, through the same `kit` | In the identity |
 | An app that names no icon: its window, its bundle and its web page | In the identity |
 | byld's marks and icons, and the VS Code extension's | In the identity |
-| Glowjar's icon (`assets/brand/glowjar-icon.svg`) | Not yet: it is drawn from the previous mark |
+| Iris, its icon and its interface, see [`reference/iris`](reference/iris) | In the identity |
+| Byard Icons, see [`reference/icons`](reference/icons) | In Iris and on the site. The examples use none |
 | The editor extensions' pictures | Not yet |
 | `byard-base`, the engine's default theme, and `byard new`'s template | Neutral, on purpose for now |
 

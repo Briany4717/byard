@@ -154,10 +154,15 @@ pub(crate) fn names_read(expr: &Expr, bound: &HashSet<Symbol>) -> Vec<Symbol> {
 /// parameter inside the lambda, what a pattern binds inside its arm, a `let`
 /// of a block in the lines after it.
 pub(crate) fn free_reads(expr: &Expr) -> Vec<(Symbol, Span)> {
-    let mut copy = expr.clone();
+    reads_of(&mut expr.clone())
+}
+
+/// [`free_reads`] of an expression that can be walked where it is. It is not
+/// changed.
+pub(crate) fn reads_of(expr: &mut Expr) -> Vec<(Symbol, Span)> {
     let mut bound: Vec<(Symbol, Span)> = Vec::new();
     let mut used: Vec<(Symbol, Span)> = Vec::new();
-    walk::expr(&mut copy, &mut |e| match e {
+    walk::expr(expr, &mut |e| match e {
         Expr::Lambda { params, span, .. } => {
             bound.extend(params.iter().map(|p| (p.clone(), *span)));
         }

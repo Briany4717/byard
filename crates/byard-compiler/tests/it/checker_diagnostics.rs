@@ -610,3 +610,106 @@ fn lines_on_a_text_is_an_unknown_attribute() {
     let said: Vec<&str> = interp.errors().iter().map(CompileError::kind).collect();
     assert_eq!(said, ["UnknownAttribute"], "{said:?}");
 }
+
+/// `on ? rows : []` is a list of rows: its first one may not be there, which
+/// can be asked, and what is done with one is checked as ever.
+#[test]
+fn a_choice_of_a_list_and_an_empty_one_is_that_list() {
+    let with = |choice: &str, line: &str| {
+        check(&format!(
+            "type Row2 = {{ name: Str }}\n\
+             View Main() {{\n    var all: List<Row2> = []\n    var on = false\n    \
+             let some = {choice}\n    let first = some.get(0)\n    Column {{\n        \
+             {line}\n    }}\n}}"
+        ))
+    };
+    for choice in ["on ? all : []", "on ? [] : all"] {
+        let asked = "when first != none { Text(first.name) }";
+        assert_eq!(with(choice, asked), Vec::<String>::new(), "{choice}");
+        let wrong = with(choice, "for r in some { Text(r.nam) }");
+        assert_eq!(wrong.len(), 1, "{choice}: {wrong:?}");
+    }
+}
+
+// ── what a program puts over its theme's colours (RFC-0086) ─────────────
+
+#[test]
+fn what_is_put_over_a_scheme_is_a_map_by_name() {
+    let of = |value: &str| {
+        kinds(&format!(
+            "View Main() {{
+                 inject Theme as t
+                 Text(\"x\") #[tap => t.darkColors = {value}]
+             }}"
+        ))
+    };
+    for right in ["[\"ink\": \"#FFF\"]", "[\"ink\": 0x112233]", "[:]"] {
+        assert_eq!(of(right), Vec::<String>::new(), "{right}");
+    }
+    for wrong in ["3", "\"#FFF\"", "[1: \"#FFF\"]", "[\"#FFF\"]"] {
+        assert_eq!(of(wrong), ["TypeMismatch"], "{wrong}");
+    }
+}
+
+// ── a map with nothing in it ─────────────────────────────────────────────
+
+#[test]
+fn a_map_is_emptied_as_a_list_is() {
+    assert_eq!(
+        kinds(
+            "View Main() {
+                 var ages: Map<Str, Int> = [\"ada\": 36]
+                 var names: List<Str> = [\"ada\"]
+                 Text(\"{ages.len} {names.len}\") #[tap => { ages = [:] names = [] }]
+             }"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        kinds("View Main() { var ages = [:] Text(\"{ages.len}\") }"),
+        ["CannotInfer"],
+        "with no type written there is nothing to tell it by"
+    );
+}
+
+// ── where a list is, and the size of an element ──────────────────────────
+
+/// One number is both axes to a pair: `offset: y` moved a list sideways by as
+/// much as down, or not at all, and nothing said so.
+#[test]
+fn where_a_list_is_says_which_axis() {
+    let of = |offset: &str| {
+        kinds(&format!(
+            "View Main() {{
+                 var y = 0.0
+                 ScrollView #[height: 40, {offset}] {{
+                     Text(\"x\") #[tap => {{ y = 10.0 }}]
+                 }}
+             }}"
+        ))
+    };
+    for right in ["offset: (0, y)", "offset: (y: y)", "offset.y: y"] {
+        assert_eq!(of(right), Vec::<String>::new(), "{right}");
+    }
+    assert_eq!(of("offset: y"), ["AttributeTypeMismatch"]);
+}
+
+/// The guide said `it.width` once, and it was nothing in silence.
+#[test]
+fn a_measured_size_has_the_sides_it_has() {
+    let of = |side: &str| {
+        kinds(&format!(
+            "View Main() {{
+                 var room = 0.0
+                 Column {{
+                     on measure => {{ room = {side} }}
+                     Text(\"{{room}}\")
+                 }}
+             }}"
+        ))
+    };
+    for right in ["it.w", "it.h", "it.x", "it.y"] {
+        assert_eq!(of(right), Vec::<String>::new(), "{right}");
+    }
+    assert_eq!(of("it.width"), ["UnknownField"]);
+}

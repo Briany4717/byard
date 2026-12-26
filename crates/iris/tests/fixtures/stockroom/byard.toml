@@ -1,0 +1,14 @@
+[project]
+name = "stockroom"
+entry = "src/main.byd"
+
+[dependencies]
+kit = { path = "../kit" }
+
+[assets.fonts]
+display = "../../../assets/fonts/MonaSans-Variable.ttf"
+ui = "../../../assets/fonts/MonaSans-Variable.ttf"
+mono = "../../../assets/fonts/GeistMono-Variable.ttf"
+
+[theme]
+extends = "kit"

@@ -117,8 +117,8 @@ In a library package, it checks the package's own files.
 
 Each diagnostic starts with `file:line:column: error[Kind]: message`, in plain text. A warning is
 printed in full and counted apart, and does not fail the command. Exit status 0 is no errors.
-The warnings about names and replies (`unused-variable`, `unused-parameter`, `unused-view`, `untyped-reply`) can be switched off
-in `byard.toml` under `[lints]`, as `unused-variable = "allow"`; `"warn"`, the default, keeps one on.
+The warnings about names, replies and shortcuts (`unused-variable`, `unused-parameter`, `unused-view`, `untyped-reply`,
+`shadowed-shortcut`) can be switched off in `byard.toml` under `[lints]`, as `unused-variable = "allow"`; `"warn"`, the default, keeps one on.
 The `Kind` in brackets is the error's name, which stays the same from release to release, and
 `byard explain Kind` says what it means.
 
@@ -799,7 +799,7 @@ an error that suggests the closest one.
 | `[platform_views.Name]` | OS views the app hosts | [Platform views](rust-platform-views.md) |
 | `[bundle]` | `name`, `id`, `version`, and for Linux `categories`, `summary`, `license` | [Shipping](shipping.md) |
 | `[dev]` | `frame_budget`, `hud`, `statusline` | [The dev loop](dev-loop.md) |
-| `[lints]` | `unused-variable`, `unused-parameter`, `unused-view`, `untyped-reply`, each `"warn"` or `"allow"` | `byard check` above |
+| `[lints]` | `unused-variable`, `unused-parameter`, `unused-view`, `untyped-reply`, `shadowed-shortcut`, each `"warn"` or `"allow"` | `byard check` above |
 
 An unknown key is an error that names it and suggests the closest known one, at the top level and inside
 `[project]`, `[package]`, `[assets]`, `[theme]` (and `[theme.color]`), `[dependencies]`, `[dev]`, `[http]`,

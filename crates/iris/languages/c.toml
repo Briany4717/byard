@@ -1,0 +1,24 @@
+name = "C"
+extensions = ["c", "h"]
+blocks = true
+comment = "//"
+block = ["/*", "*/"]
+strings = ['"', "'"]
+calls = true
+keywords = """
+auto break case const continue default do else enum extern for goto if inline register
+restrict return sizeof static struct switch typedef union volatile while
+"""
+values = "true false NULL nullptr"
+types = """
+bool char double float int long short signed unsigned void size_t ssize_t ptrdiff_t
+int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t uintptr_t intptr_t
+"""
+
+[[patterns]]
+color = "event"
+like = '^\s*#\s*\w+'
+
+[[patterns]]
+color = "string"
+like = '^\s*#\s*include\s*(<[^>]+>)'

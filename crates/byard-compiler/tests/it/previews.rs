@@ -3,6 +3,7 @@
 
 use byard_compiler::CompileError;
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
+use byard_compiler::interp::reload::ReloadKind;
 use byard_compiler::preview::{self, Preview, Scheme};
 use byard_compiler::resolve::{PackageProvider, ResolvedProgram, SourceFile, resolve_program};
 use byard_core::frame::RenderFrame;
@@ -331,6 +332,47 @@ preview "ticking" {
     assert_eq!(run.texts(), ["[12]"]);
     run.run_to(250);
     assert_eq!(run.texts(), ["[123]"]);
+}
+
+/// A preview whose program changed goes on: its controllers are still there,
+/// and what it holds is what it held.
+#[test]
+fn a_reload_keeps_the_controllers_and_the_state() {
+    let program = |label: &str| {
+        resolve(&format!(
+            r#"
+View Main() {{
+    inject Weather as weather
+    var city = "none"
+    on mount => {{
+        weather.city()
+            ok name => {{ city = name }}
+            err e => {{}}
+    }}
+    Text("{label} {{city}}")
+}}
+
+preview "it" {{
+    answer Weather.city() => ok("Oslo")
+    Main()
+}}
+"#
+        ))
+    };
+    let before = program("in");
+    let mut run = Run::new(&before, "Main/it");
+    run.run_to(100);
+    assert_eq!(run.texts(), ["in Oslo"]);
+    let after = program("at");
+    let picked = preview::find(&after.previews, "Main/it").unwrap();
+    run.interp.keep_instance_state(true);
+    run.interp
+        .reload(&picked.root, ReloadKind::ReactiveCompatible);
+    run.interp.load_views(&after.views);
+    run.tree = run.interp.lower_view(&picked.root, &["Main"]);
+    assert!(run.interp.errors().is_empty(), "{:?}", run.interp.errors());
+    run.run_to(200);
+    assert_eq!(run.texts(), ["at Oslo"]);
 }
 
 #[test]

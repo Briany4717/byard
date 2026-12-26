@@ -1,0 +1,125 @@
+// What the files of the project are called, and what is asked over the window.
+
+// The file a tree id names: the id itself, or for a view the part before
+// its `#`.
+fn fileOf(id: Str) -> Str => id.split("#")[0] ?? id
+
+// The folder a file is in, as the tree names it, or the empty text at the
+// top of the project.
+fn folderOf(id: Str) -> Str =>
+    id.split("/").filter(p => p != "").slice(
+        0,
+        (id.split("/").filter(p => p != "").len - 1).max(0),
+    ).join(
+        "/",
+    )
+
+// Asked when a document with changes is saved and its file is not what it was
+// when it was opened: one of the two texts is kept.
+View ClashDialog() {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+
+    let name = baseName(desk.clash)
+    let close = () => { desk.clash = "" }
+    let settled = () => {
+        close()
+        act.check()
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => close()] {
+        Column #[
+            anchor: center,
+            width: 440,
+            p: 22,
+            gap: 12,
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "{name} changed on disk",
+        ] {
+            Text("{name} changed on disk") #[typo: t.name, color: t.ink]
+            Text("Something else wrote this file after you opened it. Keep the text you have here, or take the one on disk: undo brings yours back.")
+                #[typo: t.ui, color: t.ink2]
+            Row #[gap: 6, justify: end, mt: 4] {
+                Action(label: "Cancel", look: "bare", on_tap: { close() })
+                Action(
+                    label: "Take the one on disk",
+                    on_tap: {
+                        iris.reloadDocument(desk.clash)
+                            err e => { act.notify(e.message, "error") }
+                        settled()
+                    },
+                )
+                Action(
+                    label: "Keep mine",
+                    look: "lit",
+                    on_tap: {
+                        iris.overwriteDocument(desk.clash)
+                            err e => { act.notify(e.message, "error") }
+                        settled()
+                    },
+                )
+            }
+        }
+    }
+}
+
+// Asked before Iris ends: when the settings say so, and when there are changes
+// that would be lost with it.
+View QuitDialog(on_stay: Fn() = {}, on_quit: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+
+    // The text of what is not saved is there the next time, or it is not.
+    let lost = desk.prefs.restoreUnsaved ? 0 : desk.modified.len
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => on_stay()] {
+        Column #[
+            anchor: center,
+            width: 440,
+            p: 22,
+            gap: 12,
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "Quit Iris?",
+        ] {
+            Text("Quit Iris?") #[typo: t.name, color: t.ink]
+            when lost > 0 {
+                Text("{counted(lost, "file has", "files have")} changes that are not saved: {desk.modified.map(id => baseName(id)).join(", ")}.")
+                    #[typo: t.ui, color: t.ink2]
+            }
+            Row #[gap: 6, justify: end, mt: 4] {
+                Action(label: "Stay", look: "bare", on_tap: { on_stay() })
+                when lost > 0 {
+                    Action(label: "Quit without saving", on_tap: { on_quit() })
+                    Action(
+                        label: "Save and quit",
+                        look: "lit",
+                        on_tap: {
+                            iris.saveDocuments(desk.root)
+                                ok _ => { on_quit() }
+                                err e => {
+                                    act.notify(e.message, "error")
+                                    on_stay()
+                                }
+                        },
+                    )
+                } else {
+                    Action(label: "Quit", look: "lit", on_tap: { on_quit() })
+                }
+            }
+        }
+    }
+}

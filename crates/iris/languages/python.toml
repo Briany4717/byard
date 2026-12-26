@@ -1,0 +1,22 @@
+name = "Python"
+extensions = ["py", "pyi", "pyw"]
+comment = "#"
+strings = ['"', "'"]
+long_strings = ['"""', "'''"]
+capitals = true
+calls = true
+keywords = """
+and as assert async await break case class continue def del elif else except finally
+for from global if import in is lambda match nonlocal not or pass raise return self
+try type while with yield
+"""
+values = "True False None"
+types = "bool bytes dict float int list object set str tuple"
+
+[[patterns]]
+color = "property"
+like = '^\s*@[\w.]+'
+
+[[patterns]]
+color = "function"
+like = '\bdef\s+(\w+)'

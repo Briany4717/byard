@@ -1,0 +1,453 @@
+// The pieces every part of the window is made of. A thing that can be pressed
+// has no box until a hand is over it; what is chosen keeps one. The drop of an
+// icon, the one part of it that is not its outline, is what lights up.
+
+// The file an icon is drawn from, and the one its drop is.
+fn icon(name: Str) -> Str => "assets/icons/{name}.svg"
+fn drop(name: Str) -> Str => "assets/icons/drops/{name}.svg"
+
+// The icons that have a drop.
+let withDrop = [
+    "bell", "branch", "bug", "clock", "code", "delete", "design", "device", "duplicate", "edit",
+    "element", "extract", "file-byd", "file-font", "file-image", "file-rust", "file-text",
+    "file-toml", "file", "fit", "folder", "gear", "info", "live", "lock", "magnet", "match",
+    "matrix", "more-v", "more", "palette", "paste", "pause", "pick", "pin", "problems", "project",
+    "refresh", "run", "search", "sides", "split", "state", "step-into", "step-out", "step-over",
+    "stop", "structure", "unwrap", "view", "warning", "when", "wrap", "zoom-in", "zoom-out",
+]
+
+// The icon of a row of the tree, by its kind.
+fn rowIcon(kind: Str) -> Str => match kind {
+    "project" => "project",
+    "folder" => "folder",
+    "byd" => "file-byd",
+    "toml" => "file-toml",
+    "rust" => "file-rust",
+    "image" => "file-image",
+    "font" => "file-font",
+    "text" => "file-text",
+    "view" => "view",
+    "state" => "state",
+    "when" => "when",
+    "for" => "for",
+    "match" => "match",
+    // What a file of another language is made of.
+    "function" => "code",
+    "type" => "element",
+    "trait" => "structure",
+    "module" => "folder",
+    "value" => "state",
+    else => "file",
+}
+
+// An icon. With `lit` its drop is azure.
+View Icon(name: Str, color: Color, size: Float = 18, lit: Bool = false) {
+    inject Theme as t
+
+    ZStack #[width: size, height: size, shrink: 0, a11y_hidden: true] {
+        VectorIcon(icon(name)) #[size: size, color: color]
+        when lit && withDrop.contains(name) {
+            VectorIcon(drop(name)) #[size: size, color: t.azure]
+        }
+    }
+}
+
+// Iris's mark, which is also what says that something works: its eye closes and
+// it goes through the forms of Byard's mark while `working`, then comes home and
+// opens. `rest` is the light it keeps then.
+View Mark(size: Float = 22, working: Bool = false, rest: Float = 0.3, label: Str = "") {
+    inject Theme as t
+
+    Box #[
+        width: size,
+        height: size,
+        shrink: 0,
+        interactive: false,
+        a11y_role: working ? progress_bar : image,
+        a11y_label: label,
+        a11y_hidden: label == "",
+    ] {
+        Aurora #[
+            width: size,
+            height: size,
+            working: working,
+            rest: rest,
+            dark: t.dark,
+            calm: window.reduced_motion,
+        ]
+    }
+}
+
+// A square button with an icon. It lights up under the hand, and keeps its
+// box while `on`.
+View IconButton(
+    name: Str,
+    label: Str,
+    on: Bool = false,
+    enabled: Bool = true,
+    tint: Color? = none,
+    size: Float = 32,
+    glyph: Float = 18,
+    on_tap: Fn() = {},
+) {
+    inject Theme as t
+
+    let lights = withDrop.contains(name) && tint == none && enabled
+    ZStack #[
+        a11y_role: button,
+        a11y_label: label,
+        a11y_selected: on,
+        width: size,
+        height: size,
+        shrink: 0,
+        radius: size * 0.31,
+        alignment: center,
+        bg: t.over.alpha(on ? 0.16 : 0.0),
+        cursor: enabled ? pointer : default,
+        disabled: !enabled,
+        tap => on_tap(),
+    ] as button {
+        on hover { bg: t.over.alpha(on ? 0.2 : 0.12) }
+        VectorIcon(icon(name)) #[
+            size: glyph,
+            color: enabled ? (tint ?? (on ? t.ink : t.ink2)) : t.ink2.alpha(0.45),
+            a11y_hidden: true,
+        ]
+        when lights {
+            VectorIcon(drop(name)) #[
+                size: glyph,
+                color: t.azure.alpha(on ? 1.0 : 0.0) with t.springPress,
+                a11y_hidden: true,
+            ] {
+                on button.hover { color: t.azure }
+            }
+        }
+    }
+}
+
+// A button with words. `lit` is the one thing the screen is for: it holds
+// azure, and the five lights come to the hand that is over it. `plain` stands
+// on its own surface and `bare` has only its words.
+View Action(
+    label: Str,
+    name: Str = "",
+    look: Str = "plain",
+    after: Str = "",
+    height: Float = 34,
+    enabled: Bool = true,
+    says: Str = "",
+    on_tap: Fn() = {},
+) {
+    inject Theme as t
+
+    let lit = look == "lit"
+    let bare = look == "bare"
+    let seen = enabled ? 1.0 : 0.45
+    Row #[
+        a11y_role: button,
+        a11y_label: says == "" ? label : says,
+        height: height,
+        p: (horizontal: bare ? 10 : (height >= 40 ? 22 : (height < 32 ? 12 : 16))),
+        gap: 8,
+        shrink: 0,
+        radius: height / 2,
+        align: center,
+        justify: center,
+        bg: lit ? t.lit.alpha(seen) : t.over.alpha(bare ? 0.0 : 0.14 * seen),
+        border: t.azure.alpha(lit ? 0.6 * seen : 0.0),
+        border_width: 1.25,
+        hand_light: lit && enabled,
+        cursor: enabled ? pointer : default,
+        disabled: !enabled,
+        tap => on_tap(),
+    ] {
+        on hover { bg: lit ? t.litOver : t.over.alpha(bare ? 0.12 : 0.22) }
+        on pressed { scale: 0.97 with t.springForm }
+        when name != "" {
+            VectorIcon(icon(name)) #[
+                size: 16,
+                color: (lit ? t.ink : t.ink2).alpha(seen),
+                a11y_hidden: true,
+            ]
+        }
+        when label != "" {
+            Text(label) #[
+                typo: height >= 40 ? t.leadStrong : (bare ? t.uiStrong : t.heading),
+                color: (bare ? t.link : t.ink).alpha(seen),
+                wrap: false,
+            ]
+        }
+        when after != "" {
+            VectorIcon(icon(after)) #[size: 16, color: t.ink2.alpha(seen), a11y_hidden: true]
+        }
+    }
+}
+
+// One of a few in one piece: a quiet thumb under the chosen one, which
+// travels to the next. `icons` go before the names.
+View Segment(
+    names: List<Str>,
+    picked: Int,
+    label: Str,
+    icons: List<Str> = [],
+    height: Float = 32,
+    bare: Bool = false,
+    on_pick: Fn(Int),
+) {
+    inject Theme as t
+
+    var width: Float = 0.0
+    let part = width / names.len.max(1)
+    let corner = height * 0.34
+    let columns = names.map(n => "1fr").join(" ")
+
+    ZStack #[
+        height: height,
+        radius: corner,
+        bg: t.over.alpha(0.1),
+        alignment: top_start,
+        a11y_role: radio_group,
+        a11y_label: label,
+    ] {
+        on measure => { width = it.w }
+        // Nothing to travel from before the width is known.
+        when width > 0 && picked >= 0 {
+            Box #[
+                width: part,
+                height: height,
+                radius: corner,
+                bg: t.over.alpha(0.18),
+                border: t.over.alpha(0.1),
+                border_width: 1,
+                translate: (part * picked, 0) with t.springSettle,
+                interactive: false,
+            ] {}
+        }
+        Grid #[columns: columns, align_self: stretch, height: height] {
+            for i, name in names key name {
+                Row #[
+                    height: height,
+                    p: (horizontal: icons.len > 0 && bare ? 9 : 12),
+                    gap: 7,
+                    radius: corner,
+                    align: center,
+                    justify: center,
+                    cursor: pointer,
+                    a11y_role: radio,
+                    a11y_label: name,
+                    a11y_checked: i == picked,
+                    a11y_selected: i == picked,
+                    tap => on_pick(i),
+                ] {
+                    when icons.len > 0 {
+                        Icon(name: icons[i] ?? "", color: i == picked ? t.ink : t.ink2, size: 16)
+                    }
+                    when !(bare && icons.len > 0) {
+                        Text(name) #[
+                            typo: t.uiStrong,
+                            color: i == picked ? t.ink : t.ink2,
+                            wrap: false,
+                        ]
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Where something is written: a quiet surface that takes a ring with the
+// focus. The field itself goes inside, and `lead` before it. `on_ground` is
+// one that stands on the window and not on a sheet.
+View FieldBox(height: Float = 30, lead: Str = "", on_ground: Bool = false, content) {
+    inject Theme as t
+
+    Row #[
+        height: height,
+        p: (horizontal: height >= 36 ? 14 : 9),
+        gap: height >= 36 ? 10 : 6,
+        radius: height >= 36 ? 14 : 9,
+        align: center,
+        bg: on_ground && !t.dark ? t.sheet : t.surface2,
+        border: t.link.alpha(0.0),
+        border_width: 1.5,
+    ] {
+        on focus_within { border: t.link }
+        when lead != "" {
+            VectorIcon(icon(lead)) #[size: height >= 36 ? 18 : 14, color: t.ink3, a11y_hidden: true]
+        }
+        content
+    }
+}
+
+// The head of a panel: its name and what can be done with it.
+View PanelHead(title: Str, content) {
+    inject Theme as t
+
+    Row #[height: 40, p: (left: 16, right: 6), gap: 2, align: center, shrink: 0] {
+        Text(title) #[typo: t.heading, color: t.ink, grow: 1, shrink: 1, wrap: false]
+        content
+    }
+}
+
+// A menu's surface. The `Overlay` that holds it says where it goes.
+View Sheet(width: Float, label: Str = "", content) {
+    inject Theme as t
+
+    Column #[
+        width: width,
+        p: 6,
+        radius: 18,
+        bg: t.surface2,
+        border: t.over.alpha(0.14),
+        border_width: 1,
+        shadow: (y: 20, blur: 50, spread: -14, color: t.shade.alpha(t.dark ? 0.6 : 0.28)),
+        a11y_role: menu,
+        a11y_label: label,
+        opacity: 1.0 with anim.ease(t.durationQuick),
+        translate: (0, 0) with t.springSettle,
+    ] {
+        on enter { opacity: 0.0, translate: (0, -6) }
+        content
+    }
+}
+
+// A line of a menu: an icon, a name, and its keys or what else to say of it.
+View MenuRow(
+    label: Str,
+    name: Str = "",
+    hint: Str = "",
+    on: Bool = false,
+    enabled: Bool = true,
+    on_tap: Fn() = {},
+) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: menu_item,
+        a11y_label: label,
+        a11y_selected: on,
+        height: 34,
+        p: (horizontal: 12),
+        gap: 10,
+        radius: 12,
+        align: center,
+        bg: t.surface3.alpha(0.0),
+        cursor: enabled ? pointer : default,
+        disabled: !enabled,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.surface3 }
+        when on {
+            VectorIcon(icon("check")) #[size: 16, color: t.link, a11y_hidden: true]
+        } else when name != "" {
+            VectorIcon(icon(name)) #[
+                size: 16,
+                color: t.ink3.alpha(enabled ? 1.0 : 0.45),
+                a11y_hidden: true,
+            ]
+        } else {
+            Box #[width: 16] {}
+        }
+        Text(label) #[
+            typo: t.ui,
+            color: t.ink.alpha(enabled ? 1.0 : 0.45),
+            grow: 1,
+            shrink: 0,
+            wrap: false,
+        ]
+        when hint != "" {
+            Text(hint) #[typo: t.note, color: t.ink3, shrink: 1, max_lines: 1, overflow: ellipsis]
+        }
+    }
+}
+
+// The name of what comes after it in a menu.
+View MenuTitle(title: Str) {
+    inject Theme as t
+
+    Text(title) #[typo: t.noteStrong, color: t.ink3, p: (horizontal: 12, top: 8, bottom: 4)]
+}
+
+View MenuLine() {
+    inject Theme as t
+
+    Box #[height: 1, m: (horizontal: 12, vertical: 5), bg: t.surface3] {}
+}
+
+// The gap beside the sheet, which a drag moves. `vertical` is one between two
+// things side by side, moved left and right.
+View Splitter(
+    vertical: Bool = true,
+    size: Float = 8,
+    on_start: Fn() = {},
+    on_move: Fn(Float) = {|_| },
+    on_end: Fn() = {},
+) {
+    inject Theme as t
+
+    when vertical {
+        Box #[
+            width: size,
+            align_self: stretch,
+            align: center,
+            justify: center,
+            cursor: resize_ew,
+            drag_start => on_start(),
+            drag(e) => on_move(e.dx),
+            drag_end => on_end(),
+        ] as gap {
+            Box #[width: 3, height: 40, radius: 2, bg: t.over.alpha(0.0), interactive: false] {
+                on gap.hover { bg: t.over.alpha(0.4) }
+            }
+        }
+    } else {
+        Box #[
+            height: size,
+            align_self: stretch,
+            align: center,
+            justify: center,
+            cursor: resize_ns,
+            drag_start => on_start(),
+            drag(e) => on_move(e.dy),
+            drag_end => on_end(),
+        ] as gap {
+            Box #[width: 40, height: 3, radius: 2, bg: t.over.alpha(0.0), interactive: false] {
+                on gap.hover { bg: t.over.alpha(0.4) }
+            }
+        }
+    }
+}
+
+// What a panel says when it has nothing to show, and what to do about it.
+View Nothing(title: Str, detail: Str = "", working: Bool = false, content) {
+    inject Theme as t
+
+    Column #[grow: 1, align: center, justify: center, gap: 6, p: 24] {
+        when working {
+            Mark(size: 56, working: true, rest: 0.62, label: title) #[m: (top: 24, bottom: 46)]
+        }
+        Text(title) #[typo: t.heading, color: t.ink, align: center]
+        when detail != "" {
+            Text(detail) #[typo: t.ui, color: t.ink2, align: center, max_width: 300]
+        }
+        content
+    }
+}
+
+// "1 warning", "3 warnings".
+fn counted(n: Int, one: Str, many: Str) -> Str => "{n} {n == 1 ? one : many}"
+
+// A part of a panel under its own name, ruled off from the one before it.
+View Section(title: Str, label: Str = "", rule: Bool = true, content) {
+    inject Theme as t
+
+    Column #[a11y_role: group, a11y_label: label == "" ? title : label] {
+        when rule {
+            Box #[height: 1, bg: t.line] {}
+        }
+        Column #[p: (horizontal: 16, top: 8, bottom: 8)] {
+            Text(title) #[typo: t.noteStrong, color: t.ink3, p: (vertical: 5)]
+            content
+        }
+    }
+}

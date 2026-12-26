@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
+use byard_compiler::interp::views::SharedViews;
 use byard_compiler::parser::ast::root_view;
 use byard_core::bridge::Dispatcher;
 use byard_core::frame::{RenderFrame, TargetId};
@@ -31,7 +32,7 @@ pub(crate) struct Program {
     sources: Sources,
     /// The views that run, to tell what changed in the next.
     #[cfg(feature = "playground")]
-    views: Vec<byard_compiler::parser::ast::ViewDecl>,
+    views: SharedViews,
     /// Whether they are new and were not drawn yet.
     #[cfg(feature = "playground")]
     replaced: bool,
@@ -59,7 +60,7 @@ impl Program {
         }
         // Before lowering: `inject Theme` is resolved then.
         interp.set_theme(bundle.theme);
-        let views = bundle.views.0;
+        let views = SharedViews::from(bundle.views.0);
         interp.load_views(&views);
         let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
         let tree = root_view(&views)
@@ -88,7 +89,7 @@ impl Program {
     pub(crate) fn replace(&mut self, bundle: Bundle) {
         self.set_clock();
         self.sources = bundle.sources;
-        let views = bundle.views.0;
+        let views = SharedViews::from(bundle.views.0);
         if let Some(tree) =
             byard_compiler::interp::reload::apply_program(&mut self.interp, &self.views, &views)
         {

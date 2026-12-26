@@ -67,6 +67,35 @@ blend in linear light gives.
 Writing `t.dark` flips the scheme: `Toggle #[bind: t.dark]` is a dark mode switch, and
 so is `Button("flip") => t.dark = !t.dark`.
 
+`window.system_dark` is what the system asks for. An app where you choose among light, dark
+and the system's writes it to `t.dark` when that is the choice.
+
+### Colours chosen while the app runs
+
+A program can put colours over those of its theme: `t.lightColors` for the light scheme and
+`t.darkColors` for the dark one. Each is a map from a token's name to its colour, as text or
+as a number, so it can come from a file, a service or whoever uses the app:
+
+```byld
+View Main() {
+    inject Theme as t
+
+    Column #[bg: t.surface, p: 24, gap: 12] {
+        Text("What do you want it to look like?") #[color: t.onSurface]
+        Row #[gap: 8] {
+            Button("Sand") => t.lightColors = ["surface": "#F4ECD8", "on_surface": "#3B2F1E"]
+            Button("Sea") => t.lightColors = ["surface": "#E3F1F4", "on_surface": "#12323B"]
+            Button("As it was") => t.lightColors = [:]
+        }
+    }
+}
+```
+
+Writing a map takes the place of the one before. A token that is not in it keeps the theme's
+colour, and a name the theme does not have is left out. The colours cross-fade in the theme's
+`transition`, as a change of scheme does, and what Byard draws by itself, such as a control or
+the background of a window, changes with them.
+
 ## The built-in theme
 
 With no `[theme]` at all you get `byard-base`, which is close to Material 3. Every
@@ -309,6 +338,11 @@ View Main() {
 ```diagnostic
 error[UnknownFontFamily]: no font family `display` is declared
 ```
+
+A name that is worked out while the app runs may be a family of the computer, for an app
+that lets you choose a font. `Text("x") #[font: chosen]` with `chosen` being `"Menlo"` is set
+in Menlo where there is one, in the weight nearest to the one asked for. With `""`, or with
+one that is nowhere, it is as if there were no `font`.
 
 A token can name a family, which is the point of a type scale: a screen says `typo:
 hero` and gets the face, the size and the weight together.

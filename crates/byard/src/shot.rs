@@ -19,8 +19,12 @@ use byard_core::encoder::EncoderSubsystem;
 use byard_core::frame::{RenderFrame, Viewport};
 use byard_core::platform::{EventKind, InputEvent};
 use byard_core::relay::Relay;
+use byard_core::render::TextureLost;
+use byard_core::surface::SurfaceId;
 
-use crate::app::{App, Program, announced, declares_no_view, load_program_and_previews};
+use crate::app::{
+    App, DEFAULT_SIZE, Program, announced, declares_no_view, load_program_and_previews,
+};
 use crate::report::{CompileReport, FaultLog};
 
 /// One frame's worth of real time between steps.
@@ -298,14 +302,19 @@ impl App {
     /// preview's own size when [`Shot::preview`] names one) and two device
     /// pixels per logical pixel, or the scale [`Shot::scale`] gives.
     ///
+    /// An app that writes its own `Window`s is drawn as the first of them that
+    /// is open, at its own size when `size` was not called. The gestures are
+    /// that window's. Nothing of the platform's is drawn over it, so
+    /// `window.safe_insets` is zero.
+    ///
     /// # Errors
     ///
     /// Whatever [`run`](App::run) would report before opening its window (a
     /// [`ByardError::Project`], or a [`ByardError::Compile`] with its
     /// diagnostics printed), a [`ByardError::Compile`] for a view that only
     /// fails once it is lowered, and [`ByardError::Platform`] if the scale is
-    /// not a positive finite number, there is no GPU to draw with or the file
-    /// cannot be written.
+    /// not a positive finite number, there is no GPU to draw with, no window
+    /// is open or the file cannot be written.
     pub fn shot(self, out: impl AsRef<Path>, plan: &Shot) -> Result<(), ByardError> {
         self.check_registrations()?;
         if crate::controllers::maybe_describe(&self.provided)? {
@@ -320,12 +329,8 @@ impl App {
             size,
         } = self.mounted(plan)?;
 
-        let (width, height) = size;
-        #[allow(clippy::cast_precision_loss)]
-        let (w, h) = (width as f32, height as f32);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
-        let mut target = Target::new(pw, ph, scale, (w, h), &relay)?;
+        let mut stage = Stage { size, shown: None };
+        let mut target = Target::new(scale, size.unwrap_or(DEFAULT_LOGICAL), &relay)?;
         let mut lost = Vec::new();
 
         if let Some(dark) = plan.system_dark {
@@ -346,24 +351,14 @@ impl App {
         let mut gestures = plan.gestures.iter();
         loop {
             let started = std::time::Instant::now();
-            lost.clear();
-            relay.drain_texture_lost(&mut lost);
-            if !lost.is_empty() {
-                interp.on_texture_lost(&lost);
-            }
-            let (fw, vw) = relay.take_wakes();
-            if fw || vw {
-                interp.on_wake(fw, vw);
-            }
+            let woken = wake(&mut interp, &relay, &mut lost);
             let replies: Vec<_> = std::iter::from_fn(|| relay.try_recv_io_result()).collect();
             // The first frame draws the app as it opens; each one after it
             // delivers the next step of a gesture, to whatever that frame put
             // there.
             let step = if now > 0 { gestures.next() } else { None };
             let ends = now >= plan.run_ms && gestures.len() == 0;
-            let news = fw
-                || vw
-                || !lost.is_empty()
+            let news = woken
                 || !replies.is_empty()
                 || step.is_some_and(|s| !s.is_empty())
                 || interp
@@ -385,17 +380,21 @@ impl App {
             interp.wait_for_background_work(std::time::Duration::from_secs(30));
             interp.set_now_ms(now);
             if let Some(step) = step {
-                interp.dispatch_events(&stamped(step, now));
+                let surface = surface_for_gestures(&interp);
+                interp.dispatch_events(&stamped(step, surface, now));
             }
             interp.tick();
-            let mut frame = relay.acquire_recycled();
-            // The picture is one whole drawing. The frames before it draw what
-            // changed, as a window does, and nothing when nothing did.
-            if ends || plan.every_frame {
-                frame.request_full_redraw();
-            }
-            frame.set_access_wanted(plan.access.is_some());
-            interp.render(&tree, &mut frame, w, h);
+            let blank = || {
+                let mut frame = relay.acquire_recycled();
+                // The picture is one whole drawing. The frames before it draw
+                // what changed, as a window does, and nothing when nothing did.
+                if ends || plan.every_frame {
+                    frame.request_full_redraw();
+                }
+                frame.set_access_wanted(plan.access.is_some());
+                frame
+            };
+            let frame = stage.draw(&mut interp, &tree, blank, ends || plan.every_frame);
             // A platform view's picture comes from its Rust type, not a file:
             // upload it before the frame that names it is encoded (RFC-0069
             // §11).
@@ -405,14 +404,20 @@ impl App {
             faults.tell(interp.take_faults());
             // Every frame is drawn, not only the last: a layer a view wrote on
             // an earlier frame has to reach the texture it lives in.
-            target.draw(&frame)?;
+            if let Some((frame, size)) = frame.as_ref() {
+                target.fit(*size);
+                target.draw(frame)?;
+            }
             if let Some(trace) = trace.as_mut() {
                 // One thread does the logic and the drawing here, so its
                 // scopes are one lane.
                 trace.write_frame(None, &byard_core::telemetry::drain_samples());
             }
             if ends {
-                plan.write_access(&frame)?;
+                let Some((frame, _)) = frame.as_ref() else {
+                    return Err(gpu("no picture", "the app has no window open"));
+                };
+                plan.write_access(frame)?;
                 break;
             }
             settled = u32::from(rests(&interp) && !news) * (settled + 1);
@@ -497,6 +502,12 @@ impl App {
                 announced(ByardError::compile(declares_no_view(source_map.clone())))
             })?,
         };
+        // A preview is one element, whatever windows the program has.
+        if preview.is_none() && byard_compiler::surfaces::surface_shape_of(&views, root).is_multi()
+        {
+            interp.enable_surfaces();
+            interp.set_default_window_title(&self.title);
+        }
         let tree = interp.lower_view(root, &known);
         if !interp.errors().is_empty() {
             let report = CompileReport::new(interp.take_errors(), source_map);
@@ -511,7 +522,7 @@ impl App {
             tree,
             relay,
             faults,
-            size: preview.map_or(self.size, |p| p.size),
+            size: preview.map(|p| p.size).or(self.size).map(logical),
         })
     }
 }
@@ -522,15 +533,105 @@ struct Mounted {
     tree: Vec<RenderNode>,
     relay: Relay,
     faults: FaultLog,
-    /// The size to draw at: the app's, or the preview's.
-    size: (u32, u32),
+    /// The size to draw at, when the app or the preview says one.
+    size: Option<(f32, f32)>,
 }
 
-/// The events of a gesture's step, given at `now`.
-fn stamped(step: &[InputEvent], now: u32) -> Vec<InputEvent> {
+/// The size of a window nobody gave one.
+#[allow(clippy::cast_precision_loss)]
+const DEFAULT_LOGICAL: (f32, f32) = (DEFAULT_SIZE.0 as f32, DEFAULT_SIZE.1 as f32);
+
+#[allow(clippy::cast_precision_loss)]
+fn logical((width, height): (u32, u32)) -> (f32, f32) {
+    (width as f32, height as f32)
+}
+
+/// Tells `interp` which textures went and what woke it since the last frame, and
+/// says whether anything did. `lost` is room for the first, used again.
+fn wake(interp: &mut Interpreter, relay: &Relay, lost: &mut Vec<TextureLost>) -> bool {
+    lost.clear();
+    relay.drain_texture_lost(lost);
+    if !lost.is_empty() {
+        interp.on_texture_lost(lost);
+    }
+    let (frame, view) = relay.take_wakes();
+    if frame || view {
+        interp.on_wake(frame, view);
+    }
+    frame || view || !lost.is_empty()
+}
+
+/// The surface the gestures are for: the one window, or the first that is open.
+fn surface_for_gestures(interp: &Interpreter) -> SurfaceId {
+    interp
+        .has_surfaces()
+        .then(|| interp.surface_ids().first().copied())
+        .flatten()
+        .unwrap_or(SurfaceId::MAIN)
+}
+
+/// What of the app is drawn: its one window, or the first that is open of an app
+/// that writes its own.
+struct Stage {
+    /// The size asked for.
+    size: Option<(f32, f32)>,
+    /// The window drawn last, in an app that writes its own.
+    shown: Option<SurfaceId>,
+}
+
+impl Stage {
+    /// Draws a frame into the one `blank` gives and says its size, or nothing
+    /// when no window is open or the one shown has nothing new. `whole` asks for
+    /// it even then.
+    fn draw(
+        &mut self,
+        interp: &mut Interpreter,
+        tree: &[RenderNode],
+        blank: impl Fn() -> RenderFrame,
+        whole: bool,
+    ) -> Option<(RenderFrame, (f32, f32))> {
+        if !interp.has_surfaces() {
+            let size = self.size.unwrap_or(DEFAULT_LOGICAL);
+            let mut frame = blank();
+            interp.render(tree, &mut frame, size.0, size.1);
+            return Some((frame, size));
+        }
+        if let Some(id) = self.shown.filter(|_| whole) {
+            interp.request_surface_paint(id);
+        }
+        let mut drawn = Vec::new();
+        interp.render_surfaces(tree, &mut || blank(), &mut drawn);
+        // One that opened in this frame has the size it was written with.
+        if let Some(size) = self.size {
+            let mut resized = false;
+            for id in interp.surface_ids() {
+                if interp.surface_size(id) != Some(size) {
+                    interp.set_surface_size(id, size);
+                    resized = true;
+                }
+            }
+            if resized {
+                drawn.clear();
+                interp.render_surfaces(tree, &mut || blank(), &mut drawn);
+            }
+        }
+        // Nobody opens or closes them here, so nobody asks.
+        drop(interp.take_surface_changes());
+        let id = *interp.surface_ids().first()?;
+        let (_, mut frame) = drawn.into_iter().find(|(drawn, _)| *drawn == id)?;
+        if self.shown.replace(id) != Some(id) {
+            // The picture has another window in it.
+            frame.request_full_redraw();
+        }
+        Some((frame, interp.surface_size(id)?))
+    }
+}
+
+/// The events of a gesture's step, given to `surface` at `now`.
+fn stamped(step: &[InputEvent], surface: SurfaceId, now: u32) -> Vec<InputEvent> {
     step.iter()
         .map(|e| InputEvent {
-            surface: byard_core::SurfaceId::MAIN,
+            surface,
             time_ms: u64::from(now),
             ..e.clone()
         })
@@ -577,7 +678,9 @@ struct Target {
     queue: Arc<wgpu::Queue>,
     encoder: EncoderSubsystem,
     texture: wgpu::Texture,
+    /// Its size in device pixels, and how many there are to a logical one.
     size: (u32, u32),
+    scale: f32,
     /// In this crate's tests, the right to use the process's shared device,
     /// held until the shot is done. Last, so it is released after everything
     /// above has dropped.
@@ -606,7 +709,7 @@ fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>, Probe), ByardEr
         // passes; nothing else depends on it.
         required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
         required_limits: byard_core::engine::device_limits(&adapter),
-        memory_hints: wgpu::MemoryHints::Performance,
+        memory_hints: byard_core::engine::device_memory(),
         ..Default::default()
     };
     let (device, queue) = pollster::block_on(
@@ -620,14 +723,37 @@ fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>, Probe), ByardEr
     Ok((Arc::new(device), Arc::new(queue), probe))
 }
 
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// A window's size in device pixels.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn device_size((w, h): (f32, f32), scale: f32) -> (u32, u32) {
+    ((w * scale).round() as u32, (h * scale).round() as u32)
+}
+
+/// What the shot is drawn into.
+fn picture(device: &wgpu::Device, (width, height): (u32, u32)) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("byard shot target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
 impl Target {
-    fn new(
-        pw: u32,
-        ph: u32,
-        scale: f32,
-        logical: (f32, f32),
-        relay: &Relay,
-    ) -> Result<Self, ByardError> {
+    fn new(scale: f32, logical: (f32, f32), relay: &Relay) -> Result<Self, ByardError> {
+        let (pw, ph) = device_size(logical, scale);
         #[cfg(not(test))]
         let (device, queue, probe) = shot_device()?;
         #[cfg(all(not(test), not(feature = "external-textures")))]
@@ -638,11 +764,10 @@ impl Target {
         #[cfg(test)]
         let (device, queue, turn) = byard_test_gpu::device(byard_core::engine::device_limits)
             .ok_or_else(|| gpu("no GPU adapter", "none found"))?;
-        let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut encoder = pollster::block_on(EncoderSubsystem::init(
             Arc::clone(&device),
             Arc::clone(&queue),
-            format,
+            FORMAT,
             scale,
             pw,
             ph,
@@ -668,31 +793,36 @@ impl Target {
             ph,
             scale,
         );
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("byard shot target"),
-            size: wgpu::Extent3d {
-                width: pw,
-                height: ph,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let texture = picture(&device, (pw, ph));
         Ok(Self {
             device,
             queue,
             encoder,
             texture,
             size: (pw, ph),
+            scale,
             #[cfg(test)]
             _turn: turn,
         })
+    }
+
+    /// Makes the picture as large as a window of `logical` size.
+    fn fit(&mut self, logical: (f32, f32)) {
+        let size = device_size(logical, self.scale);
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        self.texture = picture(&self.device, size);
+        self.encoder.update_viewport(
+            Viewport {
+                width: logical.0,
+                height: logical.1,
+            },
+            size.0,
+            size.1,
+            self.scale,
+        );
     }
 
     fn draw(&mut self, frame: &RenderFrame) -> Result<(), ByardError> {
@@ -1174,6 +1304,71 @@ mod tests {
         // it is not.
         assert_eq!(image.get_pixel(40, 20).0, [255, 0, 0, 255]);
         assert_ne!(image.get_pixel(180, 80).0, [255, 0, 0, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app that writes its own windows is drawn as the one that is open, at
+    /// its size or the one asked for, and its gestures are that window's.
+    /// Skipped where there is no GPU to draw with.
+    #[test]
+    fn an_app_with_its_own_windows_is_drawn_as_the_one_that_is_open() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("byard-shot-windows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.byd"),
+            "View Main() {
+                 var chosen = false
+                 when chosen {
+                     Window #[title: \"Work\", width: 200, height: 120] {
+                         Box #[grow: 1, bg: 0x00FF00] { Text(\"{window.width}\") #[size: 8] }
+                     }
+                 } else {
+                     Window #[title: \"Choose\", width: 90, height: 50] {
+                         Box #[grow: 1, bg: 0xFF0000, tap => chosen = true] {}
+                     }
+                 }
+             }\n",
+        )
+        .unwrap();
+        let app = || App::new(dir.join("main.byd"));
+        let png = dir.join("shot.png");
+        let one = |app: App, plan: Shot| {
+            let result = app.shot(&png, &plan.scale(1.0));
+            if let Err(ByardError::Platform(message)) = &result {
+                if message.starts_with("no GPU") {
+                    return None;
+                }
+            }
+            result.unwrap();
+            let picture = image::open(&png).unwrap().to_rgba8();
+            let corner = picture
+                .get_pixel(picture.width() - 4, picture.height() - 4)
+                .0;
+            Some((picture.dimensions(), corner))
+        };
+        let Some(small) = one(app(), Shot::after(32)) else {
+            return;
+        };
+        assert_eq!(small, ((90, 50), [255, 0, 0, 255]));
+        let tapped = || Shot::after(32).tap(20.0, 20.0);
+        let work = [0, 255, 0, 255];
+        assert_eq!(one(app(), tapped()), Some(((200, 120), work)));
+        let asked = one(app().size(160, 90), tapped());
+        assert_eq!(asked, Some(((160, 90), work)));
+
+        // None is open: an error, not an empty picture.
+        std::fs::write(
+            dir.join("main.byd"),
+            "View Main() { var open = false
+             when open { Window #[title: \"W\"] { Text(\"x\") } } }\n",
+        )
+        .unwrap();
+        let none = app().shot(&png, &Shot::after(32)).unwrap_err();
+        assert!(none.to_string().contains("no window open"), "{none}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

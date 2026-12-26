@@ -388,9 +388,7 @@ impl Interpreter {
         // The names the child was written among are looked up where it was
         // written, so two instances of a view each reach their own element.
         let base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot.as_ref());
         let target = match self.element_ref(attrs, "anchor_to") {
             Some(uid) => Some(AnchorTarget::Element(uid)),
             None => self
@@ -508,9 +506,7 @@ impl Interpreter {
             // The label is an expression of the view the overlay was written
             // in, so it is read in that view's environment.
             let env_base = self.env.len();
-            for (k, v) in env_snapshot {
-                self.env.push(k.clone(), v.clone());
-            }
+            self.env.restore(env_snapshot.as_ref());
             let scope = self.access_enter_overlay(frame, attrs, modal, inner, elem, viewport);
             self.env.truncate(env_base);
             scope
@@ -567,9 +563,7 @@ impl Interpreter {
         // optionally dismisses) everything beneath the overlay.
         let overlay_cursor = {
             let env_base = self.env.len();
-            for (k, v) in env_snapshot {
-                self.env.push(k.clone(), v.clone());
-            }
+            self.env.restore(env_snapshot.as_ref());
             let cur = if attrs.iter().any(|a| a.name.as_str() == "cursor") {
                 self.declared_cursor(attrs)
             } else {
@@ -584,9 +578,7 @@ impl Interpreter {
             // Restore the overlay's instance environment so a `dismiss` action
             // referencing an instance `var`/param resolves correctly (RFC-0019).
             let env_base = self.env.len();
-            for (k, v) in env_snapshot {
-                self.env.push(k.clone(), v.clone());
-            }
+            self.env.restore(env_snapshot.as_ref());
             let dismiss = if dismiss_on_outside {
                 self.lower_overlay_dismiss(attrs)
             } else {
@@ -685,9 +677,7 @@ impl Interpreter {
             // Lowered in the scope the overlay was written in, so an action
             // that writes a `var` or a binding of its view reaches it.
             let env_base = self.env.len();
-            for (k, v) in env_snapshot {
-                self.env.push(k.clone(), v.clone());
-            }
+            self.env.restore(env_snapshot.as_ref());
             self.register_light_dismiss(slot, shift);
             self.env.truncate(env_base);
         }

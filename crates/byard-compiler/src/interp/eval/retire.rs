@@ -233,7 +233,7 @@ impl Interpreter {
         w.then_ast = std::rc::Rc::default();
         w.els_ast = std::rc::Rc::default();
         w.known_views = std::rc::Rc::default();
-        w.env_snapshot = Vec::new();
+        w.env_snapshot = None;
         w.slots = None;
         w.last_take = None;
         self.free_when_pools.push(pool);
@@ -254,7 +254,7 @@ impl Interpreter {
         let slots = std::mem::take(&mut f.item_slots);
         f.body = std::rc::Rc::default();
         f.known_views = std::rc::Rc::default();
-        f.env_snapshot = Vec::new();
+        f.env_snapshot = None;
         f.slots = None;
         f.len = 0;
         f.leaving_to = 0;

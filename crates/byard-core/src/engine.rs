@@ -46,7 +46,11 @@ use crate::evaluator::{EvaluatorTick, Signal, ViewArena};
 use crate::frame::{BoxInstance, TargetId, TargetKind, TextLine, Viewport};
 use crate::platform::{EventKind, InputPayload};
 use crate::relay::Relay;
-use crate::surface::{HIDDEN_GRACE, SurfaceId, SurfaceVisibility};
+use crate::surface::{SurfaceId, SurfaceVisibility};
+
+mod keeping;
+
+use keeping::Keeping;
 
 /// The limits Byard asks a GPU device for.
 ///
@@ -77,6 +81,20 @@ pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
         .max_vertex_attributes
         .min(wgpu::Limits::default().max_vertex_attributes);
     limits
+}
+
+/// The blocks the GPU's memory is taken in: what a small app keeps between
+/// frames fits in the first, of 4 MB, and each one after it is twice the last.
+///
+/// Its redraw target, which it gives back when it rests, is then in a block of its
+/// own that can go with it. In blocks of 8 MB it shared the first, and the few
+/// kilobytes that came after it needed one of 16.
+#[must_use]
+pub const fn device_memory() -> wgpu::MemoryHints {
+    const MB: u64 = 1024 * 1024;
+    wgpu::MemoryHints::Manual {
+        suballocated_device_memory_block_size: 4 * MB..64 * MB,
+    }
 }
 
 /// The instance census of one frame (RFC-0030 §P6).
@@ -326,10 +344,8 @@ pub struct SurfaceTarget {
     key: TargetKey,
     /// Whether the surface is visible, occluded/hidden or minimised (RFC-0072 §3).
     visibility: SurfaceVisibility,
-    /// When the surface most recently became non-visible, for the grace timer.
-    hidden_since: Option<Instant>,
-    /// Whether the incremental redraw target has been released for this hidden span.
-    redraw_released: bool,
+    /// How long it keeps the target it draws into.
+    keeping: Keeping,
     /// Whether the swapchain has been reconfigured to 1x1 while minimised.
     swapchain_shrunk: bool,
     /// Physical size to restore when a shrunk swapchain becomes visible again.
@@ -366,8 +382,7 @@ impl SurfaceTarget {
             key,
             swapchain,
             visibility: SurfaceVisibility::Visible,
-            hidden_since: None,
-            redraw_released: false,
+            keeping: Keeping::default(),
             swapchain_shrunk: false,
             saved_size,
             missed: 0,
@@ -459,13 +474,12 @@ impl SurfaceTarget {
         u64::from(self.config.width) * u64::from(self.config.height) * 4 * frames
     }
 
-    /// The grace deadline for this surface, if it is hidden and still holds
-    /// resources that should be released once [`HIDDEN_GRACE`] elapses.
+    /// When this surface has something to let go of, if it has.
     fn release_deadline(&self) -> Option<Instant> {
-        let since = self.hidden_since?;
-        let pending =
-            !self.redraw_released || (self.visibility.is_minimised() && !self.swapchain_shrunk);
-        pending.then(|| since + HIDDEN_GRACE)
+        let shrinks = self.visibility.is_minimised() && !self.swapchain_shrunk;
+        self.keeping
+            .due()
+            .or_else(|| self.keeping.hidden_until().filter(|_| shrinks))
     }
 }
 
@@ -1220,8 +1234,9 @@ impl Engine {
         // `TIMESTAMP_QUERY` is requested opportunistically (intersected with
         // what the adapter actually supports, never a hard requirement) so
         // `EncoderSubsystem`'s `GpuTimer` (RFC-0013 "GPU timing") can activate
-        // when the backend allows it; `GpuTimer::new` checks the resulting
-        // `device.features()` and degrades to unavailable otherwise (P5).
+        // when somebody asks for it and the backend allows it; `GpuTimer::new`
+        // checks the resulting `device.features()` and degrades to unavailable
+        // otherwise (P5).
         let mut optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         if cfg!(unix)
             && std::env::var_os("BYARD_PIPELINE_CACHE").as_deref()
@@ -1233,7 +1248,11 @@ impl Engine {
             label: Some("ByardCore - Engine Device"),
             required_features: optional_features,
             required_limits: device_limits(&adapter),
-            memory_hints: wgpu::MemoryHints::Performance,
+            // Blocks that begin small and grow with what the app draws. The
+            // other hint takes 128 MB of the GPU's memory and 64 of the
+            // computer's for the first buffer of each kind, for a window with
+            // a button too.
+            memory_hints: device_memory(),
             ..Default::default()
         };
         let (device, queue) = request_device_with_external_textures(&adapter, &desc)
@@ -1577,7 +1596,7 @@ impl Engine {
     /// Updates the visibility state of surface `id` at `now` (RFC-0072 §3).
     ///
     /// - Transitioning from visible to hidden or minimised starts the
-    ///   [`HIDDEN_GRACE`] timer and notifies the logic thread so it stops
+    ///   [`HIDDEN_GRACE`](crate::HIDDEN_GRACE) timer and notifies the logic thread so it stops
     ///   painting, pauses motion and tells native views.
     /// - Transitioning to visible restores a shrunk 1x1 swapchain immediately
     ///   and notifies the logic thread so the first frame after reveal is
@@ -1612,8 +1631,7 @@ impl Engine {
 
         match visibility {
             SurfaceVisibility::Visible => {
-                target.hidden_since = None;
-                target.redraw_released = false;
+                target.keeping.showed();
                 if target.swapchain_shrunk {
                     let (w, h) = target.saved_size;
                     target.config.width = w.max(1);
@@ -1623,9 +1641,7 @@ impl Engine {
                 }
             }
             SurfaceVisibility::Hidden => {
-                if target.hidden_since.is_none() {
-                    target.hidden_since = Some(now);
-                }
+                target.keeping.hid(now);
                 if target.swapchain_shrunk {
                     // Unminimised into an occluded state: restore the swapchain
                     // so window switchers (macOS Mission Control) can show it.
@@ -1637,10 +1653,9 @@ impl Engine {
                 }
             }
             SurfaceVisibility::Minimised => {
-                if target.hidden_since.is_none() {
-                    target.hidden_since = Some(now);
-                }
-                if target.redraw_released && !target.swapchain_shrunk {
+                target.keeping.hid(now);
+                let elapsed = target.keeping.hidden_until().is_some_and(|end| end <= now);
+                if elapsed && !target.swapchain_shrunk {
                     // Grace period already elapsed while occluded: shrink now.
                     target.config.width = 1;
                     target.config.height = 1;
@@ -1663,11 +1678,11 @@ impl Engine {
         }
     }
 
-    /// The earliest instant at which a hidden surface's [`HIDDEN_GRACE`]
-    /// period elapses and its GPU targets should be released, or `None` when
-    /// no surface is waiting on a grace timer.
+    /// The earliest instant at which a surface has GPU memory to let go of: one
+    /// that is hidden when its [`HIDDEN_GRACE`](crate::HIDDEN_GRACE) ends, and one that can be seen
+    /// when it has gone [`REST_GRACE`](crate::REST_GRACE) without a frame. `None` when none has.
     #[must_use]
-    pub fn next_visibility_deadline(&self) -> Option<Instant> {
+    pub fn next_release_deadline(&self) -> Option<Instant> {
         let r = self.render.as_ref()?;
         std::iter::once(&r.main)
             .chain(r.others.iter())
@@ -1682,26 +1697,28 @@ impl Engine {
         self.relay.next_wake()
     }
 
-    /// Releases GPU targets of every hidden surface whose [`HIDDEN_GRACE`]
-    /// period has elapsed by `now` (RFC-0072 §3).
+    /// Releases the GPU memory of every surface whose grace has ended by `now`
+    /// (RFC-0072 §3): [`HIDDEN_GRACE`](crate::HIDDEN_GRACE) for one that is hidden, [`REST_GRACE`](crate::REST_GRACE) for
+    /// one that can be seen and draws nothing.
     ///
-    /// - Any hidden or minimised surface drops its incremental redraw target.
+    /// - Each drops its incremental redraw target. The next frame makes it again
+    ///   and is drawn whole.
     /// - A minimised surface also reconfigures its swapchain to 1x1.
-    /// - An occluded (not minimised) surface keeps its swapchain.
+    /// - Any other keeps its swapchain, which is what the screen shows.
     ///
     /// Returns the number of surfaces that released resources in this call.
-    pub fn release_hidden_surfaces(&mut self, now: Instant) -> usize {
-        self.release_hidden_matching(|since| now.saturating_duration_since(since) >= HIDDEN_GRACE)
+    pub fn release_idle_surfaces(&mut self, now: Instant) -> usize {
+        self.release_matching(|target| target.release_deadline().is_some_and(|due| due <= now))
     }
 
     /// Immediately releases GPU targets of every currently hidden or minimised
-    /// surface without waiting for [`HIDDEN_GRACE`] (used on critical memory
+    /// surface without waiting for [`HIDDEN_GRACE`](crate::HIDDEN_GRACE) (used on critical memory
     /// pressure, RFC-0072 §4).
     pub fn release_hidden_surfaces_now(&mut self) -> usize {
-        self.release_hidden_matching(|_| true)
+        self.release_matching(|target| target.keeping.is_hidden())
     }
 
-    fn release_hidden_matching(&mut self, mut due: impl FnMut(Instant) -> bool) -> usize {
+    fn release_matching(&mut self, due: impl Fn(&SurfaceTarget) -> bool) -> usize {
         let Some(Render {
             gpu, main, others, ..
         }) = self.render.as_mut()
@@ -1710,16 +1727,13 @@ impl Engine {
         };
         let mut released = 0;
         for target in std::iter::once(main).chain(others.iter_mut()) {
-            let Some(since) = target.hidden_since else {
-                continue;
-            };
-            if !due(since) {
+            if !due(target) {
                 continue;
             }
             let mut did_release = false;
-            if !target.redraw_released {
+            if !target.keeping.is_released() {
                 gpu.release_target_surface(target.key);
-                target.redraw_released = true;
+                target.keeping.release();
                 did_release = true;
             }
             if target.visibility.is_minimised() && !target.swapchain_shrunk {
@@ -1732,6 +1746,11 @@ impl Engine {
             if did_release {
                 released += 1;
             }
+        }
+        if released > 0 {
+            // A texture is only gone once the device looks at what the GPU has
+            // finished with, and one that draws nothing would never look.
+            let _ = gpu.encoder.device().poll(wgpu::PollType::Poll);
         }
         released
     }
@@ -2296,6 +2315,7 @@ impl Engine {
         if id.is_main() {
             relay.inspect_channel().note_presented();
         }
+        target.keeping.drew(Instant::now());
         presented.push(id);
         Ok(())
     }
@@ -2352,7 +2372,16 @@ impl Engine {
         }
     }
 
-    /// Whether GPU pass timing is active for this engine (RFC-0013 **P5**),
+    /// Times the passes the GPU runs from the next frame on, or stops. It is
+    /// off until a tool that shows the figures asks, since reading them back
+    /// takes memory an app has no use for.
+    pub fn time_gpu(&mut self, on: bool) {
+        if let Some(r) = self.render.as_mut() {
+            r.gpu.encoder.time_gpu(on);
+        }
+    }
+
+    /// Whether this engine's GPU can time its passes (RFC-0013 **P5**),
     /// see [`crate::encoder::EncoderSubsystem::gpu_timing_available`].
     #[must_use]
     pub fn gpu_timing_available(&self) -> bool {

@@ -22,7 +22,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json.workspace = true
 dashmap = "6.1"
 toml.workspace = true
-# The channel Glowjar connects to (RFC-0077 §8): its messages, framing,
+# The channel Iris connects to (RFC-0077 §8): its messages, framing,
 # discovery file and endpoint.
 byld-channel.workspace = true
 # The discovery folder's check, shared with the inspect protocol.

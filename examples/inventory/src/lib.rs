@@ -25,8 +25,10 @@ pub fn app() -> byard::App {
 /// or changes the real catalogue. The folder starts empty (the sample data).
 #[must_use]
 pub fn shot_app() -> byard::App {
-    let id = format!("{APP_ID}.shot-{}", std::process::id());
-    let dir = std::env::temp_dir().join(&id);
+    let dir = std::env::temp_dir().join(format!("{APP_ID}.shot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    base().provide(Stockroom::at(&dir)).app_id(&id)
+    base()
+        .provide(Stockroom::at(&dir))
+        .app_id(APP_ID)
+        .data_dir(dir)
 }

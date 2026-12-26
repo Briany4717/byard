@@ -34,11 +34,11 @@ members = [
     # and the server a running app inspects itself through.
     "crates/byard-inspect-protocol",
     "crates/byard-inspect",
-    # RFC-0077 §8: the channel between byld-lsp and Glowjar, shared by both.
+    # RFC-0077 §8: the channel between byld-lsp and Iris, shared by both.
     "crates/byld-channel",
-    # Glowjar, the design and inspection tool (RFC-0077, RFC-0078): an app
+    # Iris, the design and inspection tool (RFC-0077, RFC-0078): an app
     # written in byld with a Rust controller.
-    "crates/glowjar",
+    "crates/iris",
     # Runnable two-layer apps: a `.byd` view plus the Rust controller half
     # (RFC-0028 §2). They are workspace members so `cargo test --workspace`
     # compiles them, which is what keeps the façade's public surface honest.
@@ -89,6 +89,8 @@ byld-channel   = { path = "crates/byld-channel", version = "0.2.0-beta.1" }
 wgpu              = "29.0"
 pollster          = "0.4"
 crossbeam-channel = "0.5"
+# Searches a person writes, and the files settings name. In the tree already.
+regex             = { version = "1", default-features = false, features = ["std"] }
 rustc-hash        = "2"
 smallvec          = "1"
 tokio             = "1"
@@ -117,7 +119,7 @@ notify            = "8"
 # window through the X server, as a person's input arrives.
 x11rb             = { version = "0.13", default-features = false }
 # The language server's types and messages: byld-lsp speaks them to the
-# editor, and byld-channel to Glowjar (RFC-0077 §8), so both name one version.
+# editor, and byld-channel to Iris (RFC-0077 §8), so both name one version.
 lsp-server        = "0.7.9"
 lsp-types         = "0.97.0"
 # `file:` URIs and the paths they name, as an editor writes them on every

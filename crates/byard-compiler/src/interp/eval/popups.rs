@@ -345,9 +345,7 @@ impl Interpreter {
         let anchor = self.popup_anchor(host, first).or(previous)?;
         // How it is placed, read where the child was written.
         let base = self.env.len();
-        for (k, v) in child_env {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(child_env.as_ref());
         let side = Side::from_word(Self::enum_prop(child_attrs, "anchor_edge").unwrap_or("below"));
         let align =
             Align::from_word(Self::enum_prop(child_attrs, "anchor_align").unwrap_or("start"));
@@ -442,9 +440,7 @@ impl Interpreter {
             return None;
         }
         let base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot.as_ref());
         let (x, y) = self.resolve_axis_pair(attrs, "at", (0.0, 0.0));
         self.env.truncate(base);
         Some(IRect::new(x.round() as i32, y.round() as i32, 1, 0))
@@ -481,17 +477,15 @@ impl Interpreter {
         // RFC-0066 §1: modal, or holding a menu or a dialog, is a focus scope,
         // and a scope has the grab.
         let base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot.as_ref());
         let modal = self.eval_bool_prop(attrs, "modal").unwrap_or(true);
         self.env.truncate(base);
         let scope = self.overlay_scope(modal, children, pools);
         // The child's `dismiss` is the light dismiss of an anchored overlay; the
         // overlay's own is what a modal's scrim runs.
         let dismiss = self
-            .lower_event(child_attrs, child_env, "dismiss")
-            .or_else(|| self.lower_event(attrs, env_snapshot, "dismiss"));
+            .lower_event(child_attrs, child_env.as_ref(), "dismiss")
+            .or_else(|| self.lower_event(attrs, env_snapshot.as_ref(), "dismiss"));
         let surfaces = self.surfaces.as_mut()?;
         surfaces.next_id += 1;
         let id = SurfaceId::new(surfaces.next_id);
@@ -551,7 +545,7 @@ impl Interpreter {
     pub(super) fn lower_event(
         &mut self,
         attrs: &[Attr],
-        env_snapshot: &[(Symbol, crate::interp::env::Value)],
+        env_snapshot: Option<&crate::interp::env::Captured>,
         name: &str,
     ) -> Option<Rc<RefCell<Action>>> {
         let attr = attrs.iter().find(|a| a.name.as_str() == name)?;
@@ -559,9 +553,7 @@ impl Interpreter {
             return None;
         };
         let env_base = self.env.len();
-        for (k, v) in env_snapshot {
-            self.env.push(k.clone(), v.clone());
-        }
+        self.env.restore(env_snapshot);
         let lowered = self.lower_action(action, payload.clone()).ok();
         self.env.truncate(env_base);
         lowered.map(|a| Rc::new(RefCell::new(a)))

@@ -388,6 +388,8 @@ impl PipelineRegistry {
 /// hard-wired one again: a package cannot reach into the encoder, so anything a
 /// core pipeline reads that way is a hole in the ABI.
 pub struct SegmentDraw<'a> {
+    /// What a pipeline used for the first time is made with.
+    pub kit: &'a super::on_demand::Kit,
     /// The frame's instance arena; every staged region indexes into it.
     pub arena: &'a super::instance_arena::InstanceArena,
     /// This segment's staged regions, per pipeline.
@@ -484,6 +486,8 @@ pub fn check_portable_layout(
 /// per-pool clip table to walk. What is left is where the instances are, how
 /// many, and the shared bindings every instanced pipeline in the UI pass uses.
 pub struct BatchDraw<'a> {
+    /// What a pipeline used for the first time is made with.
+    pub kit: &'a super::on_demand::Kit,
     /// The frame's instance arena.
     pub arena: &'a super::instance_arena::InstanceArena,
     /// Where this batch's instances were staged.

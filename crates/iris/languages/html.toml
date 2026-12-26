@@ -1,0 +1,17 @@
+name = "HTML"
+extensions = ["html", "htm", "xml", "svg", "xhtml", "plist", "vue", "svelte"]
+block = ["<!--", "-->"]
+long_strings = ['"', "'"]
+escapes = false
+
+[[patterns]]
+color = "keyword"
+like = '</?[A-Za-z!?][\w:.-]*|/?>|\?>'
+
+[[patterns]]
+color = "property"
+like = '''([\w:@.-]+)\s*=\s*["'{]'''
+
+[[patterns]]
+color = "number"
+like = '&#?\w+;'

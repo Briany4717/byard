@@ -34,6 +34,8 @@ pub(crate) struct KeyInfo {
     /// The keysym as a character, with no modifier changing it: the name of a
     /// key, so Ctrl+A is the key `a`.
     pub character: String,
+    /// The character it types with nothing held.
+    pub written: Option<char>,
     /// Whether holding the key repeats it.
     pub repeats: bool,
 }
@@ -125,6 +127,31 @@ impl Keymap {
         }
     }
 
+    /// What the key with xkb keycode `code` types with nothing held.
+    fn written(&self, code: u32) -> Option<char> {
+        // SAFETY: `state` and `compiled` are live; `syms` is set to an array of
+        // the keymap's own, of the length returned; the buffer is as long as the
+        // length passed.
+        unsafe {
+            let layout = (self.lib.xkb_state_key_get_layout)(self.state, code);
+            let mut syms = std::ptr::null();
+            let n = (self.lib.xkb_keymap_key_get_syms_by_level)(
+                self.compiled,
+                code,
+                layout,
+                0,
+                &raw mut syms,
+            );
+            if n != 1 || syms.is_null() {
+                return None;
+            }
+            let mut buf = [0_u8; 16];
+            let n = (self.lib.xkb_keysym_to_utf8)(*syms, buf.as_mut_ptr().cast(), buf.len());
+            let n = usize::try_from(n).unwrap_or(0).saturating_sub(1);
+            byard_core::only_char(std::str::from_utf8(buf.get(..n)?).ok()?)
+        }
+    }
+
     /// What the key with xkb keycode `code` is now.
     pub(crate) fn key(&self, code: u32) -> KeyInfo {
         // SAFETY: `state` and `keymap` are live, and the buffers are as long
@@ -155,6 +182,7 @@ impl Keymap {
                 keysym,
                 text,
                 character,
+                written: self.written(code),
                 repeats,
             }
         }

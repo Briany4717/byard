@@ -1,0 +1,21 @@
+name = "SQL"
+extensions = ["sql"]
+comment = "--"
+block = ["/*", "*/"]
+long_strings = ["'"]
+strings = ['"']
+escapes = false
+calls = true
+any_case = true
+keywords = """
+add all alter and as asc between by case check column constraint create cross database
+default delete desc distinct drop else end exists foreign from full group having if in
+index inner insert into is join key left like limit not offset on or order outer
+primary references returning right rollback begin commit select set table then
+transaction trigger union unique update using values view when where with
+"""
+values = "true false null"
+types = """
+bigint binary blob boolean char date datetime decimal double float int integer interval
+json jsonb numeric real serial smallint text time timestamp uuid varchar
+"""

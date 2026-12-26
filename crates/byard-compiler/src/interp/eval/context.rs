@@ -115,11 +115,11 @@ impl Interpreter {
         }
         let frame = self
             .env
-            .enter_closure(crate::interp::env::Captured::from([]));
+            .enter_closure(crate::interp::env::Captured::default());
         let value = match (&field.ty, default) {
             (Type::Function { .. }, Expr::Lambda { params, body, .. }) => {
                 let id =
-                    self.register_callback(params, body, crate::interp::env::Captured::from([]));
+                    self.register_callback(params, body, crate::interp::env::Captured::default());
                 self.type_callback(id, Some(&field.ty));
                 Value::Fn(id)
             }

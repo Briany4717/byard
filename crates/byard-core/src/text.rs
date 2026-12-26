@@ -938,6 +938,59 @@ pub fn new_font_system() -> FontSystem {
     FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
 }
 
+/// A font family of this computer, for an app that lets a person choose one by its
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    /// Its name as its files write it, which is what a run is set in.
+    pub family: Arc<str>,
+    /// The weights it comes in, from thin to black.
+    weights: Vec<u16>,
+}
+
+impl Installed {
+    /// The family called `name`, whatever its case, or `None` when there is none.
+    #[must_use]
+    pub fn find(name: &str) -> Option<Self> {
+        let wanted = name.trim().to_lowercase();
+        let mut family: Option<Arc<str>> = None;
+        let mut weights = Vec::new();
+        for face in system_fonts().1.faces() {
+            let called = |(family, _): &&(String, _)| family.to_lowercase() == wanted;
+            if let Some((known, _)) = face.families.iter().find(called) {
+                family.get_or_insert_with(|| Arc::from(known.as_str()));
+                weights.push(face.weight.0);
+            }
+        }
+        weights.sort_unstable();
+        weights.dedup();
+        family.map(|family| Self { family, weights })
+    }
+
+    /// The weight nearest to `wanted` it has: the shaper leaves a family for
+    /// another when it has none of exactly the weight that is asked for.
+    #[must_use]
+    pub fn nearest(&self, wanted: u16) -> u16 {
+        let near = self.weights.iter().min_by_key(|w| w.abs_diff(wanted));
+        near.copied().unwrap_or(wanted)
+    }
+}
+
+/// The names of the families of this computer, in order: those whose letters are
+/// all as wide, for code, or every one.
+#[must_use]
+pub fn installed_families(only_monospaced: bool) -> Vec<String> {
+    let faces = system_fonts().1.faces();
+    let names: std::collections::BTreeSet<&str> = faces
+        .filter(|face| face.monospaced || !only_monospaced)
+        .filter_map(|face| face.families.first())
+        .map(|(family, _)| family.as_str())
+        // A dot begins the name of one the system keeps for itself.
+        .filter(|family| !family.starts_with('.'))
+        .collect();
+    names.into_iter().map(str::to_owned).collect()
+}
+
 /// Even with a pinned sans family, cosmic-text searches every loaded face
 /// for missing glyphs. Shape unnamed runs against the original database.
 /// Both databases start as clones of the same scan and registration only

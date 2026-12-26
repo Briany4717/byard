@@ -1,0 +1,246 @@
+// What adds to the canvas (RFC-0078 §4): the bar with the pieces used most,
+// everything else a preview can be given, and where a drop would land. Every
+// edit goes through the `Designer` controller, which writes it to the file
+// and keeps it for Undo.
+
+// One thing that can be placed, as the `Designer` controller sends it: what a
+// press writes, or why it writes nothing.
+type PaletteItem = { name: Str, group: Str, source: Str, needs: Str }
+
+// The pieces the bar has.
+let usual = ["Row", "Column", "Box", "Text", "Button"]
+
+// The bar the pieces are placed from: a press picks one, and the next press
+// on a preview writes it there.
+View AddBar(small: Bool) {
+    inject Theme as t
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    var items: List<PaletteItem> = []
+    var open = false
+    let placing = board.inspected?.placing ?? ""
+
+    let load = () => {
+        designer.palette()
+            ok list => { items = list }
+            err e => { items = [] }
+    }
+    on mount => load()
+    on change(board.file, board.cells) => load()
+
+    let pick = (item: PaletteItem) => {
+        let again = placing == item.name
+        open = false
+        designer.pick(again ? "" : item.name, again ? "" : item.source)
+            err e => { act.notify(e.message, "error") }
+    }
+
+    FloatBar(label: "Add an element") {
+        when small {
+            FloatButton(
+                label: "Add",
+                name: "plus",
+                on: open || placing != "",
+                on_tap: { open = !open },
+            ) as few
+        } else {
+            VectorIcon(icon("plus")) #[
+                size: 16,
+                color: t.ink3,
+                m: (left: 8, right: 2),
+                a11y_hidden: true,
+            ]
+            for item in usual.flatMap(n => items.filter(i => i.name == n)) key item.name {
+                FloatButton(
+                    label: item.name,
+                    says: "Place {item.name}",
+                    on: placing == item.name,
+                    on_tap: { pick(item) },
+                )
+            }
+            FloatButton(
+                label: "More",
+                says: "Everything that can be placed",
+                after: "chevron-up",
+                on: open || (placing != "" && !usual.contains(placing)),
+                on_tap: { open = !open },
+            ) as more
+        }
+
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: small ? few : more,
+                    anchor_edge: above,
+                    anchor_align: start,
+                    anchor_gap: 12,
+                    dismiss => open = false,
+                ] {
+                    Palette(items: items, placing: placing, on_pick: {|item| pick(item) })
+                }
+            }
+        }
+    }
+}
+
+// Everything that can be placed, by group: the project's views first, then
+// byld's own elements.
+View Palette(items: List<PaletteItem>, placing: Str, on_pick: Fn(PaletteItem)) {
+    inject Theme as t
+
+    var query = ""
+    let q = query.trim().toLower()
+    let shown = items.filter(i => q == "" || i.name.toLower().contains(q))
+    let own = ["Layout", "Text", "Input", "Media", "Shapes"]
+    let groups = shown.map(i => i.group).unique()
+    let ordered = groups.filter(g => !own.contains(g)) + groups.filter(g => own.contains(g))
+
+    Sheet(width: 300, label: "Palette") {
+        FieldBox(height: 36, lead: "search") {
+            TextField #[
+                bind: query,
+                autofocus: true,
+                placeholder: "Find an element or a view",
+                placeholder_color: t.ink3,
+                indicator: none,
+                grow: 1,
+                height: 34,
+                p: 0,
+                typo: t.ui,
+                color: t.ink,
+                a11y_label: "Search the palette",
+            ]
+        }
+        ScrollView #[max_height: 380, mt: 4] {
+            Column {
+                for group in ordered key group {
+                    MenuTitle(title: group)
+                    for item in shown.filter(i => i.group == group) key item.name {
+                        PaletteRow(
+                            item: item,
+                            on: placing == item.name,
+                            on_tap: { on_pick(item) },
+                        )
+                    }
+                }
+                when shown.len == 0 {
+                    Text(items.len == 0 ? "The previews have not run yet." : "Nothing matches.") #[
+                        typo: t.ui,
+                        color: t.ink3,
+                        p: 12,
+                    ]
+                }
+            }
+        }
+    }
+}
+
+// One thing to place. One that cannot be placed says why instead.
+View PaletteRow(item: PaletteItem, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    let usable = item.source != ""
+
+    Row #[
+        a11y_role: menu_item,
+        a11y_label: usable ? "Place {item.name}" : "{item.name}: {item.needs}",
+        a11y_selected: on,
+        min_height: 34,
+        p: (horizontal: 12, vertical: 5),
+        gap: 10,
+        radius: 12,
+        align: center,
+        bg: t.surface3.alpha(on ? 1.0 : 0.0),
+        cursor: usable ? pointer : default,
+        tap => {
+            if usable { on_tap() }
+        },
+    ] {
+        on hover { bg: t.surface3.alpha(usable ? 1.0 : 0.0) }
+        VectorIcon(icon(item.group == "Views" ? "view" : "element")) #[
+            size: 16,
+            color: t.ink3,
+            a11y_hidden: true,
+        ]
+        Column #[grow: 1, shrink: 1] {
+            Text(item.name) #[typo: t.ui, color: usable ? t.ink : t.ink3, wrap: false]
+            when !usable {
+                Text(item.needs) #[typo: t.note, color: t.ink3]
+            }
+        }
+    }
+}
+
+// Where a drop or a move would land in a cell: the container outlined and
+// the insertion line between its children.
+View AimLayer(state: Inspected, zoom: Float) {
+    inject Theme as t
+
+    ZStack #[alignment: top_start, a11y_hidden: true, interactive: false] {
+        for area in state.into key "into" {
+            Box #[
+                ml: area.x * zoom,
+                mt: area.y * zoom,
+                width: area.w * zoom,
+                height: area.h * zoom,
+                bg: t.azure.alpha(0.08),
+                border: t.azure.alpha(0.6),
+                border_width: 1,
+            ] {}
+        }
+        for area in state.insertion key "line" {
+            Box #[
+                ml: area.x * zoom,
+                mt: area.y * zoom,
+                width: (area.w * zoom).max(2),
+                height: (area.h * zoom).max(2),
+                radius: 1,
+                bg: t.azure,
+            ] {}
+        }
+    }
+}
+
+// What the canvas waits for while a piece is picked, or why the last gesture
+// wrote nothing.
+View Placing(state: Inspected) {
+    inject Theme as t
+    inject Designer as designer
+    inject Do as act
+
+    when state.placing != "" || state.refused != "" {
+        Row #[
+            a11y_role: alert,
+            min_height: 40,
+            p: (left: 16, right: state.placing != "" ? 5 : 16, vertical: 5),
+            gap: 10,
+            radius: 20,
+            align: center,
+            bg: t.surface3,
+            shadow: (y: 14, blur: 36, spread: -14, color: t.shade.alpha(0.5)),
+            translate: (0, 0) with t.springSettle,
+        ] {
+            on enter { translate: (0, 10), opacity: 0.0 }
+            when state.refused != "" {
+                VectorIcon(icon("warning")) #[size: 18, color: t.care, a11y_hidden: true]
+                Text("Nothing was written: {state.refused}.") #[typo: t.ui, color: t.ink, shrink: 1]
+            } else {
+                Text("Press where {state.placing} goes. Shift keeps it in hand.") #[
+                    typo: t.ui,
+                    color: t.ink,
+                    wrap: false,
+                ]
+            }
+            when state.placing != "" {
+                Action(
+                    label: "Put it down",
+                    look: "bare",
+                    height: 30,
+                    on_tap: { designer.pick("", "") err e => { act.notify(e.message, "error") } },
+                )
+            }
+        }
+    }
+}

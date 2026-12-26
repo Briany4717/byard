@@ -30,6 +30,11 @@
 //!
 //! The crate is empty where there is no D-Bus, on macOS and Windows.
 
+// What the text above links to is not there either.
+#![cfg_attr(
+    any(not(unix), target_os = "macos"),
+    allow(rustdoc::broken_intra_doc_links)
+)]
 #![cfg(all(unix, not(target_os = "macos")))]
 
 mod address;

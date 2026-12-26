@@ -2239,7 +2239,7 @@ pub struct RenderFrame {
     /// children (solids), and text above everything. To fix that coherently we
     /// stamp every primitive, in global emission order, with a monotonically
     /// *nearer* NDC-z (see [`draw_depth`]) and let a shared depth buffer
-    /// (cleared to the far plane every frame, `LessEqual` test) resolve
+    /// (cleared to the far plane every pass, `LessEqual` test) resolve
     /// visibility. Emission order is tree pre-order = the intended painter's
     /// order, so a later-emitted primitive correctly wins.
     ///
@@ -2674,8 +2674,19 @@ fn mark_from<T>(pool: &mut [T], from: u32, mut set: impl FnMut(&mut T)) {
     }
 }
 
-/// NDC far-plane depth the shared draw-order depth buffer is cleared to at the
-/// start of every frame. Every drawable's [`draw_depth`] is strictly nearer, so
+/// The place in a frame's draw order of a platform view that is painted later
+/// ([`RenderFrame::reserve_platform_texture`]).
+#[cfg(feature = "platform-textures")]
+#[derive(Clone, Copy, Debug)]
+pub struct ReservedTexture {
+    /// Its draw-order depth.
+    depth: f32,
+    /// Its place among the frame's native batches.
+    at: usize,
+}
+
+/// NDC far-plane depth the draw-order depth buffer is cleared to at the start
+/// of every pass. Every drawable's [`draw_depth`] is strictly nearer, so
 /// it passes the `LessEqual` test against this cleared value.
 pub const DRAW_DEPTH_CLEAR: f32 = 1.0;
 
@@ -3429,9 +3440,15 @@ impl RenderFrame {
         presenter.set_support(self.external_support.as_ref());
     }
 
-    /// Reserves a draw-order depth slot at the current point in emission order.
-    pub fn reserve_depth(&mut self) -> f32 {
-        self.next_depth()
+    /// Takes a place at the current point of the draw order for a platform view
+    /// whose picture is painted once the rest of the frame is known, by
+    /// [`fill_platform_texture`](Self::fill_platform_texture).
+    #[cfg(feature = "platform-textures")]
+    pub fn reserve_platform_texture(&mut self) -> ReservedTexture {
+        ReservedTexture {
+            depth: self.next_depth(),
+            at: self.native.reserve(),
+        }
     }
 
     /// The current pool cursor across all drawable pools.
@@ -3446,14 +3463,13 @@ impl RenderFrame {
         self.active_clip_shape()
     }
 
-    /// Inserts an external-texture platform view batch at `native_index` using
-    /// a previously reserved `depth` and `clip`, shifting subsequent backdrop
-    /// and group cursors so pass splitting remains aligned.
+    /// Draws an external-texture platform view in the place `reserved` for it, cut
+    /// by the clip that was in force there. Returns false while the presenter has no
+    /// frame, so the caller can draw its placeholder.
     #[cfg(feature = "platform-textures")]
-    pub fn insert_platform_texture_at(
+    pub fn fill_platform_texture(
         &mut self,
-        native_index: usize,
-        depth: f32,
+        reserved: ReservedTexture,
         clip: Option<crate::render::ClipShape>,
         id: crate::render::PlatformViewId,
         presenter: &crate::render::PlatformTexture,
@@ -3465,7 +3481,7 @@ impl RenderFrame {
             &mut self.native,
             &mut self.native_textures,
             &mut self.native_calls,
-            depth,
+            reserved.depth,
             id.texture_view_id(),
         );
         cx.set_shared_external_support(self.external_support.as_ref());
@@ -3473,28 +3489,8 @@ impl RenderFrame {
             Some(shape) => cx.clip(shape, |cx| presenter.paint(cx, layout)),
             None => presenter.paint(&mut cx, layout),
         };
-        let added = self.native.len() - previous;
-        if added > 0 {
-            self.native.insert_tail(native_index.min(previous), added);
-            let added_u32 = u32::try_from(added).unwrap_or(u32::MAX);
-            for (backdrop, mark) in self.backdrops.iter().zip(&mut self.backdrop_marks) {
-                if backdrop.depth < depth {
-                    mark.native = mark.native.saturating_add(added_u32);
-                }
-            }
-            for mark in &mut self.layer_marks {
-                if usize::try_from(mark.native).unwrap_or(usize::MAX) >= native_index {
-                    mark.native = mark.native.saturating_add(added_u32);
-                }
-            }
-            for group in &mut self.groups {
-                if group.depth < depth {
-                    group.start.native = group.start.native.saturating_add(added_u32);
-                    group.end.native = group.end.native.saturating_add(added_u32);
-                } else if usize::try_from(group.end.native).unwrap_or(usize::MAX) >= native_index {
-                    group.end.native = group.end.native.saturating_add(added_u32);
-                }
-            }
+        if self.native.len() > previous {
+            self.native.fill(reserved.at);
         }
         drew
     }
@@ -7205,6 +7201,28 @@ mod paint_digest_tests {
         f.push_decorated(wash(0.0));
         f.layer_if_over(start, at);
         assert_eq!(f.layer_marks(), [at]);
+    }
+
+    /// A platform view that is painted once the frame is known is still in the order
+    /// it was found in: a group that closed before it does not fade it, and one that
+    /// opened before it does.
+    #[test]
+    #[cfg(feature = "platform-textures")]
+    fn a_platform_view_is_in_no_group_but_its_own() {
+        let mut f = RenderFrame::new();
+        let mut group = |around: bool| {
+            assert!(f.begin_group(0.5));
+            f.push_decorated(wash(0.0));
+            let inside = around.then(|| f.reserve_platform_texture());
+            f.end_group();
+            let view = inside.unwrap_or_else(|| f.reserve_platform_texture());
+            let g = f.groups()[f.groups().len() - 1];
+            let held = g.start.native..g.end.native;
+            held.contains(&u32::try_from(view.at).unwrap())
+        };
+        assert!(!group(false), "it came after the group");
+        assert!(group(true), "it is in the group");
+        assert!(!group(false), "and so with others before it");
     }
 
     #[test]

@@ -91,6 +91,11 @@ On macOS an app that writes no `MenuBar` still has the standard App menu
 Paste, Select All, routed to the focused text field or platform view) and Window
 menu (Minimize, Zoom, Full Screen, Close).
 
+Quit (`Cmd+Q`) asks every window to close, as its button does, so each runs its
+`close =>`: a window that asks whether to save stays until it is answered, and the
+program ends when none is left. Quitting from the Dock, or as the computer turns
+off, ends the program without asking.
+
 ## What the checker says
 
 - A `MenuItem` or `Separator` outside a `Menu` or `ContextMenu` is

@@ -117,7 +117,7 @@ fn app() -> byard::App {
         // explicitly rather than left to the executable's name, because that
         // is the decision a shipped app should be making on purpose.
         .app_id(APP_ID)
-        // A debug build can be inspected by Glowjar or a test, as under
+        // A debug build can be inspected by Iris or a test, as under
         // `byard dev`; a release build cannot.
         .inspect(cfg!(debug_assertions))
         .provide(Greeter {

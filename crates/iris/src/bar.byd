@@ -1,0 +1,530 @@
+// The bar over the window: the project and its menu, Back and Forward, the
+// field that finds anything, and Run. The mark is what says that something
+// works.
+
+View Bar() {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+    inject Do as act
+
+    let prefs = desk.prefs
+
+    // Which menu or panel is open: "", "menu", "search", "recent",
+    // "settings", "themes", "plugins" or "notifications".
+    var open = ""
+    // The kind the search shows, and whether Recent Locations shows the
+    // changed places only.
+    var searchTab = "all"
+    var changedOnly = false
+
+    let attachedApp = desk.apps.filter(a => a.key == desk.attached).get(0)
+    // A project with Rust in it is run by `cargo`, which stops what it runs.
+    let command = desk.rust.cargo
+    let running = desk.cargo && command.command == "run" && isGoing(command)
+    let debugging = isDebugging(desk.debug)
+    let paused = isPaused(desk.debug)
+    let building = (running && command.state == "building") || desk.debug.state == "building"
+    let starting = isStarting(desk.launched, desk.apps) || building
+    let going = attachedApp != none || desk.launched != 0 || running || debugging
+    let stop = () => {
+        if running || debugging {
+            act.stopCargo()
+        } else {
+            act.stop(attachedApp?.pid ?? desk.launched)
+        }
+    }
+    let narrow = window.width < leftFrom
+
+    let search = (tab: Str) => {
+        searchTab = tab
+        open = "search"
+    }
+
+    // An action the search found, by its id (`finder/actions.rs`).
+    let runAction = (id: Str) => {
+        if id == "recent" { open = "recent" }
+        if id == "open" { act.openFolder() }
+        if id == "close" { act.closeProject() }
+        if id == "check" {
+            act.check()
+            act.showBottom("problems")
+            if desk.cargo { act.cargo(checking(prefs)) }
+        }
+        if id == "cargo:test" || id == "cargo:clippy" || id == "cargo:build" || id == "cargo:fmt" {
+            act.cargo(asking(id.slice(6)))
+        }
+        if id == "again" { act.again() }
+        if id == "output" { act.showBottom("output") }
+        if id == "debug" { act.debug() }
+        if id == "stops" { act.showBottom("debug") }
+        if id == "step:go" || id == "step:over" || id == "step:into" || id == "step:out"
+            || id == "step:pause" {
+                act.debugStep(id.slice(5))
+            }
+        if id == "editor" { act.openInEditor() }
+        if id == "code" || id == "split" || id == "design" {
+            desk.mode = id
+            act.saveLayout()
+        }
+        if id == "project" { act.toggleSide("left") }
+        if id == "problems" {
+            desk.bottom = "problems"
+            desk.problemsOpen = !desk.problemsOpen
+            act.saveLayout()
+        }
+        if id == "structure" { act.reveal() }
+        if id == "live" { act.showSide("live") }
+        if id == "attributes" { act.showSide("attributes") }
+        if id == "run" { act.run(false) }
+        if id == "trace" { act.run(true) }
+        if id == "stop" { stop() }
+        if id == "detach" { act.detach() }
+        if id == "reformat" { act.reformat() }
+        if id == "back" { act.back() }
+        if id == "forward" { act.forward() }
+        if id == "settings" { open = "settings" }
+        if id == "settings_file" { act.openSettings(false) }
+        if id == "project_settings" { act.openSettings(true) }
+        if id == "themes" { open = "themes" }
+        if id == "plugins" { open = "plugins" }
+        if id.startsWith("plugin:") { act.runPlugin(id.slice(7)) }
+        if id == "notifications" { open = "notifications" }
+        if id == "save" { act.save() }
+        if id == "save_all" { act.saveAll() }
+        if id == "close_tab" { act.closeFile(desk.active) }
+        if id == "reopen_tab" { act.reopen() }
+    }
+    let show = (mode: Str) => {
+        desk.mode = mode
+        act.saveLayout()
+    }
+
+    shortcut "mod+k" #[keys: prefs.keySearch] => search("all")
+    shortcut "mod+shift+n" #[keys: prefs.keyFiles] => search("files")
+    shortcut "mod+shift+p" #[keys: prefs.keyActions] => search("actions")
+    // What is debugged goes on with the keys that run it.
+    shortcut "f5" #[keys: prefs.keyRun, enabled: !going || paused] => {
+        if paused { act.debugStep("go") } else { act.run(false) }
+    }
+    shortcut "alt+f5" #[keys: prefs.keyDebug, enabled: desk.cargo && !going] => act.debug()
+    shortcut "f6" #[keys: prefs.keyPause, enabled: desk.debug.state == "running"] => {
+        act.debugStep("pause")
+    }
+    shortcut "f10" #[keys: prefs.keyOver, enabled: paused, repeat: true] => {
+        act.debugStep("over")
+    }
+    shortcut "f11" #[keys: prefs.keyInto, enabled: paused, repeat: true] => {
+        act.debugStep("into")
+    }
+    shortcut "shift+f11" #[keys: prefs.keyOut, enabled: paused, repeat: true] => {
+        act.debugStep("out")
+    }
+    shortcut "shift+f5" #[keys: prefs.keyStop, enabled: going] => stop()
+    shortcut "f7" #[keys: prefs.keyCheck] => runAction("check")
+    shortcut "mod+f5" #[keys: prefs.keyTest, enabled: desk.cargo] => act.cargo(asking("test"))
+    shortcut "mod+shift+f5" #[keys: prefs.keyAgain, enabled: command.shown != ""] => act.again()
+    shortcut "f4" #[keys: prefs.keyEditor] => act.openInEditor()
+    shortcut "alt+1" #[keys: prefs.keyDesign] => show("design")
+    shortcut "alt+2" #[keys: prefs.keySplit] => show("split")
+    shortcut "alt+3" #[keys: prefs.keyCode] => show("code")
+    shortcut "mod+w" #[keys: prefs.keyClose, enabled: desk.active != ""] => {
+        act.closeFile(desk.active)
+    }
+    shortcut "mod+alt+t" #[keys: prefs.keyReopen, enabled: desk.closed.len > 0] => act.reopen()
+    shortcut "mod+shift+]" #[keys: prefs.keyNextTab, repeat: true] => act.turnTo(1)
+    shortcut "mod+shift+[" #[keys: prefs.keyPreviousTab, repeat: true] => act.turnTo(-1)
+    shortcut "mod+alt+Left" #[keys: prefs.keyBack, repeat: true] => act.back()
+    shortcut "mod+alt+Right" #[keys: prefs.keyForward, repeat: true] => act.forward()
+    shortcut "mod+shift+i" #[keys: prefs.keyReformat] => act.reformat()
+    shortcut "mod+shift+t" #[keys: prefs.keyThemes] => open = "themes"
+    // Pressed again while Recent Locations is open, it shows the changed
+    // places only, or every place again.
+    shortcut "mod+shift+e" #[keys: prefs.keyRecent] => {
+        if open == "recent" {
+            changedOnly = !changedOnly
+        } else {
+            changedOnly = false
+            open = "recent"
+        }
+    }
+    shortcut "ctrl+tab" #[enabled: open == "search", repeat: true] => {
+        searchTab = searchTabAfter(searchTab, 1)
+    }
+    shortcut "ctrl+shift+tab" #[enabled: open == "search", repeat: true] => {
+        searchTab = searchTabAfter(searchTab, -1)
+    }
+    shortcut "escape" #[enabled: open == "search" || open == "recent"] => open = ""
+    shortcut "mod+," #[keys: prefs.keySettings] => open = "settings"
+    on change(desk.asked) => {
+        if desk.asked == "notifications" { open = "notifications" }
+        desk.asked = ""
+    }
+
+    for action in desk.plugins.actions key action.id {
+        PluginKeys(action: action)
+    }
+
+    // The bar is the title bar: a press on it moves the window, and the
+    // platform's buttons have their room in the half they are in, so the field
+    // stays in the middle.
+    Row #[
+        drag_region: true,
+        height: m.bar,
+        p: (horizontal: 10),
+        gap: 16,
+        align: center,
+        shrink: 0,
+    ] {
+        Row #[grow: 1, basis: 0, gap: 2, align: center] {
+            Box #[width: window.safe_insets.left, shrink: 0] {}
+            Row #[
+                a11y_role: button,
+                a11y_label: "{desk.name}, main menu",
+                a11y_expanded: open == "menu",
+                height: 36,
+                p: (horizontal: 8),
+                gap: 10,
+                mr: 6,
+                radius: 12,
+                align: center,
+                shrink: 1,
+                bg: t.over.alpha(open == "menu" ? 0.16 : 0.0),
+                cursor: pointer,
+                tap => open = open == "menu" ? "" : "menu",
+            ] as mainMenu {
+                on hover { bg: t.over.alpha(0.12) }
+                Mark(working: starting || desk.checking, rest: 0.3)
+                Text(desk.name) #[
+                    typo: t.heading,
+                    color: t.ink,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                VectorIcon(icon("chevron-down")) #[size: 16, color: t.ink3, a11y_hidden: true]
+            }
+            IconButton(
+                name: "panel-left",
+                label: "Project",
+                on: narrow ? desk.peek == "left" : desk.leftOpen,
+                on_tap: { act.toggleSide("left") },
+            )
+            when !narrow {
+                IconButton(
+                    name: "back",
+                    label: "Back",
+                    enabled: desk.historyAt > 0,
+                    on_tap: { act.back() },
+                )
+                IconButton(
+                    name: "forward",
+                    label: "Forward",
+                    enabled: desk.historyAt < desk.history.len - 1,
+                    on_tap: { act.forward() },
+                )
+            }
+        }
+        when narrow {
+            IconButton(name: "search", label: "Search everywhere", on_tap: { search("all") })
+        } else {
+            Row #[
+                a11y_role: button,
+                a11y_label: "Search everywhere",
+                width: 380,
+                shrink: 1,
+                height: 32,
+                p: (horizontal: 12),
+                gap: 10,
+                radius: 16,
+                align: center,
+                bg: t.dark ? t.surface2 : t.sheet,
+                cursor: pointer,
+                tap => search("all"),
+            ] as find {
+                VectorIcon(icon("search")) #[size: 18, color: t.ink2, a11y_hidden: true]
+                Text("Find a view, a file or an action") #[
+                    typo: t.ui,
+                    color: t.ink2,
+                    grow: 1,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ] {
+                    on find.hover { color: t.ink }
+                }
+                Text(desk.keys[prefs.keySearch] ?? "") #[
+                    typo: t.noteStrong,
+                    color: t.ink3,
+                    wrap: false,
+                ]
+            }
+        }
+        Row #[grow: 1, basis: 0, gap: 2, align: center, justify: end] {
+            when starting {
+                Action(
+                    label: narrow ? "" : (building ? "Building" : "Starting"),
+                    after: "close",
+                    says: "Stop {desk.name}",
+                    on_tap: { stop() },
+                ) #[mr: 6]
+            } else when going {
+                Action(
+                    label: narrow ? "" : "Stop",
+                    name: "stop",
+                    says: "Stop {desk.name}",
+                    on_tap: { stop() },
+                ) #[mr: 6]
+            } else {
+                Action(
+                    label: narrow ? "" : "Run",
+                    name: "run",
+                    look: "lit",
+                    says: "Run {desk.name}",
+                    on_tap: { act.run(false) },
+                ) #[mr: desk.cargo ? 0 : 6]
+            }
+            when desk.cargo {
+                IconButton(
+                    name: "chevron-down",
+                    label: "What to run",
+                    on: open == "rust",
+                    glyph: 16,
+                    on_tap: { open = open == "rust" ? "" : "rust" },
+                ) #[mr: 6] as rustMenu
+            }
+            IconButton(
+                name: "panel-right",
+                label: "Attributes and live",
+                on: window.width < rightFrom ? desk.peek == "right" : desk.rightOpen,
+                on_tap: { act.toggleSide("right") },
+            )
+            IconButton(
+                name: "gear",
+                label: "Settings",
+                on: open == "settings" || open == "themes",
+                on_tap: { open = "settings" },
+            ) as gear
+            Box #[width: window.safe_insets.right, shrink: 0] {}
+        }
+    }
+
+    when open == "menu" {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: mainMenu,
+                anchor_edge: below,
+                anchor_align: start,
+                anchor_gap: 6,
+                dismiss => open = "",
+            ] {
+                ProjectMenu(
+                    on_close: { open = "" },
+                    on_open: {|what| open = what },
+                )
+            }
+        }
+    } else when open == "rust" {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: rustMenu,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 6,
+                dismiss => open = "",
+            ] {
+                RustMenu(on_close: { open = "" })
+            }
+        }
+    } else when open == "notifications" {
+        Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => open = ""] {
+            Column #[anchor: top, mt: 72] {
+                Notifications(on_close: { open = "" })
+            }
+        }
+    } else when open == "search" {
+        SearchEverywhere(
+            tab: searchTab,
+            on_tab: {|tab| searchTab = tab },
+            on_close: { open = "" },
+            on_action: {|id| runAction(id) },
+        )
+    } else when open == "recent" {
+        RecentLocations(
+            edited_only: changedOnly,
+            on_toggle: { changedOnly = !changedOnly },
+            on_close: { open = "" },
+        )
+    } else when open == "settings" {
+        SettingsPanel(
+            on_close: { open = "" },
+            on_themes: { open = "themes" },
+            on_plugins: { open = "plugins" },
+        )
+    } else when open == "plugins" {
+        PluginsPanel(on_close: { open = "" })
+    } else when open == "themes" {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: gear,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 8,
+                dismiss => { act.wear() open = "" },
+            ] {
+                ThemePicker(on_close: { open = "" })
+            }
+        }
+    }
+}
+
+// The project's menu: other projects, what can be asked of this one, and the
+// settings.
+View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    let others = desk.recent.filter(r => r.path != desk.root).slice(0, 4)
+
+    Sheet(width: 312, label: "Main menu") {
+        when desk.branch != "" {
+            Row #[height: 30, p: (horizontal: 12), gap: 10, align: center] {
+                VectorIcon(icon("branch")) #[size: 16, color: t.ink3, a11y_hidden: true]
+                Text(desk.branch) #[
+                    typo: t.note,
+                    color: t.ink2,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+            }
+            MenuLine()
+        }
+        MenuRow(
+            label: "Open a folder",
+            name: "folder",
+            hint: desk.keys[desk.prefs.keyOpen] ?? "",
+            on_tap: { on_close() act.openFolder() },
+        )
+        for r in others key r.path {
+            MenuRow(
+                label: r.name,
+                name: "project",
+                hint: r.shown,
+                on_tap: { on_close() act.openProject(r.path) },
+            )
+        }
+        MenuRow(label: "Close the project", on_tap: { on_close() act.closeProject() })
+        MenuLine()
+        MenuRow(
+            label: "Recent locations",
+            name: "clock",
+            hint: desk.keys[desk.prefs.keyRecent] ?? "",
+            on_tap: { on_open("recent") },
+        )
+        MenuRow(
+            label: "Check the project",
+            name: "problems",
+            hint: desk.keys[desk.prefs.keyCheck] ?? "",
+            on_tap: {
+                on_close()
+                act.check()
+                act.showBottom("problems")
+                if desk.cargo { act.cargo(checking(desk.prefs)) }
+            },
+        )
+        MenuRow(
+            label: "Reformat the code",
+            name: "code",
+            hint: desk.keys[desk.prefs.keyReformat] ?? "",
+            enabled: desk.docKey != "",
+            on_tap: { on_close() act.reformat() },
+        )
+        MenuRow(
+            label: "Open in editor",
+            name: "open",
+            hint: desk.keys[desk.prefs.keyEditor] ?? "",
+            enabled: desk.active != "",
+            on_tap: { on_close() act.openInEditor() },
+        )
+        when !desk.cargo {
+            MenuRow(
+                label: "Run with a frame trace",
+                name: "pulse",
+                enabled: desk.launched == 0,
+                on_tap: { on_close() act.run(true) },
+            )
+        }
+        MenuLine()
+        MenuRow(
+            label: "Notifications",
+            name: "bell",
+            hint: desk.unread > 0 ? "{desk.unread} new" : "",
+            on_tap: { on_open("notifications") },
+        )
+        MenuRow(
+            label: "Settings",
+            name: "gear",
+            hint: desk.keys[desk.prefs.keySettings] ?? "",
+            on_tap: { on_open("settings") },
+        )
+    }
+}
+
+// What was said while the project is open, newest first.
+View Notifications(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+
+    on mount => {
+        desk.unread = 0
+        desk.said = 0
+    }
+
+    Column #[
+        width: 480,
+        p: (bottom: 10),
+        radius: 22,
+        bg: t.sheet,
+        border: t.over.alpha(0.14),
+        border_width: 1,
+        shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+        a11y_role: dialog,
+        a11y_label: "Notifications",
+    ] {
+        Row #[height: 52, p: (left: 20, right: 12), gap: 4, align: center] {
+            Text("Notifications") #[typo: t.name, color: t.ink, grow: 1]
+            when desk.notices.len > 0 {
+                Action(
+                    label: "Clear",
+                    look: "bare",
+                    height: 30,
+                    says: "Clear the notifications",
+                    on_tap: { desk.notices = [] },
+                )
+            }
+            IconButton(name: "close", label: "Close", glyph: 16, on_tap: { on_close() })
+        }
+        when desk.notices.len == 0 {
+            Text("Nothing new.") #[typo: t.ui, color: t.ink2, p: (horizontal: 20, bottom: 12)]
+        }
+        ScrollView #[max_height: 400] {
+            Column {
+                for n in desk.notices key n.id {
+                    Row #[p: (horizontal: 20, vertical: 8), gap: 12, align: start] {
+                        Box #[
+                            width: 8,
+                            height: 8,
+                            radius: 4,
+                            mt: 6,
+                            shrink: 0,
+                            bg: n.kind == "error" ? t.bad : (n.kind == "warning" ? t.care : t.bar),
+                        ] {}
+                        Text(n.text) #[typo: t.ui, color: t.read, grow: 1, basis: 0]
+                    }
+                }
+            }
+        }
+    }
+}

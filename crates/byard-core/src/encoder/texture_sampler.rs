@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::ByardError;
+use super::on_demand::{Kit, OnDemand};
 use crate::frame::{ImageFit, TextureSampler};
 
 /// Type-erased decode-result channel sender, structurally identical to
@@ -737,43 +737,12 @@ pub fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
-/// Compiles the WGSL shader and assembles the `TextureSampler` pipeline inside a
-/// single validation error scope (RFC-0001 §8).
-///
-/// # Errors
-///
-/// [`ByardError::PipelineCompilation`] on GPU-side validation failure.
-pub async fn build_pipeline(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    texture_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    build_pipeline_with_cache(
-        device,
-        viewport_layout,
-        texture_layout,
-        quad_layout,
-        surface_format,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn build_pipeline_with_cache(
-    device: &wgpu::Device,
-    viewport_layout: &wgpu::BindGroupLayout,
-    texture_layout: &wgpu::BindGroupLayout,
-    quad_layout: wgpu::VertexBufferLayout<'static>,
-    surface_format: wgpu::TextureFormat,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-) -> Result<wgpu::RenderPipeline, ByardError> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+/// Makes the pipeline.
+fn make(kit: &Kit) -> wgpu::RenderPipeline {
+    let device = &kit.device;
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ByardCore - TextureSampler Pipeline Layout"),
-        bind_group_layouts: &[Some(viewport_layout), Some(texture_layout)],
+        bind_group_layouts: &[Some(&kit.viewport), Some(&kit.texture)],
         immediate_size: 0,
     });
 
@@ -787,20 +756,20 @@ pub(crate) async fn build_pipeline_with_cache(
         ))),
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ByardCore - TextureSampler Render Pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[quad_layout, TextureInstance::layout()],
+            buffers: &[super::quad_vertex_layout(), TextureInstance::layout()],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
+                format: kit.format,
                 blend: Some(super::STRAIGHT_ALPHA_OVER),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -818,17 +787,8 @@ pub(crate) async fn build_pipeline_with_cache(
         depth_stencil: Some(super::draw_depth_stencil()),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: pipeline_cache,
-    });
-
-    if let Some(error) = scope.pop().await {
-        return Err(ByardError::PipelineCompilation {
-            pipeline: "TextureSampler".to_string(),
-            reason: error.to_string(),
-        });
-    }
-
-    Ok(pipeline)
+        cache: kit.pipeline_cache(),
+    })
 }
 
 /// One staged image: which `TextureSampler` it is, the scissor it draws
@@ -936,14 +896,22 @@ pub fn draw(
 /// one segment, not of the registration: the per-instance record is still one
 /// `Pod` type going into the same arena.
 pub struct TextureSamplerPipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: OnDemand,
+}
+
+impl Default for TextureSamplerPipeline {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TextureSamplerPipeline {
-    /// Wraps a built pipeline for registration.
+    /// The pipeline, made by the first frame that draws with it.
     #[must_use]
-    pub const fn new(pipeline: wgpu::RenderPipeline) -> Self {
-        Self { pipeline }
+    pub const fn new() -> Self {
+        Self {
+            pipeline: OnDemand::new("TextureSampler", make),
+        }
     }
 }
 
@@ -956,11 +924,14 @@ impl super::pipeline::RenderPipeline for TextureSamplerPipeline {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, cx: &super::pipeline::SegmentDraw<'_>) {
+        if cx.staged.textures.is_empty() {
+            return;
+        }
         draw(
             pass,
             cx.arena,
             &cx.staged.textures,
-            &self.pipeline,
+            self.pipeline.get(cx.kit),
             cx.viewport_bind_group,
             cx.quad_buffer,
             cx.texture_cache,

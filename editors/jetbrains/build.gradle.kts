@@ -1,6 +1,6 @@
 // The LSP API the plugin is built on is in IntelliJ IDEA Ultimate (and the
 // other commercial IDEs) from 2023.2; `createLsp4jClient` and
-// `lsp4jServerClass`, which carry Glowjar's notifications, from 2024.2. So the
+// `lsp4jServerClass`, which carry Iris's notifications, from 2024.2. So the
 // plugin builds against Ultimate 2024.2 with the IntelliJ Platform Gradle
 // Plugin 2.x, which that version needs.
 plugins {

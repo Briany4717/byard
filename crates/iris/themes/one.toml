@@ -1,0 +1,37 @@
+name = "One"
+by = "Atom"
+
+[dark]
+ground = "#21252B"
+sheet = "#282C34"
+ink = "#D7DAE0"
+accent = "#61AFEF"
+good = "#98C379"
+care = "#E5C07B"
+bad = "#EB8790"
+lights = ["#61AFEF", "#98C379", "#E5C07B", "#E06C75", "#C678DD"]
+
+[dark.code]
+keyword = "#D08CE3"
+name = "#61AFEF"
+string = "#98C379"
+number = "#D7A06F"
+property = "#E98C94"
+comment = "#9299A6"
+
+[light]
+ground = "#EAEAEB"
+sheet = "#FAFAFA"
+ink = "#383A42"
+accent = "#3A6FE0"
+good = "#357034"
+care = "#8A5E00"
+bad = "#C6362B"
+lights = ["#4078F2", "#50A14F", "#C18401", "#E45649", "#A626A4"]
+
+[light.code]
+keyword = "#A626A4"
+name = "#2F63D3"
+string = "#3B7D3A"
+number = "#8A5E00"
+property = "#C6362B"

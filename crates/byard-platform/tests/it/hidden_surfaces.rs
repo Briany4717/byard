@@ -413,7 +413,13 @@ fn hidden_surface_releases_redraw_target_after_grace_and_minimised_drops_gpu_byt
 
     assert!(gpu.has_redraw_target(key));
     let visible_bytes = surface_gpu_bytes(&gpu, key, (phys_w, phys_h));
-    assert_eq!(gpu.redraw_target_bytes(key), 800 * 600 * 8);
+    // Colour, and depth where the GPU does not keep it in its tiles.
+    let texel = if device.adapter_info().transient_saves_memory {
+        4
+    } else {
+        8
+    };
+    assert_eq!(gpu.redraw_target_bytes(key), 800 * 600 * texel);
     assert!(visible_bytes > 0);
 
     // Before the two-second grace period elapses, nothing is released.

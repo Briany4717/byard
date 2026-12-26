@@ -1,5 +1,5 @@
 //! Writing a `preview` beside the view it draws, and taking one away
-//! (RFC-0077 §7, RFC-0078 §1): what Glowjar's "write this preview" does with
+//! (RFC-0077 §7, RFC-0078 §1): what Iris's "write this preview" does with
 //! the values it made up for a view that had none.
 //!
 //! A preview is a declaration of the file, not a member of a view, so it goes

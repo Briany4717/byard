@@ -191,6 +191,16 @@ impl Windows {
         }
     }
 
+    /// Quit was chosen: every window is asked to close, as its button would, so
+    /// one that has something to say before it goes says it. The program ends
+    /// at once when one of them has nothing to say.
+    pub(crate) fn quit_requested<B: Backend>(&mut self, backend: &mut B) {
+        let open: Vec<SurfaceId> = self.ids().collect();
+        for id in open {
+            self.close_requested(id, backend);
+        }
+    }
+
     /// The logic thread published frames: asks for a redraw of the windows
     /// whose latest frame is newer than the one last asked for, and of no
     /// other. `version` is the version of a surface's latest frame.
@@ -430,6 +440,22 @@ mod tests {
         // A request for a window that is not there is nothing.
         w.close_requested(id(7), &mut log);
         assert_eq!(take(&mut log), []);
+    }
+
+    #[test]
+    fn quitting_asks_every_window_to_close() {
+        let (mut w, mut log) = (Windows::default(), Log::default());
+        w.apply(&[create(1, true), create(2, true)], &mut log)
+            .unwrap();
+        take(&mut log);
+        w.quit_requested(&mut log);
+        assert_eq!(take(&mut log), [Act::Close(1), Act::Close(2)]);
+        assert!(w.is_open(id(1)), "one that asks first is still there");
+        // With one that has no `close =>` the program ends.
+        w.apply(&[create(3, false)], &mut log).unwrap();
+        take(&mut log);
+        w.quit_requested(&mut log);
+        assert_eq!(take(&mut log), [Act::Close(1), Act::Close(2), Act::Exit]);
     }
 
     #[test]

@@ -320,7 +320,7 @@ pub struct FnDecl {
 
 /// A top-level `preview "name" #[…] { answer …  Call(…) }` (RFC-0077 §7): a
 /// named use of a view with sample values, drawn by `byard shot --preview`,
-/// `byard test` and Glowjar. Never part of the program an app runs.
+/// `byard test` and Iris. Never part of the program an app runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviewDecl {
     /// The name, as written between the quotes.

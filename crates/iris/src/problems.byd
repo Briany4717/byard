@@ -1,0 +1,96 @@
+// The problems, under the file: what `byard check` says about the project, and
+// what `cargo` and the language server say of its Rust half. A row that is
+// pressed goes to its line.
+
+View Problems() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    let errors = desk.problems.filter(p => p.severity == "error").len
+    let warnings = desk.problems.len - errors
+
+    Column #[a11y_role: group, a11y_label: "Problems"] {
+        FootHead(
+            says: desk.checking || isGoing(desk.rust.cargo)
+                ? (desk.checking ? "Checking" : cargoSaid(desk.rust.cargo))
+                : problemCount(errors, warnings),
+            closes: "Close the problems",
+        ) {
+            IconButton(
+                name: "refresh",
+                label: "Check again",
+                enabled: !desk.checking && !isGoing(desk.rust.cargo),
+                on_tap: { act.check() if desk.cargo { act.cargo(checking(desk.prefs)) } },
+            )
+        }
+        when desk.checkProblem != "" {
+            Row #[p: (horizontal: 16, vertical: 4), gap: 10, align: start] {
+                VectorIcon(icon("warning")) #[size: 18, color: t.care, a11y_hidden: true]
+                Text(desk.checkProblem) #[typo: t.ui, color: t.ink, grow: 1, basis: 0]
+            }
+        } else when desk.problems.len == 0 && !desk.checking {
+            Text("No problems in {desk.name}.") #[
+                typo: t.ui,
+                color: t.ink2,
+                p: (horizontal: 16, vertical: 4),
+            ]
+        }
+        ScrollView #[grow: 1, basis: 0, windowed: true, row_height: 32] {
+            Column {
+                for p in desk.problems {
+                    Row #[
+                        a11y_role: button,
+                        a11y_label: "{p.message}, {p.file} line {p.line}",
+                        height: 32,
+                        p: (horizontal: 10),
+                        mx: 6,
+                        gap: 10,
+                        radius: 10,
+                        align: center,
+                        bg: t.over.alpha(0.0),
+                        cursor: p.inProject ? pointer : default,
+                        tap => {
+                            if p.inProject {
+                                act.openAt(p.file, p.line, p.column)
+                            }
+                        },
+                    ] {
+                        on hover { bg: t.over.alpha(0.12) }
+                        VectorIcon(icon(p.severity == "error" ? "problems" : "warning")) #[
+                            size: 18,
+                            color: p.severity == "error" ? t.bad : t.care,
+                            a11y_hidden: true,
+                        ]
+                        Text(p.message) #[
+                            typo: t.ui,
+                            color: t.ink,
+                            grow: 1,
+                            shrink: 1,
+                            basis: 0,
+                            max_lines: 1,
+                            overflow: ellipsis,
+                        ]
+                        Text(p.line > 0 ? "{baseName(p.file)}:{p.line}" : p.file) #[
+                            typo: t.note,
+                            color: t.ink3,
+                            wrap: false,
+                        ]
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What `cargo` checks the project with, as the settings say.
+fn checking(prefs: Prefs) -> CargoAsk => asking(prefs.rustCheck == "clippy" ? "clippy" : "check")
+
+// "1 error, 2 warnings", and only what there is.
+fn problemCount(errors: Int, warnings: Int) -> Str =>
+    errors + warnings == 0
+    ? "None"
+    : [
+        errors > 0 ? counted(errors, "error", "errors") : "",
+        warnings > 0 ? counted(warnings, "warning", "warnings") : "",
+    ].filter(s => s != "").join(", ")

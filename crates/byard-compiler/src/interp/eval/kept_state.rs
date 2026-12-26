@@ -47,7 +47,7 @@ pub(crate) struct KeptState {
 impl Interpreter {
     /// Keeps the `var`s of the views the root calls across a
     /// reactive-compatible reload, as the root's are kept (see the module).
-    /// What Glowjar's previews run with.
+    /// What Iris's previews run with.
     pub fn keep_instance_state(&mut self, keep: bool) {
         self.kept_state.enabled = keep;
         if !keep {

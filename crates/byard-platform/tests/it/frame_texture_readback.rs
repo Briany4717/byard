@@ -20,7 +20,7 @@ use byard_core::render::{
 
 const SIZE: u32 = 128;
 
-/// A view that shows a picture it is handed, as Glowjar's preview canvas
+/// A view that shows a picture it is handed, as Iris's preview canvas
 /// shows a preview.
 struct Picture {
     next: Option<Arc<RenderFrame>>,

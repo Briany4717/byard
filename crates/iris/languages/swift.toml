@@ -1,0 +1,23 @@
+name = "Swift"
+extensions = ["swift"]
+blocks = true
+comment = "//"
+block = ["/*", "*/"]
+nested = true
+strings = ['"']
+long_strings = ['"""']
+capitals = true
+calls = true
+keywords = """
+actor any as associatedtype async await break case catch class continue convenience
+default defer deinit do dynamic else enum extension fallthrough fileprivate final for
+func guard if import in indirect init inout internal is isolated lazy let mutating
+nonisolated nonmutating open operator optional override private protocol public repeat
+required rethrows return self some static struct subscript super switch throw throws
+try typealias unowned var weak where while
+"""
+values = "true false nil"
+
+[[patterns]]
+color = "property"
+like = '[@#]\w+'

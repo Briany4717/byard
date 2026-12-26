@@ -3,114 +3,16 @@
 //! Everything that decides which face and size a piece of text is shaped in
 //! lives here (the `weight:`, `font:` and `typo:` properties, RFC-0034, and the
 //! check that every named family was declared), alongside the active theme:
-//! installing it, flipping its colour scheme and the cross-fade between the
-//! two (RFC-0022).
+//! installing it and flipping its colour scheme (RFC-0022).
 
 use super::Interpreter;
 use crate::diagnostics::CompileError;
-use crate::interp::env::{SignalId, Value};
+use crate::interp::collections::MapData;
+use crate::interp::env::Value;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, ViewDecl};
 use crate::symbol::Symbol;
 
 impl Interpreter {
-    /// Moves the colour tokens' cross-fade on by the time since it last moved,
-    /// and restarts it when the scheme has flipped (RFC-0016 animated token
-    /// transitions).
-    ///
-    /// One mix for the whole theme rather than one animation per token, still
-    /// less one per element: every token is heading from the same scheme to the
-    /// same scheme, so a single number describes all of them, and a theme with
-    /// forty tokens flips for the price of one.
-    ///
-    /// A flip half way through a transition does not restart from the far end.
-    /// The appearance at `mix` is the same colour as the reverse blend at
-    /// `1 - mix`, so the mix is simply replaced by that and the picture
-    /// continues from where it was.
-    pub(super) fn advance_theme_mix(&mut self) {
-        let (Some(scheme), Some(mix_sig)) = (self.theme_scheme, self.theme_mix) else {
-            return;
-        };
-        let dark = self.ctx.peek_signal(scheme).as_bool().unwrap_or(false);
-        let duration = self.theme.transition_ms;
-        match self.theme_mix_dark {
-            None => {
-                // The first scheme a view is shown in is not a flip.
-                self.theme_mix_dark = Some(dark);
-                return;
-            }
-            Some(previous) if previous != dark => {
-                self.theme_mix_dark = Some(dark);
-                // No transition configured, or no clock to run one on: the
-                // cut, exactly as before.
-                if duration == 0 || !self.clock_set {
-                    return;
-                }
-                self.theme_mix_value = 1.0 - self.theme_mix_value;
-                self.theme_mix_at = Some(self.now_ms);
-                self.ctx
-                    .write_signal(mix_sig, Value::Float(f64::from(self.theme_mix_value)));
-                return;
-            }
-            Some(_) => {}
-        }
-        if self.theme_mix_value >= 1.0 || duration == 0 {
-            return;
-        }
-        let at = self.theme_mix_at.unwrap_or(self.now_ms);
-        #[allow(clippy::cast_precision_loss)]
-        let step = self.now_ms.saturating_sub(at) as f32 / duration as f32;
-        self.theme_mix_at = Some(self.now_ms);
-        if step <= 0.0 {
-            return;
-        }
-        self.theme_mix_value = (self.theme_mix_value + step).min(1.0);
-        self.ctx
-            .write_signal(mix_sig, Value::Float(f64::from(self.theme_mix_value)));
-    }
-
-    /// The colour behind what the window being drawn holds: the theme's
-    /// `background`, or its `surface`, so text that names no colour reads on
-    /// it. Nothing behind a panel, a popup or a `transparent` window, which
-    /// show what is under them.
-    pub(super) fn window_ground(&mut self) -> Option<[f32; 3]> {
-        let surfaces = self.surfaces.as_ref();
-        let live = surfaces.and_then(|s| s.live.iter().find(|l| l.id == self.current_surface));
-        if live.is_some_and(|l| l.spec.transparent || l.panel.is_some() || l.popup.is_some()) {
-            return None;
-        }
-        // Read, not peeked: a flip has to draw this window again even when
-        // nothing in it asks for a colour.
-        let dark = match self.theme_scheme.map(|sig| self.ctx.read_signal(sig)) {
-            Some(value) => value.as_bool().unwrap_or(false),
-            None => self.theme.active_dark,
-        };
-        let mix = self.theme_mix.map(|sig| self.ctx.read_signal(sig));
-        let token = |dark| {
-            let named = self.theme.color("background", dark);
-            named.or_else(|| self.theme.color("surface", dark))
-        };
-        let mut color = token(dark)?;
-        if let Some(Value::Float(mix)) = mix
-            && mix < 1.0
-            && let Some(before) = token(!dark)
-        {
-            #[allow(clippy::cast_possible_truncation)]
-            let mix = mix.clamp(0.0, 1.0) as f32;
-            color = super::animation::mix_hex_oklab(before, color, mix * mix * (3.0 - 2.0 * mix));
-        }
-        let channel = |shift: u32| f32::from(u8::try_from((color >> shift) & 0xFF).unwrap_or(0));
-        Some([16, 8, 0].map(|shift| channel(shift) / 255.0))
-    }
-
-    /// Whether the colour tokens are part way through a scheme flip.
-    ///
-    /// Asked of the signal's existence first: the fields default to zero, and
-    /// an interpreter with no theme reading "zero of the way through" would
-    /// keep the runner awake for ever.
-    pub(super) fn theme_transitioning(&self) -> bool {
-        self.theme_mix.is_some() && self.theme_mix_value < 1.0
-    }
-
     /// Measures `text`, wrapping to `max_width` logical pixels when `Some`
     /// (RFC-0018 text wrap). Returns the wrapped `(width, height)`.
     pub(super) fn measure_text_wrapped(
@@ -178,6 +80,7 @@ impl Interpreter {
     /// `size:` keeps the style's proportions.
     pub(super) fn resolve_face(&mut self, attrs: &[Attr]) -> byard_core::text::TextFace {
         let weight = self.resolve_weight(attrs);
+        let weight = self.weight_there_is(attrs, weight);
         let axes = byard_core::text::Axes::of(self.resolve_variations(attrs).as_deref());
         let spacing = self
             .typo_token_name(attrs)
@@ -271,7 +174,9 @@ impl Interpreter {
     /// 1. an explicit `font:`, which names a family in `[assets.fonts]`. A
     ///    name nobody declared was already reported when the view was lowered,
     ///    so reaching here with one means the fallback below is the honest
-    ///    answer rather than a second, quieter diagnostic every frame.
+    ///    answer rather than a second, quieter diagnostic every frame. One
+    ///    that is worked out as the app runs, such as one a person wrote in
+    ///    its settings, may name a family of the computer.
     /// 2. the family of the `typo:` token the element names. The token has
     ///    carried a family since the theme runtime landed and it has been
     ///    dropped on the floor the whole time, which is exactly what made a
@@ -283,12 +188,43 @@ impl Interpreter {
     /// project that declares no fonts is not making a mistake.
     pub(super) fn resolve_family(&mut self, attrs: &[Attr]) -> Option<std::sync::Arc<str>> {
         if let Some(name) = self.font_prop(attrs) {
-            return self.theme.font(&name).map(|f| f.resolved.clone());
+            if let Some(font) = self.theme.font(&name) {
+                return Some(std::sync::Arc::clone(&font.resolved));
+            }
+            if let Some(font) = self.installed_font(&name) {
+                return Some(std::sync::Arc::clone(&font.family));
+            }
         }
         if let Some(name) = self.typo_family(attrs) {
             return self.theme.font(&name).map(|f| f.resolved.clone());
         }
         self.theme_body_family()
+    }
+
+    /// The family of the computer called `name`, looked for once.
+    fn installed_font(&mut self, name: &str) -> Option<std::rc::Rc<byard_core::text::Installed>> {
+        if name.trim().is_empty() {
+            return None;
+        }
+        if !self.installed_fonts.contains_key(name) {
+            let found = byard_core::text::Installed::find(name).map(std::rc::Rc::new);
+            self.installed_fonts.insert(name.to_owned(), found);
+        }
+        let found = self.installed_fonts.get(name)?.as_ref();
+        found.map(std::rc::Rc::clone)
+    }
+
+    /// The weight nearest to `weight` that the family of the computer an element
+    /// names comes in. A font of the app has every weight its file does.
+    fn weight_there_is(&mut self, attrs: &[Attr], weight: u16) -> u16 {
+        let Some(name) = self.font_prop(attrs) else {
+            return weight;
+        };
+        if self.theme.font(&name).is_some() {
+            return weight;
+        }
+        self.installed_font(&name)
+            .map_or(weight, |font| font.nearest(weight))
     }
 
     /// The `font:` an element names, written bare (`font: display`) or as a
@@ -556,6 +492,8 @@ impl Interpreter {
         self.fn_cache.clear();
         let dark = theme.active_dark;
         self.theme = theme;
+        // What the program put over the last one is put over this one too.
+        *self.theme_painted.borrow_mut() = super::theme_look::Painted::default();
         self.register_theme_fonts();
         // A whole new token set: every resolved colour, size and typo scale
         // may differ, so the next frame rebuilds (RFC-0032 §Q6).
@@ -568,9 +506,34 @@ impl Interpreter {
             sig
         };
         self.env.provide(Symbol::intern("Theme"), Value::Theme(sig));
+        if self.theme_colors.is_none() {
+            let nothing = || Value::Map(MapData::default());
+            self.theme_colors = Some([(); 2].map(|()| self.ctx.create_signal(nothing())));
+        }
         if self.theme_mix.is_none() {
             self.theme_mix = Some(self.ctx.create_signal(Value::Float(1.0)));
             self.theme_mix_value = 1.0;
+        }
+    }
+
+    /// Puts `light` and `dark` over the colours of the theme's two schemes,
+    /// each `0xRRGGBB` by its token, as a program does when it writes
+    /// `t.lightColors` and `t.darkColors` (RFC-0086). For a host whose program
+    /// is to wear what the host wears. A no-op if no theme has been installed.
+    pub fn set_theme_colors(
+        &mut self,
+        light: impl IntoIterator<Item = (String, i64)>,
+        dark: impl IntoIterator<Item = (String, i64)>,
+    ) {
+        let map = |colors: &mut dyn Iterator<Item = (String, i64)>| {
+            let pairs = colors.map(|(token, rgb)| (Value::Str(token), Value::Int(rgb)));
+            Value::Map(MapData::from_pairs(pairs.collect()))
+        };
+        if let Some([in_light, in_dark]) = self.theme_colors {
+            let light = map(&mut light.into_iter());
+            self.ctx.write_signal(in_light, light);
+            let dark = map(&mut dark.into_iter());
+            self.ctx.write_signal(in_dark, dark);
         }
     }
 
@@ -639,8 +602,14 @@ impl Interpreter {
     /// Takes the system's appearance: a theme that follows the system
     /// (`scheme = "system"`) changes to it, and one with a scheme of its own
     /// stays as it is. Taken before the program is lowered, it is what the
-    /// first frame is drawn in.
+    /// first frame is drawn in. A program reads it as `window.system_dark`.
     pub fn set_system_dark(&mut self, dark: bool) {
+        if self.system_dark != dark {
+            self.system_dark = dark;
+            if let Some(signal) = self.system_dark_signal {
+                self.ctx.write_signal(signal, Value::Bool(dark));
+            }
+        }
         if self.theme.follows_system && self.theme_is_dark() != dark {
             self.set_theme_dark(dark);
         }
@@ -663,6 +632,28 @@ impl Interpreter {
         self.invalidate_retained_layout();
         if let Some(signal) = self.reduced_motion_signal {
             self.ctx.write_signal(signal, Value::Bool(reduced));
+        }
+    }
+
+    /// Takes from `events` whether a window of the program has the keyboard,
+    /// which a program reads as `window.focused`. One that gets it as another
+    /// gives it up says so in either order.
+    pub(super) fn follow_window_focus(&mut self, events: &[byard_core::InputEvent]) {
+        use byard_core::{EventKind, InputPayload};
+        let mut said = events
+            .iter()
+            .filter(|ev| ev.kind == EventKind::WindowFocus)
+            .map(|ev| matches!(ev.payload, Some(InputPayload::Bool(true))));
+        let Some(first) = said.next() else {
+            return;
+        };
+        let focused = first || said.any(|focused| focused);
+        if self.window_away != focused {
+            return;
+        }
+        self.window_away = !focused;
+        if let Some(signal) = self.window_focused_signal {
+            self.ctx.write_signal(signal, Value::Bool(focused));
         }
     }
 
@@ -726,24 +717,6 @@ impl Interpreter {
                         s as i64
                     }
                 }),
-            _ => None,
-        }
-    }
-
-    /// Resolves `theme.dark` (the assignable/bindable scheme flag) to its backing
-    /// scheme signal, or `None` if `target` is not that member (RFC-0022 §1).
-    pub(super) fn resolve_theme_scheme_target(&self, target: &Expr) -> Option<SignalId> {
-        let Expr::Member { base, field, .. } = target else {
-            return None;
-        };
-        if field.as_str() != "dark" {
-            return None;
-        }
-        let Expr::Ident(base_name, _) = base.as_ref() else {
-            return None;
-        };
-        match self.env.lookup(base_name) {
-            Some(Value::Theme(sig)) => Some(*sig),
             _ => None,
         }
     }

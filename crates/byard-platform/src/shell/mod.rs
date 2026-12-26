@@ -479,8 +479,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
 
     #[cfg(feature = "a11y")]
     let (a11y_tx, a11y_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance = crate::graphics::instance();
 
     let mut shell = Shell {
         #[cfg(feature = "wayland")]
@@ -646,13 +645,13 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
         for (id, vis) in shell.visibility.check_wayland_stalls(now) {
             shell.host.on_surface_visibility(id, vis);
         }
-        shell.host.release_hidden_surfaces(now);
+        shell.host.release_idle_surfaces(now);
         let timeout = if shell.retry {
             Some(Duration::ZERO)
         } else {
             let next = [
                 shell.visibility.next_stall_deadline(),
-                shell.host.next_visibility_deadline(),
+                shell.host.next_release_deadline(),
                 shell.host.next_wake_deadline(),
                 #[cfg(feature = "wayland")]
                 shell.door.as_ref().and_then(wayland::Door::deadline),
@@ -1309,15 +1308,23 @@ impl Shell {
     /// Makes the engine's surface for `id`, now that the compositor has said
     /// what size it is.
     fn make_drawable(&mut self, id: SurfaceId) -> Result<(), ByardError> {
+        let first = !self.surfs.iter().any(|(_, surf)| surf.drawable);
         let Some(surf) = self.surfs.get(id) else {
             return Ok(());
         };
-        let target = handle::WaylandTarget::new(&self.conn, &surf.wl)
-            .ok_or_else(|| platform_error("the Wayland connection has no libwayland display"))?;
-        let wgpu_surface = self
-            .instance
-            .create_surface(target)
-            .map_err(|e| platform_error(format!("a Wayland surface for wgpu: {e}")))?;
+        let make = |instance: &wgpu::Instance| {
+            let target = handle::WaylandTarget::new(&self.conn, &surf.wl).ok_or_else(|| {
+                platform_error("the Wayland connection has no libwayland display")
+            })?;
+            instance
+                .create_surface(target)
+                .map_err(|e| platform_error(format!("a Wayland surface for wgpu: {e}")))
+        };
+        let wgpu_surface = if first {
+            crate::graphics::first_surface(&mut self.instance, make)?
+        } else {
+            make(&self.instance)?
+        };
         let transparent = surf.spec.transparent;
         let Some(size) = self.window_size(id) else {
             return Ok(());

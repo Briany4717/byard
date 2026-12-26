@@ -387,6 +387,50 @@ fn both_surfaces_of_a_round_show_their_text() {
     }
 }
 
+/// A GPU that draws in tiles keeps the depth buffer there, in a frame of several
+/// passes too, and gives it memory only for a frame with far more geometry than
+/// an interface has. What each looks like does not depend on that.
+#[test]
+fn a_depth_buffer_has_memory_only_for_a_huge_frame() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping");
+        return;
+    };
+    let tiled = device.adapter_info().transient_saves_memory;
+    let mut gpu = gpu(&device, &queue, 64);
+    let (key, tex) = (gpu.first_target(), texture(&device, 64));
+    let mut draw = |frame: &RenderFrame| {
+        gpu.begin_round();
+        gpu.render_target(key, &tex, frame).unwrap();
+        gpu.end_round();
+        let row: Vec<_> = (0..40)
+            .map(|x| pixel(&device, &queue, &tex, 64, (x, 8)))
+            .collect();
+        (gpu.redraw_target_bytes(key), row)
+    };
+    let mut fading = text_frame("MMMM");
+    assert!(fading.begin_group(0.5));
+    fading.push_instance(solid([4.0, 4.0, 40.0, 20.0], RED));
+    fading.end_group();
+
+    // More boxes than fit the tiles, the last over all the others.
+    let mut boxes = vec![solid([0.0, 0.0, 64.0, 64.0], RED); 1 << 17];
+    boxes.push(solid([0.0, 0.0, 64.0, 64.0], GREEN));
+    let bytes = |depth: bool| 64 * 64 * if depth { 8 } else { 4 };
+
+    let plain = draw(&text_frame("MMMM"));
+    assert_eq!(plain.0, bytes(!tiled));
+    assert_eq!(draw(&fading).0, bytes(!tiled));
+    let (held, row) = draw(&frame(&boxes));
+    assert_eq!(held, bytes(true));
+    assert!(row.iter().all(|p| is(*p, GREEN)));
+    boxes.remove(0);
+    let (held, row) = draw(&frame(&boxes));
+    assert_eq!(held, bytes(!tiled));
+    assert!(row.iter().all(|p| is(*p, GREEN)));
+    assert_eq!(draw(&text_frame("MMMM")), plain);
+}
+
 #[test]
 fn gpu_accounting_tracks_targets_and_returns_to_zero_on_drop() {
     let Some((device, queue, _turn)) = try_device() else {
@@ -396,7 +440,13 @@ fn gpu_accounting_tracks_targets_and_returns_to_zero_on_drop() {
     let baseline = byard_core::gpu::total_bytes();
     let mut gpu = gpu(&device, &queue, 64);
     let after_first = byard_core::gpu::snapshot();
-    assert!(after_first.redraw_target >= 64 * 64 * 8);
+    // Colour, and depth where the GPU does not keep it in its tiles.
+    let texel = if device.adapter_info().transient_saves_memory {
+        4
+    } else {
+        8
+    };
+    assert!(after_first.redraw_target >= 64 * 64 * texel);
     assert!(after_first.instance_arena > 0);
     assert!(after_first.glyph_atlas > 0);
     assert!(after_first.vector_atlas > 0);
@@ -405,7 +455,7 @@ fn gpu_accounting_tracks_targets_and_returns_to_zero_on_drop() {
     let with_second = byard_core::gpu::snapshot();
     assert_eq!(
         with_second.redraw_target - after_first.redraw_target,
-        32 * 32 * 8,
+        32 * 32 * texel,
         "second target adds colour + depth redraw_target bytes"
     );
 

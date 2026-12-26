@@ -417,7 +417,7 @@ and lists of those scalars or records. A wrong shape runs `err` with kind
 
 ### Native language support
 
-Native schema 9 accepts the following constructs.
+Native schema 10 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -516,7 +516,8 @@ Native schema 9 accepts the following constructs.
   static storage on mount without allocating. Keyed loops accept `Str` or `Int`
   items (`for x in xs key x`, `for i, x in xs key x`) and record `Str`/`Int`
   fields (`for item in items key item.id`, `for i, item in items key item.id`);
-  floats are not valid loop keys. Pure list operations include `.len`, index
+  floats are not valid loop keys. Without a `key`, a row goes by its place in the
+  list, as in the interpreter. Pure list operations include `.len`, index
   reads (`xs[i]`, `items[i].field`, matching the interpreter's `none`/empty
   fallback when out of range), `??` coalescing on optional results, `+`
   concatenation, `==`/`!=` (using `f64::EPSILON` tolerance for floats, matching
@@ -528,8 +529,8 @@ Native schema 9 accepts the following constructs.
   `xs[i] += n`, `items[i].field = ...`, `items[i].count += 1`) and whole-list
   assignment (including clearing with `xs = []`), setting `update.changed` only
   when state changes (comparing float bit patterns so `-0.0` updates `0.0`) and
-  preserving no-op and overflow rules. Keep keys unique and use noninteractive
-  content inside loops.
+  preserving no-op and overflow rules. The second of two items with one key is
+  not shown.
 - List methods that take a lambda: `map`, `filter`, `find`, `any`, `all`,
   `count`, `sortBy`, `flatMap` and `reduce`, over items of any supported kind
   (integers, floats, booleans, strings, enums, optional values and records),
@@ -576,26 +577,46 @@ Native schema 9 accepts the following constructs.
   toggles and checkboxes, drag/arrow keys for sliders, and exposes matching
   accessibility roles, values and actions while staying idle when nothing
   changes.
-- Layout containers `Column`, `Row` and `Box`, nested to any depth and mixed
-  with `Text`, `Button`, `Spacer`, `when`, `for` and components. The generated
-  visitor streams `Node::Open`, `Node::Close`, `Node::Spacer`, `Node::Text`,
-  `Node::Button`, `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
-  `Node::Slider`; every node carries a plain-data `Props` value. Container
-  properties are `width`, `height`, `gap`, `p` and `pt`, `pr`, `pb`,
-  `pl`, `m` and `mt`, `mr`, `mb`, `ml`, `mx`, `my` (single lengths, not
-  tuples), `align` (`start`, `center`, `end`, `stretch`), `justify` (`start`,
-  `center`, `end`, `between`, `around`, `evenly`), `grow` (integer), `basis`,
-  `direction` (`row` or `column`), `bg` (an integer color) and `radius` (one
-  length). `Spacer` takes `grow` and `basis`. `Text` and `Button` take `width`,
-  `height`, `size` and `color`. A `Button` also takes `bg` and `radius` (one length,
-  default 10). Focus and press accents take precedence over its background.
-  Lengths and colors may read state and are
-  recomputed on every visit, so `update.changed` is unchanged by them. A written
-  property later in the list overrides an earlier one, as in the interpreter.
-  The window host places the tree with its own flex layout (labels are not
-  measured; an unsized label is sized from its character count).
-  `wrap`, `row_gap`, `opacity`, animated values, tuple lengths and every other
-  property stop the build with an `error[aot]` diagnostic.
+- Layout containers `Column`, `Row`, `Box` and `ZStack`, nested to any depth and
+  mixed with `Text`, `Button`, `Spacer`, `when`, `for` and components. The
+  generated visitor streams `Node::Area`, `Node::Open`, `Node::Close`,
+  `Node::Spacer`, `Node::Text`, `Node::Button`, `Node::TextField`,
+  `Node::Toggle`, `Node::Checkbox` and `Node::Slider`; every node but
+  `Node::Area` carries a plain-data `Props` value. Sizes and their least and most
+  (`width`, `min_width`, `max_height`, …), `gap`, `row_gap`, `p` and `m` with
+  their sides and tuples, `grow`, `shrink`, `basis`, `align`, `align_self`,
+  `justify`, `alignment`, `direction`, `wrap`, `bg`, `radius`, `rrect`, `smooth`,
+  `border`, `border_width`, `opacity` and the lettering of a text (`size`,
+  `weight`, `typo`, `color`, `max_lines`, `overflow`, `text_align`) are laid out
+  and painted by the code the interpreter uses, so the picture is the same.
+  They may read state and are read again on every visit, so `update.changed`
+  says nothing of them. Animated values, gradients, shadows, transforms, fonts of
+  the project and every other property stop the build with an `error[aot]`
+  diagnostic.
+- `style { … }` values with `merge` and spreads, and their `on` blocks for
+  `hover`, `pressed`, `focused`, `focus_visible`, `disabled`, `selected`,
+  `invalid`, a window size and any of these together, on a container, a `Text`
+  or a `Button`. A block on a value control, and the states `focus_within`,
+  `dragging`, `enter`, `leave` and those of another element, stop the build.
+- The events `tap` (or `click`), `double_tap`, `long_press`, `pointer_enter`,
+  `pointer_exit`, `focus` and `blur` on a container, a `Text` or a `Button`, with
+  `disabled` and `interactive`. An event that hands over a value (`tap(e)`),
+  a drag and the keys stop the build.
+- The `a11y_*` attributes, but for `a11y_described_by` and the roles that make a
+  group the arrow keys move in, such as `tab` and `radio`. The window tells an
+  assistive technology the same tree the interpreter does.
+- What an element is besides what it draws comes right before it in a
+  `Node::Area`: its number, the action of each event, whether it takes input,
+  and its `a11y_*` values. Give an action's number to `View::tap`, whatever the
+  event. If a state block can change the picture, tell the view what the pointer
+  and the keyboard are on with `View::touch(Touch { … })`, which says whether to
+  draw again.
+- `context` declarations and `provide`, read and written from any depth, and
+  the theme of the project: `theme.*` tokens, `t.dark`, colours by name and the
+  sizes of `typo`.
+- What the window is like, by its fields: `window.width`, `window.height`,
+  `window.focused`, `window.system_dark` and `window.reduced_motion`. A host of
+  your own tells the view with `View::window(Window { … })`.
 - Lifecycle effects (`on mount => …`, `on unmount => …`), timers (`every D => …`,
   `after D => …`) and the local clock (`now()`). Lifecycle blocks and timers
   work in the root view, in components, in `when` branches and in keyed `for`
@@ -642,10 +663,10 @@ Native schema 9 accepts the following constructs.
   with an `error[aot]` diagnostic naming what to remove. The native window host
   clears focus and any active IME preedit when a text field leaves the screen.
 
-This backend still lacks grids, scroll views, stacks, recursive and
-uninstantiated generic types, contexts, maps, sets, lists of lists (`chunk`),
+This backend still lacks grids, scroll views, canvases, overlays, images,
+motion, recursive and uninstantiated generic types, maps, sets, lists of lists (`chunk`),
 anonymous shapes (`enumerate`, `zip`),
-transitions, edge swipe, deep links, `nowUtc()`, direct async I/O and multiple surfaces.
+screen transitions, edge swipe, deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record
 elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
 whole number where the checker does not know the type of the value read

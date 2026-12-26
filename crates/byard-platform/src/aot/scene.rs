@@ -15,6 +15,7 @@ use byard_core::atlas::{
 use byard_core::frame::Viewport;
 use byard_core::text::TextMeasurer;
 
+use super::area::{Area, Event, Kept};
 use super::style::{Flow, Style, spacing};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,6 +64,8 @@ pub(super) struct Item {
     pub kind: Kind,
     pub label: Words,
     pub placeholder: Words,
+    /// What came with it, among the tree's.
+    pub area: Option<usize>,
     /// One past the last item inside it.
     pub end: usize,
     /// Its box in the window: x, y, width and height.
@@ -73,10 +76,20 @@ pub(super) struct Item {
 #[derive(Default)]
 pub(super) struct Tree {
     pub items: Vec<Item>,
+    pub areas: Vec<Kept>,
+    /// What the areas answer to, and the action of each.
+    pub handlers: Vec<(Event, usize)>,
     words: String,
 }
 
 impl Tree {
+    fn clear(&mut self) {
+        self.items.clear();
+        self.areas.clear();
+        self.handlers.clear();
+        self.words.clear();
+    }
+
     pub fn text(&self, of: Words) -> &str {
         self.words.get(of.start..of.end).unwrap_or_default()
     }
@@ -93,7 +106,7 @@ impl Tree {
         std::iter::successors(Some(at), next).take_while(move |&at| at < end)
     }
 
-    fn say(&mut self, words: Arguments<'_>) -> Words {
+    pub fn say(&mut self, words: Arguments<'_>) -> Words {
         let start = self.words.len();
         let _ = self.words.write_fmt(words);
         let end = self.words.len();
@@ -106,6 +119,8 @@ pub struct Column<'a> {
     tree: &'a mut Tree,
     /// The containers that are open, the innermost last.
     open: &'a mut Vec<usize>,
+    /// What was said of the element that comes next.
+    next: Option<usize>,
 }
 
 impl Column<'_> {
@@ -116,6 +131,7 @@ impl Column<'_> {
             kind,
             label,
             placeholder,
+            area: self.next.take(),
             end: id + 1,
             rect: [0.0; 4],
         });
@@ -124,6 +140,12 @@ impl Column<'_> {
 
     fn control(&mut self, style: &Style, kind: Kind) {
         self.push(style, kind, Words::default(), Words::default());
+    }
+
+    /// Say what the element that comes next is besides what it draws, and the
+    /// action of each event `on` it.
+    pub fn area(&mut self, area: &Area<'_>, on: impl IntoIterator<Item = (Event, usize)>) {
+        self.next = Some(self.tree.keep(area, on));
     }
 
     /// Start a container; its children follow until [`close`](Self::close).
@@ -155,6 +177,14 @@ impl Column<'_> {
     /// button's text is.
     pub fn button(&mut self, label: Arguments<'_>, enabled: bool, action: usize, style: &Style) {
         let label = self.tree.say(label);
+        if self.next.is_none() {
+            let area = Area {
+                id: Some(action),
+                enabled,
+                ..Area::default()
+            };
+            self.area(&area, [(Event::Tap, action)]);
+        }
         let kind = Kind::Button { action, enabled };
         let id = self.push(style, kind, label, Words::default());
         let inside = Style {
@@ -268,12 +298,12 @@ impl Scene {
     /// Visits the view with `draw` and places what it drew in a window of
     /// `size`.
     pub fn update(&mut self, size: (f32, f32), draw: impl FnOnce(&mut Column<'_>)) {
-        self.tree.items.clear();
-        self.tree.words.clear();
+        self.tree.clear();
         self.open.clear();
         let mut column = Column {
             tree: &mut self.tree,
             open: &mut self.open,
+            next: None,
         };
         draw(&mut column);
         while !column.open.is_empty() {

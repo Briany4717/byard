@@ -95,6 +95,14 @@ fn pair(theme: &Theme, token: &str) -> Option<Pair> {
     Some([light.or(dark)?, dark.or(light)?])
 }
 
+/// A colour as it is written in Rust.
+fn hex(color: i64) -> String {
+    match u32::try_from(color) {
+        Ok(color) => format!("0x{:04x}_{:04x}", color >> 16, color & 0xffff),
+        Err(_) => format!("{color}"),
+    }
+}
+
 /// Writes what a host asks of a view besides what it draws.
 pub(super) fn methods(lower: &Lower<'_>, out: &mut String) {
     let theme = lower.expressions.theme;
@@ -109,11 +117,15 @@ pub(super) fn methods(lower: &Lower<'_>, out: &mut String) {
     );
     let code = |[light, dark]: Pair, read: &str| match state {
         Some(id) if light != dark => {
-            format!("byld_color(self.vars.f{id}.{read}({light}i64, {dark}i64))")
+            format!(
+                "byld_color(self.vars.f{id}.{read}({}, {}))",
+                hex(light),
+                hex(dark)
+            )
         }
         _ => format!(
-            "byld_color({}i64)",
-            if theme.active_dark { dark } else { light }
+            "byld_color({})",
+            hex(if theme.active_dark { dark } else { light })
         ),
     };
     for (name, colors, read) in [

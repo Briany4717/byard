@@ -1,0 +1,206 @@
+//! What an element is besides what it draws: what it answers to, and what a
+//! reader is told of it.
+
+use std::fmt::Arguments;
+use std::ops::Range;
+
+use byard_core::access::{AccessLive, AccessRole, Declared};
+
+use super::scene::{Tree, Words};
+
+/// What an element answers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A press let go where it began.
+    Tap,
+    /// Two of them, one right after the other.
+    DoubleTap,
+    /// A press held where it began.
+    LongPress,
+    /// The pointer came over it or over something in it.
+    Enter,
+    /// The pointer left it and all that is in it.
+    Leave,
+    /// It was given the keyboard.
+    Focus,
+    /// The keyboard went elsewhere.
+    Blur,
+}
+
+impl Event {
+    /// Whether it begins with a press, which only one element has.
+    pub(super) const fn is_press(self) -> bool {
+        matches!(self, Self::Tap | Self::DoubleTap | Self::LongPress)
+    }
+}
+
+/// An element, by what the generated view numbers it with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// One that runs actions, by the first of them.
+    Action(usize),
+    /// One that holds a value.
+    Control(usize),
+}
+
+/// The elements the pointer and the keyboard are on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Touch {
+    /// The one the pointer is over.
+    pub hovered: Option<Target>,
+    /// The one a press, or the key that presses it, began on.
+    pub pressed: Option<Target>,
+    /// The one that has the keyboard.
+    pub focused: Option<Target>,
+    /// Whether that one shows it, which it does when a key brought it there.
+    pub focus_visible: bool,
+}
+
+/// What comes with an element, given right before it. The words of the
+/// language stand for themselves: `role: Some("tab_list")`.
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Area<'a> {
+    /// The element from one frame to the next, when it is more than told of.
+    pub id: Option<usize>,
+    /// Whether it takes input.
+    pub enabled: bool,
+    /// Whether it is drawn another way under the pointer or a press.
+    pub tracked: bool,
+    /// Whether the pointer goes through it and all that is in it.
+    pub through: bool,
+    /// Whether what is in it is told on its own, though its role is one that is
+    /// named by the text inside: a screen under a tab.
+    pub apart: bool,
+    /// What a reader calls it.
+    pub role: Option<&'static str>,
+    /// Whether a reader is told nothing of it or of what is in it.
+    pub hidden: bool,
+    /// Its name.
+    pub label: Option<Arguments<'a>>,
+    /// More about it.
+    pub description: Option<Arguments<'a>>,
+    /// What it holds.
+    pub value: Option<Arguments<'a>>,
+    /// Whether it is on.
+    pub checked: Option<bool>,
+    /// Whether it is neither on nor off.
+    pub mixed: bool,
+    /// Whether it is the chosen one.
+    pub selected: bool,
+    /// Whether what it opens is open.
+    pub expanded: Option<bool>,
+    /// Whether a reader is told it takes no input.
+    pub disabled: bool,
+    /// How soon a change in it is told.
+    pub live: Option<&'static str>,
+    /// The least and the most it holds, and by how much it moves.
+    pub range: [Option<f64>; 3],
+}
+
+impl Default for Area<'_> {
+    fn default() -> Self {
+        Self {
+            id: None,
+            enabled: true,
+            tracked: false,
+            through: false,
+            apart: false,
+            role: None,
+            hidden: false,
+            label: None,
+            description: None,
+            value: None,
+            checked: None,
+            mixed: false,
+            selected: false,
+            expanded: None,
+            disabled: false,
+            live: None,
+            range: [None; 3],
+        }
+    }
+}
+
+/// An [`Area`] a tree keeps, with its words among the tree's.
+#[allow(clippy::struct_excessive_bools)]
+pub(super) struct Kept {
+    pub id: Option<usize>,
+    /// Its handlers among the tree's.
+    pub on: Range<usize>,
+    pub enabled: bool,
+    pub tracked: bool,
+    pub through: bool,
+    pub apart: bool,
+    pub role: Option<AccessRole>,
+    pub hidden: bool,
+    pub label: Option<Words>,
+    description: Option<Words>,
+    value: Option<Words>,
+    checked: Option<bool>,
+    mixed: bool,
+    selected: bool,
+    expanded: Option<bool>,
+    disabled: bool,
+    live: Option<AccessLive>,
+    range: [Option<f64>; 3],
+}
+
+impl Kept {
+    /// What it says over what its element says by itself.
+    pub fn declared(&self, tree: &Tree) -> Declared {
+        let text = |words: Option<Words>| words.map(|words| tree.text(words).to_owned());
+        Declared {
+            description: text(self.description),
+            value: text(self.value),
+            checked: self.checked,
+            mixed: self.mixed,
+            selected: self.selected,
+            expanded: self.expanded,
+            disabled: self.disabled,
+            live: self.live,
+            range: self.range,
+        }
+    }
+
+    /// Whether the text it holds is said to be another.
+    pub fn says_value(&self) -> bool {
+        self.value.is_some()
+    }
+}
+
+impl Tree {
+    /// Keeps `area` for the element that comes next, and the action of each
+    /// event `on` it.
+    pub fn keep(&mut self, area: &Area<'_>, on: impl IntoIterator<Item = (Event, usize)>) -> usize {
+        let from = self.handlers.len();
+        self.handlers.extend(on);
+        let on = from..self.handlers.len();
+        let kept = Kept {
+            id: area.id,
+            on,
+            enabled: area.enabled,
+            tracked: area.tracked,
+            through: area.through,
+            apart: area.apart,
+            role: area.role.and_then(AccessRole::from_keyword),
+            hidden: area.hidden,
+            label: area.label.map(|words| self.say(words)),
+            description: area.description.map(|words| self.say(words)),
+            value: area.value.map(|words| self.say(words)),
+            checked: area.checked,
+            mixed: area.mixed,
+            selected: area.selected,
+            expanded: area.expanded,
+            disabled: area.disabled,
+            live: area.live.map(|word| match word {
+                "polite" => AccessLive::Polite,
+                "assertive" => AccessLive::Assertive,
+                _ => AccessLive::Off,
+            }),
+            range: area.range,
+        };
+        self.areas.push(kept);
+        self.areas.len() - 1
+    }
+}

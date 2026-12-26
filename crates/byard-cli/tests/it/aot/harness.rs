@@ -14,7 +14,7 @@ use byard_compiler::interp::theme::Theme;
 use byard_compiler::parser::ast::root_view;
 use byard_compiler::resolve::ResolvedProgram;
 use byard_core::frame::RenderFrame;
-use byard_core::platform::{EventKind, InputEvent, InputPayload, KeyModifiers};
+use byard_core::platform::{EventKind, InputEvent, InputPayload, KeyModifiers, PointerButton};
 
 /// A project of one file in a directory of its own, removed when dropped.
 pub(super) struct Project(pub(super) PathBuf);
@@ -126,6 +126,8 @@ pub(super) struct Session {
     /// The time of the last input. Each comes well after the one before, so
     /// two presses are never a double press.
     input_ms: u64,
+    /// All it was sent since this was last taken.
+    pub(super) sent: Vec<InputEvent>,
 }
 
 impl Session {
@@ -169,6 +171,7 @@ impl Session {
             tree,
             app_ms: 0,
             input_ms: 0,
+            sent: Vec::new(),
         }
     }
 
@@ -193,6 +196,7 @@ impl Session {
     pub(super) fn frame(&mut self) -> RenderFrame {
         self.interp.tick();
         let mut frame = RenderFrame::new();
+        frame.set_access_wanted(true);
         self.interp
             .render(&self.tree, &mut frame, self.size.0, self.size.1);
         frame
@@ -232,19 +236,59 @@ impl Session {
             .map(|(_, _, rect)| rect)
     }
 
-    /// Presses and lets go at a point.
-    fn press_at(&mut self, pos: (f32, f32)) {
-        self.input_ms += 1000;
-        let event = |kind, time_ms| InputEvent {
+    /// Sends the program what a window would.
+    fn dispatch<const N: usize>(&mut self, events: [InputEvent; N]) {
+        self.interp.dispatch_events(&events);
+        self.sent.extend(events);
+    }
+
+    /// What the pointer does at a point, `after` the last input.
+    fn pointer(&mut self, kind: EventKind, pos: (f32, f32), after: u64) -> InputEvent {
+        self.input_ms += after;
+        InputEvent {
             kind,
             pos,
-            time_ms,
+            time_ms: self.input_ms,
+            button: (kind != EventKind::PointerMove).then_some(PointerButton::Left),
             ..InputEvent::default()
-        };
-        self.interp.dispatch_events(&[
-            event(EventKind::PointerDown, self.input_ms),
-            event(EventKind::PointerUp, self.input_ms + 8),
-        ]);
+        }
+    }
+
+    /// Presses and lets go at a point.
+    fn press_at(&mut self, pos: (f32, f32)) {
+        let down = self.pointer(EventKind::PointerDown, pos, 1000);
+        let up = self.pointer(EventKind::PointerUp, pos, 8);
+        self.dispatch([down, up]);
+    }
+
+    /// Presses a point twice, the second time right after the first.
+    pub(super) fn press_twice(&mut self, pos: (f32, f32)) {
+        self.press_at(pos);
+        let down = self.pointer(EventKind::PointerDown, pos, 100);
+        let up = self.pointer(EventKind::PointerUp, pos, 8);
+        self.dispatch([down, up]);
+    }
+
+    /// Moves the pointer to a point.
+    pub(super) fn hover(&mut self, pos: (f32, f32)) {
+        let moved = self.pointer(EventKind::PointerMove, pos, 20);
+        self.dispatch([moved]);
+    }
+
+    /// Presses a point and does not let go.
+    pub(super) fn hold(&mut self, pos: (f32, f32)) {
+        let down = self.pointer(EventKind::PointerDown, pos, 1000);
+        self.dispatch([down]);
+    }
+
+    /// Lets go at a point.
+    pub(super) fn release(&mut self, pos: (f32, f32)) {
+        let up = self.pointer(EventKind::PointerUp, pos, 100);
+        self.dispatch([up]);
+    }
+
+    pub(super) fn key_up(&mut self, key: &str) {
+        self.send(EventKind::KeyUp, key, KeyModifiers::default());
     }
 
     /// Presses the middle of `rect`.
@@ -263,7 +307,7 @@ impl Session {
     /// Sends the focused element one event with a payload.
     fn send(&mut self, kind: EventKind, payload: &str, mods: KeyModifiers) {
         self.input_ms += 20;
-        self.interp.dispatch_events(&[InputEvent {
+        self.dispatch([InputEvent {
             kind,
             mods,
             payload: Some(InputPayload::Key(payload.to_owned())),
@@ -274,7 +318,7 @@ impl Session {
 
     /// Gives the window the keyboard, or takes it away.
     pub(super) fn focus_window(&mut self, focused: bool) {
-        self.interp.dispatch_events(&[InputEvent {
+        self.dispatch([InputEvent {
             kind: EventKind::WindowFocus,
             payload: Some(InputPayload::Bool(focused)),
             time_ms: self.input_ms,
@@ -282,7 +326,7 @@ impl Session {
         }]);
     }
 
-    fn key(&mut self, key: &str) {
+    pub(super) fn key(&mut self, key: &str) {
         self.send(EventKind::KeyDown, key, KeyModifiers::default());
     }
 

@@ -3,37 +3,37 @@
 //! Every property is evaluated inside the generated visitor, so a property
 //! that reads state follows it on the next visit. A property the interpreter
 //! accepts but this module does not is rejected, never ignored.
+use super::area::State;
 use super::expr::Kind;
 use super::{Bindings, Failure, Lower};
 use crate::Span;
 use crate::interp::intrinsics::draws_itself;
 use crate::interp::theme::{ShapeToken, resolve_typo};
-use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StrPart};
+use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StateBlock, StrPart};
 use crate::symbol::Symbol;
 use byard_core::controls;
 use byard_core::text::TypeSpacing;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-/// Validate that a style expression contains only attributes supported by the
-/// native backend (no `on <state>` blocks or unresolved names).
+/// The style `expr` is the name of.
+fn named<'a>(expr: &Expr, env: &Bindings<'a>) -> Result<(&'a Symbol, &'a Expr), Failure> {
+    let known = match expr {
+        Expr::Ident(name, _) => env.styles.get_key_value(name),
+        _ => None,
+    };
+    let known = known.map(|(&name, &style)| (name, style));
+    known.ok_or((expr.span(), "unsupported native style expression"))
+}
+
+/// Whether a style is written in full, or by the name of one that is.
 pub(super) fn check_style_expr<'a>(
     expr: &'a Expr,
     env: &Bindings<'a>,
     seen: &mut HashSet<&'a Symbol>,
 ) -> Result<(), Failure> {
     match expr {
-        Expr::StyleValue {
-            attrs,
-            states,
-            span,
-        } => {
-            if !states.is_empty() {
-                return Err((
-                    *span,
-                    "style state blocks are not supported in native views",
-                ));
-            }
+        Expr::StyleValue { attrs, .. } => {
             for attr in attrs {
                 if let AttrKind::Spread { value } = &attr.kind {
                     check_style_expr(value, env, seen)?;
@@ -45,96 +45,83 @@ pub(super) fn check_style_expr<'a>(
             check_style_expr(left, env, seen)?;
             check_style_expr(right, env, seen)
         }
-        Expr::Ident(name, span) => {
-            let Some(&target) = env.styles.get(name) else {
-                return Err((*span, "unsupported native style expression"));
-            };
+        _ => {
+            let (name, target) = named(expr, env)?;
             if !seen.insert(name) {
-                return Err((*span, "recursive style definition"));
+                return Err((expr.span(), "recursive style definition"));
             }
             let result = check_style_expr(target, env, seen);
             seen.remove(name);
             result
         }
-        _ => Err((expr.span(), "unsupported native style expression")),
     }
 }
 
-fn expand_style_expr<'a>(
-    expr: &'a Expr,
-    env: &Bindings<'a>,
-    out: &mut Vec<&'a Attr>,
-    seen: &mut HashSet<&'a Symbol>,
-) -> Result<(), Failure> {
-    match expr {
-        Expr::StyleValue {
-            attrs,
-            states,
-            span,
-        } => {
-            if !states.is_empty() {
-                return Err((
-                    *span,
-                    "style state blocks are not supported in native views",
-                ));
+/// The attributes of an element with those of its styles among them.
+#[derive(Default)]
+pub(super) struct Written<'a> {
+    pub attrs: Vec<&'a Attr>,
+    pub blocks: Vec<&'a StateBlock>,
+}
+
+impl<'a> Written<'a> {
+    /// Takes an attribute, in the place of an earlier one of its name.
+    fn put(&mut self, attr: &'a Attr) {
+        let same = |had: &&mut &'a Attr| had.name == attr.name && had.axis == attr.axis;
+        match self.attrs.iter_mut().find(same) {
+            Some(had) => *had = attr,
+            None => self.attrs.push(attr),
+        }
+    }
+
+    fn style(
+        &mut self,
+        expr: &'a Expr,
+        env: &Bindings<'a>,
+        seen: &mut HashSet<&'a Symbol>,
+    ) -> Result<(), Failure> {
+        match expr {
+            Expr::StyleValue { attrs, states, .. } => {
+                self.all(&attrs.iter().collect::<Vec<_>>(), env, seen)?;
+                self.blocks.extend(states);
+                Ok(())
             }
-            expand_attrs(attrs, env, out, seen)
-        }
-        Expr::Merge { left, right, .. } => {
-            expand_style_expr(left, env, out, seen)?;
-            expand_style_expr(right, env, out, seen)
-        }
-        Expr::Ident(name, span) => {
-            let Some(&target) = env.styles.get(name) else {
-                return Err((*span, "unsupported native style expression"));
-            };
-            if !seen.insert(name) {
-                return Err((*span, "recursive style definition"));
+            Expr::Merge { left, right, .. } => {
+                self.style(left, env, seen)?;
+                self.style(right, env, seen)
             }
-            let result = expand_style_expr(target, env, out, seen);
-            seen.remove(name);
-            result
+            _ => {
+                let (name, target) = named(expr, env)?;
+                if !seen.insert(name) {
+                    return Err((expr.span(), "recursive style definition"));
+                }
+                let result = self.style(target, env, seen);
+                seen.remove(name);
+                result
+            }
         }
-        _ => Err((expr.span(), "unsupported native style expression")),
     }
-}
 
-fn expand_attrs<'a>(
-    attrs: &'a [Attr],
-    env: &Bindings<'a>,
-    out: &mut Vec<&'a Attr>,
-    seen: &mut HashSet<&'a Symbol>,
-) -> Result<(), Failure> {
-    for attr in attrs {
-        if let AttrKind::Spread { value } = &attr.kind {
-            expand_style_expr(value, env, out, seen)?;
+    /// The styles first, in the order they are written, and what the element
+    /// says itself over them.
+    fn all(
+        &mut self,
+        attrs: &[&'a Attr],
+        env: &Bindings<'a>,
+        seen: &mut HashSet<&'a Symbol>,
+    ) -> Result<(), Failure> {
+        for attr in attrs {
+            if let AttrKind::Spread { value } = &attr.kind {
+                self.style(value, env, seen)?;
+            }
         }
-    }
-    for attr in attrs {
-        if !matches!(attr.kind, AttrKind::Spread { .. }) {
-            out.push(attr);
+        for attr in attrs {
+            if !matches!(attr.kind, AttrKind::Spread { .. }) {
+                self.put(attr);
+            }
         }
+        Ok(())
     }
-    Ok(())
-}
-
-fn expand_attr_refs<'a>(
-    attrs: &[&'a Attr],
-    env: &Bindings<'a>,
-    out: &mut Vec<&'a Attr>,
-    seen: &mut HashSet<&'a Symbol>,
-) -> Result<(), Failure> {
-    for &attr in attrs {
-        if let AttrKind::Spread { value } = &attr.kind {
-            expand_style_expr(value, env, out, seen)?;
-        }
-    }
-    for &attr in attrs {
-        if !matches!(attr.kind, AttrKind::Spread { .. }) {
-            out.push(attr);
-        }
-    }
-    Ok(())
 }
 
 /// The element a property list belongs to.
@@ -270,6 +257,27 @@ fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: Strin
     }
 }
 
+/// [`put`], while `cond` is so: what was there stands for when it is not.
+fn put_while(
+    fields: &mut Vec<(&'static str, String)>,
+    name: &'static str,
+    body: String,
+    cond: Option<&str>,
+) {
+    let body = match cond {
+        None => body,
+        Some(cond) => {
+            let had = fields.iter().find(|(have, _)| *have == name);
+            let had = had.map_or_else(
+                || format!("Props::DEFAULT.{name}"),
+                |(_, had)| had.to_owned(),
+            );
+            format!("(if {cond} {{ {body} }} else {{ {had} }})")
+        }
+    };
+    put(fields, name, body);
+}
+
 /// Whether `expr` is, or may turn out to be, more than one value.
 fn is_quad(expr: &Expr) -> bool {
     match expr {
@@ -279,17 +287,16 @@ fn is_quad(expr: &Expr) -> bool {
     }
 }
 
-/// Whether an element draws nothing but the one element in it, so that how
-/// faded it is can be left to that one.
-fn only_carries(el: &ElementNode, attrs: &[&Attr]) -> bool {
+/// Whether an element is only around the one element in it, so that how faded
+/// it is can be left to that one while it draws nothing itself.
+fn only_carries(el: &ElementNode) -> bool {
     matches!(el.name.as_str(), "Box" | "Row" | "Column" | "ZStack")
         && matches!(el.children.as_slice(), [Member::Element(el)] if el.name.as_str() != "Spacer")
-        && !attrs.iter().any(|a| draws_itself(a.name.as_str()))
 }
 
 impl<'a> Lower<'a> {
     /// The expression `leaf` makes of `expr`, or of each side of a `?:`.
-    fn choose(
+    pub(super) fn choose(
         &mut self,
         expr: &'a Expr,
         env: &Bindings<'a>,
@@ -504,6 +511,17 @@ impl<'a> Lower<'a> {
         self.props_from(&refs, role, el, env)
     }
 
+    /// The attributes written on an element, with those of its styles.
+    pub(super) fn attributes(
+        &mut self,
+        attrs: &'a [Attr],
+        env: &Bindings<'a>,
+    ) -> Result<Written<'a>, Failure> {
+        let mut out = Written::default();
+        out.all(&attrs.iter().collect::<Vec<_>>(), env, &mut HashSet::new())?;
+        Ok(out)
+    }
+
     /// [`props`](Self::props) of the attributes that are not the element's
     /// own business.
     pub(super) fn props_from(
@@ -513,10 +531,27 @@ impl<'a> Lower<'a> {
         el: &ElementNode,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
-        let mut expanded = Vec::with_capacity(attrs.len());
-        let mut seen = HashSet::new();
-        expand_attr_refs(attrs, env, &mut expanded, &mut seen)?;
-        let attrs = expanded.as_slice();
+        let mut out = Written::default();
+        out.all(attrs, env, &mut HashSet::new())?;
+        if let Some(block) = out.blocks.first() {
+            return Err((
+                block.span,
+                "style state blocks are not supported on this element in native views",
+            ));
+        }
+        self.props_in(&out.attrs, &[], role, el, env)
+    }
+
+    /// The `Props` literal of `attrs`, with what each of `states` says over
+    /// them while it is so.
+    pub(super) fn props_in(
+        &mut self,
+        attrs: &[&'a Attr],
+        states: &[State<'a>],
+        role: Role,
+        el: &ElementNode,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
         let mut fields: Vec<(&'static str, String)> = Vec::new();
         let mut spacing: [Vec<String>; 2] = [Vec::new(), Vec::new()];
         let theme = self.expressions.theme;
@@ -540,13 +575,39 @@ impl<'a> Lower<'a> {
                 if el.name.as_str() == "Clip" {
                     put(&mut fields, "align", "Align::Start".to_owned());
                 }
-                if only_carries(el, attrs) {
-                    put(&mut fields, "carries", "true".to_owned());
+                let draws = |attr: &Attr| draws_itself(attr.name.as_str());
+                if only_carries(el) && !attrs.iter().any(|attr| draws(attr)) {
+                    let mut carries = "true".to_owned();
+                    for state in states.iter().filter(|s| s.attrs.iter().any(draws)) {
+                        let _ = write!(carries, " && !({})", state.cond);
+                    }
+                    put(&mut fields, "carries", carries);
                 }
             }
             Role::Button => {
                 put(&mut fields, "align", "Align::Center".to_owned());
                 put(&mut fields, "justify", "Justify::Center".to_owned());
+                let sized = states.iter().flat_map(|state| state.attrs);
+                let mut sized = sized.filter(|a| matches!(a.name.as_str(), "width" | "height"));
+                if let Some(attr) = sized.find(|a| attrs.iter().all(|had| had.name != a.name)) {
+                    return Err((
+                        attr.span,
+                        "a button that is sized in a state is sized out of it too in native views",
+                    ));
+                }
+                let mut said = states.iter().flat_map(|state| state.attrs);
+                let letters = |a: &&Attr| {
+                    matches!(
+                        a.name.as_str(),
+                        "size" | "typo" | "weight" | "tracking" | "line_height"
+                    )
+                };
+                if let Some(attr) = said.find(letters) {
+                    return Err((
+                        attr.span,
+                        "a state of a button changes its colours and its box, not its lettering",
+                    ));
+                }
                 let min = ["width", "height"].map(|axis| {
                     if attrs.iter().any(|a| a.name.as_str() == axis) {
                         "None".to_owned()
@@ -565,27 +626,26 @@ impl<'a> Lower<'a> {
             Role::Text | Role::TextField | Role::Drawn => {}
         }
         if matches!(role, Role::Text | Role::Button | Role::TextField) {
-            self.lettering(attrs, role, el.span, env, &mut fields)?;
+            self.lettering(attrs, states, role, el.span, env, &mut fields)?;
         }
         for &attr in attrs {
-            let name = attr.name.as_str();
-            if let Some((margin, mask)) = sides(name) {
-                let step = if mask == [true; 4] {
-                    format!("s = {};", self.spacing(prop(attr)?, env)?)
-                } else {
-                    let mut text = format!("{{ let v = {};", self.number(prop(attr)?, env)?);
-                    for (side, on) in mask.iter().enumerate() {
-                        if *on {
-                            let _ = write!(text, " s[{side}] = v;");
-                        }
-                    }
-                    text.push_str(" }");
-                    text
-                };
-                spacing[usize::from(margin)].push(step);
-                continue;
+            self.lay(attr, None, role, env, (&mut fields, &mut spacing))?;
+            for state in states {
+                let same = |over: &&Attr| over.name == attr.name && over.axis == attr.axis;
+                if let Some(over) = state.attrs.iter().find(same) {
+                    let cond = Some(state.cond.as_str());
+                    self.lay(over, cond, role, env, (&mut fields, &mut spacing))?;
+                }
             }
-            self.property(attr, role, env, &mut fields)?;
+        }
+        for state in states {
+            let cond = Some(state.cond.as_str());
+            for over in state.attrs {
+                let same = |had: &&Attr| had.name == over.name && had.axis == over.axis;
+                if !attrs.iter().any(same) {
+                    self.lay(over, cond, role, env, (&mut fields, &mut spacing))?;
+                }
+            }
         }
         let mut literal = String::from("Props { ");
         for (steps, field, from) in [
@@ -619,18 +679,57 @@ impl<'a> Lower<'a> {
         Ok(literal)
     }
 
+    /// Writes down one attribute, which is so only while `cond` is.
+    fn lay(
+        &mut self,
+        attr: &'a Attr,
+        cond: Option<&str>,
+        role: Role,
+        env: &Bindings<'a>,
+        (fields, spacing): (&mut Vec<(&'static str, String)>, &mut [Vec<String>; 2]),
+    ) -> Result<(), Failure> {
+        let Some((margin, mask)) = sides(attr.name.as_str()) else {
+            let mut said = Vec::new();
+            self.property(attr, role, env, &mut said)?;
+            for (name, body) in said {
+                put_while(fields, name, body, cond);
+            }
+            return Ok(());
+        };
+        let step = if mask == [true; 4] {
+            format!("s = {};", self.spacing(prop(attr)?, env)?)
+        } else {
+            let mut text = format!("{{ let v = {};", self.number(prop(attr)?, env)?);
+            for (side, on) in mask.iter().enumerate() {
+                if *on {
+                    let _ = write!(text, " s[{side}] = v;");
+                }
+            }
+            text.push_str(" }");
+            text
+        };
+        spacing[usize::from(margin)].push(match cond {
+            Some(cond) => format!("if {cond} {{ {step} }}"),
+            None => step,
+        });
+        Ok(())
+    }
+
     /// The font size, the weight and the spacing of an element with text.
     fn lettering(
         &mut self,
         attrs: &[&'a Attr],
+        states: &[State<'a>],
         role: Role,
         span: Span,
         env: &Bindings<'a>,
         fields: &mut Vec<(&'static str, String)>,
     ) -> Result<(), Failure> {
         let theme = self.expressions.theme;
-        let written = attrs.iter().find(|a| a.name.as_str() == "typo");
-        let Some(&typo) = written else {
+        let typo = |attr: &&Attr| attr.name.as_str() == "typo";
+        if let Some(&attr) = attrs.iter().find(|attr| typo(attr)) {
+            self.typed(attr, None, env, fields)?;
+        } else {
             // What names no font is in the one the theme gives its body.
             let body = theme.typo("body").and_then(|style| style.family.as_deref());
             if body.is_some_and(|family| theme.has_font(family)) {
@@ -639,13 +738,28 @@ impl<'a> Lower<'a> {
             if role != Role::TextField {
                 put(fields, "size", number(theme.font_size));
             }
-            return Ok(());
-        };
-        let set = self.typo(prop(typo)?, env)?;
-        put(fields, "size", set.size);
-        put(fields, "weight", set.weight);
-        put(fields, "line", set.line);
-        put(fields, "tracking", set.tracking);
+        }
+        for state in states {
+            if let Some(attr) = state.attrs.iter().find(typo) {
+                self.typed(attr, Some(&state.cond), env, fields)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The fields a `typo` is.
+    fn typed(
+        &mut self,
+        attr: &'a Attr,
+        cond: Option<&str>,
+        env: &Bindings<'a>,
+        fields: &mut Vec<(&'static str, String)>,
+    ) -> Result<(), Failure> {
+        let set = self.typo(prop(attr)?, env)?;
+        put_while(fields, "size", set.size, cond);
+        put_while(fields, "weight", set.weight, cond);
+        put_while(fields, "line", set.line, cond);
+        put_while(fields, "tracking", set.tracking, cond);
         Ok(())
     }
 

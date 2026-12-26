@@ -2,6 +2,7 @@
 //! All names in generated Rust come from numeric slots, never user identifiers.
 
 mod action;
+mod area;
 mod callback;
 mod change;
 mod color;
@@ -257,6 +258,7 @@ impl Model {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct Lower<'a> {
     program: &'a ResolvedProgram,
     expressions: Expressions<'a>,
@@ -272,6 +274,8 @@ struct Lower<'a> {
     passive_depth: usize,
     has_effects: bool,
     has_nav: bool,
+    /// Whether an element is drawn by what the pointer or the keyboard is on.
+    touched: bool,
     navs: Vec<nav::NavContainer>,
     var_owners: HashMap<usize, (usize, usize)>,
     stores: HashMap<&'a str, (Value, Value)>,
@@ -401,6 +405,7 @@ fn lower_with_scopes<'a>(
         passive_depth: 0,
         has_effects,
         has_nav,
+        touched: false,
         navs: Vec::new(),
         var_owners: HashMap::new(),
         stores: HashMap::new(),
@@ -445,6 +450,13 @@ fn lower_with_scopes<'a>(
         lower.scopes[0].init_stmts.insert_str(0, &init);
         let ty = lower.expressions.rust_type(Kind::Window);
         lower.model.fields.push(("window".to_owned(), ty, local));
+    }
+    if lower.touched {
+        let local = "_if_touch".to_owned();
+        let init = format!("let {local} = Touch::default();\n");
+        lower.scopes[0].init_stmts.insert_str(0, &init);
+        let field = ("touch".to_owned(), "Touch".into(), local);
+        lower.model.fields.push(field);
     }
     lower.finalize();
     Ok(lower)
@@ -1223,12 +1235,12 @@ impl<'a> Lower<'a> {
         if self.has_effects || self.has_nav {
             let _ = writeln!(
                 self.model.sync_fns,
-                "_rows.sync(_next_token, _items_{id}, |item| {sync_key_tmp}, |_ri_{id}, _item_{id}, _tok| {{\nlet _idx_{id} = _ri_{id} as i64;"
+                "_rows.sync(_next_token, _items_{id}, |_at, item| {sync_key_tmp}, |_ri_{id}, _item_{id}, _tok| {{\nlet _idx_{id} = _ri_{id} as i64;"
             );
         } else {
             let _ = writeln!(
                 self.model.sync_fns,
-                "_rows.sync(_next_token, _items_{id}, |item| {sync_key_tmp}, |_ri_{id}, _item_{id}| {{\nlet _idx_{id} = _ri_{id} as i64;"
+                "_rows.sync(_next_token, _items_{id}, |_at, item| {sync_key_tmp}, |_ri_{id}, _item_{id}| {{\nlet _idx_{id} = _ri_{id} as i64;"
             );
         }
         if let ScopeKind::Row { sync_key, .. } = &mut self.scopes[id].kind {
@@ -1434,8 +1446,13 @@ impl<'a> Lower<'a> {
             } else {
                 return Err((param.span, "missing component argument"));
             };
-            self.expressions
-                .check_val_type(value, param.ty.as_ref(), param.optional)?;
+            // What may be missing and was let through is an item of a list, which
+            // is nothing past its end.
+            self.expressions.check_val_type(
+                value,
+                param.ty.as_ref(),
+                param.optional || value.optional,
+            )?;
             env.values.insert(&param.name, value);
             env.init_values.insert(&param.name, init_value);
         }
@@ -1984,11 +2001,11 @@ impl<'a> Lower<'a> {
                 var,
                 index,
                 iter,
-                key: Some(key_expr),
+                key,
                 body,
                 ..
             } => {
-                self.lower_for(var, index.as_ref(), iter, key_expr, body, env)?;
+                self.lower_for(var, index.as_ref(), iter, key.as_ref(), body, env)?;
             }
             Member::Lifecycle {
                 kind,
@@ -2253,11 +2270,16 @@ impl<'a> Lower<'a> {
     fn loop_key(
         &mut self,
         elem_kind: ElemKind,
-        key_expr: &'a Expr,
+        key_expr: Option<&'a Expr>,
         var: &Symbol,
         literal: Option<ListLiteral<'_>>,
         item_expr: &str,
+        at: &str,
     ) -> Result<(String, bool), Failure> {
+        // A row with no key of its own is the one in its place.
+        let Some(key_expr) = key_expr else {
+            return Ok((format!("Key::Int({at} as i64)"), true));
+        };
         let distinct = |path: &[&str], kind| {
             literal.map_or(Ok(false), |list| {
                 literal_keys_differ(list.items, path, kind).map(|differ| differ && list.fixed)
@@ -2317,7 +2339,7 @@ impl<'a> Lower<'a> {
         var: &'a Symbol,
         index: Option<&'a Symbol>,
         iter: &'a Expr,
-        key_expr: &'a Expr,
+        key_expr: Option<&'a Expr>,
         body: &'a [Member],
         env: &Bindings<'a>,
     ) -> Result<(), Failure> {
@@ -2345,7 +2367,7 @@ impl<'a> Lower<'a> {
             let item_name = format!("_pitem_{tmp}");
             let idx_name = format!("_pidx_{tmp}");
             let (visit_key, distinct) =
-                self.loop_key(elem_kind, key_expr, var, literal, &item_name)?;
+                self.loop_key(elem_kind, key_expr, var, literal, &item_name, &idx_name)?;
             let mut nested = env.child();
             let item_place = self
                 .expressions
@@ -2362,7 +2384,7 @@ impl<'a> Lower<'a> {
             let list = self.expressions.code_by_id(iter_code_id);
             let out = &mut self.scopes[parent].visit_body;
             if distinct {
-                let _ = if index.is_some() {
+                let _ = if index.is_some() || key_expr.is_none() {
                     writeln!(
                         out,
                         "for ({idx_name}, {item_name}) in ({list}).iter().enumerate() {{"
@@ -2408,9 +2430,16 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         let id = self.scopes.len();
-        let (sync_key, _) = self.loop_key(elem_kind, key_expr, var, literal, "item")?;
+        let (sync_key, _) = self.loop_key(elem_kind, key_expr, var, literal, "item", "_at")?;
         let item_name = format!("_item_{id}");
-        let (visit_key, _) = self.loop_key(elem_kind, key_expr, var, None, &item_name)?;
+        let (visit_key, _) = self.loop_key(
+            elem_kind,
+            key_expr,
+            var,
+            None,
+            &item_name,
+            &format!("ii_{id}"),
+        )?;
         let elem_ty = self.expressions.rust_type(elem_kind.to_kind());
         self.scopes.push(ScopeNode::new(
             Some(parent),
@@ -2472,10 +2501,10 @@ impl<'a> Lower<'a> {
     }
 
     fn container(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
-        if !el.content.is_empty() || el.action.is_some() || el.anchor_name.is_some() {
+        if !el.content.is_empty() || el.anchor_name.is_some() {
             return Err((
                 el.span,
-                "expected a layout container without content, action or anchor",
+                "expected a layout container without content or anchor",
             ));
         }
         let shape = match el.name.as_str() {
@@ -2485,10 +2514,13 @@ impl<'a> Lower<'a> {
             "ZStack" => "ZStack",
             _ => "Column",
         };
-        let props = self.props(el, layout::Role::Container(shape), env)?;
+        let parts = self.parts(el, env)?;
+        let role = layout::Role::Container(shape);
+        let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
         let _ = writeln!(
             self.scopes[self.cur_scope].visit_body,
-            "send(Node::Open {{ props: &{props} }});"
+            "{}send(Node::Open {{ props: &{props} }});",
+            parts.before
         );
         for child in &el.children {
             self.member(child, env)?;
@@ -3278,16 +3310,8 @@ impl<'a> Lower<'a> {
         } else {
             layout::Role::Button
         };
-        let mut disabled = None;
-        let mut rest = Vec::with_capacity(el.attrs.len());
-        for attr in &el.attrs {
-            if role == layout::Role::Button && attr.name.as_str() == "disabled" {
-                disabled = Some(self.compile_bool_prop(attr, env)?);
-            } else {
-                rest.push(attr);
-            }
-        }
-        let props = self.props_from(&rest, role, el, env)?;
+        let parts = self.parts(el, env)?;
+        let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
         let mut args = String::new();
         let mut count = 0usize;
         if let Expr::StrLit(items, _) = &arg.value {
@@ -3320,50 +3344,23 @@ impl<'a> Lower<'a> {
             count = 1;
         }
         let label = format!("format_args!({:?}, {args})", "{}".repeat(count));
-        let node = match (el.name.as_str(), &el.action) {
-            ("Text", None) => {
-                let row = self.rows_stack.last().map_or_else(
-                    || "None".into(),
-                    |row| format!("Some(({},{}))", row.label_site, row.key),
-                );
-                format!("Node::Text {{ label: {label}, row: {row}, props: &{props} }}")
-            }
-            ("Button", Some(action)) => {
-                let id = self.model.actions.len();
-                let mut body = self.handler(action, env)?;
-                let enabled = disabled.as_deref().map_or_else(
-                    || "true".to_owned(),
-                    |disabled| {
-                        body.insert_str(0, &format!("if {disabled} {{ return None; }}\n"));
-                        format!("!{disabled}")
-                    },
-                );
-                let (dynamic, code) = self.build_action_code(&body, env);
-                self.model.actions.push((dynamic, code));
-                let cur = self.cur_scope;
-                let action_id = if cur == 0 {
-                    format!("{id}")
-                } else {
-                    match self.scopes[cur].kind {
-                        ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * ACTION_COUNT"),
-                        ScopeKind::Branch | ScopeKind::NavCase { .. } => {
-                            format!("{id} + _s{cur}.token * ACTION_COUNT")
-                        }
-                        ScopeKind::Root => unreachable!(),
-                    }
-                };
-                format!(
-                    "Node::Button {{ label: {label}, action: {action_id}, enabled: {enabled}, props: &{props} }}"
-                )
-            }
-            _ => {
-                return Err((
-                    el.span,
-                    "expected a Button action outside a repeated row or a passive Text",
-                ));
-            }
+        let node = if role == layout::Role::Text {
+            let row = self.rows_stack.last().map_or_else(
+                || "None".into(),
+                |row| format!("Some(({},{}))", row.label_site, row.key),
+            );
+            format!("Node::Text {{ label: {label}, row: {row}, props: &{props} }}")
+        } else {
+            let Some(id) = &parts.id else {
+                return Err(error);
+            };
+            format!(
+                "Node::Button {{ label: {label}, action: {id}, enabled: {}, props: &{props} }}",
+                parts.enabled
+            )
         };
-        let _ = writeln!(self.scopes[self.cur_scope].visit_body, "send({node});");
+        let visit = &mut self.scopes[self.cur_scope].visit_body;
+        let _ = writeln!(visit, "{}send({node});", parts.before);
         self.site += 1;
         Ok(())
     }

@@ -229,7 +229,21 @@ impl<'a> Lower<'a> {
                 },
             ));
         }
-        let props = self.props_from(&layout_attrs, Role::Container("Box"), el, env)?;
+        let mut told = super::area::Told::default();
+        let mut rest = Vec::with_capacity(layout_attrs.len());
+        for attr in layout_attrs {
+            if !self.told(attr, env, &mut told)? {
+                rest.push(attr);
+            }
+        }
+        // A host is its tabs, and a stack is no more than the screen it shows.
+        let role = if is_stack {
+            ""
+        } else {
+            "role: Some(\"tab_list\"), "
+        };
+        let area = format!("{role}{}", told.fields());
+        let props = self.props_from(&rest, Role::Container("Box"), el, env)?;
 
         // Shared cell when driven by a writable `var`.
         let shared = if let Expr::Ident(var_name, _) = &arg.value
@@ -373,9 +387,23 @@ impl<'a> Lower<'a> {
             "byld_sync_nav_{nav_id}(&mut {parent_prefix}n_{nav_id}, &({target_code}), {call_args});"
         );
 
+        let visit = &mut self.scopes[parent].visit_body;
+        if !area.is_empty() {
+            let _ = writeln!(
+                visit,
+                "send(Node::Area(&Area {{ {area}..Area::DEFAULT }}));"
+            );
+        }
+        let tab = if is_stack {
+            String::new()
+        } else {
+            format!(
+                "send(Node::Area(&Area {{ role: Some(\"tab\"), apart: true, selected: true, label: Some(format_args!(\"{{}}\", _ne_{nav_id}.path)), ..Area::DEFAULT }}));\n"
+            )
+        };
         let _ = writeln!(
-            self.scopes[parent].visit_body,
-            "send(Node::Open {{ props: &{props} }});\nif let Some(_ne_{nav_id}) = {parent_prefix}n_{nav_id}.entries.get({parent_prefix}n_{nav_id}.current) {{\nsend(Node::Open {{ props: &Props {{ grow: 1.0, ..Props::DEFAULT }} }});\nmatch &_ne_{nav_id}.body {{"
+            visit,
+            "send(Node::Open {{ props: &{props} }});\nif let Some(_ne_{nav_id}) = {parent_prefix}n_{nav_id}.entries.get({parent_prefix}n_{nav_id}.current) {{\n{tab}send(Node::Open {{ props: &Props {{ grow: 1.0, ..Props::DEFAULT }} }});\nmatch &_ne_{nav_id}.body {{"
         );
         for (case_idx, case) in self.navs[nav_id].cases.iter().enumerate() {
             let sid = case.scope_id;

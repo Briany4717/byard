@@ -1,0 +1,528 @@
+//! The pointer and the keyboard over a view, by the interpreter's rules
+//! (RFC-0003 E3, E4 and E8).
+
+use std::ops::Range;
+
+use byard_core::access::{AccessId, ActivationKeys};
+use byard_core::controls::{DOUBLE_TAP_MS, LONG_PRESS_MS, TAP_MS, TAP_SLOP};
+use byard_core::edit::{FieldFont, Outcome};
+use byard_core::{InputEvent, PointerId};
+
+use super::area::{Event, Target, Touch};
+use super::paint::measure;
+use super::{Input, Runtime, View};
+
+pub(super) const CONTROL_ID_BASE: u32 = 1 << 30;
+pub(super) const BUTTON_ID_BASE: u32 = 1 << 31;
+
+impl Target {
+    /// What an assistive technology knows it by.
+    pub(super) fn access_id(self) -> Option<AccessId> {
+        let (at, base) = match self {
+            Self::Action(at) => (at, BUTTON_ID_BASE),
+            Self::Control(at) => (at, CONTROL_ID_BASE),
+        };
+        let at = u32::try_from(at).ok().filter(|&at| at < CONTROL_ID_BASE)?;
+        Some(AccessId(base | at))
+    }
+}
+
+/// What using an element does.
+pub(super) enum Use {
+    /// It runs its actions.
+    Actions,
+    TextField {
+        value: String,
+        font: FieldFont,
+        /// The space before its text.
+        pad: f32,
+    },
+    /// A switch or a checkbox.
+    Toggle,
+    Slider {
+        value: f64,
+        min: f64,
+        max: f64,
+        step: Option<f64>,
+    },
+}
+
+/// An element of the last frame that can be used.
+#[allow(clippy::struct_excessive_bools)]
+pub(super) struct Item {
+    pub target: Target,
+    pub kind: Use,
+    /// Where it is seen.
+    pub rect: [f32; 4],
+    /// Where a press counts as one on it, which is more for a small one.
+    pub area: [f32; 4],
+    pub enabled: bool,
+    /// Its place in the tree, to one past the last thing in it.
+    pub within: Range<usize>,
+    /// What it answers to, among the tree's.
+    pub on: Range<usize>,
+    /// Whether it can have the keyboard.
+    pub focusable: bool,
+    /// Whether it is drawn another way under the pointer or a press.
+    pub tracked: bool,
+    /// Whether the pointer goes through it.
+    pub through: bool,
+    /// The keys that press it.
+    pub keys: ActivationKeys,
+}
+
+/// A press that is held.
+pub(super) struct Press {
+    pub pointer: PointerId,
+    /// The element it began on, while there is one.
+    pub on: Option<Target>,
+    pos: (f32, f32),
+    time_ms: u64,
+    clock_ms: u64,
+    /// Whether it went far enough to be a drag.
+    far: bool,
+    /// Whether it was told of as a long one.
+    long: bool,
+}
+
+/// The tap before this one: when, and on what.
+pub(super) type LastTap = Option<(u64, Target)>;
+
+pub(super) fn holds([x, y, w, h]: [f32; 4], (px, py): (f32, f32)) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+/// Whether all of `inner` is in `outer`.
+fn encloses(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    let along =
+        |i: usize| outer[i] <= inner[i] && inner[i] + inner[i + 2] <= outer[i] + outer[i + 2];
+    along(0) && along(1)
+}
+
+impl<V: View> Runtime<V> {
+    /// The action `item` runs when `what` happens to it.
+    fn action(&self, item: &Item, what: Event) -> Option<usize> {
+        let on = self.scene.tree.handlers.get(item.on.start..item.on.end)?;
+        let last = on.iter().rev().find(|(event, _)| *event == what);
+        last.map(|&(_, action)| action)
+    }
+
+    fn answers(&self, item: &Item, what: Event) -> bool {
+        match item.kind {
+            Use::Actions => self.action(item, what).is_some(),
+            Use::Toggle => what == Event::Tap,
+            Use::TextField { .. } | Use::Slider { .. } => false,
+        }
+    }
+
+    /// The topmost of the items `keep` keeps whose area holds `at`. An area
+    /// that was grown past its element is only for the space around it, so it
+    /// does not take what is on another, unless that one holds it.
+    fn topmost(&self, at: (f32, f32), keep: impl Fn(&Item) -> bool) -> Option<usize> {
+        let mut under = self
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, item)| !item.through && holds(item.area, at) && keep(item));
+        let (top, item) = under.next()?;
+        if holds(item.rect, at) {
+            return Some(top);
+        }
+        let on = |other: &Item| holds(other.rect, at) && !encloses(other.rect, item.rect);
+        let other = under.find(|(_, other)| on(other));
+        Some(other.map_or(top, |(other, _)| other))
+    }
+
+    /// What the pointer is on at `at`: what answers to anything, or else what
+    /// is only drawn another way under it.
+    pub(super) fn hit(&self, at: (f32, f32)) -> Option<usize> {
+        let used = |item: &Item| !matches!(item.kind, Use::Actions) || !item.on.is_empty();
+        self.topmost(at, used).or_else(|| {
+            let shown = |item: &Item| item.tracked && !item.through && holds(item.area, at);
+            self.items.iter().rposition(shown)
+        })
+    }
+
+    fn focusable_at(&self, at: (f32, f32)) -> Option<usize> {
+        self.topmost(at, |item| item.focusable && item.enabled)
+    }
+
+    /// The element a press at `at` is the business of.
+    fn press_owner(&self, at: (f32, f32)) -> Option<usize> {
+        let presses = |item: &Item| {
+            let on = self.scene.tree.handlers.get(item.on.start..item.on.end);
+            !matches!(item.kind, Use::Actions)
+                || on.is_some_and(|on| on.iter().any(|(event, _)| event.is_press()))
+        };
+        self.topmost(at, presses).max(self.focusable_at(at))
+    }
+
+    pub(super) fn find(&self, target: Target) -> Option<usize> {
+        self.items.iter().position(|item| item.target == target)
+    }
+
+    fn place_of(&self, target: Option<Target>) -> Option<usize> {
+        let item = &self.items[self.find(target?)?];
+        Some(item.within.start)
+    }
+
+    pub(super) fn run(&mut self, action: usize) {
+        Self::report_overflow(self.view.activate(action));
+        self.dirty = true;
+        self.refresh_rows();
+    }
+
+    /// Does what `what` does to the item at `index`, if it takes input.
+    pub(super) fn happen(&mut self, index: usize, what: Event) {
+        let Some(item) = self.items.get(index).filter(|item| item.enabled) else {
+            return;
+        };
+        match (&item.kind, item.target) {
+            (Use::Toggle, Target::Control(control)) if what == Event::Tap => {
+                self.send_input(Input::Toggle { control });
+            }
+            _ => {
+                if let Some(action) = self.action(item, what) {
+                    self.run(action);
+                }
+            }
+        }
+    }
+
+    /// Does what `what` does to the topmost element that answers to it at
+    /// `at`. A press is one element's alone: one above it that takes presses
+    /// has it, even if this is nothing to that one. A long one is not, so it
+    /// reaches what is around the element that takes the tap.
+    fn happen_at(&mut self, at: (f32, f32), what: Event) {
+        let Some(index) = self.topmost(at, |item| self.answers(item, what)) else {
+            return;
+        };
+        if what != Event::LongPress
+            && self
+                .press_owner(at)
+                .is_some_and(|owner| self.items[owner].target != self.items[index].target)
+        {
+            return;
+        }
+        self.happen(index, what);
+    }
+
+    /// Tells the view which elements the pointer and the keyboard are on, and
+    /// draws it again if that shows.
+    pub(super) fn touched(&mut self) {
+        let touch = Touch {
+            hovered: self.hovered,
+            pressed: self.press.as_ref().and_then(|press| press.on).or(self.held),
+            focused: self.focus,
+            focus_visible: self.focus_visible,
+        };
+        if std::mem::replace(&mut self.touch, touch) != touch && self.view.touched(touch) {
+            self.dirty = true;
+            self.refresh_rows();
+        }
+    }
+
+    /// Gives the keyboard to `new`. `visible` says it shows that it has it: a
+    /// key brought it there, or it is a text field.
+    pub(super) fn give_focus(&mut self, new: Option<Target>, visible: bool) {
+        let visible = visible && new.is_some();
+        if self.focus == new {
+            self.focus_visible |= visible;
+            self.touched();
+            return;
+        }
+        let edge = |this: &Self, target: Option<Target>, what| {
+            let item = this.items.get(this.find(target?)?)?;
+            this.action(item, what).filter(|_| item.enabled)
+        };
+        let blur = edge(self, self.focus, Event::Blur);
+        let focus = edge(self, new, Event::Focus);
+        self.focus = new;
+        self.focus_visible = visible;
+        self.dirty = true;
+        for action in [blur, focus].into_iter().flatten() {
+            self.run(action);
+        }
+        self.drop_unfocused_preedit();
+        self.touched();
+    }
+
+    pub(super) fn cycle_focus(&mut self, reverse: bool) {
+        let stops: Vec<Target> = self
+            .items
+            .iter()
+            .filter(|item| item.focusable && item.enabled)
+            .map(|item| item.target)
+            .collect();
+        let count = stops.len();
+        if count == 0 {
+            return;
+        }
+        let now = stops.iter().position(|&stop| Some(stop) == self.focus);
+        let next = match now {
+            Some(at) if reverse => (at + count - 1) % count,
+            Some(at) => (at + 1) % count,
+            None if reverse => count - 1,
+            None => 0,
+        };
+        self.give_focus(Some(stops[next]), true);
+    }
+
+    pub(super) fn pointer_down(&mut self, event: &InputEvent) {
+        let on = self.hit(event.pos).map(|at| self.items[at].target);
+        self.press = Some(Press {
+            pointer: event.pointer,
+            on,
+            pos: event.pos,
+            time_ms: event.time_ms,
+            clock_ms: self.now_ms,
+            far: false,
+            long: false,
+        });
+        let owner = self.press_owner(event.pos);
+        if let Some(at) = owner.filter(|&at| self.items[at].enabled)
+            && let Target::Control(control) = self.items[at].target
+        {
+            match self.items[at].kind {
+                Use::Slider { .. } => {
+                    self.dragging_slider = Some((event.pointer, control));
+                    self.slider_at(control, event.pos.0);
+                }
+                Use::TextField { .. } => {
+                    self.dragging_field = Some((event.pointer, control));
+                    self.press_field(at, control, event);
+                }
+                Use::Toggle | Use::Actions => {}
+            }
+        }
+        // A press on nothing that takes the keyboard leaves it where it is.
+        if let Some(at) = self.focusable_at(event.pos) {
+            let item = &self.items[at];
+            let shows = matches!(item.kind, Use::TextField { .. });
+            self.give_focus(Some(item.target), shows);
+        }
+        self.touched();
+    }
+
+    fn press_field(&mut self, at: usize, control: usize, event: &InputEvent) {
+        let item = &self.items[at];
+        let (Use::TextField { value, font, pad }, Ok(elem)) = (&item.kind, u32::try_from(control))
+        else {
+            return;
+        };
+        let state = self.edit.state(elem);
+        state.multiline = false;
+        state.sync(value);
+        let x = event.pos.0 - (item.rect[0] + pad) + state.scroll;
+        let measurer = &mut self.scene.measurer;
+        let mut width = |text: &str| measure(measurer, font, text);
+        let out = state.press(value, font, x, event.mods.shift, &mut width);
+        self.dirty |= !matches!(out, Outcome::None);
+    }
+
+    fn drag_field(&mut self, control: usize, x: f32) {
+        let Some(at) = self.find(Target::Control(control)) else {
+            return;
+        };
+        let item = &self.items[at];
+        let (Use::TextField { value, font, pad }, Ok(elem)) = (&item.kind, u32::try_from(control))
+        else {
+            return;
+        };
+        let state = self.edit.state(elem);
+        state.sync(value);
+        let x = x - (item.rect[0] + pad) + state.scroll;
+        let measurer = &mut self.scene.measurer;
+        let mut width = |text: &str| measure(measurer, font, text);
+        let out = state.drag(value, font, x, None, &mut width);
+        self.dirty |= !matches!(out, Outcome::None);
+    }
+
+    pub(super) fn pointer_move(&mut self, event: &InputEvent) {
+        if let Some(press) = &mut self.press {
+            let (dx, dy) = (event.pos.0 - press.pos.0, event.pos.1 - press.pos.1);
+            press.far |= dx.hypot(dy) > TAP_SLOP;
+        } else {
+            self.hover(event.pos);
+        }
+        if let Some((pointer, control)) = self.dragging_slider {
+            if pointer == event.pointer {
+                self.slider_at(control, event.pos.0);
+            }
+        } else if let Some((pointer, control)) = self.dragging_field
+            && pointer == event.pointer
+        {
+            self.drag_field(control, event.pos.0);
+        }
+    }
+
+    /// Moves the pointer to `at`. An element is entered when the pointer comes
+    /// to it or to anything in it, and left when it leaves all of that: the
+    /// innermost is left first, and entered last.
+    fn hover(&mut self, at: (f32, f32)) {
+        let new = self.hit(at).map(|at| self.items[at].target);
+        let old = std::mem::replace(&mut self.hovered, new);
+        if old == new {
+            return;
+        }
+        let (from, to) = (self.place_of(old), self.place_of(new));
+        let crossed = |what: Event, now: Option<usize>, before: Option<usize>| {
+            let holds =
+                |item: &Item, at: Option<usize>| at.is_some_and(|at| item.within.contains(&at));
+            let mut out: Vec<(usize, usize)> = self
+                .items
+                .iter()
+                .filter(|item| item.enabled && holds(item, now) && !holds(item, before))
+                .filter_map(|item| Some((item.within.len(), self.action(item, what)?)))
+                .collect();
+            out.sort_by_key(|&(size, _)| size);
+            out
+        };
+        let left = crossed(Event::Leave, from, to);
+        let mut entered = crossed(Event::Enter, to, from);
+        entered.reverse();
+        for (_, action) in left.into_iter().chain(entered) {
+            self.run(action);
+        }
+        self.touched();
+    }
+
+    pub(super) fn pointer_up(&mut self, event: &InputEvent) {
+        if self
+            .dragging_slider
+            .is_some_and(|(p, _)| p == event.pointer)
+        {
+            self.dragging_slider = None;
+        }
+        if let Some((pointer, control)) = self.dragging_field
+            && pointer == event.pointer
+        {
+            self.dragging_field = None;
+            if let Ok(elem) = u32::try_from(control)
+                && let Some(state) = self.edit.get_mut(elem)
+            {
+                state.dragging = false;
+            }
+        }
+        let Some(press) = self.press.take_if(|press| press.pointer == event.pointer) else {
+            return;
+        };
+        let on = self.hit(event.pos).map(|at| self.items[at].target);
+        let (dx, dy) = (event.pos.0 - press.pos.0, event.pos.1 - press.pos.1);
+        let long = event.time_ms.saturating_sub(press.time_ms);
+        let before = self.last_tap.take();
+        if let Some(target) = on.filter(|_| on == press.on && dx.hypot(dy) < TAP_SLOP) {
+            if long < TAP_MS {
+                // The second of two is a double one only where something
+                // listens for that: elsewhere two quick taps count twice.
+                let double = before.is_some_and(|(ms, last)| {
+                    event.time_ms.saturating_sub(ms) < DOUBLE_TAP_MS && last == target
+                }) && self
+                    .topmost(event.pos, |item| self.answers(item, Event::DoubleTap))
+                    .is_some();
+                if double {
+                    self.happen_at(event.pos, Event::DoubleTap);
+                } else {
+                    self.happen_at(event.pos, Event::Tap);
+                    self.last_tap = Some((event.time_ms, target));
+                }
+            } else if !press.long && long >= LONG_PRESS_MS {
+                self.happen_at(event.pos, Event::LongPress);
+            }
+        }
+        self.touched();
+    }
+
+    /// The moment the press that is held becomes a long one, if anything there
+    /// waits for that.
+    pub(super) fn long_press_at(&self) -> Option<u64> {
+        let press = self.press.as_ref()?;
+        let waits = press.on.is_some() && !press.far && !press.long;
+        let heard = |item: &Item| self.answers(item, Event::LongPress);
+        (waits && self.topmost(press.pos, heard).is_some())
+            .then(|| press.clock_ms.saturating_add(LONG_PRESS_MS))
+    }
+
+    /// Tells of a press that has been held for long, while it still is.
+    pub(super) fn hold(&mut self) {
+        if self.long_press_at().is_none_or(|at| self.now_ms < at) {
+            return;
+        }
+        if let Some(press) = &mut self.press {
+            press.long = true;
+            let at = press.pos;
+            self.happen_at(at, Event::LongPress);
+        }
+    }
+
+    /// Presses what has the keyboard with `key`, once however long the key is
+    /// held. Says whether that is what the key does there.
+    pub(super) fn press_key(&mut self, key: &str) -> bool {
+        if !matches!(key, " " | "Space" | "Spacebar" | "Enter") {
+            return false;
+        }
+        let Some(at) = self.focus.and_then(|target| self.find(target)) else {
+            return false;
+        };
+        let item = &self.items[at];
+        if !item.keys.has(key) || !self.answers(item, Event::Tap) {
+            return false;
+        }
+        if self.held.is_none() {
+            self.held = Some(item.target);
+            self.happen(at, Event::Tap);
+            self.touched();
+        }
+        true
+    }
+
+    pub(super) fn release_key(&mut self, key: &str) {
+        if matches!(key, " " | "Space" | "Spacebar" | "Enter") && self.held.take().is_some() {
+            self.touched();
+        }
+    }
+
+    /// Forgets what is not on screen any more.
+    pub(super) fn forget_gone(&mut self) {
+        let gone = |target: Option<Target>, usable: bool| {
+            target.is_some_and(|target| {
+                let mut same = self.items.iter().filter(|item| item.target == target);
+                !same.any(|item| item.enabled || !usable)
+            })
+        };
+        let control = |held: Option<(PointerId, usize)>| held.map(|(_, id)| Target::Control(id));
+        let pressed = self.press.as_ref().and_then(|press| press.on);
+        let (focus, hovered, held) = (
+            gone(self.focus, true),
+            gone(self.hovered, false),
+            gone(self.held, true),
+        );
+        let (pressed, field, slider) = (
+            gone(pressed, false),
+            gone(control(self.dragging_field), true),
+            gone(control(self.dragging_slider), true),
+        );
+        if focus {
+            self.focus = None;
+            self.focus_visible = false;
+            self.drop_unfocused_preedit();
+            self.dirty = true;
+        }
+        if hovered {
+            self.hovered = None;
+        }
+        if held {
+            self.held = None;
+        }
+        if pressed && let Some(press) = &mut self.press {
+            press.on = None;
+        }
+        if field {
+            self.dragging_field = None;
+        }
+        if slider {
+            self.dragging_slider = None;
+        }
+    }
+}

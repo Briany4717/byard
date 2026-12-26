@@ -2,10 +2,12 @@
 //! test writes and builds, beside the compiled views, and is no module of the
 //! test itself.
 //!
-//! It takes each view through the script the interpreter was taken through,
-//! and prints after every step what the native model says of itself, in the
-//! words the interpreter's layout record uses. It decides nothing: the test
-//! holds the two texts to each other.
+//! It holds one view at a time and does what each line it is sent asks: draw,
+//! run an action, let the clock move. What a view draws goes back as the words
+//! `picture.rs` reads, and what it says of itself in the words the
+//! interpreter's layout record uses. It decides nothing: the test gives the
+//! elements to the window's own host, sends that the events a window would, and
+//! holds the two to each other.
 
 use std::fmt::{Arguments, Debug, Display, Write as _};
 use std::ops::Range;
@@ -33,6 +35,9 @@ pub trait Mounted {
     fn next_wake(&self) -> Option<u64>;
     /// Whether the picture is still on its way somewhere.
     fn animates(&self) -> bool;
+    /// Tells it what is hovered, pressed and focused, each a control or not and
+    /// its number, and whether the last one shows it.
+    fn touch(&mut self, on: [Option<(bool, usize)>; 3], shows: bool) -> bool;
     /// Tells it `[width, height]` and `[focused, dark, less motion]`.
     fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> Answer;
     fn state(&self) -> &[i64];
@@ -60,6 +65,20 @@ impl Said {
             let _ = write!(self.0, "{byte:02x}");
         }
         self
+    }
+
+    /// A word of the language, or none.
+    pub fn word(mut self, word: Option<&str>) -> Self {
+        let _ = write!(self.0, " {}", word.unwrap_or("-"));
+        self
+    }
+
+    /// [`text`](Self::text) that may be left unsaid.
+    pub fn words(self, text: Option<Arguments<'_>>) -> Self {
+        match text {
+            Some(text) => self.text(text),
+            None => self.word(None),
+        }
     }
 
     pub fn also(mut self, more: Self) -> Self {
@@ -103,8 +122,6 @@ impl Say for [f32; 4] {
 struct Control {
     kind: &'static str,
     id: usize,
-    /// What a field holds.
-    text: String,
 }
 
 /// What one visit of a view sent.
@@ -143,13 +160,17 @@ impl Screen {
         self.line(text);
     }
 
-    pub fn control(&mut self, kind: &'static str, id: usize, text: &str, line: Arguments<'_>) {
+    /// Keeps an element that a press on does something, which is recorded as
+    /// what it is and no more.
+    pub fn area(&mut self, tap: Option<usize>) {
+        if let Some(id) = tap {
+            self.controls.push(Control { kind: "tap", id });
+        }
+    }
+
+    pub fn control(&mut self, kind: &'static str, id: usize, line: Arguments<'_>) {
         self.line(line);
-        self.controls.push(Control {
-            kind,
-            id,
-            text: text.to_owned(),
-        });
+        self.controls.push(Control { kind, id });
     }
 
     /// A button is recorded as the box it is, with its label inside.
@@ -158,19 +179,19 @@ impl Screen {
         id: usize,
         label: impl Display,
         size: [impl Debug; 2],
-        text: [&dyn Debug; 2],
+        text: impl Debug,
     ) {
         let [w, h] = size;
-        self.control("tap", id, "", format_args!("Button w={w:?} h={h:?}"));
+        self.control("tap", id, format_args!("Button w={w:?} h={h:?}"));
         self.depth += 1;
         self.text(label, [&None::<f32>, &None::<f32>], text);
         self.depth -= 1;
     }
 
-    pub fn text(&mut self, label: impl Display, size: [&dyn Debug; 2], text: [&dyn Debug; 2]) {
-        let ([w, h], [size, color]) = (size, text);
+    pub fn text(&mut self, label: impl Display, extent: [&dyn Debug; 2], size: impl Debug) {
+        let [w, h] = extent;
         self.line(format_args!(
-            "Text {:?} w={w:?} h={h:?} size={size:?} color={color:?}",
+            "Text {:?} w={w:?} h={h:?} size={size:?}",
             label.to_string()
         ));
     }
@@ -187,7 +208,7 @@ macro_rules! mounted {
             }
 
             fn draw(&self, screen: &mut $crate::host::Screen) {
-                use $crate::$module::{Node, Props};
+                use $crate::$module::{Area, Event, Node, Props};
                 use $crate::host::Said;
                 // Taken apart with no `..`, so a property cannot be left out.
                 fn all(props: &Props) -> Said {
@@ -214,12 +235,32 @@ macro_rules! mounted {
                 }
                 let none = Said::default;
                 self.visit(|node| match node {
+                    Node::Area(area) => {
+                        let &Area {
+                            id, on, enabled, tracked, through, apart, role, hidden, label, description,
+                            value, checked, mixed, selected, expanded, disabled, live, range,
+                        } = area;
+                        let said = none().say(id).say(enabled).say(tracked).say(through);
+                        let said = said.say(apart).word(role);
+                        let said = said.say(hidden).words(label).words(description).words(value);
+                        let said = said.say(checked).say(mixed).say(selected).say(expanded);
+                        let mut said = said.say(disabled).word(live);
+                        for end in range {
+                            said = said.say(end);
+                        }
+                        for &(event, action) in on {
+                            said = said.case(event).say(action);
+                        }
+                        screen.sent("area", &said);
+                        let tap = on.iter().find(|(event, _)| *event == Event::Tap);
+                        screen.area(tap.map(|(_, action)| *action));
+                    }
                     Node::Open { props: p } => {
                         screen.sent("open", &all(p));
                         screen.open(format_args!(
-                            "{:?} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?} bg={:?} radii={:?}",
+                            "{:?} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?}",
                             p.shape, p.row, p.width, p.height, p.gap, p.padding, p.margin,
-                            p.align, p.justify, p.grow, p.basis, p.bg, p.radius
+                            p.align, p.justify, p.grow, p.basis
                         ));
                     }
                     Node::Close => {
@@ -234,42 +275,42 @@ macro_rules! mounted {
                     }
                     Node::Text { label, props: p, .. } => {
                         screen.sent("text", &none().text(label).also(all(p)));
-                        screen.text(label, [&p.width, &p.height], [&p.size, &p.color]);
+                        screen.text(label, [&p.width, &p.height], &p.size);
                     }
                     Node::Button { label, action, enabled, props: p } => {
                         screen.sent("button", &none().text(label).say(action).say(enabled).also(all(p)));
-                        screen.button(action, label, [p.width, p.height], [&p.size, &p.color]);
+                        screen.button(action, label, [p.width, p.height], &p.size);
                     }
                     Node::TextField { value, placeholder, enabled, control, props: p } => {
                         let said = none().text(value).text(placeholder).say(enabled).say(control);
                         screen.sent("field", &said.also(all(p)));
-                        screen.control("text", control, value, format_args!(
-                            "TextField {value:?} placeholder={:?} enabled={enabled} w={:?} h={:?} size={:?} color={:?}",
-                            placeholder.to_string(), p.width, p.height, p.size, p.color
+                        screen.control("text", control, format_args!(
+                            "TextField {value:?} placeholder={:?} enabled={enabled} w={:?} h={:?} size={:?}",
+                            placeholder.to_string(), p.width, p.height, p.size
                         ));
                     }
                     Node::Toggle { checked, enabled, control, props: p } => {
                         screen.sent("toggle", &none().say(checked).say(enabled).say(control).also(all(p)));
-                        screen.control("toggle", control, "", format_args!(
-                            "Toggle on={checked} enabled={enabled} w={:?} h={:?} bg={:?}",
-                            p.width, p.height, p.bg
+                        screen.control("toggle", control, format_args!(
+                            "Toggle on={checked} enabled={enabled} w={:?} h={:?}",
+                            p.width, p.height
                         ));
                     }
                     Node::Checkbox { checked, interactive, indeterminate, enabled, control, props: p } => {
                         let on = interactive.then_some(checked);
                         let said = none().say(on).say(indeterminate).say(enabled).say(control);
                         screen.sent("checkbox", &said.also(all(p)));
-                        screen.control("toggle", control, "", format_args!(
-                            "Checkbox on={checked} mixed={indeterminate} enabled={enabled} w={:?} h={:?} bg={:?} color={:?}",
-                            p.width, p.height, p.bg, p.color
+                        screen.control("toggle", control, format_args!(
+                            "Checkbox on={checked} mixed={indeterminate} enabled={enabled} w={:?} h={:?}",
+                            p.width, p.height
                         ));
                     }
                     Node::Slider { value, min, max, step, enabled, control, props: p } => {
                         let said = none().say(value).say(min).say(max).say(step);
                         screen.sent("slider", &said.say(enabled).say(control).also(all(p)));
-                        screen.control("slide", control, "", format_args!(
-                            "Slider {value:?} min={min:?} max={max:?} step={step:?} enabled={enabled} w={:?} h={:?} bg={:?}",
-                            p.width, p.height, p.bg
+                        screen.control("slide", control, format_args!(
+                            "Slider {value:?} min={min:?} max={max:?} step={step:?} enabled={enabled} w={:?} h={:?}",
+                            p.width, p.height
                         ));
                     }
                 });
@@ -300,6 +341,17 @@ macro_rules! mounted {
                 Self::animates(self)
             }
 
+            fn touch(&mut self, on: [Option<(bool, usize)>; 3], shows: bool) -> bool {
+                use $crate::$module::{Target, Touch};
+                let [hovered, pressed, focused] = on.map(|on| {
+                    on.map(|(control, id)| {
+                        if control { Target::Control(id) } else { Target::Action(id) }
+                    })
+                });
+                let touch = Touch { hovered, pressed, focused, focus_visible: shows };
+                Self::touch(self, touch)
+            }
+
             fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> $crate::host::Answer {
                 let ([width, height], [focused, system_dark, reduced_motion]) = (size, is);
                 let window = $crate::$module::Window {
@@ -328,156 +380,186 @@ pub struct Entry {
     pub mount: fn(&str) -> Result<Box<dyn Mounted>, String>,
 }
 
-/// Uses every control that has left the screen, and says which one answered.
-/// Whatever is no longer shown is no longer there to be used.
-fn retired(view: &mut dyn Mounted, seen: &mut Vec<(&'static str, usize)>, screen: &Screen) {
-    for control in &screen.controls {
-        if !seen.contains(&(control.kind, control.id)) {
-            seen.push((control.kind, control.id));
+/// The view that is open, and what it last drew.
+struct Open {
+    view: Box<dyn Mounted>,
+    screen: Screen,
+    /// Every control that was on screen.
+    seen: Vec<(&'static str, usize)>,
+}
+
+impl Open {
+    /// Uses every control that has left the screen, and says which one
+    /// answered. Whatever is no longer shown is no longer there to be used.
+    fn retired(&mut self, out: &mut String) {
+        for control in &self.screen.controls {
+            if !self.seen.contains(&(control.kind, control.id)) {
+                self.seen.push((control.kind, control.id));
+            }
+        }
+        for &(kind, id) in &self.seen {
+            let mut here = self.screen.controls.iter();
+            if here.any(|c| (c.kind, c.id) == (kind, id)) {
+                continue;
+            }
+            let act = match kind {
+                "tap" => Act::Tap(id),
+                "text" => Act::Text(id, "gone"),
+                "toggle" => Act::Toggle(id),
+                _ => Act::Slide(id, 0.5),
+            };
+            if self.view.act(act).is_some() {
+                let _ = writeln!(
+                    out,
+                    "@fault a {kind} control answered after it left the screen"
+                );
+            }
         }
     }
-    for &(kind, id) in &*seen {
-        if screen.controls.iter().any(|c| (c.kind, c.id) == (kind, id)) {
-            continue;
+
+    /// What the view says of itself, with every line the interpreter has one
+    /// for.
+    fn report(&mut self) -> String {
+        let mut out = String::new();
+        self.retired(&mut out);
+        if self.screen.depth != 0 {
+            let _ = writeln!(out, "@fault {} containers were never closed", self.screen.depth);
         }
-        let act = match kind {
-            "tap" => Act::Tap(id),
-            "text" => Act::Text(id, "gone"),
-            "toggle" => Act::Toggle(id),
-            _ => Act::Slide(id, 0.5),
-        };
-        if view.act(act).is_some() {
-            println!("@fault a {kind} control answered after it left the screen");
+        if let Some(ms) = self.view.next_wake() {
+            let _ = writeln!(out, "@wake {ms}");
         }
+        out.push_str("@state");
+        for value in self.view.state() {
+            let _ = write!(out, " {value}");
+        }
+        out.push('\n');
+        out.push_str(&self.screen.lines);
+        out
+    }
+
+    fn draw(&mut self) -> String {
+        let mut screen = Screen::default();
+        self.view.draw(&mut screen);
+        let last = std::mem::replace(&mut self.screen, screen);
+        // What did not move is not written again.
+        if last.picture == self.screen.picture {
+            return "@still".to_owned();
+        }
+        String::from(self.screen.picture.as_str())
     }
 }
 
-/// Runs one line of a script against what is on screen.
-fn step(view: &mut dyn Mounted, screen: &Screen, line: &str) -> Result<Answer, String> {
-    let mut words = line.splitn(3, ' ');
-    let (verb, at) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-    let rest = words.next().unwrap_or("");
-    if verb == "wait" {
-        let now = at.parse().map_err(|e| format!("{line}: {e}"))?;
-        return Ok(view.advance(now));
+fn answered(answer: Answer) -> String {
+    match answer {
+        None => "none".to_owned(),
+        Some((changed, None)) => changed.to_string(),
+        Some((changed, Some(at))) => format!("{changed} {} {}", at.start, at.end),
     }
-    if verb == "window" {
-        let mut said = [0.0; 5];
-        for (value, word) in said.iter_mut().zip(line.split(' ').skip(1)) {
-            *value = word.parse().map_err(|e| format!("{line}: {e}"))?;
-        }
-        let [width, height, is @ ..] = said;
-        return Ok(view.window([width, height], is.map(|is| is > 0.0)));
-    }
-    let at: usize = at.parse().map_err(|e| format!("{line}: {e}"))?;
-    let control = screen
-        .controls
-        .get(at)
-        .ok_or_else(|| format!("there is no control {at}"))?;
-    let id = control.id;
-    let act = match (verb, control.kind) {
-        ("tap", "tap") => Act::Tap(id),
-        ("append", "text") => {
-            let typed = format!("{}{rest}", control.text);
-            return Ok(view.act(Act::Text(id, &typed)));
-        }
-        ("clear", "text") => Act::Text(id, ""),
-        ("submit", "text") => Act::Submit(id),
-        ("toggle", "toggle") => Act::Toggle(id),
-        ("slide", "slide") => Act::Slide(id, rest.parse().map_err(|e| format!("{line}: {e}"))?),
-        (_, kind) => return Err(format!("control {at} takes a {kind}")),
-    };
-    Ok(view.act(act))
 }
 
-fn report(view: &dyn Mounted, last: Option<&Screen>) -> Screen {
-    let mut screen = Screen::default();
-    view.draw(&mut screen);
-    if screen.depth != 0 {
-        println!("@fault {} containers were never closed", screen.depth);
-    }
-    match view.next_wake() {
-        Some(ms) => println!("@wake {ms}"),
-        None => println!("@wake never"),
-    }
-    let state: Vec<String> = view.state().iter().map(i64::to_string).collect();
-    println!("@state {}", state.join(" "));
-    print!("{}", screen.lines);
-    // What did not move is not written again.
-    println!("@look{}", view.look().0);
-    if last.is_some_and(|last| last.picture == screen.picture) {
-        println!("@still");
-    } else {
-        println!("@picture {}", screen.picture.lines().count());
-        print!("{}", screen.picture);
-    }
-    screen
+fn number<T: std::str::FromStr>(word: Option<&str>) -> Result<T, String> {
+    word.and_then(|word| word.parse().ok())
+        .ok_or_else(|| "a number is missing".to_owned())
 }
 
-fn play(entry: &Entry, clock: &str, script: &[&str]) -> Result<(), String> {
-    let mut view = (entry.mount)(clock)?;
-    view.window([800.0, 8000.0], [true, false, false]);
-    println!("@step mount");
-    let mut screen = report(&*view, None);
-    let mut seen = Vec::new();
-    for line in script {
-        println!("@step {line}");
-        retired(&mut *view, &mut seen, &screen);
-        let moving = view.animates();
-        let answer = step(&mut *view, &screen, line)?;
-        let changed = moving || matches!(answer, Some((true, _)));
-        match answer {
-            None => println!("@update none"),
-            Some((changed, None)) => println!("@update {changed}"),
-            Some((changed, Some(at))) => println!("@update {changed} {} {}", at.start, at.end),
-        }
-        let next = report(&*view, Some(&screen));
-        if !changed && next.lines != screen.lines {
-            println!("@fault the screen moved and the update says nothing changed");
-        }
-        screen = next;
+/// Opens the view a line names: `open name edition clock`.
+fn open(entries: &[Entry], mut words: std::str::Split<'_, char>) -> Result<Open, String> {
+    let name = words.next().unwrap_or("");
+    let entry = entries.iter().find(|entry| entry.name == name);
+    let entry = entry.ok_or("this program was built without the view")?;
+    if Some(entry.edition) != words.next() || entry.schema != crate::SCHEMA {
+        return Err(format!("schema {} edition {}", entry.schema, entry.edition));
     }
-    Ok(())
+    Ok(Open {
+        view: (entry.mount)(words.next().unwrap_or(""))?,
+        screen: Screen::default(),
+        seen: Vec::new(),
+    })
 }
 
-/// Plays every script of the file named on the command line. Each starts with
-/// a line `= name edition clock`, and has a step on each line after it.
+/// Does what `line` asks.
+fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<String, String> {
+    let mut words = line.split(' ');
+    let verb = words.next().unwrap_or("");
+    if verb == "open" {
+        *open_view = Some(open(entries, words)?);
+        return Ok(String::new());
+    }
+    let open = open_view.as_mut().ok_or("no view is open")?;
+    let view = &mut open.view;
+    Ok(match verb {
+        "draw" => open.draw(),
+        "report" => open.report(),
+        "look" => view.look().0,
+        "animates" => view.animates().to_string(),
+        "touch" => {
+            let on = [(); 3].map(|()| {
+                let word = words.next()?;
+                let id = word.get(1..)?.parse().ok()?;
+                Some((word.starts_with('c'), id))
+            });
+            view.touch(on, words.next() == Some("true")).to_string()
+        }
+        "wake" => view.next_wake().map_or_else(String::new, |ms| ms.to_string()),
+        "advance" => answered(view.advance(number(words.next())?)),
+        "window" => {
+            let size = [number(words.next())?, number(words.next())?];
+            let mut is = || words.next() == Some("true");
+            answered(view.window(size, [is(), is(), is()]))
+        }
+        _ => {
+            let id = number(words.next())?;
+            let text;
+            let act = match verb {
+                "tap" => Act::Tap(id),
+                "submit" => Act::Submit(id),
+                "toggle" => Act::Toggle(id),
+                "slide" => Act::Slide(id, number(words.next())?),
+                "text" => {
+                    // By its bytes, as what a view draws goes back.
+                    let mut bytes = Vec::new();
+                    let word = words.next().unwrap_or("x");
+                    for at in (1..word.len()).step_by(2) {
+                        let byte = u8::from_str_radix(&word[at..at + 2], 16);
+                        bytes.push(byte.map_err(|e| e.to_string())?);
+                    }
+                    text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+                    Act::Text(id, &text)
+                }
+                _ => return Err(format!("{verb} is nothing a view does")),
+            };
+            answered(view.act(act))
+        }
+    })
+}
+
+/// Answers each line read with a line that says how many follow, and those.
 pub fn run(entries: &[Entry]) {
-    let scripts = std::env::args()
-        .nth(1)
-        .and_then(|path| std::fs::read_to_string(path).ok());
-    let Some(scripts) = scripts else {
-        eprintln!("expected the file of scripts");
-        std::process::exit(2);
-    };
-    let mut lines = scripts.lines().peekable();
-    while let Some(head) = lines.next() {
-        let mut words = head.trim_start_matches("= ").split(' ');
-        let (name, edition) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        let clock = words.next().unwrap_or("");
-        let mut script = Vec::new();
-        while let Some(line) = lines.next_if(|line| !line.starts_with("= ")) {
-            script.push(line);
-        }
-        println!("@entry {name}");
-        let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
-            println!("@fault this program was built without the view");
-            continue;
+    use std::io::Write as _;
+    let mut view = None;
+    for line in std::io::stdin().lines() {
+        let Ok(line) = line else {
+            return;
         };
-        if entry.edition != edition || entry.schema != crate::SCHEMA {
-            println!("@fault schema {} edition {}", entry.schema, entry.edition);
-        }
-        let played = std::panic::catch_unwind(|| play(entry, clock, &script));
-        match played {
-            Ok(Ok(())) => {}
-            Ok(Err(why)) => println!("@fault {why}"),
+        let does = std::panic::AssertUnwindSafe(|| asked(entries, &mut view, &line));
+        let said = match std::panic::catch_unwind(does) {
+            Ok(Ok(said)) => said,
+            Ok(Err(why)) => format!("@fault {why}"),
             Err(panic) => {
                 let why = panic
                     .downcast_ref::<String>()
                     .map(String::as_str)
                     .or_else(|| panic.downcast_ref::<&str>().copied());
-                println!("@fault panicked: {}", why.unwrap_or("with no message"));
+                format!("@fault panicked: {}", why.unwrap_or("with no message"))
             }
+        };
+        let said = said.trim_end_matches('\n');
+        let mut out = std::io::stdout().lock();
+        let sent = writeln!(out, "{}", said.lines().count())
+            .and_then(|()| said.lines().try_for_each(|line| writeln!(out, "{line}")))
+            .and_then(|()| out.flush());
+        if sent.is_err() {
+            return;
         }
     }
 }

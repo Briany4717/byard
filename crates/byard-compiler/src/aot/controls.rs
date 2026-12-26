@@ -90,7 +90,11 @@ impl<'a> Lower<'a> {
         Ok(format!("({})", self.expressions.code(val)))
     }
 
-    fn compile_f64_prop(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn compile_f64_prop(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
         let expr = prop(attr)?;
         let val =
             self.expressions
@@ -104,7 +108,7 @@ impl<'a> Lower<'a> {
         Ok(format!("({})", self.expressions.code(val)))
     }
 
-    fn compile_placeholder(
+    pub(super) fn compile_placeholder(
         &mut self,
         attr: &'a Attr,
         env: &Bindings<'a>,

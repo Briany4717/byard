@@ -4,14 +4,16 @@
 
 use crate::WinitHost;
 use crate::clipboard::SystemClipboard;
+use byard_core::access::walk::Walk;
 use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
-use byard_core::edit::{EditStore, FieldFont, Keymap, Outcome, access_runs};
+use byard_core::edit::{EditStore, Keymap, Outcome, access_runs};
 use byard_core::frame::{PaintDigest, RenderFrame, TargetId, TextInputState};
 use byard_core::{
     ByardError, Clipboard, Engine, EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers,
     LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState, SurfaceId,
     WindowSize,
 };
+mod area;
 mod controllers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
@@ -19,11 +21,14 @@ mod look;
 mod paint;
 mod scene;
 mod style;
+mod touch;
+pub use area::{Area, Event, Target, Touch};
 pub use look::Look;
-use paint::{Painter, measure};
+use paint::Painter;
 pub use scene::Column;
 use scene::Scene;
 pub use style::{Align, Flow, Justify, Lettering, StackAlign, Style, TextAlign};
+use touch::{Item, LastTap, Press, Use};
 
 /// Typed input delivered to a compiled control.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,6 +135,11 @@ pub trait View: Send + 'static {
     fn window(&mut self, _window: Window) -> Option<Update> {
         None
     }
+    /// Keep which elements the pointer and the keyboard are on, and say whether
+    /// the view is drawn by it.
+    fn touched(&mut self, _touch: Touch) -> bool {
+        false
+    }
     /// Keep a controlled thumb under the pointer while its owner replies.
     fn pressed_slider(&mut self, _control: Option<usize>) {}
     /// Apply a button action, returning the original source span on overflow.
@@ -155,105 +165,9 @@ pub trait View: Send + 'static {
 /// A view without timers waits for input or a platform signal.
 const NO_TIMER: std::time::Duration = std::time::Duration::MAX;
 
-const CONTROL_ID_BASE: u32 = 1 << 30;
-const BUTTON_ID_BASE: u32 = 1 << 31;
-
-fn button_access_id(action: usize) -> Option<AccessId> {
-    let action = u32::try_from(action).ok()?;
-    (action < BUTTON_ID_BASE).then_some(AccessId(BUTTON_ID_BASE | action))
-}
-
-fn control_access_id(control: usize) -> Option<AccessId> {
-    let control = u32::try_from(control).ok()?;
-    (control < CONTROL_ID_BASE).then_some(AccessId(CONTROL_ID_BASE | control))
-}
-
 fn slider_key_step(min: f64, max: f64, step: Option<f64>) -> f64 {
     step.filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or((max - min) / 10.0)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FocusTarget {
-    Button(usize),
-    Control(usize),
-}
-
-impl FocusTarget {
-    fn access_id(self) -> Option<AccessId> {
-        match self {
-            Self::Button(action) => button_access_id(action),
-            Self::Control(control) => control_access_id(control),
-        }
-    }
-}
-
-enum FocusKind {
-    Button {
-        action: usize,
-    },
-    TextField {
-        control: usize,
-        value: String,
-        font: FieldFont,
-        /// The space before its text.
-        pad: f32,
-    },
-    Toggle {
-        control: usize,
-    },
-    Checkbox {
-        control: usize,
-    },
-    Slider {
-        control: usize,
-        value: f64,
-        min: f64,
-        max: f64,
-        step: Option<f64>,
-    },
-}
-
-impl FocusKind {
-    fn target(&self) -> FocusTarget {
-        match self {
-            Self::Button { action } => FocusTarget::Button(*action),
-            Self::TextField { control, .. }
-            | Self::Toggle { control }
-            | Self::Checkbox { control }
-            | Self::Slider { control, .. } => FocusTarget::Control(*control),
-        }
-    }
-}
-
-struct FocusItem {
-    /// Where it is seen.
-    rect: [f32; 4],
-    /// Where a press counts as one on it, which is more for a small one.
-    area: [f32; 4],
-    enabled: bool,
-    kind: FocusKind,
-}
-
-fn holds([x, y, w, h]: [f32; 4], (px, py): (f32, f32)) -> bool {
-    px >= x && px < x + w && py >= y && py < y + h
-}
-
-/// Whether all of `inner` is in `outer`.
-fn encloses(outer: [f32; 4], inner: [f32; 4]) -> bool {
-    let along =
-        |i: usize| outer[i] <= inner[i] && inner[i] + inner[i + 2] <= outer[i] + outer[i + 2];
-    along(0) && along(1)
-}
-
-impl FocusItem {
-    fn target(&self) -> FocusTarget {
-        self.kind.target()
-    }
-
-    fn access_id(&self) -> Option<AccessId> {
-        self.target().access_id()
-    }
 }
 
 struct Composition {
@@ -272,18 +186,30 @@ pub struct Runtime<V> {
     scene: Scene,
     /// What the last frame painted, to tell what the next one changes.
     paint: PaintDigest,
-    items: Vec<FocusItem>,
+    items: Vec<Item>,
+    /// What a reader is told as the view is painted.
+    walk: Walk,
     edit: EditStore,
     clipboard: Box<dyn Clipboard>,
     composition: Option<Composition>,
-    pressed: Option<(PointerId, FocusTarget)>,
+    press: Option<Press>,
+    /// What a key that is held is pressing.
+    held: Option<Target>,
+    last_tap: LastTap,
+    hovered: Option<Target>,
+    /// What the view was last told of these.
+    touch: Touch,
     dragging_field: Option<(PointerId, usize)>,
     dragging_slider: Option<(PointerId, usize)>,
-    focus: Option<FocusTarget>,
+    focus: Option<Target>,
+    /// Whether what has the keyboard shows it.
+    focus_visible: bool,
     dirty: bool,
     seq: u64,
     epoch: std::time::Instant,
     now_ms: u64,
+    /// Whether the clock only moves when it is told to.
+    told_time: bool,
 }
 
 impl<V: View> Runtime<V> {
@@ -310,31 +236,62 @@ impl<V: View> Runtime<V> {
             scene: Scene::default(),
             paint: PaintDigest::default(),
             items: Vec::new(),
+            walk: Walk::default(),
             edit: EditStore::default(),
             clipboard: Box::new(MemoryClipboard::new()),
             composition: None,
-            pressed: None,
+            press: None,
+            held: None,
+            last_tap: None,
+            hovered: None,
+            touch: Touch::default(),
             dragging_field: None,
             dragging_slider: None,
             focus: None,
+            focus_visible: false,
             dirty: true,
             seq: 0,
             epoch: std::time::Instant::now(),
             now_ms: 0,
+            told_time: false,
         }
     }
 
-    fn elapsed_ms(&mut self, now: std::time::Instant) -> u64 {
+    /// Moves the view's clock to `ms` after it was made, and fires the timers
+    /// due by then. From the first call on the clock moves no other way, so a
+    /// test says what time it is.
+    pub fn set_now_ms(&mut self, ms: u64) -> bool {
+        self.told_time = true;
+        self.now_ms = self.now_ms.max(ms);
+        self.advance_view()
+    }
+
+    /// Fires what is due by now, and says whether anything changed.
+    fn advance_view(&mut self) -> bool {
+        self.hold();
+        let update = self.view.advance(self.now_ms);
+        self.dispatch();
+        let Some(update) = update else {
+            return false;
+        };
+        Self::report_overflow(update.overflow);
+        self.dirty |= update.changed;
+        update.changed
+    }
+
+    fn read_clock(&mut self, now: std::time::Instant) {
+        if self.told_time {
+            return;
+        }
         let ms = u64::try_from(now.saturating_duration_since(self.epoch).as_millis())
             .unwrap_or(u64::MAX);
         self.now_ms = self.now_ms.max(ms);
-        self.now_ms
     }
 
     fn deadline(&self) -> Option<std::time::Instant> {
-        self.view
-            .next_wake()
-            .map(|ms| self.epoch + std::time::Duration::from_millis(ms))
+        let wakes = [self.view.next_wake(), self.long_press_at()];
+        let next = wakes.into_iter().flatten().min();
+        next.map(|ms| self.epoch + std::time::Duration::from_millis(ms))
     }
 
     #[cfg(test)]
@@ -353,44 +310,6 @@ impl<V: View> Runtime<V> {
         self.clipboard = clipboard;
     }
 
-    /// What a press at `at` is on: the last one drawn whose area holds it. An
-    /// area that was grown past its element is only for the space around it,
-    /// so it does not take what is on another, unless that one holds it
-    /// (RFC-0003 E8).
-    fn hit(&self, at: (f32, f32)) -> Option<usize> {
-        let mut under = self
-            .items
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, item)| item.enabled && holds(item.area, at));
-        let (top, item) = under.next()?;
-        if holds(item.rect, at) {
-            return Some(top);
-        }
-        let on = |other: &FocusItem| holds(other.rect, at) && !encloses(other.rect, item.rect);
-        let other = under.find(|(_, other)| on(other));
-        Some(other.map_or(top, |(other, _)| other))
-    }
-
-    fn find_target(&self, target: FocusTarget) -> Option<usize> {
-        self.items.iter().position(|item| item.target() == target)
-    }
-
-    fn focus_item(&mut self, index: usize) {
-        let Some(item) = self.items.get(index) else {
-            return;
-        };
-        if !item.enabled {
-            return;
-        }
-        let target = item.target();
-        if self.focus != Some(target) {
-            self.focus = Some(target);
-            self.dirty = true;
-        }
-    }
-
     fn report_overflow(span: Option<std::ops::Range<u32>>) {
         if let Some(span) = span {
             eprintln!(
@@ -398,19 +317,6 @@ impl<V: View> Runtime<V> {
                 span.start, span.end
             );
         }
-    }
-
-    fn activate_button(&mut self, id: usize) {
-        if !self
-            .items
-            .iter()
-            .any(|item| item.target() == FocusTarget::Button(id))
-        {
-            return;
-        }
-        Self::report_overflow(self.view.activate(id));
-        self.dirty = true;
-        self.refresh_rows();
     }
 
     fn send_input(&mut self, event: Input<'_>) {
@@ -442,6 +348,8 @@ impl<V: View> Runtime<V> {
             edit: &mut self.edit,
             composition: self.composition.as_ref(),
             focus: self.focus,
+            caret: self.window.focused,
+            walk: &mut self.walk,
             labels: 0,
             seq: self.seq,
         }
@@ -451,69 +359,18 @@ impl<V: View> Runtime<V> {
 
     fn refresh_rows(&mut self) {
         self.visit(None);
-        if self
-            .focus
-            .is_some_and(|t| !self.items.iter().any(|i| i.enabled && i.target() == t))
-        {
-            self.focus = None;
-            self.drop_unfocused_preedit();
-            self.dirty = true;
-        }
-        if self
-            .pressed
-            .is_some_and(|(_, t)| !self.items.iter().any(|i| i.enabled && i.target() == t))
-        {
-            self.pressed = None;
-        }
-        if self.dragging_field.is_some_and(|(_, id)| {
-            !self
-                .items
-                .iter()
-                .any(|i| i.enabled && i.target() == FocusTarget::Control(id))
-        }) {
-            self.dragging_field = None;
-        }
-        if self.dragging_slider.is_some_and(|(_, id)| {
-            !self
-                .items
-                .iter()
-                .any(|i| i.enabled && i.target() == FocusTarget::Control(id))
-        }) {
-            self.dragging_slider = None;
-        }
-    }
-
-    fn cycle_focus(&mut self, reverse: bool) {
-        let focusable: Vec<usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| item.enabled.then_some(i))
-            .collect();
-        if focusable.is_empty() {
-            return;
-        }
-        let current = self
-            .focus
-            .and_then(|t| focusable.iter().position(|&i| self.items[i].target() == t));
-        let n = focusable.len();
-        let next = if reverse {
-            (current.unwrap_or(0) + n - 1) % n
-        } else {
-            current.map_or(0, |i| (i + 1) % n)
-        };
-        self.focus_item(focusable[next]);
+        self.forget_gone();
     }
 
     fn composing(&self) -> bool {
-        self.composition.as_ref().is_some_and(|c| {
-            !c.text.is_empty() && self.focus == Some(FocusTarget::Control(c.owner))
-        })
+        self.composition
+            .as_ref()
+            .is_some_and(|c| !c.text.is_empty() && self.focus == Some(Target::Control(c.owner)))
     }
 
     fn drop_unfocused_preedit(&mut self) {
         if let Some(comp) = self.composition.as_mut()
-            && self.focus != Some(FocusTarget::Control(comp.owner))
+            && self.focus != Some(Target::Control(comp.owner))
             && !comp.text.is_empty()
         {
             comp.text.clear();
@@ -523,10 +380,10 @@ impl<V: View> Runtime<V> {
     }
 
     fn slider_at(&mut self, control: usize, x: f32) {
-        let Some(item) = self.find_target(FocusTarget::Control(control)) else {
+        let Some(item) = self.find(Target::Control(control)) else {
             return;
         };
-        let FocusKind::Slider { min, max, .. } = self.items[item].kind else {
+        let Use::Slider { min, max, .. } = self.items[item].kind else {
             return;
         };
         let [left, _, width, _] = self.items[item].rect;
@@ -542,7 +399,7 @@ impl<V: View> Runtime<V> {
     }
 
     fn field_insert(&mut self, control: usize, text: &str, time_ms: u64) {
-        let Some(index) = self.find_target(FocusTarget::Control(control)) else {
+        let Some(index) = self.find(Target::Control(control)) else {
             return;
         };
         if !self.items[index].enabled {
@@ -552,7 +409,7 @@ impl<V: View> Runtime<V> {
             return;
         };
         let Some(current) = (match &self.items[index].kind {
-            FocusKind::TextField { value, .. } => Some(value.as_str()),
+            Use::TextField { value, .. } => Some(value.as_str()),
             _ => None,
         }) else {
             return;
@@ -575,7 +432,7 @@ impl<V: View> Runtime<V> {
     }
 
     fn field_key(&mut self, control: usize, key: &str, mods: KeyModifiers) {
-        let Some(index) = self.find_target(FocusTarget::Control(control)) else {
+        let Some(index) = self.find(Target::Control(control)) else {
             return;
         };
         if !self.items[index].enabled {
@@ -585,7 +442,7 @@ impl<V: View> Runtime<V> {
             return;
         };
         let Some(current) = (match &self.items[index].kind {
-            FocusKind::TextField { value, .. } => Some(value.as_str()),
+            Use::TextField { value, .. } => Some(value.as_str()),
             _ => None,
         }) else {
             return;
@@ -623,50 +480,40 @@ impl<V: View> Runtime<V> {
         let Some(InputPayload::Access { element, action }) = &event.payload else {
             return;
         };
-        let target_index = self
-            .items
-            .iter()
-            .position(|item| item.access_id() == Some(AccessId(*element)));
+        let id = Some(AccessId(*element));
+        let named = |item: &Item| item.target.access_id() == id;
+        let Some(index) = self.items.iter().position(named) else {
+            return;
+        };
+        if !self.items[index].enabled {
+            return;
+        }
+        let target = self.items[index].target;
         match action {
             AccessAction::Press => {
-                if let Some(index) = target_index
-                    && self.items[index].enabled
-                {
-                    let target = self.items[index].target();
-                    self.focus = Some(target);
-                    match target {
-                        FocusTarget::Button(id) => self.activate_button(id),
-                        FocusTarget::Control(control) => {
-                            if matches!(
-                                self.items[index].kind,
-                                FocusKind::Toggle { .. } | FocusKind::Checkbox { .. }
-                            ) {
-                                self.send_input(Input::Toggle { control });
-                            }
-                        }
-                    }
+                if self.items[index].focusable {
+                    self.give_focus(Some(target), true);
+                }
+                if let Some(index) = self.find(target) {
+                    self.happen(index, Event::Tap);
                 }
             }
             AccessAction::Focus => {
-                if let Some(index) = target_index {
-                    self.focus_item(index);
+                if self.items[index].focusable {
+                    self.give_focus(Some(target), true);
                 }
             }
             AccessAction::SetText(text) => {
-                if let Some(index) = target_index
-                    && self.items[index].enabled
-                    && let FocusKind::TextField { control, .. } = self.items[index].kind
+                if let (Use::TextField { .. }, Target::Control(control)) =
+                    (&self.items[index].kind, target)
                 {
-                    self.send_input(Input::Text {
-                        control,
-                        value: text,
-                    });
+                    let value = text;
+                    self.send_input(Input::Text { control, value });
                 }
             }
             AccessAction::SetNumber(value) => {
-                if let Some(index) = target_index
-                    && self.items[index].enabled
-                    && let FocusKind::Slider { control, .. } = self.items[index].kind
+                if let (Use::Slider { .. }, Target::Control(control)) =
+                    (&self.items[index].kind, target)
                 {
                     Self::report_overflow(self.view.set_number(control, *value));
                     self.dirty = true;
@@ -674,42 +521,35 @@ impl<V: View> Runtime<V> {
                 }
             }
             AccessAction::Increment | AccessAction::Decrement => {
-                if let Some(index) = target_index
-                    && self.items[index].enabled
-                    && let FocusKind::Slider {
-                        control,
+                if let (
+                    &Use::Slider {
                         value,
                         min,
                         max,
                         step,
-                    } = self.items[index].kind
+                    },
+                    Target::Control(control),
+                ) = (&self.items[index].kind, target)
                 {
-                    let dir = if matches!(action, AccessAction::Increment) {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    self.send_input(Input::Slide {
-                        control,
-                        value: value + dir * slider_key_step(min, max, step),
-                    });
+                    let up = matches!(action, AccessAction::Increment);
+                    let by = slider_key_step(min, max, step);
+                    let value = if up { value + by } else { value - by };
+                    self.send_input(Input::Slide { control, value });
                 }
             }
-            AccessAction::SetSelection(sel) => {
-                if let Some(index) = target_index
-                    && self.items[index].enabled
-                    && let FocusKind::TextField { control, value, .. } = &self.items[index].kind
-                    && let Ok(elem) = u32::try_from(*control)
+            AccessAction::SetSelection(selection) => {
+                if let (Use::TextField { value, .. }, Target::Control(control)) =
+                    (&self.items[index].kind, target)
+                    && let Ok(elem) = u32::try_from(control)
                 {
-                    let access_text = AccessText {
+                    let text = AccessText {
                         runs: access_runs(value, &[0]),
                         selection: None,
                     };
-                    let anchor = access_text.offset(sel.anchor).unwrap_or(value.len());
-                    let caret = access_text.offset(sel.focus).unwrap_or(value.len());
+                    let [anchor, caret] = [selection.anchor, selection.focus]
+                        .map(|end| text.offset(end).unwrap_or(value.len()));
                     self.edit.state(elem).requested = Some((anchor, caret));
-                    let target = FocusTarget::Control(*control);
-                    self.focus = Some(target);
+                    self.give_focus(Some(target), true);
                     self.dirty = true;
                 }
             }
@@ -753,24 +593,23 @@ impl<V: View> Runtime<V> {
                 });
                 self.dirty = true;
                 self.refresh_rows();
-                self.pressed = None;
+                self.press = None;
                 self.dragging_field = None;
                 self.dragging_slider = None;
             }
             EventKind::AccessAction => self.access_action(event),
             EventKind::WindowFocus if matches!(event.payload, Some(InputPayload::Bool(false))) => {
-                if self.pressed.is_some()
+                // What has the keyboard has it again when the window does.
+                if self.press.is_some()
                     || self.focus.is_some()
                     || self.dragging_field.is_some()
                     || self.dragging_slider.is_some()
                 {
                     self.dirty = true;
                 }
-                self.pressed = None;
+                self.press = None;
                 self.dragging_field = None;
                 self.dragging_slider = None;
-                self.focus = None;
-                self.drop_unfocused_preedit();
             }
             EventKind::Composition => {
                 let Some(InputPayload::Preedit { text, cursor }) = &event.payload else {
@@ -782,10 +621,10 @@ impl<V: View> Runtime<V> {
                         comp.cursor = None;
                         self.dirty = true;
                     }
-                } else if let Some(FocusTarget::Control(owner)) = self.focus
+                } else if let Some(Target::Control(owner)) = self.focus
                     && self
-                        .find_target(FocusTarget::Control(owner))
-                        .is_some_and(|i| matches!(self.items[i].kind, FocusKind::TextField { .. }))
+                        .find(Target::Control(owner))
+                        .is_some_and(|i| matches!(self.items[i].kind, Use::TextField { .. }))
                 {
                     let mut owned = String::with_capacity(text.len());
                     owned.push_str(text);
@@ -803,7 +642,7 @@ impl<V: View> Runtime<V> {
                     .take()
                     .map(|c| c.owner)
                     .or(match self.focus {
-                        Some(FocusTarget::Control(id)) => Some(id),
+                        Some(Target::Control(id)) => Some(id),
                         _ => None,
                     });
                 if let (Some(control), Some(InputPayload::Key(text))) = (target, &event.payload) {
@@ -820,120 +659,24 @@ impl<V: View> Runtime<V> {
                 if Keymap::here().is_shortcut(event.mods) {
                     return;
                 }
-                if let (Some(FocusTarget::Control(control)), Some(InputPayload::Key(text))) =
+                if let (Some(Target::Control(control)), Some(InputPayload::Key(text))) =
                     (self.focus, &event.payload)
                 {
                     self.field_insert(control, text, event.time_ms);
                 }
             }
             EventKind::PointerDown
-                if self.pressed.is_none()
-                    && self.dragging_field.is_none()
-                    && self.dragging_slider.is_none()
-                    && event.button == Some(PointerButton::Left) =>
+                if self.press.is_none() && event.button == Some(PointerButton::Left) =>
             {
-                let hit = self.hit(event.pos);
-                let next_focus = hit.map(|i| self.items[i].target());
-                if next_focus != self.focus {
-                    self.focus = next_focus;
-                    self.dirty = true;
-                    self.drop_unfocused_preedit();
-                }
-                if let Some(index) = hit {
-                    match &self.items[index].kind {
-                        FocusKind::Button { action } => {
-                            self.pressed = Some((event.pointer, FocusTarget::Button(*action)));
-                            self.dirty = true;
-                        }
-                        FocusKind::Toggle { control } | FocusKind::Checkbox { control } => {
-                            self.pressed = Some((event.pointer, FocusTarget::Control(*control)));
-                            self.dirty = true;
-                        }
-                        FocusKind::Slider { control, .. } => {
-                            let control = *control;
-                            self.dragging_slider = Some((event.pointer, control));
-                            self.slider_at(control, event.pos.0);
-                        }
-                        FocusKind::TextField {
-                            control,
-                            value,
-                            font,
-                            pad,
-                        } => {
-                            let control = *control;
-                            self.dragging_field = Some((event.pointer, control));
-                            if let Ok(elem) = u32::try_from(control) {
-                                let state = self.edit.state(elem);
-                                state.multiline = false;
-                                state.sync(value);
-                                let [left, ..] = self.items[index].rect;
-                                let at = event.pos.0 - (left + pad) + state.scroll;
-                                let measurer = &mut self.scene.measurer;
-                                let mut width = |text: &str| measure(measurer, font, text);
-                                let extend = event.mods.shift;
-                                let out = state.press(value, font, at, extend, &mut width);
-                                if !matches!(out, Outcome::None) {
-                                    self.dirty = true;
-                                }
-                            }
-                        }
-                    }
-                }
+                self.pointer_down(event);
             }
-            EventKind::PointerMove => {
-                if let Some((pointer, control)) = self.dragging_slider
-                    && pointer == event.pointer
-                {
-                    self.slider_at(control, event.pos.0);
-                } else if let Some((pointer, control)) = self.dragging_field
-                    && pointer == event.pointer
-                    && let Some(index) = self.find_target(FocusTarget::Control(control))
-                    && let FocusKind::TextField {
-                        value, font, pad, ..
-                    } = &self.items[index].kind
-                    && let Ok(elem) = u32::try_from(control)
-                {
-                    let [left, ..] = self.items[index].rect;
-                    let state = self.edit.state(elem);
-                    state.sync(value);
-                    let at = event.pos.0 - (left + pad) + state.scroll;
-                    let measurer = &mut self.scene.measurer;
-                    let mut width = |text: &str| measure(measurer, font, text);
-                    let out = state.drag(value, font, at, None, &mut width);
-                    if !matches!(out, Outcome::None) {
-                        self.dirty = true;
-                    }
-                }
-            }
+            EventKind::PointerMove => self.pointer_move(event),
             EventKind::PointerUp if event.button == Some(PointerButton::Left) => {
-                if let Some((pointer, _)) = self.dragging_slider
-                    && pointer == event.pointer
-                {
-                    self.dragging_slider = None;
-                }
-                if let Some((pointer, control)) = self.dragging_field
-                    && pointer == event.pointer
-                {
-                    self.dragging_field = None;
-                    if let Ok(elem) = u32::try_from(control)
-                        && let Some(state) = self.edit.get_mut(elem)
-                    {
-                        state.dragging = false;
-                    }
-                }
-                if let Some((pointer, target)) = self.pressed
-                    && pointer == event.pointer
-                {
-                    self.pressed = None;
-                    self.dirty = true;
-                    if self.hit(event.pos).map(|i| self.items[i].target()) == Some(target) {
-                        match target {
-                            FocusTarget::Button(id) => self.activate_button(id),
-                            FocusTarget::Control(control) => {
-                                self.send_input(Input::Toggle { control });
-                            }
-                        }
-                    }
+                self.pointer_up(event);
+            }
+            EventKind::KeyUp => {
+                if let Some(InputPayload::Key(key)) = &event.payload {
+                    self.release_key(key);
                 }
             }
             EventKind::KeyDown => {
@@ -959,64 +702,35 @@ impl<V: View> Runtime<V> {
                 if key == "Tab" && !event.mods.ctrl && !event.mods.alt && !event.mods.meta {
                     if !event.repeat {
                         self.cycle_focus(event.mods.shift);
-                        self.drop_unfocused_preedit();
                     }
                     return;
                 }
-                let Some(target) = self.focus else {
+                if self.press_key(key) {
+                    return;
+                }
+                let Some(Target::Control(control)) = self.focus else {
                     return;
                 };
-                match target {
-                    FocusTarget::Button(id)
-                        if !event.repeat
-                            && !event.mods.ctrl
-                            && !event.mods.alt
-                            && !event.mods.meta
-                            && matches!(key.as_str(), "Enter" | "Space" | " ") =>
-                    {
-                        self.activate_button(id);
-                    }
-                    FocusTarget::Control(control) => {
-                        let Some(index) = self.find_target(target) else {
-                            return;
+                let Some(index) = self.find(Target::Control(control)) else {
+                    return;
+                };
+                match self.items[index].kind {
+                    Use::TextField { .. } => self.field_key(control, key, event.mods),
+                    Use::Slider {
+                        value,
+                        min,
+                        max,
+                        step,
+                    } if !event.mods.ctrl && !event.mods.alt && !event.mods.meta => {
+                        let by = slider_key_step(min, max, step);
+                        let value = match key.as_str() {
+                            "ArrowRight" | "ArrowUp" => value + by,
+                            "ArrowLeft" | "ArrowDown" => value - by,
+                            _ => return,
                         };
-                        match self.items[index].kind {
-                            FocusKind::TextField { .. } => {
-                                self.field_key(control, key, event.mods);
-                            }
-                            FocusKind::Toggle { .. } | FocusKind::Checkbox { .. }
-                                if !event.repeat
-                                    && !event.mods.ctrl
-                                    && !event.mods.alt
-                                    && !event.mods.meta
-                                    && matches!(
-                                        key.as_str(),
-                                        "Enter" | "Space" | " " | "Spacebar"
-                                    ) =>
-                            {
-                                self.send_input(Input::Toggle { control });
-                            }
-                            FocusKind::Slider {
-                                value,
-                                min,
-                                max,
-                                step,
-                                ..
-                            } if !event.mods.ctrl && !event.mods.alt && !event.mods.meta => {
-                                let dir = match key.as_str() {
-                                    "ArrowRight" | "ArrowUp" => 1.0,
-                                    "ArrowLeft" | "ArrowDown" => -1.0,
-                                    _ => return,
-                                };
-                                self.send_input(Input::Slide {
-                                    control,
-                                    value: value + dir * slider_key_step(min, max, step),
-                                });
-                            }
-                            _ => {}
-                        }
+                        self.send_input(Input::Slide { control, value });
                     }
-                    FocusTarget::Button(_) => {}
+                    Use::Slider { .. } | Use::Toggle | Use::Actions => {}
                 }
             }
             _ => {}
@@ -1074,17 +788,8 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 
     fn advance_timers(&mut self, now: std::time::Instant) -> bool {
-        let ms = self.elapsed_ms(now);
-        let update = self.view.advance(ms);
-        self.dispatch();
-        let Some(update) = update else {
-            return false;
-        };
-        Self::report_overflow(update.overflow);
-        if update.changed {
-            self.dirty = true;
-        }
-        update.changed
+        self.read_clock(now);
+        self.advance_view()
     }
 
     fn wants_another_frame(&self) -> bool {
@@ -1133,6 +838,7 @@ pub fn run(
         registry,
         asked: Window::default(),
         mods: KeyModifiers::default(),
+        started: std::time::Instant::now(),
     };
     // As `App::run` does: Byard's own backend in a Wayland session, which winit
     // is built without, and winit anywhere else.
@@ -1164,6 +870,8 @@ struct Host<V> {
     /// What the system said, before there is a window as well.
     asked: Window,
     mods: KeyModifiers,
+    /// What the time of each event is counted from.
+    started: std::time::Instant,
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
@@ -1175,8 +883,10 @@ fn logical(size: WindowSize) -> (f32, f32) {
 }
 
 impl<V> Host<V> {
-    fn send(&self, event: InputEvent) {
+    fn send(&self, mut event: InputEvent) {
         if let Some(engine) = &self.engine {
+            let ms = self.started.elapsed().as_millis();
+            event.time_ms = u64::try_from(ms).unwrap_or(u64::MAX);
             engine.push_input(event);
         }
     }
@@ -1372,16 +1082,19 @@ impl<V: View> PlatformHost for Host<V> {
         _: byard_core::PhysicalKey,
         repeat: bool,
     ) {
-        if pressed {
-            self.send(InputEvent {
-                surface,
-                kind: EventKind::KeyDown,
-                mods: self.mods,
-                repeat,
-                payload: Some(InputPayload::Key(key.to_owned())),
-                ..Default::default()
-            });
-        }
+        let kind = if pressed {
+            EventKind::KeyDown
+        } else {
+            EventKind::KeyUp
+        };
+        self.send(InputEvent {
+            surface,
+            kind,
+            mods: self.mods,
+            repeat,
+            payload: Some(InputPayload::Key(key.to_owned())),
+            ..Default::default()
+        });
     }
     fn on_text(&mut self, surface: SurfaceId, text: &str) {
         self.send(InputEvent {
@@ -1435,6 +1148,7 @@ impl<V: View> PlatformHost for Host<V> {
 
 #[cfg(test)]
 mod tests {
+    use super::touch::{BUTTON_ID_BASE, CONTROL_ID_BASE};
     use super::*;
     use byard_core::access::{AccessActions, AccessFlags, AccessRole, AccessValue};
 
@@ -1496,7 +1210,7 @@ mod tests {
         };
         let written = [0.1, 0.2, 0.3, 1.0_f32].map(f32::to_bits);
         assert_eq!(shown(None), written);
-        assert_eq!(shown(Some(FocusTarget::Button(0))), written);
+        assert_eq!(shown(Some(Target::Action(0))), written);
     }
 
     #[test]
@@ -1517,7 +1231,7 @@ mod tests {
     fn removed_buttons_cannot_be_activated_by_stale_actions() {
         let mut runtime = runtime();
         runtime.refresh_rows();
-        runtime.activate_button(0);
+        runtime.run(0);
         runtime.input_event(&InputEvent {
             kind: EventKind::AccessAction,
             payload: Some(InputPayload::Access {
@@ -1661,7 +1375,7 @@ mod tests {
         let mut runtime = controls_runtime();
         let _ = tick(&mut runtime, &[]);
         let _ = tick(&mut runtime, &[key_event("Tab", KeyModifiers::default())]);
-        assert_eq!(runtime.focus, Some(FocusTarget::Control(0)));
+        assert_eq!(runtime.focus, Some(Target::Control(0)));
         let _ = tick(&mut runtime, &[text_event("hello world")]);
         assert_eq!(runtime.view.text, "hello world");
 
@@ -1786,9 +1500,13 @@ mod tests {
         // Tab through field -> toggle -> checkbox -> slider -> button
         let tab = || key_event("Tab", KeyModifiers::default());
         let space = || key_event("Space", KeyModifiers::default());
-        let _ = tick(&mut runtime, &[tab(), tab(), space()]);
+        let let_go = || InputEvent {
+            kind: EventKind::KeyUp,
+            ..space()
+        };
+        let _ = tick(&mut runtime, &[tab(), tab(), space(), let_go()]);
         assert!(runtime.view.switch_on);
-        let _ = tick(&mut runtime, &[tab(), space()]);
+        let _ = tick(&mut runtime, &[tab(), space(), let_go()]);
         assert!(runtime.view.checked);
 
         // Arrow keys on slider
@@ -1946,6 +1664,7 @@ mod tests {
             view: None,
             asked: Window::default(),
             mods: KeyModifiers::default(),
+            started: std::time::Instant::now(),
         };
         assert!(!host.wants_frames());
         assert!(host.next_wake_deadline().is_none());
@@ -2075,7 +1794,7 @@ mod tests {
         let epoch = runtime.epoch;
         let mut frame = RenderFrame::new();
         runtime.evaluate_tick_at(&mut frame, &[], epoch);
-        runtime.focus = Some(FocusTarget::Control(0));
+        runtime.focus = Some(Target::Control(0));
         runtime.composition = Some(Composition {
             owner: 0,
             text: "ni".into(),
@@ -2084,7 +1803,7 @@ mod tests {
         assert!(runtime.composing());
 
         // Switch away: the text field leaves the screen, so focus and preedit clear.
-        runtime.activate_button(1);
+        runtime.run(1);
         assert_eq!(runtime.focus, None);
         assert!(!runtime.composing());
         assert!(

@@ -1,19 +1,34 @@
 //! What a compiled view draws, held to what the interpreter draws.
 //!
 //! The compiled view is a program of its own with nothing but the standard
-//! library in it. It writes down each element it sends (`native_host.rs`),
-//! and here the window's own host is given the same elements, so what is
-//! compared is the frame a window would show.
+//! library in it. It answers a line at a time (`native_host.rs`), and here the
+//! window's own host drives it: that is sent the events a window sends, and
+//! what is compared is the frame it would show.
 
 use std::fmt::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::ops::Range;
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use byard_core::LogicRuntime;
+use byard_core::access::{AccessNode, AccessRole};
 use byard_core::frame::{RenderFrame, Transform};
-use byard_core::platform::{EventKind, InputEvent};
+use byard_core::platform::InputEvent;
 use byard_platform::aot::{
-    Align, Column, Flow, Justify, Lettering, Look, Runtime, StackAlign, Style, TextAlign, View,
+    Align, Area, Column, Event, Flow, Input, Justify, Lettering, Look, Runtime, StackAlign, Style,
+    Target, TextAlign, Touch, Update, View, Window,
 };
+
+/// The text a word is the bytes of.
+fn unhexed(word: &str) -> String {
+    let bytes = word.as_bytes()[1..].chunks(2).map(|pair| {
+        let pair = std::str::from_utf8(pair).unwrap();
+        u8::from_str_radix(pair, 16).unwrap()
+    });
+    String::from_utf8(bytes.collect()).unwrap()
+}
 
 /// The words of one line, read one by one.
 struct Words<'a>(std::str::Split<'a, char>);
@@ -48,12 +63,7 @@ impl Words<'_> {
 
     /// Text goes by its bytes, so nothing in it ends a word or a line.
     fn text(&mut self) -> String {
-        let word = self.word();
-        let bytes = word.as_bytes()[1..].chunks(2).map(|pair| {
-            let pair = std::str::from_utf8(pair).unwrap();
-            u8::from_str_radix(pair, 16).unwrap()
-        });
-        String::from_utf8(bytes.collect()).unwrap()
+        unhexed(self.word())
     }
 
     fn align(&mut self) -> Option<Align> {
@@ -81,9 +91,71 @@ impl Words<'_> {
         }
     }
 
+    /// What the element of the next line is besides what it draws.
+    fn area(&mut self, column: &mut Column<'_>) {
+        let id = self.maybe();
+        let (enabled, tracked, through) = (self.read(), self.read(), self.read());
+        let apart = self.read();
+        let role = self.word();
+        let role = AccessRole::KEYWORDS.into_iter().find(|word| *word == role);
+        let hidden = self.read();
+        let said = [(); 3].map(|()| {
+            let word = self.word();
+            (word != "-").then(|| unhexed(word))
+        });
+        // Beside each other, so what is said of one outlives the call.
+        let [label, description, value] = said.each_ref().map(Option::as_deref);
+        let [l, d, v] = [label, description, value].map(Option::unwrap_or_default);
+        let (checked, mixed, selected) = (self.maybe(), self.read(), self.read());
+        let (expanded, disabled) = (self.maybe(), self.read());
+        let live = self.word();
+        let live = ["polite", "assertive", "off"]
+            .into_iter()
+            .find(|word| *word == live);
+        let range = [(); 3].map(|()| self.maybe());
+        let mut on = Vec::new();
+        while let Some(event) = self.0.next() {
+            let event = match event {
+                "Tap" => Event::Tap,
+                "DoubleTap" => Event::DoubleTap,
+                "LongPress" => Event::LongPress,
+                "Enter" => Event::Enter,
+                "Leave" => Event::Leave,
+                "Focus" => Event::Focus,
+                "Blur" => Event::Blur,
+                other => panic!("{other} is no event"),
+            };
+            on.push((event, self.read()));
+        }
+        column.area(
+            &Area {
+                id,
+                enabled,
+                tracked,
+                through,
+                apart,
+                role,
+                hidden,
+                label: label.is_some().then_some(format_args!("{l}")),
+                description: description.is_some().then_some(format_args!("{d}")),
+                value: value.is_some().then_some(format_args!("{v}")),
+                checked,
+                mixed,
+                selected,
+                expanded,
+                disabled,
+                live,
+                range,
+            },
+            on,
+        );
+    }
+
     /// In the order `native_host.rs` writes them.
     fn style(&mut self) -> Style {
-        let stack = self.word() == "ZStack";
+        let shape = self.word();
+        let stack = shape == "ZStack";
+        let labels = shape == "Row";
         let row = self.read();
         let place = self.place();
         let flow = match (stack, row) {
@@ -97,6 +169,7 @@ impl Words<'_> {
         let max = [self.maybe(), self.maybe()];
         Style {
             flow,
+            labels,
             wrap,
             width,
             height,
@@ -152,21 +225,113 @@ impl Words<'_> {
     }
 }
 
-/// The elements a compiled view last sent, a line each.
+/// A program with compiled views in it, which answers a line at a time.
+struct Program {
+    child: Child,
+    /// Taken when the test is done, which is what ends the program.
+    ask: Option<ChildStdin>,
+    said: BufReader<ChildStdout>,
+}
+
+impl Program {
+    /// Asks for something, and gives back the lines of the answer.
+    fn ask(&mut self, what: &str) -> Vec<String> {
+        let ask = self.ask.as_mut().unwrap();
+        writeln!(ask, "{what}").unwrap();
+        ask.flush().unwrap();
+        let mut line = String::new();
+        self.said.read_line(&mut line).unwrap();
+        let count = line.trim_end().parse();
+        let count: usize = count.unwrap_or_else(|_| panic!("`{what}` was answered {line:?}"));
+        let next = |_| {
+            let mut line = String::new();
+            self.said.read_line(&mut line).unwrap();
+            line.truncate(line.trim_end_matches(['\n', '\r']).len());
+            line
+        };
+        (0..count).map(next).collect()
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.ask = None;
+        let _ = self.child.wait();
+    }
+}
+
+/// What a compiled view did since it was last asked.
 #[derive(Default)]
-struct Sent {
-    look: Look,
+pub(super) struct Did {
+    pub(super) changed: bool,
+    pub(super) overflow: Option<(u32, u32)>,
+    pub(super) fault: Option<String>,
+}
+
+struct Shared {
+    program: Arc<Mutex<Program>>,
+    did: Did,
+    /// What it last drew, a line for each element.
     lines: Vec<String>,
 }
 
-struct Replay(Arc<Mutex<Sent>>);
+impl Shared {
+    /// The first line of an answer that has but one.
+    fn word(&mut self, what: &str) -> String {
+        let said = self.program.lock().unwrap().ask(what).pop();
+        self.heard(said.unwrap_or_default())
+    }
 
-impl View for Replay {
+    fn heard(&mut self, said: String) -> String {
+        if let Some(why) = said.strip_prefix("@fault ") {
+            self.did.fault.get_or_insert_with(|| why.to_owned());
+        }
+        said
+    }
+
+    /// Has it do something, and keeps what came of it.
+    fn act(&mut self, what: &str) -> Option<Update> {
+        let said = self.word(what);
+        let mut words = said.split(' ');
+        let changed = words.next()?.parse().ok()?;
+        let mut at = words.map_while(|w| w.parse().ok());
+        let overflow = at.next().zip(at.next());
+        self.did.changed |= changed;
+        self.did.overflow = self.did.overflow.or(overflow);
+        Some(Update {
+            changed,
+            overflow: overflow.map(|(start, end)| start..end),
+        })
+    }
+}
+
+/// A compiled view, as the window's host sees one.
+struct Remote(Arc<Mutex<Shared>>);
+
+impl Remote {
+    fn act(&self, what: &str) -> Option<Update> {
+        self.0.lock().unwrap().act(what)
+    }
+}
+
+impl View for Remote {
     fn draw(&self, column: &mut Column<'_>) {
-        let sent = self.0.lock().unwrap();
-        for line in &sent.lines {
+        let mut shared = self.0.lock().unwrap();
+        let mut said = shared.program.lock().unwrap().ask("draw");
+        if let [line] = said.as_mut_slice()
+            && line.starts_with('@')
+        {
+            let line = shared.heard(std::mem::take(line));
+            if line != "@still" {
+                return;
+            }
+        } else {
+            shared.lines = said;
+        }
+        for line in &shared.lines {
             let mut words = Words(line.split(' '));
             match words.word() {
+                "area" => words.area(column),
                 "open" => column.open(&words.style()),
                 "close" => column.close(),
                 "spacer" => column.spacer(&words.style()),
@@ -209,55 +374,130 @@ impl View for Replay {
     }
 
     fn look(&self) -> Look {
-        self.0.lock().unwrap().look
+        let said = self.0.lock().unwrap().word("look");
+        let mut words = Words(said.trim_start().split(' '));
+        Look {
+            ground: words.four(),
+            ink: words.four(),
+            accent: words.four(),
+            on_accent: words.color(),
+        }
     }
 
-    // What it sends is changed from outside, so each frame is drawn anew.
     fn animates(&self) -> bool {
-        true
+        self.0.lock().unwrap().word("animates") == "true"
     }
 
-    fn activate(&mut self, _: usize) -> Option<std::ops::Range<u32>> {
-        None
+    fn touched(&mut self, touch: Touch) -> bool {
+        let mut what = String::from("touch");
+        for on in [touch.hovered, touch.pressed, touch.focused] {
+            let _ = match on {
+                Some(Target::Action(id)) => write!(what, " a{id}"),
+                Some(Target::Control(id)) => write!(what, " c{id}"),
+                None => write!(what, " -"),
+            };
+        }
+        let _ = write!(what, " {}", touch.focus_visible);
+        self.0.lock().unwrap().word(&what) == "true"
+    }
+
+    fn window(&mut self, window: Window) -> Option<Update> {
+        let Window {
+            width,
+            height,
+            focused,
+            system_dark,
+            reduced_motion,
+        } = window;
+        self.act(&format!(
+            "window {width} {height} {focused} {system_dark} {reduced_motion}"
+        ))
+    }
+
+    fn activate(&mut self, action: usize) -> Option<Range<u32>> {
+        self.act(&format!("tap {action}"))?.overflow
+    }
+
+    fn input(&mut self, event: Input<'_>) -> Option<Range<u32>> {
+        let what = match event {
+            Input::Text { control, value } => {
+                let mut what = format!("text {control} x");
+                for byte in value.bytes() {
+                    let _ = write!(what, "{byte:02x}");
+                }
+                what
+            }
+            Input::Submit { control } => format!("submit {control}"),
+            Input::Toggle { control } => format!("toggle {control}"),
+            Input::Slide { control, value } => format!("slide {control} {value:?}"),
+        };
+        self.act(&what)?.overflow
+    }
+
+    fn next_wake(&self) -> Option<u64> {
+        self.0.lock().unwrap().word("wake").parse().ok()
+    }
+
+    fn advance(&mut self, now_ms: u64) -> Option<Update> {
+        self.act(&format!("advance {now_ms}"))
     }
 }
 
-/// The host of a window that shows what a compiled view sends. One is kept
-/// through a script, as a window is, so what it keeps from one frame to the
-/// next is held to the interpreter too.
+/// The compiled views of one program, running.
+pub(super) struct Views(Arc<Mutex<Program>>);
+
+impl Views {
+    pub(super) fn start(exe: &Path) -> Self {
+        let mut child = Command::new(exe)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ask = child.stdin.take();
+        let said = BufReader::new(child.stdout.take().unwrap());
+        Self(Arc::new(Mutex::new(Program { child, ask, said })))
+    }
+
+    /// Opens the view `named`, by its name, its edition and the time of day,
+    /// in a window of `size`.
+    pub(super) fn open(&self, named: &str, size: (f32, f32)) -> Host {
+        let mut shared = Shared {
+            program: Arc::clone(&self.0),
+            did: Did::default(),
+            lines: Vec::new(),
+        };
+        shared.word(&format!("open {named}"));
+        let shared = Arc::new(Mutex::new(shared));
+        let mut runtime = Runtime::new(Remote(Arc::clone(&shared)), size);
+        runtime.set_now_ms(0);
+        Host { shared, runtime }
+    }
+}
+
+/// The host of a window that shows a compiled view. One is kept through a
+/// script, as a window is, so what it keeps from one frame to the next is
+/// held to the interpreter too.
 pub(super) struct Host {
-    sent: Arc<Mutex<Sent>>,
-    runtime: Runtime<Replay>,
+    shared: Arc<Mutex<Shared>>,
+    runtime: Runtime<Remote>,
 }
 
 impl Host {
-    pub(super) fn new(size: (f32, f32)) -> Self {
-        let sent = Arc::default();
-        let runtime = Runtime::new(Replay(Arc::clone(&sent)), size);
-        Self { sent, runtime }
+    /// Takes the view to `now_ms` and through `events`, and draws it.
+    pub(super) fn draw(&mut self, events: &[InputEvent], now_ms: u64) -> Vec<String> {
+        self.runtime.set_now_ms(now_ms);
+        // A new frame is filled whatever the host thinks changed.
+        let mut frame = RenderFrame::new();
+        frame.set_access_wanted(true);
+        self.runtime.evaluate_tick(&mut frame, events, &[]);
+        described(&frame)
     }
 
-    /// Draws what a view sent in a window of `size`, by the lines it wrote.
-    pub(super) fn draw(&mut self, look: &str, lines: &[&str], size: (f32, f32)) -> Vec<String> {
-        {
-            let mut words = Words(look.split(' '));
-            let mut sent = self.sent.lock().unwrap();
-            sent.look = Look {
-                ground: words.four(),
-                ink: words.four(),
-                accent: words.four(),
-                on_accent: words.color(),
-            };
-            sent.lines = lines.iter().map(|&line| line.to_owned()).collect();
-        }
-        let resized = InputEvent {
-            kind: EventKind::SurfaceResized,
-            pos: size,
-            ..InputEvent::default()
-        };
-        let mut frame = RenderFrame::new();
-        self.runtime.evaluate_tick(&mut frame, &[resized], &[]);
-        described(&frame)
+    /// What it did since this was last asked, and what it says of itself.
+    pub(super) fn report(&self) -> (Did, Vec<String>) {
+        let mut shared = self.shared.lock().unwrap();
+        let said = shared.program.lock().unwrap().ask("report");
+        (std::mem::take(&mut shared.did), said)
     }
 }
 
@@ -354,17 +594,62 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
     }
     // The greater the depth, the further back.
     pieces.sort_by(|(a, _), (b, _)| b.total_cmp(a));
-    let others = [
+    let ground = std::iter::once(format!("ground {:?}", round(frame.ground(), 3)));
+    ground
+        .chain(pieces.into_iter().map(|(_, line)| line))
+        .chain(counted(frame))
+        .chain(told(frame))
+        .collect()
+}
+
+/// How much there is of what is not told piece by piece.
+fn counted(frame: &RenderFrame) -> impl Iterator<Item = String> {
+    let all = [
         ("picture", frame.texture_depths().len()),
         ("glyph", frame.vector_count()),
         ("shape", frame.canvas_depths().len()),
         ("layer", frame.layer_marks().len()),
     ];
-    let others = others.into_iter().filter(|(_, count)| *count > 0);
-    let others = others.map(|(what, count)| format!("{count} of {what}"));
-    let ground = std::iter::once(format!("ground {:?}", round(frame.ground(), 3)));
-    ground
-        .chain(pieces.into_iter().map(|(_, line)| line))
-        .chain(others)
+    let some = all.into_iter().filter(|(_, count)| *count > 0);
+    some.map(|(what, count)| format!("{count} of {what}"))
+}
+
+/// What an assistive technology is told, a line for each node in reading
+/// order. A node is known by its place: what numbers them is the host's own.
+fn told(frame: &RenderFrame) -> Vec<String> {
+    let Some(tree) = frame.access() else {
+        return Vec::new();
+    };
+    let place = |id| tree.nodes.iter().position(|node| node.id == id);
+    let line = |(at, node): (usize, &AccessNode)| {
+        let r = node.bounds;
+        let bounds = [r.x, r.y, r.width, r.height].map(|v| (v * 10.0).round() / 10.0 + 0.0);
+        let mut line = format!("node {at} {:?} {:?}", node.role, node.name);
+        if let Some(inside) = node.parent.and_then(place) {
+            let _ = write!(line, " in {inside}");
+        }
+        for (what, said) in [
+            ("about", node.description.as_ref().map(|d| format!("{d:?}"))),
+            ("value", node.value.as_ref().map(|v| format!("{v:?}"))),
+            ("text", node.text.as_ref().map(|t| format!("{t:?}"))),
+        ] {
+            if let Some(said) = said {
+                let _ = write!(line, " {what}={said}");
+            }
+        }
+        let _ = write!(
+            line,
+            " {:?} {:?} {:?} {bounds:?}",
+            node.flags, node.actions, node.live
+        );
+        line
+    };
+    let focus = tree.focus.and_then(place);
+    let focus = focus.map(|at| format!("the keyboard is on node {at}"));
+    tree.nodes
+        .iter()
+        .enumerate()
+        .map(line)
+        .chain(focus)
         .collect()
 }

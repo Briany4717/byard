@@ -45,6 +45,11 @@ const FIELDS: [(&str, Kind); 5] = [
 ];
 
 impl Reads {
+    /// Notes that a view reads the field at `at`.
+    pub(super) fn read(&mut self, at: usize) {
+        self.0[at] = true;
+    }
+
     fn any(&self) -> bool {
         self.0.contains(&true)
     }
@@ -61,7 +66,7 @@ impl Expressions<'_> {
         let Some(at) = FIELDS.iter().position(|(name, _)| *name == field) else {
             return Err((span, "native views are not told this of their window"));
         };
-        self.window.0[at] = true;
+        self.window.read(at);
         let kind = FIELDS[at].1;
         let code = format!("({}).{field}", self.code(base));
         Ok(self.place(kind, code).with_decimal(kind == Kind::Float))

@@ -1,9 +1,10 @@
 //! Paints a placed scene the way the interpreter paints the same one, and
 //! keeps what the runtime hit-tests.
 
+use byard_core::access::walk::{Enter, Scope, Walk};
 use byard_core::access::{
-    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessSelection,
-    AccessText, AccessValue,
+    AccessActions, AccessFlags, AccessId, AccessNode, AccessRole, AccessSelection, AccessText,
+    AccessTree, AccessValue, ActivationKeys,
 };
 use byard_core::controls::{self, Field, Mark, Preedit, Spot};
 use byard_core::edit::{EditStore, FieldFont, access_runs};
@@ -12,11 +13,11 @@ use byard_core::frame::{
 };
 use byard_core::text::{TextMeasurer, TypeSpacing};
 
+use super::area::{Event, Kept, Target};
 use super::scene::{Item, Kind, Tree};
 use super::style::{Flow, Lettering, Style};
-use super::{
-    Composition, FocusItem, FocusKind, FocusTarget, Look, button_access_id, control_access_id,
-};
+use super::touch::{Item as Used, Use};
+use super::{Composition, Look};
 
 /// What an element takes from the ones it is inside of.
 #[derive(Clone, Copy)]
@@ -25,8 +26,8 @@ struct Under {
     opacity: f32,
     /// The box of the one it is directly inside of.
     parent: [f32; 4],
-    /// Whether it is the label of a button, which says it already.
-    said: bool,
+    /// Whether the pointer goes through it.
+    through: bool,
 }
 
 /// Paints a placed scene and records what the runtime hit-tests.
@@ -36,11 +37,15 @@ pub(super) struct Painter<'a> {
     pub look: Look,
     /// Nothing is drawn without one: only what can be used is kept.
     pub frame: Option<&'a mut RenderFrame>,
-    pub items: &'a mut Vec<FocusItem>,
+    pub items: &'a mut Vec<Used>,
     pub edit: &'a mut EditStore,
     pub composition: Option<&'a Composition>,
-    pub focus: Option<FocusTarget>,
-    /// How many labels there were so far.
+    pub focus: Option<Target>,
+    /// Whether the window has the keyboard, and so shows the caret.
+    pub caret: bool,
+    /// What encloses what is painted, for a reader.
+    pub walk: &'a mut Walk,
+    /// How many there were so far that only a reader is told of.
     pub labels: u32,
     pub seq: u64,
 }
@@ -67,9 +72,43 @@ pub(super) fn measure(measurer: &mut Option<TextMeasurer>, font: &FieldFont, tex
     measurer.measure(text, font.size, font.face, family).0
 }
 
-fn allow(node: &mut AccessNode, actions: &[AccessActions]) {
-    for &action in actions {
-        node.actions.insert(action);
+/// What an element that can be used is to a reader.
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+struct Usable {
+    enabled: bool,
+    focusable: bool,
+    focused: bool,
+    /// Whether a press on it does something.
+    taps: bool,
+    /// Whether it holds a value that can be set.
+    changes: bool,
+}
+
+impl Usable {
+    fn tell(self, node: &mut AccessNode) {
+        for (flag, is) in [
+            (AccessFlags::DISABLED, !self.enabled),
+            (AccessFlags::FOCUSED, self.focused),
+            (AccessFlags::FOCUSABLE, self.focusable),
+        ] {
+            if is {
+                node.flags.insert(flag);
+            }
+        }
+        let steps = matches!(node.role, AccessRole::Slider | AccessRole::SpinButton);
+        let holds = steps || node.role == AccessRole::TextInput;
+        for (action, can) in [
+            (AccessActions::FOCUS, self.focusable),
+            (AccessActions::PRESS, self.taps),
+            (AccessActions::SET_VALUE, self.changes && holds),
+            (AccessActions::INCREMENT, self.changes && steps),
+            (AccessActions::DECREMENT, self.changes && steps),
+        ] {
+            if can && self.enabled {
+                node.actions.insert(action);
+            }
+        }
     }
 }
 
@@ -83,14 +122,22 @@ impl Painter<'_> {
     /// Paints what is in a window of `size`.
     pub fn window(&mut self, size: (f32, f32)) {
         let tree = self.tree;
+        if let Some(told) = self.told() {
+            told.nodes.clear();
+            self.walk.begin();
+        }
         let under = Under {
             transform: Transform::IDENTITY,
             opacity: 1.0,
             parent: [0.0, 0.0, size.0, size.1],
-            said: false,
+            through: false,
         };
         for at in tree.siblings(0, tree.items.len()) {
             self.node(at, &under);
+        }
+        let focus = self.focus.and_then(Target::access_id);
+        if let Some(told) = self.told() {
+            told.focus = focus.filter(|&id| told.nodes.iter().any(|node| node.id == id));
         }
     }
 
@@ -102,29 +149,41 @@ impl Painter<'_> {
             transform: under.transform,
             opacity: under.opacity * item.style.opacity.clamp(0.0, 1.0),
         };
+        let area = item.area.map(|area| &tree.areas[area]);
+        let under = &Under {
+            through: under.through || area.is_some_and(|area| area.through),
+            ..*under
+        };
         match item.kind {
             Kind::Spacer => {}
-            Kind::Container => self.container(at, spot),
-            Kind::Button { action, enabled } => {
-                self.button(item, &spot, under, (action, enabled));
-                self.container(at, spot);
+            Kind::Container => {
+                let used = self.element(at, &spot, under);
+                let base = used
+                    .is_some_and(|used| used.taps)
+                    .then_some(AccessRole::Button);
+                let scope = self.tell(at, &spot, base, used, |_| {});
+                self.container(at, spot, under.through);
+                self.untell(scope);
             }
-            Kind::Text => self.text(item, &spot, under),
+            Kind::Button { .. } => {
+                let used = self.element(at, &spot, under);
+                let scope = self.tell(at, &spot, Some(AccessRole::Button), used, |_| {});
+                self.container(at, spot, under.through);
+                self.untell(scope);
+            }
+            Kind::Text => {
+                self.element(at, &spot, under);
+                self.text(item, &spot);
+            }
             Kind::TextField { control, enabled } => {
-                self.text_field(item, &spot, under, control, enabled);
+                self.text_field(at, &spot, under, control, enabled);
             }
             Kind::Toggle {
                 control,
                 checked,
                 enabled,
             } => {
-                let kind = FocusKind::Toggle { control };
-                let value = Some(AccessValue::Toggled(checked));
-                self.control(&spot, under, kind, enabled, AccessRole::Switch, value);
-                let accent = self.accent(&item.style);
-                if let Some(frame) = self.frame.as_deref_mut() {
-                    controls::toggle(frame, &spot, checked, accent);
-                }
+                self.toggle(at, &spot, under, (control, enabled), checked);
             }
             Kind::Checkbox {
                 control,
@@ -137,7 +196,7 @@ impl Painter<'_> {
                     (false, Some(true)) => Mark::On,
                     (false, _) => Mark::Off,
                 };
-                self.checkbox(item, &spot, under, (control, enabled), checked, mark);
+                self.checkbox(at, &spot, under, (control, enabled), checked, mark);
             }
             Kind::Slider {
                 control,
@@ -147,27 +206,63 @@ impl Painter<'_> {
                 step,
                 enabled,
             } => {
-                let kind = FocusKind::Slider {
-                    control,
-                    value,
-                    min,
-                    max,
-                    step,
-                };
-                let range = Some(AccessValue::Number {
-                    value,
-                    min,
-                    max,
-                    step,
-                });
-                self.control(&spot, under, kind, enabled, AccessRole::Slider, range);
-                let accent = self.accent(&item.style);
-                if let Some(frame) = self.frame.as_deref_mut() {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let along = controls::along(value as f32, min as f32, max as f32);
-                    controls::slider(frame, &spot, along, accent);
-                }
+                let range = (min, max, step);
+                self.slider(at, &spot, under, (control, enabled), value, range);
             }
+        }
+    }
+
+    fn toggle(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (usize, bool),
+        checked: bool,
+    ) {
+        let kind = (AccessRole::Switch, Use::Toggle);
+        let used = self.control(at, spot, under, (control, enabled), kind);
+        let scope = self.tell(at, spot, Some(AccessRole::Switch), Some(used), |node| {
+            node.value = Some(AccessValue::Toggled(checked));
+        });
+        self.untell(scope);
+        let accent = self.accent(&self.tree.items[at].style);
+        if let Some(frame) = self.frame.as_deref_mut() {
+            controls::toggle(frame, spot, checked, accent);
+        }
+    }
+
+    fn slider(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (usize, bool),
+        value: f64,
+        (min, max, step): (f64, f64, Option<f64>),
+    ) {
+        let kind = Use::Slider {
+            value,
+            min,
+            max,
+            step,
+        };
+        let kind = (AccessRole::Slider, kind);
+        let used = self.control(at, spot, under, (control, enabled), kind);
+        let scope = self.tell(at, spot, Some(AccessRole::Slider), Some(used), |node| {
+            node.value = Some(AccessValue::Number {
+                value,
+                min,
+                max,
+                step,
+            });
+        });
+        self.untell(scope);
+        let accent = self.accent(&self.tree.items[at].style);
+        if let Some(frame) = self.frame.as_deref_mut() {
+            #[allow(clippy::cast_possible_truncation)]
+            let along = controls::along(value as f32, min as f32, max as f32);
+            controls::slider(frame, spot, along, accent);
         }
     }
 
@@ -181,7 +276,7 @@ impl Painter<'_> {
     /// The box of a container and what is in it. What it holds is faded with
     /// it as one picture, so two things that cross are not each seen through
     /// the other (RFC-0011).
-    fn container(&mut self, at: usize, spot: Spot) {
+    fn container(&mut self, at: usize, spot: Spot, through: bool) {
         let tree = self.tree;
         let item = &tree.items[at];
         let mut spot = spot;
@@ -210,7 +305,7 @@ impl Painter<'_> {
             transform: spot.transform,
             opacity: spot.opacity,
             parent: spot.rect,
-            said: matches!(item.kind, Kind::Button { .. }),
+            through,
         };
         // What a stack holds is over one another, and so are two whose boxes
         // meet, by a negative margin.
@@ -253,154 +348,255 @@ impl Painter<'_> {
         [left, top, right - left, bottom - top]
     }
 
-    /// Keeps an element for the pointer and the keyboard.
-    fn keep(&mut self, spot: &Spot, under: &Under, kind: FocusKind, enabled: bool) {
+    /// Keeps an element that answers to something, or that only shows it is
+    /// under the pointer.
+    fn element(&mut self, at: usize, spot: &Spot, under: &Under) -> Option<Usable> {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let area = &tree.areas[item.area?];
+        let target = Target::Action(area.id?);
+        let on = tree.handlers.get(area.on.start..area.on.end)?;
+        let has = |what| on.iter().any(|(event, _)| *event == what);
+        let taps = has(Event::Tap);
+        // One with something to press takes the keyboard when it is a button
+        // or is called something that does.
+        let button = matches!(item.kind, Kind::Button { .. });
+        let called = button || area.role.is_some_and(AccessRole::takes_focus);
+        let asks = has(Event::Focus) || has(Event::Blur);
+        // A text is what it says, and shows no more than that.
+        let text = item.kind == Kind::Text;
+        let focusable = !text && (asks || (taps && called));
+        self.keep(
+            at,
+            spot,
+            under,
+            Used {
+                target,
+                kind: Use::Actions,
+                rect: [0.0; 4],
+                area: [0.0; 4],
+                enabled: area.enabled,
+                within: 0..0,
+                on: area.on.start..area.on.end,
+                focusable,
+                tracked: !text && area.tracked,
+                through: false,
+                keys: if button {
+                    ActivationKeys::Both
+                } else {
+                    ActivationKeys::of(area.role)
+                },
+            },
+        );
+        Some(Usable {
+            enabled: area.enabled,
+            focusable,
+            focused: self.focus == Some(target),
+            taps,
+            changes: false,
+        })
+    }
+
+    /// Keeps what can be used, with where it is.
+    fn keep(&mut self, at: usize, spot: &Spot, under: &Under, mut item: Used) {
         let around = Spot {
             rect: under.parent,
             ..*spot
         };
-        let rect = Self::seen(spot);
-        self.items.push(FocusItem {
-            rect,
-            area: controls::hit_area(rect, Self::seen(&around)),
-            enabled,
-            kind,
-        });
+        item.rect = Self::seen(spot);
+        item.area = controls::hit_area(item.rect, Self::seen(&around));
+        item.within = at..self.tree.items[at].end;
+        item.through = under.through;
+        self.items.push(item);
     }
 
-    fn button(
+    /// Keeps a value control.
+    fn control(
         &mut self,
-        item: &Item,
+        at: usize,
         spot: &Spot,
         under: &Under,
-        (action, enabled): (usize, bool),
-    ) {
-        self.keep(spot, under, FocusKind::Button { action }, enabled);
-        let Some(id) = button_access_id(action) else {
-            return;
-        };
-        let name = self.tree.text(item.label);
-        self.say(spot, id, AccessRole::Button, |node| {
-            node.name = Some(name.to_owned());
-            if enabled {
-                node.flags = AccessFlags::FOCUSABLE;
-                allow(node, &[AccessActions::PRESS, AccessActions::FOCUS]);
-            } else {
-                node.flags = AccessFlags::DISABLED;
-            }
-        });
+        (control, enabled): (usize, bool),
+        (role, kind): (AccessRole, Use),
+    ) -> Usable {
+        let target = Target::Control(control);
+        let taps = matches!(kind, Use::Toggle);
+        self.keep(
+            at,
+            spot,
+            under,
+            Used {
+                target,
+                kind,
+                rect: [0.0; 4],
+                area: [0.0; 4],
+                enabled,
+                within: 0..0,
+                on: 0..0,
+                focusable: true,
+                tracked: false,
+                through: false,
+                keys: ActivationKeys::of(Some(role)),
+            },
+        );
+        Usable {
+            enabled,
+            focusable: true,
+            focused: self.focus == Some(target),
+            taps,
+            changes: !taps,
+        }
     }
 
-    /// Adds an element to what an assistive technology is told, when one
-    /// listens.
-    fn say(
-        &mut self,
-        spot: &Spot,
-        id: AccessId,
-        role: AccessRole,
-        more: impl FnOnce(&mut AccessNode),
-    ) {
-        let focus = self.focus;
-        let Some(tree) = self
-            .frame
+    /// What a reader is told, when one listens.
+    fn told(&mut self) -> Option<&mut AccessTree> {
+        self.frame
             .as_deref_mut()
             .filter(|frame| frame.access_wanted())
             .and_then(RenderFrame::access_mut)
-        else {
-            return;
-        };
-        let [x, y, w, h] = Self::seen(spot);
-        let mut node = AccessNode {
-            id,
-            parent: None,
-            role,
-            name: None,
-            description: None,
-            value: None,
-            text: None,
-            bounds: Rect::new(x, y, w, h),
-            flags: AccessFlags::empty(),
-            actions: AccessActions::SCROLL_INTO_VIEW,
-            live: AccessLive::Off,
-            described_by: None,
-            foreign: None,
-        };
-        more(&mut node);
-        if focus.and_then(FocusTarget::access_id) == Some(id) {
-            tree.focus = Some(id);
-            node.flags.insert(AccessFlags::FOCUSED);
-        }
-        tree.nodes.push(node);
     }
 
-    /// Keeps a value control and says what it holds.
-    fn control(
+    /// Tells a reader of an element and of what is in it, until
+    /// [`untell`](Self::untell). One with no role of its own is only what is
+    /// in it.
+    fn tell(
         &mut self,
+        at: usize,
         spot: &Spot,
-        under: &Under,
-        kind: FocusKind,
-        enabled: bool,
-        role: AccessRole,
-        value: Option<AccessValue>,
-    ) {
-        let id = kind.target().access_id();
-        let used: &[_] = match kind {
-            FocusKind::Slider { .. } => &[
-                AccessActions::SET_VALUE,
-                AccessActions::INCREMENT,
-                AccessActions::DECREMENT,
-            ],
-            _ => &[AccessActions::PRESS],
-        };
-        self.keep(spot, under, kind, enabled);
-        let Some(id) = id else {
-            return;
-        };
-        self.say(spot, id, role, |node| {
-            node.value = value;
-            if enabled {
-                node.flags = AccessFlags::FOCUSABLE;
-                allow(node, &[AccessActions::FOCUS]);
-                allow(node, used);
-            } else {
-                node.flags = AccessFlags::DISABLED;
+        base: Option<AccessRole>,
+        used: Option<Usable>,
+        more: impl FnOnce(&mut AccessNode),
+    ) -> Scope {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let area = item.area.map(|area| &tree.areas[area]);
+        if self.told().is_none() || self.walk.is_hidden() {
+            return Scope::default();
+        }
+        if area.is_some_and(|area| area.hidden) {
+            return self.walk.enter_hidden();
+        }
+        let role = area.and_then(|area| area.role).or(base);
+        let node = role.map(|role| {
+            let id = match item.kind {
+                Kind::TextField { control, .. }
+                | Kind::Toggle { control, .. }
+                | Kind::Checkbox { control, .. }
+                | Kind::Slider { control, .. } => Some(Target::Control(control)),
+                _ => area.and_then(|area| area.id).map(Target::Action),
+            };
+            let id = id.and_then(Target::access_id);
+            let id = id.unwrap_or_else(|| self.number());
+            let mut node = self
+                .walk
+                .leaf(role, id, self.name(area), Self::bounds(spot));
+            more(&mut node);
+            if let Some(used) = used {
+                used.tell(&mut node);
             }
+            if let Some(area) = area {
+                let own = !matches!(item.kind, Kind::Container);
+                node.declare(area.declared(tree), own);
+            }
+            node
         });
+        let how = Enter {
+            row: item.style.labels,
+            scroller: false,
+            apart: area.is_some_and(|area| area.apart),
+        };
+        let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
+        self.walk.enter(told, node, how)
+    }
+
+    fn untell(&mut self, scope: Scope) {
+        let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
+        self.walk.leave(told, scope);
+    }
+
+    /// The name an author gave it.
+    fn name(&self, area: Option<&Kept>) -> Option<String> {
+        let label = self.tree.text(area?.label?);
+        (!label.is_empty()).then(|| label.to_owned())
+    }
+
+    /// The number of what nothing else numbers.
+    fn number(&mut self) -> AccessId {
+        let id = AccessId(self.labels);
+        self.labels = self.labels.saturating_add(1);
+        id
+    }
+
+    fn bounds(spot: &Spot) -> Rect {
+        let [x, y, w, h] = Self::seen(spot);
+        Rect::new(x, y, w, h)
+    }
+
+    /// Tells a reader what a text says: as a word of the name of the button it
+    /// is in, or by itself.
+    fn tell_text(&mut self, item: &Item, spot: &Spot) {
+        let tree = self.tree;
+        let label = tree.text(item.label);
+        let area = item.area.map(|area| &tree.areas[area]);
+        if self.told().is_none()
+            || self.walk.is_hidden()
+            || label.is_empty()
+            || area.is_some_and(|area| area.hidden)
+            || self.walk.takes_text(label)
+        {
+            return;
+        }
+        let name = self.name(area).unwrap_or_else(|| label.to_owned());
+        let role = area.and_then(|area| area.role).unwrap_or(AccessRole::Label);
+        let id = self.number();
+        let mut node = self.walk.leaf(role, id, Some(name), Self::bounds(spot));
+        if let Some(area) = area {
+            node.declare(area.declared(tree), false);
+        }
+        let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
+        if let Some(told) = told {
+            self.walk.push(told, node);
+        }
     }
 
     fn checkbox(
         &mut self,
-        item: &Item,
+        at: usize,
         spot: &Spot,
         under: &Under,
         (control, enabled): (usize, bool),
         checked: Option<bool>,
         mark: Mark,
     ) {
-        let bound = checked.is_some();
-        if bound {
-            self.keep(spot, under, FocusKind::Checkbox { control }, enabled);
-        }
-        if let Some(id) = control_access_id(control) {
-            self.say(spot, id, AccessRole::CheckBox, |node| {
-                if !bound {
-                    node.actions = AccessActions::empty();
+        let used = if checked.is_some() {
+            self.control(
+                at,
+                spot,
+                under,
+                (control, enabled),
+                (AccessRole::CheckBox, Use::Toggle),
+            )
+        } else {
+            Usable {
+                enabled,
+                focusable: false,
+                focused: false,
+                taps: false,
+                changes: false,
+            }
+        };
+        let scope = self.tell(at, spot, Some(AccessRole::CheckBox), Some(used), |node| {
+            for (flag, is) in [
+                (AccessFlags::CHECKED, checked == Some(true)),
+                (AccessFlags::MIXED, mark == Mark::Mixed),
+            ] {
+                if is {
+                    node.flags.insert(flag);
                 }
-                for (flag, is) in [
-                    (AccessFlags::CHECKED, checked == Some(true)),
-                    (AccessFlags::MIXED, mark == Mark::Mixed),
-                    (AccessFlags::DISABLED, !enabled),
-                ] {
-                    if is {
-                        node.flags.insert(flag);
-                    }
-                }
-                if bound && enabled {
-                    node.flags.insert(AccessFlags::FOCUSABLE);
-                    allow(node, &[AccessActions::PRESS, AccessActions::FOCUS]);
-                }
-            });
-        }
+            }
+        });
+        self.untell(scope);
+        let item = &self.tree.items[at];
         let style = &item.style;
         let border = style.border.map(|color| (style.border_width, color));
         let ours = self.look.on_accent.filter(|_| style.bg.is_none());
@@ -411,16 +607,10 @@ impl Painter<'_> {
         }
     }
 
-    fn text(&mut self, item: &Item, spot: &Spot, under: &Under) {
+    fn text(&mut self, item: &Item, spot: &Spot) {
         let (style, text) = (&item.style, &item.style.text);
         let label = self.tree.text(item.label);
-        if !under.said {
-            let id = AccessId(self.labels);
-            self.labels = self.labels.saturating_add(1);
-            self.say(spot, id, AccessRole::Label, |node| {
-                node.name = Some(label.to_owned());
-            });
-        }
+        self.tell_text(item, spot);
         let Some(frame) = self.frame.as_deref_mut() else {
             return;
         };
@@ -483,61 +673,50 @@ impl Painter<'_> {
         }
     }
 
-    fn text_field(
-        &mut self,
-        item: &Item,
-        spot: &Spot,
-        under: &Under,
-        control: usize,
-        enabled: bool,
-    ) {
+    fn text_field(&mut self, at: usize, spot: &Spot, under: &Under, control: usize, enabled: bool) {
+        let tree = self.tree;
+        let item = &tree.items[at];
         let style = &item.style;
-        let value = self.tree.text(item.label);
-        let placeholder = self.tree.text(item.placeholder);
+        let value = tree.text(item.label);
+        let placeholder = tree.text(item.placeholder);
         let font = field_font(&style.text);
         let [.., pad] = style.padding;
-        let kind = FocusKind::TextField {
-            control,
+        let kind = Use::TextField {
             value: value.to_owned(),
             font: field_font(&style.text),
             pad,
         };
-        self.keep(spot, under, kind, enabled);
+        let used = self.control(
+            at,
+            spot,
+            under,
+            (control, enabled),
+            (AccessRole::TextInput, kind),
+        );
         let key = u32::try_from(control).ok();
-        let focused = enabled && self.focus == Some(FocusTarget::Control(control));
-        if let Some(id) = control_access_id(control) {
-            let mut text = AccessText {
-                runs: access_runs(value, &[0]),
-                selection: None,
-            };
-            if let Some((anchor, caret)) = key
-                .and_then(|elem| self.edit.get(elem))
-                .map(|state| state.ends_in(value))
-            {
-                text.selection = Some(AccessSelection {
-                    anchor: text.point(anchor),
-                    focus: text.point(caret),
-                });
+        let focused = enabled && used.focused;
+        let selected = key
+            .and_then(|elem| self.edit.get(elem))
+            .map(|state| state.ends_in(value));
+        // The text a reader walks is the field's own; one the program put
+        // another value on has none to walk.
+        let walked = item.area.is_none_or(|area| !tree.areas[area].says_value());
+        let scope = self.tell(at, spot, Some(AccessRole::TextInput), Some(used), |node| {
+            let hint = (!placeholder.is_empty()).then(|| placeholder.to_owned());
+            if node.name.is_none() {
+                node.name = hint;
+            } else if hint != node.name {
+                node.description = hint;
             }
-            self.say(spot, id, AccessRole::TextInput, |node| {
-                node.name = (!placeholder.is_empty()).then(|| placeholder.to_owned());
-                node.value = Some(AccessValue::Text(value.to_owned()));
-                node.text = Some(text);
+            node.value = Some(AccessValue::Text(value.to_owned()));
+            if walked {
+                node.text = Some(field_text(value, selected));
                 if enabled {
-                    node.flags = AccessFlags::FOCUSABLE;
-                    allow(
-                        node,
-                        &[
-                            AccessActions::FOCUS,
-                            AccessActions::SET_VALUE,
-                            AccessActions::SET_SELECTION,
-                        ],
-                    );
-                } else {
-                    node.flags = AccessFlags::DISABLED;
+                    node.actions.insert(AccessActions::SET_SELECTION);
                 }
-            });
-        }
+            }
+        });
+        self.untell(scope);
         if let Some(elem) = key.filter(|_| !focused && !self.edit.is_empty()) {
             self.edit.touch(elem, self.seq);
         }
@@ -580,7 +759,7 @@ impl Painter<'_> {
             pad,
             align: style.text.align,
             focused,
-            caret: true,
+            caret: self.caret,
         };
         let state = key.filter(|_| focused).map(|elem| {
             let state = self.edit.state(elem);
@@ -593,6 +772,19 @@ impl Painter<'_> {
             measure(measurer, &font, text)
         });
     }
+}
+
+/// What a reader walks in a field that holds `value`.
+fn field_text(value: &str, selected: Option<(usize, usize)>) -> AccessText {
+    let mut text = AccessText {
+        runs: access_runs(value, &[0]),
+        selection: None,
+    };
+    text.selection = selected.map(|(anchor, caret)| AccessSelection {
+        anchor: text.point(anchor),
+        focus: text.point(caret),
+    });
+    text
 }
 
 /// The fill and the border of a box.

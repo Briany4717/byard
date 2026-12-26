@@ -408,11 +408,11 @@ impl<T> Rows<T> {
         &mut self,
         next_token: &mut usize,
         items: &[I],
-        key: impl Fn(&I) -> Key<'_>,
+        key: impl Fn(usize, &I) -> Key<'_>,
         mut init: impl FnMut(usize, &I) -> T,
     ) {
         if self.keys.len() == items.len()
-            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+            && self.keys.iter().zip(items).enumerate().all(|(at, (old, item))| old.borrowed() == key(at, item))
         {
             return;
         }
@@ -424,7 +424,7 @@ impl<T> Rows<T> {
         let mut seen = std::collections::HashSet::new();
         let mut keys = Vec::with_capacity(items.len());
         for (item_index, item) in items.iter().enumerate() {
-            let key = key(item);
+            let key = key(item_index, item);
             if seen.insert(key) {
                 let (token, state) = previous.remove(&key).unwrap_or_else(|| {
                     let token = *next_token;
@@ -487,11 +487,11 @@ impl<T> Rows<T> {
         &mut self,
         next_token: &mut usize,
         items: &[I],
-        key: impl Fn(&I) -> Key<'_>,
+        key: impl Fn(usize, &I) -> Key<'_>,
         mut init: impl FnMut(usize, &I, usize) -> T,
     ) {
         if self.keys.len() == items.len()
-            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+            && self.keys.iter().zip(items).enumerate().all(|(at, (old, item))| old.borrowed() == key(at, item))
         {
             return;
         }
@@ -503,7 +503,7 @@ impl<T> Rows<T> {
         let mut seen = std::collections::HashSet::new();
         let mut keys = Vec::with_capacity(items.len());
         for (item_index, item) in items.iter().enumerate() {
-            let key = key(item);
+            let key = key(item_index, item);
             if seen.insert(key) {
                 let (token, state) = previous.remove(&key).unwrap_or_else(|| {
                     let token = *next_token;
@@ -567,11 +567,11 @@ impl<T> Rows<T> {
         &mut self,
         next_token: &mut usize,
         items: &[I],
-        key: impl Fn(&I) -> Key<'_>,
+        key: impl Fn(usize, &I) -> Key<'_>,
         mut init: impl FnMut(usize, &I, usize) -> T,
     ) {
         if self.keys.len() == items.len()
-            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+            && self.keys.iter().zip(items).enumerate().all(|(at, (old, item))| old.borrowed() == key(at, item))
         {
             return;
         }
@@ -583,7 +583,7 @@ impl<T> Rows<T> {
         let mut seen = std::collections::HashSet::new();
         let mut keys = Vec::with_capacity(items.len());
         for (item_index, item) in items.iter().enumerate() {
-            let key = key(item);
+            let key = key(item_index, item);
             if seen.insert(key) {
                 let (token, state) = previous.remove(&key).unwrap_or_else(|| {
                     let token = *next_token;
@@ -715,7 +715,7 @@ pub enum TextAlign {
 /// Layout and paint data of one node, with what it leaves unsaid as the theme
 /// has it. Lengths are logical pixels, colors are linear RGBA, and sides go
 /// from the top round to the left.
-#[allow(dead_code)]
+#[allow(dead_code, clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Props {
     /// Container kind; meaningless on leaves.
@@ -847,6 +847,8 @@ impl Props {
 /// One event of the compiled view tree, in source order.
 #[allow(dead_code)]
 pub enum Node<'a> {
+    /// What the element that comes next is besides what it draws.
+    Area(&'a Area<'a>),
     /// Start of a container; its children follow until the matching close.
     Open {
         /// Layout and paint data.
@@ -984,6 +986,7 @@ pub type Str = std::borrow::Cow<'static, str>;
 ",
     );
     out.push_str(super::window::WINDOW);
+    out.push_str(super::area::AREA);
     out.push_str(
         "/// What a host paints with where the program names no colour, in linear RGBA.
 #[allow(dead_code)]
@@ -1022,7 +1025,11 @@ pub struct Look {
         out.push_str(CLOCK_HELPER);
     }
     if !model.actions.is_empty() {
-        let _ = writeln!(out, "const ACTION_COUNT: usize = {};", model.actions.len());
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code)]\nconst ACTION_COUNT: usize = {};",
+            model.actions.len()
+        );
     }
     if model
         .controls
@@ -1530,7 +1537,8 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     pub fn tap(&mut self, action: usize) -> Option<Update> {
 ",
     );
-    if model.actions.is_empty() {
+    // One with no code is a number and no more.
+    if model.actions.iter().all(|(_, code)| code.is_empty()) {
         out.push_str("let _ = action; None\n");
     } else {
         if model.uses_clock {
@@ -1543,6 +1551,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str(unhandled);
         out.push_str(" }; match action % ACTION_COUNT {\n");
         for (id, (dynamic, code)) in model.actions.iter().enumerate() {
+            if code.is_empty() {
+                continue;
+            }
             if *dynamic {
                 let _ = writeln!(
                     out,
@@ -1561,6 +1572,14 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("Some(update)\n");
     }
     out.push_str("}\n");
+    out.push_str(
+        "    /// Keep which elements the pointer and the keyboard are on. Says whether the view is drawn by it.\n    pub fn touch(&mut self, touch: Touch) -> bool {\n",
+    );
+    out.push_str(if lower.touched {
+        "std::mem::replace(&mut self.vars.touch, touch) != touch\n}\n"
+    } else {
+        "let _ = touch; false\n}\n"
+    });
     out.push_str(
         r"
     /// Apply a typed control input, returning None for an unknown, unmounted or disabled control.
@@ -1651,6 +1670,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
 }
 
 const WINDOW: &str = r"
+    #[allow(clippy::too_many_lines)]
     fn draw(&self, column: &mut byard_platform::aot::Column<'_>) {
         use byard_platform::aot as host;
         fn align(align: Align) -> host::Align {
@@ -1681,6 +1701,7 @@ const WINDOW: &str = r"
                     _ if props.row => host::Flow::Row,
                     _ => host::Flow::Column,
                 },
+                labels: matches!(props.shape, Shape::Row),
                 wrap: props.wrap,
                 width: props.width,
                 height: props.height,
@@ -1732,7 +1753,41 @@ const WINDOW: &str = r"
                 indicator: props.indicator,
             }
         }
+        fn event(event: Event) -> host::Event {
+            match event {
+                Event::Tap => host::Event::Tap,
+                Event::DoubleTap => host::Event::DoubleTap,
+                Event::LongPress => host::Event::LongPress,
+                Event::Enter => host::Event::Enter,
+                Event::Leave => host::Event::Leave,
+                Event::Focus => host::Event::Focus,
+                Event::Blur => host::Event::Blur,
+            }
+        }
         self.visit(|node| match node {
+            Node::Area(area) => {
+                let on = area.on.iter().map(|&(what, action)| (event(what), action));
+                let area = host::Area {
+                    id: area.id,
+                    enabled: area.enabled,
+                    tracked: area.tracked,
+                    through: area.through,
+                    apart: area.apart,
+                    role: area.role,
+                    hidden: area.hidden,
+                    label: area.label,
+                    description: area.description,
+                    value: area.value,
+                    checked: area.checked,
+                    mixed: area.mixed,
+                    selected: area.selected,
+                    expanded: area.expanded,
+                    disabled: area.disabled,
+                    live: area.live,
+                    range: area.range,
+                };
+                column.area(&area, on);
+            }
             Node::Open { props } => column.open(&style(props)),
             Node::Close => column.close(),
             Node::Spacer { props } => column.spacer(&style(props)),
@@ -1766,6 +1821,21 @@ const WINDOW: &str = r"
 
     fn animates(&self) -> bool {
         View::animates(self)
+    }
+
+    fn touched(&mut self, touch: byard_platform::aot::Touch) -> bool {
+        fn target(target: byard_platform::aot::Target) -> Target {
+            match target {
+                byard_platform::aot::Target::Action(id) => Target::Action(id),
+                byard_platform::aot::Target::Control(id) => Target::Control(id),
+            }
+        }
+        View::touch(self, Touch {
+            hovered: touch.hovered.map(target),
+            pressed: touch.pressed.map(target),
+            focused: touch.focused.map(target),
+            focus_visible: touch.focus_visible,
+        })
     }
 
     fn window(&mut self, window: byard_platform::aot::Window) -> Option<byard_platform::aot::Update> {

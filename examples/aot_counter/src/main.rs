@@ -59,6 +59,13 @@ mod tests {
         }
     }
 
+    fn let_go(name: &str) -> InputEvent {
+        InputEvent {
+            kind: EventKind::KeyUp,
+            ..key(name)
+        }
+    }
+
     fn labels(frame: &RenderFrame) -> Vec<&str> {
         frame
             .texts()
@@ -112,7 +119,7 @@ mod tests {
             labels(&frame),
             ["Count 1", "Add one", "Reset", "North: 1", "South: 1"]
         );
-        let frame = draw(&mut runtime, &[key("Tab"), key("Enter")]);
+        let frame = draw(&mut runtime, &[key("Tab"), key("Enter"), let_go("Enter")]);
         assert_eq!(
             labels(&frame),
             ["Count 0", "Add one", "Reset", "North: 0", "South: 0"]

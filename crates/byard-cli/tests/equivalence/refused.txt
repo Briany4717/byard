@@ -25,23 +25,28 @@ a callback is only supported as a parameter of a component: `Fn`
 a lambda is only supported in a list method
     examples/aura_weather (2027)
 
+animated properties are not supported: `bg`
+    docs/guide/src/motion.md#colours-and-gradients
+
 animated properties are not supported: `opacity`
+    docs/guide/src/motion.md#lists-that-arrive-in-turn
     docs/guide/src/windows.md#in-front-or-behind
 
 animated properties are not supported: `radius`
     docs/guide/src/motion.md#a-view-you-call-more-than-once
     docs/guide/src/motion.md#corners-and-spacing-slot-by-slot
+    docs/guide/src/styling.md#states-written-in-the-element
+
+animated properties are not supported: `width`
+    docs/guide/src/motion.md#where-with-goes
 
 controller call does not match its descriptor: `processes`
     docs/guide/src/desktop.md#processes (2027)
 
-expected a Button action outside a repeated row or a passive Text: `Button`
-    docs/guide/src/layout.md#layout
-
 expected a control without content arguments, children, action or anchor: `TextField`
     docs/guide/src/layout.md#anchored-to-an-element
 
-expected a layout container without content, action or anchor: `Column`
+expected a layout container without content or anchor: `Column`
     docs/guide/src/menus.md#popup-overlays
 
 expected a list of integers, floats, booleans, strings, enums or records: `List`
@@ -74,6 +79,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Grid`
     docs/guide/src/accessibility.md#grids-and-spin-buttons-2
     docs/guide/src/layout.md#grid
+    docs/guide/src/styling.md#responsive-styles
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Image`
     docs/guide/src/accessibility.md#hiding-decoration
@@ -95,6 +101,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `RadioButton`
     docs/guide/src/controls.md#controls
+    docs/guide/src/controls.md#radiobutton
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ScrollView`
     docs/guide/src/layout.md#scrollview
@@ -114,22 +121,21 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `fn`
     docs/guide/src/state.md#fn-a-function-inside-a-view
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `for`
-    docs/guide/src/controls.md#radiobutton
-    docs/guide/src/expressions.md#record-types
-    docs/guide/src/language-reference.md#record-types
-    docs/guide/src/language-reference.md#record-types-2
-    docs/guide/src/motion.md#lists-that-arrive-in-turn
-    docs/guide/src/views-and-parameters.md#leaving-a-value-out-2
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
     docs/guide/src/events-and-actions.md#memory-pressure
     docs/guide/src/layout.md#knowing-your-own-size
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `path`
+    docs/guide/src/drawing.md#clip-masks
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `shortcut`
     docs/guide/src/events-and-actions.md#shortcuts
     docs/guide/src/events-and-actions.md#shortcuts-2
     docs/guide/src/events-and-actions.md#shortcuts-3
+
+expected a role that native views have: `a11y_role`
+    docs/guide/src/accessibility.md#grids-and-spin-buttons
+    docs/guide/src/accessibility.md#names
 
 expected a single label without anchors or children: `Button`
     docs/guide/src/accessibility.md#names-2
@@ -229,27 +235,13 @@ native controller calls require edition 2027: `system`
 
 native views switch screens at once; write `transition: none`: `transition`
     docs/guide/src/navigation.md#navigation
+    docs/guide/src/navigation.md#tabs-with-navhost
 
 nested lists are not supported: `List`
     examples/plan
 
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
-
-optional value cannot be used for a non-optional type: `Str`
-    crates/byard-cli/examples/colour
-    crates/byard-cli/examples/components
-    crates/byard-cli/examples/controls
-    crates/byard-cli/examples/data
-    crates/byard-cli/examples/drawing
-    crates/byard-cli/examples/forms
-    crates/byard-cli/examples/layout
-    crates/byard-cli/examples/motion
-    crates/byard-cli/examples/overlays
-    crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/surfaces
-    crates/byard-cli/examples/text
-    crates/byard-cli/examples/theme
 
 package cannot serialize controller descriptors: `bluetooth`
     docs/guide/src/desktop.md#bluetooth (2027)
@@ -265,28 +257,14 @@ persisted stores are not supported in native views: `inject`
     docs/guide/src/language-reference.md#stores-2
     examples/web_shell
 
-style state blocks are not supported in native views: `on`
-    docs/guide/src/learn/byld.md#step-4-motion
-    docs/guide/src/motion.md#where-with-goes
-    docs/guide/src/styling.md#states-written-in-the-element
-
-style state blocks are not supported in native views: `style`
-    crates/byard-cli/examples/shadows
-    docs/guide/src/controls.md#a-control-you-build-from-a-box
-    docs/guide/src/language-reference.md#styles
-    docs/guide/src/learn/byld.md#exercise-5-a-style-for-the-tags
-    docs/guide/src/learn/byld.md#step-3-styles
-    docs/guide/src/motion.md#transforms
-    docs/guide/src/motion.md#transforms-2
-    docs/guide/src/navigation.md#tabs-with-navhost
-    docs/guide/src/styling.md#frosted-glass-and-ripple-2
-    docs/guide/src/styling.md#responsive-styles
+style state blocks are not supported on this element in native views: `on`
     docs/guide/src/styling.md#states
-    docs/guide/src/styling.md#states-2
-    docs/guide/src/styling.md#styling
 
 the project's own fonts are not supported in native views: `t`
     crates/byard-cli/examples/packages/app
+
+this state of an element is not supported in native views: `on`
+    docs/guide/src/learn/byld.md#step-4-motion
 
 this value is not of the type the callback takes: `places`
     crates/byard-cli/examples/weather
@@ -306,6 +284,7 @@ unknown native binding: `tag`
     docs/guide/src/learn/byld.md#exercise-4-remove-a-tag
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
     docs/guide/src/learn/byld.md#step-2-state
+    docs/guide/src/learn/byld.md#step-3-styles
 
 unsupported helper signature: `total`
     docs/guide/src/language-reference.md#shared-functions-3
@@ -351,6 +330,18 @@ unsupported native controller type `Player?` in `Media.player`: `media`
 unsupported native controller type `Str?` in `Sockets.lines`: `sockets`
     docs/guide/src/desktop.md#sockets (2027)
 
+unsupported native event: `drag_over`
+    docs/guide/src/events-and-actions.md#drag-and-drop
+
+unsupported native event: `key_down`
+    docs/guide/src/accessibility.md#grids-and-spin-buttons-3
+
+unsupported native event: `pinch`
+    docs/guide/src/events-and-actions.md#the-events
+
+unsupported native event: `pointer_down`
+    docs/guide/src/events-and-actions.md#where-the-pointer-is-and-dragging
+
 unsupported native expression
     docs/guide/src/styling.md#shadows-2
 
@@ -376,15 +367,6 @@ unsupported native method
     docs/guide/src/expressions.md#text-methods
     docs/guide/src/language-reference.md#text-3 (2026)
 
-unsupported native property: `a11y_role`
-    docs/guide/src/accessibility.md#accessibility
-    docs/guide/src/accessibility.md#controls-you-build-from-a-box
-    docs/guide/src/accessibility.md#controls-you-build-from-a-box-2
-    docs/guide/src/accessibility.md#grids-and-spin-buttons
-    docs/guide/src/accessibility.md#grids-and-spin-buttons-3
-    docs/guide/src/accessibility.md#names
-    docs/guide/src/events-and-actions.md#where-the-pointer-is-and-dragging
-
 unsupported native property: `aurora`
     docs/guide/src/styling.md#light-while-something-works
 
@@ -400,26 +382,36 @@ unsupported native property: `cursor`
 unsupported native property: `drag_out`
     docs/guide/src/events-and-actions.md#drag-and-drop-2
 
-unsupported native property: `drop_accept`
-    docs/guide/src/events-and-actions.md#drag-and-drop
-
 unsupported native property: `fuse`
     docs/guide/src/styling.md#joined-backgrounds
 
 unsupported native property: `gradient`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/colour
+    crates/byard-cli/examples/components
+    crates/byard-cli/examples/controls
+    crates/byard-cli/examples/data
+    crates/byard-cli/examples/dev_loop
+    crates/byard-cli/examples/drawing
+    crates/byard-cli/examples/forms
+    crates/byard-cli/examples/layout
+    crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/motion
+    crates/byard-cli/examples/my_example
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/overlays
+    crates/byard-cli/examples/performance
+    crates/byard-cli/examples/scrolling
+    crates/byard-cli/examples/shadows
+    crates/byard-cli/examples/shape_morph
+    crates/byard-cli/examples/surfaces
+    crates/byard-cli/examples/text
+    crates/byard-cli/examples/theme
+    docs/guide/src/motion.md#colours-and-gradients-2
     docs/guide/src/motion.md#looping-2
     docs/guide/src/styling.md#gradients
     docs/guide/src/styling.md#gradients-2
-
-unsupported native property: `interactive`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/dev_loop
-    crates/byard-cli/examples/modal_dialog
-    crates/byard-cli/examples/my_example
-    crates/byard-cli/examples/navigation
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/shape_morph
     examples/controller_demo
     examples/inventory (2027)
     examples/sparkline_view
@@ -439,24 +431,23 @@ unsupported native property: `origin`
 unsupported native property: `overlay`
     docs/guide/src/styling.md#outline-and-overlay
 
-unsupported native property: `pinch`
-    docs/guide/src/events-and-actions.md#the-events
+unsupported native property: `ripple`
+    docs/guide/src/styling.md#frosted-glass-and-ripple-2
+
+unsupported native property: `rotate`
+    docs/guide/src/motion.md#transforms
 
 unsupported native property: `scale`
     docs/guide/src/motion.md#named-motion
     docs/guide/src/motion.md#someone-who-asked-for-less-motion
+    docs/guide/src/motion.md#transforms-2
 
 unsupported native property: `shadow`
     docs/guide/src/styling.md#shadows
+    docs/guide/src/styling.md#styling
 
-unsupported native property: `tap`
-    docs/guide/src/drawing.md#clip-masks
-    docs/guide/src/events-and-actions.md#events-and-actions
-    docs/guide/src/events-and-actions.md#writing-a-handler
-    docs/guide/src/motion.md#colours-and-gradients
-    docs/guide/src/motion.md#colours-and-gradients-2
-    docs/guide/src/styling.md#keywords-chosen-by-a-condition
-    docs/guide/src/views-and-parameters.md#passing-behaviour
+unsupported native property: `translate`
+    docs/guide/src/learn/byld.md#exercise-5-a-style-for-the-tags
 
 unsupported native type: `Map`
     docs/guide/src/expressions.md#maps-and-sets

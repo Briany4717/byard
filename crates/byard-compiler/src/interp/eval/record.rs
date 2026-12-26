@@ -8,7 +8,6 @@
 
 use super::Interpreter;
 use crate::interp::env::{SignalId, Value};
-use crate::interp::intrinsics::color_rgba_auto;
 use crate::interp::reactive::ScopeId;
 use crate::parser::ast::Attr;
 use byard_core::atlas::layout::{ContainerStyle, FlexDir};
@@ -137,11 +136,9 @@ impl Interpreter {
             };
             (line, Some(control))
         } else {
-            let bg = self.eval_color_prop(attrs, "bg").map(color_rgba_auto);
-            let radii = self.resolve_radii(attrs, "radius");
             let (pad, mar) = (style.padding, style.margin);
             let line = format!(
-                "{name} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?} bg={bg:?} radii={radii:?}",
+                "{name} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?}",
                 style.direction == FlexDir::Row,
                 style.width,
                 style.height,
@@ -179,11 +176,10 @@ impl Interpreter {
             .binding_value(content)
             .map_or_else(String::new, |shown| shown.to_text());
         let line = format!(
-            "Text {text:?} w={:?} h={:?} size={:?} color={:?}",
+            "Text {text:?} w={:?} h={:?} size={:?}",
             self.eval_px_prop(attrs, "width"),
             self.eval_px_prop(attrs, "height"),
             size,
-            self.eval_color_prop(attrs, "color").map(color_rgba_auto),
         );
         if let Some(log) = &mut self.layout_records {
             log.push(line, None);
@@ -202,8 +198,6 @@ impl Interpreter {
             self.eval_px_prop(attrs, "width"),
             self.eval_px_prop(attrs, "height"),
         );
-        let accent = self.eval_color_prop(attrs, "bg").map(color_rgba_auto);
-        let color = self.eval_color_prop(attrs, "color").map(color_rgba_auto);
         let on = matches!(value, Value::Bool(true));
         let mut range = (0.0, 0.0);
         let (name, line) = match name {
@@ -215,19 +209,18 @@ impl Interpreter {
                 let size = self.field_font_size(attrs);
                 let placeholder = self.eval_str_prop(attrs, "placeholder").unwrap_or_default();
                 let line = format!(
-                    "TextField {typed:?} placeholder={placeholder:?} enabled={enabled} w={w:?} h={h:?} size={size:?} color={color:?}"
+                    "TextField {typed:?} placeholder={placeholder:?} enabled={enabled} w={w:?} h={h:?} size={size:?}"
                 );
                 ("TextField", line)
             }
             "Toggle" => (
                 "Toggle",
-                format!("Toggle on={on} enabled={enabled} w={w:?} h={h:?} bg={accent:?}"),
+                format!("Toggle on={on} enabled={enabled} w={w:?} h={h:?}"),
             ),
             "Checkbox" => {
                 let mixed = self.eval_bool_prop(attrs, "indeterminate") == Some(true);
-                let line = format!(
-                    "Checkbox on={on} mixed={mixed} enabled={enabled} w={w:?} h={h:?} bg={accent:?} color={color:?}"
-                );
+                let line =
+                    format!("Checkbox on={on} mixed={mixed} enabled={enabled} w={w:?} h={h:?}");
                 ("Checkbox", line)
             }
             "Slider" => {
@@ -243,7 +236,7 @@ impl Interpreter {
                     _ => range.0,
                 };
                 let line = format!(
-                    "Slider {at:?} min={:?} max={:?} step={step:?} enabled={enabled} w={w:?} h={h:?} bg={accent:?}",
+                    "Slider {at:?} min={:?} max={:?} step={step:?} enabled={enabled} w={w:?} h={h:?}",
                     range.0, range.1,
                 );
                 ("Slider", line)

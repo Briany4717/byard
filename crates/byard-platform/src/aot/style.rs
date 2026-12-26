@@ -75,9 +75,12 @@ impl Lettering {
 /// are logical pixels, colours are linear RGBA, and four sides go from the top
 /// round to the left.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Style {
     /// How it places its children.
     pub flow: Flow,
+    /// Whether a text in it names the switch beside it.
+    pub labels: bool,
     /// Whether the children of a row go on to another line.
     pub wrap: bool,
     /// How wide it is, when it says so.
@@ -139,6 +142,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             flow: Flow::Column,
+            labels: false,
             wrap: false,
             width: None,
             height: None,

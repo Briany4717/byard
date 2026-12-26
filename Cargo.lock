@@ -889,6 +889,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "byard-tools"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+]
+
+[[package]]
 name = "byard-web"
 version = "0.2.0-beta.1"
 dependencies = [
@@ -2468,6 +2475,7 @@ dependencies = [
  "byard-inspect-protocol",
  "byard-platform",
  "byard-project",
+ "byard-tools",
  "byld-channel",
  "crossbeam-channel",
  "image",

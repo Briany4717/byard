@@ -1,5 +1,5 @@
-// Iris's mark: the forms of the home page's hero (site/aurora.js), drawn by the
-// engine, and at rest the eye of its icon. Two rounded squares that can melt into one, with lobes, lit by five
+// The mark of Byard's tools: the forms of the home page's hero (site/aurora.js),
+// drawn by the engine, and the eye of Iris's icon. Two rounded squares that can melt into one, with lobes, lit by five
 // lights and with their glow outside. Lengths are in marks: 1 is as wide as the
 // mark, and the quad is `ROOM` of them.
 

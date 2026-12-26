@@ -36,6 +36,8 @@ members = [
     "crates/byard-inspect",
     # RFC-0077 §8: the channel between byld-lsp and Iris, shared by both.
     "crates/byld-channel",
+    # What Byard's own tools share: their mark, which is also their loader.
+    "crates/byard-tools",
     # Iris, the design and inspection tool (RFC-0077, RFC-0078): an app
     # written in byld with a Rust controller.
     "crates/iris",

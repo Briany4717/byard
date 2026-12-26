@@ -1,10 +1,10 @@
-//! `Aurora`, Iris's mark and its loader.
+//! `Aurora`, the mark of Byard's tools and their loader.
 //!
-//! At rest it is the mark of Iris: an eye, the one of its icon. While there
-//! is work it closes and goes through the six forms of the home page's hero
-//! (`site/aurora.js`), with the same springs and the same light, drawn by a
-//! shader of Iris's own. It comes home and opens before it stops. At rest it
-//! asks for no frame.
+//! At rest it is the mark of the tool it is in: for Iris an eye, the one of its
+//! icon, and for one with no form of its own Byard's mark. While there is work it
+//! goes through the six forms of the home page's hero (`site/aurora.js`), with the
+//! same springs and the same light, drawn by a shader of its own. It comes home
+//! before it stops. At rest it asks for no frame.
 
 use std::time::Instant;
 
@@ -38,7 +38,12 @@ const ROUND: [Corners; 2] = [[1.0; 4]; 2];
 /// of the icon's 180.
 const PUPIL: f32 = 39.0 / 180.0 * 0.94;
 
-/// Where it rests, and then the forms it works through.
+/// The form of Iris, which it only rests in.
+const EYE: usize = 0;
+/// The form of Byard's own mark.
+const AURORA: usize = 1;
+
+/// The eye, and then the forms it works through.
 const FORMS: [Form; 7] = [
     // The eye.
     Form {
@@ -178,6 +183,8 @@ struct Morph {
     /// The light it keeps at rest.
     rest: f32,
     form: usize,
+    /// The form it rests in.
+    home: usize,
     /// Seconds to the next form, while something works.
     next: Option<f32>,
     /// Seconds until the light of the last change goes down.
@@ -186,7 +193,14 @@ struct Morph {
 
 impl Default for Morph {
     fn default() -> Self {
-        let home = &FORMS[0];
+        Self::resting(EYE)
+    }
+}
+
+impl Morph {
+    /// One at rest in form `at`.
+    fn resting(at: usize) -> Self {
+        let home = &FORMS[at];
         let half = |stiffness| Half {
             x: Spring::new(0.0, stiffness, 0.8),
             y: Spring::new(0.0, stiffness, 0.8),
@@ -196,8 +210,11 @@ impl Default for Morph {
         Self {
             // The second half is a little quicker, so they never move as one.
             halves: [half(150.0), half(174.0)],
-            depth: [Spring::new(0.0, 230.0, 0.6); 2],
-            lobes: [0.0; 2],
+            depth: [
+                Spring::new(home.depth, 230.0, 0.6),
+                Spring::new(0.0, 230.0, 0.6),
+            ],
+            lobes: [home.lobes, 0.0],
             slot: 0,
             phase: Spring::new(0.0, 60.0, 0.9),
             around: Spring::new(1.0, 260.0, 1.0),
@@ -205,16 +222,30 @@ impl Default for Morph {
             length: Spring::new(home.size / 2.0 * 1.72, 150.0, 0.8),
             fuse: Spring::new(home.fuse, 230.0, 0.8),
             melt: Spring::new(0.0, 230.0, 0.8),
-            eye: Spring::new(1.0, 260.0, 0.7),
+            eye: Spring::new(if at == EYE { 1.0 } else { 0.0 }, 260.0, 0.7),
             rest: 0.62,
-            form: 0,
+            form: at,
+            home: at,
             next: None,
             flash: None,
         }
     }
-}
 
-impl Morph {
+    /// Rests it in form `home` from now on, which is where it is when it has not
+    /// moved yet.
+    fn live_in(&mut self, home: usize) {
+        if home == self.home {
+            return;
+        }
+        if self.form == self.home && self.next.is_none() {
+            let rest = self.rest;
+            *self = Self::resting(home);
+            self.rest = rest;
+            self.glow = Spring::new(rest, 1600.0, 1.0);
+        }
+        self.home = home;
+    }
+
     fn springs(&mut self) -> impl Iterator<Item = &mut Spring> {
         self.halves
             .iter_mut()
@@ -242,9 +273,14 @@ impl Morph {
             return;
         }
         self.rest = light;
-        if self.form == 0 && self.flash.is_none() {
+        if self.is_home() && self.flash.is_none() {
             self.glow.to = light;
         }
+    }
+
+    /// Whether it is where it rests, with nothing to do.
+    fn is_home(&self) -> bool {
+        self.form == self.home && self.next.is_none()
     }
 
     /// Sends it to form `next`.
@@ -265,7 +301,7 @@ impl Morph {
         let parted = form.gap > 0.0;
         self.around.to = if parted { 0.0 } else { 1.0 };
         self.melt.to = if parted { 1.0 } else { 0.0 };
-        self.eye.to = if next == 0 { 1.0 } else { 0.0 };
+        self.eye.to = if next == EYE { 1.0 } else { 0.0 };
         self.fuse.to = form.fuse;
         self.length.to = (form.gap * std::f32::consts::SQRT_2 + form.size / 2.0) * 1.72;
         #[allow(clippy::float_cmp)]
@@ -278,7 +314,11 @@ impl Morph {
         if form.depth == 0.0 {
             self.depth[1 - self.slot].to = 0.0;
         }
-        self.phase.to = if next == 0 { 0.0 } else { self.phase.to + 1.0 };
+        self.phase.to = if self.is_home() {
+            0.0
+        } else {
+            self.phase.to + 1.0
+        };
         self.glow.to = 0.95;
         self.flash = Some(FLASH);
     }
@@ -295,11 +335,12 @@ impl Morph {
             return;
         }
         if on {
-            self.go(self.following());
+            let next = self.following();
             self.next = Some(STEP);
+            self.go(next);
         } else {
             self.next = None;
-            self.go(0);
+            self.go(self.home);
         }
     }
 
@@ -318,7 +359,7 @@ impl Morph {
             *left -= dt;
             if *left <= 0.0 {
                 self.flash = None;
-                self.glow.to = if self.form == 0 { self.rest } else { 0.62 };
+                self.glow.to = if self.is_home() { self.rest } else { 0.62 };
             }
         }
         // A frame that came late moves it as far as one that did not.
@@ -393,7 +434,7 @@ pub struct Drawn {
 pub struct AuroraShader;
 
 impl Shader for AuroraShader {
-    const NAME: &'static str = "iris_aurora";
+    const NAME: &'static str = "byard_tools_aurora";
     type Instance = Drawn;
 
     fn lanes() -> &'static [Lane] {
@@ -422,12 +463,17 @@ pub struct Aurora {
     /// Whether the person asked for less motion.
     #[prop]
     calm: bool,
+    /// The form it rests in: `aurora` for Byard's mark, or Iris's eye.
+    #[prop]
+    home: String,
     morph: Morph,
     last: Option<Instant>,
 }
 
 impl NativeView for Aurora {
     fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        self.morph
+            .live_in(if self.home == "aurora" { AURORA } else { EYE });
         self.morph.rest_at(self.rest);
         // Its forms are motion, so without motion it stays the mark: what
         // works is said in words beside it.
@@ -449,7 +495,7 @@ impl NativeView for Aurora {
 
 #[cfg(test)]
 mod tests {
-    use super::{FORMS, Morph};
+    use super::{AURORA, FORMS, Morph};
 
     /// Runs it at 60 frames a second for `seconds`, and says whether it was
     /// still moving at the end.
@@ -515,6 +561,30 @@ mod tests {
         }
         assert!(morph.depth.iter().all(|depth| depth.now.abs() < 1e-3));
         assert!((morph.eye.now - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn one_that_lives_in_aurora_starts_and_ends_there() {
+        let mut morph = Morph::default();
+        morph.live_in(AURORA);
+        assert!(!morph.advance(0.0, false), "it is there from the start");
+        assert!((morph.depth[morph.slot].now - FORMS[AURORA].depth).abs() < 1e-6);
+        assert!(morph.eye.now.abs() < 1e-6);
+        morph.work(true);
+        let mut seen = vec![morph.form];
+        for _ in 0..400 {
+            assert!(morph.advance(1.0 / 60.0, false));
+            if seen.last() != Some(&morph.form) {
+                seen.push(morph.form);
+            }
+        }
+        assert_eq!(seen, [2, 3, 4, 5, 6, 1, 2]);
+        morph.work(false);
+        assert!(!run(&mut morph, 5.0), "it has landed");
+        assert_eq!(morph.form, AURORA);
+        assert!(morph.phase.now.abs() < 1e-3);
+        let halves = morph.halves.iter().flat_map(|h| h.corners);
+        assert!(halves.map(|c| c.now).all(|c| (c - 1.0).abs() < 1e-3));
     }
 
     #[test]

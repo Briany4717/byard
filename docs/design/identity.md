@@ -110,7 +110,7 @@ through.
 |------|-----|
 | `assets/brand/iris-icon.svg` | The app's icon, on its dark tile, drawn by `assets/brand/draw.py` |
 | `crates/iris/assets/icon.png` | The same at 1024 px, for the bundle and the window |
-| `crates/iris/src/aurora.wgsl` | The live one: at rest the eye, and while Iris works it closes and goes through Aurora's forms |
+| `crates/byard-tools/src/aurora.wgsl` | The live one: at rest the mark of the tool it is in, the eye in Iris, and while it works it closes and goes through Aurora's forms |
 
 - It stands for Iris alone, at the top of its window and on the Dock. The framework is Aurora.
 - In Iris it is the loader too, and the only thing there with the five lights at rest.

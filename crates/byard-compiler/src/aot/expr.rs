@@ -17,6 +17,9 @@ use crate::interp::theme::Theme;
 use crate::parser::ast::{Arg, BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
 use crate::symbol::Symbol;
 
+/// The most whole numbers a range has for them to be written out.
+const MAX_FIXED_RANGE: i64 = 256;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ScalarKind {
     Int,
@@ -159,7 +162,7 @@ impl Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RecordFieldInfo<'a> {
-    pub name: &'a str,
+    pub name: Cow<'a, str>,
     pub kind: Kind,
     pub optional: bool,
 }
@@ -1008,7 +1011,7 @@ impl<'a> Expressions<'a> {
             }
             init_parts.push(self.owned(val).into_owned());
             fields.push(RecordFieldInfo {
-                name: field.name.as_str(),
+                name: field.name.as_str().into(),
                 kind: vt.kind,
                 optional: vt.optional,
             });
@@ -1073,7 +1076,7 @@ impl<'a> Expressions<'a> {
                         vt.optional = true;
                     }
                     fields.push(RecordFieldInfo {
-                        name: field.name.as_str(),
+                        name: field.name.as_str().into(),
                         kind: vt.kind,
                         optional: vt.optional,
                     });
@@ -1682,6 +1685,37 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    /// `a..b`, which is the list of the whole numbers from `a` to before `b`.
+    fn compile_range(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        scope: &Scope<'_>,
+    ) -> Result<Value, Failure> {
+        let elem = ElemKind::INT;
+        if let (Expr::IntLit(from, _), Expr::IntLit(to, _)) = (lhs, rhs)
+            && (0..=MAX_FIXED_RANGE).contains(&to.saturating_sub(*from))
+        {
+            let numbers: Vec<String> = (*from..*to).map(|n| format!("{n}i64")).collect();
+            let list = self.add_static_list(elem, &numbers.join(", "), numbers.len());
+            let code = format!("std::borrow::Cow::<[i64]>::Borrowed(&{list})");
+            return Ok(self.value(Kind::List(elem), code));
+        }
+        let mut ends = [const { String::new() }; 2];
+        for (end, expr) in ends.iter_mut().zip([lhs, rhs]) {
+            let value = self.compile_in(expr, scope, Some(ValType::plain(Kind::Int)))?;
+            if value.optional || value.kind != Kind::Int {
+                return Err((expr.span(), "expected a whole number"));
+            }
+            self.code(value).clone_into(end);
+        }
+        let ([from, to], most) = (ends, crate::interp::MAX_RANGE);
+        let code = format!(
+            "{{ let (_from, _to): (i64, i64) = ({from}, {to}); std::borrow::Cow::<[i64]>::Owned(if i128::from(_to) - i128::from(_from) > {most} {{ Vec::new() }} else {{ (_from.._to).collect() }}) }}"
+        );
+        Ok(self.value(Kind::List(elem), code))
+    }
+
     fn compile_binary(
         &mut self,
         op: BinOp,
@@ -1692,6 +1726,9 @@ impl<'a> Expressions<'a> {
         expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         let error = (span, "unsupported native expression");
+        if op == BinOp::Range {
+            return self.compile_range(lhs, rhs, scope);
+        }
         if matches!(op, BinOp::Eq | BinOp::Ne)
             && let Some(given) = argument_is_given(lhs, rhs, scope)
         {
@@ -3368,7 +3405,7 @@ impl<'a> Expressions<'a> {
             if self.records[rec_id]
                 .fields
                 .iter()
-                .any(|f| !f.optional && !seen.contains(f.name))
+                .any(|f| !f.optional && !seen.contains(&*f.name))
             {
                 return Err((span, "record literal does not match expected type"));
             }
@@ -3506,12 +3543,53 @@ impl<'a> Expressions<'a> {
         }
         match unordered.as_slice() {
             [rec_id] => Ok((*rec_id, false)),
-            [] => Err((
-                span,
-                "unsupported record literal: no matching type declaration",
-            )),
+            [] => self.record_of(shape, span),
             _ => Err((span, "ambiguous record literal: add a type annotation")),
         }
+    }
+
+    /// The type of a record that no declaration names, which is what it holds.
+    /// One with the same fields in another order is of the first's.
+    fn record_of(
+        &mut self,
+        shape: &[(&str, Kind, bool)],
+        span: Span,
+    ) -> Result<(usize, bool), Failure> {
+        if shape.iter().any(|(_, kind, _)| *kind == Kind::None) {
+            return Err((
+                span,
+                "a field that is none needs a `type` for its record in native views",
+            ));
+        }
+        let holds = |(name, kind, optional): &(&str, Kind, bool), field: &RecordFieldInfo<'_>| {
+            field.name == *name && field.kind == *kind && field.optional == *optional
+        };
+        for (id, record) in self.records.iter().enumerate() {
+            let fields = &record.fields;
+            if fields.len() != shape.len() {
+                continue;
+            }
+            if shape
+                .iter()
+                .zip(fields)
+                .all(|(said, field)| holds(said, field))
+            {
+                return Ok((id, true));
+            }
+            let has = |said| fields.iter().any(|field| holds(said, field));
+            if shape.iter().all(has) {
+                return Ok((id, false));
+            }
+        }
+        let field = |&(name, kind, optional): &(&str, Kind, bool)| RecordFieldInfo {
+            name: Cow::Owned(name.to_owned()),
+            kind,
+            optional,
+        };
+        Ok((
+            self.add_synthetic_record(shape.iter().map(field).collect()),
+            true,
+        ))
     }
 
     fn constant(&mut self, name: &str, expr: &Expr) -> Result<Value, Failure> {

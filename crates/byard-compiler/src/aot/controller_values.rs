@@ -3,6 +3,7 @@ use super::controller::scalar;
 use super::expr::RecordFieldInfo;
 use super::{ElemKind, Expr, Failure, Kind, Lower, Span};
 use byard_core::bridge::contract::{Interface, Shape, Type};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 pub(super) struct Payload {
@@ -37,7 +38,7 @@ impl<'a> Lower<'a> {
                         let (kind, _, optional) =
                             field_type(&f.ty).ok_or((span, "unsupported reply field"))?;
                         Ok(RecordFieldInfo {
-                            name: &f.name,
+                            name: Cow::Borrowed(&*f.name),
                             kind,
                             optional,
                         })
@@ -256,7 +257,7 @@ impl Lower<'_> {
                 "let Data::Record(mut fields)=_value else {{return Err(_value.mismatch(&path(\"\"),{wanted:?}))}}; ByldRec{rec}{{"
             );
             for (j, f) in self.expressions.records()[rec].fields.iter().enumerate() {
-                let key = f.name;
+                let key = &*f.name;
                 let _ = write!(
                     projection,
                     "f{j}:{{let field=fields.iter().position(|(name,_)|name=={key:?}).map(|i|fields.swap_remove(i).1);match field {{"

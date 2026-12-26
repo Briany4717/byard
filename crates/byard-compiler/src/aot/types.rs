@@ -119,7 +119,7 @@ pub(super) fn emit(x: &Expressions<'_>, out: &mut String) {
         let fields: Vec<(&str, Kind, bool)> = rec
             .fields
             .iter()
-            .map(|f| (f.name, f.kind, f.optional))
+            .map(|f| (&*f.name, f.kind, f.optional))
             .collect();
         record(x, id, &fields, out);
     }

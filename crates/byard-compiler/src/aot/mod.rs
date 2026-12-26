@@ -1729,9 +1729,17 @@ impl<'a> Lower<'a> {
             (live, init)
         };
         env.writable.insert(alias);
-        env.values.insert(alias, live);
-        env.init_values.insert(alias, init);
+        self.see(alias, (live, init), env);
         Ok(())
+    }
+
+    /// Has `name` be a state of the program, which is `live` once the program
+    /// is there and `init` while it starts. What mounts later finds it there.
+    fn see(&self, name: &'a Symbol, (live, init): (Value, Value), env: &mut Bindings<'a>) {
+        let starts = self.cur_scope == 0;
+        env.values.insert(name, live);
+        env.init_values
+            .insert(name, if starts { init } else { live });
     }
 
     fn bind_let(

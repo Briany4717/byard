@@ -1,0 +1,43 @@
+// A component that mounts later starts from the theme, the window and a store
+// as they are then.
+
+//# tap: Show
+//# tap: Dark
+//# tap: Show
+//# tap: Show
+//# window: width=500
+
+store Notes { count: Int = 3, title: Str = "Notes" }
+
+View Later() {
+    inject Theme as t
+    inject Notes as notes
+    let lights = [t.primary, t.surface]
+    var first = notes.count
+    var wide = window.width > 800
+    let name = "{notes.title} {t.mode}"
+
+    Row #[gap: 8] {
+        for color in lights {
+            Box #[width: 20, height: 20, bg: color]
+        }
+        Text("{name}: {first} of {notes.count}, {wide ? "wide" : "narrow"}")
+    }
+}
+
+View Main() {
+    inject Theme as t
+    inject Notes as notes
+    var shown = false
+
+    Column #[p: 20, gap: 8] {
+        when shown {
+            Later()
+        }
+        Button("Show") => {
+            notes.count += 1
+            shown = !shown
+        }
+        Button("Dark") => t.dark = !t.dark
+    }
+}

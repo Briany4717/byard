@@ -495,7 +495,10 @@ impl<'a> Lower<'a> {
         if mover.is_none() {
             return self.choose(value, env, &mut |this, value| match token(value) {
                 Some("none") => Ok("None".to_owned()),
-                _ => Ok(format!("Some({})", this.number(value, env)?)),
+                _ => match this.maybe(value, env)? {
+                    Some(code) => Ok(format!("({code}).map(|v| v as f32)")),
+                    None => Ok(format!("Some({})", this.number(value, env)?)),
+                },
             });
         }
         Ok(format!("Some({})", self.one(value, mover.as_deref(), env)?))
@@ -508,8 +511,27 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let (value, mover) = self.said(attr, course)?;
+        if mover.is_none()
+            && let Some(code) = self.maybe(value, env)?
+        {
+            return Ok(format!("({code}).map(byld_color)"));
+        }
         let color = self.packed(value, mover.as_deref(), env)?;
         Ok(format!("Some(byld_color({color}))"))
+    }
+
+    /// The code of a number that may be none, as one read from a list is: the
+    /// property is as if it was not written then.
+    fn maybe(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<Option<String>, Failure> {
+        if !matches!(
+            expr,
+            Expr::Index { .. } | Expr::Ident(..) | Expr::Member { .. }
+        ) {
+            return Ok(None);
+        }
+        let value = self.expressions.compile_in(expr, &env.values, None)?;
+        let number = matches!(value.kind, Kind::Int | Kind::Float);
+        Ok((value.optional && number).then(|| self.expressions.code(value).to_owned()))
     }
 
     fn rounded(

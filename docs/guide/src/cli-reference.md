@@ -557,6 +557,10 @@ Native schema 15 accepts the following constructs.
   action, a function given by name (`xs.map(double)`) and `groupBy`, which gives
   a map, stop the build, as does a lambda that is neither for a list method nor a
   callback.
+- Records with a `type` and records without one, whose fields are their type.
+  Two written with the same fields in another order are of one type. A field
+  written `none` needs a `type`.
+- A range of whole numbers, `a..b`, as the list it is.
 - Editable single-line controls `TextField`, `Toggle`, `Checkbox`, `RadioButton`
   and `Slider`, emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox`,
   `Node::Radio` and `Node::Slider` and driven through `View::input(Input::...)`. By default a control

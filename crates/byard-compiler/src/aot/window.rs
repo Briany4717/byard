@@ -87,8 +87,7 @@ impl<'a> Lower<'a> {
         }
         let live = self.expressions.place(Kind::Window, "_rvars.window");
         let init = self.expressions.place(Kind::Window, "_if_window");
-        env.values.insert(&NAME, live);
-        env.init_values.insert(&NAME, init);
+        self.see(&NAME, (live, init), env);
     }
 
     /// Whether a view keeps what it was last told.

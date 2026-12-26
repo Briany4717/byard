@@ -180,10 +180,9 @@ pub(super) fn methods(lower: &Lower<'_>, out: &mut String) {
 impl<'a> Lower<'a> {
     /// `inject Theme as alias`.
     pub(super) fn bind_theme(&mut self, alias: &'a Symbol, env: &mut Bindings<'a>) {
-        let (live, init) = self.theme_state();
+        let state = self.theme_state();
         env.writable.insert(alias);
-        env.values.insert(alias, live);
-        env.init_values.insert(alias, init);
+        self.see(alias, state, env);
     }
 
     /// Where the view keeps its scheme, and where while it mounts.

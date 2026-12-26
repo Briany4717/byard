@@ -110,9 +110,6 @@ fn in_parameter_order<'a>(
     ordered
 }
 
-/// The most whole numbers `a..b` holds. A longer one is an empty list.
-const MAX_RANGE: i128 = 1_000_000;
-
 /// Evaluates one binary arithmetic operation (`+ - * /`, RFC-0020 enabler)
 /// with numeric promotion: Int∘Int → Int (division truncates), any Float
 /// operand → Float. Division by zero yields the zero of the promoted type and
@@ -142,7 +139,7 @@ pub(super) fn eval_binary_in(op: BinOp, lhs: Value, rhs: Value, saturate: bool) 
         BinOp::Range => match (lhs, rhs) {
             (Value::Int(a), Value::Int(b)) => {
                 // A list this long is not one anybody meant to make.
-                if i128::from(b) - i128::from(a) > MAX_RANGE {
+                if i128::from(b) - i128::from(a) > crate::interp::MAX_RANGE {
                     Value::List(Vec::new())
                 } else {
                     Value::List((a..b).map(Value::Int).collect())

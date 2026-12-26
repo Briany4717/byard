@@ -323,7 +323,7 @@ impl<'a> Lower<'a> {
             let params_fields: Vec<RecordFieldInfo<'a>> = param_names
                 .iter()
                 .map(|&name| RecordFieldInfo {
-                    name,
+                    name: name.into(),
                     kind: Kind::Str,
                     optional: false,
                 })
@@ -332,12 +332,12 @@ impl<'a> Lower<'a> {
             let params_rec_id = self.expressions.add_synthetic_record(params_fields);
             let route_rec_id = self.expressions.add_synthetic_record(vec![
                 RecordFieldInfo {
-                    name: "path",
+                    name: "path".into(),
                     kind: Kind::Str,
                     optional: false,
                 },
                 RecordFieldInfo {
-                    name: "params",
+                    name: "params".into(),
                     kind: Kind::Record(params_rec_id),
                     optional: false,
                 },

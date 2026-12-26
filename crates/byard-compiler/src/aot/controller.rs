@@ -7,6 +7,7 @@ use super::{
 };
 use crate::resolve::{ControllerCallSite, controller_calls, controller_interface};
 use byard_core::bridge::contract::{Answer, Interface, Method, Mode, Range, Type};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 pub(super) struct Calls<'a> {
@@ -488,7 +489,7 @@ impl<'a> Lower<'a> {
                         let mut fields: Vec<_> = ["kind", "message"]
                             .into_iter()
                             .map(|name| RecordFieldInfo {
-                                name,
+                                name: name.into(),
                                 kind: Kind::Str,
                                 optional: false,
                             })
@@ -504,7 +505,7 @@ impl<'a> Lower<'a> {
                             };
                             let _ = write!(init, "f{}:_value.f{j}{convert},", fields.len());
                             fields.push(RecordFieldInfo {
-                                name: &f.name,
+                                name: Cow::Borrowed(&*f.name),
                                 kind,
                                 optional: true,
                             });

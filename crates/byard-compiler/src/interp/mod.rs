@@ -23,3 +23,6 @@ pub mod shape;
 pub mod style;
 pub mod theme;
 pub mod views;
+
+/// The most whole numbers `a..b` holds. A longer one is an empty list.
+pub(crate) const MAX_RANGE: i128 = 1_000_000;

@@ -1,0 +1,283 @@
+// The quick actions, which find anything one can do by a few of its letters, and
+// the panel that writes a drawing out.
+
+View Actions() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    var query = ""
+    var at = 0
+    let q = query.trim().toLower()
+    let found = desk.commands.filter(
+        c => c.id != "window.actions" && c.id != "delete.too"
+            && (q == "" || matches(c, q)),
+    )
+    // What can be done now comes first, and what begins so before the rest.
+    let ranked = found.filter(c => c.can && c.name.toLower().startsWith(q))
+        + found.filter(c => c.can && !c.name.toLower().startsWith(q))
+        + found.filter(c => !c.can)
+    let rows = ranked.slice(0, 60)
+    on change(query) => at = 0
+    let go = () => {
+        for c in rows.slice(at, at + 1) {
+            if c.can {
+                desk.open = ""
+                act.run(c.id)
+            }
+        }
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.35 : 0.12), dismiss => desk.open = ""] {
+        Column #[
+            anchor: top,
+            mt: 68,
+            width: 560,
+            p: 8,
+            radius: 24,
+            bg: t.surface2,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "Quick actions",
+            opacity: 1.0 with anim.ease(t.durationQuick),
+            translate: (0, 0) with t.springSettle,
+        ] {
+            on enter { opacity: 0.0, translate: (0, -8) }
+            Row #[height: 48, p: (horizontal: 12), gap: 12, align: center] {
+                VectorIcon(icon("search")) #[size: 20, color: t.ink3, a11y_hidden: true]
+                TextField #[
+                    bind: query,
+                    autofocus: true,
+                    placeholder: "What do you want to do?",
+                    placeholder_color: t.ink3,
+                    indicator: none,
+                    grow: 1,
+                    height: 40,
+                    p: 0,
+                    typo: t.ask,
+                    color: t.ink,
+                    a11y_label: "What do you want to do?",
+                    submit => go(),
+                ]
+            }
+            shortcut "Down" #[repeat: true] => at = (at + 1).min(rows.len - 1).max(0)
+            shortcut "Up" #[repeat: true] => at = (at - 1).max(0)
+            shortcut "escape" => desk.open = ""
+            ScrollView #[max_height: 420] {
+                Column {
+                    for i, c in rows key c.id {
+                        ActionLine(command: c, on: i == at, on_tap: {
+                            if c.can { desk.open = "" act.run(c.id) }
+                        })
+                    }
+                    when rows.len == 0 {
+                        Text("Nothing is called that.") #[
+                            typo: t.ui,
+                            color: t.ink2,
+                            p: (horizontal: 14, vertical: 12),
+                        ]
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Whether every word of `q` is in the name or the part of `c`.
+fn matches(c: Command, q: Str) -> Bool =>
+    q.split(" ").all(word => "{c.name} {c.group}".toLower().contains(word))
+
+View ActionLine(command: Command, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: menu_item,
+        a11y_label: command.name,
+        a11y_selected: on,
+        height: 38,
+        p: (horizontal: 14),
+        gap: 12,
+        radius: 13,
+        align: center,
+        bg: on ? t.surface3 : t.surface3.alpha(0.0),
+        opacity: command.can ? 1.0 : 0.45,
+        cursor: command.can ? pointer : default,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.surface3 }
+        when command.icon != "" {
+            Icon(name: command.icon, color: t.ink2, size: 18, lit: on)
+        } else {
+            Box #[width: 18] {}
+        }
+        Text(command.name) #[typo: t.ui, color: t.ink, wrap: false]
+        Text(command.group) #[typo: t.note, color: t.ink3, grow: 1, wrap: false]
+        Text(command.shown) #[typo: t.noteStrong, color: t.ink3, wrap: false]
+    }
+}
+
+// What goes out, as what, and where.
+View ExportDialog() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Estela as estela
+    inject System as system
+
+    let many = desk.boards.rows.len > 1
+    let moves = desk.moves.steps.len > 1
+    var kind = "byld"
+    var scale = 1
+    var every = false
+    var ground = true
+    var names = false
+    var keep = false
+    let kinds = [
+        { key: "byld", name: "byld", says: "A view, with its poses and its motion", end: "byd" },
+        { key: "svg", name: "SVG", says: "Curves for any other program", end: "svg" },
+        { key: "png", name: "PNG", says: "A picture, as large as you want it", end: "png" },
+        { key: "apng", name: "Moving PNG", says: "The motion, frame by frame", end: "png" },
+        {
+            key: "family",
+            name: "Family",
+            says: "The icons as the lines they are made of",
+            end: "toml",
+        },
+        { key: "theme", name: "Theme", says: "The colours for byard.toml", end: "toml" },
+    ]
+    let own = kinds.filter(k => k.key == kind).first()
+    let whole = kind == "family" || kind == "theme"
+    let all = every && many && !whole
+    let ask: Export = {
+        kind: kind,
+        scale: kind == "png" || kind == "apng" ? scale.toFloat() : 1.0,
+        every: all,
+        ground: ground,
+        names: names,
+        keep: keep && all,
+    }
+    let write = (to: Str) => {
+        if to != "" {
+            desk.working = true
+            estela.export(ask, to)
+                ok where => {
+                    desk.working = false
+                    desk.open = ""
+                    act.notify("Written: {where as Str}", false)
+                }
+                err e => {
+                    desk.working = false
+                    act.notify(e.message, true)
+                }
+        }
+    }
+    let go = () => {
+        if all {
+            system.pickFolder({ title: "Where do they go?" })
+                ok folder => { write(folder ?? "") }
+                err e => { act.notify(e.message, true) }
+        } else {
+            let end = own?.end ?? "svg"
+            system.saveFile({
+                title: "Where does it go?",
+                name: "{whole ? desk.now.title : desk.now.boardName}.{end}",
+                types: [end],
+            })
+                ok path => { write(path ?? "") }
+                err e => { act.notify(e.message, true) }
+        }
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => desk.open = ""] {
+        Dialog(title: "Export", width: 460) {
+            shortcut "escape" => desk.open = ""
+            Grid #[columns: "1fr 1fr", gap: 8] {
+                for k in kinds key k.key {
+                    let can = k.key != "apng" || moves
+                    let on = k.key == kind
+                    Column #[
+                        a11y_role: radio,
+                        a11y_label: k.name,
+                        a11y_checked: on,
+                        p: (horizontal: 14, vertical: 10),
+                        gap: 2,
+                        radius: 14,
+                        bg: on ? t.toneIn : t.over.alpha(0.08),
+                        border: t.azure.alpha(on ? 0.9 : 0.0),
+                        border_width: 1.5,
+                        opacity: can ? 1.0 : 0.45,
+                        disabled: !can,
+                        cursor: can ? pointer : default,
+                        tap => kind = k.key,
+                    ] {
+                        Text(k.name) #[typo: t.uiStrong, color: t.ink]
+                        Text(k.says) #[typo: t.note, color: t.ink2]
+                    }
+                }
+            }
+            when many && !whole {
+                Labelled(label: "What") {
+                    Segment(
+                        names: [desk.now.boardName, "All {desk.boards.rows.len}"],
+                        picked: every ? 1 : 0,
+                        label: "What",
+                        small: true,
+                        on_pick: {|i| every = i == 1 },
+                    ) #[grow: 1, basis: 0]
+                }
+            }
+            when kind == "png" || kind == "apng" {
+                Labelled(label: "Size") {
+                    Segment(
+                        names: ["1x", "2x", "3x", "4x", "8x"],
+                        picked: [1, 2, 3, 4, 8].indexOf(scale),
+                        label: "Size",
+                        small: true,
+                        on_pick: {|i| scale = [1, 2, 3, 4, 8][i] ?? 1 },
+                    ) #[grow: 1, basis: 0]
+                }
+            }
+            when kind == "byld" {
+                SwitchLine(
+                    label: "Colours by their names in the theme",
+                    on: names,
+                    on_tap: { names = !names },
+                )
+            }
+            when !whole && kind != "byld" && !desk.now.icon {
+                SwitchLine(
+                    label: "With what is behind the board",
+                    on: ground,
+                    on_tap: { ground = !ground },
+                )
+            }
+            when all {
+                SwitchLine(
+                    label: "Write them again each time it is saved",
+                    on: keep,
+                    on_tap: { keep = !keep },
+                )
+            }
+            Row #[gap: 6, justify: end, mt: 6] {
+                Action(label: "Cancel", look: "bare", on_tap: { desk.open = "" })
+                Action(
+                    label: all ? "Choose a folder" : "Export",
+                    name: "share",
+                    look: "lit",
+                    on_tap: { go() },
+                )
+            }
+        }
+    }
+}
+
+View SwitchLine(label: Str, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[height: 34, gap: 12, align: center] {
+        Text(label) #[typo: t.ui, color: t.ink2, grow: 1]
+        Switch(on: on, label: label, on_tap: { on_tap() })
+    }
+}

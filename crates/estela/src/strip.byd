@@ -1,0 +1,432 @@
+// What is under the sheet: the poses of the board and the way through them, or
+// the code it comes out as.
+
+View StripBox(title: Str, content) {
+    inject Theme as t
+
+    Clip #[rrect: 14, a11y_role: group, a11y_label: title] {
+        Column #[grow: 1, align_self: stretch, bg: t.sheet] {
+            content
+        }
+    }
+}
+
+View MotionStrip() {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+    inject Do as act
+
+    let m = desk.moves
+    var clock = 0.0
+    on mount => {
+        estela.clock()
+        each ms => { clock = ms }
+    }
+
+    StripBox(title: "Motion") {
+        Row #[height: 44, p: (left: 14, right: 8), gap: 8, align: center, shrink: 0] {
+            Text("Motion") #[typo: t.heading, color: t.ink]
+            IconButton(
+                name: m.playing ? "stop" : "play",
+                label: m.playing ? "Stop" : "Play",
+                enabled: m.steps.len > 1,
+                on_tap: { act.run("play") },
+            )
+            Text("{(clock / 100).round() / 10.0} s of {(m.length / 100).round() / 10.0} s") #[
+                typo: t.note,
+                color: t.ink3,
+                width: 110,
+                wrap: false,
+            ]
+            Spacer
+            Text("Starts again") #[typo: t.note, color: t.ink2]
+            Switch(
+                on: m.loops,
+                label: "Starts again",
+                on_tap: { estela.setStep(-1, "loops", m.loops ? "false" : "true", 0) },
+            )
+            IconButton(
+                name: "close",
+                label: "Close",
+                glyph: 16,
+                on_tap: { desk.strip = "" },
+            ) #[ml: 6]
+        }
+        when m.steps.len > 1 {
+            TimeBar(moves: m, clock: clock)
+        }
+        ScrollView #[grow: 1, basis: 0, align_self: stretch] {
+            Column #[p: (horizontal: 14, bottom: 14), gap: 12] {
+                Row #[gap: 8, wrap: true] {
+                    for pose in m.poses key pose.id {
+                        PoseCard(pose: pose)
+                    }
+                    Column #[
+                        a11y_role: button,
+                        a11y_label: "New pose",
+                        width: 96,
+                        height: 110,
+                        radius: 12,
+                        align: center,
+                        justify: center,
+                        gap: 6,
+                        border: t.over.alpha(0.3),
+                        border_width: 1,
+                        cursor: pointer,
+                        tap => act.run("pose.new"),
+                    ] {
+                        on hover { bg: t.over.alpha(0.1) }
+                        VectorIcon(icon("plus")) #[size: 18, color: t.ink2, a11y_hidden: true]
+                        Text("New pose") #[typo: t.note, color: t.ink2]
+                    }
+                }
+                when m.poses.len < 2 {
+                    Text("A pose is this same drawing another way. Make one, move or paint what you like in it, and Estela finds the way between them.")
+                        #[typo: t.ui, color: t.ink2, max_width: 460]
+                }
+                for step in m.steps key step.at {
+                    StepLine(step: step, moves: m)
+                }
+            }
+        }
+    }
+}
+
+// The whole of the motion on one line. Dragged, the sheet shows that moment.
+View TimeBar(moves: Moves, clock: Float) {
+    inject Theme as t
+    inject Estela as estela
+
+    var width = 600.0
+    let long = moves.length.max(1)
+    let look = (x: Float, w: Float) => { estela.seek((x / w).max(0).min(0.9999) * long) }
+
+    Clip #[
+        rrect: 8,
+        a11y_role: slider,
+        a11y_label: "Moment",
+        height: 28,
+        shrink: 0,
+        m: (horizontal: 14, bottom: 10),
+        cursor: resize_ew,
+        pointer_down(e) => look(e.x, e.width),
+        drag(e) => look(e.x, e.width),
+    ] {
+        on measure => { width = it.w }
+        ZStack #[
+            height: 28,
+            align_self: stretch,
+            alignment: top_start,
+            bg: t.over.alpha(0.08),
+            interactive: false,
+        ] {
+            Row #[height: 28, gap: 0, interactive: false] {
+                for step in moves.steps key step.at {
+                    when step.at > 0 || moves.loops {
+                        Box #[
+                            width: width * step.time / long,
+                            height: 28,
+                            gradient: (angle: 90deg, from: t.lit.alpha(0.3), to: t.lit),
+                        ] {}
+                    }
+                    Row #[
+                        width: width * step.hold / long,
+                        height: 28,
+                        p: (horizontal: 6),
+                        align: center,
+                        bg: t.lit,
+                    ] {
+                        Text(step.name) #[typo: t.label, color: t.ink, wrap: false]
+                    }
+                }
+            }
+            Box #[
+                width: 2,
+                height: 28,
+                ml: width * (clock / long).min(1),
+                bg: t.azure,
+                interactive: false,
+            ] {}
+        }
+    }
+}
+
+View PoseCard(pose: PoseRow) {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    var naming = false
+
+    Column #[
+        a11y_role: button,
+        a11y_label: pose.name,
+        a11y_selected: pose.front,
+        width: 96,
+        height: 110,
+        p: 5,
+        gap: 3,
+        radius: 12,
+        align: center,
+        bg: pose.front ? t.toneIn : t.over.alpha(0.06),
+        border: t.azure.alpha(pose.front ? 0.9 : 0.0),
+        border_width: 1.5,
+        cursor: pointer,
+        tap => estela.showPose(pose.id),
+        double_tap => { if pose.id != 0 { naming = true } },
+    ] {
+        on hover { bg: pose.front ? t.toneIn : t.over.alpha(0.12) }
+        ZStack #[width: 78, height: 78, radius: 8, alignment: center] {
+            Thumb #[
+                width: 78,
+                height: 78,
+                what: "pose",
+                board: desk.now.board.toFloat(),
+                part: pose.id.toFloat(),
+                lit: true,
+                dark: desk.now.dark,
+                interactive: false,
+                a11y_hidden: true,
+            ]
+        }
+        when naming {
+            NameField(
+                name: pose.name,
+                label: "Name of the pose",
+                small: true,
+                on_done: {|now| naming = false estela.namePose(pose.id, now) },
+            ) #[align_self: stretch]
+        } else {
+            Text(pose.name) #[
+                typo: t.note,
+                color: pose.front ? t.ink : t.ink2,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+        }
+    }
+}
+
+// A step: where it goes, how, how long, and how long it stays.
+View StepLine(step: StepRow, moves: Moves) {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    let set = (what: Str, value: Str) => { estela.setStep(step.at, what, value, 0) }
+    let spring = step.ease == "spring"
+
+    Row #[height: 34, gap: 8, align: center] {
+        Text("{step.at + 1}") #[typo: t.note, color: t.ink3, width: 14, align: end]
+        StepMenu(
+            label: "Goes to",
+            shown: step.name,
+            options: moves.poses.map(p => p.name),
+            on_pick: {|i| set("pose", "{moves.poses[i]?.id ?? 0}") },
+        ) #[width: 120]
+        StepMenu(
+            label: "How",
+            shown: step.ease,
+            options: ["spring", "linear", "in", "out", "in_out"],
+            on_pick: {|i| set("ease", ["spring", "linear", "in", "out", "in_out"][i] ?? "spring") },
+        ) #[width: 96]
+        when spring {
+            StepNumber(label: "stiff", value: step.stiffness, on_set: {|v| set("stiffness", v) })
+            StepNumber(label: "damped", value: step.damping, on_set: {|v| set("damping", v) })
+        } else {
+            StepNumber(label: "ms", value: step.time, on_set: {|v| set("time", v) })
+        }
+        StepNumber(label: "stays", value: step.hold, on_set: {|v| set("hold", v) })
+        Spacer
+        IconButton(
+            name: "plus",
+            label: "A step after it",
+            size: 28,
+            glyph: 15,
+            on_tap: { set("add", "") },
+        )
+        IconButton(
+            name: "close",
+            label: "Take the step away",
+            size: 28,
+            glyph: 15,
+            on_tap: { set("remove", "") },
+        )
+    }
+}
+
+View StepMenu(label: Str, shown: Str, options: List<Str>, on_pick: Fn(Int)) {
+    inject Theme as t
+
+    var open = false
+    Row #[
+        a11y_role: button,
+        a11y_label: "{label}, {shown}",
+        a11y_expanded: open,
+        height: 30,
+        p: (left: 10, right: 6),
+        gap: 4,
+        radius: 9,
+        align: center,
+        bg: t.surface2,
+        cursor: pointer,
+        tap => open = !open,
+    ] as field {
+        Text(shown.replace("_", " and ")) #[
+            typo: t.ui,
+            color: t.ink,
+            grow: 1,
+            max_lines: 1,
+            overflow: ellipsis,
+        ]
+        VectorIcon(icon("chevron-down")) #[size: 13, color: t.ink3, a11y_hidden: true]
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: field,
+                    anchor_edge: above,
+                    anchor_align: start,
+                    anchor_gap: 6,
+                    dismiss => open = false,
+                ] {
+                    Sheet(width: 180, label: label) {
+                        for i, o in options key o {
+                            MenuRow(
+                                label: o.replace("_", " and "),
+                                on: o == shown,
+                                on_tap: { open = false on_pick(i) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+View StepNumber(label: Str, value: Float, on_set: Fn(Str)) {
+    inject Theme as t
+
+    let read = "{(value * 100).round() / 100.0}"
+    var draft = read
+    on change(value) => draft = "{(value * 100).round() / 100.0}"
+
+    FieldBox #[width: 104] {
+        TextField #[
+            bind: draft,
+            grow: 1,
+            min_width: 30,
+            height: 28,
+            p: 0,
+            indicator: none,
+            typo: t.ui,
+            color: t.ink,
+            a11y_label: label,
+            submit => on_set(draft),
+            blur => { if draft != read { on_set(draft) } },
+        ]
+        Text(label) #[typo: t.note, color: t.ink3, wrap: false]
+    }
+}
+
+// The board as code, as it is drawn.
+View CodeStrip() {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+    inject Do as act
+
+    var kind = "byld"
+    var names = false
+    let kinds = ["byld", "svg", "theme"]
+
+    StripBox(title: "Code") {
+        Row #[height: 44, p: (left: 14, right: 8), gap: 10, align: center, shrink: 0] {
+            Text("Code") #[typo: t.heading, color: t.ink]
+            Segment(
+                names: ["byld", "SVG", "Theme"],
+                picked: kinds.indexOf(kind),
+                label: "What it is written as",
+                height: 28,
+                small: true,
+                on_pick: {|i| kind = kinds[i] ?? "byld" },
+            ) #[width: 200]
+            when kind == "byld" {
+                Text("Colours of the theme") #[typo: t.note, color: t.ink2, wrap: false]
+                Switch(on: names, label: "Colours of the theme", on_tap: { names = !names })
+            }
+            Spacer
+            Action(label: "Copy", name: "copy", height: 28, on_tap: {
+                estela.copyCode(kind, names)
+                act.notify("The code was copied", false)
+            })
+            IconButton(name: "close", label: "Close", glyph: 16, on_tap: { desk.strip = "" })
+        }
+        for way in ["{kind} {names}"] key way {
+            CodeLines(kind: kind, names: names) #[grow: 1, basis: 0, align_self: stretch]
+        }
+    }
+}
+
+View CodeLines(kind: Str, names: Bool) {
+    inject Theme as t
+    inject Estela as estela
+
+    var code: Code = { kind: "", lines: [], count: 0, size: 0 }
+    on mount => {
+        estela.code(kind, names)
+        each reply => { code = reply as Code }
+    }
+
+    when code.lines.len > 0 {
+        ScrollView #[windowed: true, row_height: 20] {
+            Column #[p: (left: 14, right: 14, bottom: 12)] {
+                for line in code.lines key line.number {
+                    Row #[height: 20, gap: 0, align: center] {
+                        Text("{line.number}") #[
+                            typo: t.codeSmall,
+                            color: t.ink3.alpha(0.7),
+                            width: 34,
+                            shrink: 0,
+                        ]
+                        for run in line.runs {
+                            Text(run.text) #[
+                                typo: t.codeSmall,
+                                color: codeColor(t.synKey, t.synName, t.synString, t.synNumber,
+                                    t.synProp, t.synDim, t.read, run.kind),
+                                wrap: false,
+                                shrink: 0,
+                            ]
+                        }
+                    }
+                }
+                when code.count > code.lines.len {
+                    Text("{code.count - code.lines.len} more lines come with it when it is copied")
+                        #[typo: t.note, color: t.ink3, p: (top: 8)]
+                }
+            }
+        }
+    }
+}
+
+// The colour of a kind of code, by the order the compiler has them in.
+fn codeColor(
+    key: Color,
+    name: Color,
+    text: Color,
+    number: Color,
+    prop: Color,
+    dim: Color,
+    plain: Color,
+    kind: Int,
+) -> Color => match kind {
+    1 => key,
+    2 => name,
+    3 => name,
+    4 => prop,
+    5 => text,
+    6 => number,
+    7 => dim,
+    else => plain,
+}

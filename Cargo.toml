@@ -44,6 +44,7 @@ members = [
     # Estela, the drawing studio (RFC-0092): what a drawing is, with no window
     # in it, and the app.
     "crates/estela-core",
+    "crates/estela",
     # Runnable two-layer apps: a `.byd` view plus the Rust controller half
     # (RFC-0028 §2). They are workspace members so `cargo test --workspace`
     # compiles them, which is what keeps the façade's public surface honest.

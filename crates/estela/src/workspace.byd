@@ -1,0 +1,609 @@
+// The window with a drawing open: the bar, the layers and the boards at the left,
+// the sheet, and at the right the attributes of what is chosen. Under the sheet
+// are the weights of an icon, the poses or the code. Only the sheet is a surface.
+
+View Workspace() {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    let left = desk.left && !desk.calm
+    let right = desk.right && !desk.calm && (window.width >= 940 || !desk.left)
+    // The size of what is dragged larger, as it was when the drag began.
+    var from = 0.0
+
+    Column #[grow: 1, bg: t.ground] {
+        Bar()
+        Row #[
+            grow: 1,
+            basis: 0,
+            align_self: stretch,
+            min_width: 0,
+            p: (left: left ? 0 : 10, right: right ? 0 : 10, bottom: 10),
+        ] {
+            when left {
+                LeftSide() #[width: desk.leftWidth, align_self: stretch, shrink: 0]
+                Splitter(
+                    on_start: { from = desk.leftWidth },
+                    on_move: {|d| desk.leftWidth = (from + d).max(190).min(420) },
+                )
+            }
+            Column #[grow: 1, basis: 0, min_width: 0, align_self: stretch] {
+                SheetArea() #[grow: 1, basis: 0, min_height: 0]
+                when desk.strip != "" && !desk.calm {
+                    Splitter(
+                        vertical: false,
+                        on_start: { from = desk.stripHeight },
+                        on_move: {|d|
+                            desk.stripHeight = (from - d).max(140).min(window.height * 0.6)
+                        },
+                    )
+                    when desk.strip == "code" {
+                        CodeStrip() #[height: desk.stripHeight, shrink: 0]
+                    } else {
+                        MotionStrip() #[height: desk.stripHeight, shrink: 0]
+                    }
+                }
+            }
+            when right {
+                Splitter(
+                    on_start: { from = desk.rightWidth },
+                    on_move: {|d| desk.rightWidth = (from - d).max(256).min(460) },
+                )
+                AttributesSide() #[width: desk.rightWidth, align_self: stretch, shrink: 0]
+            }
+        }
+    }
+}
+
+// The sheet, with what floats over it: the tools at its foot, how it is looked at
+// at its corner, and where one is when a group is open.
+View SheetArea() {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    let now = desk.now
+    var width = 900.0
+    let small = width < 760
+
+    Clip #[rrect: 14, a11y_role: group, a11y_label: "Sheet"] {
+        ZStack #[grow: 1, align_self: stretch, bg: t.sheet, alignment: top_start] {
+            on measure => { width = it.w }
+            Easel #[
+                grow: 1,
+                align_self: stretch,
+                focusable: true,
+                accent: t.azure,
+                guide: t.guide,
+                ink: t.ink,
+                a11y_label: "The board {now.boardName}",
+            ]
+            Column #[grow: 1, align_self: stretch, interactive: false, p: 12] {
+                Row #[gap: 8, align: center, height: 32, interactive: false] {
+                    when now.inside.len > 0 {
+                        Inside(names: now.inside)
+                    }
+                    Spacer
+                    when desk.checks.warnings.len > 0 && now.icon {
+                        CheckMark()
+                    }
+                    LookBar(small: small)
+                }
+                Spacer
+                Row #[gap: 8, align: center, justify: center, interactive: false] {
+                    when now.icon && !desk.calm {
+                        WeightBar(small: small)
+                    }
+                    ToolBar()
+                }
+            }
+            when now.writing != 0 {
+                Writer(says: now.written) #[ml: now.writeX, mt: now.writeY]
+            }
+            // Where the menu of the sheet opens.
+            Box #[width: 1, height: 1, ml: now.menuX, mt: now.menuY, interactive: false] as spot {}
+            when now.menu {
+                Overlay #[modal: false] {
+                    Column #[
+                        anchor_to: spot,
+                        anchor_edge: below,
+                        anchor_align: start,
+                        dismiss => estela.closeMenu(),
+                    ] {
+                        SheetMenu()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What a text is written in, beside where it stands on the sheet. Enter is a new line
+// of it, and Esc or a press anywhere else ends it.
+View Writer(says: Str) {
+    inject Theme as t
+    inject Estela as estela
+
+    var draft = says
+    // The sheet has the keyboard until now.
+    var here = false
+    after 1ms => { here = true }
+    on change(draft) => estela.write(draft)
+
+    Row #[
+        width: 280,
+        p: (horizontal: 12, vertical: 4),
+        radius: 14,
+        bg: t.surface2,
+        border: t.link,
+        border_width: 1.5,
+        shadow: (y: 8, blur: 24, spread: -6, color: t.shade.alpha(0.5)),
+    ] {
+        TextField #[
+            bind: draft,
+            placeholder: "Write here",
+            placeholder_color: t.ink3,
+            focused: here,
+            min_lines: 1,
+            max_lines: 4,
+            grow: 1,
+            p: (vertical: 4),
+            indicator: none,
+            typo: t.ui,
+            color: t.ink,
+            a11y_label: "What the text says",
+            submit => estela.endWriting(),
+            blur => estela.endWriting(),
+        ]
+    }
+}
+
+// A bar that floats over the sheet.
+View FloatBar(label: Str, height: Float = 44, content) {
+    inject Theme as t
+
+    Row #[
+        height: height,
+        p: (horizontal: height * 0.14),
+        gap: 2,
+        radius: height / 2,
+        align: center,
+        shrink: 0,
+        blur: 18,
+        backdrop_tint: t.surface2.alpha(0.82),
+        border: t.over.alpha(0.16),
+        border_width: 1,
+        shadow: (y: 10, blur: 28, spread: -12, color: t.shade.alpha(t.dark ? 0.6 : 0.25)),
+        a11y_role: toolbar,
+        a11y_label: label,
+    ] {
+        content
+    }
+}
+
+View FloatLine() {
+    inject Theme as t
+
+    Box #[width: 1, height: 20, mx: 4, bg: t.over.alpha(0.22)] {}
+}
+
+// The tools. Those of one kind share a place, which shows the one used last.
+View ToolBar() {
+    inject Desk as desk
+
+    var round = "rect"
+    let shapes = ["rect", "ellipse", "ngon", "star", "lobes", "drop", "line"]
+    on change(desk.now.tool) => {
+        if shapes.contains(desk.now.tool) { round = desk.now.tool }
+    }
+
+    FloatBar(label: "Tools") {
+        for name in ["select", "bend"] key name { ToolButton(name: name) }
+        FloatLine()
+        for name in ["pen", "pencil"] key name { ToolButton(name: name) }
+        ToolMenu(shown: round, names: shapes)
+        ToolButton(name: "text")
+        FloatLine()
+        for name in ["pick", "hand"] key name { ToolButton(name: name) }
+        FloatLine()
+        CombineMenu()
+        SymmetryMenu()
+    }
+}
+
+View ToolButton(name: Str) {
+    inject Desk as desk
+
+    let c = command(desk.commands, "tool.{name}")
+    let on = desk.now.tool == name
+    inject Do as act
+    Tip(label: c.name, keys: c.shown, above: true) {
+        ToolFace(name: c.icon, label: c.name, on: on, on_tap: { act.run(c.id) })
+    }
+}
+
+// A round button of the bar of tools. The one in hand is lit.
+View ToolFace(name: Str, label: Str, on: Bool, enabled: Bool = true, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    ZStack #[
+        a11y_role: button,
+        a11y_label: label,
+        a11y_selected: on,
+        width: 34,
+        height: 34,
+        radius: 17,
+        alignment: center,
+        bg: on ? t.azure : t.over.alpha(0.0),
+        cursor: enabled ? pointer : default,
+        disabled: !enabled,
+        tap => on_tap(),
+    ] as face {
+        on hover { bg: on ? t.azure : t.over.alpha(0.16) }
+        VectorIcon(icon(name)) #[
+            size: 18,
+            color: on ? t.onAzure : t.ink2.alpha(enabled ? 1.0 : 0.4),
+            a11y_hidden: true,
+        ] {
+            on face.hover { color: on ? t.onAzure : t.ink.alpha(enabled ? 1.0 : 0.4) }
+        }
+    }
+}
+
+// The tool of a kind that was used last, and the others behind its corner.
+View ToolMenu(shown: Str, names: List<Str>) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    var open = false
+    Row #[align: center] as place {
+        ToolButton(name: shown)
+        Box #[
+            a11y_role: button,
+            a11y_label: "Other shapes",
+            a11y_expanded: open,
+            width: 16,
+            height: 34,
+            align: center,
+            justify: center,
+            cursor: pointer,
+            tap => open = !open,
+        ] as more {
+            VectorIcon(icon("chevron-up")) #[size: 12, color: t.ink3, a11y_hidden: true] {
+                on more.hover { color: t.ink }
+            }
+        }
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: place,
+                    anchor_edge: above,
+                    anchor_align: center,
+                    anchor_gap: 14,
+                    dismiss => open = false,
+                ] {
+                    Sheet(width: 220, label: "Shapes") {
+                        for name in names key name {
+                            CommandRow(id: "tool.{name}", on: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    on change(desk.now.tool) => open = false
+}
+
+// How several things become one.
+View CombineMenu() {
+    inject Desk as desk
+
+    var open = false
+    ZStack #[] as place {
+        Tip(label: "Combine", above: true) {
+            ToolFace(
+                name: "union",
+                label: "Combine",
+                on: false,
+                enabled: desk.now.joins,
+                on_tap: { open = !open },
+            )
+        }
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: place,
+                    anchor_edge: above,
+                    anchor_align: center,
+                    anchor_gap: 14,
+                    dismiss => open = false,
+                ] {
+                    Sheet(width: 280, label: "Combine") {
+                        for id in [
+                            "join.union", "join.subtract", "join.intersect", "join.exclude",
+                        ] key id {
+                            CommandRow(id: id)
+                        }
+                        MenuLine()
+                        for id in ["join.melt", "join.blend", "join.mask"] key id {
+                            CommandRow(id: id)
+                        }
+                        MenuLine()
+                        for id in ["group", "ungroup", "flatten", "outline"] key id {
+                            CommandRow(id: id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    on change(desk.now.chosen, desk.now.undo) => open = false
+}
+
+// What is drawn is drawn round the middle too.
+View SymmetryMenu() {
+    inject Desk as desk
+
+    var open = false
+    let on = desk.now.around > 1 || desk.now.mirror
+    ZStack #[] as place {
+        Tip(label: "Symmetry", above: true) {
+            ToolFace(name: "around", label: "Symmetry", on: on, on_tap: { open = !open })
+        }
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: place,
+                    anchor_edge: above,
+                    anchor_align: center,
+                    anchor_gap: 14,
+                    dismiss => open = false,
+                ] {
+                    Sheet(width: 260, label: "Symmetry") {
+                        MenuTitle(title: "What you draw is drawn")
+                        CommandRow(id: "symmetry.none", on: !on)
+                        CommandRow(
+                            id: "symmetry.mirror",
+                            on: desk.now.around == 1 && desk.now.mirror,
+                        )
+                        CommandRow(id: "symmetry.three", on: desk.now.around == 3)
+                        CommandRow(id: "symmetry.six", on: desk.now.around == 6)
+                        CommandRow(id: "symmetry.eight", on: desk.now.around == 8)
+                    }
+                }
+            }
+        }
+    }
+    on change(desk.now.undo) => open = false
+}
+
+// How the board is looked at.
+View LookBar(small: Bool) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    let now = desk.now
+    var open = false
+    FloatBar(label: "View", height: 34) {
+        when !small {
+            LookButton(id: "view.dark", on: now.dark)
+            LookButton(id: "view.grid", on: now.grid)
+            LookButton(id: "view.snap", on: now.snap)
+            FloatLine()
+        }
+        Row #[
+            a11y_role: button,
+            a11y_label: "Seen at {now.zoom}",
+            height: 26,
+            min_width: 52,
+            p: (horizontal: 8),
+            radius: 13,
+            align: center,
+            justify: center,
+            cursor: pointer,
+            bg: t.over.alpha(open ? 0.2 : 0.0),
+            tap => open = !open,
+        ] as zoom {
+            on hover { bg: t.over.alpha(0.16) }
+            Text(now.zoom) #[typo: t.noteStrong, color: t.ink2, wrap: false]
+        }
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: zoom,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: 10,
+                    dismiss => open = false,
+                ] {
+                    Sheet(width: 268, label: "View") {
+                        for id in [
+                            "zoom.in", "zoom.out", "zoom.whole", "zoom.fit", "zoom.chosen",
+                        ] key id {
+                            CommandRow(id: id)
+                        }
+                        MenuLine()
+                        CommandRow(id: "view.dark")
+                        CommandRow(id: "view.grid", on: now.grid)
+                        CommandRow(id: "view.snap", on: now.snap)
+                        CommandRow(id: "view.wires", on: now.wires)
+                    }
+                }
+            }
+        }
+    }
+}
+
+View LookButton(id: Str, on: Bool) {
+    inject Desk as desk
+    inject Do as act
+
+    let c = command(desk.commands, id)
+    Tip(label: c.name, keys: c.shown) {
+        IconButton(
+            name: c.icon,
+            label: c.name,
+            on: on,
+            size: 26,
+            glyph: 16,
+            on_tap: { act.run(id) },
+        )
+    }
+}
+
+// The groups that are open, and the way out of them.
+View Inside(names: List<Str>) {
+    inject Theme as t
+    inject Do as act
+
+    FloatBar(label: "Where you are", height: 34) {
+        Row #[
+            a11y_role: button,
+            a11y_label: "Leave {names.last() ?? ""}",
+            height: 26,
+            p: (horizontal: 10),
+            gap: 6,
+            radius: 13,
+            align: center,
+            cursor: pointer,
+            tap => act.run("select.none"),
+        ] {
+            on hover { bg: t.over.alpha(0.16) }
+            VectorIcon(icon("folder")) #[size: 14, color: t.ink3, a11y_hidden: true]
+            Text(names.join(" / ")) #[
+                typo: t.noteStrong,
+                color: t.ink,
+                max_width: 260,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+            Text("Esc") #[typo: t.note, color: t.ink3, wrap: false]
+        }
+    }
+}
+
+// What may not read well in the icon.
+View CheckMark() {
+    inject Theme as t
+    inject Desk as desk
+
+    var open = false
+    FloatBar(label: "Checks", height: 34) {
+        Row #[
+            a11y_role: button,
+            a11y_label: "What to look at in this icon",
+            a11y_expanded: open,
+            height: 26,
+            p: (horizontal: 8),
+            gap: 6,
+            radius: 13,
+            align: center,
+            cursor: pointer,
+            tap => open = !open,
+        ] as mark {
+            on hover { bg: t.over.alpha(0.16) }
+            VectorIcon(icon("warning")) #[size: 16, color: t.care, a11y_hidden: true]
+            Text("{desk.checks.warnings.len}") #[typo: t.noteStrong, color: t.ink2]
+        }
+        when open {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: mark,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: 10,
+                    dismiss => open = false,
+                ] {
+                    Sheet(width: 300, label: "Checks") {
+                        for says in desk.checks.warnings key says {
+                            Text(says) #[
+                                typo: t.ui,
+                                color: t.read,
+                                p: (horizontal: 12, vertical: 7),
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The icon at every weight, each a small picture that puts the sheet at it.
+View WeightBar(small: Bool) {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    let weights = small ? [200, 400, 700] : [200, 300, 400, 500, 600, 700]
+    FloatBar(label: "Weights") {
+        for w in weights key w {
+            let on = (desk.now.weight - w).abs() < 1
+            Tip(label: "Weight {w}", above: true) {
+                ZStack #[
+                    a11y_role: button,
+                    a11y_label: "Weight {w}",
+                    a11y_selected: on,
+                    width: 34,
+                    height: 34,
+                    radius: 17,
+                    alignment: center,
+                    bg: t.over.alpha(on ? 0.24 : 0.0),
+                    cursor: pointer,
+                    tap => estela.weigh(w.toFloat()),
+                ] {
+                    on hover { bg: t.over.alpha(on ? 0.28 : 0.14) }
+                    Thumb #[
+                        width: 22,
+                        height: 22,
+                        what: "icon",
+                        board: desk.now.board.toFloat(),
+                        part: w.toFloat(),
+                        lit: desk.now.lit,
+                        dark: t.dark,
+                        interactive: false,
+                        a11y_hidden: true,
+                    ]
+                }
+            }
+        }
+        FloatLine()
+        Tip(label: "Light the drop", above: true) {
+            ToolFace(
+                name: "droplet",
+                label: "Light the drop",
+                on: desk.now.lit,
+                on_tap: { estela.run("icon.lit") },
+            )
+        }
+    }
+}
+
+// The menu of the other button of the mouse.
+View SheetMenu() {
+    inject Desk as desk
+    inject Estela as estela
+
+    let some = desk.now.chosen > 0
+    let of = some
+        ? ["window.cut", "window.copy", "window.paste", "duplicate", "|", "order.front",
+            "order.back", "group", "ungroup", "|", "flip.across", "flip.down", "outline", "flatten",
+            "path.simplify", "|", "copy.look", "paste.look", "hide", "lock", "delete"]
+        : ["window.paste", "select.all", "|", "zoom.fit", "view.wires", "|", "show.all",
+            "unlock.all", "board.hug", "|", "window.copy.svg", "window.copy.byld"]
+
+    Sheet(width: 268, label: "What to do with it") {
+        Column {
+            for id in of {
+                when id == "|" {
+                    MenuLine()
+                } else {
+                    CommandRow(id: id)
+                }
+            }
+        }
+    }
+}

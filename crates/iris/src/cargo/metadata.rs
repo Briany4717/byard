@@ -229,6 +229,10 @@ mod tests {
                 target("test", "it", "/w/app/tests/it/main.rs"),
                 target("test", "one", "/w/app/tests/one.rs"),
             ] },
+            { "name": "inner", "manifest_path": "/w/app/crates/inner/Cargo.toml", "targets": [
+                target("lib", "inner", "/w/app/crates/inner/src/lib.rs"),
+                target("test", "it", "/w/app/crates/inner/tests/it/main.rs"),
+            ] },
         ] });
         Workspace::parse(json.to_string().as_bytes()).unwrap()
     }
@@ -292,6 +296,20 @@ mod tests {
         assert_eq!(of("/w/app/tests/one.rs"), ask("app", "test", "one"));
         assert_eq!(of("/w/app/examples/demo.rs"), ask("app", "example", "demo"));
         assert_eq!(of("/w/other/src/a.rs"), ask("other", "bin", "other"));
+        assert_eq!(
+            of("/w/app/crates/inner/src/a.rs"),
+            ask("inner", "lib", "inner")
+        );
+        assert_eq!(
+            of("/w/app/crates/inner/tests/it/helper.rs"),
+            ask("inner", "test", "it")
+        );
+        assert_eq!(
+            of("/w/app/crates/inner/tests/it-extra/a.rs"),
+            ask("inner", "", "")
+        );
+        assert_eq!(of("/w/app/crates/inner-extra/src/a.rs"), ask("app", "", ""));
+        assert_eq!(of("/w/app-extra/src/a.rs"), ask("", "", ""));
         assert_eq!(of("/elsewhere/a.rs"), ask("", "", ""));
     }
 }

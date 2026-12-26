@@ -1,0 +1,22 @@
+// The empty arm keeps the row type when the same keys return.
+//# tap: Clear
+//# tap: Restore
+//# tap: Add
+//# tap: Clear
+//# tap: Restore
+type Entry = { id: Int, qty: Int }
+
+View Main() {
+    var entries: List<Entry> = [{ id: 1, qty: 2 }, { id: 2, qty: 5 }]
+    var visible = true
+    let rows = visible ? entries : []
+    Column {
+        Button("Clear") => visible = false
+        Button("Restore") => visible = true
+        Button("Add") => entries = entries.push({ id: 3, qty: 4 })
+        Text("count:{rows.len}")
+        for entry in rows key entry.id {
+            Text("{entry.id}:{entry.qty}")
+        }
+    }
+}

@@ -18,6 +18,7 @@ use crate::plugins::panel::PanelHost;
 use crate::plugins::{Plugins, PluginsNow};
 use crate::problems::{self, Problem};
 use crate::programs;
+use crate::projects::{self, Place};
 use crate::running::{AppSource, DiscoverySource, Listing};
 use crate::runs::{Ended, Runs};
 use crate::rust::RustNow;
@@ -435,6 +436,27 @@ impl Iris {
             truncated,
             problem,
         })
+    }
+
+    /// Where a project called `title` would go in the folder `within`, and why it
+    /// cannot. An empty `within` is where the last one is.
+    #[allow(clippy::needless_pass_by_value)]
+    fn place_project(&self, title: String, within: String) -> Place {
+        projects::place(&title, &within, &self.parts.shelf.recent())
+    }
+
+    /// Makes the project called `title` in the folder `within`, beginning as
+    /// `starter`, and gives its folder.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    #[byard(complete)]
+    fn create_project(
+        &self,
+        title: String,
+        within: String,
+        starter: String,
+    ) -> Result<String, Failure> {
+        let folder = projects::create(&title, &within, &starter).map_err(Failure::io)?;
+        Ok(folder.to_string_lossy().into_owned())
     }
 
     /// The file `id` of the project at `root`, read for the editor.

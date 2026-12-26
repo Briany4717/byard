@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "12525bad8fac80c637a71cec8119bd1f",
+  "digest": "cafaaddfd51731207e3ca9efa1d404d3",
   "needs": [],
   "types": {
     "Launch": {
@@ -272,6 +272,7 @@
         "cargo": { "says": "Str" }
       }
     },
+    "Place": { "record": { "within": "Str", "shown": "Str", "problem": "Str" } },
     "Source": {
       "record": {
         "lines": "List<CodeLine>",
@@ -701,6 +702,22 @@
       "params": [{ "name": "path", "type": "Str" }],
       "ok": "Project",
       "err": "Failure"
+    },
+    "placeProject": {
+      "doc": "Where a project called `title` would go in the folder `within`, and why it cannot. An empty `within` is where the last one is.",
+      "params": [{ "name": "title", "type": "Str" }, { "name": "within", "type": "Str" }],
+      "ok": "Place"
+    },
+    "createProject": {
+      "doc": "Makes the project called `title` in the folder `within`, beginning as `starter`, and gives its folder.",
+      "params": [
+        { "name": "title", "type": "Str" },
+        { "name": "within", "type": "Str" },
+        { "name": "starter", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
     },
     "source": {
       "doc": "The file `id` of the project at `root`, read for the editor.",

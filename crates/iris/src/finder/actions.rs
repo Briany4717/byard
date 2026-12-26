@@ -48,6 +48,12 @@ pub const ACTIONS: &[Action] = &[
         words: "history visited edited places",
     },
     Action {
+        id: "new",
+        name: "Create a project",
+        keys: "",
+        words: "new start begin app",
+    },
+    Action {
         id: "open",
         name: "Open...",
         keys: "keymap.open",

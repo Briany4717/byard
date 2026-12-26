@@ -1,20 +1,13 @@
-// The start screen: a folder to open, the projects opened before, and the
-// apps that run already, to attach to.
+// The start screen: a project to create or a folder to open, the projects opened
+// before, and the apps that run already, to attach to.
 
 View Welcome() {
     inject Theme as t
     inject Desk as desk
     inject Do as act
-    inject Iris as iris
-
-    var query = ""
-    let q = query.trim().toLower()
-    let recent = desk.recent.filter(
-        r => q == "" || r.name.toLower().contains(q) || r.shown.toLower().contains(q),
-    )
 
     Row #[grow: 1, bg: t.ground] {
-        // What Iris is and the one thing to do. There is no bar here, so a press
+        // What Iris is and what to begin with. There is no bar here, so a press
         // anywhere on this half moves the window.
         Column #[
             drag_region: true,
@@ -31,93 +24,118 @@ View Welcome() {
                 mt: 6,
             ]
             Spacer()
-            Action(
-                label: "Open a folder",
-                name: "folder",
-                look: "lit",
-                height: 40,
-                on_tap: { act.openFolder() },
-            )
+            Column #[gap: 8, align_self: stretch] {
+                Action(
+                    label: "Create a project",
+                    name: "plus",
+                    look: "lit",
+                    height: 40,
+                    on_tap: { desk.making = true },
+                )
+                Action(
+                    label: "Open a folder",
+                    name: "folder",
+                    height: 40,
+                    on_tap: { act.openFolder() },
+                )
+            }
         }
-        ScrollView #[grow: 1, basis: 0, m: (top: 8, right: 8, bottom: 8), radius: 14, bg: t.sheet] {
-            Column #[gap: 4, p: (horizontal: 10, vertical: 12)] {
-                when desk.notice != "" {
-                    Row #[
-                        a11y_role: alert,
-                        min_height: 40,
-                        p: (left: 14, right: 6, vertical: 6),
-                        mb: 8,
-                        gap: 10,
-                        radius: 14,
-                        align: center,
-                        bg: t.surface2,
-                    ] {
-                        VectorIcon(icon("info")) #[size: 18, color: t.link, a11y_hidden: true]
-                        Text(desk.notice) #[typo: t.ui, color: t.ink, grow: 1, shrink: 1, basis: 0]
-                        IconButton(
-                            name: "close",
-                            label: "Dismiss",
-                            size: 28,
-                            glyph: 16,
-                            on_tap: { desk.notice = "" },
-                        )
-                    }
+        when desk.making {
+            Column #[grow: 1, basis: 0, m: (top: 8, right: 8, bottom: 8), radius: 14, bg: t.sheet] {
+                NewProject(on_close: { desk.making = false })
+            }
+        } else {
+            Lists()
+        }
+    }
+}
+
+// The projects opened before, and the apps that run.
+View Lists() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Iris as iris
+
+    var query = ""
+    let q = query.trim().toLower()
+    let recent = desk.recent.filter(
+        r => q == "" || r.name.toLower().contains(q) || r.shown.toLower().contains(q),
+    )
+
+    ScrollView #[grow: 1, basis: 0, m: (top: 8, right: 8, bottom: 8), radius: 14, bg: t.sheet] {
+        Column #[gap: 4, p: (horizontal: 10, vertical: 12)] {
+            when desk.notice != "" {
+                Row #[
+                    a11y_role: alert,
+                    min_height: 40,
+                    p: (left: 14, right: 6, vertical: 6),
+                    mb: 8,
+                    gap: 10,
+                    radius: 14,
+                    align: center,
+                    bg: t.surface2,
+                ] {
+                    VectorIcon(icon("info")) #[size: 18, color: t.link, a11y_hidden: true]
+                    Text(desk.notice) #[typo: t.ui, color: t.ink, grow: 1, shrink: 1, basis: 0]
+                    IconButton(
+                        name: "close",
+                        label: "Dismiss",
+                        size: 28,
+                        glyph: 16,
+                        on_tap: { desk.notice = "" },
+                    )
                 }
-                Column #[gap: 2, a11y_role: group, a11y_label: "Recent projects"] {
-                    Row #[height: 32, p: (left: 14, right: 4), gap: 10, align: center] {
-                        Text("Recent projects") #[
-                            typo: t.heading,
-                            color: t.ink,
-                            grow: 1,
-                            wrap: false,
-                        ]
-                        // A few are found by eye.
-                        when desk.recent.len > 5 {
-                            FieldBox(lead: "search") #[width: 160] {
-                                TextField #[
-                                    bind: query,
-                                    placeholder: "Filter",
-                                    placeholder_color: t.ink3,
-                                    indicator: none,
-                                    grow: 1,
-                                    height: 28,
-                                    p: 0,
-                                    typo: t.ui,
-                                    color: t.ink,
-                                    a11y_label: "Filter the projects",
-                                ]
-                            }
+            }
+            Column #[gap: 2, a11y_role: group, a11y_label: "Recent projects"] {
+                Row #[height: 32, p: (left: 14, right: 4), gap: 10, align: center] {
+                    Text("Recent projects") #[typo: t.heading, color: t.ink, grow: 1, wrap: false]
+                    // A few are found by eye.
+                    when desk.recent.len > 5 {
+                        FieldBox(lead: "search") #[width: 160] {
+                            TextField #[
+                                bind: query,
+                                placeholder: "Filter",
+                                placeholder_color: t.ink3,
+                                indicator: none,
+                                grow: 1,
+                                height: 28,
+                                p: 0,
+                                typo: t.ui,
+                                color: t.ink,
+                                a11y_label: "Filter the projects",
+                            ]
                         }
                     }
-                    when recent.len == 0 {
-                        Text(
-                            q == ""
-                                ? "The projects you open are kept here."
-                                : "No project matches that.",
-                        ) #[typo: t.ui, color: t.ink2, p: (horizontal: 14, vertical: 6)]
-                    }
-                    for r in recent.slice(0, 8) key r.path {
-                        RecentRow(project: r, on_open: { act.openProject(r.path) }, on_forget: {
-                            iris.forgetRecent(r.path)
-                                ok left => { desk.recent = left }
-                                err e => { act.notify(e.message, "error") }
-                        })
-                    }
                 }
-                Column #[gap: 2, mt: 14, a11y_role: group, a11y_label: "Running now"] {
-                    Row #[height: 32, p: (horizontal: 14), align: center] {
-                        Text("Running now") #[typo: t.heading, color: t.ink, wrap: false]
-                    }
-                    when desk.apps.len == 0 {
-                        Text("No app is running. One started with byard dev shows up here by itself.")
-                            #[typo: t.ui, color: t.ink2, p: (horizontal: 14, vertical: 6)]
-                    }
-                    for a in desk.apps key a.key {
-                        RunningRow(app: a, on_attach: { act.attach(a.key) })
-                    }
-                    for p in desk.appProblems {
-                        Text(p) #[typo: t.note, color: t.care, p: (horizontal: 14, vertical: 4)]
-                    }
+                when recent.len == 0 {
+                    Text(
+                        q == ""
+                            ? "The projects you open are kept here."
+                            : "No project matches that.",
+                    ) #[typo: t.ui, color: t.ink2, p: (horizontal: 14, vertical: 6)]
+                }
+                for r in recent.slice(0, 8) key r.path {
+                    RecentRow(project: r, on_open: { act.openProject(r.path) }, on_forget: {
+                        iris.forgetRecent(r.path)
+                            ok left => { desk.recent = left }
+                            err e => { act.notify(e.message, "error") }
+                    })
+                }
+            }
+            Column #[gap: 2, mt: 14, a11y_role: group, a11y_label: "Running now"] {
+                Row #[height: 32, p: (horizontal: 14), align: center] {
+                    Text("Running now") #[typo: t.heading, color: t.ink, wrap: false]
+                }
+                when desk.apps.len == 0 {
+                    Text("No app is running. One started with byard dev shows up here by itself.")
+                        #[typo: t.ui, color: t.ink2, p: (horizontal: 14, vertical: 6)]
+                }
+                for a in desk.apps key a.key {
+                    RunningRow(app: a, on_attach: { act.attach(a.key) })
+                }
+                for p in desk.appProblems {
+                    Text(p) #[typo: t.note, color: t.care, p: (horizontal: 14, vertical: 4)]
                 }
             }
         }

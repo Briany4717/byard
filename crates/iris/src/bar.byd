@@ -44,6 +44,7 @@ View Bar() {
     // An action the search found, by its id (`finder/actions.rs`).
     let runAction = (id: Str) => {
         if id == "recent" { open = "recent" }
+        if id == "new" { act.newProject() }
         if id == "open" { act.openFolder() }
         if id == "close" { act.closeProject() }
         if id == "check" {
@@ -401,6 +402,11 @@ View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
             }
             MenuLine()
         }
+        MenuRow(
+            label: "Create a project",
+            name: "plus",
+            on_tap: { on_close() act.newProject() },
+        )
         MenuRow(
             label: "Open a folder",
             name: "folder",

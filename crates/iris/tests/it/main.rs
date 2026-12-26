@@ -20,6 +20,7 @@ mod idle;
 mod inspect;
 mod layout;
 mod live;
+mod new_project;
 mod overflow;
 mod packaging;
 mod pictures;

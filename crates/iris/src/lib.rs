@@ -29,6 +29,7 @@ pub mod lsp;
 pub mod plugins;
 pub mod problems;
 pub mod programs;
+pub mod projects;
 pub mod running;
 pub mod runs;
 pub mod rust;

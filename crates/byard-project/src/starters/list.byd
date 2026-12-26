@@ -1,0 +1,93 @@
+type Task = { id: Int, text: Str, done: Bool }
+
+// What a store holds any view reads and writes. `persist` keeps it for the next
+// time the app opens.
+store Tasks persist "tasks" {
+    all: List<Task> = []
+    next: Int = 1
+}
+
+View Main() {
+    inject Theme as t
+    inject Tasks as tasks
+
+    var text = ""
+    let left = tasks.all.filter(task => !task.done).len
+    let add = () => {
+        if text.trim() != "" {
+            tasks.all = tasks.all.push({ id: tasks.next, text: text.trim(), done: false })
+            tasks.next = tasks.next + 1
+            text = ""
+        }
+    }
+
+    Column #[grow: 1, bg: t.surface, align: center, p: 32] {
+        Column #[width: 480, gap: 16] {
+            Text(left == 0 ? "Nothing left to do" : "{left} to do") #[
+                size: 28,
+                weight: bold,
+                color: t.onSurface,
+            ]
+            Row #[gap: 10, align: center] {
+                TextField #[
+                    bind: text,
+                    placeholder: "Something to do",
+                    placeholder_color: t.onSurfaceVariant,
+                    grow: 1,
+                    height: 40,
+                    p: (horizontal: 14),
+                    radius: 12,
+                    bg: t.surfaceContainerHigh,
+                    color: t.onSurface,
+                    submit => add(),
+                ]
+                Button("Add") #[
+                    p: (horizontal: 20, vertical: 10),
+                    radius: 12,
+                    bg: t.primary,
+                    color: t.onPrimary,
+                ] => add()
+            }
+            for task in tasks.all key task.id {
+                TaskRow(
+                    task: task,
+                    on_done: {|done|
+                        tasks.all = tasks.all.map(
+                            it => it.id == task.id ? { ..it, done: done } : it,
+                        )
+                    },
+                    on_remove: { tasks.all = tasks.all.filter(it => it.id != task.id) },
+                )
+            }
+        }
+    }
+}
+
+// One row of the list. It says what was pressed and Main decides what that does.
+View TaskRow(task: Task, on_done: Fn(Bool) = {|_| }, on_remove: Fn() = {}) {
+    inject Theme as t
+
+    var done = task.done
+    on change(done) => on_done(done)
+
+    Row #[gap: 12, align: center, height: 40] {
+        Checkbox #[bind: done, a11y_label: task.text]
+        Text(task.text) #[grow: 1, color: done ? t.onSurfaceVariant : t.onSurface]
+        Button("Remove") #[
+            p: (horizontal: 12, vertical: 6),
+            radius: 10,
+            bg: t.surfaceContainerHigh,
+            color: t.onSurface,
+        ] => on_remove()
+    }
+}
+
+// Each preview is a picture of a view with values you choose. Iris draws them
+// side by side, with no need to run the app.
+preview "to do" #[size: (480, 56)] {
+    TaskRow(task: { id: 1, text: "Water the plants", done: false })
+}
+
+preview "done" #[size: (480, 56)] {
+    TaskRow(task: { id: 2, text: "Buy bread", done: true })
+}

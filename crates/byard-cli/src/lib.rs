@@ -46,6 +46,10 @@ enum Command {
     New {
         /// Name of the project (used as the directory name).
         name: String,
+        /// What it begins as: `screen`, a view with previews, `list`, a list that is
+        /// kept between runs, or `blank`.
+        #[arg(long, value_name = "STARTER")]
+        starter: Option<String>,
     },
     /// Start the dev window with live hot-reload.
     Dev {
@@ -669,7 +673,7 @@ pub fn main(runner: Runner) {
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let result = match cli.command {
-        Command::New { name } => commands::new::run(&name),
+        Command::New { name, starter } => commands::new::run(&name, starter.as_deref()),
         Command::Dev {
             file,
             deep_link,

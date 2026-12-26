@@ -12,7 +12,6 @@ use super::canvas::{ShapeGroupSink, attr_span, transformed_rrect_outline};
 use super::fusion::FusionMember;
 use super::layout::{Concrete, Pools};
 use super::navigation::NavKind;
-use super::props::ShadowSpec;
 use super::scroll::{
     PULL_THRESHOLD, ScrollAxis, ScrollTarget, SnapAlign, SnapMode, WindowSpec, scrolled_hit_rect,
     shifted_rect,
@@ -24,36 +23,6 @@ use crate::interp::env::{Captured, Value};
 use crate::parser::ast::{Attr, AttrKind, Expr, StyleStateKind};
 use crate::symbol::Symbol;
 use byard_core::access::AccessRole;
-
-/// A shadow-only [`DecoratedBox`](byard_core::frame::DecoratedBox): the box's
-/// geometry (rect/radii/transform) with a transparent fill and no border, so it
-/// casts `sh` beneath the surface. Emitted per shadow (RFC-0011 layered shadows).
-fn shadow_decorated(
-    base: byard_core::BoxInstance,
-    opacity: f32,
-    sh: &ShadowSpec,
-) -> byard_core::frame::DecoratedBox {
-    byard_core::frame::DecoratedBox {
-        base: byard_core::BoxInstance {
-            color: [0.0; 4],
-            ..base
-        },
-        border_width: 0.0,
-        border_color: [0.0; 4],
-        shadow_dx: sh.dx,
-        shadow_dy: sh.dy,
-        shadow_blur: sh.blur,
-        shadow_spread: sh.spread,
-        shadow_color: sh.color,
-        opacity,
-        // A shadow cast is geometry, not fill: the element's own ramp belongs to
-        // its surface, never to the blurred silhouette beneath it.
-        gradient: None,
-        border_gap: [0.0; 2],
-        light: None,
-        dirty: true,
-    }
-}
 
 /// One live ripple ink reveal (RFC-0023): spawned on a press gesture over an
 /// element whose resolved `ripple_active` is true, expanded and faded over
@@ -246,6 +215,83 @@ impl Interpreter {
         hit.opacity = 1.0;
         // The wrapper around the node puts back the frame it replaced.
         let _ = self.router.set_hit_frame(hit);
+    }
+
+    /// What a container of screens is painted with under them: all that a box
+    /// is, as it takes the same attributes.
+    fn emit_nav_surface(
+        &mut self,
+        attrs: &[Attr],
+        uid: u32,
+        elem: Option<u32>,
+        (rect, transform, opacity): (
+            crate::interp::intrinsics::Rect,
+            byard_core::frame::Transform,
+            f32,
+        ),
+        scroll_shift: (f32, f32),
+        frame: &mut byard_core::frame::RenderFrame,
+    ) {
+        let bg = self.eval_color_prop(attrs, "bg");
+        let color = bg.map_or([0.0; 4], super::intrinsics::color_rgba_auto);
+        let gradient = self.resolve_gradient(attrs);
+        let border = self.eval_color_prop(attrs, "border");
+        let radii = self.resolve_radii(attrs, "radius");
+        let smooth = self.resolve_smooth(attrs);
+        if bg.is_some() || gradient.is_some() || border.is_some() {
+            let shadows = self.resolve_shadows(attrs);
+            let border_width = match border {
+                #[allow(clippy::cast_possible_truncation)]
+                Some(_) => self
+                    .eval_float_prop(attrs, "border_width")
+                    .map_or(2.0, |v| v as f32),
+                None => 0.0,
+            };
+            let border_gap = match border {
+                Some(_) => self.resolve_border_gap(attrs),
+                None => [0.0; 2],
+            };
+            Surface {
+                base: byard_core::BoxInstance {
+                    rect: [rect.x, rect.y, rect.w, rect.h],
+                    color,
+                    radii,
+                    transform,
+                    smooth,
+                },
+                filled: bg.is_some(),
+                translucent: (opacity - 1.0).abs() > f32::EPSILON
+                    || (bg.is_some() && color[3] < 1.0),
+                gradient,
+                shadows: &shadows,
+                border: border.map(super::intrinsics::color_rgba_auto),
+                border_width,
+                border_gap,
+                opacity,
+            }
+            .push(frame);
+        }
+        self.emit_backdrop(attrs, rect, radii, smooth, transform, opacity, frame);
+        self.emit_overlay_and_outline(attrs, rect, radii, smooth, transform, opacity, frame);
+        let piece = super::light::Piece {
+            rect,
+            radii,
+            smooth,
+            transform,
+            opacity,
+        };
+        self.emit_light(attrs, uid, elem, piece, frame);
+        self.emit_ripples(
+            attrs,
+            elem,
+            rect,
+            radii,
+            smooth,
+            transform,
+            opacity,
+            scroll_shift,
+            frame,
+        );
     }
 
     /// The body of [`render_node_with_atlas`](Self::render_node_with_atlas),
@@ -492,13 +538,10 @@ impl Interpreter {
                         Some(room * transform.uniform_scale())
                     };
                     if clipped {
-                        let tl = transform.apply_point([rect.x, rect.y]);
-                        frame.begin_clip(byard_core::frame::Rect::new(
-                            tl[0],
-                            tl[1],
-                            rect.width * transform.scale[0],
-                            rect.height * transform.scale[1],
-                        ));
+                        let cell =
+                            byard_core::frame::Rect::new(rect.x, rect.y, rect.width, rect.height);
+                        let cut = frame.upright(transform).bounds_of(cell);
+                        frame.begin_clip(cut);
                     }
                     // `bg` and `radius`: a fill behind the glyphs, over the
                     // whole box including its `p`. Looked at only when written.
@@ -613,7 +656,8 @@ impl Interpreter {
                 uid,
                 inst,
             } => {
-                let prev_inst = std::mem::replace(&mut self.cur_inst, *inst);
+                let view = self.instances.view(*inst);
+                let prev_inst = std::mem::replace(&mut self.cur_inst, view);
                 let before = frame.cursor();
                 // RFC-0019 §2: restore the instance environment captured at lower
                 // time so event actions re-lowered below (a forwarded callback,
@@ -890,55 +934,18 @@ impl Interpreter {
                             transform,
                             smooth,
                         };
-                        let border_rgba =
-                            border_color.map_or([0.0; 4], super::intrinsics::color_rgba_auto);
-                        // Cast the shadows first so they sit *beneath* the fill.
-                        // Reversed: first-listed is pushed last → nearest z → on
-                        // top of later shadows (CSS box-shadow order), all still
-                        // behind the surface pushed after them.
-                        for sh in shadows.iter().rev() {
-                            frame.push_decorated(shadow_decorated(base, opacity, sh));
+                        Surface {
+                            base,
+                            filled: bg.is_some(),
+                            translucent,
+                            gradient,
+                            shadows: &shadows,
+                            border: border_color.map(super::intrinsics::color_rgba_auto),
+                            border_width,
+                            border_gap,
+                            opacity,
                         }
-                        if translucent || gradient.is_some() || bg.is_none() {
-                            // A translucent or gradient-filled box blends its fill
-                            // as one unit on the decorated pipeline; keep it whole.
-                            frame.push_decorated(byard_core::frame::DecoratedBox {
-                                base,
-                                border_width,
-                                border_color: border_rgba,
-                                border_gap,
-                                opacity,
-                                gradient,
-                                // Re-walked and re-emitted every tick;
-                                // mirror Text's always-dirty lowering.
-                                dirty: true,
-                                ..Default::default()
-                            });
-                        } else if border_color.is_some() {
-                            // Paint the opaque fill on the SolidBox pass so it stays
-                            // *behind* this container's children (they also paint as
-                            // solids, pushed after it, and the decorated pass runs
-                            // after every solid). Then add the border as a decorated
-                            // overlay whose interior is transparent: it only strokes
-                            // the edge, so it can never occlude the children drawn
-                            // beneath it (fixes the parent-card-over-child-widget
-                            // z-order bug).
-                            frame.push_instance(base);
-                            frame.push_decorated(byard_core::frame::DecoratedBox {
-                                base: byard_core::BoxInstance {
-                                    color: [0.0; 4],
-                                    ..base
-                                },
-                                border_width,
-                                border_color: border_rgba,
-                                border_gap,
-                                opacity: 1.0,
-                                dirty: true,
-                                ..Default::default()
-                            });
-                        } else {
-                            frame.push_instance(base);
-                        }
+                        .push(frame);
                     }
 
                     // RFC-0023 §2: backdrop blur, emitted right after this
@@ -1089,6 +1096,7 @@ impl Interpreter {
                                 paint_attrs,
                                 current_rect,
                                 hit_rect,
+                                shifted_rect(current_rect, scroll_shift),
                                 elem_idx,
                                 transform,
                                 opacity,
@@ -1828,19 +1836,29 @@ impl Interpreter {
                 let paint_attrs = paint_attrs.as_ref();
                 let own_transform = self.resolve_transform(paint_attrs, nav_rect);
                 let transform = inherited_transform.compose(&own_transform);
+                self.hit_where_drawn(&own_transform, &inherited_transform, scroll_shift);
                 let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
-                if let Some(bg) = self.eval_color_prop(paint_attrs, "bg") {
-                    push_fill(
-                        frame,
-                        byard_core::BoxInstance {
-                            rect: [rect.x, rect.y, rect.width, rect.height],
-                            color: dim_alpha(super::intrinsics::color_rgba_auto(bg), opacity),
-                            radii: self.resolve_radii(paint_attrs, "radius"),
-                            transform,
-                            smooth: self.resolve_smooth(paint_attrs),
-                        },
+                // Its screens fade and turn with it as one picture, as what is
+                // in a box does.
+                let rotated = transform.rotate.abs() > f32::EPSILON;
+                let grouped = ((opacity - 1.0).abs() > f32::EPSILON || rotated)
+                    && frame.begin_group_rotated(
+                        opacity,
+                        if rotated { transform.rotate } else { 0.0 },
+                        [
+                            transform.origin[0] + transform.translate[0],
+                            transform.origin[1] + transform.translate[1],
+                        ],
                     );
-                }
+                let opacity = if grouped { 1.0 } else { opacity };
+                self.emit_nav_surface(
+                    paint_attrs,
+                    p.uid,
+                    elem_idx,
+                    (nav_rect, transform, opacity),
+                    scroll_shift,
+                    frame,
+                );
                 // `route_change` and any pointer handlers on the container.
                 let hit_rect = scrolled_hit_rect(nav_rect, scroll_shift, cull_clip);
                 self.register_event_attrs(
@@ -1861,12 +1879,12 @@ impl Interpreter {
                 // A screen mid-transition is partly outside the container, so
                 // everything it paints is clipped to the container's bounds,
                 // otherwise a sliding screen would smear across its siblings.
-                let clip = byard_core::frame::Rect::new(
-                    transform.apply_point([nav_rect.x, nav_rect.y])[0],
-                    transform.apply_point([nav_rect.x, nav_rect.y])[1],
-                    nav_rect.w * transform.scale[0],
-                    nav_rect.h * transform.scale[1],
-                );
+                // Inside a rotated group that is upright, as its content is.
+                let clip = frame
+                    .upright(transform)
+                    .bounds_of(byard_core::frame::Rect::new(
+                        nav_rect.x, nav_rect.y, nav_rect.w, nav_rect.h,
+                    ));
                 frame.begin_clip(clip);
                 for screen in &p.live {
                     let motion = p.transition.screen_motion(
@@ -1933,6 +1951,9 @@ impl Interpreter {
                     self.access_leave(frame, tab_scope);
                 }
                 frame.end_clip();
+                if grouped {
+                    frame.end_group();
+                }
                 self.access_leave(frame, nav_scope);
                 // The element index a settled `route_change` fires against.
                 if let Some(nav) = self.nav_elems.get_mut(*pool) {
@@ -2979,6 +3000,81 @@ impl Interpreter {
             self.router.track_region(idx, hit_rect);
         }
         self.env.truncate(env_base);
+    }
+}
+
+/// What is painted of an element itself, before what is in it: its shadows, its
+/// fill and its border.
+struct Surface<'a> {
+    /// The box, in the colour of its fill.
+    base: byard_core::BoxInstance,
+    /// Whether it has a colour, and not only a border or a gradient.
+    filled: bool,
+    /// Whether what is behind it shows through.
+    translucent: bool,
+    gradient: Option<byard_core::frame::Gradient>,
+    shadows: &'a [byard_core::frame::Shadow],
+    border: Option<[f32; 4]>,
+    border_width: f32,
+    border_gap: [f32; 2],
+    opacity: f32,
+}
+
+impl Surface<'_> {
+    fn push(self, frame: &mut byard_core::frame::RenderFrame) {
+        let Self {
+            base,
+            filled,
+            translucent,
+            gradient,
+            shadows,
+            border,
+            border_width,
+            border_gap,
+            opacity,
+        } = self;
+        // Cast the shadows first so they sit *beneath* the fill. Reversed:
+        // first-listed is pushed last → nearest z → on top of later shadows
+        // (CSS box-shadow order), all still behind the surface pushed after
+        // them.
+        for shadow in shadows.iter().rev() {
+            frame.push_decorated(shadow.cast(base, opacity));
+        }
+        let edge = byard_core::frame::DecoratedBox {
+            base,
+            border_width,
+            border_color: border.unwrap_or_default(),
+            border_gap,
+            opacity,
+            gradient,
+            // Re-walked and re-emitted every tick; mirror Text's always-dirty
+            // lowering.
+            dirty: true,
+            ..Default::default()
+        };
+        if translucent || gradient.is_some() || !filled {
+            // A translucent or gradient-filled box blends its fill as one unit
+            // on the decorated pipeline; keep it whole.
+            frame.push_decorated(edge);
+            return;
+        }
+        // An opaque fill goes on the SolidBox pass so it stays *behind* this
+        // container's children: they also paint as solids, pushed after it, and
+        // the decorated pass runs after every solid.
+        frame.push_instance(base);
+        if border.is_some() {
+            // The border is a decorated overlay whose interior is transparent:
+            // it only strokes the edge, so it never hides the children drawn
+            // beneath it.
+            frame.push_decorated(byard_core::frame::DecoratedBox {
+                base: byard_core::BoxInstance {
+                    color: [0.0; 4],
+                    ..base
+                },
+                opacity: 1.0,
+                ..edge
+            });
+        }
     }
 }
 

@@ -6,6 +6,7 @@ use std::ops::Range;
 use byard_core::access::{AccessId, ActivationKeys};
 use byard_core::controls::{DOUBLE_TAP_MS, LONG_PRESS_MS, TAP_MS, TAP_SLOP};
 use byard_core::edit::{FieldFont, Outcome};
+use byard_core::frame::Transform;
 use byard_core::{InputEvent, PointerId};
 
 use super::area::{Event, Target, Touch};
@@ -52,10 +53,12 @@ pub(super) enum Use {
 pub(super) struct Item {
     pub target: Target,
     pub kind: Use,
-    /// Where it is seen.
+    /// Where it is laid out.
     pub rect: [f32; 4],
     /// Where a press counts as one on it, which is more for a small one.
     pub area: [f32; 4],
+    /// Where both are drawn.
+    pub drawn: Transform,
     pub enabled: bool,
     /// Its place in the tree, to one past the last thing in it.
     pub within: Range<usize>,
@@ -69,6 +72,26 @@ pub(super) struct Item {
     pub through: bool,
     /// The keys that press it.
     pub keys: ActivationKeys,
+}
+
+impl Item {
+    /// A place in the window, where this one was laid out.
+    pub fn local(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        if self.drawn.is_identity() {
+            return (x, y);
+        }
+        self.drawn.undo_point([x, y]).into()
+    }
+
+    /// Whether a press at `at` is one on it.
+    fn takes(&self, at: (f32, f32)) -> bool {
+        holds(self.area, self.local(at))
+    }
+
+    /// Whether `at` is on it, and not only near.
+    fn holds(&self, at: (f32, f32)) -> bool {
+        holds(self.rect, self.local(at))
+    }
 }
 
 /// A press that is held.
@@ -124,12 +147,14 @@ impl<V: View> Runtime<V> {
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, item)| !item.through && holds(item.area, at) && keep(item));
+            .filter(|(_, item)| !item.through && item.takes(at) && keep(item));
         let (top, item) = under.next()?;
-        if holds(item.rect, at) {
+        if item.holds(at) {
             return Some(top);
         }
-        let on = |other: &Item| holds(other.rect, at) && !encloses(other.rect, item.rect);
+        let on = |other: &Item| {
+            other.holds(at) && !(other.drawn == item.drawn && encloses(other.rect, item.rect))
+        };
         let other = under.find(|(_, other)| on(other));
         Some(other.map_or(top, |(other, _)| other))
     }
@@ -139,7 +164,7 @@ impl<V: View> Runtime<V> {
     pub(super) fn hit(&self, at: (f32, f32)) -> Option<usize> {
         let used = |item: &Item| !matches!(item.kind, Use::Actions) || !item.on.is_empty();
         self.topmost(at, used).or_else(|| {
-            let shown = |item: &Item| item.tracked && !item.through && holds(item.area, at);
+            let shown = |item: &Item| item.tracked && !item.through && item.takes(at);
             self.items.iter().rposition(shown)
         })
     }
@@ -287,7 +312,7 @@ impl<V: View> Runtime<V> {
             match self.items[at].kind {
                 Use::Slider { .. } => {
                     self.dragging_slider = Some((event.pointer, control));
-                    self.slider_at(control, event.pos.0);
+                    self.slider_at(control, event.pos);
                 }
                 Use::TextField { .. } => {
                     self.dragging_field = Some((event.pointer, control));
@@ -314,25 +339,25 @@ impl<V: View> Runtime<V> {
         let state = self.edit.state(elem);
         state.multiline = false;
         state.sync(value);
-        let x = event.pos.0 - (item.rect[0] + pad) + state.scroll;
+        let x = item.local(event.pos).0 - (item.rect[0] + pad) + state.scroll;
         let measurer = &mut self.scene.measurer;
         let mut width = |text: &str| measure(measurer, font, text);
         let out = state.press(value, font, x, event.mods.shift, &mut width);
         self.dirty |= !matches!(out, Outcome::None);
     }
 
-    fn drag_field(&mut self, control: usize, x: f32) {
-        let Some(at) = self.find(Target::Control(control)) else {
+    fn drag_field(&mut self, control: usize, at: (f32, f32)) {
+        let Some(item) = self.find(Target::Control(control)) else {
             return;
         };
-        let item = &self.items[at];
+        let item = &self.items[item];
         let (Use::TextField { value, font, pad }, Ok(elem)) = (&item.kind, u32::try_from(control))
         else {
             return;
         };
         let state = self.edit.state(elem);
         state.sync(value);
-        let x = x - (item.rect[0] + pad) + state.scroll;
+        let x = item.local(at).0 - (item.rect[0] + pad) + state.scroll;
         let measurer = &mut self.scene.measurer;
         let mut width = |text: &str| measure(measurer, font, text);
         let out = state.drag(value, font, x, None, &mut width);
@@ -348,12 +373,12 @@ impl<V: View> Runtime<V> {
         }
         if let Some((pointer, control)) = self.dragging_slider {
             if pointer == event.pointer {
-                self.slider_at(control, event.pos.0);
+                self.slider_at(control, event.pos);
             }
         } else if let Some((pointer, control)) = self.dragging_field
             && pointer == event.pointer
         {
-            self.drag_field(control, event.pos.0);
+            self.drag_field(control, event.pos);
         }
     }
 

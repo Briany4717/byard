@@ -4,6 +4,7 @@
 //! that reads state follows it on the next visit. A property the interpreter
 //! accepts but this module does not is rejected, never ignored.
 use super::area::State;
+use super::effects::{self, Course, moved};
 use super::expr::Kind;
 use super::{Bindings, Failure, Lower};
 use crate::Span;
@@ -122,6 +123,35 @@ impl<'a> Written<'a> {
         }
         Ok(())
     }
+}
+
+/// What an element is drawn by, as code.
+pub(super) struct Drawn {
+    /// The statements that go before it.
+    before: String,
+    /// Its `Props`.
+    props: String,
+}
+
+impl Drawn {
+    /// The statements that send `node`, which is given a reference to its
+    /// `Props`.
+    pub(super) fn sent(self, node: impl FnOnce(&str) -> String) -> String {
+        let mut out = self.before;
+        out.push_str(&effects::apart(&self.props, node));
+        out
+    }
+}
+
+/// What is not a field of its `Props`, or not one yet.
+#[derive(Default)]
+struct Drawing {
+    /// The steps that make its padding and its margin.
+    spacing: [Vec<String>; 2],
+    /// The fields of its `Effects`.
+    effects: Vec<(&'static str, String)>,
+    /// The statements that send its shadows.
+    shadows: String,
 }
 
 /// The element a property list belongs to.
@@ -244,7 +274,7 @@ impl Type {
     }
 }
 
-fn number(value: f32) -> String {
+pub(super) fn number(value: f32) -> String {
     format!("{value:?}f32")
 }
 
@@ -257,21 +287,20 @@ fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: Strin
     }
 }
 
-/// [`put`], while `cond` is so: what was there stands for when it is not.
-fn put_while(
+/// [`put`], while `cond` is so: what was there stands for when it is not, or
+/// `default` when nothing was.
+pub(super) fn put_while(
     fields: &mut Vec<(&'static str, String)>,
     name: &'static str,
     body: String,
     cond: Option<&str>,
+    default: String,
 ) {
     let body = match cond {
         None => body,
         Some(cond) => {
             let had = fields.iter().find(|(have, _)| *have == name);
-            let had = had.map_or_else(
-                || format!("Props::DEFAULT.{name}"),
-                |(_, had)| had.to_owned(),
-            );
+            let had = had.map_or(default, |(_, had)| had.to_owned());
             format!("(if {cond} {{ {body} }} else {{ {had} }})")
         }
     };
@@ -314,7 +343,7 @@ impl<'a> Lower<'a> {
         Ok(format!("(if {cond} {{ {then} }} else {{ {els} }})"))
     }
 
-    fn choice(&mut self, cond: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn choice(&mut self, cond: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
         let value = self.expressions.compile_in(cond, &env.values, None)?;
         if value.optional || value.kind != Kind::Bool {
             return Err((cond.span(), "expected a condition"));
@@ -339,7 +368,11 @@ impl<'a> Lower<'a> {
 
     /// A number as an `f32`, converted like the interpreter converts an
     /// integer or float length.
-    fn number(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn number(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+        if let Expr::Animated { value, .. } = expr {
+            let mover = self.alone(expr)?;
+            return self.one(value, mover.as_ref(), env);
+        }
         let value = self.expressions.compile_in(expr, &env.values, None)?;
         if value.optional || !matches!(value.kind, Kind::Int | Kind::Float) {
             return Err((expr.span(), "expected a numeric property"));
@@ -347,20 +380,47 @@ impl<'a> Lower<'a> {
         Ok(format!("(({}) as f32)", self.expressions.code(value)))
     }
 
-    /// A property that an element may leave unsaid.
-    fn length(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
-        Ok(format!("Some({})", self.number(prop(attr)?, env)?))
+    /// A number of an element, on its way if it is on one.
+    fn amount(
+        &mut self,
+        attr: &'a Attr,
+        course: &Course,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let (value, mover) = self.said(attr, course)?;
+        self.one(value, mover.as_deref(), env)
     }
 
-    fn color(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
-        let value = self
-            .expressions
-            .compile_in(prop(attr)?, &env.values, None)?;
-        if value.optional || value.kind != Kind::Int {
-            return Err((attr.span, "expected a color"));
-        }
-        let code = self.expressions.code(value);
-        Ok(format!("Some(byld_color({code}))"))
+    /// A property that an element may leave unsaid.
+    fn length(
+        &mut self,
+        attr: &'a Attr,
+        course: &Course,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        Ok(format!("Some({})", self.amount(attr, course, env)?))
+    }
+
+    fn color(
+        &mut self,
+        attr: &'a Attr,
+        course: &Course,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let (value, mover) = self.said(attr, course)?;
+        let color = self.packed(value, mover.as_deref(), env)?;
+        Ok(format!("Some(byld_color({color}))"))
+    }
+
+    fn rounded(
+        &mut self,
+        attr: &'a Attr,
+        course: &Course,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let (value, mover) = self.said(attr, course)?;
+        let corners = self.corners(value, env)?;
+        Ok(moved(mover.as_deref(), "[f32; 4]", corners))
     }
 
     fn switch(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
@@ -506,7 +566,7 @@ impl<'a> Lower<'a> {
         el: &'a ElementNode,
         role: Role,
         env: &Bindings<'a>,
-    ) -> Result<String, Failure> {
+    ) -> Result<Drawn, Failure> {
         let refs: Vec<&'a Attr> = el.attrs.iter().collect();
         self.props_from(&refs, role, el, env)
     }
@@ -530,7 +590,7 @@ impl<'a> Lower<'a> {
         role: Role,
         el: &ElementNode,
         env: &Bindings<'a>,
-    ) -> Result<String, Failure> {
+    ) -> Result<Drawn, Failure> {
         let mut out = Written::default();
         out.all(attrs, env, &mut HashSet::new())?;
         if let Some(block) = out.blocks.first() {
@@ -551,9 +611,9 @@ impl<'a> Lower<'a> {
         role: Role,
         el: &ElementNode,
         env: &Bindings<'a>,
-    ) -> Result<String, Failure> {
+    ) -> Result<Drawn, Failure> {
         let mut fields: Vec<(&'static str, String)> = Vec::new();
-        let mut spacing: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+        let mut drawing = Drawing::default();
         let theme = self.expressions.theme;
         let around = match role {
             Role::Button => {
@@ -628,29 +688,29 @@ impl<'a> Lower<'a> {
         if matches!(role, Role::Text | Role::Button | Role::TextField) {
             self.lettering(attrs, states, role, el.span, env, &mut fields)?;
         }
-        for &attr in attrs {
-            self.lay(attr, None, role, env, (&mut fields, &mut spacing))?;
-            for state in states {
-                let same = |over: &&Attr| over.name == attr.name && over.axis == attr.axis;
-                if let Some(over) = state.attrs.iter().find(same) {
-                    let cond = Some(state.cond.as_str());
-                    self.lay(over, cond, role, env, (&mut fields, &mut spacing))?;
-                }
+        let mut done: Vec<(&Symbol, Option<&Symbol>)> = Vec::new();
+        for attr in attrs
+            .iter()
+            .copied()
+            .chain(states.iter().flat_map(|state| state.attrs))
+        {
+            let called = (&attr.name, attr.axis.as_ref());
+            if done.contains(&called) {
+                continue;
             }
-        }
-        for state in states {
-            let cond = Some(state.cond.as_str());
-            for over in state.attrs {
-                let same = |had: &&Attr| had.name == over.name && had.axis == over.axis;
-                if !attrs.iter().any(same) {
-                    self.lay(over, cond, role, env, (&mut fields, &mut spacing))?;
-                }
-            }
+            done.push(called);
+            let same = |had: &&'a Attr| (&had.name, had.axis.as_ref()) == called;
+            let base = attrs.iter().copied().find(same);
+            let over: Vec<(&str, &'a Attr)> = states
+                .iter()
+                .filter_map(|state| Some((state.cond.as_str(), state.attrs.iter().find(same)?)))
+                .collect();
+            self.lay(base, &over, role, env, (&mut fields, &mut drawing))?;
         }
         let mut literal = String::from("Props { ");
         for (steps, field, from) in [
-            (&spacing[0], "padding", around),
-            (&spacing[1], "margin", None),
+            (&drawing.spacing[0], "padding", around),
+            (&drawing.spacing[1], "margin", None),
         ] {
             if steps.is_empty() {
                 if let Some(from) = from {
@@ -676,42 +736,87 @@ impl<'a> Lower<'a> {
             let _ = write!(literal, "{name}: {body}, ");
         }
         literal.push_str("..Props::DEFAULT }");
-        Ok(literal)
+        let mut before = drawing.shadows;
+        before.push_str(&effects::sent(drawing.effects));
+        Ok(Drawn {
+            before,
+            props: literal,
+        })
     }
 
-    /// Writes down one attribute, which is so only while `cond` is.
+    /// Writes down one attribute: what the element says of it, and what each of
+    /// its states that is so says over that.
     fn lay(
         &mut self,
-        attr: &'a Attr,
-        cond: Option<&str>,
+        base: Option<&'a Attr>,
+        over: &[(&str, &'a Attr)],
         role: Role,
         env: &Bindings<'a>,
-        (fields, spacing): (&mut Vec<(&'static str, String)>, &mut [Vec<String>; 2]),
+        (fields, drawing): (&mut Vec<(&'static str, String)>, &mut Drawing),
     ) -> Result<(), Failure> {
-        let Some((margin, mask)) = sides(attr.name.as_str()) else {
-            let mut said = Vec::new();
-            self.property(attr, role, env, &mut said)?;
-            for (name, body) in said {
-                put_while(fields, name, body, cond);
+        let course = self.course(base, over)?;
+        let mut step: Option<(bool, String)> = None;
+        let all = base.map(|attr| (None, attr)).into_iter();
+        let all = all.chain(over.iter().map(|&(cond, attr)| (Some(cond), attr)));
+        for (cond, attr) in all {
+            let name = attr.name.as_str();
+            if role != Role::Spacer
+                && self.drawn_field(attr, &course, env, &mut drawing.effects, cond)?
+            {
+                continue;
             }
-            return Ok(());
-        };
-        let step = if mask == [true; 4] {
-            format!("s = {};", self.spacing(prop(attr)?, env)?)
-        } else {
-            let mut text = format!("{{ let v = {};", self.number(prop(attr)?, env)?);
-            for (side, on) in mask.iter().enumerate() {
-                if *on {
-                    let _ = write!(text, " s[{side}] = v;");
+            if name == "shadow"
+                && matches!(role, Role::Container(_) | Role::Button | Role::TextField)
+            {
+                let (value, mover) = self.said(attr, &course)?;
+                let cast = self.shadows(value, mover.as_deref(), env)?;
+                drawing.shadows = match cond {
+                    None => cast,
+                    Some(cond) => {
+                        let had = std::mem::take(&mut drawing.shadows);
+                        format!("if {cond} {{ {cast} }} else {{ {had} }}\n")
+                    }
+                };
+                continue;
+            }
+            let Some((margin, mask)) = sides(name) else {
+                let mut said = Vec::new();
+                self.property(attr, &course, role, env, &mut said)?;
+                for (name, body) in said {
+                    let default = format!("Props::DEFAULT.{name}");
+                    put_while(fields, name, body, cond, default);
                 }
-            }
-            text.push_str(" }");
-            text
-        };
-        spacing[usize::from(margin)].push(match cond {
-            Some(cond) => format!("if {cond} {{ {step} }}"),
-            None => step,
-        });
+                continue;
+            };
+            let now = if mask == [true; 4] {
+                let (value, mover) = self.said(attr, &course)?;
+                let sides = self.spacing(value, env)?;
+                format!("s = {};", moved(mover.as_deref(), "[f32; 4]", sides))
+            } else {
+                let mut text = format!("{{ let v = {};", self.amount(attr, &course, env)?);
+                for (side, on) in mask.iter().enumerate() {
+                    if *on {
+                        let _ = write!(text, " s[{side}] = v;");
+                    }
+                }
+                text.push_str(" }");
+                text
+            };
+            step = Some((
+                margin,
+                match (cond, step) {
+                    (None, _) => now,
+                    (Some(cond), None) => format!("if {cond} {{ {now} }}"),
+                    // Only one of the two is said, as a motion has one goal.
+                    (Some(cond), Some((_, had))) => {
+                        format!("if {cond} {{ {now} }} else {{ {had} }}")
+                    }
+                },
+            ));
+        }
+        if let Some((margin, step)) = step {
+            drawing.spacing[usize::from(margin)].push(step);
+        }
         Ok(())
     }
 
@@ -756,10 +861,14 @@ impl<'a> Lower<'a> {
         fields: &mut Vec<(&'static str, String)>,
     ) -> Result<(), Failure> {
         let set = self.typo(prop(attr)?, env)?;
-        put_while(fields, "size", set.size, cond);
-        put_while(fields, "weight", set.weight, cond);
-        put_while(fields, "line", set.line, cond);
-        put_while(fields, "tracking", set.tracking, cond);
+        for (name, body) in [
+            ("size", set.size),
+            ("weight", set.weight),
+            ("line", set.line),
+            ("tracking", set.tracking),
+        ] {
+            put_while(fields, name, body, cond, format!("Props::DEFAULT.{name}"));
+        }
         Ok(())
     }
 
@@ -767,6 +876,7 @@ impl<'a> Lower<'a> {
     fn property(
         &mut self,
         attr: &'a Attr,
+        course: &Course,
         role: Role,
         env: &Bindings<'a>,
         fields: &mut Vec<(&'static str, String)>,
@@ -774,17 +884,17 @@ impl<'a> Lower<'a> {
         let mut set = |name, body| put(fields, name, body);
         let labelled = matches!(role, Role::Text | Role::Button);
         match attr.name.as_str() {
-            "width" => set("width", self.length(attr, env)?),
-            "height" => set("height", self.length(attr, env)?),
-            "min_width" => set("min_width", self.length(attr, env)?),
-            "min_height" => set("min_height", self.length(attr, env)?),
-            "max_width" => set("max_width", self.length(attr, env)?),
-            "max_height" => set("max_height", self.length(attr, env)?),
-            "gap" => set("gap", self.number(prop(attr)?, env)?),
-            "row_gap" => set("row_gap", self.length(attr, env)?),
-            "grow" => set("grow", self.number(prop(attr)?, env)?),
-            "basis" => set("basis", self.length(attr, env)?),
-            "shrink" => set("shrink", self.length(attr, env)?),
+            "width" => set("width", self.length(attr, course, env)?),
+            "height" => set("height", self.length(attr, course, env)?),
+            "min_width" => set("min_width", self.length(attr, course, env)?),
+            "min_height" => set("min_height", self.length(attr, course, env)?),
+            "max_width" => set("max_width", self.length(attr, course, env)?),
+            "max_height" => set("max_height", self.length(attr, course, env)?),
+            "gap" => set("gap", self.amount(attr, course, env)?),
+            "row_gap" => set("row_gap", self.length(attr, course, env)?),
+            "grow" => set("grow", self.amount(attr, course, env)?),
+            "basis" => set("basis", self.length(attr, course, env)?),
+            "shrink" => set("shrink", self.length(attr, course, env)?),
             "align" => {
                 if labelled {
                     set("text_align", self.word(attr, LINES, env)?);
@@ -804,18 +914,18 @@ impl<'a> Lower<'a> {
                 let on = self.switch(attr, env)?;
                 set(if labelled { "text_wrap" } else { "wrap" }, on);
             }
-            "bg" => set("bg", self.color(attr, env)?),
-            "radius" => set("radius", self.corners(prop(attr)?, env)?),
+            "bg" => set("bg", self.color(attr, course, env)?),
+            "radius" => set("radius", self.rounded(attr, course, env)?),
             "rrect" => {
-                let corners = self.corners(prop(attr)?, env)?;
+                let corners = self.rounded(attr, course, env)?;
                 set("cut", format!("Some({corners})"));
             }
-            "smooth" => set("smooth", self.number(prop(attr)?, env)?),
-            "border" => set("border", self.color(attr, env)?),
-            "border_width" => set("border_width", self.number(prop(attr)?, env)?),
-            "opacity" => set("opacity", self.number(prop(attr)?, env)?),
-            "color" => set("color", self.color(attr, env)?),
-            "size" => set("size", self.number(prop(attr)?, env)?),
+            "smooth" => set("smooth", self.amount(attr, course, env)?),
+            "border" => set("border", self.color(attr, course, env)?),
+            "border_width" => set("border_width", self.amount(attr, course, env)?),
+            "opacity" => set("opacity", self.amount(attr, course, env)?),
+            "color" => set("color", self.color(attr, course, env)?),
+            "size" => set("size", self.amount(attr, course, env)?),
             "weight" => set("weight", self.weight(attr, env)?),
             "max_lines" => {
                 let most = self.number(prop(attr)?, env)?;
@@ -823,8 +933,8 @@ impl<'a> Lower<'a> {
             }
             "overflow" => set("clip", self.word(attr, OVERFLOW, env)?),
             "text_align" => set("text_align", self.word(attr, LINES, env)?),
-            "placeholder_color" => set("hint", self.color(attr, env)?),
-            "selection" => set("selection", self.color(attr, env)?),
+            "placeholder_color" => set("hint", self.color(attr, course, env)?),
+            "selection" => set("selection", self.color(attr, course, env)?),
             "indicator" => set("indicator", self.word(attr, INDICATOR, env)?),
             "typo" => {}
             "font" => return Err((attr.span, FONTS)),

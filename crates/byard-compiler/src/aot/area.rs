@@ -10,9 +10,10 @@ use byard_core::access::AccessRole;
 use super::layout::{Written, prop};
 use super::{Bindings, Failure, Lower, ScopeKind};
 use crate::parser::ast::{
-    Attr, AttrKind, Breakpoint, ElementNode, Expr, StateBlock, StyleStateKind, ViewportAxis,
-    ViewportCond, ViewportOp,
+    Attr, AttrKind, Breakpoint, ElementNode, Expr, Member, StateBlock, StyleStateKind, ViewDecl,
+    ViewportAxis, ViewportCond, ViewportOp,
 };
+use crate::symbol::Symbol;
 
 pub(super) const AREA: &str = r#"/// What an element answers to.
 #[allow(dead_code)]
@@ -512,4 +513,62 @@ struct States {
     disabled: Option<String>,
     selected: Option<String>,
     invalid: Option<String>,
+}
+
+/// Whether what these attributes say is one element's and not that of the
+/// others written in the same place, as in the rows of a list: what it answers
+/// to, what state it is in and where it is on its way. `styles` are the names
+/// of the styles that say something of the kind.
+pub(super) fn is_own(attrs: &[Attr], styles: &HashSet<&Symbol>) -> bool {
+    attrs.iter().any(|attr| match &attr.kind {
+        AttrKind::Event { .. } => true,
+        AttrKind::Prop { value } => attr.name.as_str() == "disabled" || moves(value),
+        AttrKind::Spread { value } => is_own_style(value, styles),
+    })
+}
+
+fn is_own_style(style: &Expr, styles: &HashSet<&Symbol>) -> bool {
+    match style {
+        Expr::StyleValue { attrs, states, .. } => !states.is_empty() || is_own(attrs, styles),
+        Expr::Merge { left, right, .. } => {
+            is_own_style(left, styles) || is_own_style(right, styles)
+        }
+        Expr::Ident(name, _) => styles.contains(name),
+        _ => false,
+    }
+}
+
+/// Whether a value, or a part of it, is on its way to another.
+fn moves(value: &Expr) -> bool {
+    match value {
+        Expr::Animated { .. } => true,
+        Expr::Tuple(args, _) => args.iter().any(|arg| moves(&arg.value)),
+        Expr::Array(items, _) => items.iter().any(moves),
+        Expr::Ternary { then, els, .. } => moves(then) || moves(els),
+        _ => false,
+    }
+}
+
+/// The names of the styles in `views` that [`is_own`] says so of. One name may
+/// be of two styles, in two views, and is here for either.
+pub(super) fn own_styles(views: &[ViewDecl]) -> HashSet<&Symbol> {
+    let mut found = HashSet::new();
+    let styles = || {
+        let members = views.iter().flat_map(|view| &view.body);
+        members.filter_map(|member| match member {
+            Member::Let { name, init, .. } => Some((name, init)),
+            _ => None,
+        })
+    };
+    // A style may be made of another that is written after it.
+    loop {
+        let more: Vec<&Symbol> = styles()
+            .filter(|(name, style)| !found.contains(name) && is_own_style(style, &found))
+            .map(|(name, _)| name)
+            .collect();
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more);
+    }
 }

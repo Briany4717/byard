@@ -1390,7 +1390,7 @@ impl Interpreter {
         Site {
             view: at.map(|(v, _)| v.clone()),
             ordinal: at.map_or(0, |(_, n)| *n),
-            inst: *inst,
+            inst: self.instances.view(*inst),
             name: anchor_name.as_ref().map(|n| n.as_str().to_string()),
             title: title_key(attrs),
         }

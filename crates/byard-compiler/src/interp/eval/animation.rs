@@ -16,19 +16,10 @@ use crate::diagnostics::Span;
 use crate::interp::env::{SignalId, Value};
 use crate::parser::ast::Expr;
 use crate::symbol::Symbol;
-use byard_core::frame::{MAX_STOPS, RepeatMode, Stops};
-
-/// Settling thresholds for the CPU-sampled animation path (RFC-0010).
-///
-/// `eval_pure` animates opacity, scale, rotate, and translate through one
-/// generic path that doesn't carry the property's unit, so the epsilons must be
-/// tight enough to be correct for the *tightest* unit (ratios, ~0..1), which is
-/// simply conservative (settles a hair later) for pixels and radians. Position
-/// is the final-value accuracy gate; a tight velocity gate keeps a spring's
-/// overshoot alive rather than freezing it at the first crossing of the target.
-const ANIM_SETTLE_EPS_POS: f32 = 0.002;
-
-const ANIM_SETTLE_EPS_VEL: f32 = 0.02;
+use byard_core::color;
+use byard_core::frame::{Gradient, Motion, RepeatMode, Shadow};
+use byard_core::motion::{ColorMotion, Journey, SETTLE_POSITION};
+use std::collections::hash_map::Entry;
 
 /// The private timeline of one repeating, delayed or keyframed animation
 /// (RFC-0025), kept in [`Interpreter::anim_clocks`].
@@ -62,31 +53,21 @@ pub(super) struct LoopClock {
     retargeted: bool,
 }
 
-/// The persisted state of one animated gradient (RFC-0057 §3): where it left
-/// from, where it is going, and the one progress that carries it between.
+/// The persisted state of one animated gradient (RFC-0057 §3).
 ///
 /// `Copy` and fixed in size, so the first frame inserts it and every later
 /// frame only rewrites it: no allocation while it runs. `offset` is not part
 /// of either end, a `gradient_offset` has an animation of its own.
 #[derive(Clone, Copy)]
 pub(super) struct GradientAnim {
-    from: byard_core::frame::Gradient,
-    to: byard_core::frame::Gradient,
     /// How many colour stops both ends have (2, or 3 with a written `mid`).
     pub(super) stops: u8,
-    /// `0 → 1`, restarted on every retarget.
-    progress: byard_core::frame::Motion,
+    journey: Journey<Gradient>,
 }
 
-/// The persisted state of one animated shadow value (RFC-0059): the list it left
-/// from, the list it is going to, and the one progress between. A list is not
+/// The persisted state of one animated shadow value (RFC-0059). A list is not
 /// `Copy`, so it allocates when a shadow retargets and not on the frames between.
-pub(super) struct ShadowAnim {
-    from: Vec<super::props::ShadowSpec>,
-    to: Vec<super::props::ShadowSpec>,
-    /// `0 -> 1`, restarted on every retarget.
-    progress: byard_core::frame::Motion,
-}
+pub(super) type ShadowAnim = Journey<Vec<Shadow>>;
 
 /// Where a keyframe sequence sits right now: the two step *values* surrounding
 /// the current time and the eased factor between them (RFC-0025 §3).
@@ -141,7 +122,8 @@ pub(crate) struct AnimKey {
     span: Span,
     /// The `for` row, or `0` outside any `for` body.
     slot: u32,
-    /// The view instance, or `0` outside any user view.
+    /// The view instance, or `0` outside any user view, or the element itself
+    /// when its `with` comes from a style ([`Instances::element`]).
     inst: u32,
     /// Which slot of a tuple this motion is (RFC-0061): `0` for a lone value,
     /// `1..=4` for the slots of a radius, padding or margin that moves slot by
@@ -186,7 +168,16 @@ pub(super) struct Instances {
     ids: rustc_hash::FxHashMap<(u32, Span), u32>,
     /// `(parent, call span)` of instance `id + 1`, for walking a path upwards.
     paths: Vec<(u32, Span)>,
+    /// `(view instance, element span)` -> id, for the elements that take a
+    /// `with` from a style ([`Self::element`]).
+    element_ids: rustc_hash::FxHashMap<(u32, Span), u32>,
+    /// `(view instance, element span)` of the element `id - ELEMENT`.
+    elements: Vec<(u32, Span)>,
 }
+
+/// Where the ids of elements begin. Those of view instances are below it, and
+/// are told apart from them by it.
+const ELEMENT: u32 = 1 << 31;
 
 impl Instances {
     /// The id of `call` made from `parent` (`0` is the root), made if new.
@@ -200,9 +191,40 @@ impl Instances {
         id
     }
 
-    /// The call that made `inst`, and who made it. `inst` must not be `0`.
+    /// The id of the element written at `span` in the view instance `inst`.
+    ///
+    /// A `with` written in an element is that element's, and its span says so.
+    /// One that comes from a `style` is written once for all the elements that
+    /// spread it, so each of them needs an id of its own: without one a card
+    /// under the pointer and the card next to it head for two colours with one
+    /// motion, and the last one drawn wins.
+    pub(super) fn element(&mut self, inst: u32, span: Span) -> u32 {
+        let next = ELEMENT | u32::try_from(self.elements.len()).unwrap_or(u32::MAX);
+        let elements = &mut self.elements;
+        *self.element_ids.entry((inst, span)).or_insert_with(|| {
+            elements.push((inst, span));
+            next
+        })
+    }
+
+    /// The view instance of a node: what it was lowered inside, whether its id
+    /// is that instance's or its own.
+    pub(super) fn view(&self, inst: u32) -> u32 {
+        if inst & ELEMENT == 0 {
+            inst
+        } else {
+            self.call(inst).0
+        }
+    }
+
+    /// The call that made `inst`, and who made it, or the place of an element
+    /// and the instance it is in. `inst` must not be `0`.
     pub(super) fn call(&self, inst: u32) -> (u32, Span) {
-        self.paths[inst as usize - 1]
+        if inst & ELEMENT == 0 {
+            self.paths[inst as usize - 1]
+        } else {
+            self.elements[(inst & !ELEMENT) as usize]
+        }
     }
 }
 
@@ -213,7 +235,7 @@ impl Instances {
 /// to be stored to *sample* them, only enough to answer "are these the same
 /// endpoints as last frame?". A hash of the raw bits answers exactly that, for
 /// one scalar or four colour channels alike.
-fn endpoint_key(motions: &[byard_core::frame::Motion]) -> u64 {
+fn endpoint_key(motions: &[Motion]) -> u64 {
     use std::hash::Hasher;
     // Runs for every repeating animation on every frame, and only has to tell
     // this frame's endpoints from last frame's, so a fast hash is enough.
@@ -253,150 +275,6 @@ fn lerp_value(a: &Value, b: &Value, t: f32) -> Value {
     if t < 0.5 { a.clone() } else { b.clone() }
 }
 
-/// Converts a packed `0xRRGGBB` colour to OKLab `[L, a, b]` for perceptually
-/// uniform interpolation (RFC-0010 A3).
-#[allow(clippy::cast_precision_loss)]
-pub(super) fn oklab_from_hex(hex: i64) -> [f32; 3] {
-    oklab_from_linear([
-        srgb_to_linear(((hex >> 16) & 0xFF) as f32 / 255.0),
-        srgb_to_linear(((hex >> 8) & 0xFF) as f32 / 255.0),
-        srgb_to_linear((hex & 0xFF) as f32 / 255.0),
-    ])
-}
-
-/// Converts linear-light sRGB `[r, g, b]` to OKLab `[L, a, b]`.
-#[allow(clippy::many_single_char_names)] // standard colour-space notation
-pub(super) fn oklab_from_linear([r, g, b]: [f32; 3]) -> [f32; 3] {
-    // Björn Ottosson's linear-sRGB → OKLab.
-    let l = 0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b;
-    let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
-    let s = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
-    let (l_, m_, s_) = (l.cbrt(), m.cbrt(), s.cbrt());
-    [
-        0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
-        1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
-        0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_,
-    ]
-}
-
-/// Converts OKLab `[L, a, b]` back to linear-light sRGB, unclamped (a spring
-/// can overshoot a channel out of gamut; the caller decides what to do).
-#[allow(clippy::many_single_char_names)] // standard colour-space notation
-pub(super) fn linear_from_oklab([big_l, a, b]: [f32; 3]) -> [f32; 3] {
-    let l_ = big_l + 0.396_337_78 * a + 0.215_803_76 * b;
-    let m_ = big_l - 0.105_561_346 * a - 0.063_854_17 * b;
-    let s_ = big_l - 0.089_484_18 * a - 1.291_485_5 * b;
-    let (l, m, s) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
-    [
-        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
-        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
-        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
-    ]
-}
-
-/// Converts OKLab `[L, a, b]` back to a packed `0xRRGGBB` colour, clamping any
-/// out-of-gamut result (a spring can overshoot a channel).
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub(super) fn hex_from_oklab(lab: [f32; 3]) -> i64 {
-    let [r, g, bl] = linear_from_oklab(lab);
-    let to_byte = |c: f32| -> i64 { (linear_to_srgb(c).clamp(0.0, 1.0) * 255.0).round() as i64 };
-    (to_byte(r) << 16) | (to_byte(g) << 8) | to_byte(bl)
-}
-
-/// Splits a packed colour into the four channels a colour animation drives:
-/// OKLab `L`/`a`/`b` **premultiplied by alpha**, then alpha as `0..=1`
-/// (RFC-0010 A3, RFC-0023's alpha ramp, RFC-0057 §2).
-///
-/// Premultiplied, so a fade from or to a translucent colour keeps the other
-/// end's hue the whole way: halfway from `0x00000000` to `0xFF5B8DEF` is half
-/// of the blue, not a darker colour that is turning blue.
-///
-/// Alpha is auto-detected exactly as every other colour consumer does it (the
-/// lexer's 8-digit tag, else the magnitude heuristic), which is what lets
-/// `0x00FFFFFF → 0x80FFFFFF` ramp instead of popping.
-pub(super) fn color_channels(hex: i64) -> [f32; 4] {
-    let lab = oklab_from_hex(hex);
-    #[allow(clippy::cast_precision_loss)]
-    let alpha = if super::intrinsics::color_has_alpha(hex) {
-        ((hex >> 24) & 0xFF) as f32 / 255.0
-    } else {
-        1.0
-    };
-    [lab[0] * alpha, lab[1] * alpha, lab[2] * alpha, alpha]
-}
-
-/// Packs the four animated channels back into `0xAARRGGBB`, tagged like an
-/// 8-digit literal so a downstream consumer honours a mid-ramp alpha of exactly
-/// zero instead of reading it as opaque.
-pub(super) fn color_from_channels(ch: [f32; 4]) -> i64 {
-    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    let alpha_byte = (ch[3].clamp(0.0, 1.0) * 255.0).round() as u8;
-    // Nothing is visible below half a step of alpha, and the colour of
-    // nothing is undefined (the division below would amplify noise).
-    let rgb = if alpha_byte == 0 {
-        0
-    } else {
-        let a = ch[3];
-        hex_from_oklab([ch[0] / a, ch[1] / a, ch[2] / a])
-    };
-    crate::lexer::COLOR_HAS_ALPHA_TAG | (i64::from(alpha_byte) << 24) | rgb
-}
-
-/// Mixes two packed colours in premultiplied OKLab at factor `t` (RFC-0025 §3
-/// keyframes).
-pub(super) fn mix_hex_oklab(a: i64, b: i64, t: f32) -> i64 {
-    let (from, to) = (color_channels(a), color_channels(b));
-    color_from_channels(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t))
-}
-
-/// Mixes two linear straight-alpha RGBA colours (a gradient's stops, a shape's
-/// colour) in premultiplied OKLab at factor `t`, the same mixing a `with` on a
-/// colour does (RFC-0057 §2), without packing through bytes. Out-of-gamut
-/// results of an overshooting spring are clamped.
-pub(super) fn mix_linear_rgba(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    if t <= 0.0 {
-        return a;
-    }
-    if (t - 1.0).abs() < f32::EPSILON {
-        return b;
-    }
-    let premultiplied = |c: [f32; 4]| {
-        let lab = oklab_from_linear([c[0], c[1], c[2]]);
-        [lab[0] * c[3], lab[1] * c[3], lab[2] * c[3], c[3]]
-    };
-    let (pa, pb) = (premultiplied(a), premultiplied(b));
-    let ch: [f32; 4] = std::array::from_fn(|i| pa[i] + (pb[i] - pa[i]) * t);
-    let alpha = ch[3].clamp(0.0, 1.0);
-    if ch[3] <= 1e-6 {
-        return [0.0; 4];
-    }
-    let rgb = linear_from_oklab([ch[0] / ch[3], ch[1] / ch[3], ch[2] / ch[3]]);
-    [
-        rgb[0].clamp(0.0, 1.0),
-        rgb[1].clamp(0.0, 1.0),
-        rgb[2].clamp(0.0, 1.0),
-        alpha,
-    ]
-}
-
-/// sRGB gamma → linear (per channel).
-fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.040_45 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// Linear → sRGB gamma (per channel).
-pub(super) fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.003_130_8 {
-        12.92 * c
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
-}
-
 /// How many colour stops a gradient tuple writes: the colours of `stops`, or
 /// `from` and `to`, and `mid` when it has one (`mid_pos` is a position, not a
 /// stop). RFC-0057 §3. Zero for a list that is not written out, whose length
@@ -416,66 +294,6 @@ pub(crate) fn gradient_stop_count(leaf: &Expr) -> u8 {
         };
     }
     if field("mid").is_some() { 3 } else { 2 }
-}
-
-/// Blends two shadow lists at progress `t` (RFC-0059): geometry as numbers, the
-/// colour in premultiplied OKLab. The shorter list is padded with copies of the
-/// other's shadows at zero alpha, so a shadow that appears or goes fades in
-/// place instead of jumping.
-fn blend_shadows(
-    from: &[super::props::ShadowSpec],
-    to: &[super::props::ShadowSpec],
-    t: f32,
-) -> Vec<super::props::ShadowSpec> {
-    use super::props::ShadowSpec;
-    let lerp = |p: f32, q: f32| p + (q - p) * t;
-    let faded = |s: &ShadowSpec| ShadowSpec {
-        color: [s.color[0], s.color[1], s.color[2], 0.0],
-        ..*s
-    };
-    (0..from.len().max(to.len()))
-        .map(|i| {
-            let (start, end) = match (from.get(i), to.get(i)) {
-                (Some(start), Some(end)) => (*start, *end),
-                (Some(start), None) => (*start, faded(start)),
-                (None, Some(end)) => (faded(end), *end),
-                (None, None) => unreachable!("i is below the longer length"),
-            };
-            ShadowSpec {
-                dx: lerp(start.dx, end.dx),
-                dy: lerp(start.dy, end.dy),
-                blur: lerp(start.blur, end.blur),
-                spread: lerp(start.spread, end.spread),
-                color: mix_linear_rgba(start.color, end.color, t),
-            }
-        })
-        .collect()
-}
-
-/// Blends two gradients of the same kind at progress `t` (RFC-0057 §3): the
-/// stops in premultiplied OKLab, the geometry as numbers. `offset` is `a`'s.
-fn blend_gradients(
-    a: &byard_core::frame::Gradient,
-    b: &byard_core::frame::Gradient,
-    t: f32,
-) -> byard_core::frame::Gradient {
-    let lerp = |x: f32, y: f32| x + (y - x) * t;
-    byard_core::frame::Gradient {
-        kind: b.kind,
-        angle: lerp(a.angle, b.angle),
-        center: [
-            lerp(a.center[0], b.center[0]),
-            lerp(a.center[1], b.center[1]),
-        ],
-        radius: lerp(a.radius, b.radius),
-        stops: Stops::new(&std::array::from_fn::<_, MAX_STOPS, _>(|i| {
-            (
-                mix_linear_rgba(a.stops.color(i), b.stops.color(i), t),
-                lerp(a.stops.place(i), b.stops.place(i)),
-            )
-        })),
-        offset: a.offset,
-    }
 }
 
 /// Packs the compiler's typed [`Curve`](crate::interp::anim::Curve) into the
@@ -521,7 +339,7 @@ impl Interpreter {
             return Some(lo);
         }
         let hi = self.eval_pure(blend.hi).as_int()?;
-        Some(mix_hex_oklab(lo, hi, blend.t))
+        Some(color::mix(lo, hi, blend.t))
     }
 
     /// Drives one colour `with` animation (RFC-0010 A3): interpolates from the
@@ -532,7 +350,7 @@ impl Interpreter {
     /// packed as `0xAARRGGBB`, opaque targets carry `AA = 0xFF`, which every
     /// consumer's alpha auto-detect reads as the same opaque colour.
     ///
-    /// [`Motion`]: byard_core::frame::Motion
+    /// [`Motion`]: Motion
     pub(super) fn eval_animated_color(&mut self, target: &Expr, anim: &Expr, key: AnimKey) -> i64 {
         let target_int = self.eval_pure(target).as_int().unwrap_or(0);
         // Without an advancing clock, jump straight to the target (mirrors the
@@ -555,34 +373,15 @@ impl Interpreter {
             }
             return self.eval_looped_color(target_int, &spec, key);
         }
-        let target_ch = color_channels(target_int);
-        let motions = self.color_animations.entry(key).or_insert_with(|| {
-            [0, 1, 2, 3].map(|i| byard_core::frame::Motion {
-                from: target_ch[i],
-                to: target_ch[i],
-                start_ms: now,
-                curve: packed,
-            })
-        });
-        let mut current = [0.0_f32; 4];
-        let mut all_settled = true;
-        for (i, m) in motions.iter_mut().enumerate() {
-            if (m.to - target_ch[i]).abs() > 1e-5 {
-                let here = m.sample(now);
-                m.from = here;
-                m.to = target_ch[i];
-                m.start_ms = now;
-            }
-            m.curve = packed;
-            current[i] = m.sample(now);
-            if !m.is_settled_with_eps(now, ANIM_SETTLE_EPS_POS, ANIM_SETTLE_EPS_VEL) {
-                all_settled = false;
-            }
-        }
-        if !all_settled {
+        let motion = self
+            .color_animations
+            .entry(key)
+            .or_insert_with(|| ColorMotion::at(target_int, packed, now));
+        let current = motion.head_for(target_int, packed, now);
+        if !motion.has_arrived(now) {
             self.note_active();
         }
-        color_from_channels(current)
+        current
     }
 
     /// Drives a `with` after a whole gradient (RFC-0057 §3): `target` is a
@@ -599,7 +398,7 @@ impl Interpreter {
         anim: &Expr,
         key: AnimKey,
         offset: f32,
-    ) -> Option<byard_core::frame::Gradient> {
+    ) -> Option<Gradient> {
         let leaf = self.pick_gradient_leaf(target);
         let mut goal = self.resolve_gradient_expr(leaf, offset)?;
         if !self.clock_set {
@@ -614,59 +413,35 @@ impl Interpreter {
         goal.offset = 0.0;
         let (now, curve) = (self.now_ms, pack_curve(spec.curve));
         let rest = |to| GradientAnim {
-            from: to,
-            to,
             stops,
-            progress: byard_core::frame::Motion {
-                from: 1.0,
-                to: 1.0,
-                start_ms: now,
-                curve,
-            },
+            journey: Journey::at(to, curve, now),
         };
         let record = self
             .gradient_animations
             .entry(key)
             .or_insert_with(|| rest(goal));
-        if record.stops != stops || record.to.kind != goal.kind {
+        if record.stops != stops || record.journey.goal().kind != goal.kind {
             *record = rest(goal);
-        } else if record.to != goal {
-            let here = blend_gradients(&record.from, &record.to, record.progress.sample(now));
-            record.from = here;
-            record.to = goal;
-            record.progress = byard_core::frame::Motion {
-                from: 0.0,
-                to: 1.0,
-                start_ms: now,
-                curve,
-            };
         }
-        record.progress.curve = curve;
-        let settled =
-            record
-                .progress
-                .is_settled_with_eps(now, ANIM_SETTLE_EPS_POS, ANIM_SETTLE_EPS_VEL);
-        let mut shown = if settled {
-            record.to
-        } else {
-            blend_gradients(&record.from, &record.to, record.progress.sample(now))
-        };
+        record.journey.head_for(goal, curve, now);
+        let moving = record.journey.on_the_way(now);
+        let mut shown = moving.unwrap_or(goal);
         if self.reduced_motion {
             // The colours fade; where they are does not travel.
-            shown = byard_core::frame::Gradient {
+            shown = Gradient {
                 stops: shown.stops,
-                ..record.to
+                ..goal
             };
         }
         shown.offset = offset;
-        if !settled {
+        if moving.is_some() {
             self.note_active();
         }
         Some(shown)
     }
 
     /// RFC-0059: a `with` after a whole `shadow:` value. The chosen shadows are
-    /// the goal; the persisted [`ShadowAnim`] moves the list toward it with one
+    /// the goal; the persisted [`Journey`] moves the list toward it with one
     /// progress, every offset, blur and spread as a number and every colour in
     /// premultiplied OKLab (RFC-0057). A list that grows or shrinks fades its
     /// extra shadows in or out where they stand.
@@ -675,7 +450,7 @@ impl Interpreter {
         target: &Expr,
         anim: &Expr,
         key: AnimKey,
-    ) -> Vec<super::props::ShadowSpec> {
+    ) -> Vec<Shadow> {
         let goal = self.shadows_of(target);
         if !self.clock_set {
             return goal;
@@ -684,44 +459,21 @@ impl Interpreter {
             return goal;
         };
         let (now, curve) = (self.now_ms, pack_curve(spec.curve));
-        let record = self
-            .shadow_animations
-            .entry(key)
-            .or_insert_with(|| ShadowAnim {
-                from: goal.clone(),
-                to: goal.clone(),
-                progress: byard_core::frame::Motion {
-                    from: 1.0,
-                    to: 1.0,
-                    start_ms: now,
-                    curve,
-                },
-            });
-        if record.to != goal {
-            let t = record.progress.sample(now);
-            record.from = blend_shadows(&record.from, &record.to, t);
-            record.to = goal;
-            record.progress = byard_core::frame::Motion {
-                from: 0.0,
-                to: 1.0,
-                start_ms: now,
-                curve,
-            };
-        }
-        record.progress.curve = curve;
-        let settled =
-            record
-                .progress
-                .is_settled_with_eps(now, ANIM_SETTLE_EPS_POS, ANIM_SETTLE_EPS_VEL);
-        let shown = if settled {
-            record.to.clone()
-        } else {
-            blend_shadows(&record.from, &record.to, record.progress.sample(now))
+        let record = match self.shadow_animations.entry(key) {
+            Entry::Occupied(record) => record.into_mut(),
+            Entry::Vacant(place) => {
+                place.insert(Journey::at(Vec::clone(&goal), curve, now));
+                return goal;
+            }
         };
-        if !settled {
+        if *record.goal() != goal {
+            record.head_for(Vec::clone(&goal), curve, now);
+        }
+        let moving = record.on_the_way(now);
+        if moving.is_some() {
             self.note_active();
         }
-        shown
+        moving.unwrap_or(goal)
     }
 
     /// The gradient tuple a gradient value stands for: the value itself, or the
@@ -756,24 +508,23 @@ impl Interpreter {
         });
         let now = self.now_ms;
         let curve = pack_curve(spec.curve);
-        let (from_ch, to_ch) = (color_channels(from_int), color_channels(target_int));
-        let motions: [byard_core::frame::Motion; 4] =
-            std::array::from_fn(|i| byard_core::frame::Motion {
-                from: from_ch[i],
-                to: to_ch[i],
-                start_ms: now,
-                curve,
-            });
+        let (from_ch, to_ch) = (color::channels(from_int), color::channels(target_int));
+        let motions: [Motion; 4] = std::array::from_fn(|i| Motion {
+            from: from_ch[i],
+            to: to_ch[i],
+            start_ms: now,
+            curve,
+        });
         match self.loop_at(&motions, spec, key) {
             Some(t_secs) => {
-                color_from_channels(std::array::from_fn(|i| motions[i].sample_secs(t_secs)))
+                color::from_channels(std::array::from_fn(|i| motions[i].sample_secs(t_secs)))
             }
-            None => color_from_channels(from_ch),
+            None => color::from_channels(from_ch),
         }
     }
 
     /// Drives one `with` animation (RFC-0010): resolves the target and curve,
-    /// advances (or seeds) the persisted [`Motion`](byard_core::frame::Motion)
+    /// advances (or seeds) the persisted [`Motion`](Motion)
     /// keyed by `key`, and returns the value sampled at the current engine time.
     /// A target change reseeds `from` to the current on-screen value so a
     /// mid-flight reversal is continuous.
@@ -878,35 +629,14 @@ impl Interpreter {
         let motion = self
             .animations
             .entry(key)
-            .or_insert_with(|| byard_core::frame::Motion {
-                from: target_val,
-                to: target_val,
-                start_ms: now,
-                curve: packed,
-            });
-        // Retarget on a goal change: reseed `from` to where the property
-        // actually is right now (interruptible spring), restart the clock.
-        if (motion.to - target_val).abs() > f32::EPSILON {
-            let current = if measured && (motion.from - motion.to).abs() <= f32::EPSILON {
-                target_val
-            } else {
-                motion.sample(now)
-            };
-            motion.from = current;
-            motion.to = target_val;
-            motion.start_ms = now;
+            .or_insert_with(|| Motion::at(target_val, packed, now));
+        // Still on its first value: that is only where the element was put
+        // before it was measured, not somewhere to come from.
+        if measured && (motion.from - motion.to).abs() <= f32::EPSILON {
+            *motion = Motion::at(target_val, packed, now);
         }
-        // Keep the curve in sync (a hot-reload may have edited it).
-        motion.curve = packed;
-        let sampled = motion.sample(now);
-        // `Motion::DEFAULT_EPS_*` are pixel-scaled (0.5), far too loose for the
-        // ratio/opacity/radian props that also animate through this one generic
-        // path, with them an ease-out could read "settled" while still visibly
-        // short of the target. Use tight, unit-agnostic epsilons: position is
-        // the final-value accuracy gate; the velocity gate keeps a spring's
-        // overshoot alive instead of freezing it at the first target crossing.
-        let settled = motion.is_settled_with_eps(now, ANIM_SETTLE_EPS_POS, ANIM_SETTLE_EPS_VEL);
-        if !settled {
+        let sampled = motion.head_for(target_val, packed, now);
+        if !motion.has_arrived(now) {
             self.note_active();
         }
         sampled
@@ -958,7 +688,7 @@ impl Interpreter {
             Some(expr) => self.eval_number(expr, target_val),
             None => self.remembered_start(key, target_val, pack_curve(spec.curve)),
         };
-        let motion = byard_core::frame::Motion {
+        let motion = Motion {
             from: from_val,
             to: target_val,
             start_ms: self.now_ms,
@@ -982,15 +712,12 @@ impl Interpreter {
         curve: byard_core::frame::MotionCurve,
     ) -> f32 {
         let now = self.now_ms;
-        let m = self
-            .animations
-            .entry(key)
-            .or_insert_with(|| byard_core::frame::Motion {
-                from: target,
-                to: target,
-                start_ms: now,
-                curve,
-            });
+        let m = self.animations.entry(key).or_insert_with(|| Motion {
+            from: target,
+            to: target,
+            start_ms: now,
+            curve,
+        });
         if (m.to - target).abs() > f32::EPSILON {
             m.from = m.to;
             m.to = target;
@@ -1026,7 +753,7 @@ impl Interpreter {
                 starts.push(self.remembered_start(key.part(part), to, curve));
             }
         }
-        let motions: smallvec::SmallVec<[byard_core::frame::Motion; 2]> = items
+        let motions: smallvec::SmallVec<[Motion; 2]> = items
             .iter()
             .enumerate()
             .map(|(axis, (_, v))| {
@@ -1039,7 +766,7 @@ impl Interpreter {
                     Some(scalar) => spacing_value(scalar).unwrap_or(to),
                     None => starts.get(axis).copied().unwrap_or(to),
                 };
-                byard_core::frame::Motion {
+                Motion {
                     from,
                     to,
                     start_ms: now,
@@ -1070,11 +797,11 @@ impl Interpreter {
     /// as a unit and alternates as a unit.
     fn loop_at(
         &mut self,
-        motions: &[byard_core::frame::Motion],
+        motions: &[Motion],
         spec: &crate::interp::anim::MotionSpec<'_>,
         key: AnimKey,
     ) -> Option<f32> {
-        use byard_core::frame::{Motion, loop_phase};
+        use byard_core::frame::loop_phase;
 
         // A goal change restarts the sequence from its own start value, an
         // oscillation has two fixed endpoints, so there is nothing to reseed
@@ -1104,7 +831,7 @@ impl Interpreter {
         }
         let period = motions
             .iter()
-            .map(|m| m.natural_duration_ms(ANIM_SETTLE_EPS_POS))
+            .map(|m| m.natural_duration_ms(SETTLE_POSITION))
             .max()
             .unwrap_or(Motion::MIN_PERIOD_MS);
         let phase = loop_phase(period, elapsed - delay_ms, spec.repeat, spec.reverse);
@@ -1427,13 +1154,7 @@ impl Interpreter {
 /// through, so a mix is the colour the animation would pass.
 pub(super) fn mix_colors(from: i64, to: i64, amount: f64) -> i64 {
     #[allow(clippy::cast_possible_truncation)]
-    let amount = amount.clamp(0.0, 1.0) as f32;
-    let (start, end) = (color_channels(from), color_channels(to));
-    let mut channels = [0.0; 4];
-    for (i, channel) in channels.iter_mut().enumerate() {
-        *channel = start[i] + (end[i] - start[i]) * amount;
-    }
-    let mixed = color_from_channels(channels);
+    let mixed = color::mix(from, to, amount.clamp(0.0, 1.0) as f32);
     // An opaque result is written as an opaque colour is, `0xRRGGBB`.
     if (mixed >> 24) & 0xFF == 0xFF {
         mixed & 0x00FF_FFFF

@@ -579,10 +579,10 @@ Native schema 10 accepts the following constructs.
   changes.
 - Layout containers `Column`, `Row`, `Box` and `ZStack`, nested to any depth and
   mixed with `Text`, `Button`, `Spacer`, `when`, `for` and components. The
-  generated visitor streams `Node::Area`, `Node::Open`, `Node::Close`,
+  generated visitor streams `Node::Open`, `Node::Close`,
   `Node::Spacer`, `Node::Text`, `Node::Button`, `Node::TextField`,
-  `Node::Toggle`, `Node::Checkbox` and `Node::Slider`; every node but
-  `Node::Area` carries a plain-data `Props` value. Sizes and their least and most
+  `Node::Toggle`, `Node::Checkbox` and `Node::Slider`, each with a plain-data
+  `Props` value. Sizes and their least and most
   (`width`, `min_width`, `max_height`, …), `gap`, `row_gap`, `p` and `m` with
   their sides and tuples, `grow`, `shrink`, `basis`, `align`, `align_self`,
   `justify`, `alignment`, `direction`, `wrap`, `bg`, `radius`, `rrect`, `smooth`,
@@ -590,9 +590,19 @@ Native schema 10 accepts the following constructs.
   `weight`, `typo`, `color`, `max_lines`, `overflow`, `text_align`) are laid out
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
-  says nothing of them. Animated values, gradients, shadows, transforms, fonts of
-  the project and every other property stop the build with an `error[aot]`
-  diagnostic.
+  says nothing of them. Fonts of the project, `light`, `blur`, `ripple` and every
+  other property stop the build with an `error[aot]` diagnostic.
+- `translate`, `scale`, `rotate` and `origin`, `gradient` and `gradient_offset`,
+  `overlay`, `outline` with its width and offset, and `shadow`. They come right
+  before the element in a `Node::Effects` and a `Node::Shadows`, which an element
+  without any does not send.
+- `with` a curve (`anim.linear`, `anim.ease` and its kin, `anim.spring`, and a
+  curve named in the theme) on a number, a length, a colour, a corner, a side, a
+  transform, a gradient or a shadow, also between the states of a style. The view
+  keeps no clock for it: `Node::Move` hands the host the value it is going to and
+  the curve, and the host writes over it where it is now. One that writes nothing
+  shows every value at its goal. `repeat`, `delay`, `stagger`, `from`,
+  `restart` and `anim.keyframes` stop the build.
 - `style { … }` values with `merge` and spreads, and their `on` blocks for
   `hover`, `pressed`, `focused`, `focus_visible`, `disabled`, `selected`,
   `invalid`, a window size and any of these together, on a container, a `Text`

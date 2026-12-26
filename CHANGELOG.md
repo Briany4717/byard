@@ -90,6 +90,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Checked controller calls in edition 2027.** A call written in a file of edition 2027 to a controller with a descriptor, or to a built-in capability, checks its arguments before the method runs and the answer before the view reads it. A value of the wrong type, a missing field or a number out of range reaches `err` as `bad_argument` or `bad_reply` with the `path` of the field, where earlier editions put `0`, `""` or an empty list. Every error has `kind` and `message`; a method that fails with text gives `failed`, and `byard fix` rewrites `"{e}"` to `"{e.message}"`. A message holds up to 16 MiB and 32 levels, and a controller runs up to 1,024 calls at once. Files of edition 2026 keep their conversions.
 
+- **Motion, transforms, gradients and shadows in native Byld.** A view compiled with `byard build --aot` moves a value `with` a curve, turns, grows and moves its elements, and paints gradients, shadows, overlays and outlines, with the engine's own code and as the interpreter does. An animation that repeats, waits or has keyframes still stops the build.
 - **Controllers in native Byld.** `byard build --emit-window` and `--emit-rust` compile the controller calls of edition 2027, with `ok`, `err`, `each` and `done`, checked against the descriptor when the window opens and on every call. Nested records and calls with arms in `on unmount` still stop the build.
 
 - **`#[byard(deadline = "30s")]`** gives a controller method a time limit from its first poll. When it passes the call fails with `timed_out`; a `complete` write still finishes and keeps its turn.
@@ -242,6 +243,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Elements that share a style do not share its motion.** Two cards with one style that says `on hover { bg: … }` with a curve moved as one: the last drawn told both where to go, so the one under the pointer did not change. Each now goes its own way, and one that is shown again starts from what it is and not from where it was left.
+- **The pointer finds a `Slider`, a `TextField` and a `CodeEditor` where they are drawn.** A slider that was moved, was inside something larger or had been scrolled sideways took the value of another place, and a press in a field of several lines on a scrolled page put the caret in another line.
+- **`NavStack` and `NavHost` draw what they accept.** `border`, `gradient`, `shadow`, `overlay`, `outline`, `blur`, `light` and `ripple` passed the check and were not drawn. One that is turned or faded takes its text along, and one that is moved is pressed where it is.
+- **`byard fmt` leaves alone what it formatted.** A `?` between two long tuples in an attribute was put on a line of its own the first time and taken back the second.
 - **A choice of a list and an empty one is that list.** `let some = on ? rows : []` was of no known type to `byard check`, so `some.get(0) != none` was refused as never absent and a wrong field of a row was not told.
 - **A hidden window's graphics memory is given back.** It was let go of, but the driver was not asked to free it until the next frame, which a hidden window has none of.
 - **An app built with `byard build --aot` opens in a Wayland session** without XWayland, and gives memory back when it is hidden or the system asks, as any other.

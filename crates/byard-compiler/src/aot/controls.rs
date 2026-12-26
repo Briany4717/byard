@@ -234,10 +234,8 @@ impl<'a> Lower<'a> {
         let control_expr = self.control_id_expr(id);
 
         let target = place_code(&place, &self.expressions);
-        let _ = writeln!(
-            self.scopes[self.cur_scope].visit_body,
-            "send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-        );
+        let node = props.sent(|props| format!("send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+        self.scopes[self.cur_scope].visit_body.push_str(&node);
 
         let mut text_body = String::new();
         if let Some(d) = &disabled {
@@ -390,10 +388,8 @@ impl<'a> Lower<'a> {
                 ));
             }
             let ind = indeterminate.as_deref().unwrap_or("false");
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Checkbox {{ checked: false, interactive: false, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Checkbox {{ checked: false, interactive: false, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
             self.model.controls.push(ControlCode {
                 kind: ControlKind::Display,
                 dynamic: self.cur_scope != 0,
@@ -420,15 +416,11 @@ impl<'a> Lower<'a> {
 
         if checkbox {
             let ind = indeterminate.as_deref().unwrap_or("false");
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Checkbox {{ checked: {target}, interactive: true, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Checkbox {{ checked: {target}, interactive: true, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
         } else {
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Toggle {{ checked: {target}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Toggle {{ checked: {target}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
         }
 
         let mut body = String::new();
@@ -523,6 +515,7 @@ impl<'a> Lower<'a> {
                 ));
             }
             self.model.controlled_sliders.push(id);
+            let node = props.sent(|props| format!("send(Node::Slider {{ value: _shown, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
             let _ = writeln!(self.scopes[0].visit_body,
                 "let _source = ({target}) as f64;
                  let _shown = match self.slider_{id}.get() {{
@@ -530,17 +523,13 @@ impl<'a> Lower<'a> {
                     _ => _source,
                  }};
                  self.slider_{id}.set(Some((_source, _shown)));
-                 send(Node::Slider {{ value: _shown, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});");
+                 {node}");
         } else if is_int {
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Slider {{ value: ({target}) as f64, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Slider {{ value: ({target}) as f64, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
         } else {
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Slider {{ value: {target}, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Slider {{ value: {target}, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
         }
 
         let mut body = String::new();

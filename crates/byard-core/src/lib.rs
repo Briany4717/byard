@@ -46,6 +46,7 @@ pub mod inspect;
 pub mod keyboard;
 pub mod light;
 pub mod menu;
+pub mod motion;
 pub mod platform;
 pub mod relay;
 pub mod render;

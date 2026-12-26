@@ -166,6 +166,8 @@ pub(super) struct NavPool {
     views: Option<std::rc::Rc<super::instance::ViewChain>>,
     /// The view instance the container was written in (see `WhenPool::inst`).
     pub(super) inst: u32,
+    /// Its identity, as any element's.
+    pub(super) uid: u32,
     /// The live history stack (a `NavHost`'s instantiated, preserved tabs).
     pub(super) entries: Vec<NavEntry>,
     /// Index into `entries` of the screen the navigation state names.
@@ -352,6 +354,7 @@ impl Interpreter {
     pub(super) fn lower_nav(
         &mut self,
         el: &ElementNode,
+        uid: u32,
         attrs: &[Attr],
         state_blocks: Vec<StateBlock>,
         known_views: &[&str],
@@ -461,6 +464,7 @@ impl Interpreter {
             ctx: self.ctx_chain.clone(),
             views: self.views.clone(),
             inst: self.cur_inst,
+            uid,
             entries: Vec::new(),
             current: 0,
             anim: None,

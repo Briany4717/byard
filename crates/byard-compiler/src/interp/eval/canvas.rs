@@ -465,7 +465,7 @@ pub(super) fn from_corner(
 /// path morph blends its fill the way every other colour animation does
 /// (RFC-0031 §S10, RFC-0057 §2).
 fn mix_rgba_oklab(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    super::animation::mix_linear_rgba(a, b, t)
+    byard_core::color::mix_linear(a, b, t)
 }
 
 /// The two members a morph phase falls between and the blend factor, for a

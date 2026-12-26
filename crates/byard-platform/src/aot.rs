@@ -15,6 +15,7 @@ use byard_core::{
 };
 mod area;
 mod controllers;
+mod effects;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
 mod look;
@@ -23,6 +24,8 @@ mod scene;
 mod style;
 mod touch;
 pub use area::{Area, Event, Target, Touch};
+pub use byard_core::frame::{Gradient, GradientKind, MotionCurve, Shadow, Stops};
+pub use effects::{Effects, Moving};
 pub use look::Look;
 use paint::Painter;
 pub use scene::Column;
@@ -325,6 +328,11 @@ impl<V: View> Runtime<V> {
         self.refresh_rows();
     }
 
+    /// Whether something is on its way to where it goes.
+    fn moves(&self) -> bool {
+        self.view.animates() || self.scene.motions.active()
+    }
+
     /// Visits the view again and places it, and with a frame paints it too.
     fn visit(&mut self, mut frame: Option<&mut RenderFrame>) {
         self.seq = self.seq.wrapping_add(1);
@@ -332,6 +340,8 @@ impl<V: View> Runtime<V> {
         self.view
             .pressed_slider(self.dragging_slider.map(|(_, id)| id));
         let view = &self.view;
+        let calm = self.window.reduced_motion;
+        self.scene.motions.begin(self.now_ms, calm);
         self.scene.update(self.size, |column| view.draw(column));
         // Read once the view has drawn, which is what moves its colours on.
         let look = view.look();
@@ -379,14 +389,14 @@ impl<V: View> Runtime<V> {
         }
     }
 
-    fn slider_at(&mut self, control: usize, x: f32) {
+    fn slider_at(&mut self, control: usize, at: (f32, f32)) {
         let Some(item) = self.find(Target::Control(control)) else {
             return;
         };
         let Use::Slider { min, max, .. } = self.items[item].kind else {
             return;
         };
-        let [left, _, width, _] = self.items[item].rect;
+        let ([left, _, width, _], (x, _)) = (self.items[item].rect, self.items[item].local(at));
         if width <= 0.0 {
             return;
         }
@@ -754,8 +764,7 @@ impl<V: View> Runtime<V> {
             self.input_event(event);
             self.dispatch();
         }
-        let needs_draw =
-            self.dirty || saw_access || self.view.animates() || frame.ground()[3] <= 0.0;
+        let needs_draw = self.dirty || saw_access || self.moves() || frame.ground()[3] <= 0.0;
         if !needs_draw {
             return;
         }
@@ -793,11 +802,11 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 
     fn wants_another_frame(&self) -> bool {
-        self.view.animates()
+        self.moves()
     }
 
     fn at_rest(&self) -> Option<std::time::Duration> {
-        if self.dirty || self.view.animates() {
+        if self.dirty || self.moves() {
             return None;
         }
         let Some(at) = self.deadline() else {

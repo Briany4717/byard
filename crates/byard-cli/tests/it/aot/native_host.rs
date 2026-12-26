@@ -101,7 +101,7 @@ macro_rules! say {
         }
     )*};
 }
-say!(f32 f64 bool u16 usize);
+say!(f32 f64 bool u16 usize i64);
 
 impl<T: Say> Say for Option<T> {
     fn say(&self, out: &mut String) {
@@ -112,7 +112,7 @@ impl<T: Say> Say for Option<T> {
     }
 }
 
-impl Say for [f32; 4] {
+impl<const N: usize> Say for [f32; N] {
     fn say(&self, out: &mut String) {
         self.iter().for_each(|side| side.say(out));
     }
@@ -138,6 +138,26 @@ impl Screen {
     /// Writes an element down with all it is drawn from.
     pub fn sent(&mut self, kind: &str, said: &Said) {
         let _ = writeln!(self.picture, "{kind}{}", said.0);
+    }
+
+    /// Has the window say where `parts`, on their way to what they are, are now.
+    /// It is asked in the middle of a draw, as that is when it is known.
+    pub fn go<T: Display + std::str::FromStr>(&mut self, how: Said, parts: &mut [T]) {
+        let mut asked = how.0;
+        for part in &*parts {
+            let _ = write!(asked, " {part}");
+        }
+        let mut answer = String::new();
+        let mut out = std::io::stdout().lock();
+        let said = std::io::Write::write_all(&mut out, format!("1\n@move{asked}\n").as_bytes())
+            .and_then(|()| std::io::Write::flush(&mut out))
+            .and_then(|()| std::io::stdin().read_line(&mut answer));
+        assert!(said.is_ok(), "the window went away");
+        for (part, word) in parts.iter_mut().zip(answer.trim_end().split(' ')) {
+            if let Ok(now) = word.parse() {
+                *part = now;
+            }
+        }
     }
 
     fn line(&mut self, text: Arguments<'_>) {
@@ -208,7 +228,7 @@ macro_rules! mounted {
             }
 
             fn draw(&self, screen: &mut $crate::host::Screen) {
-                use $crate::$module::{Area, Event, Node, Props};
+                use $crate::$module::{Area, Curve, Effects, Event, Moving, Node, Props, Ramp};
                 use $crate::host::Said;
                 // Taken apart with no `..`, so a property cannot be left out.
                 fn all(props: &Props) -> Said {
@@ -234,7 +254,57 @@ macro_rules! mounted {
                     said.case(text_align).say(hint).say(selection).say(indicator)
                 }
                 let none = Said::default;
+                let curve = |said: Said, curve: Curve| match curve {
+                    Curve::Linear(ms) => said.word(Some("Linear")).say([ms, 0.0, 0.0]),
+                    Curve::EaseIn(ms) => said.word(Some("EaseIn")).say([ms, 0.0, 0.0]),
+                    Curve::EaseOut(ms) => said.word(Some("EaseOut")).say([ms, 0.0, 0.0]),
+                    Curve::EaseInOut(ms) => said.word(Some("EaseInOut")).say([ms, 0.0, 0.0]),
+                    Curve::Spring { stiffness, damping, velocity } => {
+                        said.word(Some("Spring")).say([stiffness, damping, velocity])
+                    }
+                };
+                let moves = |said: Said, moves: Option<(usize, Curve)>| match moves {
+                    Some((id, how)) => curve(said.say(id), how),
+                    None => said.word(None),
+                };
+                let ramp = |said: Said, ramp: Option<&Ramp>| {
+                    let Some(ramp) = ramp else {
+                        return said.word(None);
+                    };
+                    let &Ramp { kind, angle, center, radius, count, stops, moves: how } = ramp;
+                    let mut said = said.case(kind).say(angle).say(center).say(radius).say(count);
+                    for (color, at) in &stops[..count] {
+                        said = said.say(*color).say(*at);
+                    }
+                    moves(said, how)
+                };
                 self.visit(|node| match node {
+                    Node::Move { id, curve: how, value } => match value {
+                        Moving::Numbers(parts) => screen.go(curve(none().say(id), how), parts),
+                        Moving::Color(color) => {
+                            let how = curve(none().say(id), how).word(Some("color"));
+                            screen.go(how, std::slice::from_mut(color));
+                        }
+                    },
+                    Node::Shadows { cast, moves: how } => {
+                        let mut said = moves(none(), how);
+                        for shadow in cast {
+                            let &$crate::$module::Shadow { x, y, blur, spread, color } = shadow;
+                            said = said.say([x, y, blur, spread]).say(color);
+                        }
+                        screen.sent("shadows", &said);
+                    }
+                    Node::Effects(effects) => {
+                        let Effects {
+                            translate, scale, rotate, origin, gradient, gradient_offset, overlay,
+                            veil, outline, outline_width, outline_offset,
+                        } = effects;
+                        let said = none().say(*translate).say(*scale).say(*rotate).say(*origin);
+                        let said = ramp(said, gradient.as_ref()).say(*gradient_offset);
+                        let said = ramp(said.say(*overlay), veil.as_ref());
+                        let said = said.say(*outline).say(*outline_width).say(*outline_offset);
+                        screen.sent("effects", &said);
+                    }
                     Node::Area(area) => {
                         let &Area {
                             id, on, enabled, tracked, through, apart, role, hidden, label, description,
@@ -537,11 +607,12 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
 pub fn run(entries: &[Entry]) {
     use std::io::Write as _;
     let mut view = None;
-    for line in std::io::stdin().lines() {
-        let Ok(line) = line else {
-            return;
-        };
-        let does = std::panic::AssertUnwindSafe(|| asked(entries, &mut view, &line));
+    // Read line by line, as a view that is drawn reads some of them.
+    let mut line = String::new();
+    while std::io::stdin().read_line(&mut line).is_ok_and(|read| read > 0) {
+        let asks = std::mem::take(&mut line);
+        let asks = asks.trim_end_matches(['\n', '\r']);
+        let does = std::panic::AssertUnwindSafe(|| asked(entries, &mut view, asks));
         let said = match std::panic::catch_unwind(does) {
             Ok(Ok(said)) => said,
             Ok(Err(why)) => format!("@fault {why}"),

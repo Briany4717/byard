@@ -2442,7 +2442,7 @@ pub fn layout_motion(name: &str) -> bool {
 /// layout property it is prohibited outright, and a prohibition that only
 /// inspects the outermost node is one that anyone can step around by accident,
 /// `(x with anim.linear(200ms)) * 2` is as animated as `x with …`.
-fn animated_anywhere(value: &Expr) -> bool {
+pub(crate) fn animated_anywhere(value: &Expr) -> bool {
     fn args(args: &[crate::parser::ast::Arg]) -> bool {
         args.iter().any(|a| animated_anywhere(&a.value))
     }
@@ -3753,9 +3753,7 @@ pub fn inflate_hit_rect(rect: Rect, parent: Rect) -> Rect {
 /// `0xFFFFFF` is alpha-first `0xAARRGGBB`).
 #[must_use]
 pub fn color_has_alpha(hex: i64) -> bool {
-    #[allow(clippy::cast_sign_loss)]
-    let magnitude = (hex as u64) & 0xFFFF_FFFF;
-    hex & crate::lexer::COLOR_HAS_ALPHA_TAG != 0 || magnitude > 0x00FF_FFFF
+    byard_core::color::has_alpha(hex)
 }
 
 /// [`color_to_rgba`] with the alpha byte auto-detected via

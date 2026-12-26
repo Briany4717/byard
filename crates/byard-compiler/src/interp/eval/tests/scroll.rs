@@ -2,8 +2,7 @@
 //! windowed lists and hit-testing under a scroll.
 
 use super::*;
-use crate::interp::eval::animation::hex_from_oklab;
-use crate::interp::eval::animation::oklab_from_hex;
+use byard_core::color;
 
 /// RFC-0005: the mouse wheel over a `ScrollView` scrolls it by writing the
 /// signal behind `offset.y`, clamped to `[0, content − viewport]`.
@@ -1675,7 +1674,7 @@ fn oklab_hex_round_trips_within_one_lsb() {
         0x10_B981,
         0x80_8080,
     ] {
-        let back = hex_from_oklab(oklab_from_hex(hex));
+        let back = color::from_channels(color::channels(hex)) & 0xFF_FFFF;
         for shift in [16, 8, 0] {
             let a = (hex >> shift) & 0xFF;
             let b = (back >> shift) & 0xFF;
@@ -2009,4 +2008,85 @@ fn windowed_stateful_views_keep_their_own_slots() {
         300.0,
     );
     assert_eq!(interp.for_pools[0].bodies.len(), 14);
+}
+
+/// Renders `src`, sends `events` and answers what the `var` called `name` is.
+fn after(
+    src: &str,
+    name: &str,
+    events: &[(byard_core::platform::EventKind, (f32, f32), Option<&str>)],
+) -> Value {
+    let parsed = parse(src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let sig = interp.var_signal(&Symbol::intern(name)).unwrap();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    for &(kind, pos, typed) in events {
+        interp.tick();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        interp.dispatch_events(&[byard_core::platform::InputEvent {
+            kind,
+            pos,
+            payload: typed.map(|t| byard_core::platform::InputPayload::Key(t.to_owned())),
+            ..byard_core::InputEvent::default()
+        }]);
+    }
+    interp.tick();
+    interp.peek(sig)
+}
+
+#[test]
+fn a_slider_is_dragged_where_it_is_drawn() {
+    use byard_core::platform::EventKind::PointerDown;
+    let half = |src: &str, at: (f32, f32)| {
+        let Value::Float(value) = after(src, "vol", &[(PointerDown, at, None)]) else {
+            panic!("a slider's value is a number");
+        };
+        assert!((value - 0.5).abs() < 0.01, "{value} for {src}");
+    };
+    // Its left edge is 40 to the right of where it was laid out.
+    half(
+        "View C() { var vol = 0.0 \
+         Slider #[bind: vol, width: 100, translate: (40, 0)] }",
+        (90.0, 5.0),
+    );
+    // Twice as wide, about its left edge.
+    half(
+        "View C() { var vol = 0.0 \
+         Box #[scale: 2, origin: top_left] { Slider #[bind: vol, width: 100] } }",
+        (100.0, 10.0),
+    );
+    // Scrolled 30 to the left.
+    half(
+        "View C() { var vol = 0.0 var at = 30.0 \
+         ScrollView #[axis: horizontal, width: 200, height: 40, offset: (at, 0)] { \
+             Row { Box #[width: 60, height: 20] {} Slider #[bind: vol, width: 100] \
+                   Box #[width: 300, height: 20] {} } } }",
+        (80.0, 10.0),
+    );
+}
+
+#[test]
+fn a_press_in_a_field_that_is_scrolled_puts_the_caret_under_it() {
+    use byard_core::platform::EventKind::{PointerDown, PointerUp, TextInput};
+    // The field's second line is 60 lower than its top, and all of it 50 up.
+    let src = "View C() { var text = \"a\\nb\\nc\" var at = 50.0 \
+         ScrollView #[width: 200, height: 200, offset: (0, at)] { \
+             Column #[gap: 0] { Box #[width: 100, height: 60] {} \
+                 TextField #[bind: text, lines: 3, size: 20, p: 0, width: 150] \
+                 Box #[width: 100, height: 400] {} } } }";
+    let line = 20.0 * 1.4;
+    let press = (100.0, 60.0 - 50.0 + line * 1.5);
+    let text = after(
+        src,
+        "text",
+        &[
+            (PointerDown, press, None),
+            (PointerUp, press, None),
+            (TextInput, press, Some("X")),
+        ],
+    );
+    assert_eq!(text, Value::Str("a\nbX\nc".into()));
 }

@@ -9,6 +9,7 @@ mod color;
 mod controller;
 mod controller_values;
 mod controls;
+mod effects;
 mod expr;
 mod flow;
 mod layout;
@@ -270,6 +271,10 @@ struct Lower<'a> {
     lets: Vec<LetCode>,
     rows_stack: Vec<RowMeta>,
     site: usize,
+    /// How many motions there are.
+    motions: usize,
+    /// The styles that say what only one element is.
+    own_styles: HashSet<&'a Symbol>,
     passive_tmp: usize,
     passive_depth: usize,
     has_effects: bool,
@@ -384,12 +389,12 @@ fn lower_with_scopes<'a>(
     }
     let root = root_view(&program.views).ok_or("project: error[aot]: missing entry view")?;
     let calls = controller::Calls::new(program);
-    let anywhere = |counts| {
+    let anywhere = |counts: &dyn Fn(&Member) -> bool| {
         let mut seen = HashSet::new();
         any_member(&root.body, &program.views, &mut seen, &|_| false, counts)
     };
-    let has_effects = controller_scopes || anywhere(is_effect);
-    let has_nav = anywhere(is_nav);
+    let has_effects = controller_scopes || anywhere(&is_effect);
+    let has_nav = anywhere(&is_nav);
     let mut lower = Lower {
         program,
         expressions: Expressions::new(root, &program.desugared, theme),
@@ -401,6 +406,8 @@ fn lower_with_scopes<'a>(
         lets: Vec::new(),
         rows_stack: Vec::new(),
         site: 0,
+        motions: 0,
+        own_styles: area::own_styles(&program.views),
         passive_tmp: 0,
         passive_depth: 0,
         has_effects,
@@ -1938,10 +1945,8 @@ impl<'a> Lower<'a> {
                     return Err((el.span, "expected a bare Spacer"));
                 }
                 let props = self.props(el, layout::Role::Spacer, env)?;
-                let _ = writeln!(
-                    self.scopes[self.cur_scope].visit_body,
-                    "send(Node::Spacer {{ props: &{props} }});"
-                );
+                let node = props.sent(|props| format!("send(Node::Spacer {{ props: {props} }});"));
+                self.scopes[self.cur_scope].visit_body.push_str(&node);
             }
             Member::Element(el) if matches!(el.name.as_str(), "Text" | "Button") => {
                 self.label(el, env)?;
@@ -2077,15 +2082,16 @@ impl<'a> Lower<'a> {
             format!("({test_code})")
         };
         if let Some(members) = settled
-            && !self.any_in(members, env, is_effect)
+            && !self.any_in(members, env, &is_effect)
         {
             let mut local = env.child();
             let dynamic = self.passive_depth == 0;
             return self.branch_members(members, &mut local, None, dynamic);
         }
         let (then, els) = settled.map_or((then, els), |members| (members, None));
-        let then_dyn = self.any_in(then, env, is_dynamic);
-        let els_dyn = els.is_some_and(|m| self.any_in(m, env, is_dynamic));
+        let then_dyn = self.any_in(then, env, &|member| is_dynamic(member, &self.own_styles));
+        let els_dyn = els
+            .is_some_and(|m| self.any_in(m, env, &|member| is_dynamic(member, &self.own_styles)));
         let parent = self.cur_scope;
         if !then_dyn && !els_dyn {
             let _ = writeln!(self.scopes[parent].visit_body, "if {cond_expr} {{");
@@ -2201,7 +2207,7 @@ impl<'a> Lower<'a> {
         &self,
         members: &'a [Member],
         env: &Bindings<'a>,
-        counts: fn(&Member) -> bool,
+        counts: &dyn Fn(&Member) -> bool,
     ) -> bool {
         let slot = |name: &Symbol| {
             matches!(env.slots.get(name), Some(&Some((members, caller)))
@@ -2357,7 +2363,7 @@ impl<'a> Lower<'a> {
         } else {
             None
         };
-        let row_dyn = self.any_in(body, env, is_dynamic);
+        let row_dyn = self.any_in(body, env, &|member| is_dynamic(member, &self.own_styles));
         let parent = self.cur_scope;
         let label_site = self.site;
         let iter_code_id = iter_val.code;
@@ -2517,11 +2523,10 @@ impl<'a> Lower<'a> {
         let parts = self.parts(el, env)?;
         let role = layout::Role::Container(shape);
         let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
-        let _ = writeln!(
-            self.scopes[self.cur_scope].visit_body,
-            "{}send(Node::Open {{ props: &{props} }});",
-            parts.before
-        );
+        let open = props.sent(|props| format!("send(Node::Open {{ props: {props} }});"));
+        let visit = &mut self.scopes[self.cur_scope].visit_body;
+        visit.push_str(&parts.before);
+        visit.push_str(&open);
         for child in &el.children {
             self.member(child, env)?;
         }
@@ -3349,18 +3354,19 @@ impl<'a> Lower<'a> {
                 || "None".into(),
                 |row| format!("Some(({},{}))", row.label_site, row.key),
             );
-            format!("Node::Text {{ label: {label}, row: {row}, props: &{props} }}")
+            props.sent(|props| {
+                format!("send(Node::Text {{ label: {label}, row: {row}, props: {props} }});")
+            })
         } else {
             let Some(id) = &parts.id else {
                 return Err(error);
             };
-            format!(
-                "Node::Button {{ label: {label}, action: {id}, enabled: {}, props: &{props} }}",
-                parts.enabled
-            )
+            let enabled = &parts.enabled;
+            props.sent(|props| format!("send(Node::Button {{ label: {label}, action: {id}, enabled: {enabled}, props: {props} }});"))
         };
         let visit = &mut self.scopes[self.cur_scope].visit_body;
-        let _ = writeln!(visit, "{}send({node});", parts.before);
+        visit.push_str(&parts.before);
+        visit.push_str(&node);
         self.site += 1;
         Ok(())
     }
@@ -3374,7 +3380,7 @@ fn any_member<'a>(
     views: &'a [ViewDecl],
     seen: &mut HashSet<&'a Symbol>,
     slot: &dyn Fn(&Symbol) -> bool,
-    counts: fn(&Member) -> bool,
+    counts: &dyn Fn(&Member) -> bool,
 ) -> bool {
     members.iter().any(|m| {
         if counts(m) {
@@ -3410,14 +3416,15 @@ fn any_member<'a>(
 
 /// Whether a member keeps something from one frame to the next, or answers to
 /// an input, and so has to know which mount of it it is.
-fn is_dynamic(member: &Member) -> bool {
+fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
     match member {
         Member::Var { .. }
         | Member::Lifecycle { .. }
         | Member::Timer { .. }
         | Member::Change { .. } => true,
         Member::Element(el) => {
-            (el.name.as_str() == "Button" && el.action.is_some())
+            el.action.is_some()
+                || area::is_own(&el.attrs, own_styles)
                 || matches!(
                     el.name.as_str(),
                     "TextField" | "Toggle" | "Checkbox" | "Slider" | "NavStack" | "NavHost"

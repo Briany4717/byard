@@ -832,6 +832,7 @@ dependencies = [
  "objc2-user-notifications",
  "pollster 0.4.0",
  "raw-window-handle",
+ "rustc-hash 2.1.2",
  "smithay-client-toolkit",
  "tokio",
  "toml",

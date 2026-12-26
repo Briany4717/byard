@@ -1204,7 +1204,7 @@ impl<'a> Expressions<'a> {
             Expr::IntLit(n, _) | Expr::DurationLit(n, _) => {
                 Ok(self.value(Kind::Int, format!("({n}_i64)")))
             }
-            Expr::FloatLit(f, _) => Ok(self
+            Expr::FloatLit(f, _) | Expr::AngleLit(f, _) => Ok(self
                 .value(Kind::Float, float_literal(*f))
                 .with_decimal(true)),
             Expr::StrLit(parts, _) => self.text(parts, scope),
@@ -3796,7 +3796,7 @@ fn callback_is_given(lhs: &Expr, rhs: &Expr, scope: &Scope<'_>) -> Option<bool> 
 
 pub(super) fn is_const_item(expr: &Expr) -> bool {
     match expr {
-        Expr::IntLit(..) | Expr::FloatLit(..) => true,
+        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::AngleLit(..) => true,
         Expr::Ident(name, _) => matches!(name.as_str(), "true" | "false"),
         Expr::Unary {
             op: UnOp::Neg, rhs, ..

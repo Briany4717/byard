@@ -953,7 +953,7 @@ pub struct Interpreter {
     /// perceptually-uniform space, no muddy mid-points, with translucency
     /// animating alongside (RFC-0023: a tint fading in is an alpha ramp), and
     /// is interruptible like the scalar props. Keyed by the `with` node's span.
-    color_animations: rustc_hash::FxHashMap<AnimKey, [byard_core::frame::Motion; 4]>,
+    color_animations: rustc_hash::FxHashMap<AnimKey, byard_core::motion::ColorMotion>,
     /// Persisted animated-gradient state (RFC-0057): one fixed record per
     /// `with` after a whole gradient, keyed like the maps above. Empty, and so
     /// unallocated, until a program animates a gradient.

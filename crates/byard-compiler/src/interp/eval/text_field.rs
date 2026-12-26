@@ -663,6 +663,7 @@ impl Interpreter {
                     text_x: text_x + align_dx,
                     view_w,
                     frame: self.router.current_frame(),
+                    scrolled: (bounds.x - rect.x, bounds.y - rect.y),
                     multi: multi_geom,
                 },
             );

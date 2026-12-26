@@ -17,8 +17,9 @@ use byard_core::access::{AccessNode, AccessRole};
 use byard_core::frame::{RenderFrame, Transform};
 use byard_core::platform::InputEvent;
 use byard_platform::aot::{
-    Align, Area, Column, Event, Flow, Input, Justify, Lettering, Look, Runtime, StackAlign, Style,
-    Target, TextAlign, Touch, Update, View, Window,
+    Align, Area, Column, Effects, Event, Flow, Gradient, GradientKind, Input, Justify, Lettering,
+    Look, MotionCurve, Moving, Runtime, Shadow, StackAlign, Stops, Style, Target, TextAlign, Touch,
+    Update, View, Window,
 };
 
 /// The text a word is the bytes of.
@@ -149,6 +150,110 @@ impl Words<'_> {
             },
             on,
         );
+    }
+
+    fn curve(&mut self) -> MotionCurve {
+        let kind = match self.word() {
+            "Linear" => MotionCurve::LINEAR,
+            "EaseIn" => MotionCurve::EASE_IN,
+            "EaseOut" => MotionCurve::EASE_OUT,
+            "EaseInOut" => MotionCurve::EASE_IN_OUT,
+            "Spring" => MotionCurve::SPRING,
+            other => panic!("{other} is no curve"),
+        };
+        let params = std::array::from_fn(|_| self.read());
+        MotionCurve { kind, params }
+    }
+
+    fn moves(&mut self) -> Option<(usize, MotionCurve)> {
+        let id = self.maybe()?;
+        Some((id, self.curve()))
+    }
+
+    /// The colours of an element, moved on their way.
+    fn ramp(&mut self, column: &mut Column<'_>) -> Option<Gradient> {
+        let kind = match self.word() {
+            "Linear" => GradientKind::Linear,
+            "Radial" => GradientKind::Radial,
+            "Conic" => GradientKind::Conic,
+            _ => return None,
+        };
+        let angle = self.read();
+        let center = [self.read(), self.read()];
+        let radius = self.read();
+        let count = self.read();
+        let stops: Vec<_> = (0..count).map(|_| (self.four(), self.read())).collect();
+        let mut ramp = Gradient {
+            kind,
+            angle,
+            center,
+            radius,
+            stops: Stops::new(&stops),
+            offset: 0.0,
+        };
+        if let Some((id, curve)) = self.moves() {
+            column.go(id, curve, Moving::Gradient(&mut ramp, count));
+        }
+        Some(ramp)
+    }
+
+    /// What the element of the next line draws besides its box.
+    fn effects(&mut self, column: &mut Column<'_>) {
+        let translate = [self.read(), self.read()];
+        let scale = [self.read(), self.read()];
+        let rotate = self.read();
+        let origin = [self.read(), self.read()];
+        let mut gradient = self.ramp(column);
+        let offset = self.read();
+        if let Some(gradient) = &mut gradient {
+            gradient.offset = offset;
+        }
+        let overlay = self.color();
+        let veil = self.ramp(column);
+        column.effects(Effects {
+            translate,
+            scale,
+            rotate,
+            origin,
+            gradient,
+            overlay,
+            veil,
+            outline: self.color(),
+            outline_width: self.read(),
+            outline_offset: self.read(),
+        });
+    }
+
+    fn shadows(&mut self, column: &mut Column<'_>) {
+        let moves = self.moves();
+        let mut cast = Vec::new();
+        while let Some(dx) = self.0.next() {
+            cast.push(Shadow {
+                dx: dx.parse().unwrap(),
+                dy: self.read(),
+                blur: self.read(),
+                spread: self.read(),
+                color: self.four(),
+            });
+        }
+        column.shadows(moves, cast);
+    }
+
+    /// Where what is asked about in the middle of a draw is now, as an answer.
+    fn go(&mut self, column: &mut Column<'_>) -> String {
+        let (id, curve) = (self.read(), self.curve());
+        let mut parts = Vec::new();
+        while let Some(word) = self.0.next() {
+            if word == "color" {
+                let mut color = self.read();
+                column.go(id, curve, Moving::Color(&mut color));
+                return color.to_string();
+            }
+            parts.push(word.parse().unwrap());
+        }
+        column.go(id, curve, Moving::Numbers(&mut parts));
+        let words: Vec<String> = parts.iter().map(|part: &f32| part.to_string()).collect();
+        words.join(" ")
     }
 
     /// In the order `native_host.rs` writes them.
@@ -318,6 +423,12 @@ impl View for Remote {
     fn draw(&self, column: &mut Column<'_>) {
         let mut shared = self.0.lock().unwrap();
         let mut said = shared.program.lock().unwrap().ask("draw");
+        while let [line] = said.as_slice()
+            && let Some(moving) = line.strip_prefix("@move ")
+        {
+            let now = Words(moving.split(' ')).go(column);
+            said = shared.program.lock().unwrap().ask(&now);
+        }
         if let [line] = said.as_mut_slice()
             && line.starts_with('@')
         {
@@ -332,6 +443,8 @@ impl View for Remote {
             let mut words = Words(line.split(' '));
             match words.word() {
                 "area" => words.area(column),
+                "effects" => words.effects(column),
+                "shadows" => words.shadows(column),
                 "open" => column.open(&words.style()),
                 "close" => column.close(),
                 "spacer" => column.spacer(&words.style()),
@@ -501,14 +614,15 @@ impl Host {
     }
 }
 
+fn round<const N: usize>(values: [f32; N], places: i32) -> [f32; N] {
+    let unit = 10f32.powi(places);
+    // Adding nothing makes a negative zero a plain one.
+    values.map(|v| (v * unit).round() / unit + 0.0)
+}
+
 /// What a frame shows, back to front, a line for each piece. Places are told
 /// to a hundredth of a pixel, which two ways to add the same lengths up share.
 pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
-    fn round<const N: usize>(values: [f32; N], places: i32) -> [f32; N] {
-        let unit = 10f32.powi(places);
-        // Adding nothing makes a negative zero a plain one.
-        values.map(|v| (v * unit).round() / unit + 0.0)
-    }
     let place = |v| round(v, 2);
     let color = |v| round(v, 4);
     let clip = |at: Option<u16>| {
@@ -565,6 +679,16 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
             ]),
             color(edge.shadow_color),
         );
+        if let Some(ramp) = &edge.gradient {
+            let _ = write!(line, " ramp={:?}", ramp.kind);
+            let axis = round([ramp.angle, ramp.radius, ramp.offset], 3);
+            let _ = write!(
+                line,
+                " {axis:?} {:?} {:?}",
+                round(ramp.center, 3),
+                ramp.stops
+            );
+        }
         pieces.push((depth, line));
     }
     let texts = frame.texts().iter().zip(frame.text_depths());
@@ -588,10 +712,7 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
         );
         pieces.push((depth, line));
     }
-    for group in frame.groups() {
-        let line = format!("group opacity={:?}", round([group.opacity], 4));
-        pieces.push((group.depth, line));
-    }
+    pieces.extend(groups(frame));
     // The greater the depth, the further back.
     pieces.sort_by(|(a, _), (b, _)| b.total_cmp(a));
     let ground = std::iter::once(format!("ground {:?}", round(frame.ground(), 3)));
@@ -600,6 +721,18 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
         .chain(counted(frame))
         .chain(told(frame))
         .collect()
+}
+
+/// What is painted apart and put in its place whole.
+fn groups(frame: &RenderFrame) -> impl Iterator<Item = (f32, String)> {
+    frame.groups().iter().map(|group| {
+        let mut line = format!("group opacity={:?}", round([group.opacity], 4));
+        if group.rotate.abs() > 0.0 {
+            let [x, y] = group.pivot;
+            let _ = write!(line, " turn={:?}", round([group.rotate, x, y], 3));
+        }
+        (group.depth, line)
+    })
 }
 
 /// How much there is of what is not told piece by piece.

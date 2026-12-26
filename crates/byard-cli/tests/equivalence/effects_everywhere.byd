@@ -1,0 +1,55 @@
+// The same effects on what is no box: a container of screens, the controls and
+// a space.
+//# tap: Next
+//# toggle: 0
+//# hover: 60 200
+//# wait: 60
+//# slide: 0 0.7
+//# tap: Back
+View Main() {
+    var path = "/"
+    var on = false
+    var level = 0.3
+    var name = "Ada"
+
+    Column #[gap: 16, p: 16, align: start] {
+        NavStack(path: path) #[
+            transition: none,
+            scale: 0.9,
+            rotate: 3deg,
+            bg: 0xEEF2FF,
+            shadow: "md",
+            height: 90,
+        ] {
+            route "/" {
+                Button("Next") => path = "/two"
+            }
+            route "/two" {
+                Column #[translate: (10, 0)] {
+                    Text("Two")
+                    Button("Back") => path = "/"
+                }
+            }
+        }
+        Toggle() #[bind: on, rotate: 5deg]
+        Checkbox() #[bind: on, translate: (8, 2), scale: 1.4 with anim.linear(100ms)]
+        Slider() #[
+            bind: level,
+            width: 160,
+            translate: (20, 0),
+            opacity: on ? 0.4 : 1.0 with anim.linear(100ms),
+        ]
+        TextField() #[
+            bind: name,
+            width: 160,
+            translate.x: 30,
+            shadow: (y: 2, blur: 6),
+            rotate: -4deg,
+        ]
+        Spacer()
+        Box #[rotate: 10deg, bg: 0xEEEEEE] {
+            Text("One line that is too long") #[width: 60, max_lines: 1]
+        }
+        Text("Turned {level}") #[rotate: on ? 0deg : 12deg with anim.linear(120ms)]
+    }
+}

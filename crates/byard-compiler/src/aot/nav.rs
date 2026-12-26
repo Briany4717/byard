@@ -244,6 +244,7 @@ impl<'a> Lower<'a> {
         };
         let area = format!("{role}{}", told.fields());
         let props = self.props_from(&rest, Role::Container("Box"), el, env)?;
+        let open = props.sent(|props| format!("send(Node::Open {{ props: {props} }});"));
 
         // Shared cell when driven by a writable `var`.
         let shared = if let Expr::Ident(var_name, _) = &arg.value
@@ -403,7 +404,7 @@ impl<'a> Lower<'a> {
         };
         let _ = writeln!(
             visit,
-            "send(Node::Open {{ props: &{props} }});\nif let Some(_ne_{nav_id}) = {parent_prefix}n_{nav_id}.entries.get({parent_prefix}n_{nav_id}.current) {{\n{tab}send(Node::Open {{ props: &Props {{ grow: 1.0, ..Props::DEFAULT }} }});\nmatch &_ne_{nav_id}.body {{"
+            "{open}if let Some(_ne_{nav_id}) = {parent_prefix}n_{nav_id}.entries.get({parent_prefix}n_{nav_id}.current) {{\n{tab}send(Node::Open {{ props: &Props {{ grow: 1.0, ..Props::DEFAULT }} }});\nmatch &_ne_{nav_id}.body {{"
         );
         for (case_idx, case) in self.navs[nav_id].cases.iter().enumerate() {
             let sid = case.scope_id;

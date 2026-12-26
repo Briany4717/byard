@@ -532,6 +532,7 @@ impl Interpreter {
         attrs: &[Attr],
         rect: crate::interp::intrinsics::Rect,
         hit_rect: crate::interp::intrinsics::Rect,
+        bounds: crate::interp::intrinsics::Rect,
         elem_idx: Option<u32>,
         transform: byard_core::frame::Transform,
         opacity: f32,
@@ -567,11 +568,12 @@ impl Interpreter {
 
         // Handlers: PointerDown + PointerDrag.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
-            let track_x = rect.x;
-            let track_w = rect.w;
-            let changes = self.field_actions(attrs, rect, &["change"]);
-            let drag_changes = self.field_actions(attrs, rect, &["change"]);
-            let mut key_changes = self.field_actions(attrs, rect, &["change"]);
+            let track_x = bounds.x;
+            let track_w = bounds.w;
+            let drawn = self.router.current_frame();
+            let changes = self.field_actions(attrs, bounds, &["change"]);
+            let drag_changes = self.field_actions(attrs, bounds, &["change"]);
+            let mut key_changes = self.field_actions(attrs, bounds, &["change"]);
             let make_drag_action = |min: f64,
                                     max: f64,
                                     step: Option<f64>,
@@ -579,6 +581,7 @@ impl Interpreter {
              -> super::events::Action {
                 Box::new(move |ctx, _| {
                     let pos = super::events::CURRENT_EVENT_POS.with(std::cell::Cell::get);
+                    let pos = super::events::local_point(drawn, pos);
                     // Pixel positions are `f32`; widen before the value math so
                     // the stored value never carries `f32` rounding noise.
                     let t = ((f64::from(pos.0) - f64::from(track_x)) / f64::from(track_w))
@@ -593,7 +596,7 @@ impl Interpreter {
             self.register_event_attrs_except(
                 attrs,
                 hit_rect,
-                rect,
+                bounds,
                 elem_idx,
                 &["pointer_down", "key_down", "change"],
             );
@@ -601,7 +604,7 @@ impl Interpreter {
                 attrs,
                 "pointer_down",
                 super::events::EventKind::PointerDown,
-                rect,
+                bounds,
                 make_drag_action(min_f, max_f, step_f, changes),
             );
             self.router
@@ -620,7 +623,7 @@ impl Interpreter {
             } else {
                 (max_f, min_f)
             };
-            let mut access_changes = self.field_actions(attrs, rect, &["change"]);
+            let mut access_changes = self.field_actions(attrs, bounds, &["change"]);
             let change: super::events::Action = Box::new(move |ctx, payload| {
                 #[allow(clippy::cast_precision_loss)]
                 let asked = match payload {
@@ -663,7 +666,7 @@ impl Interpreter {
                 attrs,
                 "key_down",
                 super::events::EventKind::KeyDown,
-                rect,
+                bounds,
                 arrows,
             );
             if has_key_down(attrs) {
@@ -677,7 +680,7 @@ impl Interpreter {
             let fsig = self.focus_signal(attrs);
             self.router.focusable(idx, hit_rect, fsig);
         } else {
-            self.register_event_attrs(attrs, hit_rect, rect, elem_idx);
+            self.register_event_attrs(attrs, hit_rect, bounds, elem_idx);
             self.register_focusable(attrs, hit_rect, elem_idx);
         }
     }

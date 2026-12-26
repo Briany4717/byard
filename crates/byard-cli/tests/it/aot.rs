@@ -70,7 +70,6 @@ fn main() {
         }
         let mut keys=Vec::new();
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label,row,.. } => {
                 if let Some((site,Key::Str(key)))=row {keys.push((site,key.to_owned()));}
                 println!("{label}");
@@ -79,6 +78,7 @@ fn main() {
                 assert_eq!(action,0);
                 println!("{label}");
             }
+ _ => {}
         });
         assert_eq!(keys,[(2,String::from("A")),(2,String::from("東京"))]);
     }
@@ -128,7 +128,7 @@ fn unsupported_views_fail_with_a_location_and_no_partial_module() {
     let project = Project::new("unsupported");
     let output = project.emit(
         "2026",
-        "View Main() {\n    Column { Text(\"Hello\") #[rotate: 5deg] }\n}",
+        "View Main() {\n    Column { Text(\"Hello\") #[light: 0.5] }\n}",
     );
     assert!(!output.status.success());
     assert_eq!(output.stdout, b"");
@@ -271,8 +271,8 @@ fn main() {
     for turn in 0..3 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -320,8 +320,8 @@ fn main() {
     for turn in 0..4 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -383,8 +383,8 @@ fn main() {
     for turn in 0..4 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -540,7 +540,6 @@ fn main() {
         }
         let mut row_keys = Vec::new();
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     row_keys.push(match key {
@@ -551,6 +550,7 @@ fn main() {
                 println!("{label}");
             }
             Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
         let expected_keys: Vec<&str> = match turn {
             0 => vec!["s:a", "s:b"],
@@ -603,7 +603,6 @@ fn main() {
         }
         let mut keys = Vec::new();
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     keys.push(match key {
@@ -614,6 +613,7 @@ fn main() {
                 println!("{label}");
             }
             Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
         let expected: Vec<i64> = match turn {
             0 => vec![10, 20],
@@ -651,8 +651,8 @@ fn main() {
             assert_eq!(update.changed, turn != 2 || native::EDITION == "2026");
         }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -690,8 +690,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -734,15 +734,15 @@ fn main() {
     assert!(view.tap(1).unwrap().changed);
     let mut lines = Vec::new();
     view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+ _ => {}
     });
     assert_eq!(lines[2], "a:1 hit:11");
     assert!(view.tap(0).unwrap().changed);
     lines.clear();
     view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+ _ => {}
     });
     assert_eq!(lines[2], "hit:2 hit:11");
 }
@@ -954,7 +954,6 @@ fn main() {
         }
         let mut int_keys = Vec::new();
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((site, Key::Int(k))) = row {
                     int_keys.push((site, k));
@@ -962,6 +961,7 @@ fn main() {
                 println!("{label}");
             }
             Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
         assert!(int_keys.iter().any(|&(_, k)| k == 10));
         assert!(int_keys.iter().any(|&(_, k)| k == 20));
@@ -1018,8 +1018,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1093,8 +1093,8 @@ fn main() {
             assert!(update.changed, "step always increments on turn {turn}");
         }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1208,15 +1208,15 @@ fn main() {
     assert!(view.tap(1).unwrap().changed);
     let mut lines = Vec::new();
     view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+ _ => {}
     });
     assert_eq!(lines[2], "[1, 2] | [11, 9, 20] | [false] | [false]");
     assert!(view.tap(0).unwrap().changed);
     lines.clear();
     view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+ _ => {}
     });
     assert_eq!(lines[2], "[2, 9, 2] | [11, 9, 20] | [true] | [false]");
 }
@@ -1418,8 +1418,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1478,8 +1478,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1533,8 +1533,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1609,8 +1609,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1826,7 +1826,6 @@ fn main() {
         }
         assert_eq!(view.state(), &[turn]);
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, native::Key::Int(key))) = row {
                     assert_eq!(key, 1);
@@ -1837,6 +1836,7 @@ fn main() {
                 assert_eq!(action, 0);
                 println!("{label}");
             }
+ _ => {}
         });
     }
 }
@@ -1937,7 +1937,6 @@ fn main() {
         assert_eq!(view.state().len(), 3);
         actions.clear();
         view.visit(|node| match node {
- Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     assert!(matches!(key, native::Key::Str(_)));
@@ -1948,6 +1947,7 @@ fn main() {
                 println!("{label}");
                 actions.push(action);
             }
+ _ => {}
         });
         if turn == 0 {
             original_a = actions[3];
@@ -2088,9 +2088,9 @@ fn main() {
         if turn > 0 { assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed); }
         actions.clear();
         view.visit(|node| match node {
-            Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => { println!("{label}"); actions.push(action); }
+            _ => {}
         });
         if turn == 0 { g1_orig = actions[1]; g2_orig = actions[3]; assert_ne!(g1_orig, g2_orig); }
         if turn == 3 { assert_eq!(actions[1], g2_orig); assert_eq!(actions[2], g1_orig); }
@@ -2155,12 +2155,12 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
                 actions.push(action);
             }
+            _ => {}
         });
     }
 }
@@ -2236,12 +2236,12 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
                 actions.push(action);
             }
+            _ => {}
         });
         if turn == 0 {
             else_btn = actions[2];
@@ -2327,8 +2327,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
-            Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+            _ => {}
         });
     }
 }
@@ -2403,12 +2403,12 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Area(_) | Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
                 actions.push(action);
             }
+            _ => {}
         });
         if turn == 0 {
             act_a = actions[1];
@@ -2518,7 +2518,7 @@ fn unsupported_layout_properties_fail_strictly() {
             "unsupported native property",
         ),
         (
-            "Box #[outline: 0xFF0000] { Text(\"a\") }",
+            "Box #[ripple: 0xFF0000] { Text(\"a\") }",
             "unsupported native property",
         ),
         (
@@ -2526,7 +2526,7 @@ fn unsupported_layout_properties_fail_strictly() {
             "the words of this property",
         ),
         (
-            "Box #[translate: (4, 4)] { Text(\"a\") }",
+            "Box #[light: 0.5] { Text(\"a\") }",
             "unsupported native property",
         ),
         ("Box #[bg: 1.5] { Text(\"a\") }", "color"),
@@ -3083,7 +3083,7 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
             "Int or Float",
         ),
         (
-            "View Main() { var on = false\n Column { Toggle #[bind: on, rotate: 5deg] } }",
+            "View Main() { var on = false\n Column { Toggle #[bind: on, ripple: 0xFF0000] } }",
             "unsupported native property",
         ),
     ] {
@@ -4517,7 +4517,7 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
             "max_depth",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, scale: 0.5] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, blur: 4] { route "/" { Text("a") } } }"#,
             "unsupported native property",
         ),
         (
@@ -5475,15 +5475,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
-            Node::Area(_)
-            | Node::Open { .. }
-            | Node::Close
-            | Node::Spacer { .. }
-            | Node::TextField { .. }
-            | Node::Toggle { .. }
-            | Node::Checkbox { .. }
-            | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+            _ => {}
         });
     }
 }
@@ -5543,15 +5536,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
-            Node::Area(_)
-            | Node::Open { .. }
-            | Node::Close
-            | Node::Spacer { .. }
-            | Node::TextField { .. }
-            | Node::Toggle { .. }
-            | Node::Checkbox { .. }
-            | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+            _ => {}
         });
     }
 }

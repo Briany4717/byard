@@ -9,7 +9,8 @@ use byard_core::access::{
 use byard_core::controls::{self, Field, Mark, Preedit, Spot};
 use byard_core::edit::{EditStore, FieldFont, access_runs};
 use byard_core::frame::{
-    BoxInstance, DecoratedBox, LayerMark, Rect, RenderFrame, TextAlign, TextLine, Transform,
+    BoxInstance, DecoratedBox, Gradient, LayerMark, Rect, RenderFrame, TextAlign, TextLine,
+    Transform,
 };
 use byard_core::text::{TextMeasurer, TypeSpacing};
 
@@ -23,6 +24,9 @@ use super::{Composition, Look};
 #[derive(Clone, Copy)]
 struct Under {
     transform: Transform,
+    /// Where a press on it lands: where it is drawn, but for its own size and
+    /// turn, which a pointer at its edge would go in and out of (RFC-0011).
+    pressed: Transform,
     opacity: f32,
     /// The box of the one it is directly inside of.
     parent: [f32; 4],
@@ -128,6 +132,7 @@ impl Painter<'_> {
         }
         let under = Under {
             transform: Transform::IDENTITY,
+            pressed: Transform::IDENTITY,
             opacity: 1.0,
             parent: [0.0, 0.0, size.0, size.1],
             through: false,
@@ -144,14 +149,24 @@ impl Painter<'_> {
     fn node(&mut self, at: usize, under: &Under) {
         let tree = self.tree;
         let item = &tree.items[at];
+        let extra = item.extra.map(|extra| &tree.extras[extra]);
+        let own = extra.map(|extra| extra.effects.transform(item.rect));
+        let mut pressed = under.transform;
+        if let Some(own) = own {
+            pressed = pressed.compose(&Transform {
+                translate: own.translate,
+                ..Transform::IDENTITY
+            });
+        }
         let spot = Spot {
             rect: item.rect,
-            transform: under.transform,
+            transform: own.map_or(under.transform, |own| under.transform.compose(&own)),
             opacity: under.opacity * item.style.opacity.clamp(0.0, 1.0),
         };
         let area = item.area.map(|area| &tree.areas[area]);
         let under = &Under {
             through: under.through || area.is_some_and(|area| area.through),
+            pressed,
             ..*under
         };
         match item.kind {
@@ -173,7 +188,12 @@ impl Painter<'_> {
             }
             Kind::Text => {
                 self.element(at, &spot, under);
+                let turned = extra.is_some_and(|extra| extra.effects.rotate.abs() > f32::EPSILON);
+                let grouped = turned && self.group(1.0, &spot.transform);
                 self.text(item, &spot);
+                if grouped && let Some(frame) = self.frame.as_deref_mut() {
+                    frame.end_group();
+                }
             }
             Kind::TextField { control, enabled } => {
                 self.text_field(at, &spot, under, control, enabled);
@@ -228,6 +248,7 @@ impl Painter<'_> {
         self.untell(scope);
         let accent = self.accent(&self.tree.items[at].style);
         if let Some(frame) = self.frame.as_deref_mut() {
+            veil(frame, spot, &self.tree.items[at], self.tree);
             controls::toggle(frame, spot, checked, accent);
         }
     }
@@ -262,6 +283,7 @@ impl Painter<'_> {
         if let Some(frame) = self.frame.as_deref_mut() {
             #[allow(clippy::cast_possible_truncation)]
             let along = controls::along(value as f32, min as f32, max as f32);
+            veil(frame, spot, &self.tree.items[at], self.tree);
             controls::slider(frame, spot, along, accent);
         }
     }
@@ -281,28 +303,28 @@ impl Painter<'_> {
         let item = &tree.items[at];
         let mut spot = spot;
         let faded = (spot.opacity - 1.0).abs() > f32::EPSILON;
-        let grouped = faded
-            && !item.style.carries
+        // One that is turned is drawn upright and turned as a picture, so its
+        // text, which cannot be, turns with it.
+        let turned = is_turned(&spot.transform);
+        let grouped = (faded && !item.style.carries || turned)
             && item.end > at + 1
-            && self
-                .frame
-                .as_deref_mut()
-                .is_some_and(|frame| frame.begin_group(spot.opacity));
+            && self.group(spot.opacity, &spot.transform);
         if grouped {
             spot.opacity = 1.0;
         }
         if let Some(frame) = self.frame.as_deref_mut() {
-            surface(frame, &spot, &item.style);
+            surface(frame, &spot, item, tree);
             if let Some(corners) = item.style.cut {
-                let [sx, sy] = spot.transform.scale;
                 let [x, y, w, h] = spot.rect;
-                let [left, top] = spot.transform.apply_point([x, y]);
-                let edge = Rect::new(left, top, w * sx, h * sy);
-                frame.begin_clip_rounded(edge, corners.map(|r| r * sx));
+                // Where its content is stored, which is upright.
+                let stored = frame.upright(spot.transform);
+                let edge = stored.bounds_of(Rect::new(x, y, w, h));
+                frame.begin_clip_rounded(edge, corners.map(|r| r * stored.scale[0]));
             }
         }
         let inside = Under {
             transform: spot.transform,
+            pressed: spot.transform,
             opacity: spot.opacity,
             parent: spot.rect,
             through,
@@ -334,18 +356,22 @@ impl Painter<'_> {
         }
     }
 
+    /// Draws all that comes until its end as one picture, faded and turned.
+    fn group(&mut self, opacity: f32, transform: &Transform) -> bool {
+        let pivot = [0, 1].map(|i| transform.origin[i] + transform.translate[i]);
+        let turn = if is_turned(transform) {
+            transform.rotate
+        } else {
+            0.0
+        };
+        let frame = self.frame.as_deref_mut();
+        frame.is_some_and(|frame| frame.begin_group_rotated(opacity, turn, pivot))
+    }
+
     fn cursor(&self) -> LayerMark {
         self.frame
             .as_deref()
             .map_or_else(LayerMark::default, RenderFrame::cursor)
-    }
-
-    /// Where `rect` is seen, once what it is inside of has moved it.
-    fn seen(spot: &Spot) -> [f32; 4] {
-        let [x, y, w, h] = spot.rect;
-        let [left, top] = spot.transform.apply_point([x, y]);
-        let [right, bottom] = spot.transform.apply_point([x + w, y + h]);
-        [left, top, right - left, bottom - top]
     }
 
     /// Keeps an element that answers to something, or that only shows it is
@@ -375,6 +401,7 @@ impl Painter<'_> {
                 kind: Use::Actions,
                 rect: [0.0; 4],
                 area: [0.0; 4],
+                drawn: Transform::IDENTITY,
                 enabled: area.enabled,
                 within: 0..0,
                 on: area.on.start..area.on.end,
@@ -399,12 +426,9 @@ impl Painter<'_> {
 
     /// Keeps what can be used, with where it is.
     fn keep(&mut self, at: usize, spot: &Spot, under: &Under, mut item: Used) {
-        let around = Spot {
-            rect: under.parent,
-            ..*spot
-        };
-        item.rect = Self::seen(spot);
-        item.area = controls::hit_area(item.rect, Self::seen(&around));
+        item.rect = spot.rect;
+        item.area = controls::hit_area(spot.rect, under.parent);
+        item.drawn = under.pressed;
         item.within = at..self.tree.items[at].end;
         item.through = under.through;
         self.items.push(item);
@@ -430,6 +454,7 @@ impl Painter<'_> {
                 kind,
                 rect: [0.0; 4],
                 area: [0.0; 4],
+                drawn: Transform::IDENTITY,
                 enabled,
                 within: 0..0,
                 on: 0..0,
@@ -528,8 +553,8 @@ impl Painter<'_> {
     }
 
     fn bounds(spot: &Spot) -> Rect {
-        let [x, y, w, h] = Self::seen(spot);
-        Rect::new(x, y, w, h)
+        let [x, y, w, h] = spot.rect;
+        spot.transform.bounds_of(Rect::new(x, y, w, h))
     }
 
     /// Tells a reader what a text says: as a word of the name of the button it
@@ -603,6 +628,7 @@ impl Painter<'_> {
         let ink = style.text.color.or(ours);
         let accent = self.accent(style);
         if let Some(frame) = self.frame.as_deref_mut() {
+            veil(frame, spot, item, self.tree);
             controls::checkbox(frame, spot, mark, accent, border, ink);
         }
     }
@@ -632,9 +658,8 @@ impl Painter<'_> {
                 measurer.measure(label, text.size, face, None).0 + 0.5 < room
             });
         if clipped {
-            let [cx, cy] = transform.apply_point([x, y]);
-            let [sx, sy] = transform.scale;
-            frame.begin_clip(Rect::new(cx, cy, w * sx, h * sy));
+            let cut = frame.upright(transform).bounds_of(Rect::new(x, y, w, h));
+            frame.begin_clip(cut);
         }
         if let Some(bg) = style.bg {
             let fill = BoxInstance {
@@ -727,7 +752,7 @@ impl Painter<'_> {
             }
             return;
         };
-        surface(frame, spot, style);
+        surface(frame, spot, item, tree);
         if focused && style.indicator {
             controls::indicator(frame, spot, self.look.accent);
         }
@@ -787,28 +812,67 @@ fn field_text(value: &str, selected: Option<(usize, usize)>) -> AccessText {
     text
 }
 
-/// The fill and the border of a box.
-fn surface(frame: &mut RenderFrame, spot: &Spot, style: &Style) {
-    if style.bg.is_none() && style.border.is_none() {
-        return;
-    }
-    let base = BoxInstance {
+fn is_turned(transform: &Transform) -> bool {
+    transform.rotate.abs() > f32::EPSILON
+}
+
+/// The shape of the box of an item, with no colour.
+fn shape(spot: &Spot, style: &Style) -> BoxInstance {
+    BoxInstance {
         rect: spot.rect,
-        color: style.bg.unwrap_or_default(),
+        color: [0.0; 4],
         radii: style.radius,
         transform: spot.transform,
         smooth: style.smooth.clamp(0.0, 1.0),
-    };
+    }
+}
+
+/// What goes over the box of an item and under what is in it.
+fn veil(frame: &mut RenderFrame, spot: &Spot, item: &Item, tree: &Tree) {
+    if let Some(extra) = item.extra {
+        let effects = &tree.extras[extra].effects;
+        effects.draw(frame, shape(spot, &item.style), spot.opacity);
+    }
+}
+
+/// The shadows, the fill and the border of a box, and what goes over them.
+fn surface(frame: &mut RenderFrame, spot: &Spot, item: &Item, tree: &Tree) {
+    let style = &item.style;
+    let extra = item.extra.map(|extra| &tree.extras[extra]);
+    let gradient = extra.and_then(|extra| extra.effects.gradient);
+    if style.bg.is_some() || style.border.is_some() || gradient.is_some() {
+        let base = BoxInstance {
+            color: style.bg.unwrap_or_default(),
+            ..shape(spot, style)
+        };
+        // The first of them is over the rest, so it is the last drawn.
+        let cast = extra.map(|extra| &tree.shadows[extra.shadows.start..extra.shadows.end]);
+        for shadow in cast.unwrap_or_default().iter().rev() {
+            frame.push_decorated(shadow.cast(base, spot.opacity));
+        }
+        fill(frame, base, gradient, spot.opacity, style);
+    }
+    veil(frame, spot, item, tree);
+}
+
+fn fill(
+    frame: &mut RenderFrame,
+    base: BoxInstance,
+    gradient: Option<Gradient>,
+    opacity: f32,
+    style: &Style,
+) {
     let edge = DecoratedBox {
         base,
         border_width: style.border.map_or(0.0, |_| style.border_width),
         border_color: style.border.unwrap_or_default(),
-        opacity: spot.opacity,
+        opacity,
+        gradient,
         dirty: true,
         ..Default::default()
     };
-    let faded = (spot.opacity - 1.0).abs() > f32::EPSILON;
-    if faded || base.color[3] < 1.0 {
+    let faded = (opacity - 1.0).abs() > f32::EPSILON;
+    if faded || gradient.is_some() || base.color[3] < 1.0 {
         // One that is seen through is blended as one piece.
         frame.push_decorated(edge);
         return;

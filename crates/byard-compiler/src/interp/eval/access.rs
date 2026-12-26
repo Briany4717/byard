@@ -131,8 +131,7 @@ fn role_of(name: &str, tapped: bool) -> Option<AccessRole> {
 
 /// A layout rect as it is painted: through the transform, in viewport space.
 fn bounds(rect: Rect, t: &Transform) -> FrameRect {
-    let tl = t.apply_point([rect.x, rect.y]);
-    FrameRect::new(tl[0], tl[1], rect.w * t.scale[0], rect.h * t.scale[1])
+    t.bounds_of(FrameRect::new(rect.x, rect.y, rect.w, rect.h))
 }
 
 impl Interpreter {

@@ -283,6 +283,22 @@ impl Transform {
         Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
 
+    /// The point [`apply_point`](Self::apply_point) maps to `p`. On what a zero
+    /// scale draws as a line there is none, so nothing holds what this gives.
+    #[must_use]
+    pub fn undo_point(&self, p: [f32; 2]) -> [f32; 2] {
+        if self.scale[0] == 0.0 || self.scale[1] == 0.0 {
+            return [f32::NAN; 2];
+        }
+        let x = p[0] - self.translate[0] - self.origin[0];
+        let y = p[1] - self.translate[1] - self.origin[1];
+        let (sin, cos) = (-self.rotate).sin_cos();
+        [
+            self.origin[0] + (x * cos - y * sin) / self.scale[0],
+            self.origin[1] + (x * sin + y * cos) / self.scale[1],
+        ]
+    }
+
     /// Maps a free vector (a displacement) through this transform: scale and
     /// rotate only, no pivot, no translation.
     #[must_use]
@@ -978,6 +994,80 @@ impl Default for DecoratedBox {
             border_gap: [0.0; 2],
             light: None,
             dirty: false,
+        }
+    }
+}
+
+/// A shadow a box casts: where it falls from under the box, how soft it is,
+/// how much larger than the box and in which colour.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Shadow {
+    /// How far to the right it falls, in logical pixels.
+    pub dx: f32,
+    /// How far down.
+    pub dy: f32,
+    /// How far its edge fades.
+    pub blur: f32,
+    /// How far it reaches past the box before that.
+    pub spread: f32,
+    /// Its linear straight-alpha colour.
+    pub color: [f32; 4],
+}
+
+impl Shadow {
+    /// The colour of one that says none, packed: black at a third.
+    pub const COLOR: i64 = 0x5500_0000;
+
+    /// The shadows of a preset (`sm`, `md`, `lg`, `xl`, `2xl`): Material's
+    /// elevation levels 1 to 5, as it defines them for the web. Each is two, a
+    /// key one (30% black, on top) and an ambient one (15% black, spread), and
+    /// both assume sRGB blending, which is how Byard blends (RFC-0060).
+    #[must_use]
+    pub fn elevation(level: u8) -> [Self; 2] {
+        // (key y, key blur), (ambient y, ambient blur, ambient spread)
+        let ((key_y, key_blur), (dy, blur, spread)) = match level {
+            1 => ((1.0, 2.0), (1.0, 3.0, 1.0)),
+            2 => ((1.0, 2.0), (2.0, 6.0, 2.0)),
+            3 => ((1.0, 3.0), (4.0, 8.0, 3.0)),
+            4 => ((2.0, 3.0), (6.0, 10.0, 4.0)),
+            _ => ((4.0, 4.0), (8.0, 12.0, 6.0)),
+        };
+        let black = |alpha: i64| crate::color::to_rgba(alpha << 24, true);
+        [
+            Self {
+                dx: 0.0,
+                dy: key_y,
+                blur: key_blur,
+                spread: 0.0,
+                color: black(0x4D),
+            },
+            Self {
+                dx: 0.0,
+                dy,
+                blur,
+                spread,
+                color: black(0x26),
+            },
+        ]
+    }
+
+    /// The shadow alone that a box of the shape of `base` casts. A ramp is the
+    /// box's and not its shadow's.
+    #[must_use]
+    pub fn cast(&self, base: BoxInstance, opacity: f32) -> DecoratedBox {
+        DecoratedBox {
+            base: BoxInstance {
+                color: [0.0; 4],
+                ..base
+            },
+            shadow_dx: self.dx,
+            shadow_dy: self.dy,
+            shadow_blur: self.blur,
+            shadow_spread: self.spread,
+            shadow_color: self.color,
+            opacity,
+            dirty: true,
+            ..DecoratedBox::default()
         }
     }
 }

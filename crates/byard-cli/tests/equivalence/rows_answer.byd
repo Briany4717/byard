@@ -1,0 +1,47 @@
+// Rows with nothing of their own to keep still answer one by one: the pointer
+// is over one of them, a press is on one, and only that one is on its way.
+//# hover: 30 70
+//# wait: 90
+//# hover: 30 30
+//# wait: 60
+//# hold: 30 70
+//# release: 30 70
+//# tap: More
+//# hover: 30 70
+//# wait: 40
+//# tap: Fewer
+//# wait: 40
+View Main() {
+    var said = 0
+    var more = false
+
+    let row = style {
+        bg: 0xFFFFFF, p: 8
+        on hover { bg: 0xDDE6FF with anim.linear(200ms) }
+    }
+    let marked = row merge style { radius: 4 }
+
+    Column #[gap: 12, p: 16, align: start] {
+        for n in [1, 2] key n {
+            Box #[..row, tap => said = n] { Text("Row {n}") }
+        }
+        for n in [1, 2] {
+            Box #[..marked] { Text("Plain {n}") }
+        }
+        for n in [1, 2] key n {
+            Box #[
+                bg: said == n ? 0xFF0000 : 0x0000FF with anim.linear(200ms),
+                width: 30,
+                height: 10,
+            ] {}
+        }
+        when more {
+            Box #[..row] { Text("One") }
+            Box #[..row, translate: (0, more ? 0 : 20 with anim.linear(100ms))] { Text("Two") }
+            Button("Fewer") => more = false
+        } else {
+            Button("More") => more = true
+        }
+        Text("Said {said}")
+    }
+}

@@ -7,15 +7,17 @@
 
 use std::borrow::Cow;
 use std::fmt::{Arguments, Write as _};
+use std::ops::Range;
 
 use byard_core::atlas::{
     Align, AtlasError, AtlasNodeId, ContainerStyle, FlexDir, LayoutAtlas, LeafSize, TextBox,
     TextLeaf,
 };
-use byard_core::frame::Viewport;
+use byard_core::frame::{MotionCurve, Shadow, Viewport};
 use byard_core::text::TextMeasurer;
 
 use super::area::{Area, Event, Kept};
+use super::effects::{Effects, Motions, Moving};
 use super::style::{Flow, Style, spacing};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,10 +68,20 @@ pub(super) struct Item {
     pub placeholder: Words,
     /// What came with it, among the tree's.
     pub area: Option<usize>,
+    /// What it draws besides its box, among the tree's.
+    pub extra: Option<usize>,
     /// One past the last item inside it.
     pub end: usize,
     /// Its box in the window: x, y, width and height.
     pub rect: [f32; 4],
+}
+
+/// What an element draws besides its box.
+#[derive(Default)]
+pub(super) struct Extra {
+    pub effects: Effects,
+    /// Its shadows among the tree's, the first over the rest.
+    pub shadows: Range<usize>,
 }
 
 /// The elements of one visit, each container before what is in it.
@@ -79,6 +91,8 @@ pub(super) struct Tree {
     pub areas: Vec<Kept>,
     /// What the areas answer to, and the action of each.
     pub handlers: Vec<(Event, usize)>,
+    pub extras: Vec<Extra>,
+    pub shadows: Vec<Shadow>,
     words: String,
 }
 
@@ -87,6 +101,8 @@ impl Tree {
         self.items.clear();
         self.areas.clear();
         self.handlers.clear();
+        self.extras.clear();
+        self.shadows.clear();
         self.words.clear();
     }
 
@@ -119,8 +135,11 @@ pub struct Column<'a> {
     tree: &'a mut Tree,
     /// The containers that are open, the innermost last.
     open: &'a mut Vec<usize>,
+    motions: &'a mut Motions,
     /// What was said of the element that comes next.
     next: Option<usize>,
+    /// What it draws besides its box.
+    extra: Option<usize>,
 }
 
 impl Column<'_> {
@@ -132,6 +151,7 @@ impl Column<'_> {
             label,
             placeholder,
             area: self.next.take(),
+            extra: self.extra.take(),
             end: id + 1,
             rect: [0.0; 4],
         });
@@ -146,6 +166,44 @@ impl Column<'_> {
     /// action of each event `on` it.
     pub fn area(&mut self, area: &Area<'_>, on: impl IntoIterator<Item = (Event, usize)>) {
         self.next = Some(self.tree.keep(area, on));
+    }
+
+    fn extra(&mut self) -> &mut Extra {
+        let extras = &mut self.tree.extras;
+        let at = *self.extra.get_or_insert_with(|| {
+            extras.push(Extra::default());
+            extras.len() - 1
+        });
+        &mut extras[at]
+    }
+
+    /// Say what the element that comes next draws besides its box.
+    pub fn effects(&mut self, effects: Effects) {
+        self.extra().effects = effects;
+    }
+
+    /// Say which shadows the element that comes next casts, the first over the
+    /// rest, and how they get there when they move.
+    pub fn shadows(
+        &mut self,
+        moves: Option<(usize, MotionCurve)>,
+        cast: impl IntoIterator<Item = Shadow>,
+    ) {
+        let from = self.tree.shadows.len();
+        self.tree.shadows.extend(cast);
+        if let Some((id, curve)) = moves
+            && let Some(now) = self.motions.shadows(id, curve, &self.tree.shadows[from..])
+        {
+            self.tree.shadows.truncate(from);
+            self.tree.shadows.extend(now);
+        }
+        self.extra().shadows = from..self.tree.shadows.len();
+    }
+
+    /// Put in `value` what it is now, on its way by `curve` to what it is. `id`
+    /// is the same from one visit to the next.
+    pub fn go(&mut self, id: usize, curve: MotionCurve, value: Moving<'_>) {
+        self.motions.go(id, curve, value);
     }
 
     /// Start a container; its children follow until [`close`](Self::close).
@@ -283,6 +341,7 @@ impl Column<'_> {
 pub(super) struct Scene {
     pub tree: Tree,
     pub measurer: Option<TextMeasurer>,
+    pub motions: Motions,
     atlas: LayoutAtlas,
     /// The window the atlas was last computed for.
     size: Option<(f32, f32)>,
@@ -303,12 +362,15 @@ impl Scene {
         let mut column = Column {
             tree: &mut self.tree,
             open: &mut self.open,
+            motions: &mut self.motions,
             next: None,
+            extra: None,
         };
         draw(&mut column);
         while !column.open.is_empty() {
             column.close();
         }
+        self.motions.end();
         // A scene that cannot be laid out is drawn where it was: nowhere.
         if self.place(size).is_err() {
             self.atlas.clear();

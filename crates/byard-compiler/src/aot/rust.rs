@@ -849,6 +849,24 @@ impl Props {
 pub enum Node<'a> {
     /// What the element that comes next is besides what it draws.
     Area(&'a Area<'a>),
+    /// What the element that comes next draws besides its box, and where.
+    Effects(&'a Effects),
+    /// The shadows the element that comes next casts, the first over the rest.
+    Shadows {
+        /// All of them.
+        cast: &'a [Shadow],
+        /// The number of their motion and how it goes, when they have one.
+        moves: Option<(usize, Curve)>,
+    },
+    /// A value of the element that comes next goes to another.
+    Move {
+        /// The motion, from one visit to the next.
+        id: usize,
+        /// How it goes.
+        curve: Curve,
+        /// Where it goes, and where to put where it is.
+        value: Moving<'a>,
+    },
     /// Start of a container; its children follow until the matching close.
     Open {
         /// Layout and paint data.
@@ -987,6 +1005,7 @@ pub type Str = std::borrow::Cow<'static, str>;
     );
     out.push_str(super::window::WINDOW);
     out.push_str(super::area::AREA);
+    out.push_str(super::effects::EFFECTS);
     out.push_str(
         "/// What a host paints with where the program names no colour, in linear RGBA.
 #[allow(dead_code)]
@@ -1023,6 +1042,13 @@ pub struct Look {
     }
     if model.uses_clock {
         out.push_str(CLOCK_HELPER);
+    }
+    if lower.motions > 0 {
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code)]\nconst MOTION_COUNT: usize = {};",
+            lower.motions
+        );
     }
     if !model.actions.is_empty() {
         let _ = writeln!(
@@ -1764,7 +1790,69 @@ const WINDOW: &str = r"
                 Event::Blur => host::Event::Blur,
             }
         }
+        fn curve(curve: Curve) -> host::MotionCurve {
+            let (kind, params) = match curve {
+                Curve::Linear(ms) => (host::MotionCurve::LINEAR, [ms, 0.0, 0.0]),
+                Curve::EaseIn(ms) => (host::MotionCurve::EASE_IN, [ms, 0.0, 0.0]),
+                Curve::EaseOut(ms) => (host::MotionCurve::EASE_OUT, [ms, 0.0, 0.0]),
+                Curve::EaseInOut(ms) => (host::MotionCurve::EASE_IN_OUT, [ms, 0.0, 0.0]),
+                Curve::Spring { stiffness, damping, velocity } => {
+                    (host::MotionCurve::SPRING, [stiffness, damping, velocity])
+                }
+            };
+            host::MotionCurve { kind, params }
+        }
+        fn shadow(shadow: &Shadow) -> host::Shadow {
+            let &Shadow { x, y, blur, spread, color } = shadow;
+            host::Shadow { dx: x, dy: y, blur, spread, color }
+        }
+        fn ramp(column: &mut host::Column<'_>, ramp: &Ramp, offset: f32) -> host::Gradient {
+            let mut gradient = host::Gradient {
+                kind: match ramp.kind {
+                    RampKind::Linear => host::GradientKind::Linear,
+                    RampKind::Radial => host::GradientKind::Radial,
+                    RampKind::Conic => host::GradientKind::Conic,
+                },
+                angle: ramp.angle,
+                center: ramp.center,
+                radius: ramp.radius,
+                stops: host::Stops::new(&ramp.stops[..ramp.count.min(ramp.stops.len())]),
+                offset,
+            };
+            if let Some((id, how)) = ramp.moves {
+                column.go(id, curve(how), host::Moving::Gradient(&mut gradient, ramp.count));
+            }
+            gradient
+        }
         self.visit(|node| match node {
+            Node::Effects(effects) => {
+                let effects = host::Effects {
+                    translate: effects.translate,
+                    scale: effects.scale,
+                    rotate: effects.rotate,
+                    origin: effects.origin,
+                    gradient: effects
+                        .gradient
+                        .as_ref()
+                        .map(|colors| ramp(column, colors, effects.gradient_offset)),
+                    overlay: effects.overlay,
+                    veil: effects.veil.as_ref().map(|colors| ramp(column, colors, 0.0)),
+                    outline: effects.outline,
+                    outline_width: effects.outline_width,
+                    outline_offset: effects.outline_offset,
+                };
+                column.effects(effects);
+            }
+            Node::Shadows { cast, moves } => {
+                let moves = moves.map(|(id, how)| (id, curve(how)));
+                column.shadows(moves, cast.iter().map(shadow));
+            }
+            Node::Move { id, curve: how, value } => match value {
+                Moving::Numbers(parts) => {
+                    column.go(id, curve(how), host::Moving::Numbers(parts));
+                }
+                Moving::Color(color) => column.go(id, curve(how), host::Moving::Color(color)),
+            },
             Node::Area(area) => {
                 let on = area.on.iter().map(|&(what, action)| (event(what), action));
                 let area = host::Area {

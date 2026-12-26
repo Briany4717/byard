@@ -3193,7 +3193,7 @@ fn hits(r: Rect, frame: Option<Transform>, p: (f32, f32)) -> bool {
     match frame {
         None => contains(r, p),
         Some(t) => {
-            let q = invert_point(&t, [p.0, p.1]);
+            let q = t.undo_point([p.0, p.1]);
             contains(r, (q[0], q[1]))
         }
     }
@@ -3209,27 +3209,10 @@ pub fn local_point(frame: Option<Transform>, p: (f32, f32)) -> (f32, f32) {
     match frame {
         None => p,
         Some(t) => {
-            let q = invert_point(&t, [p.0, p.1]);
+            let q = t.undo_point([p.0, p.1]);
             (q[0], q[1])
         }
     }
-}
-
-/// The inverse of [`Transform::apply_point`]: undo the translation, rotate
-/// back about the pivot, and divide the scale out.
-///
-/// A zero scale collapses the element to a line, which nothing can be pressed
-/// on; it maps to a point no rect contains rather than dividing by zero.
-fn invert_point(t: &Transform, p: [f32; 2]) -> [f32; 2] {
-    if t.scale[0] == 0.0 || t.scale[1] == 0.0 {
-        return [f32::NAN, f32::NAN];
-    }
-    let x = p[0] - t.translate[0] - t.origin[0];
-    let y = p[1] - t.translate[1] - t.origin[1];
-    let (sin, cos) = (-t.rotate).sin_cos();
-    let rx = x * cos - y * sin;
-    let ry = x * sin + y * cos;
-    [t.origin[0] + rx / t.scale[0], t.origin[1] + ry / t.scale[1]]
 }
 
 #[cfg(test)]

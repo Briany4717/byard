@@ -11,7 +11,7 @@ use super::callback::{Callback, Runs};
 use super::{Bindings, Failure};
 use crate::Span;
 use crate::desugar::Desugared;
-use crate::parser::ast::{BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
+use crate::parser::ast::{Arg, BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
 use crate::symbol::Symbol;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -135,8 +135,10 @@ impl Kind {
     pub(super) fn from_scalar_type(ty: &Type) -> Option<Self> {
         match ty {
             Type::Named { name, args, .. } if args.is_empty() => match name.as_str() {
-                "Int" => Some(Self::Int),
-                "Float" => Some(Self::Float),
+                // A colour and a length of time are the numbers they are written
+                // with, and an angle its degrees.
+                "Int" | "Color" | "Duration" => Some(Self::Int),
+                "Float" | "Angle" => Some(Self::Float),
                 "Bool" => Some(Self::Bool),
                 "Str" => Some(Self::Str),
                 _ => None,
@@ -846,10 +848,23 @@ impl<'a> Expressions<'a> {
         decl_index: usize,
         span: Span,
     ) -> Result<(usize, String), Failure> {
-        let decl = &self.root.records[decl_index];
-        if decl.persist.is_some() {
+        if self.root.records[decl_index].persist.is_some() {
             return Err((span, "persisted stores are not supported in native views"));
         }
+        self.context_literal(decl_index, &[], &Scope::default(), span)
+    }
+
+    /// The record a `context` or a `store` is kept in, and one of its values:
+    /// what is `written` for its fields, read in `scope`, and the defaults of
+    /// the others, which read nothing of the view.
+    pub(super) fn context_literal(
+        &mut self,
+        decl_index: usize,
+        written: &[Arg],
+        scope: &Scope<'_>,
+        span: Span,
+    ) -> Result<(usize, String), Failure> {
+        let decl = &self.root.records[decl_index];
         if !decl.type_params.is_empty() {
             return Err((span, "generic store types are not supported"));
         }
@@ -867,9 +882,16 @@ impl<'a> Expressions<'a> {
                 error = Some((span, "duplicate store field"));
                 break;
             }
-            let Some(default_expr) = field.default.as_ref() else {
-                error = Some((span, "store field requires a default value"));
-                break;
+            let given = written
+                .iter()
+                .find(|arg| arg.name.as_ref() == Some(&field.name));
+            let (value, names) = match (given, &field.default) {
+                (Some(arg), _) => (&arg.value, scope),
+                (None, Some(default)) => (default, &empty),
+                (None, None) => {
+                    error = Some((span, "store field requires a default value"));
+                    break;
+                }
             };
             let mut vt = match self.val_type_from_type(&field.ty) {
                 Ok(vt) => vt,
@@ -881,7 +903,7 @@ impl<'a> Expressions<'a> {
             if field.optional {
                 vt.optional = true;
             }
-            let val = match self.compile_in(default_expr, &empty, Some(vt)) {
+            let val = match self.compile_in(value, names, Some(vt)) {
                 Ok(v) => v,
                 Err(err) => {
                     error = Some(err);

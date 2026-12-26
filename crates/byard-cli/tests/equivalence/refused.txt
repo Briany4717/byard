@@ -19,6 +19,9 @@
 a NavStack slides unless it says otherwise, and native views switch screens at once; write `transition: none`: `NavStack`
     docs/guide/src/navigation.md#navstack
 
+a callback is only supported as a parameter of a component: `Fn`
+    docs/guide/src/views-and-parameters.md#context-values-for-everything-a-view-draws
+
 a lambda is only supported in a list method
     examples/aura_weather (2027)
 
@@ -128,33 +131,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/layout.md#knowing-your-own-size
     docs/guide/src/windows.md#in-front-or-behind
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `provide`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/colour
-    crates/byard-cli/examples/components
-    crates/byard-cli/examples/controls
-    crates/byard-cli/examples/data
-    crates/byard-cli/examples/dev_loop
-    crates/byard-cli/examples/drawing
-    crates/byard-cli/examples/forms
-    crates/byard-cli/examples/layout
-    crates/byard-cli/examples/modal_dialog
-    crates/byard-cli/examples/motion
-    crates/byard-cli/examples/my_example
-    crates/byard-cli/examples/navigation
-    crates/byard-cli/examples/overlays
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/shape_morph
-    crates/byard-cli/examples/surfaces
-    crates/byard-cli/examples/text
-    crates/byard-cli/examples/theme
-    docs/guide/src/views-and-parameters.md#context-values-for-everything-a-view-draws
-    examples/controller_demo
-    examples/inventory (2027)
-    examples/sparkline_view
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `shortcut`
     docs/guide/src/events-and-actions.md#shortcuts
     docs/guide/src/events-and-actions.md#shortcuts-2
@@ -260,12 +236,14 @@ persisted stores are not supported in native views: `inject`
     examples/web_shell
 
 style state blocks are not supported in native views: `on`
+    docs/guide/src/learn/byld.md#step-4-motion
     docs/guide/src/motion.md#where-with-goes
     docs/guide/src/styling.md#states-written-in-the-element
 
 style state blocks are not supported in native views: `style`
     docs/guide/src/controls.md#a-control-you-build-from-a-box
     docs/guide/src/language-reference.md#styles
+    docs/guide/src/learn/byld.md#exercise-5-a-style-for-the-tags
     docs/guide/src/learn/byld.md#step-3-styles
     docs/guide/src/motion.md#transforms
     docs/guide/src/motion.md#transforms-2
@@ -290,12 +268,36 @@ unknown native binding: `screens`
     docs/guide/src/panels.md#a-bar-on-every-screen
 
 unknown native binding: `t`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/colour
+    crates/byard-cli/examples/components
+    crates/byard-cli/examples/controls
+    crates/byard-cli/examples/data
+    crates/byard-cli/examples/dev_loop
+    crates/byard-cli/examples/drawing
+    crates/byard-cli/examples/forms
+    crates/byard-cli/examples/layout
+    crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/motion
+    crates/byard-cli/examples/my_example
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/overlays
     crates/byard-cli/examples/packages/app
+    crates/byard-cli/examples/performance
+    crates/byard-cli/examples/scrolling
+    crates/byard-cli/examples/shape_morph
+    crates/byard-cli/examples/surfaces
+    crates/byard-cli/examples/text
+    crates/byard-cli/examples/theme
     docs/guide/src/learn/building.md#exercise-4-a-primary-action
     docs/guide/src/learn/building.md#name-your-looks
     docs/guide/src/motion.md#named-motion
     docs/guide/src/theming.md#colours-chosen-while-the-app-runs
     docs/guide/src/theming.md#theming
+    examples/controller_demo
+    examples/inventory (2027)
+    examples/sparkline_view
 
 unknown native binding: `tag`
     docs/guide/src/learn/byld.md#exercise-3-no-empty-tags
@@ -367,6 +369,8 @@ unsupported native expression
     docs/guide/src/expressions.md#text-methods
     docs/guide/src/iris.md#designing-and-inspecting-with-iris
     docs/guide/src/language-reference.md#text-3
+    docs/guide/src/learn/byld.md#exercise-1-an-amber-tag
+    docs/guide/src/learn/byld.md#step-1-views
     docs/guide/src/packages.md#what-a-package-shares-and-what-it-keeps
     docs/guide/src/styling.md#shadows-2
     docs/guide/src/views-and-parameters.md#passing-behaviour
@@ -380,6 +384,9 @@ unsupported native expression: `180deg`
 
 unsupported native expression: `1`
     docs/guide/src/language-reference.md#literals (2027)
+
+unsupported native expression: `90deg`
+    docs/guide/src/language-reference.md#colours-durations-and-angles
 
 unsupported native expression: `moment`
     docs/guide/src/expressions.md#numbers-2
@@ -479,13 +486,6 @@ unsupported native property: `weight`
 
 unsupported native property: `wrap`
     docs/guide/src/layout.md#a-row-that-wraps
-
-unsupported native type: `Color`
-    docs/guide/src/language-reference.md#colours-durations-and-angles
-    docs/guide/src/learn/byld.md#exercise-1-an-amber-tag
-    docs/guide/src/learn/byld.md#exercise-5-a-style-for-the-tags
-    docs/guide/src/learn/byld.md#step-1-views
-    docs/guide/src/learn/byld.md#step-4-motion
 
 unsupported native type: `Map`
     docs/guide/src/expressions.md#maps-and-sets

@@ -19,7 +19,7 @@ use crate::edition::Edition;
 use crate::infer::member_span;
 use crate::interp::intrinsics::lookup_shared;
 use crate::parser::ast::{
-    ElementNode, Expr, LifecycleKind, Member, StrPart, Type, ViewDecl, root_view,
+    Arg, ElementNode, Expr, LifecycleKind, Member, StrPart, Type, ViewDecl, root_view,
 };
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
@@ -195,6 +195,28 @@ struct RowMeta {
     key: String,
 }
 
+/// A context as a view gives it to all it draws: a record nobody can name,
+/// kept among the `let`s of that view.
+struct Provided<'a> {
+    context: &'a Symbol,
+    /// The scope the view is mounted in.
+    scope: usize,
+    live: Value,
+    /// The record while that scope mounts.
+    init: Value,
+    /// The `let`s in sight of the view, which the record reads.
+    lets: Vec<usize>,
+}
+
+/// What a caller wrote for a slot reads the names of the caller.
+struct SlotEnv<'a> {
+    names: Bindings<'a>,
+    /// The scope the call is in.
+    scope: usize,
+    /// The views the call is in, the caller last.
+    stack: Vec<&'a Symbol>,
+}
+
 #[derive(Default)]
 struct Model {
     integers: Vec<String>,
@@ -246,7 +268,9 @@ struct Lower<'a> {
     navs: Vec<nav::NavContainer>,
     var_owners: HashMap<usize, (usize, usize)>,
     stores: HashMap<&'a str, (Value, Value)>,
-    slot_envs: Vec<Bindings<'a>>,
+    slot_envs: Vec<SlotEnv<'a>>,
+    /// The contexts provided where the walk is, the nearest last.
+    contexts: Vec<Provided<'a>>,
     nav_shared_map: HashMap<usize, (usize, usize)>,
     nav_shared_owners: Vec<(usize, usize, usize)>,
     nav_reflect_ids: HashSet<usize>,
@@ -345,12 +369,13 @@ fn lower_with_scopes(
         return Err(program.source_map.render_line(&error));
     }
     let root = root_view(&program.views).ok_or("project: error[aot]: missing entry view")?;
-    let mut fx_seen = HashSet::new();
     let calls = controller::Calls::new(program);
-    let has_effects =
-        controller_scopes || members_have_effects(&root.body, &program.views, &mut fx_seen);
-    let mut nav_seen = HashSet::new();
-    let has_nav = members_have_nav(&root.body, &program.views, &mut nav_seen);
+    let anywhere = |counts| {
+        let mut seen = HashSet::new();
+        any_member(&root.body, &program.views, &mut seen, &|_| false, counts)
+    };
+    let has_effects = controller_scopes || anywhere(is_effect);
+    let has_nav = anywhere(is_nav);
     let mut lower = Lower {
         program,
         expressions: Expressions::new(root, &program.desugared),
@@ -370,6 +395,7 @@ fn lower_with_scopes(
         var_owners: HashMap::new(),
         stores: HashMap::new(),
         slot_envs: Vec::new(),
+        contexts: Vec::new(),
         nav_shared_map: HashMap::new(),
         nav_shared_owners: Vec::new(),
         nav_reflect_ids: HashSet::new(),
@@ -1277,16 +1303,12 @@ impl<'a> Lower<'a> {
                     && let Some(el) = call
                     && !el.children.is_empty()
                 {
-                    let idx = self.slot_envs.len();
-                    self.slot_envs.push(parent.snapshot());
-                    Some((el.children.as_slice(), idx))
+                    Some((el.children.as_slice(), self.keep_slot_env(parent)))
                 } else if let Some(arg) = args.iter().find(|a| a.name.as_ref() == Some(&param.name))
                 {
                     match &arg.value {
                         Expr::SlotBlock { members, .. } => {
-                            let idx = self.slot_envs.len();
-                            self.slot_envs.push(parent.snapshot());
-                            Some((members.as_slice(), idx))
+                            Some((members.as_slice(), self.keep_slot_env(parent)))
                         }
                         Expr::Ident(n, _) if n.as_str() == "none" => None,
                         Expr::Ident(id, _) if parent.slots.contains_key(id) => {
@@ -1390,14 +1412,19 @@ impl<'a> Lower<'a> {
                     name: alias,
                     span,
                 } => {
-                    if let Some(decl_idx) = root_view(&self.program.views).and_then(|root| {
-                        root.records.iter().position(|r| r.store && r.name == *name)
-                    }) {
-                        self.bind_store(decl_idx, alias, *span, &mut env)?;
-                    } else if name.as_str() != "Theme"
-                        && !view.records.iter().any(|r| r.context && r.name == *name)
-                    {
-                        self.check_controller(name, *span)?;
+                    let declared = root_view(&self.program.views).and_then(|root| {
+                        root.records
+                            .iter()
+                            .position(|r| r.context && r.name == *name)
+                            .map(|at| (at, root.records[at].store))
+                    });
+                    match declared {
+                        Some((at, true)) => self.bind_store(at, alias, *span, &mut env)?,
+                        Some((at, false)) => {
+                            self.inject_context(at, name, alias, *span, &mut env)?;
+                        }
+                        None if name.as_str() == "Theme" => {}
+                        None => self.check_controller(name, *span)?,
                     }
                 }
                 Member::Var { name, init, ty, .. } => {
@@ -1443,11 +1470,158 @@ impl<'a> Lower<'a> {
                         self.passive_depth == 0,
                     )?;
                 }
-                _ => self.member(member, &env)?,
+                _ => {}
             }
         }
+        // What is provided is worked out among all the view declares, and what
+        // is drawn comes after both, wherever each is written.
+        let outer = self.contexts.len();
+        for member in &view.body {
+            if let Member::Provide {
+                ty: Type::Named { name, .. },
+                fields,
+                span,
+            } = member
+            {
+                self.provide_context(name, fields, *span, &mut env)?;
+            }
+        }
+        for member in &view.body {
+            if !matches!(
+                member,
+                Member::Inject {
+                    ty: Type::Named { .. },
+                    ..
+                } | Member::Var { .. }
+                    | Member::Let { .. }
+                    | Member::Provide {
+                        ty: Type::Named { .. },
+                        ..
+                    }
+            ) {
+                self.member(member, &env)?;
+            }
+        }
+        self.contexts.truncate(outer);
         self.stack.pop();
         Ok(())
+    }
+
+    fn keep_slot_env(&mut self, caller: &Bindings<'a>) -> usize {
+        // The view called is on the walk already, and is no part of its caller.
+        let callers = self.stack.len().saturating_sub(1);
+        self.slot_envs.push(SlotEnv {
+            names: caller.snapshot(),
+            scope: self.cur_scope,
+            stack: self.stack[..callers].to_vec(),
+        });
+        self.slot_envs.len() - 1
+    }
+
+    /// Draws what the caller wrote for a slot, where the view called puts it.
+    fn slot(&mut self, members: &'a [Member], slot: usize) -> Result<(), Failure> {
+        let mut names = self.slot_names(slot);
+        let callers = std::mem::take(&mut self.slot_envs[slot].stack);
+        // What is in the slot belongs to the caller: a view may be in one of its
+        // own slots, and is in itself only when its body has it.
+        let callee = std::mem::replace(&mut self.stack, callers);
+        let result = self.branch_members(members, &mut names, None, self.passive_depth == 0);
+        self.slot_envs[slot].stack = std::mem::replace(&mut self.stack, callee);
+        result
+    }
+
+    /// The names of the caller where a slot of its is drawn. What it mounts
+    /// there may read the contexts of the views in between, so what those read
+    /// is in sight as well.
+    fn slot_names(&self, slot: usize) -> Bindings<'a> {
+        let SlotEnv { names, scope, .. } = &self.slot_envs[slot];
+        let mut names = if *scope == self.cur_scope {
+            names.snapshot()
+        } else {
+            // The caller mounted before this scope does.
+            names.child_live()
+        };
+        for context in &self.contexts {
+            names.lets.extend_from_slice(&context.lets);
+        }
+        // One reads only those before it.
+        names.lets.sort_unstable();
+        names.lets.dedup();
+        names
+    }
+
+    /// `provide Name(field: value, …)`, in the view whose names are `env`.
+    fn provide_context(
+        &mut self,
+        name: &'a Symbol,
+        written: &'a [Arg],
+        span: Span,
+        env: &mut Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let at = root_view(&self.program.views)
+            .and_then(|root| {
+                root.records
+                    .iter()
+                    .position(|r| r.context && !r.store && r.name == *name)
+            })
+            .ok_or((span, "unknown context"))?;
+        let (live, init) = self.context_record(at, written, span, env)?;
+        self.contexts.push(Provided {
+            context: name,
+            scope: self.cur_scope,
+            live,
+            init,
+            lets: copy_ids(&env.lets),
+        });
+        Ok(())
+    }
+
+    /// `inject Name as alias`: the record of the nearest view that provides it,
+    /// or one of its defaults.
+    fn inject_context(
+        &mut self,
+        decl_index: usize,
+        name: &Symbol,
+        alias: &'a Symbol,
+        span: Span,
+        env: &mut Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let given = self.contexts.iter().rev().find(|c| c.context == name);
+        let (live, init) = match given {
+            Some(c) if c.scope == self.cur_scope => (c.live, c.init),
+            Some(c) => (c.live, c.live),
+            None => self.context_record(decl_index, &[], span, env)?,
+        };
+        env.writable.remove(alias);
+        env.values.insert(alias, live);
+        env.init_values.insert(alias, init);
+        Ok(())
+    }
+
+    /// Keeps a record of a context among the `let`s of `env`: what is `written`
+    /// for its fields, and the defaults of the others. Gives where it is read
+    /// from, and where while the scope mounts.
+    fn context_record(
+        &mut self,
+        decl_index: usize,
+        written: &[Arg],
+        span: Span,
+        env: &mut Bindings<'a>,
+    ) -> Result<(Value, Value), Failure> {
+        let (rec, literal) =
+            self.expressions
+                .context_literal(decl_index, written, &env.values, span)?;
+        let value = self.expressions.value(Kind::Record(rec), literal);
+        let (let_id, live) = self.hold_let(value, false);
+        let mut init = live;
+        if self.passive_depth == 0 {
+            let (rec, literal) =
+                self.expressions
+                    .context_literal(decl_index, written, &env.init_values, span)?;
+            let value = self.expressions.value(Kind::Record(rec), literal);
+            init = self.hold_init(let_id, value, false, env);
+        }
+        Ok((live, init))
     }
 
     fn bind_store(
@@ -1505,6 +1679,29 @@ impl<'a> Lower<'a> {
         if value.kind == Kind::None {
             return Err((init.span(), "none binding requires an optional type"));
         }
+        let (let_id, live_val) = self.hold_let(value, narrowed);
+        env.writable.remove(name);
+        env.values
+            .insert(name, live_val.with_decimal(value.decimal));
+        if in_dynamic_scope {
+            let init_val = self
+                .expressions
+                .compile_in(init, &env.init_values, expected)?;
+            let init_val = self.expressions.coerce(init_val, expected);
+            let init_place = self.hold_init(let_id, init_val, narrowed, env);
+            env.init_values.insert(name, init_place);
+        }
+        if let Expr::Array(items, _) = init {
+            let fixed = true;
+            env.list_literals
+                .insert(live_val.code, ListLiteral { items, fixed });
+        }
+        Ok(())
+    }
+
+    /// Gives `value` a local of its own in the current scope, one that ends the
+    /// walk when `narrowed` finds nothing in it.
+    fn hold_let(&mut self, value: Value, narrowed: bool) -> (usize, Value) {
         let let_id = self.lets.len();
         let local = format!("_l{let_id}");
         let rhs_copy = value.place && self.expressions.needs_copy(value.kind);
@@ -1529,43 +1726,37 @@ impl<'a> Lower<'a> {
         } else {
             self.expressions.place(value.kind, format!("_l{let_id}"))
         };
-        env.writable.remove(name);
-        env.values
-            .insert(name, live_val.with_decimal(value.decimal));
-        if in_dynamic_scope {
-            let init_val = self
-                .expressions
-                .compile_in(init, &env.init_values, expected)?;
-            let init_val = self.expressions.coerce(init_val, expected);
-            let init_local = format!("_il{let_id}");
-            let init_owned = self.expressions.owned(init_val);
-            if narrowed {
-                let _ = writeln!(
-                    self.scopes[self.cur_scope].init_stmts,
-                    "let Some({init_local}) = ({init_owned}) else {{ unreachable!() }};"
-                );
-            } else {
-                let _ = writeln!(
-                    self.scopes[self.cur_scope].init_stmts,
-                    "let {init_local} = {init_owned};"
-                );
-            }
-            let init_place = if init_val.optional && !narrowed {
-                self.expressions.place_opt(init_val.kind, init_local)
-            } else {
-                self.expressions.place(init_val.kind, init_local)
-            };
-            env.init_values.insert(name, init_place);
-            env.lets.push(let_id);
-            self.scopes[self.cur_scope].own_lets.push(let_id);
-        }
-        if let Expr::Array(items, _) = init {
-            let fixed = true;
-            env.list_literals
-                .insert(live_val.code, ListLiteral { items, fixed });
-        }
         self.lets.push(entry);
-        Ok(())
+        (let_id, live_val)
+    }
+
+    /// The local of `let_id` while its scope mounts, which is `value`, and puts
+    /// it in sight of what mounts under `env`.
+    fn hold_init(
+        &mut self,
+        let_id: usize,
+        value: Value,
+        narrowed: bool,
+        env: &mut Bindings<'a>,
+    ) -> Value {
+        let local = format!("_il{let_id}");
+        let owned = self.expressions.owned(value);
+        let init = &mut self.scopes[self.cur_scope].init_stmts;
+        if narrowed {
+            let _ = writeln!(
+                init,
+                "let Some({local}) = ({owned}) else {{ unreachable!() }};"
+            );
+        } else {
+            let _ = writeln!(init, "let {local} = {owned};");
+        }
+        env.lets.push(let_id);
+        self.scopes[self.cur_scope].own_lets.push(let_id);
+        if value.optional && !narrowed {
+            self.expressions.place_opt(value.kind, local)
+        } else {
+            self.expressions.place(value.kind, local)
+        }
     }
 
     fn state(
@@ -1712,8 +1903,7 @@ impl<'a> Lower<'a> {
                     && env.slots.contains_key(&el.name) =>
             {
                 if let Some(Some((members, caller_idx))) = env.slots.get(&el.name).copied() {
-                    let mut caller_env = self.slot_envs[caller_idx].snapshot();
-                    self.branch_members(members, &mut caller_env, None, self.passive_depth == 0)?;
+                    self.slot(members, caller_idx)?;
                 }
             }
             Member::Element(el)
@@ -1819,17 +2009,15 @@ impl<'a> Lower<'a> {
             format!("({test_code})")
         };
         if let Some(members) = settled
-            && !members_have_effects(members, &self.program.views, &mut HashSet::new())
+            && !self.any_in(members, env, is_effect)
         {
             let mut local = env.child();
             let dynamic = self.passive_depth == 0;
             return self.branch_members(members, &mut local, None, dynamic);
         }
         let (then, els) = settled.map_or((then, els), |members| (members, None));
-        let mut seen = HashSet::new();
-        let then_dyn = members_have_dynamic(then, &self.program.views, &mut seen);
-        seen.clear();
-        let els_dyn = els.is_some_and(|m| members_have_dynamic(m, &self.program.views, &mut seen));
+        let then_dyn = self.any_in(then, env, is_dynamic);
+        let els_dyn = els.is_some_and(|m| self.any_in(m, env, is_dynamic));
         let parent = self.cur_scope;
         if !then_dyn && !els_dyn {
             let _ = writeln!(self.scopes[parent].visit_body, "if {cond_expr} {{");
@@ -1937,6 +2125,27 @@ impl<'a> Lower<'a> {
         }
         self.scopes[parent].visit_body.push_str("}\n");
         Ok(())
+    }
+
+    /// Whether something `counts` in `members`, read in a view whose names are
+    /// `env`: a slot there holds what the caller wrote for it.
+    fn any_in(
+        &self,
+        members: &'a [Member],
+        env: &Bindings<'a>,
+        counts: fn(&Member) -> bool,
+    ) -> bool {
+        let slot = |name: &Symbol| {
+            matches!(env.slots.get(name), Some(&Some((members, caller)))
+                if self.any_in(members, &self.slot_envs[caller].names, counts))
+        };
+        any_member(
+            members,
+            &self.program.views,
+            &mut HashSet::new(),
+            &slot,
+            counts,
+        )
     }
 
     fn scope_child_prefix(&self, scope: usize) -> String {
@@ -2075,8 +2284,7 @@ impl<'a> Lower<'a> {
         } else {
             None
         };
-        let mut seen = HashSet::new();
-        let row_dyn = members_have_dynamic(body, &self.program.views, &mut seen);
+        let row_dyn = self.any_in(body, env, is_dynamic);
         let parent = self.cur_scope;
         let label_site = self.site;
         let iter_code_id = iter_val.code;
@@ -3090,153 +3298,70 @@ impl<'a> Lower<'a> {
     }
 }
 
-fn members_have_dynamic<'a>(
+/// Whether something `counts` in `members`: in them, in the views they call,
+/// and in what those are given for their slots. `slot` tells what a name that is
+/// no view was given, in a body whose own slots are filled already.
+fn any_member<'a>(
     members: &'a [Member],
     views: &'a [ViewDecl],
     seen: &mut HashSet<&'a Symbol>,
+    slot: &dyn Fn(&Symbol) -> bool,
+    counts: fn(&Member) -> bool,
 ) -> bool {
-    members.iter().any(|m| match m {
+    members.iter().any(|m| {
+        if counts(m) {
+            return true;
+        }
+        let mut inside = |members: &'a [Member]| any_member(members, views, seen, slot, counts);
+        match m {
+            Member::Element(el) => {
+                let given = el.content.iter().any(
+                    |arg| matches!(&arg.value, Expr::SlotBlock { members, .. } if inside(members)),
+                );
+                if given || inside(&el.children) || slot(&el.name) {
+                    return true;
+                }
+                let Some(view) = views.iter().find(|v| v.name == el.name) else {
+                    return false;
+                };
+                if !seen.insert(&view.name) {
+                    return false;
+                }
+                // What its slots are given was looked through where it is
+                // written, which is here.
+                let found = any_member(&view.body, views, seen, &|_| false, counts);
+                seen.remove(&view.name);
+                found
+            }
+            Member::When { then, els, .. } => inside(then) || els.as_deref().is_some_and(inside),
+            Member::For { body, .. } | Member::Route { body, .. } => inside(body),
+            _ => false,
+        }
+    })
+}
+
+/// Whether a member keeps something from one frame to the next, or answers to
+/// an input, and so has to know which mount of it it is.
+fn is_dynamic(member: &Member) -> bool {
+    match member {
         Member::Var { .. } | Member::Lifecycle { .. } | Member::Timer { .. } => true,
         Member::Element(el) => {
-            if (el.name.as_str() == "Button" && el.action.is_some())
+            (el.name.as_str() == "Button" && el.action.is_some())
                 || matches!(
                     el.name.as_str(),
                     "TextField" | "Toggle" | "Checkbox" | "Slider" | "NavStack" | "NavHost"
                 )
-            {
-                return true;
-            }
-            if members_have_dynamic(&el.children, views, seen) {
-                return true;
-            }
-            if !matches!(
-                el.name.as_str(),
-                "Row"
-                    | "Column"
-                    | "Box"
-                    | "Spacer"
-                    | "Text"
-                    | "Button"
-                    | "TextField"
-                    | "Toggle"
-                    | "Checkbox"
-                    | "Slider"
-                    | "NavStack"
-                    | "NavHost"
-            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
-                && seen.insert(&view.name)
-            {
-                let found = members_have_dynamic(&view.body, views, seen);
-                seen.remove(&view.name);
-                return found;
-            }
-            false
-        }
-        Member::When { then, els, .. } => {
-            members_have_dynamic(then, views, seen)
-                || els
-                    .as_deref()
-                    .is_some_and(|e| members_have_dynamic(e, views, seen))
-        }
-        Member::For { body, .. } | Member::Route { body, .. } => {
-            members_have_dynamic(body, views, seen)
         }
         _ => false,
-    })
+    }
 }
 
-fn members_have_effects<'a>(
-    members: &'a [Member],
-    views: &'a [ViewDecl],
-    seen: &mut HashSet<&'a Symbol>,
-) -> bool {
-    members.iter().any(|m| match m {
-        Member::Lifecycle { .. } | Member::Timer { .. } => true,
-        Member::Element(el) => {
-            if members_have_effects(&el.children, views, seen) {
-                return true;
-            }
-            if !matches!(
-                el.name.as_str(),
-                "Row"
-                    | "Column"
-                    | "Box"
-                    | "Spacer"
-                    | "Text"
-                    | "Button"
-                    | "TextField"
-                    | "Toggle"
-                    | "Checkbox"
-                    | "Slider"
-                    | "NavStack"
-                    | "NavHost"
-            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
-                && seen.insert(&view.name)
-            {
-                let found = members_have_effects(&view.body, views, seen);
-                seen.remove(&view.name);
-                return found;
-            }
-            false
-        }
-        Member::When { then, els, .. } => {
-            members_have_effects(then, views, seen)
-                || els
-                    .as_deref()
-                    .is_some_and(|e| members_have_effects(e, views, seen))
-        }
-        Member::For { body, .. } | Member::Route { body, .. } => {
-            members_have_effects(body, views, seen)
-        }
-        _ => false,
-    })
+fn is_effect(member: &Member) -> bool {
+    matches!(member, Member::Lifecycle { .. } | Member::Timer { .. })
 }
 
-fn members_have_nav<'a>(
-    members: &'a [Member],
-    views: &'a [ViewDecl],
-    seen: &mut HashSet<&'a Symbol>,
-) -> bool {
-    members.iter().any(|m| match m {
-        Member::Element(el) => {
-            if matches!(el.name.as_str(), "NavStack" | "NavHost") {
-                return true;
-            }
-            if members_have_nav(&el.children, views, seen) {
-                return true;
-            }
-            if !matches!(
-                el.name.as_str(),
-                "Row"
-                    | "Column"
-                    | "Box"
-                    | "Spacer"
-                    | "Text"
-                    | "Button"
-                    | "TextField"
-                    | "Toggle"
-                    | "Checkbox"
-                    | "Slider"
-            ) && let Some(view) = views.iter().find(|v| v.name == el.name)
-                && seen.insert(&view.name)
-            {
-                let found = members_have_nav(&view.body, views, seen);
-                seen.remove(&view.name);
-                return found;
-            }
-            false
-        }
-        Member::When { then, els, .. } => {
-            members_have_nav(then, views, seen)
-                || els
-                    .as_deref()
-                    .is_some_and(|e| members_have_nav(e, views, seen))
-        }
-        Member::For { body, .. } | Member::Route { body, .. } => {
-            members_have_nav(body, views, seen)
-        }
-        _ => false,
-    })
+fn is_nav(member: &Member) -> bool {
+    matches!(member, Member::Element(el) if matches!(el.name.as_str(), "NavStack" | "NavHost"))
 }
 
 fn field_path<'a>(mut expr: &'a Expr, var: &Symbol) -> Option<Vec<&'a str>> {

@@ -8,10 +8,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Allow running directly from the repo without installing the package first.
-_SDK_ROOT = Path(__file__).resolve().parents[3] / "sdks" / "python"
-if _SDK_ROOT.is_dir() and str(_SDK_ROOT) not in sys.path:
-    sys.path.insert(0, str(_SDK_ROOT))
+# Support an isolated bundle with the SDK beside the controller.
+_HERE = Path(__file__).resolve().parent
+if (_HERE / "byard" / "__init__.py").is_file():
+    sys.path.insert(0, str(_HERE))
+elif len(_HERE.parents) > 2:
+    _SDK_ROOT = _HERE.parents[2] / "sdks" / "python"
+    if (_SDK_ROOT / "byard" / "__init__.py").is_file():
+        sys.path.insert(0, str(_SDK_ROOT))
 
 import byard
 

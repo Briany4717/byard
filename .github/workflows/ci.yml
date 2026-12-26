@@ -54,6 +54,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test the Python controller SDK
+        working-directory: sdks/python
+        run: python -B -m unittest discover -s tests -v
+
       # The Rust rust-toolchain.toml names, with its components.
       - name: Install the toolchain
         run: rustup toolchain install --no-self-update

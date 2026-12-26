@@ -23,7 +23,7 @@ fn parser() -> DescriptorParser {
 
 fn python_run(dir: &Path) -> Vec<String> {
     vec![
-        "python3".to_owned(),
+        (if cfg!(windows) { "python" } else { "python3" }).to_owned(),
         script_path(),
         "--dir".to_owned(),
         format!("{}", dir.display()),

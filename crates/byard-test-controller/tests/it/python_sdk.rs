@@ -124,7 +124,10 @@ byard.serve(PyEcho())
 fn python_sdk_values_errors_stdout_and_stream_backpressure() {
     let tmp = TempDir::new("python-sdk");
     let script = write_py_fixture(&tmp.path);
-    let run = vec!["python3".to_owned(), script];
+    let run = vec![
+        (if cfg!(windows) { "python" } else { "python3" }).to_owned(),
+        script,
+    ];
     let spec = ProcessSpec::new(
         "PyEcho".to_owned(),
         run,
@@ -234,7 +237,10 @@ fn python_sdk_values_errors_stdout_and_stream_backpressure() {
 fn python_sdk_descriptor_parses_cleanly_in_rust() {
     let tmp = TempDir::new("python-desc");
     let script = write_py_fixture(&tmp.path);
-    let run = vec!["python3".to_owned(), script];
+    let run = vec![
+        (if cfg!(windows) { "python" } else { "python3" }).to_owned(),
+        script,
+    ];
     let iface: Interface =
         describe_process("PyEcho", &run, &tmp.path, Duration::from_secs(5), parser())
             .unwrap_or_else(|e| panic!("describe_process failed: {e}"));

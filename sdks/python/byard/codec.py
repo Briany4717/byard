@@ -91,6 +91,8 @@ def encode_value(value: Any, ann: Any = Any) -> Any:
     """Encodes a Python value into its RFC-0080 JSON wire representation."""
     if value is None:
         return None
+    if isinstance(value, enum.Enum):
+        return value.name
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -99,8 +101,6 @@ def encode_value(value: Any, ann: Any = Any) -> Any:
         return _encode_float(value)
     if isinstance(value, str):
         return value
-    if isinstance(value, enum.Enum):
-        return value.name
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         hints = _resolve_hints(type(value))
         out: dict[str, Any] = {}

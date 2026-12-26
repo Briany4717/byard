@@ -831,12 +831,20 @@ fn a_bundle_leaves_the_previews_out_and_keeps_the_line_numbers() {
 }
 
 #[test]
-fn clean_room_bundle_loads_without_sources_or_cargo() {
+fn relocated_bundle_checks_and_starts_its_vendored_python_controller() {
+    use std::io::Write;
+    use std::process::Stdio;
     let root = workspace("clean-room");
-    write(
-        &root.join("app/controllers/helper.py"),
-        "print('controller helper bundled')\n",
-    );
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let controllers = root.join("app/controllers");
+    copy_dir_recursive(&repo.join("sdks/python/byard"), &controllers.join("byard"));
+    std::fs::copy(
+        repo.join("examples/inventory/controllers/stockroom.py"),
+        controllers.join("stockroom.py"),
+    )
+    .unwrap();
+    write(&controllers.join("byard/__pycache__/old.pyc"), "ignored");
+    write(&controllers.join("old.pyc"), "ignored");
     let (ok, text) = bundle(&root, "linux");
     assert!(ok, "{text}");
 
@@ -850,7 +858,35 @@ fn clean_room_bundle_loads_without_sources_or_cargo() {
     // Remove the entire original source workspace before checking the copy.
     std::fs::remove_dir_all(&root).unwrap();
     assert!(!root.exists());
-    assert!(bundled_dst.join("controllers/helper.py").is_file());
+    assert!(!bundled_dst.join("controllers/byard/__pycache__").exists());
+    assert!(!bundled_dst.join("controllers/old.pyc").exists());
+    let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .args(["-I", "-B", "-S", "controllers/stockroom.py"])
+        .current_dir(&bundled_dst)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"t":"hello","protocol":[1,0],"controller":"Stockroom"}
+{"t":"bye"}
+"#,
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let hello: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(hello["t"], "hello");
+    assert_eq!(hello["descriptor"]["name"], "Stockroom");
 
     let empty_path = clean.join("empty-bin");
     std::fs::create_dir_all(&empty_path).unwrap();

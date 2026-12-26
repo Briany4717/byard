@@ -772,13 +772,12 @@ fn io(what: &Path, e: &std::io::Error) -> String {
 /// where the resolver does not look beyond.
 fn left_out(name: &str, is_dir: bool, rust_crate: bool) -> bool {
     name.starts_with('.')
-        || (is_dir && name == "target")
+        || (is_dir && matches!(name, "target" | "__pycache__"))
         || (is_dir && rust_crate && matches!(name, "tests" | "benches" | "examples"))
         || (!is_dir
-            && (Path::new(name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-                || matches!(name, "Cargo.toml" | "Cargo.lock" | "byard.lock")))
+            && (Path::new(name).extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("rs") || ext.eq_ignore_ascii_case("pyc")
+            }) || matches!(name, "Cargo.toml" | "Cargo.lock" | "byard.lock")))
 }
 
 fn copy_project(from: &Path, to: &Path) -> Result<(), String> {

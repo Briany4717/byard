@@ -11,7 +11,7 @@ import unittest
 from typing import Any
 
 import byard
-from byard.server import _WireServer
+from byard.server import _WireServer, _StreamState, _read_message
 
 
 @byard.record
@@ -130,6 +130,14 @@ class DescriptorAndCodecTests(unittest.TestCase):
         raw = byard.encode_value(item, Item)
         self.assertEqual(byard.decode_value(raw, Item), item)
 
+        class Number(enum.IntEnum):
+            One = 1
+
+        class Label(str, enum.Enum):
+            Green = "green"
+
+        self.assertEqual(byard.encode_value(Number.One), "One")
+        self.assertEqual(byard.encode_value(Label.Green), "Green")
         self.assertEqual(byard.encode_value(Color.Red, Color), "Red")
         self.assertEqual(byard.decode_value("Red", Color), Color.Red)
 
@@ -141,31 +149,43 @@ class ServerProtocolTests(unittest.TestCase):
                 self._items = [json.dumps(x) + "\n" for x in items]
                 self._idx = 0
 
-            def readline(self) -> str:
+            def readline(self, limit: int) -> str:
                 if self._idx >= len(self._items):
                     return ""
                 line = self._items[self._idx]
                 self._idx += 1
-                return line
-
-            def __iter__(self) -> "_SlowInput":
-                return self
-
-            def __next__(self) -> str:
-                import time
-
-                line = self.readline()
-                if not line:
-                    raise StopIteration
-                if '"t": "bye"' in line:
-                    time.sleep(0.05)
-                return line
+                return line[:limit]
 
         inp = _SlowInput(lines)
         out = io.StringIO()
         server = _WireServer(Stock(), inp, out)
         asyncio.run(server.run())
         return [json.loads(line) for line in out.getvalue().splitlines() if line]
+
+    def test_rejects_malformed_hello_and_frames(self) -> None:
+        for version in ([1, -1], [True, 0], [1, "bad"], [2, 0], [1, 65536]):
+            self.assertEqual(self._run_session([{"t": "hello", "protocol": version}]), [])
+        for line in ('{"t":"hello","t":"hello"}\n', '{}', '{"n":NaN}\n'):
+            self.assertIsNone(_read_message(io.StringIO(line)))
+        self.assertEqual(_read_message(io.StringIO('{}\r\n')), {})
+
+    def test_state_keeps_only_the_latest_item_but_plain_streams_keep_all(self) -> None:
+        async def check(coalescing: bool) -> list[int]:
+            output = io.StringIO()
+            server = _WireServer(Stock(), io.StringIO(), output)
+            state = _StreamState(1, coalescing)
+            task = asyncio.create_task(server._run_stream(7, server.methods["lowStock"], [], state))
+            for _ in range(4):
+                await asyncio.sleep(0)
+            self.assertEqual(len(output.getvalue().splitlines()), 1)
+            state.add_credit(2, server.send)
+            await asyncio.wait_for(task, 1)
+            messages = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual(messages[-1], {"t": "done", "id": 7})
+            return [message["value"] for message in messages[:-1]]
+
+        self.assertEqual(asyncio.run(check(True)), [3, 1])
+        self.assertEqual(asyncio.run(check(False)), [3, 2, 1])
 
     def test_hello_call_error_unknown_and_bye(self) -> None:
         replies = self._run_session(

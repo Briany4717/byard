@@ -118,7 +118,7 @@ pub(super) struct Press {
     pub pointer: PointerId,
     /// The element it began on, while there is one.
     pub on: Option<Target>,
-    pos: (f32, f32),
+    pub pos: (f32, f32),
     time_ms: u64,
     clock_ms: u64,
     /// Whether it went far enough to be a drag.
@@ -254,14 +254,23 @@ impl<V: View> Runtime<V> {
 
     /// Tells the view which elements the pointer and the keyboard are on, and
     /// draws it again if that shows.
-    pub(super) fn touched(&mut self) {
-        let touch = Touch {
+    /// Which elements the pointer and the keyboard are on.
+    pub(super) fn touch_now(&self) -> Touch {
+        Touch {
             hovered: self.hovered,
             pressed: self.press.as_ref().and_then(|press| press.on).or(self.held),
             focused: self.focus,
             focus_visible: self.focus_visible,
-        };
-        if std::mem::replace(&mut self.touch, touch) != touch && self.view.touched(touch) {
+        }
+    }
+
+    pub(super) fn touched(&mut self) {
+        let touch = self.touch_now();
+        if std::mem::replace(&mut self.touch, touch) == touch {
+            return;
+        }
+        self.dirty |= self.scene.glows.answers();
+        if self.view.touched(touch) {
             self.dirty = true;
             self.refresh_rows();
         }

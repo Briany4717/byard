@@ -417,7 +417,7 @@ and lists of those scalars or records. A wrong shape runs `err` with kind
 
 ### Native language support
 
-Native schema 13 accepts the following constructs.
+Native schema 14 accepts the following constructs.
 
 - A sized `Canvas` with circles, arcs, lines, rectangles, polygons, cubic
   Béziers and body paths. Paths accept `move`, `line`, `quad`, `cubic` and
@@ -601,8 +601,8 @@ Native schema 13 accepts the following constructs.
   `weight`, `typo`, `color`, `max_lines`, `overflow`, `text_align`) are laid out
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
-  says nothing of them. Unsupported properties such as `light`, `blur` and
-  `ripple` stop the build with an `error[aot]` diagnostic.
+  says nothing of them. Unsupported properties such as `blur` and `ripple` stop
+  the build with an `error[aot]` diagnostic.
 - A declared project font selected by a theme style or a literal `font`.
   `Text` also accepts a reactive width axis through `variations: (wdth: ...)`.
   The generated module embeds the used faces in `FONTS`. Custom hosts use
@@ -611,6 +611,10 @@ Native schema 13 accepts the following constructs.
   `overlay`, `outline` with its width and offset, and `shadow`. They come right
   before the element in a `Node::Effects` and a `Node::Shadows`, which an element
   without any does not send.
+- `light` with its halo, its look and the place it gathers at, `hand_light` and
+  `aurora`, on any element with a box. They come in a `Node::Light`. The host
+  follows the hand and keeps the clock of a press and of an aurora, in the
+  colours `View::look` names.
 - `with` a curve (`anim.linear`, `anim.ease` and its kin, `anim.spring`, and a
   curve named in the theme) on a number, a length, a colour, a corner, a side, a
   transform, a gradient or a shadow, also between the states of a style. The view

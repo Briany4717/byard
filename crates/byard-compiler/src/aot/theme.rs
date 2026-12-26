@@ -6,6 +6,7 @@ use super::{Bindings, Failure, Lower};
 use crate::Span;
 use crate::interp::theme::{MotionToken, ShapeToken, Theme};
 use crate::symbol::Symbol;
+use byard_core::light::Shine;
 use std::fmt::Write as _;
 
 /// A colour in the light scheme and in the dark one.
@@ -141,6 +142,27 @@ pub(super) fn methods(lower: &Lower<'_>, out: &mut String) {
         |colors| format!("Some({})", code(colors, "pick")),
     );
     let _ = writeln!(out, "            on_accent: {mark},");
+    let dark = match state {
+        Some(id) => format!("self.vars.f{id}.dark"),
+        None => theme.active_dark.to_string(),
+    };
+    let _ = writeln!(out, "            dark: {dark},");
+    for (name, shine) in [("light", Shine::Hand), ("aurora", Shine::Aurora)] {
+        if !lower.shines.contains(&shine) {
+            let _ = writeln!(out, "            {name}: [[0.0; 4]; 5],");
+            continue;
+        }
+        let _ = writeln!(out, "            {name}: [");
+        for (i, token) in shine.tokens().into_iter().enumerate() {
+            let pair = [false, true].map(|dark| {
+                theme
+                    .own_color(token, dark)
+                    .unwrap_or(shine.colors(dark)[i])
+            });
+            let _ = writeln!(out, "                {},", code(pair, "pick"));
+        }
+        out.push_str("            ],\n");
+    }
     out.push_str("        }\n    }\n");
     let moving = match state.filter(|_| fades(theme)) {
         Some(id) => format!("self.vars.f{id}.mix() < 1.0"),

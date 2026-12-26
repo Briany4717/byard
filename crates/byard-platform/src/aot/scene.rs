@@ -14,6 +14,7 @@ use byard_core::atlas::{
     TextLeaf,
 };
 use byard_core::frame::{MotionCurve, Shadow, Viewport};
+use byard_core::light::{Glow, Glows};
 use byard_core::text::TextMeasurer;
 
 use super::area::{Area, Event, Kept};
@@ -84,6 +85,7 @@ pub(super) struct Extra {
     /// Its shadows among the tree's, the first over the rest.
     pub shadows: Range<usize>,
     pub paths: Range<usize>,
+    pub glow: Option<Glow>,
 }
 
 /// The elements of one visit, each container before what is in it.
@@ -190,6 +192,11 @@ impl Column<'_> {
     /// Say what the element that comes next draws besides its box.
     pub fn effects(&mut self, effects: Effects) {
         self.extra().effects = effects;
+    }
+
+    /// Say what the light of the element that comes next is.
+    pub fn light(&mut self, glow: Glow) {
+        self.extra().glow = Some(glow);
     }
 
     /// Say which shadows the element that comes next casts, the first over the
@@ -389,6 +396,7 @@ pub(super) struct Scene {
     pub meshes: super::canvas::Meshes,
     pub measurer: Option<TextMeasurer>,
     pub motions: Motions,
+    pub glows: Glows,
     atlas: LayoutAtlas,
     /// The window the atlas was last computed for.
     size: Option<(f32, f32)>,

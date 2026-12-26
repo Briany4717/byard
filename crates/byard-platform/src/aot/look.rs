@@ -1,5 +1,7 @@
 //! The colours of what a program gives no colour.
 
+use byard_core::light::Colors;
+
 /// What the view's theme names, in linear RGBA.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
@@ -11,6 +13,12 @@ pub struct Look {
     pub accent: [f32; 4],
     /// What is drawn on the accent, when the theme says so.
     pub on_accent: Option<[f32; 4]>,
+    /// Whether they are on a dark ground.
+    pub dark: bool,
+    /// What the light of a hand is made of.
+    pub light: Colors,
+    /// What an aurora is made of.
+    pub aurora: Colors,
 }
 
 impl Default for Look {
@@ -20,6 +28,9 @@ impl Default for Look {
             ink: [0.015, 0.023, 0.05, 1.0],
             accent: [0.03, 0.12, 0.46, 1.0],
             on_accent: None,
+            dark: false,
+            light: [[0.0; 4]; 5],
+            aurora: [[0.0; 4]; 5],
         }
     }
 }

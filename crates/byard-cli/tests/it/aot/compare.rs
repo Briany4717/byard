@@ -31,9 +31,10 @@
 //! After every step: the tree in order, with every text; the style of each
 //! element, as layout read it; the value, the range and the state of each
 //! control; the picture, with who has the keyboard and what is under the
-//! pointer in it; whether a `var` changed; where an assignment overflowed; when the
-//! next timer is due; and the integer state the module exposes. Fixtures write
-//! what runs, and in what order, to a text. The compiled view is also held to
+//! pointer in it; whether another frame is asked for though nothing happens;
+//! whether a `var` changed; where an assignment overflowed; when the next timer
+//! is due; and the integer state the module exposes. Fixtures write what runs,
+//! and in what order, to a text. The compiled view is also held to
 //! what it promises alone: a control that has left the screen no longer
 //! answers, and a screen that moved was announced as a change.
 
@@ -55,7 +56,7 @@ use byard_compiler::interp::theme::Theme;
 use byard_compiler::resolve::{ResolvedProgram, SourceFile, resolve_program_in};
 
 use super::harness::{Session, WINDOW, rustc};
-use super::picture::{Views, described};
+use super::picture::{Views, asks, described};
 use crate::guide::NoPackages;
 use byard_core::platform::{EventKind, InputEvent, InputPayload};
 
@@ -282,7 +283,8 @@ impl<'a> Reference<'a> {
             }
         }
         let frame = self.session.frame();
-        let now = described(&frame);
+        let mut now = described(&frame);
+        now.push(asks(self.session.interp.has_active_animations()));
         let last = self.shown.last().map(|shown| &shown.drawn);
         let drawn = match last.filter(|last| ***last == now) {
             Some(same) => Arc::clone(same),
@@ -872,7 +874,7 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     }
     let _ = writeln!(
         main,
-        "const SCHEMA: u32 = 13;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
+        "const SCHEMA: u32 = 14;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
     );
     let main_path = dir.join("main.rs");
     fs::write(&main_path, main).unwrap();

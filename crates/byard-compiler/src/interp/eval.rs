@@ -976,10 +976,9 @@ pub struct Interpreter {
     /// out the same way, hot-reload safe with no extra bookkeeping.
     ripples: Vec<ActiveRipple>,
     /// The elements whose edge answers the pointer or a press right now
-    /// (`hand_light`), by element identity, which is the same in every surface.
-    hand_lights: std::collections::HashMap<u32, light::HandLight>,
-    /// The elements whose `aurora` is up or going out, by the same identity.
-    auroras: std::collections::HashMap<u32, light::Aurora>,
+    /// (`hand_light`), and those whose `aurora` is up or going out, by element
+    /// identity, which is the same in every surface.
+    glows: byard_core::light::Glows,
     /// The last press gesture `(elem, press time)` that already spawned its
     /// ripple, the rising-edge latch. A single global slot suffices because
     /// there is one pointer, hence at most one in-flight press (E4): a hold
@@ -2833,6 +2832,8 @@ impl Interpreter {
         if shared.is_none() {
             self.frame_seq = self.frame_seq.wrapping_add(1);
         }
+        let clock = self.clock_set.then_some(self.now_ms);
+        self.glows.begin(self.frame_seq, clock, self.reduced_motion);
         // Runtime diagnostics are recomputed per frame, so clear them *before*
         // the passes that record them (reconcile can raise one too, RFC-0026's
         // stack-depth guard fires while navigation is being reconciled).

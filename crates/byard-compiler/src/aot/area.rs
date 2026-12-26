@@ -518,7 +518,10 @@ struct States {
 pub(super) fn is_own(attrs: &[Attr], styles: &HashSet<&Symbol>) -> bool {
     attrs.iter().any(|attr| match &attr.kind {
         AttrKind::Event { .. } => true,
-        AttrKind::Prop { value } => attr.name.as_str() == "disabled" || moves(value),
+        AttrKind::Prop { value } => {
+            let name = attr.name.as_str();
+            name == "disabled" || super::light::is_kept(name) || moves(value)
+        }
         AttrKind::Spread { value } => is_own_style(value, styles),
     })
 }

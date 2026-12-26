@@ -14,6 +14,7 @@ mod effects;
 mod expr;
 mod flow;
 mod layout;
+mod light;
 mod nav;
 mod rust;
 mod theme;
@@ -275,6 +276,8 @@ struct Lower<'a> {
     site: usize,
     /// How many motions there are.
     motions: usize,
+    /// The lights in it whose colours are the theme's.
+    shines: Vec<byard_core::light::Shine>,
     /// The styles that say what only one element is.
     own_styles: HashSet<&'a Symbol>,
     passive_tmp: usize,
@@ -410,6 +413,7 @@ fn lower_with_scopes<'a>(
         rows_stack: Vec::new(),
         site: 0,
         motions: 0,
+        shines: Vec::new(),
         own_styles: area::own_styles(&program.views),
         passive_tmp: 0,
         passive_depth: 0,

@@ -15,11 +15,12 @@ use std::sync::{Arc, Mutex};
 use byard_core::LogicRuntime;
 use byard_core::access::{AccessNode, AccessRole};
 use byard_core::frame::{RenderFrame, Transform};
+use byard_core::light::Light;
 use byard_core::platform::InputEvent;
 use byard_platform::aot::{
-    Align, Area, Column, Effects, Event, Flow, Gradient, GradientKind, Input, Justify, Lettering,
-    Look, MotionCurve, Moving, Runtime, Shadow, StackAlign, Stops, Style, Target, TextAlign, Touch,
-    Update, View, Window,
+    Align, Area, Column, Effects, Event, Flow, Glow, Gradient, GradientKind, Input, Justify,
+    Lettering, Look, MotionCurve, Moving, Runtime, Shadow, StackAlign, Stops, Style, Target,
+    TextAlign, Touch, Update, View, Window,
 };
 
 /// The text a word is the bytes of.
@@ -224,6 +225,21 @@ impl Words<'_> {
             outline: self.color(),
             outline_width: self.read(),
             outline_offset: self.read(),
+        });
+    }
+
+    /// What the light of the element of the next line is.
+    fn light(&mut self, column: &mut Column<'_>) {
+        column.light(Glow {
+            color: self.color(),
+            halo: self.color(),
+            rest: self.read(),
+            clear: self.read(),
+            at: self.maybe().map(|x| [x, self.read()]),
+            reach: [self.read(), self.read()],
+            hand: self.maybe().zip(self.maybe()),
+            aurora: self.maybe().zip(self.maybe()),
+            first: self.read(),
         });
     }
 
@@ -498,6 +514,7 @@ impl View for Remote {
             match words.word() {
                 "area" => words.area(column),
                 "effects" => words.effects(column),
+                "light" => words.light(column),
                 "path" => words.path(column),
                 "shadows" => words.shadows(column),
                 "grid" => {
@@ -568,6 +585,9 @@ impl View for Remote {
             ink: words.four(),
             accent: words.four(),
             on_accent: words.color(),
+            dark: words.read(),
+            light: std::array::from_fn(|_| words.four()),
+            aurora: std::array::from_fn(|_| words.four()),
         }
     }
 
@@ -677,7 +697,9 @@ impl Host {
         let mut frame = RenderFrame::new();
         frame.set_access_wanted(true);
         self.runtime.evaluate_tick(&mut frame, events, &[]);
-        described(&frame)
+        let mut shown = described(&frame);
+        shown.push(asks(self.runtime.wants_another_frame()));
+        shown
     }
 
     /// What it did since this was last asked, and what it says of itself.
@@ -692,6 +714,36 @@ fn round<const N: usize>(values: [f32; N], places: i32) -> [f32; N] {
     let unit = 10f32.powi(places);
     // Adding nothing makes a negative zero a plain one.
     values.map(|v| (v * unit).round() / unit + 0.0)
+}
+
+/// What a light is made of, positions to a hundredth of a pixel.
+fn lit(light: &Light) -> String {
+    let color = |v| round(v, 4);
+    format!(
+        " light={:?} dark={} {:?} {:?} {:?} edge={:?} rest={:?} at={:?} hand={:?} run={:?} colours={:?}",
+        light.look,
+        light.dark,
+        color(light.color),
+        color(light.halo),
+        color(light.hot),
+        light.edge,
+        round([light.rest], 3),
+        round(
+            [light.at[0], light.at[1], light.reach[0], light.reach[1]],
+            2
+        ),
+        round([light.hand[0], light.hand[1], light.heat, light.ring], 2),
+        round(
+            [light.press[0], light.press[1], light.run, light.press_alpha],
+            2
+        ),
+        light.hand_colors.map(color),
+    )
+}
+
+/// Whether what draws is to draw again though nothing happens.
+pub(super) fn asks(again: bool) -> String {
+    format!("asks for another frame: {again}")
 }
 
 /// What a frame shows, back to front, a line for each piece. Places are told
@@ -763,6 +815,10 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
                 ramp.stops
             );
         }
+        line.extend(
+            edge.light
+                .map(|light| lit(&frame.lights()[light.index as usize])),
+        );
         pieces.push((depth, line));
     }
     let texts = frame.texts().iter().zip(frame.text_depths());

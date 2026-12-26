@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 13;
+pub(super) const SCHEMA: u32 = 14;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -945,6 +945,8 @@ pub enum Node<'a> {
     Area(&'a Area<'a>),
     /// What the element that comes next draws besides its box, and where.
     Effects(&'a Effects),
+    /// The light of the element that comes next.
+    Light(&'a Glow),
     /// The shadows the element that comes next casts, the first over the rest.
     Shadows {
         /// All of them.
@@ -1100,6 +1102,7 @@ pub type Str = std::borrow::Cow<'static, str>;
     out.push_str(super::window::WINDOW);
     out.push_str(super::area::AREA);
     out.push_str(super::effects::EFFECTS);
+    out.push_str(super::light::GLOW);
     out.push_str(
         "/// What a host paints with where the program names no colour, in linear RGBA.
 #[allow(dead_code)]
@@ -1113,6 +1116,12 @@ pub struct Look {
     pub accent: [f32; 4],
     /// What is drawn on the accent, when the theme says so.
     pub on_accent: Option<[f32; 4]>,
+    /// Whether they are on a dark ground.
+    pub dark: bool,
+    /// What the light of a hand is made of.
+    pub light: [[f32; 4]; 5],
+    /// What an aurora is made of.
+    pub aurora: [[f32; 4]; 5],
 }
 ",
     );
@@ -1956,6 +1965,9 @@ const WINDOW: &str = r"
                 };
                 column.effects(effects);
             }
+            Node::Light(&Glow { color, halo, rest, clear, at, reach, hand, aurora, first }) => {
+                column.light(host::Glow { color, halo, rest, clear, at, reach, hand, aurora, first });
+            }
             Node::Canvas {props}=>column.canvas(&style(props)),
             Node::Drawing {primitive,dash,dash_offset,halo,commands, gradient,outline, fill, stroke, width, cap, join, even_odd, opacity} => {
                 use host::PathCommand as P;
@@ -2039,8 +2051,8 @@ const WINDOW: &str = r"
         table
     }
     fn look(&self) -> byard_platform::aot::Look {
-        let Look { ground, ink, accent, on_accent } = View::look(self);
-        byard_platform::aot::Look { ground, ink, accent, on_accent }
+        let Look { ground, ink, accent, on_accent, dark, light, aurora } = View::look(self);
+        byard_platform::aot::Look { ground, ink, accent, on_accent, dark, light, aurora }
     }
 
     fn animates(&self) -> bool {

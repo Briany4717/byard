@@ -1,0 +1,56 @@
+//# hover: 30 80
+//# wait: 100
+//# hover: 30 60
+//# wait: 300
+//# hold: 60 40
+//# wait: 200
+//# release: 60 40
+//# wait: 900
+//# hover: 390 290
+//# wait: 120
+//# wait: 400
+//# key: Tab
+//# key: Enter
+//# wait: 200
+//# tap: Work
+//# wait: 400
+//# tap: Work
+//# wait: 300
+//# wait: 4000
+//# window: dark=1
+//# hover: 30 60
+//# wait: 300
+//# window: calm=1
+//# tap: Work
+//# hold: 60 40
+//# wait: 200
+//# release: 60 40
+// The light of an edge at rest, under a hand, and while something works.
+View Main() {
+    var taps = 0
+    var busy = false
+    var near = 0.25
+    let glow = style {
+        light: (0x2E9BFF).alpha(busy ? 1.0 : 0.0) with anim.easeOut(200),
+        light_halo: 0x0050FF,
+        hand_light: true,
+        on hover { light_halo: 0xFF0F4B }
+    }
+    Column #[gap: 24, p: 24] {
+        Box #[bg: 0x191E26, width: 120, height: 48, radius: 14, hand_light: taps < 4, a11y_role: button,
+            a11y_label: "Edge", tap => taps++] {}
+        Row #[gap: 12] {
+            for name in ["One", "Two", "Three"] key name {
+                Box #[..glow, width: 60, height: 32, radius: (4, 16, 4, 16), smooth: 0.6] { Text(name) #[size: 12] }
+            }
+        }
+        Button("Work") #[light: 0x1BE67E, light_look: busy ? clear : lit, light_rest: 0.4,
+            aurora: busy, aurora_light: 3, hand_light: true] => busy = !busy
+        Box #[width: 200, height: 40, light: 0xFFC02E, light_at: (busy ? 0.9 : near, 0.5) with anim.easeInOut(300),
+            light_reach: (60, 40), rotate: 8deg, opacity: 0.8] {}
+        TextField #[bind: near_text, light: 0xA45CFF, hand_light: true, bg: 0x202020, radius: 8]
+        Toggle #[bind: busy, hand_light: true, light: busy ? 0x2E9BFF : 0x808080]
+        Text("{taps}") #[size: 12]
+    }
+    var near_text = "hello"
+}

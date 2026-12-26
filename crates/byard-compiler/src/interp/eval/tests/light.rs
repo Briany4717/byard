@@ -111,7 +111,7 @@ fn an_edge_answers_the_pointer_near_it_and_lets_go() {
     let _ = at(&mut interp, &tree, 410);
     let _ = at(&mut interp, &tree, 800);
     assert_eq!(at(&mut interp, &tree, 810).lights(), []);
-    assert!(interp.hand_lights.is_empty(), "and it is forgotten");
+    assert!(interp.glows.is_empty(), "and it is forgotten");
 }
 
 #[test]

@@ -30,9 +30,10 @@ pub use area::{Area, Event, Target, Touch};
 pub use byard_core::frame::{
     FontFace, FontTable, Gradient, GradientKind, MotionCurve, Shadow, Stops,
 };
+pub use byard_core::light::Glow;
 pub use effects::{Effects, Moving};
 pub use look::Look;
-use paint::Painter;
+use paint::{Painter, Reach};
 pub use scene::Column;
 use scene::Scene;
 pub use style::{Align, Flow, GridItemPlacement, Justify, Lettering, StackAlign, Style, TextAlign};
@@ -208,6 +209,8 @@ pub struct Runtime<V> {
     press: Option<Press>,
     /// What a key that is held is pressing.
     held: Option<Target>,
+    /// Where the pointer was last seen.
+    pointer: Option<(f32, f32)>,
     last_tap: LastTap,
     hovered: Option<Target>,
     /// What the view was last told of these.
@@ -256,6 +259,7 @@ impl<V: View> Runtime<V> {
             composition: None,
             press: None,
             held: None,
+            pointer: None,
             last_tap: None,
             hovered: None,
             touch: Touch::default(),
@@ -341,7 +345,8 @@ impl<V: View> Runtime<V> {
 
     /// Whether something is on its way to where it goes.
     fn moves(&self) -> bool {
-        self.view.animates() || self.scene.motions.active()
+        let glows = &self.scene.glows;
+        self.view.animates() || self.scene.motions.active() || glows.travels() || glows.is_endless()
     }
 
     /// Visits the view again and places it, and with a frame paints it too.
@@ -352,11 +357,21 @@ impl<V: View> Runtime<V> {
             .pressed_slider(self.dragging_slider.map(|(_, id)| id));
         let view = &self.view;
         let calm = self.window.reduced_motion;
+        let reach = Reach {
+            pointer: self.pointer,
+            press: self
+                .press
+                .as_ref()
+                .and_then(|press| Some((press.pos, press.on?))),
+            touch: self.touch_now(),
+        };
         self.scene.motions.begin(self.now_ms, calm);
         self.scene.update(self.size, |column| view.draw(column));
         // Read once the view has drawn, which is what moves its colours on.
         let look = view.look();
         if let Some(frame) = frame.as_deref_mut() {
+            let now = u32::try_from(self.now_ms).unwrap_or(u32::MAX);
+            self.scene.glows.begin(self.seq, Some(now), calm);
             let [r, g, b, _] = look.ground;
             if !self.scene.tree.fonts.faces().is_empty() {
                 frame.set_fonts(std::sync::Arc::clone(&self.scene.tree.fonts));
@@ -366,6 +381,8 @@ impl<V: View> Runtime<V> {
         Painter {
             tree: &self.scene.tree,
             meshes: &mut self.scene.meshes,
+            glows: &mut self.scene.glows,
+            reach,
             measurer: &mut self.scene.measurer,
             look,
             frame,
@@ -595,6 +612,10 @@ impl<V: View> Runtime<V> {
 
     #[allow(clippy::too_many_lines)]
     fn input_event(&mut self, event: &InputEvent) {
+        if event.kind.is_positional() {
+            self.pointer = Some(event.pos);
+            self.dirty |= self.scene.glows.stirs(event.pos);
+        }
         if let Some(InputPayload::Bool(is)) = event.payload {
             let mut window = self.window;
             let said = match event.kind {

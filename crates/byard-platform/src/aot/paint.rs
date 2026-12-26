@@ -12,9 +12,10 @@ use byard_core::frame::{
     BoxInstance, DecoratedBox, Gradient, LayerMark, Rect, RenderFrame, TextAlign, TextLine,
     Transform,
 };
+use byard_core::light::{Glows, Hand, Scheme, Shine};
 use byard_core::text::{TextMeasurer, TypeSpacing};
 
-use super::area::{Event, Kept, Target};
+use super::area::{Event, Kept, Target, Touch};
 use super::scene::{Item, Kind, Tree};
 use super::style::{Flow, Lettering, Style};
 use super::touch::{Group, Item as Used, Use};
@@ -35,10 +36,35 @@ struct Under {
     through: bool,
 }
 
+/// Where the hand of a person is.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Reach {
+    /// Where the pointer was last seen.
+    pub pointer: Option<(f32, f32)>,
+    /// Where it was pressed, and on what, while it is held.
+    pub press: Option<((f32, f32), Target)>,
+    pub touch: Touch,
+}
+
+impl Reach {
+    /// What it does to an element.
+    fn on(&self, target: Option<Target>) -> Hand {
+        let is = |on: Option<Target>| target.is_some() && on == target;
+        Hand {
+            pointer: self.pointer,
+            held: is(self.touch.pressed),
+            from: self.press.filter(|&(_, on)| is(Some(on))).map(|(at, _)| at),
+            focus: self.touch.focus_visible && is(self.touch.focused),
+        }
+    }
+}
+
 /// Paints a placed scene and records what the runtime hit-tests.
 pub(super) struct Painter<'a> {
     pub tree: &'a Tree,
     pub meshes: &'a mut super::canvas::Meshes,
+    pub glows: &'a mut Glows,
+    pub reach: Reach,
     pub measurer: &'a mut Option<TextMeasurer>,
     pub look: Look,
     /// Nothing is drawn without one: only what can be used is kept.
@@ -250,8 +276,8 @@ impl Painter<'_> {
         });
         self.untell(scope);
         let accent = self.accent(&self.tree.items[at].style);
+        self.veil(at, spot);
         if let Some(frame) = self.frame.as_deref_mut() {
-            veil(frame, spot, &self.tree.items[at], self.tree);
             controls::toggle(frame, spot, checked, accent);
         }
     }
@@ -283,10 +309,10 @@ impl Painter<'_> {
         });
         self.untell(scope);
         let accent = self.accent(&self.tree.items[at].style);
+        self.veil(at, spot);
         if let Some(frame) = self.frame.as_deref_mut() {
             #[allow(clippy::cast_possible_truncation)]
             let along = controls::along(value as f32, min as f32, max as f32);
-            veil(frame, spot, &self.tree.items[at], self.tree);
             controls::slider(frame, spot, along, accent);
         }
     }
@@ -315,8 +341,8 @@ impl Painter<'_> {
         if grouped {
             spot.opacity = 1.0;
         }
+        self.surface(at, &spot);
         if let Some(frame) = self.frame.as_deref_mut() {
-            surface(frame, &spot, item, tree);
             if let Some(index) = item.extra {
                 let paths = &tree.extras[index].paths;
                 let start = frame.cursor();
@@ -394,6 +420,63 @@ impl Painter<'_> {
         };
         let frame = self.frame.as_deref_mut();
         frame.is_some_and(|frame| frame.begin_group_rotated(opacity, turn, pivot))
+    }
+
+    /// The box of an item, and what goes over it and under what is in it.
+    fn surface(&mut self, at: usize, spot: &Spot) {
+        if let Some(frame) = self.frame.as_deref_mut() {
+            surface(frame, spot, &self.tree.items[at], self.tree);
+        }
+        self.veil(at, spot);
+    }
+
+    /// What goes over the box of an item and under what is in it.
+    fn veil(&mut self, at: usize, spot: &Spot) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let Some(extra) = item.extra.map(|extra| &tree.extras[extra]) else {
+            return;
+        };
+        let Some(frame) = self.frame.as_deref_mut() else {
+            return;
+        };
+        let shape = shape(spot, &item.style);
+        extra.effects.draw(frame, shape, spot.opacity);
+        let Some(glow) = &extra.glow else {
+            return;
+        };
+        let area = item.area.map(|area| &tree.areas[area]);
+        let (target, enabled) = match item.kind {
+            Kind::TextField { control, enabled }
+            | Kind::Toggle {
+                control, enabled, ..
+            }
+            | Kind::Checkbox {
+                control, enabled, ..
+            }
+            | Kind::Slider {
+                control, enabled, ..
+            } => (Some(Target::Control(control)), enabled),
+            _ => (
+                area.and_then(|area| area.id).map(Target::Action),
+                area.is_none_or(|area| area.enabled),
+            ),
+        };
+        let hand = if enabled {
+            self.reach.on(target)
+        } else {
+            Hand::default()
+        };
+        let look = &self.look;
+        let scheme = Scheme {
+            dark: look.dark,
+            colors: |shine| match shine {
+                Shine::Hand => look.light,
+                Shine::Aurora => look.aurora,
+            },
+        };
+        self.glows
+            .paint(glow, shape, spot.opacity, &hand, &scheme, frame);
     }
 
     fn cursor(&self) -> LayerMark {
@@ -662,8 +745,8 @@ impl Painter<'_> {
         let ours = self.look.on_accent.filter(|_| style.bg.is_none());
         let ink = style.text.color.or(ours);
         let accent = self.accent(style);
+        self.veil(at, spot);
         if let Some(frame) = self.frame.as_deref_mut() {
-            veil(frame, spot, item, self.tree);
             controls::checkbox(frame, spot, mark, accent, border, ink);
         }
     }
@@ -791,6 +874,7 @@ impl Painter<'_> {
         if let Some(elem) = key.filter(|_| !focused && !self.edit.is_empty()) {
             self.edit.touch(elem, self.seq);
         }
+        self.surface(at, spot);
         let Some(frame) = self.frame.as_deref_mut() else {
             // Its selection stays while it is on screen, drawn or not.
             if let Some(elem) = key.filter(|_| focused) {
@@ -798,7 +882,6 @@ impl Painter<'_> {
             }
             return;
         };
-        surface(frame, spot, item, tree);
         if focused && style.indicator {
             controls::indicator(frame, spot, self.look.accent);
         }
@@ -873,14 +956,6 @@ fn shape(spot: &Spot, style: &Style) -> BoxInstance {
     }
 }
 
-/// What goes over the box of an item and under what is in it.
-fn veil(frame: &mut RenderFrame, spot: &Spot, item: &Item, tree: &Tree) {
-    if let Some(extra) = item.extra {
-        let effects = &tree.extras[extra].effects;
-        effects.draw(frame, shape(spot, &item.style), spot.opacity);
-    }
-}
-
 /// The shadows, the fill and the border of a box, and what goes over them.
 fn surface(frame: &mut RenderFrame, spot: &Spot, item: &Item, tree: &Tree) {
     let style = &item.style;
@@ -898,7 +973,6 @@ fn surface(frame: &mut RenderFrame, spot: &Spot, item: &Item, tree: &Tree) {
         }
         fill(frame, base, gradient, spot.opacity, style);
     }
-    veil(frame, spot, item, tree);
 }
 
 fn fill(

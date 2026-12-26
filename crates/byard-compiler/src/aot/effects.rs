@@ -323,7 +323,7 @@ impl<'a> Lower<'a> {
     }
 
     /// A number no other motion in the view has.
-    fn motion_id(&mut self) -> String {
+    pub(super) fn motion_id(&mut self) -> String {
         let id = self.motions;
         self.motions += 1;
         let cur = self.cur_scope;
@@ -675,6 +675,9 @@ impl<'a> Lower<'a> {
                     },
                     other => other,
                 };
+                if matches!(value, Expr::IntLit(..) | Expr::FloatLit(..)) {
+                    return Err((value.span(), "expected an angle, such as 90deg"));
+                }
                 put(name, self.one(value, mover, env)?);
             }
             ("origin", None) => {

@@ -116,7 +116,7 @@ impl<T: Say> Say for Option<T> {
     }
 }
 
-impl<const N: usize> Say for [f32; N] {
+impl<T: Say, const N: usize> Say for [T; N] {
     fn say(&self, out: &mut String) {
         self.iter().for_each(|side| side.say(out));
     }
@@ -234,12 +234,13 @@ macro_rules! mounted {
                 said
             }
             fn look(&self) -> $crate::host::Said {
-                let $crate::$module::Look { ground, ink, accent, on_accent } = Self::look(self);
-                $crate::host::Said::default().say(ground).say(ink).say(accent).say(on_accent)
+                let $crate::$module::Look { ground, ink, accent, on_accent, dark, light, aurora } = Self::look(self);
+                let said = $crate::host::Said::default().say(ground).say(ink).say(accent).say(on_accent);
+                said.say(dark).say(light).say(aurora)
             }
 
             fn draw(&self, screen: &mut $crate::host::Screen) {
-                use $crate::$module::{Area, Curve, Effects, Event, Moving, Node, Props, Ramp};
+                use $crate::$module::{Area, Curve, Effects, Event, Glow, Moving, Node, Props, Ramp};
                 use $crate::host::Said;
                 // Taken apart with no `..`, so a property cannot be left out.
                 fn all(props: &Props) -> Said {
@@ -343,6 +344,16 @@ macro_rules! mounted {
                         let said = ramp(said.say(*overlay), veil.as_ref());
                         let said = said.say(*outline).say(*outline_width).say(*outline_offset);
                         screen.sent("effects", &said);
+                    }
+                    Node::Light(glow) => {
+                        let &Glow {
+                            color, halo, rest, clear, at, reach, hand, aurora, first,
+                        } = glow;
+                        let mut said = none().say(color).say(halo).say(rest).say(clear).say(at).say(reach);
+                        for kept in [hand, aurora] {
+                            said = said.say(kept.map(|(id, _)| id)).say(kept.map(|(_, on)| on));
+                        }
+                        screen.sent("light", &said.say(first));
                     }
                     Node::Area(area) => {
                         let &Area {

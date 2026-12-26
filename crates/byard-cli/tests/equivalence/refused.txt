@@ -10,6 +10,9 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
+NavHost `active` must be a Str expression: `tabs`
+    crates/byard-cli/examples/navigation
+
 `Chart` has no descriptor: run `byard controllers`: `inject`
     examples/sky
 
@@ -39,6 +42,7 @@ expected a control without content arguments, children, action or anchor: `TextF
     docs/guide/src/layout.md#anchored-to-an-element
 
 expected a layout container without content or anchor: `Column`
+    crates/byard-cli/examples/modal_dialog
     docs/guide/src/menus.md#popup-overlays
 
 expected a list of integers, floats, booleans, strings, enums or records: `List`
@@ -51,6 +55,9 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ContextMenu`
     docs/guide/src/menus.md#a-context-menu
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Glow`
+    examples/sparkline_view
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Image`
     docs/guide/src/accessibility.md#hiding-decoration
@@ -77,6 +84,9 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ScrollView`
     docs/guide/src/layout.md#scrollview
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `VectorIcon`
+    crates/byard-cli/examples/dev_loop
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
     docs/guide/src/foreign-content.md#a-platform-view
@@ -105,6 +115,10 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/events-and-actions.md#shortcuts
     docs/guide/src/events-and-actions.md#shortcuts-2
     docs/guide/src/events-and-actions.md#shortcuts-3
+
+expected a numeric property: `wide`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/my_example
 
 expected a role that native views have: `a11y_role`
     docs/guide/src/accessibility.md#grids-and-spin-buttons
@@ -322,6 +336,23 @@ unsupported native expression: `brand`
 unsupported native expression: `moment`
     docs/guide/src/expressions.md#numbers-2
 
+unsupported native expression: `on`
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/colour
+    crates/byard-cli/examples/components
+    crates/byard-cli/examples/controls
+    crates/byard-cli/examples/data
+    crates/byard-cli/examples/drawing
+    crates/byard-cli/examples/forms
+    crates/byard-cli/examples/layout
+    crates/byard-cli/examples/motion
+    crates/byard-cli/examples/overlays
+    crates/byard-cli/examples/performance
+    crates/byard-cli/examples/scrolling
+    crates/byard-cli/examples/surfaces
+    crates/byard-cli/examples/text
+    crates/byard-cli/examples/theme
+
 unsupported native expression: `sub`
     docs/guide/src/language-reference.md#shared-functions-2
 
@@ -332,8 +363,8 @@ unsupported native method
     docs/guide/src/expressions.md#text-methods
     docs/guide/src/language-reference.md#text-3 (2026)
 
-unsupported native property: `aurora`
-    docs/guide/src/styling.md#light-while-something-works
+unsupported native property: `a11y_label`
+    examples/controller_demo
 
 unsupported native property: `blur`
     docs/guide/src/styling.md#frosted-glass-and-ripple
@@ -351,39 +382,11 @@ unsupported native property: `fuse`
     docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
     docs/guide/src/styling.md#joined-backgrounds
 
-unsupported native property: `hand_light`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/colour
-    crates/byard-cli/examples/components
-    crates/byard-cli/examples/controls
-    crates/byard-cli/examples/data
-    crates/byard-cli/examples/dev_loop
-    crates/byard-cli/examples/drawing
-    crates/byard-cli/examples/forms
-    crates/byard-cli/examples/layout
-    crates/byard-cli/examples/modal_dialog
-    crates/byard-cli/examples/motion
-    crates/byard-cli/examples/my_example
-    crates/byard-cli/examples/navigation
-    crates/byard-cli/examples/overlays
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/shadows
-    crates/byard-cli/examples/shape_morph
-    crates/byard-cli/examples/surfaces
-    crates/byard-cli/examples/text
-    crates/byard-cli/examples/theme
-    examples/controller_demo
-    examples/sparkline_view
-
 unsupported native property: `invalid`
     docs/guide/src/controls.md#disabled-focused-invalid
 
-unsupported native property: `light`
-    docs/guide/src/styling.md#an-edge-of-light
-
 unsupported native property: `morph`
+    crates/byard-cli/examples/shape_morph
     docs/guide/src/drawing.md#shapes-that-change-into-each-other
 
 unsupported native property: `ripple`

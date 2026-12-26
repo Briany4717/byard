@@ -238,6 +238,7 @@ struct Drawing {
     effects: Vec<(&'static str, String)>,
     /// The statements that send its shadows.
     shadows: String,
+    lit: super::light::Lit,
 }
 
 /// The element a property list belongs to.
@@ -861,6 +862,7 @@ impl<'a> Lower<'a> {
         literal.push_str("..Props::DEFAULT }");
         let mut before = drawing.shadows;
         before.push_str(&effects::sent(drawing.effects));
+        before.push_str(&drawing.lit.sent());
         Ok(Drawn {
             before,
             props: literal,
@@ -885,6 +887,11 @@ impl<'a> Lower<'a> {
             let name = attr.name.as_str();
             if role != Role::Spacer
                 && self.drawn_field(attr, &course, env, &mut drawing.effects, cond)?
+            {
+                continue;
+            }
+            if !matches!(role, Role::Spacer | Role::Text)
+                && self.lit_field(attr, &course, env, &mut drawing.lit, cond)?
             {
                 continue;
             }

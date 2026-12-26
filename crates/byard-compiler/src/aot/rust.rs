@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 11;
+pub(super) const SCHEMA: u32 = 12;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -867,9 +867,75 @@ impl Props<'_> {
         indicator: true,
     };
 }
+/// Shape coordinates in local logical pixels.
+#[allow(dead_code)]
+#[derive(Clone,Copy)]
+pub enum Primitive {
+    /// Center, radius, start and sweep in degrees.
+    Arc([f32;5]),
+    /// Endpoints.
+    Line([f32;4]),
+    /// Position, size, radius and smoothing.
+    Rect([f32;6]),
+    /// Center, radius, corner, inner ratio, rotation, sides and notch.
+    Ngon([f32;8]),
+    /// Endpoints with their control points between them.
+    Bezier([f32;8]),
+}
+/// A segment in local logical pixels.
+#[allow(dead_code)]
+#[derive(Clone,Copy)]
+pub enum Segment {
+    /// Begin a subpath.
+    Move([f32;2]),
+    /// Straight line to a point.
+    Line([f32;2]),
+    /// Control point and end.
+    Quad([f32;2],[f32;2]),
+    /// Two control points and end.
+    Cubic([f32;2],[f32;2],[f32;2]),
+    /// Close the subpath.
+    Close,
+}
 /// One event of the compiled view tree, in source order.
 #[allow(dead_code)]
 pub enum Node<'a> {
+    /// A fixed-size drawing surface.
+    Canvas {
+        /// Size and appearance.
+        props: &'a Props<'a>
+    },
+    /// Geometry and paint attached to the next canvas.
+    Drawing {
+        /// Built-in geometry, absent for paths.
+        primitive:Option<Primitive>,
+        /// Dash and gap.
+        dash:[f32;2],
+        /// Offset into the dash pattern.
+        dash_offset:f32,
+        /// Glow radius.
+        halo:f32,
+        /// Fill gradient.
+        gradient: Option<&'a Ramp>,
+        /// Stroke gradient.
+        outline:Option<&'a Ramp>,
+        /// Local path segments.
+        commands: &'a [Segment],
+        /// Linear fill color.
+        fill:[f32;4],
+        /// Linear outline color.
+        stroke:[f32;4],
+        /// Stroke width.
+        width:f32,
+        /// Line cap.
+        cap:u8,
+        /// Line join.
+        join:u8,
+        /// Even-odd fill rule.
+        even_odd:bool,
+        /// Alpha multiplier.
+        opacity:f32,
+    },
     /// What the element that comes next is besides what it draws.
     Area(&'a Area<'a>),
     /// What the element that comes next draws besides its box, and where.
@@ -1867,6 +1933,21 @@ const WINDOW: &str = r"
                     outline_offset: effects.outline_offset,
                 };
                 column.effects(effects);
+            }
+            Node::Canvas {props}=>column.canvas(&style(props)),
+            Node::Drawing {primitive,dash,dash_offset,halo,commands, gradient,outline, fill, stroke, width, cap, join, even_odd, opacity} => {
+                use host::PathCommand as P;
+                let gradient=gradient.map(|r|ramp(column,r,0.0));
+                let outline=outline.map(|r|ramp(column,r,0.0));
+                let primitive=primitive.map(|p| match p {
+                    Primitive::Arc(c)=>host::Primitive::Arc(c), Primitive::Line(c)=>host::Primitive::Line(c),
+                    Primitive::Rect(c)=>host::Primitive::Rect(c), Primitive::Ngon(c)=>host::Primitive::Ngon(c),
+                    Primitive::Bezier(c)=>host::Primitive::Bezier(c),
+                });
+                column.drawing(host::CanvasPaint { primitive,dash,dash_offset,halo,gradient,outline,fill,stroke,width,cap,join,even_odd,opacity },commands.iter().map(|&c| match c {
+                    Segment::Move(p)=>P::Move(p),Segment::Line(p)=>P::Line(p),Segment::Quad(a,p)=>P::Quad(a,p),
+                    Segment::Cubic(a,b,p)=>P::Cubic(a,b,p),Segment::Close=>P::Close,
+                }));
             }
             Node::Shadows { cast, moves } => {
                 let moves = moves.map(|(id, how)| (id, curve(how)));

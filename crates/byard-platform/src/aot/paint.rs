@@ -37,6 +37,7 @@ struct Under {
 /// Paints a placed scene and records what the runtime hit-tests.
 pub(super) struct Painter<'a> {
     pub tree: &'a Tree,
+    pub meshes: &'a mut super::canvas::Meshes,
     pub measurer: &'a mut Option<TextMeasurer>,
     pub look: Look,
     /// Nothing is drawn without one: only what can be used is kept.
@@ -171,7 +172,7 @@ impl Painter<'_> {
         };
         match item.kind {
             Kind::Spacer => {}
-            Kind::Container => {
+            Kind::Container | Kind::Canvas => {
                 let used = self.element(at, &spot, under);
                 let base = used
                     .is_some_and(|used| used.taps)
@@ -314,6 +315,26 @@ impl Painter<'_> {
         }
         if let Some(frame) = self.frame.as_deref_mut() {
             surface(frame, &spot, item, tree);
+            if let Some(index) = item.extra {
+                let paths = &tree.extras[index].paths;
+                let start = frame.cursor();
+                for i in paths.start..paths.end {
+                    let before = frame.cursor();
+                    let (range, paint) = &tree.paths[i];
+                    let placement = (spot.transform, [spot.rect[0], spot.rect[1]]);
+                    self.meshes.draw(
+                        i,
+                        &tree.commands[range.start..range.end],
+                        *paint,
+                        placement,
+                        spot.opacity,
+                        frame,
+                    );
+                    if before != start {
+                        frame.layer_if_over(start, before);
+                    }
+                }
+            }
             if let Some(corners) = item.style.cut {
                 let [x, y, w, h] = spot.rect;
                 // Where its content is stored, which is upright.

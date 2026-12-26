@@ -23,6 +23,7 @@ use super::style::{Flow, Style, spacing};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
     Container,
+    Canvas,
     Spacer,
     Text,
     Button {
@@ -82,6 +83,7 @@ pub(super) struct Extra {
     pub effects: Effects,
     /// Its shadows among the tree's, the first over the rest.
     pub shadows: Range<usize>,
+    pub paths: Range<usize>,
 }
 
 /// The elements of one visit, each container before what is in it.
@@ -93,6 +95,8 @@ pub(super) struct Tree {
     pub handlers: Vec<(Event, usize)>,
     pub extras: Vec<Extra>,
     pub shadows: Vec<Shadow>,
+    pub paths: Vec<(Range<usize>, super::CanvasPaint)>,
+    pub commands: Vec<super::PathCommand>,
     words: String,
 }
 
@@ -103,6 +107,8 @@ impl Tree {
         self.handlers.clear();
         self.extras.clear();
         self.shadows.clear();
+        self.paths.clear();
+        self.commands.clear();
         self.words.clear();
     }
 
@@ -213,6 +219,25 @@ impl Column<'_> {
         self.open.push(id);
     }
 
+    /// Draw a path relative to the next canvas's top left.
+    pub fn drawing(
+        &mut self,
+        paint: super::CanvasPaint,
+        commands: impl IntoIterator<Item = super::PathCommand>,
+    ) {
+        let start = self.tree.commands.len();
+        self.tree.commands.extend(commands);
+        let i = self.tree.paths.len();
+        self.tree
+            .paths
+            .push((start..self.tree.commands.len(), paint));
+        let paths = &mut self.extra().paths;
+        if paths.start == paths.end {
+            paths.start = i;
+        }
+        paths.end = i + 1;
+    }
+
     /// Start a grid. Store templates in the same frame buffer as text.
     pub fn open_grid(&mut self, style: &Style, columns: &str, rows: &str) {
         let cols = self.tree.say(format_args!("{columns}"));
@@ -230,6 +255,11 @@ impl Column<'_> {
         if let Some(id) = self.open.pop() {
             self.tree.items[id].end = self.tree.items.len();
         }
+    }
+
+    /// Place the paths supplied since the previous element in a drawing surface.
+    pub fn canvas(&mut self, style: &Style) {
+        self.control(style, Kind::Canvas);
     }
 
     /// Add a flexible gap.
@@ -352,6 +382,7 @@ impl Column<'_> {
 #[derive(Default)]
 pub(super) struct Scene {
     pub tree: Tree,
+    pub meshes: super::canvas::Meshes,
     pub measurer: Option<TextMeasurer>,
     pub motions: Motions,
     atlas: LayoutAtlas,
@@ -369,6 +400,7 @@ impl Scene {
     /// Visits the view with `draw` and places what it drew in a window of
     /// `size`.
     pub fn update(&mut self, size: (f32, f32), draw: impl FnOnce(&mut Column<'_>)) {
+        self.meshes.trim(self.tree.paths.len());
         self.tree.clear();
         self.open.clear();
         let mut column = Column {
@@ -540,6 +572,7 @@ fn leaf(
     let sized = |w: f32, h: f32| LeafSize::new(style.width.unwrap_or(w), style.height.unwrap_or(h));
     let spans = style.width.is_none() && style.align_self == Some(Align::Stretch);
     match item.kind {
+        Kind::Canvas => atlas.add_leaf(sized(0.0, 0.0)),
         Kind::Spacer => atlas.add_flex_leaf(style.grow, style.basis.unwrap_or(0.0)),
         Kind::Toggle { .. } => atlas.add_leaf(sized(50.0, 30.0)),
         Kind::Checkbox { .. } => atlas.add_leaf(sized(18.0, 18.0)),

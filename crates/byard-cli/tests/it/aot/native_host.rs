@@ -287,6 +287,33 @@ macro_rules! mounted {
                             screen.go(how, std::slice::from_mut(color));
                         }
                     },
+                    Node::Canvas {props:p}=>{
+                        screen.sent("canvas",&all(p));
+                        screen.leaf(format_args!("Canvas w={:?} h={:?}",p.width.unwrap_or_default(),p.height.unwrap_or_default()));
+                    }
+                    Node::Drawing {primitive,dash,dash_offset,halo,commands,gradient,outline,fill,stroke,width,opacity,cap,join,even_odd}=>{
+                        use $crate::$module::Segment as S;
+                        use $crate::$module::Primitive as P;
+                        let shape=match primitive {
+                            Some(P::Arc(c))=>none().word(Some("arc")).say(c),
+                            Some(P::Line(c))=>none().word(Some("line")).say(c),
+                            Some(P::Rect(c))=>none().word(Some("rect")).say(c),
+                            Some(P::Ngon(c))=>none().word(Some("ngon")).say(c),
+                            Some(P::Bezier(c))=>none().word(Some("bezier")).say(c),
+                            None=>none().word(Some("path")),
+                        };
+                        let mut said=ramp(ramp(shape.say(dash).say(dash_offset).say(halo),gradient),outline).say(fill).say(stroke).say(width).say(opacity).say(usize::from(cap)).say(usize::from(join)).say(even_odd);
+                        for &cmd in commands {
+                            said=match cmd {
+                                S::Move(p)=>said.word(Some("move")).say(p),
+                                S::Line(p)=>said.word(Some("line")).say(p),
+                                S::Quad(a,p)=>said.word(Some("quad")).say(a).say(p),
+                                S::Cubic(a,b,p)=>said.word(Some("cubic")).say(a).say(b).say(p),
+                                S::Close=>said.word(Some("close")),
+                            };
+                        }
+                        screen.sent("path",&said);
+                    }
                     Node::Shadows { cast, moves: how } => {
                         let mut said = moves(none(), how);
                         for shadow in cast {

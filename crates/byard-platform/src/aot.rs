@@ -14,6 +14,9 @@ use byard_core::{
     WindowSize,
 };
 mod area;
+mod canvas;
+pub use byard_core::canvas::{PathCommand, Primitive};
+pub use canvas::CanvasPaint;
 mod controllers;
 mod effects;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
@@ -351,6 +354,7 @@ impl<V: View> Runtime<V> {
         }
         Painter {
             tree: &self.scene.tree,
+            meshes: &mut self.scene.meshes,
             measurer: &mut self.scene.measurer,
             look,
             frame,

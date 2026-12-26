@@ -429,7 +429,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Two numbers, one for each axis: one for both, both, or the ones named.
-    fn pair(
+    pub(super) fn pair(
         &mut self,
         expr: &'a Expr,
         default: &str,
@@ -601,7 +601,7 @@ impl<'a> Lower<'a> {
     }
 
     /// The colours of a whole gradient, or of each side of a `?:`.
-    fn ramps(
+    pub(super) fn ramps(
         &mut self,
         expr: &'a Expr,
         mover: Option<&Mover>,

@@ -27,6 +27,7 @@
 pub mod access;
 pub mod atlas;
 pub mod bridge;
+pub mod canvas;
 pub mod cap;
 pub mod clipboard;
 pub mod color;

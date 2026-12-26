@@ -224,6 +224,48 @@ impl Words<'_> {
         });
     }
 
+    fn path(&mut self, column: &mut Column<'_>) {
+        use byard_platform::aot::Primitive;
+        use byard_platform::aot::{CanvasPaint, PathCommand as P};
+        let primitive = match self.word() {
+            "arc" => Some(Primitive::Arc(std::array::from_fn(|_| self.read()))),
+            "line" => Some(Primitive::Line(self.four())),
+            "rect" => Some(Primitive::Rect(std::array::from_fn(|_| self.read()))),
+            "ngon" => Some(Primitive::Ngon(std::array::from_fn(|_| self.read()))),
+            "bezier" => Some(Primitive::Bezier(std::array::from_fn(|_| self.read()))),
+            "path" => None,
+            other => panic!("unexpected geometry {other}"),
+        };
+        let paint = CanvasPaint {
+            primitive,
+            dash: [self.read(), self.read()],
+            dash_offset: self.read(),
+            halo: self.read(),
+            gradient: self.ramp(column),
+            outline: self.ramp(column),
+            fill: self.four(),
+            stroke: self.four(),
+            width: self.read(),
+            opacity: self.read(),
+            cap: self.read(),
+            join: self.read(),
+            even_odd: self.read(),
+        };
+        let mut commands = Vec::new();
+        while let Some(word) = self.0.next() {
+            let mut coords = || [self.read(), self.read()];
+            commands.push(match word {
+                "move" => P::Move(coords()),
+                "line" => P::Line(coords()),
+                "quad" => P::Quad(coords(), coords()),
+                "cubic" => P::Cubic(coords(), coords(), coords()),
+                "close" => P::Close,
+                _ => panic!("unexpected command {word}"),
+            });
+        }
+        column.drawing(paint, commands);
+    }
+
     fn shadows(&mut self, column: &mut Column<'_>) {
         let moves = self.moves();
         let mut cast = Vec::new();
@@ -451,6 +493,7 @@ impl View for Remote {
             match words.word() {
                 "area" => words.area(column),
                 "effects" => words.effects(column),
+                "path" => words.path(column),
                 "shadows" => words.shadows(column),
                 "grid" => {
                     let style = words.style();
@@ -458,6 +501,7 @@ impl View for Remote {
                 }
                 "open" => column.open(&words.style()),
                 "close" => column.close(),
+                "canvas" => column.canvas(&words.style()),
                 "spacer" => column.spacer(&words.style()),
                 "text" => {
                     let label = words.text();
@@ -723,6 +767,7 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
         );
         pieces.push((depth, line));
     }
+    drawing_pieces(frame, &mut pieces, clip, turn);
     pieces.extend(groups(frame));
     // The greater the depth, the further back.
     pieces.sort_by(|(a, _), (b, _)| b.total_cmp(a));
@@ -732,6 +777,45 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
         .chain(counted(frame))
         .chain(told(frame))
         .collect()
+}
+
+fn drawing_pieces<T: std::fmt::Debug>(
+    frame: &RenderFrame,
+    pieces: &mut Vec<(f32, String)>,
+    clip: impl Fn(Option<u16>) -> T,
+    turn: impl Fn(Transform) -> [f32; 5],
+) {
+    let color = |v| round(v, 4);
+    for ((shape, &depth), &at) in frame
+        .canvas_shapes()
+        .iter()
+        .zip(frame.canvas_depths())
+        .zip(frame.canvas_clips())
+    {
+        pieces.push((depth, format!("shape {} {:?} stroke={:?} {:?} fill={:?} {:?} halo={} width={} cap={} dash={:?} offset={} opacity={} turn={:?} clip={:?}",shape.kind,round(shape.params,3),color(shape.stroke_color),shape.stroke_gradient,color(shape.fill_color),shape.fill_gradient,shape.halo,shape.stroke_width,shape.cap,shape.dash,shape.dash_offset,shape.opacity,turn(shape.transform),clip(at))));
+    }
+    for ((fill, &depth), &at) in frame
+        .fills()
+        .iter()
+        .zip(frame.fill_depths())
+        .zip(frame.fill_clips())
+    {
+        let mesh = &fill.mesh;
+        pieces.push((
+            depth,
+            format!(
+                "path {:?} {:?} {:?} line={} opacity={} turn={:?} clip={:?} gradient={:?}",
+                mesh.vertices,
+                mesh.indices,
+                color(fill.color),
+                mesh.line,
+                fill.opacity,
+                turn(fill.transform),
+                clip(at),
+                fill.gradient
+            ),
+        ));
+    }
 }
 
 /// What is painted apart and put in its place whole.

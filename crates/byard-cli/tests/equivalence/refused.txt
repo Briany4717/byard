@@ -49,44 +49,6 @@ expected a list of integers, floats, booleans, strings, enums or records: `List`
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
     docs/guide/src/rust-platform-views.md#commands
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Canvas`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/colour
-    crates/byard-cli/examples/components
-    crates/byard-cli/examples/controls
-    crates/byard-cli/examples/data
-    crates/byard-cli/examples/dev_loop
-    crates/byard-cli/examples/drawing
-    crates/byard-cli/examples/forms
-    crates/byard-cli/examples/layout
-    crates/byard-cli/examples/modal_dialog
-    crates/byard-cli/examples/motion
-    crates/byard-cli/examples/my_example
-    crates/byard-cli/examples/navigation
-    crates/byard-cli/examples/overlays
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/shadows
-    crates/byard-cli/examples/shape_morph
-    crates/byard-cli/examples/surfaces
-    crates/byard-cli/examples/text
-    crates/byard-cli/examples/theme
-    docs/guide/src/drawing.md#a-curve-from-data
-    docs/guide/src/drawing.md#charts-from-data
-    docs/guide/src/drawing.md#drawing
-    docs/guide/src/drawing.md#fills-and-fades
-    docs/guide/src/drawing.md#fills-and-fades-2
-    docs/guide/src/drawing.md#fills-and-fades-3
-    docs/guide/src/drawing.md#paths
-    docs/guide/src/drawing.md#shapes-that-change-into-each-other
-    docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
-    docs/guide/src/drawing.md#the-shapes
-    docs/guide/src/drawing.md#the-shapes-2
-    examples/controller_demo
-    examples/inventory (2027)
-    examples/sparkline_view
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ContextMenu`
     docs/guide/src/menus.md#a-context-menu
 
@@ -168,6 +130,9 @@ expected a writable state slot of the same type: `value`
 
 expected an assignment or a supported native action: `for`
     docs/guide/src/language-reference.md#actions-2
+
+expected fixed path commands: `path`
+    docs/guide/src/drawing.md#a-curve-from-data
 
 from edition 2027 text is counted by what a reader sees as one character, which native views do not do
     docs/guide/src/language-reference.md#text-3 (2027)
@@ -275,6 +240,7 @@ style state blocks are not supported on this element in native views: `on`
 
 the project's own fonts are not supported in native views: `t`
     crates/byard-cli/examples/packages/app
+    examples/inventory (2027)
 
 this state of an element is not supported in native views: `on`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
@@ -300,6 +266,10 @@ unknown native binding: `tag`
 
 unsupported helper signature: `total`
     docs/guide/src/language-reference.md#shared-functions-3
+
+unsupported native canvas shape: `text`
+    docs/guide/src/drawing.md#drawing
+    docs/guide/src/drawing.md#the-shapes
 
 unsupported native controller type `Any` in `Json.parse`: `json`
     docs/guide/src/data-and-io.md#json (2027)
@@ -395,13 +365,43 @@ unsupported native property: `drag_out`
     docs/guide/src/events-and-actions.md#drag-and-drop-2
 
 unsupported native property: `fuse`
+    docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
     docs/guide/src/styling.md#joined-backgrounds
+
+unsupported native property: `hand_light`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/colour
+    crates/byard-cli/examples/components
+    crates/byard-cli/examples/controls
+    crates/byard-cli/examples/data
+    crates/byard-cli/examples/dev_loop
+    crates/byard-cli/examples/drawing
+    crates/byard-cli/examples/forms
+    crates/byard-cli/examples/layout
+    crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/motion
+    crates/byard-cli/examples/my_example
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/overlays
+    crates/byard-cli/examples/performance
+    crates/byard-cli/examples/scrolling
+    crates/byard-cli/examples/shadows
+    crates/byard-cli/examples/shape_morph
+    crates/byard-cli/examples/surfaces
+    crates/byard-cli/examples/text
+    crates/byard-cli/examples/theme
+    examples/controller_demo
+    examples/sparkline_view
 
 unsupported native property: `invalid`
     docs/guide/src/controls.md#disabled-focused-invalid
 
 unsupported native property: `light`
     docs/guide/src/styling.md#an-edge-of-light
+
+unsupported native property: `morph`
+    docs/guide/src/drawing.md#shapes-that-change-into-each-other
 
 unsupported native property: `ripple`
     docs/guide/src/styling.md#frosted-glass-and-ripple-2

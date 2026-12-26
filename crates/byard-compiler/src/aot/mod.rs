@@ -4,6 +4,7 @@
 mod action;
 mod area;
 mod callback;
+mod canvas;
 mod change;
 mod color;
 mod controller;
@@ -1931,7 +1932,7 @@ impl<'a> Lower<'a> {
             Member::Element(el)
                 if matches!(
                     el.name.as_str(),
-                    "Row" | "Column" | "Box" | "ZStack" | "Clip" | "Grid"
+                    "Row" | "Column" | "Box" | "ZStack" | "Clip" | "Grid" | "Canvas"
                 ) =>
             {
                 self.container(el, env)?;
@@ -2524,9 +2525,17 @@ impl<'a> Lower<'a> {
         let parts = self.parts(el, env)?;
         let role = layout::Role::Container(shape);
         let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
+        self.scopes[self.cur_scope]
+            .visit_body
+            .push_str(&parts.before);
+        if el.name.as_str() == "Canvas" {
+            self.canvas(el, env)?;
+            let node = props.sent(|props| format!("send(Node::Canvas {{ props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
+            return Ok(());
+        }
         let open = props.sent(|props| format!("send(Node::Open {{ props: {props} }});"));
         let visit = &mut self.scopes[self.cur_scope].visit_body;
-        visit.push_str(&parts.before);
         visit.push_str(&open);
         for child in &el.children {
             self.member(child, env)?;

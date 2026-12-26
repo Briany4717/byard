@@ -417,7 +417,15 @@ and lists of those scalars or records. A wrong shape runs `err` with kind
 
 ### Native language support
 
-Native schema 11 accepts the following constructs.
+Native schema 12 accepts the following constructs.
+
+- A sized `Canvas` with circles, arcs, lines, rectangles, polygons, cubic
+  Béziers and body paths. Paths accept `move`, `line`, `quad`, `cubic` and
+  `close` with reactive coordinates, fills, strokes, gradients, opacity,
+  winding rules, line caps and joins. A canvas can select shapes with `when`
+  or repeat them over a list or a short literal range. The host receives
+  each `Node::Drawing` in order before the corresponding `Node::Canvas`.
+  SVG strings, canvas text and loops inside a path are not supported.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)

@@ -10,6 +10,10 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# RFC-0037: filled paths are tessellated on the logic thread. `lyon` is the
+# Rust ecosystem's tessellator and runs happily off the paint path, which is
+# the whole reason the RFC chose CPU tessellation over a compute shader.
+lyon_tessellation = "1"
 byard-shared.workspace = true
 bumpalo = "3"
 # Flex and grid are all the layouts a byld element has.

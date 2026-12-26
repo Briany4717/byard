@@ -1952,6 +1952,7 @@ impl Interpreter {
                 self.env.restore(env_snapshot.as_ref());
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(0.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(0.0);
+                self.record_canvas(w, h);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);

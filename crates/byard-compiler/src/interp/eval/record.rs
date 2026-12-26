@@ -159,6 +159,12 @@ impl Interpreter {
         }
     }
 
+    pub(super) fn record_canvas(&mut self, w: f32, h: f32) {
+        if let Some(log) = &mut self.layout_records {
+            log.push(format!("Canvas w={w:?} h={h:?}"), None);
+        }
+    }
+
     /// Records a `Spacer` by the share and the size layout gave it.
     pub(super) fn record_spacer(&mut self, grow: f32, basis: f32) {
         if let Some(log) = &mut self.layout_records {

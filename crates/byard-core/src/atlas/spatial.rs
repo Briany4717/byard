@@ -75,7 +75,7 @@ struct GridEntry {
     seq: u32,
 }
 
-/// Spatial hash grid for `O(1)` hit-testing.
+/// Spatial hash grid with a fallback scan for large rectangles.
 ///
 /// See the module documentation for design rationale.
 #[derive(Debug, Default)]
@@ -132,7 +132,7 @@ impl SpatialGrid {
         self.cells.len()
     }
 
-    /// Inserts a rectangle into every cell its AABB touches.
+    /// Index a rectangle by cell, or store it once when it spans too many cells.
     ///
     /// Insertion order matters for overlapping rectangles, the later
     /// entry wins point queries. See the module-level Z-order contract.
@@ -181,18 +181,16 @@ impl SpatialGrid {
             .cells
             .get(&key)
             .and_then(|cell| cell.iter().rev().find(|entry| entry.rect.contains(px, py)));
-        let large_hit = self
-            .large
-            .iter()
-            .rev()
-            .find(|entry| entry.rect.contains(px, py));
-
-        match (cell_hit, large_hit) {
-            (Some(c), Some(l)) => Some(if c.seq >= l.seq { c.target } else { l.target }),
-            (Some(c), None) => Some(c.target),
-            (None, Some(l)) => Some(l.target),
-            (None, None) => None,
+        // No older large entry can cover a more recently painted cell hit.
+        for entry in self.large.iter().rev() {
+            if cell_hit.is_some_and(|hit| hit.seq > entry.seq) {
+                break;
+            }
+            if entry.rect.contains(px, py) {
+                return Some(entry.target);
+            }
         }
+        cell_hit.map(|hit| hit.target)
     }
 
     /// Maps a world-space coordinate to a cell index (col, row).
@@ -534,6 +532,34 @@ mod tests {
         grid.clear();
         assert_eq!(grid.query(50.0, 50.0), None);
         assert_eq!(grid.query(-75.0, -75.0), None);
+    }
+
+    #[test]
+    fn mixed_cell_and_large_hits_match_reverse_paint_order_after_refill() {
+        let mut grid = SpatialGrid::new();
+        for offset in [0.0, 32.0, -64.0] {
+            let entries = [
+                Rect::new(-128.0, offset, 65.0 * CELL_SIZE, CELL_SIZE),
+                Rect::new(-128.0, offset, 64.0 * CELL_SIZE, CELL_SIZE),
+                Rect::new(0.0, offset, CELL_SIZE, 100.0 * CELL_SIZE),
+                Rect::new(16.0, offset, 16.0, 16.0),
+            ];
+            grid.refill(|grid| {
+                for (id, rect) in (1..).zip(entries) {
+                    grid.insert(rect, make_target(id));
+                }
+            });
+            for x in [-129.0, -128.0, 0.0, 16.0, 32.0, 128.0, 8100.0] {
+                for y in [-64.0, 0.0, 32.0, 128.0, 160.0, 8000.0] {
+                    let expected = (1..5)
+                        .zip(entries)
+                        .rev()
+                        .find(|(_, r)| r.contains(x, y))
+                        .map(|(id, _)| make_target(id));
+                    assert_eq!(grid.query(x, y), expected);
+                }
+            }
+        }
     }
 
     #[test]

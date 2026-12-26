@@ -517,7 +517,7 @@ fn a_change_made_behind_iris_is_shown() {
 }
 
 #[test]
-fn external_sibling_edit_preserves_active_buffer_and_updates_preview() {
+fn external_sibling_edit_preserves_active_buffer_and_loads_changed_sibling() {
     let root = main_project("code-sibling-disk");
     let main_file = root.join("src/main.byd");
     let sibling_file = root.join("src/badge.byd");

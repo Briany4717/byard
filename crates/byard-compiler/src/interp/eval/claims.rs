@@ -50,9 +50,10 @@ impl Interpreter {
     /// handler or a native view.
     #[must_use]
     pub fn takes_wheel(&self, at: (f32, f32), delta: (f32, f32), precise: bool) -> bool {
-        let holds = |r: &crate::interp::intrinsics::Rect| {
+        let within = |r: &crate::interp::intrinsics::Rect, at: (f32, f32)| {
             at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h
         };
+        let holds = |r: &crate::interp::intrinsics::Rect| within(r, at);
         let step = if precise { 1.0 } else { WHEEL_LINE_PX };
         self.scroll_targets
             .iter()
@@ -62,7 +63,10 @@ impl Interpreter {
             || [EventKind::Wheel, EventKind::Scroll, EventKind::Swipe]
                 .into_iter()
                 .any(|kind| self.router.listens(at, kind))
-            || self.native_targets.iter().any(|t| holds(&t.rect))
+            || self
+                .native_targets
+                .iter()
+                .any(|t| within(&t.rect, crate::interp::events::local_point(t.frame, at)))
     }
 
     /// Whether anything at `at` listens to a pinch.

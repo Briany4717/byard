@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use byard_core::light::Shine;
 
-use super::effects::{Course, apart, moved};
+use super::effects::{Course, Parts, apart};
 use super::layout::{put_while, token};
 use super::{Bindings, Failure, Lower};
 use crate::parser::ast::Attr;
@@ -84,7 +84,7 @@ impl<'a> Lower<'a> {
     pub(super) fn lit_field(
         &mut self,
         attr: &'a Attr,
-        course: &Course,
+        course: &Course<'a>,
         env: &Bindings<'a>,
         lit: &mut Lit,
         cond: Option<&str>,
@@ -116,11 +116,11 @@ impl<'a> Lower<'a> {
             })?,
             "at" => {
                 let at = self.pair(value, "0.5f32", env)?;
-                format!("Some({})", moved(mover, "[f32; 2]", at))
+                format!("Some({})", self.moved(mover, Parts::Pair, at, env)?)
             }
             "reach" => {
                 let reach = self.pair(value, "0.0f32", env)?;
-                moved(mover, "[f32; 2]", reach)
+                self.moved(mover, Parts::Pair, reach, env)?
             }
             "first" => {
                 let first = self.number(value, env)?;

@@ -5,6 +5,10 @@
 //! and when it has arrived. The interpreter and a compiled view keep these for
 //! their own elements and move them by the same rules.
 
+mod timeline;
+
+pub use timeline::{Tick, Timeline, came_from, delay_ms, play};
+
 use crate::color;
 use crate::frame::{Gradient, MAX_STOPS, Motion, MotionCurve, Shadow, Stops};
 

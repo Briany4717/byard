@@ -32,7 +32,7 @@ pub use byard_core::frame::{
     FontFace, FontTable, Gradient, GradientKind, MotionCurve, Shadow, Stops,
 };
 pub use byard_core::light::Glow;
-pub use effects::{Effects, Moving};
+pub use effects::{Effects, Moving, Plays, Start};
 pub use look::Look;
 use paint::{Painter, Reach};
 pub use scene::Column;

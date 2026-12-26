@@ -4,9 +4,10 @@
 //! that reads state follows it on the next visit. A property the interpreter
 //! accepts but this module does not is rejected, never ignored.
 use super::area::State;
-use super::effects::{self, Course, moved};
+use super::effects::{self, Course, Parts};
 use super::expr::Kind;
 use super::{Bindings, Failure, Lower};
+use crate::interp::anim::is_keyframes_call;
 use crate::interp::intrinsics::draws_itself;
 use crate::interp::theme::{ShapeToken, resolve_typo};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StateBlock, StrPart};
@@ -462,6 +463,9 @@ impl<'a> Lower<'a> {
             let mover = self.alone(expr)?;
             return self.one(value, mover.as_ref(), env);
         }
+        if is_keyframes_call(expr) {
+            return Ok(format!("{}[0]", self.steps(expr, Some(Parts::One), env)?));
+        }
         let value = self.expressions.compile_in(expr, &env.values, None)?;
         if value.optional || !matches!(value.kind, Kind::Int | Kind::Float) {
             return Err((expr.span(), "expected a numeric property"));
@@ -473,7 +477,7 @@ impl<'a> Lower<'a> {
     fn amount(
         &mut self,
         attr: &'a Attr,
-        course: &Course,
+        course: &Course<'a>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let (value, mover) = self.said(attr, course)?;
@@ -484,7 +488,7 @@ impl<'a> Lower<'a> {
     fn length(
         &mut self,
         attr: &'a Attr,
-        course: &Course,
+        course: &Course<'a>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let (value, mover) = self.said(attr, course)?;
@@ -500,7 +504,7 @@ impl<'a> Lower<'a> {
     fn color(
         &mut self,
         attr: &'a Attr,
-        course: &Course,
+        course: &Course<'a>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let (value, mover) = self.said(attr, course)?;
@@ -511,12 +515,12 @@ impl<'a> Lower<'a> {
     fn rounded(
         &mut self,
         attr: &'a Attr,
-        course: &Course,
+        course: &Course<'a>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let (value, mover) = self.said(attr, course)?;
         let corners = self.corners(value, env)?;
-        Ok(moved(mover.as_deref(), "[f32; 4]", corners))
+        self.moved(mover.as_deref(), Parts::Quad, corners, env)
     }
 
     fn switch(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
@@ -917,7 +921,8 @@ impl<'a> Lower<'a> {
             let now = if mask == [true; 4] {
                 let (value, mover) = self.said(attr, &course)?;
                 let sides = self.spacing(value, env)?;
-                format!("s = {};", moved(mover.as_deref(), "[f32; 4]", sides))
+                let sides = self.moved(mover.as_deref(), Parts::Quad, sides, env)?;
+                format!("s = {sides};")
             } else {
                 let mut text = format!("{{ let v = {};", self.amount(attr, &course, env)?);
                 for (side, on) in mask.iter().enumerate() {
@@ -1002,7 +1007,7 @@ impl<'a> Lower<'a> {
     fn property(
         &mut self,
         attr: &'a Attr,
-        course: &Course,
+        course: &Course<'a>,
         role: Role,
         env: &Bindings<'a>,
         fields: &mut Vec<(&'static str, String)>,

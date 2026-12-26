@@ -98,7 +98,7 @@ pub use inspect_events::AppliedReload;
 pub use record::{Recorded, RecordedControl};
 pub use stand_in::{Reader, Said, StandIn};
 
-use animation::{AnimKey, AnimSlot, Instances, LoopClock};
+use animation::{AnimKey, AnimSlot, Instances};
 use canvas::{CachedMesh, MESH_CACHE_FRAMES};
 use controller::UNBOUND_CONTROLLER;
 use instance::MAX_INSTANCE_DEPTH;
@@ -965,9 +965,9 @@ pub struct Interpreter {
     /// Loop clocks for repeating, delayed and keyframed animations (RFC-0025),
     /// keyed by the animation node's span like the two maps above. A repeating
     /// animation cannot sample against `now − start_ms` the way a one-shot does:
-    /// it needs its own timeline, which is what a [`LoopClock`] carries, plus
+    /// it needs its own timeline, which is what a [`Timeline`](byard_core::motion::Timeline) carries, plus
     /// the last-sampled stamp that implements §2's offscreen pause.
-    anim_clocks: rustc_hash::FxHashMap<AnimKey, LoopClock>,
+    anim_clocks: rustc_hash::FxHashMap<AnimKey, byard_core::motion::Timeline>,
     /// Live ripple ink reveals (RFC-0023), spawned by a press gesture over an
     /// element whose resolved `ripple_active` is true. Gesture-like state: it
     /// persists across renders (a ripple keeps fading after release) and is

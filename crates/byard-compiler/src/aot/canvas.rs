@@ -217,10 +217,31 @@ impl<'a> Lower<'a> {
         } else {
             format!("Some(Primitive::{variant}([{}]))", coords.join(","))
         };
-        let commands = self.path_segments(path, env)?;
+        let mut commands = format!("[{}]", self.path_segments(path, env)?);
+        let mut primitive = primitive;
+        // What moves in a shape is sent before it.
+        let mut before = String::new();
+        for (name, value) in [
+            ("primitive", &mut primitive),
+            ("commands", &mut commands),
+            ("dash", &mut dash),
+            ("dash_offset", &mut dash_offset),
+            ("halo", &mut halo),
+            ("gradient", &mut gradient),
+            ("outline", &mut outline),
+            ("fill", &mut fill),
+            ("stroke", &mut stroke),
+            ("width", &mut width),
+            ("opacity", &mut opacity),
+        ] {
+            if value.contains("send(") {
+                let _ = write!(before, "let {name} = {value}; ");
+                name.clone_into(value);
+            }
+        }
         let _ = writeln!(
             self.scopes[self.cur_scope].visit_body,
-            "send(Node::Drawing {{primitive:{primitive},dash:{dash},dash_offset:{dash_offset},halo:{halo},commands:&[{commands}],gradient:({gradient}).as_ref(),outline:({outline}).as_ref(),fill:{fill},stroke:{stroke},width:{width},opacity:{opacity},cap:{cap},join:{join},even_odd:{even_odd}}});"
+            "{{ {before}send(Node::Drawing {{primitive:{primitive},dash:{dash},dash_offset:{dash_offset},halo:{halo},commands:&{commands},gradient:({gradient}).as_ref(),outline:({outline}).as_ref(),fill:{fill},stroke:{stroke},width:{width},opacity:{opacity},cap:{cap},join:{join},even_odd:{even_odd}}}); }}"
         );
         Ok(())
     }

@@ -1,9 +1,11 @@
 //! What an element draws besides its box, where it is moved to, and what moves.
 
+use byard_core::color;
 use byard_core::frame::{
-    BoxInstance, DecoratedBox, Gradient, Motion, MotionCurve, RenderFrame, Shadow, Transform,
+    BoxInstance, DecoratedBox, Gradient, KeyframeCursor, MAX_KEYFRAME_STEPS, Motion, MotionCurve,
+    RenderFrame, RepeatMode, Shadow, Transform, keyframe_cursor, loop_phase,
 };
-use byard_core::motion::{ColorMotion, Journey};
+use byard_core::motion::{ColorMotion, Journey, Tick, Timeline, came_from, delay_ms, play};
 use rustc_hash::FxHashMap;
 
 /// What goes with an element that does more than fill its box, given right
@@ -117,6 +119,47 @@ pub enum Moving<'a> {
     Gradient(&'a mut Gradient, usize),
 }
 
+/// Where a value that goes to another comes from.
+#[derive(Clone, Copy, Debug)]
+pub enum Start<'a> {
+    /// The goal it had before.
+    Before,
+    /// A number, or the parts of a value that is several.
+    Numbers(&'a [f32]),
+    /// A colour as the language packs it.
+    Color(i64),
+}
+
+/// A value that goes over and over, waits before it goes or comes from
+/// somewhere else than where it was (RFC-0025).
+#[derive(Clone, Copy, Debug)]
+pub struct Plays<'a> {
+    /// How many times it goes, or none when it never stops.
+    pub times: Option<u32>,
+    /// Whether every other time it goes back.
+    pub back: bool,
+    /// For how many milliseconds it waits first.
+    pub wait: f32,
+    /// Whether another goal has it wait again, as in a cascade.
+    pub waits_again: bool,
+    /// What has it begin again when it changes.
+    pub again: Option<u64>,
+    /// Where it comes from.
+    pub from: Start<'a>,
+    /// Whether its parts go as one, and not each for as long as it takes.
+    pub whole: bool,
+}
+
+impl Plays<'_> {
+    const fn repeat(&self) -> RepeatMode {
+        match self.times {
+            None => RepeatMode::Infinite,
+            Some(1) => RepeatMode::Once,
+            Some(times) => RepeatMode::Count(times),
+        }
+    }
+}
+
 /// One, and the last visit that asked for it.
 struct Seen<T> {
     value: T,
@@ -168,6 +211,8 @@ pub(super) struct Motions {
     colors: FxHashMap<usize, Seen<ColorMotion>>,
     ramps: FxHashMap<usize, Seen<Ramp>>,
     shadows: FxHashMap<usize, Seen<Journey<Vec<Shadow>>>>,
+    /// The time of each that repeats or waits.
+    times: FxHashMap<(usize, u8), Seen<Timeline>>,
 }
 
 impl Motions {
@@ -197,10 +242,170 @@ impl Motions {
         self.colors.retain(|_, seen| seen.at == visit);
         self.ramps.retain(|_, seen| seen.at == visit);
         self.shadows.retain(|_, seen| seen.at == visit);
+        self.times.retain(|_, seen| seen.at == visit);
     }
 
     pub const fn active(&self) -> bool {
         self.active
+    }
+
+    /// [`go`](Self::go), for one that does as `plays` says.
+    pub fn play(&mut self, id: usize, curve: MotionCurve, plays: &Plays<'_>, value: Moving<'_>) {
+        // One who asked for less motion has it where it goes. Its time is kept,
+        // and goes on from where it was when they do not ask any more.
+        if self.calm {
+            for part in 0..4 {
+                self.keep((id, part));
+            }
+            return;
+        }
+        let now = self.now_ms;
+        let motion = |from: f32, to: f32| Motion {
+            from,
+            to,
+            start_ms: now,
+            curve,
+        };
+        match value {
+            Moving::Numbers(parts) => {
+                let mut motions = [motion(0.0, 0.0); 4];
+                let count = parts.len().min(motions.len());
+                for (at, (part, to)) in (0..).zip(&*parts).enumerate().take(count) {
+                    let from = match plays.from {
+                        Start::Numbers(from) => from.get(at).copied().unwrap_or(*to),
+                        _ => self.before(id, part, *to, curve),
+                    };
+                    motions[at] = motion(from, *to);
+                }
+                let run = if plays.whole { count } else { 1 };
+                let runs = motions[..count].chunks(run).zip(parts.chunks_mut(run));
+                for (slot, (motions, parts)) in (0..).zip(runs) {
+                    let at = self.phase((id, slot), motions, plays);
+                    for (motion, part) in motions.iter().zip(parts) {
+                        *part = at.map_or(motion.from, |at| motion.sample_secs(at));
+                    }
+                }
+            }
+            Moving::Color(color) => {
+                let from = match plays.from {
+                    Start::Color(from) => from,
+                    _ => *color,
+                };
+                let (from, to) = (color::channels(from), color::channels(*color));
+                let motions: [Motion; 4] = std::array::from_fn(|i| motion(from[i], to[i]));
+                *color = color::from_channels(match self.phase((id, 0), &motions, plays) {
+                    Some(at) => motions.map(|motion| motion.sample_secs(at)),
+                    None => from,
+                });
+            }
+            // Its colours go by one progress, once.
+            Moving::Gradient(..) => self.go(id, curve, value),
+        }
+    }
+
+    /// Keeps the time `of` one that does not move in this visit.
+    fn keep(&mut self, of: (usize, u8)) {
+        if let Some(seen) = self.times.get_mut(&of) {
+            seen.at = self.visit;
+        }
+    }
+
+    /// Puts in `value` what it is now, on its way through `steps`, each a part
+    /// of the whole, the ease of the way to it and what it is there. One time
+    /// through all of them takes `over_ms`.
+    pub fn steps(
+        &mut self,
+        id: usize,
+        over_ms: u32,
+        plays: &Plays<'_>,
+        steps: &[(f32, u32, Start<'_>)],
+        value: Moving<'_>,
+    ) {
+        let steps = &steps[..steps.len().min(MAX_KEYFRAME_STEPS)];
+        let repeat = plays.repeat();
+        let cursor = if self.calm {
+            self.keep((id, 0));
+            // One that ends has ended, and one that does not is where it starts.
+            let phase = loop_phase(over_ms, u32::MAX, repeat, plays.back);
+            let ended = phase.finished && phase.t_secs > 0.0;
+            let at = if ended { steps.len().max(1) - 1 } else { 0 };
+            KeyframeCursor {
+                lo: at,
+                hi: at,
+                t: 0.0,
+            }
+        } else {
+            let since = self.since((id, 0), 0, plays);
+            let mut places = [0.0; MAX_KEYFRAME_STEPS];
+            let mut eases = [MotionCurve::LINEAR; MAX_KEYFRAME_STEPS];
+            for ((place, ease), step) in places.iter_mut().zip(&mut eases).zip(steps) {
+                (*place, *ease) = (step.0, step.1);
+            }
+            match since {
+                None => keyframe_cursor(&[], &[], 0.0),
+                Some(since) => {
+                    let phase = loop_phase(over_ms, since, repeat, plays.back);
+                    self.active |= !phase.finished;
+                    #[allow(clippy::cast_precision_loss)]
+                    let progress = phase.t_secs / (over_ms as f32 / 1000.0);
+                    let count = steps.len();
+                    keyframe_cursor(&places[..count], &eases[..count], progress)
+                }
+            }
+        };
+        let (Some(lo), Some(hi)) = (steps.get(cursor.lo), steps.get(cursor.hi)) else {
+            return;
+        };
+        match (value, lo.2, hi.2) {
+            (Moving::Numbers(parts), Start::Numbers(lo), Start::Numbers(hi)) => {
+                for (part, (lo, hi)) in parts.iter_mut().zip(lo.iter().zip(hi)) {
+                    *part = lo + (hi - lo) * cursor.t;
+                }
+            }
+            (Moving::Color(color), Start::Color(lo), Start::Color(hi)) => {
+                *color = if cursor.t <= 0.0 {
+                    lo
+                } else {
+                    color::mix(lo, hi, cursor.t)
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// The goal a part had before the one it has.
+    fn before(&mut self, id: usize, part: u8, goal: f32, curve: MotionCurve) -> f32 {
+        let (now, visit) = (self.now_ms, self.visit);
+        let new = || Seen::new(Motion::at(goal, curve, now));
+        let last = self.numbers.entry((id, part)).or_insert_with(new);
+        came_from(last.at(visit), goal)
+    }
+
+    /// How long the time `of` one has gone on for, or none while it waits.
+    fn since(&mut self, of: (usize, u8), ends: u64, plays: &Plays<'_>) -> Option<u32> {
+        let tick = Tick {
+            now_ms: self.now_ms,
+            seq: self.visit,
+            entering: 0,
+            revealing: false,
+        };
+        let ends = ends ^ plays.again.unwrap_or(0);
+        let new = || Seen::new(Timeline::new(tick, ends));
+        let time = self.times.entry(of).or_insert_with(new).at(self.visit);
+        let cancellable = !plays.waits_again && plays.again.is_none();
+        let (since, waits) = time.elapsed(tick, ends, cancellable);
+        let wait = if waits { delay_ms(plays.wait) } else { 0 };
+        self.active |= since < wait;
+        since.checked_sub(wait)
+    }
+
+    /// Where in one play of `motions` the time `of` them is, or none while it
+    /// waits.
+    fn phase(&mut self, of: (usize, u8), motions: &[Motion], plays: &Plays<'_>) -> Option<f32> {
+        let since = self.since(of, Timeline::ends(motions), plays)?;
+        let phase = play(motions, since, plays.repeat(), plays.back);
+        self.active |= !phase.finished;
+        Some(phase.t_secs)
     }
 
     /// Puts in `value` what it is now, on its way by `curve` to what it is.

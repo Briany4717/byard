@@ -31,16 +31,6 @@ a callback is only supported as a parameter of a component: `Fn`
 a lambda is only supported in a list method
     examples/aura_weather (2027)
 
-animations that repeat, wait or say where they start are not supported in native views: `anim`
-    crates/byard-cli/examples/colour
-    crates/byard-cli/examples/motion
-    crates/byard-cli/examples/performance
-    docs/guide/src/motion.md#lists-that-arrive-in-turn
-    docs/guide/src/motion.md#looping
-    docs/guide/src/motion.md#looping-2
-    docs/guide/src/motion.md#modifiers
-    docs/guide/src/motion.md#someone-who-asked-for-less-motion
-
 controller call does not match its descriptor: `processes`
     docs/guide/src/desktop.md#processes (2027)
 
@@ -352,11 +342,11 @@ unsupported native event: `pinch`
 unsupported native expression
     docs/guide/src/styling.md#shadows-2
 
+unsupported native expression: `0`
+    crates/byard-cli/examples/performance
+
 unsupported native expression: `1`
     docs/guide/src/language-reference.md#literals (2027)
-
-unsupported native expression: `anim`
-    docs/guide/src/motion.md#keyframes
 
 unsupported native expression: `brand`
     docs/guide/src/language-reference.md#colours-durations-and-angles
@@ -406,6 +396,7 @@ unsupported native type: `Map`
     docs/guide/src/language-reference.md#maps-and-sets-2
 
 unsupported record literal: no matching type declaration
+    crates/byard-cli/examples/motion
     docs/guide/src/expressions.md#-a-value-or-a-default
     docs/guide/src/expressions.md#expressions-and-data
     docs/guide/src/expressions.md#lambdas-2

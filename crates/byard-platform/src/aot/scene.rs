@@ -18,7 +18,7 @@ use byard_core::light::{Glow, Glows};
 use byard_core::text::TextMeasurer;
 
 use super::area::{Area, Event, Kept};
-use super::effects::{Effects, Motions, Moving};
+use super::effects::{Effects, Motions, Moving, Plays, Start};
 use super::style::{Flow, Style, spacing};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -218,9 +218,33 @@ impl Column<'_> {
     }
 
     /// Put in `value` what it is now, on its way by `curve` to what it is. `id`
-    /// is the same from one visit to the next.
-    pub fn go(&mut self, id: usize, curve: MotionCurve, value: Moving<'_>) {
-        self.motions.go(id, curve, value);
+    /// is the same from one visit to the next, and `plays` what there is to it
+    /// when it does not only go once.
+    pub fn go(
+        &mut self,
+        id: usize,
+        curve: MotionCurve,
+        plays: Option<&Plays<'_>>,
+        value: Moving<'_>,
+    ) {
+        match plays {
+            Some(plays) => self.motions.play(id, curve, plays, value),
+            None => self.motions.go(id, curve, value),
+        }
+    }
+
+    /// Put in `value` what it is now, on its way through `steps`: each a part of
+    /// the whole, how the way to it goes and what it is there. `over_ms` is how
+    /// long all of them take once.
+    pub fn steps(
+        &mut self,
+        id: usize,
+        over_ms: u32,
+        plays: &Plays<'_>,
+        steps: &[(f32, u32, Start<'_>)],
+        value: Moving<'_>,
+    ) {
+        self.motions.steps(id, over_ms, plays, steps, value);
     }
 
     /// Start a container; its children follow until [`close`](Self::close).

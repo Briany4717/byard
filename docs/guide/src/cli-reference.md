@@ -621,8 +621,11 @@ Native schema 15 accepts the following constructs.
   transform, a gradient or a shadow, also between the states of a style. The view
   keeps no clock for it: `Node::Move` hands the host the value it is going to and
   the curve, and the host writes over it where it is now. One that writes nothing
-  shows every value at its goal. `repeat`, `delay`, `stagger`, `from`,
-  `restart` and `anim.keyframes` stop the build.
+  shows every value at its goal.
+- `repeat`, `reverse`, `delay`, `from`, `restart` and `anim.stagger`, which go
+  with the value in `Plays`, and `anim.keyframes`, whose values are all sent in
+  a `Node::Steps`. What a state writes and the element does not goes once and at
+  once.
 - `style { … }` values with `merge` and spreads, and their `on` blocks for
   `hover`, `pressed`, `focused`, `focus_visible`, `disabled`, `selected`,
   `invalid`, a window size and any of these together, on a container, a `Text`

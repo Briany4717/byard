@@ -18,40 +18,8 @@ use crate::parser::ast::Expr;
 use crate::symbol::Symbol;
 use byard_core::color;
 use byard_core::frame::{Gradient, Motion, RepeatMode, Shadow};
-use byard_core::motion::{ColorMotion, Journey, SETTLE_POSITION};
+use byard_core::motion::{ColorMotion, Journey, Tick, Timeline, came_from, play};
 use std::collections::hash_map::Entry;
-
-/// The private timeline of one repeating, delayed or keyframed animation
-/// (RFC-0025), kept in [`Interpreter::anim_clocks`].
-///
-/// A one-shot `with` animation needs no clock of its own, its `Motion` carries
-/// `start_ms` and the value is a function of `now − start_ms`. A repeating one
-/// does: it has to know where its *sequence* began, independently of the
-/// endpoints, and it has to survive frames on which it is not drawn at all.
-#[derive(Clone, Copy)]
-pub(super) struct LoopClock {
-    /// Engine time (ms) the current timeline began, delay included.
-    start_ms: u32,
-    /// Engine time (ms) this animation was last sampled.
-    last_seen_ms: u32,
-    /// The render this animation was last sampled on, the offscreen probe. A
-    /// *render* count, not a clock reading, so "was this drawn last frame?" is
-    /// exact however fast or slow the host is pacing frames.
-    last_seen_seq: u64,
-    /// Fingerprint of the endpoints this timeline was started for
-    /// ([`endpoint_key`]), so a retarget can restart it (RFC-0025 §5) without
-    /// the endpoints themselves having to be persisted.
-    endpoints: u64,
-    /// Whether this timeline still waits out its `delay` (RFC-0025 §5): true on
-    /// mount, and cleared by a retarget that cancels a `delay:`, never by one
-    /// that restarts a stagger.
-    honor_delay: bool,
-    /// The render this timeline began on, and whether it has been retargeted
-    /// since: what tells the move off an `on enter` value (the frame after
-    /// the element arrived) from a change the user made.
-    born_seq: u64,
-    retargeted: bool,
-}
 
 /// The persisted state of one animated gradient (RFC-0057 §3).
 ///
@@ -226,24 +194,6 @@ impl Instances {
             self.elements[(inst & !ELEMENT) as usize]
         }
     }
-}
-
-/// A fingerprint of a repeating animation's endpoints, used to notice a
-/// retarget (RFC-0025 §5).
-///
-/// Repeating animations recompute their endpoints every frame, so nothing needs
-/// to be stored to *sample* them, only enough to answer "are these the same
-/// endpoints as last frame?". A hash of the raw bits answers exactly that, for
-/// one scalar or four colour channels alike.
-fn endpoint_key(motions: &[Motion]) -> u64 {
-    use std::hash::Hasher;
-    // Runs for every repeating animation on every frame, and only has to tell
-    // this frame's endpoints from last frame's, so a fast hash is enough.
-    let mut hasher = rustc_hash::FxHasher::default();
-    for motion in motions {
-        hasher.write_u64(u64::from(motion.from.to_bits()) << 32 | u64::from(motion.to.to_bits()));
-    }
-    hasher.finish()
 }
 
 /// Interpolates between two evaluated keyframe values (RFC-0025 §3).
@@ -673,7 +623,7 @@ impl Interpreter {
     /// A repeating animation needs no persisted endpoints, it is fully
     /// determined by `from`, `to`, the curve and its own timeline, all of which
     /// are recomputed each frame. What *is* persisted is the timeline
-    /// ([`LoopClock`]), which the RFC-0025 clock reduces to an offset inside one
+    /// ([`Timeline`]), which the RFC-0025 clock reduces to an offset inside one
     /// iteration ([`loop_phase`](byard_core::frame::loop_phase)) for the curve to
     /// be sampled at. A finite repeat that has played out holds its final value
     /// and leaves the active set; an infinite one never does, which is what keeps
@@ -718,11 +668,7 @@ impl Interpreter {
             start_ms: now,
             curve,
         });
-        if (m.to - target).abs() > f32::EPSILON {
-            m.from = m.to;
-            m.to = target;
-        }
-        m.from
+        came_from(m, target)
     }
 
     /// The pair form of [`Self::eval_looped`]: each component gets its own
@@ -801,8 +747,6 @@ impl Interpreter {
         spec: &crate::interp::anim::MotionSpec<'_>,
         key: AnimKey,
     ) -> Option<f32> {
-        use byard_core::frame::loop_phase;
-
         // A goal change restarts the sequence from its own start value, an
         // oscillation has two fixed endpoints, so there is nothing to reseed
         // `from` from (unlike the interruptible one-shot spring).
@@ -811,7 +755,7 @@ impl Interpreter {
         // reference-free "play that again" (RFC-0025 §5's replay case). It is
         // never *cancellable*: a replay is meant to run its delays again.
         let restart = spec.restart.map(|expr| self.restart_key(expr));
-        let fingerprint = endpoint_key(motions) ^ restart.unwrap_or(0);
+        let fingerprint = Timeline::ends(motions) ^ restart.unwrap_or(0);
         let cancellable = spec.delay.is_cancellable() && restart.is_none();
         let (elapsed, honor_delay) = self.loop_elapsed(key, fingerprint, cancellable);
         // §5: on a *retarget* a `delay:` is cancelled, the animation heads for
@@ -829,12 +773,7 @@ impl Interpreter {
             self.note_active();
             return None;
         }
-        let period = motions
-            .iter()
-            .map(|m| m.natural_duration_ms(SETTLE_POSITION))
-            .max()
-            .unwrap_or(Motion::MIN_PERIOD_MS);
-        let phase = loop_phase(period, elapsed - delay_ms, spec.repeat, spec.reverse);
+        let phase = play(motions, elapsed - delay_ms, spec.repeat, spec.reverse);
         if !phase.finished {
             // A loop that never ends does not keep a leaving element drawn.
             if matches!(spec.repeat, RepeatMode::Infinite) {
@@ -963,13 +902,13 @@ impl Interpreter {
     /// is why the offset stays an expression until here.
     fn eval_delay(&mut self, delay: &crate::interp::anim::Delay<'_>) -> u32 {
         use crate::interp::anim::Delay;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let ms = |v: f32| v.max(0.0).min(f32::from(u16::MAX)) as u32;
         match delay {
             Delay::None => 0,
-            Delay::Offset(expr) => ms(self.eval_number(expr, 0.0)),
+            Delay::Offset(expr) => byard_core::motion::delay_ms(self.eval_number(expr, 0.0)),
             #[allow(clippy::cast_precision_loss)]
-            Delay::Stagger { step_ms, index } => ms(self.eval_number(index, 0.0) * *step_ms as f32),
+            Delay::Stagger { step_ms, index } => {
+                byard_core::motion::delay_ms(self.eval_number(index, 0.0) * *step_ms as f32)
+            }
         }
     }
 
@@ -1101,51 +1040,18 @@ impl Interpreter {
         self.anim_clocks.retain(|key, _| !goes(key));
     }
 
-    /// Advances the RFC-0025 timeline keyed by `key`, returning the milliseconds
-    /// elapsed on it and whether its `delay` still applies.
-    ///
-    /// Three jobs, all of them about *when* rather than *what*:
-    /// - seeds the timeline the first time the animation is seen (delay honoured, an entrance is meant to wait);
-    /// - implements §2's offscreen pause, missing a whole render means the
-    ///   element was not drawn (it left the viewport, or its `when` branch
-    ///   collapsed), so the timeline is shifted forward by the time it was away
-    ///   instead of counting it as motion: the animation resumes where it
-    ///   stopped and costs nothing while it is gone;
-    /// - restarts the timeline when the endpoints change (§5). A restart drops a
-    ///   `cancellable` delay so the property heads for its new target at once,
-    ///   and keeps a stagger's, so the cascade replays in order.
-    fn loop_elapsed(&mut self, key: AnimKey, endpoints: u64, cancellable: bool) -> (u32, bool) {
-        let (now, seq) = (self.now_ms, self.frame_seq);
-        let clock = self.anim_clocks.entry(key).or_insert(LoopClock {
-            start_ms: now,
-            last_seen_ms: now,
-            last_seen_seq: seq,
-            endpoints,
-            honor_delay: true,
-            born_seq: seq,
-            retargeted: false,
-        });
-        if !self.surface_revealing && seq.saturating_sub(clock.last_seen_seq) > 1 {
-            clock.start_ms = clock
-                .start_ms
-                .saturating_add(now.saturating_sub(clock.last_seen_ms));
-        }
-        clock.last_seen_seq = seq;
-        if clock.endpoints != endpoints {
-            // The first retarget, on the frame after an element with an `on
-            // enter` arrived, is the element leaving the values that block
-            // gave it for its own: a mount, whose delay is waited out.
-            let arriving = !clock.retargeted
-                && self.entering_seq != 0
-                && clock.born_seq == self.entering_seq
-                && seq == clock.born_seq + 1;
-            clock.retargeted = true;
-            clock.endpoints = endpoints;
-            clock.start_ms = now;
-            clock.honor_delay = !cancellable || arriving;
-        }
-        clock.last_seen_ms = now;
-        (now.saturating_sub(clock.start_ms), clock.honor_delay)
+    /// Advances the timeline of `key` (RFC-0025): how long it has gone on for,
+    /// and whether its `delay` still counts ([`Timeline::elapsed`]).
+    fn loop_elapsed(&mut self, key: AnimKey, ends: u64, cancellable: bool) -> (u32, bool) {
+        let tick = Tick {
+            now_ms: self.now_ms,
+            seq: self.frame_seq,
+            entering: self.entering_seq,
+            revealing: self.surface_revealing,
+        };
+        let new = || Timeline::new(tick, ends);
+        let clock = self.anim_clocks.entry(key).or_insert_with(new);
+        clock.elapsed(tick, ends, cancellable)
     }
 }
 

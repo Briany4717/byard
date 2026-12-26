@@ -19,8 +19,8 @@ use byard_core::light::Light;
 use byard_core::platform::InputEvent;
 use byard_platform::aot::{
     Align, Area, Column, Details, Effects, Event, Flow, Glow, Gradient, GradientKind, Input,
-    Justify, Lettering, Look, MotionCurve, Moving, Runtime, Shadow, StackAlign, Stops, Style,
-    Target, TextAlign, Touch, Update, View, Window,
+    Justify, Lettering, Look, MotionCurve, Moving, Plays, Runtime, Shadow, StackAlign, Start,
+    Stops, Style, Target, TextAlign, Touch, Update, View, Window,
 };
 
 /// The text a word is the bytes of.
@@ -36,6 +36,23 @@ fn raw_bytes(word: &str) -> Vec<u8> {
 }
 
 /// The words of one line, read one by one.
+/// A `Start` that has been read.
+enum Where {
+    Before,
+    Numbers(Vec<f32>),
+    Color(i64),
+}
+
+impl Where {
+    fn start(&self) -> Start<'_> {
+        match self {
+            Self::Before => Start::Before,
+            Self::Numbers(parts) => Start::Numbers(parts),
+            Self::Color(color) => Start::Color(*color),
+        }
+    }
+}
+
 struct Words<'a>(std::str::Split<'a, char>);
 
 impl Words<'_> {
@@ -207,7 +224,7 @@ impl Words<'_> {
             offset: 0.0,
         };
         if let Some((id, curve)) = self.moves() {
-            column.go(id, curve, Moving::Gradient(&mut ramp, count));
+            column.go(id, curve, None, Moving::Gradient(&mut ramp, count));
         }
         Some(ramp)
     }
@@ -311,19 +328,61 @@ impl Words<'_> {
         column.shadows(moves, cast);
     }
 
+    fn start(&mut self) -> Where {
+        match self.word() {
+            "numbers" => {
+                let count: usize = self.read();
+                Where::Numbers((0..count).map(|_| self.read()).collect())
+            }
+            "packed" => Where::Color(self.read()),
+            _ => Where::Before,
+        }
+    }
+
     /// Where what is asked about in the middle of a draw is now, as an answer.
     fn go(&mut self, column: &mut Column<'_>) -> String {
         let (id, curve) = (self.read(), self.curve());
+        let mut from = Where::Before;
+        let plays = (self.word() == "plays").then(|| {
+            let (times, back, wait) = (self.maybe(), self.read(), self.read());
+            let (waits_again, again, whole) = (self.read(), self.maybe(), self.read());
+            from = self.start();
+            Plays {
+                times,
+                back,
+                wait,
+                waits_again,
+                again,
+                from: from.start(),
+                whole,
+            }
+        });
+        let mut through = None;
+        if self.word() == "through" {
+            let (over, count): (u32, usize) = (self.read(), self.read());
+            let mut step = || (self.read(), self.curve().kind, self.start());
+            let steps: Vec<(f32, u32, Where)> = (0..count).map(|_| step()).collect();
+            through = Some((over, steps));
+        }
+        let mut go = |value: Moving<'_>| match (&through, &plays) {
+            (Some((over, steps)), Some(plays)) => {
+                let steps = steps
+                    .iter()
+                    .map(|(at, ease, value)| (*at, *ease, value.start()));
+                column.steps(id, *over, plays, &steps.collect::<Vec<_>>(), value);
+            }
+            _ => column.go(id, curve, plays.as_ref(), value),
+        };
         let mut parts = Vec::new();
         while let Some(word) = self.0.next() {
             if word == "color" {
                 let mut color = self.read();
-                column.go(id, curve, Moving::Color(&mut color));
+                go(Moving::Color(&mut color));
                 return color.to_string();
             }
             parts.push(word.parse().unwrap());
         }
-        column.go(id, curve, Moving::Numbers(&mut parts));
+        go(Moving::Numbers(&mut parts));
         let words: Vec<String> = parts.iter().map(|part: &f32| part.to_string()).collect();
         words.join(" ")
     }

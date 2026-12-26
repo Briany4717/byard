@@ -960,7 +960,23 @@ pub enum Node<'a> {
         id: usize,
         /// How it goes.
         curve: Curve,
+        /// What more there is to it, when it does not only go once.
+        plays: Option<&'a Plays<'a>>,
         /// Where it goes, and where to put where it is.
+        value: Moving<'a>,
+    },
+    /// A value of the element that comes next goes through several.
+    Steps {
+        /// The motion, from one visit to the next.
+        id: usize,
+        /// For how many milliseconds all of them go once.
+        over_ms: u32,
+        /// How many times they go, and when.
+        plays: &'a Plays<'a>,
+        /// Each of them: which part of the whole it is at, how the way to it
+        /// goes and what the value is there.
+        steps: &'a [(f32, Curve, Start<'a>)],
+        /// Where to put where it is.
         value: Moving<'a>,
     },
     /// Start of a container; its children follow until the matching close.
@@ -1938,6 +1954,23 @@ const WINDOW: &str = r"
             };
             host::MotionCurve { kind, params }
         }
+        fn start(from: Start<'_>) -> host::Start<'_> {
+            match from {
+                Start::Before => host::Start::Before,
+                Start::Numbers(parts) => host::Start::Numbers(parts),
+                Start::Color(color) => host::Start::Color(color),
+            }
+        }
+        fn played<'p>(plays: &Plays<'p>) -> host::Plays<'p> {
+            let &Plays { times, back, wait, waits_again, again, from, whole } = plays;
+            host::Plays { times, back, wait, waits_again, again, from: start(from), whole }
+        }
+        fn moving(value: Moving<'_>) -> host::Moving<'_> {
+            match value {
+                Moving::Numbers(parts) => host::Moving::Numbers(parts),
+                Moving::Color(color) => host::Moving::Color(color),
+            }
+        }
         fn shadow(shadow: &Shadow) -> host::Shadow {
             let &Shadow { x, y, blur, spread, color } = shadow;
             host::Shadow { dx: x, dy: y, blur, spread, color }
@@ -2001,12 +2034,17 @@ const WINDOW: &str = r"
                 let moves = moves.map(|(id, how)| (id, curve(how)));
                 column.shadows(moves, cast.iter().map(shadow));
             }
-            Node::Move { id, curve: how, value } => match value {
-                Moving::Numbers(parts) => {
-                    column.go(id, curve(how), host::Moving::Numbers(parts));
+            Node::Move { id, curve: how, plays, value } => {
+                column.go(id, curve(how), plays.map(played).as_ref(), moving(value));
+            }
+            Node::Steps { id, over_ms, plays, steps, value } => {
+                let mut made = [(0.0, 0, host::Start::Before); 8];
+                for (made, &(at, how, value)) in made.iter_mut().zip(steps) {
+                    *made = (at, curve(how).kind, start(value));
                 }
-                Moving::Color(color) => column.go(id, curve(how), host::Moving::Color(color)),
-            },
+                let made = &made[..steps.len().min(8)];
+                column.steps(id, over_ms, &played(plays), made, moving(value));
+            }
             Node::Area(area) => {
                 let on = area.on.iter().map(|&(what, action)| (event(what), action));
                 let area = host::Area {

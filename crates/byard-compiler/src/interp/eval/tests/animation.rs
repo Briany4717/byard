@@ -1242,7 +1242,7 @@ fn a_colour_in_a_called_view_is_its_own() {
 
 #[test]
 fn looping_calls_each_keep_their_own_clock() {
-    // Two spinners with different reach. They shared one `LoopClock`, so each
+    // Two spinners with different reach. They shared one `Timeline`, so each
     // frame the second found the first's endpoints, restarted the timeline,
     // and both sat at the start for good.
     let mut p = probe(

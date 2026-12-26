@@ -4,13 +4,15 @@
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use byard_core::frame::{MAX_STOPS, Shadow, even_place};
+use byard_core::frame::{MAX_STOPS, MotionCurve, RepeatMode, Shadow, even_place};
 
 use super::expr::Kind;
 use super::layout::{number, put_while, token};
 use super::{Bindings, Failure, Lower, ScopeKind};
 use crate::Span;
-use crate::interp::anim::{Curve, EaseKind, resolve_motion_in};
+use crate::interp::anim::{
+    Curve, Delay, EaseKind, MotionSpec, is_keyframes_call, resolve_keyframes_in, resolve_motion_in,
+};
 use crate::parser::ast::{Arg, Attr, AttrKind, Expr};
 use crate::symbol::Symbol;
 
@@ -45,6 +47,37 @@ pub enum Moving<'a> {
     Numbers(&'a mut [f32]),
     /// A color as the language packs it.
     Color(&'a mut i64),
+}
+/// Where a value that goes to another comes from.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Start<'a> {
+    /// The goal it had before.
+    Before,
+    /// A number, or the parts of a value that is several.
+    Numbers(&'a [f32]),
+    /// A color as the language packs it.
+    Color(i64),
+}
+/// A value that goes over and over, waits before it goes or comes from
+/// somewhere else than where it was.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plays<'a> {
+    /// How many times it goes, or none when it never stops.
+    pub times: Option<u32>,
+    /// Whether every other time it goes back.
+    pub back: bool,
+    /// For how many milliseconds it waits first.
+    pub wait: f32,
+    /// Whether another goal has it wait again, as in a cascade.
+    pub waits_again: bool,
+    /// What has it begin again when it changes.
+    pub again: Option<u64>,
+    /// Where it comes from.
+    pub from: Start<'a>,
+    /// Whether its parts go as one, and not each for as long as it takes.
+    pub whole: bool,
 }
 /// A shadow an element casts.
 #[allow(dead_code)]
@@ -149,38 +182,46 @@ impl Effects {
 }
 ";
 
-/// What moves a value: the number its motion goes by, and how.
-pub(super) struct Mover {
-    id: String,
-    curve: String,
+/// How many numbers a value on its way is made of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Parts {
+    One,
+    /// One for each axis, which go as one.
+    Pair,
+    /// One for each side or corner, each on its own.
+    Quad,
 }
 
-impl Mover {
-    /// `value`, a `ty` made of numbers, on its way.
-    fn numbers(&self, ty: &str, value: &str) -> String {
-        let Self { id, curve } = self;
+/// What moves a value: the number its motion goes by, and how.
+pub(super) struct Mover<'a> {
+    id: String,
+    curve: String,
+    spec: MotionSpec<'a>,
+}
+
+impl Mover<'_> {
+    /// `value`, made of numbers, on its way.
+    fn numbers(&self, parts: Parts, value: &str, plays: &str) -> String {
+        let Self { id, curve, .. } = self;
+        let ty = match parts {
+            Parts::One => "[f32; 1]",
+            Parts::Pair => "[f32; 2]",
+            Parts::Quad => "[f32; 4]",
+        };
         format!(
-            "{{ let mut v: {ty} = {value}; send(Node::Move {{ id: {id}, curve: {curve}, value: Moving::Numbers(&mut v) }}); v }}"
+            "{{ let mut v: {ty} = {value}; send(Node::Move {{ id: {id}, curve: {curve}, plays: {plays}, value: Moving::Numbers(&mut v) }}); v }}"
         )
     }
 
-    fn color(&self, value: &str) -> String {
-        let Self { id, curve } = self;
+    fn color(&self, value: &str, plays: &str) -> String {
+        let Self { id, curve, .. } = self;
         format!(
-            "{{ let mut v: i64 = {value}; send(Node::Move {{ id: {id}, curve: {curve}, value: Moving::Color(&mut v) }}); v }}"
+            "{{ let mut v: i64 = {value}; send(Node::Move {{ id: {id}, curve: {curve}, plays: {plays}, value: Moving::Color(&mut v) }}); v }}"
         )
     }
 
     fn pair(&self) -> String {
         format!("Some(({}, {}))", self.id, self.curve)
-    }
-}
-
-/// `value`, which is `ty` made of numbers, on its way if it is on one.
-pub(super) fn moved(mover: Option<&Mover>, ty: &str, value: String) -> String {
-    match mover {
-        Some(mover) => mover.numbers(ty, &value),
-        None => value,
     }
 }
 
@@ -220,9 +261,9 @@ fn resting(name: &str) -> Option<&'static str> {
 }
 
 /// How the values of one attribute move, whichever of them is the one.
-pub(super) struct Course {
+pub(super) struct Course<'a> {
     /// What moves one that does not say how itself.
-    shared: Option<Rc<Mover>>,
+    shared: Option<Rc<Mover<'a>>>,
     /// The field a state leaves, when only states write it.
     pub rest: Option<(&'static str, String)>,
 }
@@ -291,17 +332,11 @@ pub(super) fn apart(literal: &str, node: impl FnOnce(&str) -> String) -> String 
 
 impl<'a> Lower<'a> {
     /// What moves a value by `anim`, under a number of its own or `id`.
-    fn mover(&mut self, anim: &'a Expr, id: Option<&str>) -> Result<Mover, Failure> {
+    fn mover(&mut self, anim: &'a Expr, id: Option<&str>) -> Result<Mover<'a>, Failure> {
         let span = anim.span();
         let theme = self.expressions.theme;
         let spec = resolve_motion_in(anim, Some(theme))
             .map_err(|_| (span, "this animation is not one of the language's"))?;
-        if !spec.is_plain() {
-            return Err((
-                span,
-                "animations that repeat, wait or say where they start are not supported in native views",
-            ));
-        }
         #[allow(clippy::cast_precision_loss)]
         let for_ms = |ms: u32| number(ms as f32);
         let curve = match spec.curve {
@@ -326,11 +361,161 @@ impl<'a> Lower<'a> {
             ),
         };
         let id = id.map_or_else(|| self.motion_id(), str::to_owned);
-        Ok(Mover { id, curve })
+        Ok(Mover { id, curve, spec })
+    }
+
+    /// `value`, made of `parts` numbers, on its way if it is on one.
+    pub(super) fn moved(
+        &mut self,
+        mover: Option<&Mover<'a>>,
+        parts: Parts,
+        value: String,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let Some(mover) = mover else {
+            return Ok(value);
+        };
+        let from = match mover.spec.from {
+            None => None,
+            Some(from) => Some(match parts {
+                Parts::One => format!("[{}]", self.number(from, env)?),
+                Parts::Pair => self.pair(from, "0.0f32", env)?,
+                Parts::Quad => format!("[{}; 4]", self.number(from, env)?),
+            }),
+        };
+        let from = from.map(|from| format!("Start::Numbers(&{from})"));
+        let plays = self.plays(&mover.spec, from.as_deref(), parts == Parts::Pair, env)?;
+        Ok(mover.numbers(parts, &value, &plays))
+    }
+
+    /// A value that goes through several, written with `anim.keyframes`.
+    /// Numbers are the parts of an array and a colour is one number, `None`.
+    pub(super) fn steps(
+        &mut self,
+        expr: &'a Expr,
+        parts: Option<Parts>,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let theme = self.expressions.theme;
+        let Some(Ok(track)) = resolve_keyframes_in(expr, Some(theme)) else {
+            return Err((expr.span(), "this animation is not one of the language's"));
+        };
+        let mut steps = String::new();
+        for step in &track.steps {
+            let value = match parts {
+                None => format!("Start::Color({})", self.packed(step.value, None, env)?),
+                Some(Parts::Pair) => {
+                    format!("Start::Numbers(&{})", self.pair(step.value, "0.0f32", env)?)
+                }
+                Some(_) => format!("Start::Numbers(&[{}])", self.number(step.value, env)?),
+            };
+            let ease = match step.easing {
+                MotionCurve::EASE_IN => "EaseIn",
+                MotionCurve::EASE_OUT => "EaseOut",
+                MotionCurve::EASE_IN_OUT => "EaseInOut",
+                _ => "Linear",
+            };
+            let at = number(step.percent);
+            let _ = write!(steps, "({at}, Curve::{ease}(0.0), {value}), ");
+        }
+        let plays = self.said_plays(
+            (track.repeat, track.reverse),
+            &track.delay,
+            track.restart,
+            "from: Start::Before, waits_again: true, whole: true",
+            env,
+        )?;
+        let id = self.motion_id();
+        let over = track.duration_ms;
+        let (ty, how) = match parts {
+            None => ("0i64", "Color"),
+            Some(Parts::Pair) => ("[0.0f32; 2]", "Numbers"),
+            Some(_) => ("[0.0f32; 1]", "Numbers"),
+        };
+        let made = format!(
+            "{{ let mut v = {ty}; send(Node::Steps {{ id: {id}, over_ms: {over}, plays: &{plays}, steps: &[{steps}], value: Moving::{how}(&mut v) }}); v }}"
+        );
+        if steps.contains("send(") || plays.contains("send(") {
+            return Err((expr.span(), "a step of an animation does not move itself"));
+        }
+        Ok(made)
+    }
+
+    /// The `Plays` of a motion, or none for one that goes once and at once.
+    fn plays(
+        &mut self,
+        spec: &MotionSpec<'a>,
+        from: Option<&str>,
+        whole: bool,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        if spec.is_plain() {
+            return Ok("None".to_owned());
+        }
+        let waits_again = !spec.delay.is_cancellable();
+        let from = from.unwrap_or("Start::Before");
+        let rest = format!("from: {from}, waits_again: {waits_again}, whole: {whole}");
+        let how = (spec.repeat, spec.reverse);
+        let plays = self.said_plays(how, &spec.delay, spec.restart, &rest, env)?;
+        Ok(format!("Some(&{plays})"))
+    }
+
+    /// The `Plays` that goes `repeat` times, back every other time if it is
+    /// said to, with the fields of `rest`.
+    fn said_plays(
+        &mut self,
+        (repeat, back): (RepeatMode, bool),
+        delay: &Delay<'a>,
+        restart: Option<&'a Expr>,
+        rest: &str,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let times = match repeat {
+            RepeatMode::Once => "Some(1)".to_owned(),
+            RepeatMode::Count(times) => format!("Some({times})"),
+            RepeatMode::Infinite => "None".to_owned(),
+        };
+        let wait = match *delay {
+            Delay::None => "0.0f32".to_owned(),
+            Delay::Offset(wait) => self.number(wait, env)?,
+            #[allow(clippy::cast_precision_loss)]
+            Delay::Stagger { step_ms, index } => {
+                format!("{} * {}", self.number(index, env)?, number(step_ms as f32))
+            }
+        };
+        let again = match restart {
+            None => "None".to_owned(),
+            Some(expr) => format!("Some({})", self.witness(expr, env)?),
+        };
+        Ok(format!(
+            "Plays {{ times: {times}, back: {back}, wait: {wait}, again: {again}, {rest} }}"
+        ))
+    }
+
+    /// A number that is another when `expr` is.
+    fn witness(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+        let value = self.expressions.compile_in(expr, &env.values, None)?;
+        let code = self.expressions.code(value);
+        let code = match value.kind {
+            _ if value.optional => {
+                return Err((expr.span(), "expected a value that is never none"));
+            }
+            Kind::Int | Kind::Bool | Kind::Str => format!("&({code})"),
+            Kind::Float => format!("&({code}).to_bits()"),
+            _ => {
+                return Err((
+                    expr.span(),
+                    "an animation begins again with a number, a text or a boolean in native views",
+                ));
+            }
+        };
+        Ok(format!(
+            "(std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), {code}) | 1)"
+        ))
     }
 
     /// What moves a value that is a part of another.
-    pub(super) fn alone(&mut self, expr: &'a Expr) -> Result<Option<Mover>, Failure> {
+    pub(super) fn alone(&mut self, expr: &'a Expr) -> Result<Option<Mover<'a>>, Failure> {
         let Expr::Animated { anim, .. } = expr else {
             return Ok(None);
         };
@@ -358,7 +543,7 @@ impl<'a> Lower<'a> {
         &mut self,
         base: Option<&'a Attr>,
         states: &[(&str, &'a Attr)],
-    ) -> Result<Course, Failure> {
+    ) -> Result<Course<'a>, Failure> {
         let mut course = Course {
             shared: None,
             rest: None,
@@ -376,23 +561,29 @@ impl<'a> Lower<'a> {
             return Ok(course);
         }
         let mover = self.mover(anim, None)?;
+        if rest.is_some() && !mover.spec.is_plain() {
+            return Err((
+                anim.span(),
+                "what only a state writes goes once and at once in native views",
+            ));
+        }
         course.rest = rest
             .zip(states.first())
             .map(|(rest, (_, attr))| match attr.name.as_str() {
                 "overlay" => (
                     "overlay",
-                    format!("Some(byld_color({}))", mover.color(rest)),
+                    format!("Some(byld_color({}))", mover.color(rest, "None")),
                 ),
                 "outline" => (
                     "outline",
-                    format!("Some(byld_color({}))", mover.color(rest)),
+                    format!("Some(byld_color({}))", mover.color(rest, "None")),
                 ),
                 "outline_width" => {
-                    let width = mover.numbers("[f32; 1]", rest);
+                    let width = mover.numbers(Parts::One, rest, "None");
                     ("outline_width", format!("{width}[0]"))
                 }
                 _ => {
-                    let offset = mover.numbers("[f32; 1]", rest);
+                    let offset = mover.numbers(Parts::One, rest, "None");
                     ("outline_offset", format!("{offset}[0]"))
                 }
             });
@@ -404,8 +595,8 @@ impl<'a> Lower<'a> {
     pub(super) fn said(
         &mut self,
         attr: &'a Attr,
-        course: &Course,
-    ) -> Result<(&'a Expr, Option<Rc<Mover>>), Failure> {
+        course: &Course<'a>,
+    ) -> Result<(&'a Expr, Option<Rc<Mover<'a>>>), Failure> {
         let AttrKind::Prop { value } = &attr.kind else {
             return Err((attr.span, "expected a plain property"));
         };
@@ -420,12 +611,15 @@ impl<'a> Lower<'a> {
     pub(super) fn packed(
         &mut self,
         expr: &'a Expr,
-        mover: Option<&Mover>,
+        mover: Option<&Mover<'a>>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         if let Expr::Animated { value, anim, .. } = expr {
             let mover = self.mover(anim, None)?;
             return self.packed(value, Some(&mover), env);
+        }
+        if is_keyframes_call(expr) {
+            return self.steps(expr, None, env);
         }
         let code = if let Some((color, amount)) = fading(expr) {
             // Its amount is a number on its way, and not the colour.
@@ -440,10 +634,17 @@ impl<'a> Lower<'a> {
             }
             self.expressions.code(value).to_owned()
         };
-        Ok(match mover {
-            Some(mover) => mover.color(&code),
-            None => code,
-        })
+        let Some(mover) = mover else {
+            return Ok(code);
+        };
+        // A colour that waits or repeats comes from its goal when it does not
+        // say where from.
+        let from = match mover.spec.from {
+            Some(from) => Some(format!("Start::Color({})", self.packed(from, None, env)?)),
+            None => None,
+        };
+        let plays = self.plays(&mover.spec, from.as_deref(), true, env)?;
+        Ok(mover.color(&code, &plays))
     }
 
     /// A colour as it is painted.
@@ -459,6 +660,9 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         self.choose(expr, env, &mut |this, expr| {
+            if is_keyframes_call(expr) {
+                return this.steps(expr, Some(Parts::Pair), env);
+            }
             let Expr::Tuple(args, span) = expr else {
                 return Ok(format!("[{}; 2]", this.number(expr, env)?));
             };
@@ -504,7 +708,7 @@ impl<'a> Lower<'a> {
     fn ramp(
         &mut self,
         (args, span): (&'a [Arg], Span),
-        mover: Option<&Mover>,
+        mover: Option<&Mover<'a>>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let wrong = (span, "expected the colors of a gradient");
@@ -627,7 +831,7 @@ impl<'a> Lower<'a> {
     pub(super) fn ramps(
         &mut self,
         expr: &'a Expr,
-        mover: Option<&Mover>,
+        mover: Option<&Mover<'a>>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         self.choose(expr, env, &mut |this, expr| match expr {
@@ -640,7 +844,7 @@ impl<'a> Lower<'a> {
     pub(super) fn drawn_field(
         &mut self,
         attr: &'a Attr,
-        course: &Course,
+        course: &Course<'a>,
         env: &Bindings<'a>,
         fields: &mut Vec<(&'static str, String)>,
         cond: Option<&str>,
@@ -686,7 +890,7 @@ impl<'a> Lower<'a> {
             ("translate" | "scale", None) => {
                 let default = if name == "scale" { "1.0f32" } else { "0.0f32" };
                 let pair = self.pair(value, default, env)?;
-                put(name, moved(mover, "[f32; 2]", pair));
+                put(name, self.moved(mover, Parts::Pair, pair, env)?);
             }
             ("rotate", None) => {
                 let value = match value {
@@ -705,7 +909,7 @@ impl<'a> Lower<'a> {
             }
             ("origin", None) => {
                 let origin = self.origin(value, env)?;
-                put(name, moved(mover, "[f32; 2]", origin));
+                put(name, self.moved(mover, Parts::Pair, origin, env)?);
             }
             ("gradient", None) => put(name, self.ramps(value, mover, env)?),
             ("overlay", None) if is_ramp(value) => {
@@ -728,21 +932,22 @@ impl<'a> Lower<'a> {
     pub(super) fn one(
         &mut self,
         expr: &'a Expr,
-        mover: Option<&Mover>,
+        mover: Option<&Mover<'a>>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let value = self.number(expr, env)?;
-        Ok(match mover {
-            Some(mover) => format!("{}[0]", mover.numbers("[f32; 1]", &format!("[{value}]"))),
-            None => value,
-        })
+        if mover.is_none() {
+            return Ok(value);
+        }
+        let one = self.moved(mover, Parts::One, format!("[{value}]"), env)?;
+        Ok(format!("{one}[0]"))
     }
 
     /// The statements that send the shadows `expr` is.
     pub(super) fn shadows(
         &mut self,
         expr: &'a Expr,
-        mover: Option<&Mover>,
+        mover: Option<&Mover<'a>>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         if let Expr::Ternary {

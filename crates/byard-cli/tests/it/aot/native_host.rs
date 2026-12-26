@@ -108,7 +108,7 @@ macro_rules! say {
         }
     )*};
 }
-say!(f32 f64 bool u16 usize i64);
+say!(f32 f64 bool u16 u32 u64 usize i64);
 
 impl<T: Say> Say for Option<T> {
     fn say(&self, out: &mut String) {
@@ -294,14 +294,42 @@ macro_rules! mounted {
                     }
                     moves(said, how)
                 };
+                use $crate::$module::{Plays, Start};
+                let start = |how: Said, from: Start<'_>| match from {
+                    Start::Before => how.word(None),
+                    Start::Numbers(from) => {
+                        let how = how.word(Some("numbers")).say(from.len());
+                        from.iter().fold(how, |how, part| how.say(*part))
+                    }
+                    Start::Color(from) => how.word(Some("packed")).say(from),
+                };
+                let played = |how: Said, plays: Option<&Plays<'_>>| match plays {
+                    None => how.word(None),
+                    Some(&Plays { times, back, wait, waits_again, again, from, whole }) => {
+                        let how = how.word(Some("plays")).say(times).say(back).say(wait);
+                        start(how.say(waits_again).say(again).say(whole), from)
+                    }
+                };
+                let ask = |screen: &mut $crate::host::Screen, how: Said, value: Moving<'_>| match value {
+                    Moving::Numbers(parts) => screen.go(how, parts),
+                    Moving::Color(color) => {
+                        screen.go(how.word(Some("color")), std::slice::from_mut(color));
+                    }
+                };
                 self.visit(|node| match node {
-                    Node::Move { id, curve: how, value } => match value {
-                        Moving::Numbers(parts) => screen.go(curve(none().say(id), how), parts),
-                        Moving::Color(color) => {
-                            let how = curve(none().say(id), how).word(Some("color"));
-                            screen.go(how, std::slice::from_mut(color));
+                    Node::Move { id, curve: how, plays, value } => {
+                        let how = played(curve(none().say(id), how), plays).word(None);
+                        ask(screen, how, value);
+                    }
+                    Node::Steps { id, over_ms, plays, steps, value } => {
+                        let still = $crate::$module::Curve::Linear(0.0);
+                        let how = played(curve(none().say(id), still), Some(plays));
+                        let mut how = how.word(Some("through")).say(over_ms).say(steps.len());
+                        for &(at, ease, value) in steps {
+                            how = start(curve(how.say(at), ease), value);
                         }
-                    },
+                        ask(screen, how, value);
+                    }
                     Node::Canvas {props:p}=>{
                         screen.sent("canvas",&all(p));
                         screen.leaf(format_args!("Canvas w={:?} h={:?}",p.width.unwrap_or_default(),p.height.unwrap_or_default()));

@@ -163,6 +163,10 @@ impl Kept {
         }
     }
 
+    pub fn chosen(&self) -> bool {
+        self.selected || self.checked == Some(true)
+    }
+
     /// Whether the text it holds is said to be another.
     pub fn says_value(&self) -> bool {
         self.value.is_some()

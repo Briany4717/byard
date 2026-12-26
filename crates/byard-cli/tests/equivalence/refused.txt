@@ -71,6 +71,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/rust-native-views.md#commands
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `RadioButton`
+    docs/guide/src/accessibility.md#names
     docs/guide/src/controls.md#controls
     docs/guide/src/controls.md#radiobutton
 
@@ -95,6 +96,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
     docs/guide/src/events-and-actions.md#memory-pressure
     docs/guide/src/layout.md#knowing-your-own-size
+    examples/inventory (2027)
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `path`
     docs/guide/src/drawing.md#clip-masks
@@ -107,8 +109,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a role that native views have: `a11y_role`
     docs/guide/src/accessibility.md#grids-and-spin-buttons
     docs/guide/src/accessibility.md#grids-and-spin-buttons-2
-    docs/guide/src/accessibility.md#names
-    examples/inventory (2027)
 
 expected a single label without anchors or children: `Button`
     docs/guide/src/accessibility.md#names-2

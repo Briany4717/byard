@@ -17,12 +17,13 @@ use byard_core::text::{TextMeasurer, TypeSpacing};
 use super::area::{Event, Kept, Target};
 use super::scene::{Item, Kind, Tree};
 use super::style::{Flow, Lettering, Style};
-use super::touch::{Item as Used, Use};
+use super::touch::{Group, Item as Used, Use};
 use super::{Composition, Look};
 
 /// What an element takes from the ones it is inside of.
 #[derive(Clone, Copy)]
 struct Under {
+    group: Option<Group>,
     transform: Transform,
     /// Where a press on it lands: where it is drawn, but for its own size and
     /// turn, which a pointer at its edge would go in and out of (RFC-0011).
@@ -137,6 +138,7 @@ impl Painter<'_> {
             opacity: 1.0,
             parent: [0.0, 0.0, size.0, size.1],
             through: false,
+            group: None,
         };
         for at in tree.siblings(0, tree.items.len()) {
             self.node(at, &under);
@@ -178,13 +180,13 @@ impl Painter<'_> {
                     .is_some_and(|used| used.taps)
                     .then_some(AccessRole::Button);
                 let scope = self.tell(at, &spot, base, used, |_| {});
-                self.container(at, spot, under.through);
+                self.container(at, spot, under);
                 self.untell(scope);
             }
             Kind::Button { .. } => {
                 let used = self.element(at, &spot, under);
                 let scope = self.tell(at, &spot, Some(AccessRole::Button), used, |_| {});
-                self.container(at, spot, under.through);
+                self.container(at, spot, under);
                 self.untell(scope);
             }
             Kind::Text => {
@@ -299,7 +301,7 @@ impl Painter<'_> {
     /// The box of a container and what is in it. What it holds is faded with
     /// it as one picture, so two things that cross are not each seen through
     /// the other (RFC-0011).
-    fn container(&mut self, at: usize, spot: Spot, through: bool) {
+    fn container(&mut self, at: usize, spot: Spot, under: &Under) {
         let tree = self.tree;
         let item = &tree.items[at];
         let mut spot = spot;
@@ -348,7 +350,12 @@ impl Painter<'_> {
             pressed: spot.transform,
             opacity: spot.opacity,
             parent: spot.rect,
-            through,
+            through: under.through,
+            group: match item.area.and_then(|i| tree.areas[i].role) {
+                Some(AccessRole::RadioGroup) => Some(Group::Radios(at)),
+                Some(AccessRole::TabList) => Some(Group::Tabs(at)),
+                _ => under.group,
+            },
         };
         // What a stack holds is over one another, and so are two whose boxes
         // meet, by a negative margin.
@@ -429,6 +436,12 @@ impl Painter<'_> {
                 focusable,
                 tracked: !text && area.tracked,
                 through: false,
+                group: match area.role {
+                    Some(AccessRole::RadioButton | AccessRole::Tab) => {
+                        under.group.map(|group| (group, area.chosen()))
+                    }
+                    _ => None,
+                },
                 keys: if button {
                     ActivationKeys::Both
                 } else {
@@ -482,6 +495,7 @@ impl Painter<'_> {
                 focusable: true,
                 tracked: false,
                 through: false,
+                group: None,
                 keys: ActivationKeys::of(Some(role)),
             },
         );

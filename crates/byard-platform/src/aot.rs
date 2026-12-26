@@ -730,6 +730,15 @@ impl<V: View> Runtime<V> {
                     }
                     return;
                 }
+                if !(event.mods.ctrl || event.mods.alt || event.mods.meta)
+                    && matches!(
+                        key.as_str(),
+                        "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End"
+                    )
+                    && self.group_key(key)
+                {
+                    return;
+                }
                 if self.press_key(key) {
                     return;
                 }

@@ -140,11 +140,7 @@ static ROLES: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
         matches!(
             AccessRole::from_keyword(word),
             Some(
-                AccessRole::TabList
-                    | AccessRole::Tab
-                    | AccessRole::RadioGroup
-                    | AccessRole::RadioButton
-                    | AccessRole::Menu
+                AccessRole::Menu
                     | AccessRole::MenuItem
                     | AccessRole::Grid
                     | AccessRole::GridCell

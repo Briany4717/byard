@@ -627,9 +627,14 @@ Native schema 13 accepts the following constructs.
   `pointer_exit`, `focus` and `blur` on a container, a `Text` or a `Button`, with
   `disabled` and `interactive`. An event that hands over a value (`tap(e)`),
   a drag and the keys stop the build.
-- The `a11y_*` attributes, but for `a11y_described_by` and the roles that make a
-  group the arrow keys move in, such as `tab` and `radio`. The window tells an
-  assistive technology the same tree the interpreter does.
+- The `a11y_*` attributes except `a11y_described_by` and menu and grid roles.
+  A `radio_group` or `tab_list` takes one Tab stop. Arrows skip disabled
+  members and wrap. Moving onto a radio selects it. A tab waits for
+  activation and also accepts Home and End to move focus.
+- A named `Slot` can be forwarded and checked against `none`. Layout attributes
+  on a component call are evaluated in the caller and applied to the roots
+  the component draws. Pass a component parameter in parentheses if its name
+  is also a layout attribute.
 - What an element is besides what it draws comes right before it in a
   `Node::Area`: its number, the action of each event, whether it takes input,
   and its `a11y_*` values. Give an action's number to `View::tap`, whatever the

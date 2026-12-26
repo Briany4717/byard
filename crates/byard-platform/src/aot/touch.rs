@@ -16,6 +16,17 @@ use super::{Input, Runtime, View};
 pub(super) const CONTROL_ID_BASE: u32 = 1 << 30;
 pub(super) const BUTTON_ID_BASE: u32 = 1 << 31;
 
+/// Advance once, wrapping to the first stop on entry or at the end.
+fn adjacent(mut stops: impl Iterator<Item = Target>, focus: Option<Target>) -> Option<Target> {
+    let first = stops.next()?;
+    if let Some(current) = focus
+        && (current == first || stops.any(|id| id == current))
+    {
+        return stops.next().or(Some(first));
+    }
+    Some(first)
+}
+
 impl Target {
     /// What an assistive technology knows it by.
     pub(super) fn access_id(self) -> Option<AccessId> {
@@ -48,10 +59,18 @@ pub(super) enum Use {
     },
 }
 
+/// A radio group selects on focus, a tab list selects on activation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Group {
+    Radios(usize),
+    Tabs(usize),
+}
+
 /// An element of the last frame that can be used.
 #[allow(clippy::struct_excessive_bools)]
 pub(super) struct Item {
     pub target: Target,
+    pub group: Option<(Group, bool)>,
     pub kind: Use,
     /// Where it is laid out.
     pub rect: [f32; 4],
@@ -274,24 +293,36 @@ impl<V: View> Runtime<V> {
     }
 
     pub(super) fn cycle_focus(&mut self, reverse: bool) {
-        let stops: Vec<Target> = self
+        let live = self
             .items
             .iter()
-            .filter(|item| item.focusable && item.enabled)
-            .map(|item| item.target)
-            .collect();
-        let count = stops.len();
-        if count == 0 {
-            return;
+            .filter(|item| item.focusable && item.enabled);
+        // Each group contributes one stop at its focused, selected or first enabled member.
+        let mut chosen = std::collections::HashMap::new();
+        for item in live.clone() {
+            if let Some((group, selected)) = item.group {
+                let rank = (self.focus == Some(item.target), selected);
+                let entry = chosen.entry(group).or_insert((rank, item.target));
+                if entry.0 < rank {
+                    *entry = (rank, item.target);
+                }
+            }
         }
-        let now = stops.iter().position(|&stop| Some(stop) == self.focus);
-        let next = match now {
-            Some(at) if reverse => (at + count - 1) % count,
-            Some(at) => (at + 1) % count,
-            None if reverse => count - 1,
-            None => 0,
+        let mut stops = live
+            .filter(|item| {
+                item.group.is_none_or(|(group, _)| {
+                    chosen.get(&group).is_some_and(|&(_, id)| id == item.target)
+                })
+            })
+            .map(|item| item.target);
+        let next = if reverse {
+            adjacent(stops.rev(), self.focus)
+        } else {
+            adjacent(&mut stops, self.focus)
         };
-        self.give_focus(Some(stops[next]), true);
+        if let Some(target) = next {
+            self.give_focus(Some(target), true);
+        }
     }
 
     pub(super) fn pointer_down(&mut self, event: &InputEvent) {
@@ -479,6 +510,44 @@ impl<V: View> Runtime<V> {
             let at = press.pos;
             self.happen_at(at, Event::LongPress);
         }
+    }
+
+    /// Move keyboard focus among the enabled members of the innermost group.
+    pub(super) fn group_key(&mut self, key: &str) -> bool {
+        let Some(here) = self.focus.and_then(|id| self.find(id)) else {
+            return false;
+        };
+        let Some((group, _)) = self.items[here].group else {
+            return false;
+        };
+        let member = |item: &Item| {
+            item.enabled && item.focusable && item.group.is_some_and(|(g, _)| g == group)
+        };
+        let mut live = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| member(item))
+            .map(|(i, _)| i);
+        let next = match key {
+            "ArrowRight" | "ArrowDown" => live.clone().find(|&i| i > here).or_else(|| live.next()),
+            "ArrowLeft" | "ArrowUp" => live
+                .clone()
+                .rev()
+                .find(|&i| i < here)
+                .or_else(|| live.next_back()),
+            "Home" if matches!(group, Group::Tabs(_)) => live.next(),
+            "End" if matches!(group, Group::Tabs(_)) => live.next_back(),
+            _ => None,
+        };
+        let Some(at) = next else {
+            return false;
+        };
+        self.give_focus(Some(self.items[at].target), true);
+        if matches!(group, Group::Radios(_)) && here != at {
+            self.happen(at, Event::Tap);
+        }
+        true
     }
 
     /// Presses what has the keyboard with `key`, once however long the key is

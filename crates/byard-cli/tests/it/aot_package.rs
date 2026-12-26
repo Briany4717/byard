@@ -89,7 +89,7 @@ fn unsupported_aot_fails_before_starting_cargo() {
     let project = Project::new();
     fs::write(
         project.0.join("main.byd"),
-        "View Main() { Grid { Text(\"Hello\") } }",
+        "View Main() { inject Http as http Button(\"Go\") => http.get(\"/\") ok r => {} err e => {} }",
     )
     .unwrap();
     let exe = project.0.join("counter");

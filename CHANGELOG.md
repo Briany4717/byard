@@ -252,6 +252,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The edges of what is drawn over joined backgrounds.** The partly covered pixels round a box over a `fuse` container's surface let what was behind the surface through, the desktop in a panel. They blend with the surface now.
 - **The text under joined backgrounds.** A `fuse` container drawn over another element's text let that text show through it.
 - **`PanelTakesNoKeys` on a `keyboard` chosen by a condition.** A panel with `keyboard: open ? exclusive : on_demand` was told that it never has the keys.
+- **A native view goes where it is scrolled or moved to.** Inside a `ScrollView` that was scrolled, or a container with a `translate` or a `scale`, it was drawn where it had been laid out. A small one was also told where it was pressed from the corner of its grown target instead of its own.
 - **A choice of a list and an empty one is that list.** `let some = on ? rows : []` was of no known type to `byard check`, so `some.get(0) != none` was refused as never absent and a wrong field of a row was not told.
 - **A hidden window's graphics memory is given back.** It was let go of, but the driver was not asked to free it until the next frame, which a hidden window has none of.
 - **An app built with `byard build --aot` opens in a Wayland session** without XWayland, and gives memory back when it is hidden or the system asks, as any other.

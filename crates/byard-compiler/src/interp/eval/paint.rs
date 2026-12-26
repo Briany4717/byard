@@ -2160,14 +2160,18 @@ impl Interpreter {
                         if self.surfaces.is_some() {
                             self.rendered_native_slots.push(*slot);
                         }
+                        // What is scrolled, moved or scaled round a view takes
+                        // it along, as it does an `Image`. What it draws can't
+                        // be turned.
+                        let drawn_at = inherited_transform.apply_point([rect.x, rect.y]);
                         let outcome = frame.render_native(
                             entry.id,
                             entry.view.as_mut(),
                             byard_core::render::Layout::new([
-                                rect.x,
-                                rect.y,
-                                rect.width,
-                                rect.height,
+                                drawn_at[0],
+                                drawn_at[1],
+                                rect.width * inherited_transform.scale[0],
+                                rect.height * inherited_transform.scale[1],
                             ]),
                         );
                         if outcome.repaint {
@@ -2185,8 +2189,8 @@ impl Interpreter {
                             if elem_idx.is_some_and(|idx| self.router.is_focused(idx)) {
                                 frame.set_text_input(byard_core::frame::TextInputState {
                                     caret: byard_core::frame::Rect::new(
-                                        view_rect.x + area[0],
-                                        view_rect.y + area[1],
+                                        drawn_at[0] + area[0],
+                                        drawn_at[1] + area[1],
                                         area[2],
                                         area[3],
                                     ),
@@ -2215,6 +2219,8 @@ impl Interpreter {
                         slot: *slot,
                         elem: elem_idx,
                         rect: hit_rect,
+                        own: shifted_rect(view_rect, scroll_shift),
+                        frame: self.router.current_frame(),
                         drawn_at: self.router.handler_count(),
                     });
                     if self.access.on {

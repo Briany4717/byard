@@ -74,6 +74,9 @@ View Workspace() {
         when desk.clash != "" {
             ClashDialog()
         }
+        when desk.naming.what != "" {
+            NameDialog()
+        }
         Bar()
         ZStack #[grow: 1, basis: 0, alignment: top_start] {
             // As wide as the window whatever is open: many tabs or a large

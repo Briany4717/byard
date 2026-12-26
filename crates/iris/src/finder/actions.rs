@@ -54,6 +54,24 @@ pub const ACTIONS: &[Action] = &[
         words: "new start begin app",
     },
     Action {
+        id: "file",
+        name: "New file",
+        keys: "",
+        words: "create add view byd",
+    },
+    Action {
+        id: "folder",
+        name: "New folder",
+        keys: "",
+        words: "create add directory",
+    },
+    Action {
+        id: "rename",
+        name: "Rename the file",
+        keys: "",
+        words: "name move",
+    },
+    Action {
         id: "open",
         name: "Open...",
         keys: "keymap.open",

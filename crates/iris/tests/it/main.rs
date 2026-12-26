@@ -10,6 +10,7 @@ mod code_shots;
 mod common;
 mod debug;
 mod editor_link;
+mod files;
 mod finder;
 mod finder_shots;
 mod flow;

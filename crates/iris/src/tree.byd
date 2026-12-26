@@ -203,6 +203,9 @@ View Tree() {
                 VectorIcon(icon("chevron-down")) #[size: 14, color: t.ink3, a11y_hidden: true]
             }
             Spacer
+            IconButton(name: "plus", label: "New file", on_tap: {
+                act.askName("file", folderAt(desk.rows, desk.selected))
+            })
             IconButton(
                 name: "pick",
                 label: "Show where the caret is",
@@ -286,6 +289,7 @@ View NodeRow(
     // With no row of the project's its files begin at the edge.
     let depth = (node.depth - (prefs.projectHideRoot && desk.scope == "project" ? 1 : 0)).max(0)
     let step = prefs.projectIndent
+    var menu = false
 
     Row #[
         a11y_role: list_item,
@@ -301,8 +305,22 @@ View NodeRow(
         bg: selected ? t.tone : t.over.alpha(0.0),
         cursor: pointer,
         tap => on_pick(),
-    ] {
+        secondary => menu = !node.inside,
+    ] as row {
         on hover { bg: selected ? t.tone : t.over.alpha(0.12) }
+        when menu {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: row,
+                    anchor_edge: below,
+                    anchor_align: start,
+                    anchor_gap: 4,
+                    dismiss => menu = false,
+                ] {
+                    FileMenu(id: node.id, kind: node.kind, on_close: { menu = false })
+                }
+            }
+        }
         when prefs.projectGuides == "always" && depth > 0 {
             Row #[ml: -depth * step, mr: -7, height: m.row, shrink: 0, a11y_hidden: true] {
                 for i in 0..depth {

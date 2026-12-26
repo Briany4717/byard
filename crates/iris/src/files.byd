@@ -1,0 +1,145 @@
+// What a person does to the files of the project from its tree.
+
+// What a name is asked for: a new "file" or "folder" in the folder `at`, or
+// another name ("rename") of the file or folder `at`. With no `what`, nothing.
+type Naming = { what: Str, at: Str }
+
+// Whether the file or folder `id` is `of`, or is in it.
+fn isUnder(id: Str, of: Str) -> Bool => id == of || id.startsWith("{of}/") || id.startsWith("{of}#")
+
+// The id `id` has now that `from`, which it is or is in, is `to`.
+fn movedId(id: Str, from: Str, to: Str) -> Str =>
+    isUnder(id, from) ? "{to}{id.slice(from.len)}" : id
+
+// The folder a new file goes in beside row `id`: that one, or the one it is in.
+fn folderAt(rows: List<TreeRow>, id: Str) -> Str =>
+    id == "" || rows.any(r => r.id == id && r.kind == "folder") ? id : folderOf(fileOf(id))
+
+View NameDialog() {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+
+    let what = desk.naming.what
+    let at = desk.naming.at
+    var name = desk.naming.what == "rename" ? baseName(desk.naming.at) : ""
+    var problem = ""
+
+    let title = what == "file" ? "New file" : (what == "folder" ? "New folder" : "Rename")
+    let into = what == "rename" ? folderOf(at) : at
+    let close = () => { desk.naming = { what: "", at: "" } }
+    let refused = (says: Str) => { problem = says }
+    let done = () => {
+        if name.trim() == "" {
+            problem = ""
+        } else if what == "file" {
+            iris.makeFile(desk.root, at, name)
+                ok id => {
+                    close()
+                    act.openFile(id)
+                }
+                err e => refused(e.message)
+        } else if what == "folder" {
+            iris.makeFolder(desk.root, at, name)
+                ok id => {
+                    close()
+                    desk.expanded = desk.expanded.push(id)
+                }
+                err e => refused(e.message)
+        } else {
+            iris.renameFile(desk.root, at, name)
+                ok id => {
+                    // Closing forgets what it was called.
+                    act.moved(at, id)
+                    close()
+                }
+                err e => refused(e.message)
+        }
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => close()] {
+        Column #[
+            anchor: center,
+            width: 400,
+            p: 22,
+            gap: 12,
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: title,
+        ] {
+            Text(title) #[typo: t.name, color: t.ink]
+            FieldBox(height: 40) {
+                TextField #[
+                    bind: name,
+                    placeholder: what == "file" ? "card, or notes.md" : "Its name",
+                    placeholder_color: t.ink3,
+                    indicator: none,
+                    autofocus: true,
+                    grow: 1,
+                    height: 38,
+                    p: 0,
+                    typo: t.lead,
+                    color: t.ink,
+                    a11y_label: "Name",
+                    submit => done(),
+                ]
+            }
+            Text(problem != "" ? problem : "In {into == "" ? desk.name : into}") #[
+                typo: t.note,
+                color: problem != "" ? t.care : t.ink3,
+                ml: 14,
+            ]
+            Row #[gap: 6, justify: end, mt: 4] {
+                Action(label: "Cancel", look: "bare", on_tap: { close() })
+                Action(
+                    label: what == "rename" ? "Rename" : "Create",
+                    look: "lit",
+                    enabled: name.trim() != "",
+                    on_tap: { done() },
+                )
+            }
+        }
+    }
+}
+
+// What can be done with row `id` of the tree.
+View FileMenu(id: Str, kind: Str, on_close: Fn() = {}) {
+    inject Desk as desk
+    inject Do as act
+    inject System as system
+
+    let own = fileOf(id)
+    let into = folderAt(desk.rows, id)
+
+    Sheet(width: 220, label: baseName(own)) {
+        MenuRow(label: "New file", name: "file", on_tap: { on_close() act.askName("file", into) })
+        MenuRow(label: "New folder", name: "folder", on_tap: {
+            on_close()
+            act.askName("folder", into)
+        })
+        MenuLine()
+        when kind != "project" {
+            MenuRow(label: "Rename", name: "edit", on_tap: {
+                on_close()
+                act.askName("rename", own)
+            })
+        }
+        MenuRow(label: "Show in the file manager", name: "open", on_tap: {
+            on_close()
+            system.reveal(own == "" ? desk.root : "{desk.root}/{own}")
+                err e => { act.notify(e.message, "error") }
+        })
+        when kind != "project" {
+            MenuLine()
+            MenuRow(label: "Move to the trash", name: "delete", on_tap: {
+                on_close()
+                act.discard(own)
+            })
+        }
+    }
+}

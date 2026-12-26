@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "cafaaddfd51731207e3ca9efa1d404d3",
+  "digest": "84bd8aa422ebf8c0bc3d226338ff3e45",
   "needs": [],
   "types": {
     "Launch": {
@@ -716,6 +716,46 @@
         { "name": "starter", "type": "Str" }
       ],
       "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "makeFile": {
+      "doc": "Makes the file `name` in the folder `within` of the project at `root`, and gives its id. A `.byd` file, which one with no ending is, begins with a view.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "within", "type": "Str" },
+        { "name": "name", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "makeFolder": {
+      "doc": "Makes the folder `name` in the folder `within` of the project at `root`, and gives its id.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "within", "type": "Str" },
+        { "name": "name", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "renameFile": {
+      "doc": "Calls the file or folder `id` of the project at `root` `name`, what is open of it saved, and gives its new id.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "id", "type": "Str" },
+        { "name": "name", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "discardFile": {
+      "doc": "Puts the file or folder `id` of the project at `root` in the system's trash, with what is open of it saved.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "id", "type": "Str" }],
+      "ok": null,
       "err": "Failure",
       "mode": "complete"
     },

@@ -759,6 +759,35 @@ pub fn with_edition(manifest: &str, edition: Edition) -> Result<String, String> 
     Ok(out)
 }
 
+/// `manifest` (the text of a `byard.toml`) with the entry of its project the one
+/// `moved` gives for it, and nothing else in it changed. `None` when it gives
+/// none, or the manifest names no entry.
+pub fn with_entry(manifest: &str, moved: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let table: toml::Table = manifest.parse().ok()?;
+    let entry = table.get("project")?.get("entry")?.as_str()?;
+    let quoted = toml::Value::from(moved(entry)?).to_string();
+    let mut inside = false;
+    let mut from = 0;
+    for line in manifest.split_inclusive('\n') {
+        let text = line.trim_start();
+        if text.starts_with('[') {
+            inside = text.trim_end() == "[project]";
+        }
+        let value = text.strip_prefix("entry").map(str::trim_start);
+        if let Some(value) = value.and_then(|v| v.strip_prefix('=')).filter(|_| inside) {
+            let value = value.trim_start();
+            let at = from + line.len() - value.len();
+            // The text ends at its second quote: a path with one in it is
+            // written by hand.
+            let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let end = at + 2 + value[1..].find(quote)?;
+            return Some(format!("{}{quoted}{}", &manifest[..at], &manifest[end..]));
+        }
+        from += line.len();
+    }
+    None
+}
+
 /// Every table of a project or package manifest is read strictly: a key
 /// nothing reads is a setting the author thinks is on (`[theme.motion]`, a
 /// misspelt `[package]` key), so each is an error with the closest known one.

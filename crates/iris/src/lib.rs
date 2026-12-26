@@ -20,6 +20,7 @@ pub mod debug;
 pub mod designer;
 pub mod editor;
 pub mod editor_link;
+pub mod files;
 pub mod finder;
 pub mod globs;
 pub mod languages;

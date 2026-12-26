@@ -117,6 +117,21 @@ marked, and **Show changed only** lists those alone.
 While the code scrolls, the lines that open the blocks the first line shown is inside, the
 `View` and the elements around it, stay at the top of the code. A press on one goes to it.
 
+## The files of the project
+
+Press a row of the project with the right button, or **+** over it, for what can be done there:
+
+- **New file** asks for its name. One with no ending is a `.byd` file and begins with a view called
+  as the file is: `card-list` writes `card-list.byd` with a `View CardList()`. A name with `/` in it
+  goes through folders of its own, and one that is taken says so and writes nothing.
+- **Rename** keeps the file open where you were, with its changes saved first. The `entry` of
+  `byard.toml` follows when it is the one renamed, or is in a folder that is. The names of the views
+  inside do not change.
+- **Move to the trash** puts it in the system's trash, from where you can take it back.
+- **Show in the file manager** opens the folder it is in.
+
+They are in the search too, as **New file**, **New folder** and **Rename the file**.
+
 ## Files that change outside of Iris
 
 Iris follows the project's folder. When you check out another branch, run a formatter or save

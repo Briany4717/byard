@@ -4560,11 +4560,15 @@ impl Checker<'_> {
                 let found = self.value(value);
                 let expected = self.resolve_written(ty);
                 if self.reads_reply(value) && !self.assignable_ty(&expected, &found, *span) {
+                    let mut path = String::new();
+                    let (wanted, held) = self.misfit(&expected, &found, *span, &mut path);
+                    let whole = path.is_empty();
                     self.errors.push(CompileError::TypeMismatch {
                         span: *span,
-                        op: "as".into(),
-                        lhs_ty: ty_name(&found),
-                        rhs_ty: ty_name(&expected),
+                        op: format!("as {path}"),
+                        lhs_ty: if whole { Some(&found) } else { held }
+                            .map_or_else(String::new, ty_name),
+                        rhs_ty: ty_name(if whole { &expected } else { &wanted }),
                     });
                 }
                 expected
@@ -6504,6 +6508,62 @@ impl Checker<'_> {
         })
     }
 
+    /// Where `found`, a reply, goes apart from `expected`, which it does not fit:
+    /// the innermost type that is another, or that the reply lacks. The way
+    /// there from the first record is added to `path`.
+    fn misfit<'f>(
+        &self,
+        expected: &Ty,
+        found: &'f Ty,
+        at: Span,
+        path: &mut String,
+    ) -> (Ty, Option<&'f Ty>) {
+        match (expected, found) {
+            (Ty::Map(key, _), Ty::Map(held, _)) if !self.assignable_ty(key, held, at) => {
+                (expected.to_owned(), Some(found))
+            }
+            (Ty::List(e), Ty::List(f))
+            | (Ty::Set(e), Ty::Set(f))
+            | (Ty::Map(_, e), Ty::Map(_, f)) => {
+                if !path.is_empty() {
+                    path.push_str("[]");
+                }
+                self.misfit(e, f, at, path)
+            }
+            (Ty::Optional(e), Ty::Optional(f)) => self.misfit(e, f, at, path),
+            (Ty::Optional(e), f) => self.misfit(e, f, at, path),
+            (Ty::Named(record), Ty::Shape(fields)) => {
+                for (name, ty) in self.records.get(record).into_iter().flatten() {
+                    let held = fields.iter().find(|(field, _)| field == name);
+                    let mut wanted = seen_at(plain_ty(ty), at);
+                    match held {
+                        None if self.lacks(record, name) => continue,
+                        Some((_, held)) => {
+                            if self.lacks(record, name) {
+                                wanted = Ty::Optional(Box::new(wanted));
+                            }
+                            if self.assignable_ty(&wanted, held, at) {
+                                continue;
+                            }
+                        }
+                        None => {}
+                    }
+                    if path.is_empty() {
+                        path.push_str(record.as_str());
+                    }
+                    path.push('.');
+                    path.push_str(name.as_str());
+                    return match held {
+                        Some((_, held)) => self.misfit(&wanted, held, at, path),
+                        None => (wanted, None),
+                    };
+                }
+                (Ty::Named(record.to_owned()), Some(found))
+            }
+            _ => (expected.to_owned(), Some(found)),
+        }
+    }
+
     /// Whether the declared record `record` has the fields of a literal shape.
     fn record_fits_shape(&self, record: &Symbol, fields: &[(Symbol, Ty)], at: Span) -> bool {
         let Some(declared) = self.records.get(record) else {
@@ -6709,6 +6769,10 @@ fn is_concrete(t: &Ty) -> bool {
     !matches!(t, Ty::Unknown)
 }
 
+/// The fields of a record with no name that a message shows: past these it says
+/// how many more there are.
+const SHOWN_FIELDS: usize = 6;
+
 /// A short type name for `TypeMismatch`/`UnknownMethod` messages.
 fn ty_name(t: &Ty) -> String {
     match t {
@@ -6726,10 +6790,14 @@ fn ty_name(t: &Ty) -> String {
         Ty::Optional(t) => format!("{}?", ty_name(t)),
         Ty::Named(n) => n.as_str().to_string(),
         Ty::Shape(fields) => {
-            let inner: Vec<String> = fields
+            let mut inner: Vec<String> = fields
                 .iter()
+                .take(SHOWN_FIELDS)
                 .map(|(name, ty)| format!("{}: {}", name.as_str(), ty_name(ty)))
                 .collect();
+            if let Some(more) = fields.len().checked_sub(SHOWN_FIELDS).filter(|n| *n > 0) {
+                inner.push(format!("and {more} more"));
+            }
             format!("{{ {} }}", inner.join(", "))
         }
         Ty::Unknown => "?".to_string(),

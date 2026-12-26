@@ -589,14 +589,14 @@ impl Interpreter {
     /// interpreter's atlas, router and the rest are that surface's.
     ///
     /// [`unbind`]: Self::unbind_surface
-    fn bind_surface(&mut self, index: usize) -> Box<SurfaceState> {
+    fn bind_surface(&mut self, index: usize) -> Option<Box<SurfaceState>> {
         let mut st = self
             .surfaces
             .as_mut()
-            .and_then(|s| s.live[index].state.take())
-            .expect("a surface is bound once at a time");
+            .and_then(|s| s.live.get_mut(index))
+            .and_then(|l| l.state.take())?;
         self.swap_surface_state(&mut st);
-        st
+        Some(st)
     }
 
     /// Gives the surface's state back and restores the interpreter's own.
@@ -871,7 +871,9 @@ impl Interpreter {
             let Some(index) = self.surfaces.as_ref().and_then(|s| s.index(id)) else {
                 continue;
             };
-            let st = self.bind_surface(index);
+            let Some(st) = self.bind_surface(index) else {
+                continue;
+            };
             self.current_surface = id;
             self.dispatch_events_bound(&group);
             let drag_out = self.router.take_pending_drag_out();
@@ -916,7 +918,9 @@ impl Interpreter {
         if !changed {
             return;
         }
-        let st = self.bind_surface(index);
+        let Some(st) = self.bind_surface(index) else {
+            return;
+        };
         if hidden {
             self.stop_blink();
         }
@@ -1121,7 +1125,10 @@ impl Interpreter {
             .map(|_| PANEL_SCOPE_BASE | id.index());
         let mut frame = new_frame();
         let outside = self.enter_window(index);
-        let st = self.bind_surface(index);
+        let Some(st) = self.bind_surface(index) else {
+            self.leave_window(outside);
+            return false;
+        };
         if force || revealed {
             // A reload, theme change or reveal from hidden: redraw in full.
             self.retained.invalidated = true;
@@ -1424,7 +1431,14 @@ impl Interpreter {
             while k < fresh.len() {
                 let site = self.site_of(fresh[k]);
                 let hit = stale.iter().position(|&i| {
-                    let have = &self.surfaces.as_ref().expect("surfaces").live[i].site;
+                    let Some(have) = self
+                        .surfaces
+                        .as_ref()
+                        .and_then(|s| s.live.get(i))
+                        .map(|l| &l.site)
+                    else {
+                        return false;
+                    };
                     have.view == site.view
                         && have.inst == site.inst
                         && match pass {

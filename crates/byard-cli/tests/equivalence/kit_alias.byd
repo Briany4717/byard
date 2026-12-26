@@ -1,0 +1,20 @@
+//# tap: Flip
+View Card(title: Str, foot: Slot = none, content) {
+    Column {
+        Text(title)
+        content
+        foot
+    }
+}
+
+View Main() {
+    var on = false
+    Column {
+        Card(title: "With foot", foot: { Text("footer") }) {
+            Text("body {on}")
+        }
+        Card(title: "No foot") {
+            Button("Flip") => on = !on
+        }
+    }
+}

@@ -4,21 +4,26 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use byard_core::bridge::process::{DEFAULT_HANDSHAKE_TIMEOUT, DescriptorParser, describe_process};
 
 use crate::manifest::Manifest;
 use crate::style;
 
-/// Runs the project's Rust binary with `BYARD_DESCRIBE` pointing at a temporary
-/// directory, then writes (or with `check`, verifies) each generated
-/// `controllers/<Name>.json` file under the project root.
+/// Collects descriptors from the project's Rust binary (when a `Cargo.toml` is
+/// present, run with `BYARD_DESCRIBE`) and any process controllers declared in
+/// `byard.toml` `[controllers]`, then writes (or with `check`, verifies) each
+/// generated `controllers/<Name>.json` file under the project root.
 pub fn run(path: Option<&Path>, bin: Option<&str>, check: bool) -> Result<(), String> {
     let started = Instant::now();
     let manifest = Manifest::discover(path).map_err(|e| e.to_string())?;
     let project_root = manifest.project_root;
+    let has_cargo = project_root.join("Cargo.toml").is_file();
 
-    if !project_root.join("Cargo.toml").is_file() {
+    if !has_cargo && manifest.controllers.is_empty() {
         return Err(format!(
             "`byard controllers` runs the project's Rust binary, but no `Cargo.toml` was found in {}",
             project_root.display()
@@ -26,20 +31,7 @@ pub fn run(path: Option<&Path>, bin: Option<&str>, check: bool) -> Result<(), St
     }
 
     let temp = TempDir::new()?;
-
-    let mut cmd = std::process::Command::new("cargo");
-    cmd.arg("run").arg("--quiet");
-    if let Some(bin) = bin {
-        cmd.arg("--bin").arg(bin);
-    }
-    let status = cmd
-        .current_dir(&project_root)
-        .env("BYARD_DESCRIBE", temp.path())
-        .status()
-        .map_err(|e| format!("could not run cargo: {e}"))?;
-    if !status.success() {
-        return Err("failed to run the project to collect controller descriptors".into());
-    }
+    collect_descriptors(&project_root, bin, &manifest.controllers, temp.path())?;
 
     let generated = read_generated(temp.path())?;
     let target_dir = project_root.join(byard_project::controllers::DIR);
@@ -120,6 +112,54 @@ pub fn run(path: Option<&Path>, bin: Option<&str>, check: bool) -> Result<(), St
         )
     };
     style::ok(&summary, Some(started.elapsed()));
+    Ok(())
+}
+
+/// Runs the project's Rust binary (when `Cargo.toml` exists) and describes any
+/// process controllers declared in `byard.toml` `[controllers]`, writing each
+/// `<Name>.json` into `out_dir`.
+fn collect_descriptors(
+    project_root: &Path,
+    bin: Option<&str>,
+    controllers: &[byard_project::manifest::ProcessControllerConfig],
+    out_dir: &Path,
+) -> Result<(), String> {
+    if project_root.join("Cargo.toml").is_file() {
+        let mut cmd = std::process::Command::new("cargo");
+        cmd.arg("run").arg("--quiet");
+        if let Some(bin) = bin {
+            cmd.arg("--bin").arg(bin);
+        }
+        let status = cmd
+            .current_dir(project_root)
+            .env("BYARD_DESCRIBE", out_dir)
+            .status()
+            .map_err(|e| format!("could not run cargo: {e}"))?;
+        if !status.success() {
+            return Err("failed to run the project to collect controller descriptors".into());
+        }
+    }
+
+    if !controllers.is_empty() {
+        let parse_descriptor: DescriptorParser = Arc::new(byard_project::controllers::parse_json);
+        for cfg in controllers {
+            if out_dir.join(format!("{}.json", cfg.name)).exists() {
+                return Err(format!(
+                    "controller `{}` is declared both in `byard.toml` `[controllers]` and provided by Rust",
+                    cfg.name
+                ));
+            }
+            let interface = describe_process(
+                &cfg.name,
+                &cfg.run,
+                project_root,
+                DEFAULT_HANDSHAKE_TIMEOUT,
+                Arc::clone(&parse_descriptor),
+            )
+            .map_err(|e| format!("controller `{}`: {e}", cfg.name))?;
+            byard_project::controllers::write(out_dir, &interface).map_err(|e| format!("{e}"))?;
+        }
+    }
     Ok(())
 }
 

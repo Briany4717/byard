@@ -142,8 +142,8 @@ impl GrowBuffer {
         replaced
     }
 
-    fn get(&self) -> &wgpu::Buffer {
-        self.buffer.as_ref().expect("written before it is bound")
+    fn get(&self) -> Option<&wgpu::Buffer> {
+        self.buffer.as_deref()
     }
 }
 
@@ -338,13 +338,13 @@ impl ClipMaskAtlas {
             wgpu::BufferUsages::INDEX,
             bytemuck::cast_slice(&indices),
         ));
-        let vertex_buffer = self.gpu.vertices.get();
-        let index_buffer = self.gpu.indices.get();
-        let bind_group = self
-            .gpu
-            .bind_group
-            .as_ref()
-            .expect("write_mask_uniforms built the bind group");
+        let (Some(vertex_buffer), Some(index_buffer), Some(bind_group)) = (
+            self.gpu.vertices.get(),
+            self.gpu.indices.get(),
+            self.gpu.bind_group.as_ref(),
+        ) else {
+            return false;
+        };
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ByardCore - ClipMask Pass"),
@@ -462,7 +462,9 @@ impl ClipMaskAtlas {
             wgpu::BufferUsages::UNIFORM,
             bytemuck::cast_slice(&uniforms),
         );
-        if replaced || self.gpu.bind_group.is_none() {
+        if (replaced || self.gpu.bind_group.is_none())
+            && let Some(buffer) = self.gpu.uniforms.get()
+        {
             self.gpu_creations += 2;
             self.gpu.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ByardCore - ClipMask Bind Group"),
@@ -470,7 +472,7 @@ impl ClipMaskAtlas {
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: self.gpu.uniforms.get(),
+                        buffer,
                         offset: 0,
                         size: wgpu::BufferSize::new(UNIFORM_STRIDE),
                     }),

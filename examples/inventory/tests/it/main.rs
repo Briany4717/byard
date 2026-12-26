@@ -10,4 +10,5 @@ mod forms;
 mod inspect;
 mod previews;
 mod products;
+mod python_parity;
 mod stock;

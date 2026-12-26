@@ -18,9 +18,9 @@ workspace = true
 # The tests read the app as its runtime does (the project, then the program)
 # and drive it through the interpreter, with no window.
 [dev-dependencies]
-byard-project  = { path = "../../crates/byard-project" }
+byard-project  = { path = "../../crates/byard-project", features = ["process-controllers"] }
 byard-compiler = { path = "../../crates/byard-compiler" }
-byard-core     = { path = "../../crates/byard-core" }
+byard-core     = { path = "../../crates/byard-core", features = ["process-controllers"] }
 # The budget test reads its ceilings from ci/budgets.toml.
 toml           = { workspace = true }
 # The preview test reads back the pictures it draws.

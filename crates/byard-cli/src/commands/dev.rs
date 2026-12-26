@@ -20,6 +20,9 @@ use byard_compiler::interp::reload::{
 use byard_compiler::interp::views::SharedViews;
 use byard_compiler::parser::ast::ViewDecl;
 use byard_core::bridge::Controller;
+use byard_core::bridge::process::{
+    DescriptorParser, ExpectedContract, HandshakeError, ProcessController, ProcessSpec, StartMode,
+};
 use byard_core::frame::{BoxInstance, RenderFrame, TargetId, TextLine};
 use byard_core::{
     ByardError, Engine, LogicRuntime, PlatformHost, PointerButton, PointerState, WindowSize,
@@ -27,8 +30,10 @@ use byard_core::{
 use byard_platform::WinitHost;
 use byard_project::extension::{Extension as _, Setup};
 use byard_project::live::Reader;
+use byard_project::manifest::{ControllerStart, ProcessControllerConfig};
 
 use crate::statusline::StatusLine;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -55,6 +60,10 @@ pub struct Options<'a> {
     pub desktop: Option<&'a str>,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "wires the dev runner startup before opening the window"
+)]
 pub fn run(opts: Options<'_>) -> Result<(), String> {
     // First, before the watcher or the host start a thread (RFC-0072 §4).
     byard_core::telemetry::limit_heap_arenas();
@@ -66,7 +75,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         profile,
         desktop,
     } = opts;
-    let manifest = Manifest::discover(file).map_err(|e| e.to_string())?;
+    let mut manifest = Manifest::discover(file).map_err(|e| e.to_string())?;
     manifest.require_app("run").map_err(|e| e.to_string())?;
 
     // Initial resolve on the main thread: catch errors before opening the
@@ -105,6 +114,15 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // each changes what the app looks like. The watcher skips build output
     // and caches. A lone `.byd` is not a project: only its directory.
     let watch_paths = byard_project::live::watch_paths(&manifest, &provider);
+
+    // Start process controllers before opening the window so startup failures
+    // (bad command, handshake timeout, contract mismatch) report immediately.
+    let (process_controllers, controller_watch_entries) = start_process_controllers(
+        std::mem::take(&mut manifest.controllers),
+        &program,
+        &manifest.project_root,
+        provider.resolved_roots(),
+    )?;
 
     let asset_root = manifest.project_root.clone();
     let initial_views = SharedViews::from(program.views);
@@ -184,6 +202,10 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         inspect_source_dir: manifest.source_dir(),
         inspect: None,
         tap: ToolTap::default(),
+        file_override: file.map(Path::to_path_buf),
+        process_controllers,
+        controller_watch_entries,
+        controller_watcher: None,
     };
     run_app(app, &title, panels, host)
 }
@@ -575,6 +597,14 @@ struct ByldRuntime {
     focused: Option<byard_core::SurfaceId>,
     /// The window the dev surfaces were drawn over last tick.
     overlay_target: Option<byard_core::SurfaceId>,
+    /// External process controllers declared in `byard.toml` `[controllers]`,
+    /// checked against updated contracts on `.byd` hot reload without restarting.
+    process_controllers: Vec<Arc<ProcessController>>,
+    /// Project root directory for reading `controllers/<Name>.json` on reload.
+    project_root: PathBuf,
+    /// Optional `[file]` override passed to `byard dev`, for re-discovering
+    /// the project on reload contract checks.
+    file_override: Option<PathBuf>,
 }
 
 impl ByldRuntime {
@@ -937,23 +967,40 @@ impl ByldRuntime {
                      the running program is kept",
                 );
             } else if parsed.errors.is_empty() {
-                self.next_source_map = Some(parsed.source_map.clone());
-                // A `[theme]` edit or a new seed image (RFC-0022): replaced
-                // before the views are lowered again, so they resolve their
-                // tokens against it. Only when it changed, since replacing
-                // it re-registers fonts and rebuilds the layout. The scheme
-                // the app is showing is kept: its signal outlives the swap.
-                if let Some(mut theme) = parsed.theme.filter(|t| !t.same_tokens(&self.interp.theme))
-                {
-                    theme.active_dark = self.interp.theme.active_dark;
-                    self.interp.set_theme(theme);
+                let contract_err = if self.process_controllers.is_empty() {
+                    Ok(())
+                } else {
+                    check_process_controller_reload(
+                        &self.process_controllers,
+                        self.file_override.as_deref(),
+                        &self.project_root,
+                    )
+                };
+                if let Err(err_msg) = contract_err {
+                    crate::style::err(&err_msg);
+                    self.error_state = Some(vec![CompileError::Project {
+                        span: byard_compiler::Span::new(0, 0),
+                        message: err_msg,
+                    }]);
                     self.wake_render_loop();
-                }
-                let pointer_pressed = self.interp.router.is_pointer_pressed();
-                // Classify the worst-case kind across all changed views.
-                let diffs = diff_program(&self.current_views, &parsed.views);
-                let worst =
-                    diffs
+                } else {
+                    self.next_source_map = Some(parsed.source_map);
+                    // A `[theme]` edit or a new seed image (RFC-0022): replaced
+                    // before the views are lowered again, so they resolve their
+                    // tokens against it. Only when it changed, since replacing
+                    // it re-registers fonts and rebuilds the layout. The scheme
+                    // the app is showing is kept: its signal outlives the swap.
+                    if let Some(mut theme) =
+                        parsed.theme.filter(|t| !t.same_tokens(&self.interp.theme))
+                    {
+                        theme.active_dark = self.interp.theme.active_dark;
+                        self.interp.set_theme(theme);
+                        self.wake_render_loop();
+                    }
+                    let pointer_pressed = self.interp.router.is_pointer_pressed();
+                    // Classify the worst-case kind across all changed views.
+                    let diffs = diff_program(&self.current_views, &parsed.views);
+                    let worst = diffs
                         .iter()
                         .fold(ReloadKind::ReactiveCompatible, |acc, (_, r)| match r {
                             ViewReload::Patch(ReloadKind::StructureIncompatible)
@@ -961,18 +1008,19 @@ impl ByldRuntime {
                             | ViewReload::Removed => ReloadKind::StructureIncompatible,
                             ViewReload::Patch(ReloadKind::ReactiveCompatible) => acc,
                         });
-                match gate(worst, pointer_pressed) {
-                    Gated::Apply => {
-                        self.apply_reload(parsed.views.into(), worst, false);
-                        // A reload changes the frame with no input behind it, so
-                        // an idle loop has to be told to present it.
-                        self.wake_render_loop();
-                    }
-                    Gated::Defer => {
-                        if self.pending_reload.defer(parsed.views, worst) {
-                            // The indicator appearing is itself a frame change
-                            // with no input behind it.
+                    match gate(worst, pointer_pressed) {
+                        Gated::Apply => {
+                            self.apply_reload(parsed.views.into(), worst, false);
+                            // A reload changes the frame with no input behind it, so
+                            // an idle loop has to be told to present it.
                             self.wake_render_loop();
+                        }
+                        Gated::Defer => {
+                            if self.pending_reload.defer(parsed.views, worst) {
+                                // The indicator appearing is itself a frame change
+                                // with no input behind it.
+                                self.wake_render_loop();
+                            }
                         }
                     }
                 }
@@ -1383,6 +1431,14 @@ struct App {
     inspect: Option<byard_inspect::InspectServer>,
     /// What a tool that watches telemetry is fed (RFC-0077 §6).
     tap: ToolTap,
+    /// Optional `[file]` override passed to `byard dev`.
+    file_override: Option<PathBuf>,
+    /// External process controllers declared in `byard.toml` `[controllers]`.
+    process_controllers: Vec<Arc<ProcessController>>,
+    /// Controller watch entries handed to [`ControllerWatcher`] in [`Self::begin`].
+    controller_watch_entries: Vec<ControllerWatchEntry>,
+    /// Live watcher restarting process controllers when their watched paths change.
+    controller_watcher: Option<ControllerWatcher>,
 }
 
 /// The channel a watching tool is sent telemetry and its trace through,
@@ -1414,6 +1470,10 @@ impl App {
         );
         for service in &self.services {
             registry.insert(Arc::clone(service));
+        }
+        for pc in &self.process_controllers {
+            let controller = Arc::clone(pc);
+            registry.insert(controller);
         }
         registry
     }
@@ -1529,6 +1589,16 @@ impl App {
         // on. Built here, on the main thread, because it has to be `Send` into
         // the logic-thread factory below and cannot be built inside it.
         let dispatcher = engine.dispatcher(self.capabilities());
+        let watch_entries = std::mem::take(&mut self.controller_watch_entries);
+        if !watch_entries.is_empty() {
+            match ControllerWatcher::start(watch_entries) {
+                Ok(watcher) => self.controller_watcher = Some(watcher),
+                Err(e) => crate::style::warn(&format!("controller file watcher unavailable: {e}")),
+            }
+        }
+        let runtime_process_controllers: Vec<Arc<ProcessController>> =
+            self.process_controllers.iter().map(Arc::clone).collect();
+        let runtime_file_override = self.file_override.as_deref().map(Path::to_path_buf);
         let stands_in = self.stands_in.take();
         let image_reloader = engine.image_reloader();
         let (multi, panels, title) = (self.multi, self.panels, self.title.clone());
@@ -1580,7 +1650,8 @@ impl App {
                     interp.set_default_namespace(&namespace);
                 }
                 let known: Vec<&str> = initial_views.iter().map(|v| v.name.as_str()).collect();
-                let tree = interp.lower_view(root_of(&initial_views), &known);
+                let tree = root_of(&initial_views)
+                    .map_or_else(Vec::new, |root| interp.lower_view(root, &known));
                 interp.tick();
                 (interp, tree, initial_views)
             };
@@ -1589,7 +1660,7 @@ impl App {
             interp.set_clipboard(Box::new(byard_platform::SystemClipboard::new()));
             interp.set_vector_ack_receiver(vector_ack_rx);
             interp.set_vector_cache_dir(vector_cache_dir);
-            interp.set_asset_root(asset_root);
+            interp.set_asset_root(&asset_root);
 
             Box::new(ByldRuntime {
                 interp,
@@ -1636,6 +1707,9 @@ impl App {
                 panels,
                 focused: None,
                 overlay_target: None,
+                process_controllers: runtime_process_controllers,
+                project_root: asset_root,
+                file_override: runtime_file_override,
             })
         })?;
 
@@ -2040,8 +2114,12 @@ impl App {
 
 impl PlatformHost for App {
     fn on_exit(&mut self) {
+        self.controller_watcher = None;
         self.engine = None;
         self.early = None;
+        for pc in &self.process_controllers {
+            pc.shutdown();
+        }
     }
 
     fn is_multi_surface(&self) -> bool {
@@ -2851,8 +2929,425 @@ fn perf_warning_text(warning: &byard_compiler::interp::eval::PerfWarning) -> Str
 /// a program with no views, so there is always one.
 fn root_of(
     views: &[byard_compiler::parser::ast::ViewDecl],
-) -> &byard_compiler::parser::ast::ViewDecl {
-    byard_compiler::parser::ast::root_view(views).expect("the empty program is handled first")
+) -> Option<&byard_compiler::parser::ast::ViewDecl> {
+    byard_compiler::parser::ast::root_view(views)
+}
+
+/// Outcome of starting one process controller paired with its watch paths.
+type StartOutcome = (Result<Arc<ProcessController>, HandshakeError>, Vec<PathBuf>);
+
+/// Groups static controller call sites in `program` by controller name and
+/// method name, formatting each call site as `file:line:col`.
+fn group_controller_calls(
+    program: &byard_compiler::resolve::ResolvedProgram,
+) -> BTreeMap<String, Vec<(String, Vec<String>)>> {
+    let mut grouped: BTreeMap<String, Vec<(String, Vec<String>)>> = BTreeMap::new();
+    for site in byard_compiler::resolve::controller_calls(program) {
+        let location = program.source_map.locate(site.span).map(|(entry, local)| {
+            let (line, col) =
+                byard_compiler::resolve::line_col(&entry.source, local.start as usize);
+            format!("{}:{line}:{col}", entry.file)
+        });
+        let methods = grouped.entry(site.controller).or_default();
+        if let Some((_, locs)) = methods.iter_mut().find(|(m, _)| *m == site.method) {
+            if let Some(loc) = location {
+                locs.push(loc);
+            }
+        } else {
+            let mut locs = Vec::new();
+            if let Some(loc) = location {
+                locs.push(loc);
+            }
+            methods.push((site.method, locs));
+        }
+    }
+    grouped
+}
+
+/// Builds the [`ExpectedContract`] for `controller_name` from
+/// `controllers/<Name>.json` (checking the root project first, then resolved
+/// package roots) and attaches matching call sites from `grouped_calls`.
+fn expected_contract_for(
+    controller_name: &str,
+    grouped_calls: &mut BTreeMap<String, Vec<(String, Vec<String>)>>,
+    project_root: &Path,
+    package_roots: &BTreeMap<String, PathBuf>,
+) -> Result<Option<ExpectedContract>, String> {
+    let root_path = byard_project::controllers::path(project_root, controller_name);
+    let found = match byard_project::controllers::read(&root_path) {
+        Ok(Some(iface)) => Some((iface, None)),
+        Ok(None) => {
+            let mut pkg_found = None;
+            for (pkg_name, pkg_root) in package_roots {
+                let pkg_path = byard_project::controllers::path(pkg_root, controller_name);
+                match byard_project::controllers::read(&pkg_path) {
+                    Ok(Some(iface)) => {
+                        let mut owned_pkg = String::with_capacity(pkg_name.len());
+                        owned_pkg.push_str(pkg_name);
+                        pkg_found = Some((iface, Some(owned_pkg)));
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(e) => return Err(format!("{e}")),
+                }
+            }
+            pkg_found
+        }
+        Err(e) => return Err(format!("{e}")),
+    };
+    let Some((interface, package)) = found else {
+        return Ok(None);
+    };
+    let digest = byard_project::controllers::digest(&interface);
+    let file = format!("{}/{controller_name}.json", byard_project::controllers::DIR);
+    let calls = grouped_calls.remove(controller_name).unwrap_or_default();
+    Ok(Some(ExpectedContract {
+        interface,
+        digest,
+        file,
+        package,
+        calls,
+    }))
+}
+
+/// Starts `"first"` process controllers (in parallel when there are several)
+/// and constructs `"lazy"` ones before the window opens (RFC-0080 §14).
+fn start_process_controllers(
+    configs: Vec<ProcessControllerConfig>,
+    program: &byard_compiler::resolve::ResolvedProgram,
+    project_root: &Path,
+    package_roots: &BTreeMap<String, PathBuf>,
+) -> Result<(Vec<Arc<ProcessController>>, Vec<ControllerWatchEntry>), String> {
+    if configs.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut grouped_calls = group_controller_calls(program);
+    let parse_descriptor: DescriptorParser = Arc::new(byard_project::controllers::parse_json);
+    let mut specs = Vec::with_capacity(configs.len());
+    for cfg in configs {
+        let expected =
+            expected_contract_for(&cfg.name, &mut grouped_calls, project_root, package_roots)?;
+        let start = match cfg.start {
+            ControllerStart::First => StartMode::First,
+            ControllerStart::Lazy => StartMode::Lazy,
+        };
+        let spec = ProcessSpec::new(
+            cfg.name,
+            cfg.run,
+            project_root.to_path_buf(),
+            start,
+            env!("CARGO_PKG_VERSION").to_owned(),
+            expected,
+            Arc::clone(&parse_descriptor),
+        );
+        specs.push((spec, cfg.watch));
+    }
+
+    let first_count = specs
+        .iter()
+        .filter(|(spec, _)| spec.start == StartMode::First)
+        .count();
+
+    let results: Vec<StartOutcome> = if first_count > 1 {
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(specs.len());
+            for (spec, watch) in specs {
+                if spec.start == StartMode::First {
+                    let handle = scope.spawn(move || ProcessController::start(spec));
+                    handles.push((Ok(handle), watch));
+                } else {
+                    handles.push((Err(ProcessController::start(spec)), watch));
+                }
+            }
+            handles
+                .into_iter()
+                .map(|(handle, watch)| {
+                    let res = match handle {
+                        Ok(h) => match h.join() {
+                            Ok(r) => r,
+                            Err(_) => Err(HandshakeError::Spawn(
+                                "controller starter thread panicked".to_owned(),
+                            )),
+                        },
+                        Err(r) => r,
+                    };
+                    (res, watch)
+                })
+                .collect()
+        })
+    } else {
+        specs
+            .into_iter()
+            .map(|(spec, watch)| (ProcessController::start(spec), watch))
+            .collect()
+    };
+
+    let mut controllers = Vec::with_capacity(results.len());
+    let mut watch_entries = Vec::new();
+    let mut first_err: Option<String> = None;
+    for (res, watch) in results {
+        match res {
+            Ok(controller) => {
+                if first_err.is_some() {
+                    controller.shutdown();
+                } else {
+                    if !watch.is_empty() {
+                        watch_entries.push(ControllerWatchEntry {
+                            controller: Arc::clone(&controller),
+                            watch,
+                        });
+                    }
+                    controllers.push(controller);
+                }
+            }
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("{err}"));
+                }
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        for pc in &controllers {
+            pc.shutdown();
+        }
+        return Err(err);
+    }
+    Ok((controllers, watch_entries))
+}
+
+/// Checks updated `.byd` views and `controllers/<Name>.json` contracts against
+/// each live process controller without restarting any child process.
+fn check_process_controller_reload(
+    controllers: &[Arc<ProcessController>],
+    file_override: Option<&Path>,
+    project_root: &Path,
+) -> Result<(), String> {
+    let discover_target = file_override.unwrap_or(project_root);
+    let (program, provider) = Manifest::discover(Some(discover_target))
+        .and_then(|manifest| resolve_project(&manifest))
+        .map_err(|e| format!("{e}"))?;
+    let mut grouped_calls = group_controller_calls(&program);
+    for pc in controllers {
+        let expected = expected_contract_for(
+            pc.name(),
+            &mut grouped_calls,
+            project_root,
+            provider.resolved_roots(),
+        )?;
+        if let Err(mismatch) = pc.update_expected(expected) {
+            return Err(format!("{mismatch}"));
+        }
+    }
+    Ok(())
+}
+
+/// Debounce window for `[controllers.<Name>].watch` file events.
+const CONTROLLER_WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// One process controller and the paths watched to trigger its live restart.
+struct ControllerWatchEntry {
+    controller: Arc<ProcessController>,
+    watch: Vec<PathBuf>,
+}
+
+/// Dedicated `notify` watcher for `[controllers.<Name>].watch` paths.
+///
+/// Dropping this handle stops the OS watcher, closes the event channel, and
+/// joins the debounce thread cleanly.
+struct ControllerWatcher {
+    watcher: Option<notify::RecommendedWatcher>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ControllerWatcher {
+    fn start(mut entries: Vec<ControllerWatchEntry>) -> Result<Self, notify::Error> {
+        use notify::{EventKind, RecursiveMode};
+
+        let (tx, rx) = crossbeam_channel::unbounded::<Vec<PathBuf>>();
+        let mut watcher =
+            notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
+                if let Ok(event) = res
+                    && matches!(
+                        event.kind,
+                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+                    )
+                {
+                    let paths: Vec<PathBuf> = event
+                        .paths
+                        .into_iter()
+                        .filter(|p| !is_ignored_controller_path(p))
+                        .collect();
+                    if !paths.is_empty() {
+                        let _ = tx.send(paths);
+                    }
+                }
+            })?;
+
+        let mut watched_targets: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+        for entry in &mut entries {
+            for path in &mut entry.watch {
+                if path.is_dir() {
+                    register_watch_target(
+                        &mut watcher,
+                        &mut watched_targets,
+                        path,
+                        RecursiveMode::Recursive,
+                    )?;
+                } else if path.is_file() {
+                    register_watch_target(
+                        &mut watcher,
+                        &mut watched_targets,
+                        path,
+                        RecursiveMode::NonRecursive,
+                    )?;
+                    if let Some(parent) = path.parent()
+                        && parent.is_dir()
+                    {
+                        let _ = register_watch_target(
+                            &mut watcher,
+                            &mut watched_targets,
+                            parent,
+                            RecursiveMode::NonRecursive,
+                        );
+                    }
+                } else if let Some(parent) = path.parent()
+                    && parent.exists()
+                {
+                    let _ = register_watch_target(
+                        &mut watcher,
+                        &mut watched_targets,
+                        parent,
+                        RecursiveMode::NonRecursive,
+                    );
+                }
+                *path = normalize_watch_path(path);
+            }
+        }
+
+        let thread = std::thread::Builder::new()
+            .name("byard-ctrl-watch".to_owned())
+            .spawn(move || controller_watch_loop(&entries, &rx))
+            .ok();
+
+        Ok(Self {
+            watcher: Some(watcher),
+            thread,
+        })
+    }
+}
+
+impl Drop for ControllerWatcher {
+    fn drop(&mut self) {
+        // Drop the OS watcher first so its callback drops the channel sender
+        // and wakes the debounce thread immediately.
+        self.watcher = None;
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn register_watch_target(
+    watcher: &mut notify::RecommendedWatcher,
+    registered: &mut Vec<(PathBuf, notify::RecursiveMode)>,
+    path: &Path,
+    mode: notify::RecursiveMode,
+) -> Result<(), notify::Error> {
+    use notify::Watcher as _;
+
+    let norm = normalize_watch_path(path);
+    if registered.iter().any(|(p, m)| *p == norm && *m == mode) {
+        return Ok(());
+    }
+    watcher.watch(path, mode)?;
+    registered.push((norm, mode));
+    Ok(())
+}
+
+fn controller_watch_loop(
+    entries: &[ControllerWatchEntry],
+    rx: &crossbeam_channel::Receiver<Vec<PathBuf>>,
+) {
+    while let Ok(first_paths) = rx.recv() {
+        let mut dirty = vec![false; entries.len()];
+        if !mark_matching_controllers(entries, &first_paths, &mut dirty) {
+            continue;
+        }
+
+        let mut deadline = std::time::Instant::now() + CONTROLLER_WATCH_DEBOUNCE;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(more_paths) => {
+                    if mark_matching_controllers(entries, &more_paths, &mut dirty) {
+                        deadline = std::time::Instant::now() + CONTROLLER_WATCH_DEBOUNCE;
+                    }
+                }
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+
+        for (entry, changed) in entries.iter().zip(dirty) {
+            if changed {
+                entry.controller.restart();
+            }
+        }
+    }
+}
+
+fn is_ignored_controller_path(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(name)
+                if name == ".byard"
+                    || name == "target"
+                    || name == ".git"
+                    || name == "node_modules"
+                    || name == "__pycache__"
+        )
+    })
+}
+
+fn normalize_watch_path(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+fn mark_matching_controllers(
+    entries: &[ControllerWatchEntry],
+    paths: &[PathBuf],
+    dirty: &mut [bool],
+) -> bool {
+    let mut any = false;
+    for raw in paths {
+        if is_ignored_controller_path(raw) {
+            continue;
+        }
+        let event_path = normalize_watch_path(raw);
+        if is_ignored_controller_path(&event_path) {
+            continue;
+        }
+        for (idx, entry) in entries.iter().enumerate() {
+            if !dirty[idx] && entry.watch.iter().any(|w| event_path.starts_with(w)) {
+                dirty[idx] = true;
+                any = true;
+            }
+        }
+    }
+    any
 }
 
 #[cfg(test)]
@@ -3002,5 +3497,178 @@ mod tests {
             DEFAULT_FRAME_BUDGET_NS,
             "a zero refresh rate is not a budget of infinity"
         );
+    }
+
+    fn dev_test_controller_bin() -> &'static Path {
+        static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BIN.get_or_init(|| {
+            let exe_name = format!("byard-test-controller{}", std::env::consts::EXE_SUFFIX);
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent()
+            {
+                let direct = dir.join(&exe_name);
+                if direct.is_file() {
+                    return direct;
+                }
+                if let Some(parent) = dir.parent() {
+                    let up = parent.join(&exe_name);
+                    if up.is_file() {
+                        return up;
+                    }
+                }
+            }
+            let status = match std::process::Command::new("cargo")
+                .args(["build", "--locked", "--bin", "byard-test-controller"])
+                .status()
+            {
+                Ok(s) => s,
+                Err(e) => panic!("failed to run cargo build for byard-test-controller: {e}"),
+            };
+            assert!(
+                status.success(),
+                "cargo build --locked --bin byard-test-controller failed with {status}"
+            );
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(parent) = exe.parent().and_then(Path::parent)
+            {
+                let candidate = parent.join(&exe_name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+            panic!("built byard-test-controller but could not locate binary");
+        })
+        .as_path()
+    }
+
+    fn wait_for_stream_text(
+        relay: &byard_core::relay::Relay,
+        expected: &str,
+        timeout: std::time::Duration,
+    ) {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut seen = Vec::new();
+        loop {
+            while let Some(msg) = relay.try_recv_io_result() {
+                if let Ok(item) = msg.downcast::<byard_core::bridge::StreamItem>()
+                    && let byard_core::bridge::HostValue::Str(text) = item.item
+                {
+                    if text == expected {
+                        return;
+                    }
+                    seen.push(text);
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for stream item `{expected}`; saw {seen:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn dev_controller_watcher_restarts_on_watched_file_change() {
+        let bin = dev_test_controller_bin();
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir_name = format!("byard-dev-watch-{pid}-{nanos}");
+        let dir = std::env::temp_dir().join(&dir_name);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("failed to create temp dir {}: {e}", dir.display());
+        }
+        let watched = dir.join("watched.txt");
+        let unrelated = dir.join("unrelated.byd");
+        let boot_counter = dir.join("boot.counter");
+        if let Err(e) = std::fs::write(&watched, b"v1\n") {
+            panic!("failed to write {}: {e}", watched.display());
+        }
+        if let Err(e) = std::fs::write(&unrelated, b"View Main() { Text(\"a\") }\n") {
+            panic!("failed to write {}: {e}", unrelated.display());
+        }
+
+        let parse_descriptor: DescriptorParser = Arc::new(byard_project::controllers::parse_json);
+        let spec = ProcessSpec::new(
+            "TestCtrl".to_owned(),
+            vec![
+                format!("{}", bin.display()),
+                "--boot-counter".to_owned(),
+                format!("{}", boot_counter.display()),
+            ],
+            std::env::temp_dir().join(&dir_name),
+            StartMode::First,
+            env!("CARGO_PKG_VERSION").to_owned(),
+            None,
+            parse_descriptor,
+        );
+        let controller = match ProcessController::start(spec) {
+            Ok(c) => c,
+            Err(e) => panic!("failed to start ProcessController: {e}"),
+        };
+
+        let relay = match byard_core::relay::Relay::new() {
+            Ok(r) => r,
+            Err(e) => panic!("failed to create Relay: {e}"),
+        };
+        let handle = relay.io_handle();
+        let tx = relay.io_result_sender();
+        controller.attach(&handle, &tx);
+        let ctx = byard_core::bridge::DispatchContext {
+            handle: &handle,
+            tx: &tx,
+            continuation_id: 1,
+            timed: false,
+        };
+        let mut args = Vec::new();
+        let _stream_guard = controller.dispatch_stream(ctx, "status", &mut args);
+
+        wait_for_stream_text(&relay, "boot-1", std::time::Duration::from_secs(10));
+
+        let watch_entry = ControllerWatchEntry {
+            controller: Arc::clone(&controller),
+            watch: vec![normalize_watch_path(&watched)],
+        };
+        let mut dirty = [false];
+        assert!(
+            !mark_matching_controllers(
+                std::slice::from_ref(&watch_entry),
+                &[dir.join("unrelated.byd")],
+                &mut dirty
+            ),
+            "unrelated .byd file must not match the controller watch list"
+        );
+        assert!(!dirty[0]);
+
+        let file_monitor = match ControllerWatcher::start(vec![watch_entry]) {
+            Ok(w) => w,
+            Err(e) => panic!("failed to start ControllerWatcher: {e}"),
+        };
+
+        // Modify an unrelated .byd file first; it must not trigger a restart.
+        if let Err(e) = std::fs::write(&unrelated, b"View Main() { Text(\"b\") }\n") {
+            panic!("failed to update {}: {e}", unrelated.display());
+        }
+        // Now modify the watched file; the controller must restart once to boot-2.
+        if let Err(e) = std::fs::write(&watched, b"v2\n") {
+            panic!("failed to update {}: {e}", watched.display());
+        }
+
+        wait_for_stream_text(&relay, "boot-2", std::time::Duration::from_secs(10));
+
+        let boot_text = match std::fs::read_to_string(&boot_counter) {
+            Ok(t) => t,
+            Err(e) => panic!("failed to read {}: {e}", boot_counter.display()),
+        };
+        assert_eq!(
+            boot_text.trim(),
+            "2",
+            "expected exactly one restart after watched file change"
+        );
+
+        drop(file_monitor);
+        controller.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

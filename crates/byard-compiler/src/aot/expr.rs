@@ -838,6 +838,94 @@ impl<'a> Expressions<'a> {
         self.register_record_index(decl_index, span)
     }
 
+    /// Registers a non-persisted local `store` declaration as a record type
+    /// and returns `(record_id, init_literal)`.
+    pub(super) fn register_store_record(
+        &mut self,
+        decl_index: usize,
+        span: Span,
+    ) -> Result<(usize, String), Failure> {
+        let decl = &self.root.records[decl_index];
+        if decl.persist.is_some() {
+            return Err((span, "persisted stores are not supported in native views"));
+        }
+        if !decl.type_params.is_empty() {
+            return Err((span, "generic store types are not supported"));
+        }
+        let name = decl.name.as_str();
+        if !self.active_records.insert(name) {
+            return Err((span, "recursive store types are not supported"));
+        }
+        let mut fields = Vec::with_capacity(decl.fields.len());
+        let mut init_parts = Vec::with_capacity(decl.fields.len());
+        let mut seen = HashSet::new();
+        let empty = Scope::default();
+        let mut error = None;
+        for field in &decl.fields {
+            if !seen.insert(field.name.as_str()) {
+                error = Some((span, "duplicate store field"));
+                break;
+            }
+            let Some(default_expr) = field.default.as_ref() else {
+                error = Some((span, "store field requires a default value"));
+                break;
+            };
+            let mut vt = match self.val_type_from_type(&field.ty) {
+                Ok(vt) => vt,
+                Err(err) => {
+                    error = Some(err);
+                    break;
+                }
+            };
+            if field.optional {
+                vt.optional = true;
+            }
+            let val = match self.compile_in(default_expr, &empty, Some(vt)) {
+                Ok(v) => v,
+                Err(err) => {
+                    error = Some(err);
+                    break;
+                }
+            };
+            let val = self.coerce(val, Some(vt));
+            if let Err(err) = self.check_val_type(val, Some(&field.ty), field.optional) {
+                error = Some(err);
+                break;
+            }
+            init_parts.push(self.owned(val).into_owned());
+            fields.push(RecordFieldInfo {
+                name: field.name.as_str(),
+                kind: vt.kind,
+                optional: vt.optional,
+            });
+        }
+        self.active_records.remove(name);
+        if let Some(err) = error {
+            return Err(err);
+        }
+        let id = if let Some(&existing) = self.record_names.get(name) {
+            existing
+        } else {
+            let id = self
+                .records
+                .iter()
+                .position(|existing| existing.fields == fields)
+                .unwrap_or_else(|| {
+                    let next = self.records.len();
+                    self.records.push(RecordInfo { fields });
+                    next
+                });
+            self.record_names.insert(name, id);
+            id
+        };
+        let mut literal = format!("ByldRec{id} {{ ");
+        for (idx, part) in init_parts.iter().enumerate() {
+            let _ = write!(literal, "f{idx}: {part}, ");
+        }
+        literal.push('}');
+        Ok((id, literal))
+    }
+
     fn register_record_index(&mut self, decl_index: usize, span: Span) -> Result<usize, Failure> {
         let decl = &self.root.records[decl_index];
         let name = decl.name.as_str();

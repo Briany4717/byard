@@ -304,6 +304,25 @@ fn target_name(target: &Expr) -> String {
     }
 }
 
+/// Resolves a data member access on an owned value, moving a record field out
+/// instead of cloning it when the base is a temporary.
+fn data_member_owned(base: Value, field: &Symbol, graphemes: bool) -> Value {
+    let f = field.as_str();
+    match base {
+        Value::List(xs) if f == "len" => Value::Int(i64::try_from(xs.len()).unwrap_or(i64::MAX)),
+        Value::Set(set) if f == "len" => Value::Int(i64::try_from(set.len()).unwrap_or(i64::MAX)),
+        Value::Map(map) if f == "len" => Value::Int(i64::try_from(map.len()).unwrap_or(i64::MAX)),
+        Value::Str(s) if f == "len" => {
+            Value::Int(i64::try_from(text_len(&s, graphemes)).unwrap_or(i64::MAX))
+        }
+        Value::Record(mut fields) => fields
+            .iter()
+            .position(|(k, _)| k.as_str() == f)
+            .map_or(Value::Unit, |idx| fields.swap_remove(idx).1),
+        _ => Value::Unit,
+    }
+}
+
 /// Resolves a data member access (RFC-0027 §4/§6): `xs.len` (list/string
 /// length → `Int`) or `r.field` (record field → its value). Anything else
 /// degrades to `Unit` (the checker reports it; no panic).
@@ -949,7 +968,7 @@ impl Interpreter {
                 let graphemes = self.counts_graphemes(expr.span());
                 Box::new(move |ctx| match base_c(ctx) {
                     Value::Unit => Value::Unit,
-                    value => data_member(&value, &field, graphemes),
+                    value => data_member_owned(value, &field, graphemes),
                 })
             }
             Expr::Call { callee, args, .. } => self.lower_call(callee, args, payload_name),
@@ -1503,7 +1522,13 @@ impl Interpreter {
                 }),
                 Source::Signal(sig) => project(ctx.read_signal_ref(*sig)),
                 Source::Memo(scope) => project(ctx.read_memo_ref(*scope)),
-                Source::Computed(run) => project(&run(ctx)),
+                Source::Computed(run) => {
+                    let value = run(ctx);
+                    if let (Value::Unit, Some(faults), Some(before)) = (&value, &faults, before) {
+                        faults.read_of_nothing(field.as_str(), at, before);
+                    }
+                    data_member_owned(value, &field, graphemes)
+                }
             }
         })
     }

@@ -9,7 +9,6 @@
 //! (signals stay on the logic thread): [`HostValue`] is `Send + 'static` and
 //! holds no `Signal`, `Fn`, or view handle (statically asserted below).
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -19,6 +18,8 @@ mod caught;
 pub mod contract;
 pub mod inspect;
 mod order;
+#[cfg(feature = "process-controllers")]
+pub mod process;
 mod stream;
 mod strict;
 mod subscription;
@@ -445,6 +446,19 @@ pub trait Described {
     const DESCRIPTOR: &'static Descriptor;
 }
 
+/// What [`Controller::dispatch_call`] and [`Controller::dispatch_stream`] need
+/// from the [`Dispatcher`] when a controller handles dispatch itself.
+pub struct DispatchContext<'a> {
+    /// The relay's task runtime handle.
+    pub handle: &'a crate::task::Handle,
+    /// The sender for delivering replies back to the logic thread.
+    pub tx: &'a crate::relay::IoSender,
+    /// The continuation id assigned to this call or stream.
+    pub continuation_id: u64,
+    /// Whether the dispatcher is recording call timings as [`TimedReply`].
+    pub timed: bool,
+}
+
 /// A Rust struct exposed to `byld` as an ambient, async-dispatchable service
 /// (RFC-0028 §2). `#[byard_controller]` generates the implementation; apps may
 /// also implement it by hand. Object-safe so the registry can hold
@@ -452,6 +466,52 @@ pub trait Described {
 pub trait Controller: Send + Sync {
     /// The stable type name used as the `inject` key, the struct's ident.
     fn type_name(&self) -> &'static str;
+
+    /// The controller's `inject` name. Defaults to [`type_name`](Self::type_name);
+    /// a controller whose name is only known at runtime (such as a process
+    /// controller) overrides this.
+    fn name(&self) -> &str {
+        self.type_name()
+    }
+
+    /// Whether `method` produces a stream. Defaults to checking
+    /// [`stream_methods`](Self::stream_methods).
+    fn is_stream_method(&self, method: &str) -> bool {
+        self.stream_methods().contains(&method)
+    }
+
+    /// Whether `method` is a stream whose items coalesce to the newest value
+    /// per tick. Defaults to checking [`latest_methods`](Self::latest_methods).
+    fn is_latest_method(&self, method: &str) -> bool {
+        self.latest_methods().contains(&method)
+    }
+
+    /// Called when the [`Dispatcher`] is created so a controller that manages
+    /// background tasks (such as a process controller) can attach to the pool
+    /// and reply sender.
+    fn attach(&self, _handle: &crate::task::Handle, _tx: &crate::relay::IoSender) {}
+
+    /// Intercepts a one-shot call before the in-process `invoke` path.
+    /// Returning `Some(handle)` means this controller handled dispatch itself.
+    fn dispatch_call(
+        &self,
+        _ctx: DispatchContext<'_>,
+        _method: &str,
+        _args: &mut Vec<HostValue>,
+    ) -> Option<CallHandle> {
+        None
+    }
+
+    /// Intercepts a stream call before the in-process `invoke_stream` path.
+    /// Returning `Some(handle)` means this controller handled dispatch itself.
+    fn dispatch_stream(
+        &self,
+        _ctx: DispatchContext<'_>,
+        _method: &str,
+        _args: &mut Vec<HostValue>,
+    ) -> Option<CallHandle> {
+        None
+    }
 
     /// What this controller offers, when `#[byard_controller]` wrote it
     /// (RFC-0080 §2). `None`, the default, for one written by hand, which no
@@ -569,7 +629,6 @@ pub struct ControllerId(pub u32);
 pub struct ControllerRegistry {
     /// Insertion order preserved so [`ControllerId`] indices are stable.
     controllers: Vec<Arc<dyn Controller>>,
-    index: HashMap<&'static str, u32>,
 }
 
 impl ControllerRegistry {
@@ -580,30 +639,34 @@ impl ControllerRegistry {
     }
 
     /// Registers `controller`, returning its stable [`ControllerId`]. Re-inserting
-    /// a controller with the same `type_name()` replaces the earlier one but
+    /// a controller with the same `name()` replaces the earlier one but
     /// keeps its id (last provider wins, arena-stable).
     pub fn insert(&mut self, controller: Arc<dyn Controller>) -> ControllerId {
-        let name = controller.type_name();
-        if let Some(&idx) = self.index.get(name) {
-            self.controllers[idx as usize] = controller;
-            return ControllerId(idx);
+        let name = controller.name();
+        if let Some(idx) = self.controllers.iter().position(|c| c.name() == name) {
+            self.controllers[idx] = controller;
+            let id = u32::try_from(idx).unwrap_or(u32::MAX);
+            return ControllerId(id);
         }
         let idx = u32::try_from(self.controllers.len()).unwrap_or(u32::MAX);
         self.controllers.push(controller);
-        self.index.insert(name, idx);
         ControllerId(idx)
     }
 
     /// The [`ControllerId`] registered under `name`, if any.
     #[must_use]
     pub fn id_of(&self, name: &str) -> Option<ControllerId> {
-        self.index.get(name).copied().map(ControllerId)
+        self.controllers
+            .iter()
+            .position(|c| c.name() == name)
+            .and_then(|idx| u32::try_from(idx).ok())
+            .map(ControllerId)
     }
 
     /// Whether a controller named `name` is registered.
     #[must_use]
     pub fn contains(&self, name: &str) -> bool {
-        self.index.contains_key(name)
+        self.controllers.iter().any(|c| c.name() == name)
     }
 
     /// The controller handle at `id`, if the id is in range.
@@ -612,9 +675,9 @@ impl ControllerRegistry {
         self.controllers.get(id.0 as usize).cloned()
     }
 
-    /// The registered type names, in insertion order.
-    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.controllers.iter().map(|c| c.type_name())
+    /// The registered controller names, in insertion order.
+    pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.controllers.iter().map(|c| c.name())
     }
 
     /// How many controllers are registered.
@@ -681,6 +744,19 @@ impl Drop for TimerHandle {
     }
 }
 
+/// Disarmable cancellation hook implemented by out-of-process controllers.
+#[cfg(feature = "process-controllers")]
+pub(crate) trait CancelHandle: Send {
+    fn disarm(&mut self);
+}
+
+enum CallCancel {
+    None,
+    Abort(crate::task::AbortHandle),
+    #[cfg(feature = "process-controllers")]
+    Custom(Box<dyn CancelHandle>),
+}
+
 /// A controller call or stream running on the pool, cancelled when this
 /// handle is dropped (RFC-0070 §2).
 ///
@@ -690,30 +766,47 @@ impl Drop for TimerHandle {
 /// point. A call marked `#[byard(complete)]` gets a detached handle, which
 /// cancels nothing.
 pub struct CallHandle {
-    abort: Option<crate::task::AbortHandle>,
+    cancel: CallCancel,
 }
 
 impl CallHandle {
     /// A handle that aborts `task` when dropped.
     fn aborting(task: crate::task::AbortHandle) -> Self {
-        Self { abort: Some(task) }
+        Self {
+            cancel: CallCancel::Abort(task),
+        }
     }
 
     /// A handle that cancels nothing: the call runs to its end.
     fn detached() -> Self {
-        Self { abort: None }
+        Self {
+            cancel: CallCancel::None,
+        }
+    }
+
+    /// A handle backed by a custom cancellation token (such as a process
+    /// controller wire cancellation).
+    #[cfg(feature = "process-controllers")]
+    pub(crate) fn custom(handle: Box<dyn CancelHandle>) -> Self {
+        Self {
+            cancel: CallCancel::Custom(handle),
+        }
     }
 
     /// Stops cancelling on drop. For a call nothing tracks (fire-and-forget),
     /// which must still run.
     pub fn detach(mut self) {
-        self.abort = None;
+        #[cfg(feature = "process-controllers")]
+        if let CallCancel::Custom(handle) = &mut self.cancel {
+            handle.disarm();
+        }
+        self.cancel = CallCancel::None;
     }
 }
 
 impl Drop for CallHandle {
     fn drop(&mut self) {
-        if let Some(abort) = &self.abort {
+        if let CallCancel::Abort(abort) = &self.cancel {
             abort.abort();
         }
     }
@@ -761,6 +854,9 @@ impl Dispatcher {
         handle: crate::task::Handle,
         tx: crate::relay::IoSender,
     ) -> Self {
+        for controller in &registry.controllers {
+            controller.attach(&handle, &tx);
+        }
         let orders = registry
             .controllers
             .iter()
@@ -939,6 +1035,19 @@ impl Dispatcher {
         CallHandle::detached()
     }
 
+    fn unregistered(&self, continuation_id: u64, stream: bool, method: &str) -> CallHandle {
+        let error = HostValue::Record(vec![
+            ("kind".into(), HostValue::Str("unregistered".into())),
+            (
+                "message".into(),
+                HostValue::Str(format!(
+                    "no controller is registered for this handle (method `{method}`)"
+                )),
+            ),
+        ]);
+        self.reject(continuation_id, stream, error)
+    }
+
     fn run_call(
         &self,
         id: ControllerId,
@@ -948,25 +1057,30 @@ impl Dispatcher {
         contract: Option<&'static MethodRef>,
     ) -> CallHandle {
         let Some(controller) = self.registry.get(id) else {
-            // Delivered through the same channel as a real reply so the
-            // failure is observed at the same place, and in the same tick
-            // order, as a successful one.
-            let _ = self.tx.send(Box::new(ControllerReply {
-                continuation_id,
-                result: Err(HostValue::Record(vec![
-                    ("kind".into(), HostValue::Str("unregistered".into())),
-                    (
-                        "message".into(),
-                        HostValue::Str(format!(
-                            "no controller is registered for this handle (method `{method}`)"
-                        )),
-                    ),
-                ])),
-            }));
-            return CallHandle::detached();
+            return self.unregistered(continuation_id, false, &method);
         };
+        let mut args = args;
+        let ctx = DispatchContext {
+            handle: &self.handle,
+            tx: &self.tx,
+            continuation_id,
+            timed: self.timed,
+        };
+        if let Some(handled) = controller.dispatch_call(ctx, &method, &mut args) {
+            return handled;
+        }
         let complete = controller.completes_on_unmount(&method);
         let deadline = controller.deadline(&method);
+        let mut args = args;
+        let ctx = DispatchContext {
+            handle: &self.handle,
+            tx: &self.tx,
+            continuation_id,
+            timed: self.timed,
+        };
+        if let Some(handled) = controller.dispatch_stream(ctx, &method, &mut args) {
+            return handled;
+        }
         let running = match self.orders[id.0 as usize].reserve(contract.is_some()) {
             Ok(guard) => guard,
             Err(error) => return self.reject(continuation_id, false, error),
@@ -1102,6 +1216,16 @@ impl Dispatcher {
             }));
             return CallHandle::detached();
         };
+        let mut args = args;
+        let ctx = DispatchContext {
+            handle: &self.handle,
+            tx: &self.tx,
+            continuation_id,
+            timed: self.timed,
+        };
+        if let Some(handled) = controller.dispatch_stream(ctx, &method, &mut args) {
+            return handled;
+        }
         let running = match self.orders[id.0 as usize].reserve(contract.is_some()) {
             Ok(guard) => guard,
             Err(error) => return self.reject(continuation_id, true, error),

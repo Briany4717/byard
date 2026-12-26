@@ -85,6 +85,18 @@ pub fn load(root: &Path) -> Result<byard_compiler::resolve::Controllers, Project
     Ok(table)
 }
 
+/// Parses a controller descriptor from JSON text (such as a process
+/// controller's `describe` response).
+#[cfg(feature = "process-controllers")]
+pub fn parse_json(text: &str) -> Result<Interface, String> {
+    parse(text).map_err(|Wrong { at, message }| {
+        let before = &text[..at.min(text.len())];
+        let line = before.matches('\n').count() + 1;
+        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+        format!("{line}:{column}: {message}")
+    })
+}
+
 /// Reads the file at `path`, or `None` when there is none.
 pub fn read(path: &Path) -> Result<Option<Interface>, ProjectError> {
     let text = match std::fs::read_to_string(path) {

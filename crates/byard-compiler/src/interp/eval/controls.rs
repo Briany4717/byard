@@ -600,7 +600,7 @@ impl Interpreter {
             group.borrow_mut().push(value.clone());
 
             // Tap → select this button (write its value to the group var).
-            let val = value.clone();
+            let val = value;
             let select: super::events::Action = Box::new(move |ctx, _| {
                 ctx.write_signal(sig, Value::Str(val.clone()));
             });
@@ -618,7 +618,7 @@ impl Interpreter {
             // Arrow keys → move selection to the next/previous value in the group,
             // wrapping at both ends (WAI-ARIA radio group). Down/Right advance;
             // Up/Left retreat.
-            let grp = group.clone();
+            let grp = group;
             let arrows: super::events::Action = Box::new(move |ctx, payload| {
                 let Some(Value::Str(key)) = payload else {
                     return;

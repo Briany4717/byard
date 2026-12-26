@@ -6,7 +6,131 @@
 use super::expr::Kind;
 use super::{Bindings, Failure, Lower};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, StrPart};
+use crate::symbol::Symbol;
+use std::collections::HashSet;
 use std::fmt::Write as _;
+
+/// Validate that a style expression contains only attributes supported by the
+/// native backend (no `on <state>` blocks or unresolved names).
+pub(super) fn check_style_expr<'a>(
+    expr: &'a Expr,
+    env: &Bindings<'a>,
+    seen: &mut HashSet<&'a Symbol>,
+) -> Result<(), Failure> {
+    match expr {
+        Expr::StyleValue {
+            attrs,
+            states,
+            span,
+        } => {
+            if !states.is_empty() {
+                return Err((
+                    *span,
+                    "style state blocks are not supported in native views",
+                ));
+            }
+            for attr in attrs {
+                if let AttrKind::Spread { value } = &attr.kind {
+                    check_style_expr(value, env, seen)?;
+                }
+            }
+            Ok(())
+        }
+        Expr::Merge { left, right, .. } => {
+            check_style_expr(left, env, seen)?;
+            check_style_expr(right, env, seen)
+        }
+        Expr::Ident(name, span) => {
+            let Some(&target) = env.styles.get(name) else {
+                return Err((*span, "unsupported native style expression"));
+            };
+            if !seen.insert(name) {
+                return Err((*span, "recursive style definition"));
+            }
+            let result = check_style_expr(target, env, seen);
+            seen.remove(name);
+            result
+        }
+        _ => Err((expr.span(), "unsupported native style expression")),
+    }
+}
+
+fn expand_style_expr<'a>(
+    expr: &'a Expr,
+    env: &Bindings<'a>,
+    out: &mut Vec<&'a Attr>,
+    seen: &mut HashSet<&'a Symbol>,
+) -> Result<(), Failure> {
+    match expr {
+        Expr::StyleValue {
+            attrs,
+            states,
+            span,
+        } => {
+            if !states.is_empty() {
+                return Err((
+                    *span,
+                    "style state blocks are not supported in native views",
+                ));
+            }
+            expand_attrs(attrs, env, out, seen)
+        }
+        Expr::Merge { left, right, .. } => {
+            expand_style_expr(left, env, out, seen)?;
+            expand_style_expr(right, env, out, seen)
+        }
+        Expr::Ident(name, span) => {
+            let Some(&target) = env.styles.get(name) else {
+                return Err((*span, "unsupported native style expression"));
+            };
+            if !seen.insert(name) {
+                return Err((*span, "recursive style definition"));
+            }
+            let result = expand_style_expr(target, env, out, seen);
+            seen.remove(name);
+            result
+        }
+        _ => Err((expr.span(), "unsupported native style expression")),
+    }
+}
+
+fn expand_attrs<'a>(
+    attrs: &'a [Attr],
+    env: &Bindings<'a>,
+    out: &mut Vec<&'a Attr>,
+    seen: &mut HashSet<&'a Symbol>,
+) -> Result<(), Failure> {
+    for attr in attrs {
+        if let AttrKind::Spread { value } = &attr.kind {
+            expand_style_expr(value, env, out, seen)?;
+        }
+    }
+    for attr in attrs {
+        if !matches!(attr.kind, AttrKind::Spread { .. }) {
+            out.push(attr);
+        }
+    }
+    Ok(())
+}
+
+fn expand_attr_refs<'a>(
+    attrs: &[&'a Attr],
+    env: &Bindings<'a>,
+    out: &mut Vec<&'a Attr>,
+    seen: &mut HashSet<&'a Symbol>,
+) -> Result<(), Failure> {
+    for &attr in attrs {
+        if let AttrKind::Spread { value } = &attr.kind {
+            expand_style_expr(value, env, out, seen)?;
+        }
+    }
+    for &attr in attrs {
+        if !matches!(attr.kind, AttrKind::Spread { .. }) {
+            out.push(attr);
+        }
+    }
+    Ok(())
+}
 
 /// The element a property list belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +233,10 @@ impl<'a> Lower<'a> {
         role: Role,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
+        let mut expanded = Vec::with_capacity(attrs.len());
+        let mut seen = HashSet::new();
+        expand_attr_refs(attrs, env, &mut expanded, &mut seen)?;
+        let attrs = expanded.as_slice();
         let mut fields: Vec<(&'static str, String)> = Vec::new();
         let mut spacing: [Vec<String>; 2] = [Vec::new(), Vec::new()];
         let mut row = matches!(role, Role::Container("Row"));

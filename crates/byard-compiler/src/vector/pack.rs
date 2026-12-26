@@ -89,8 +89,8 @@ pub fn pack_layers(sizes: &[Size], bin_w: u32, bin_h: u32) -> Option<(Vec<Placem
             spot = find_best(&free, size);
         }
         // A box that fits an empty layer (guaranteed by the bounds check above)
-        // always has a spot after the reset, so this never panics.
-        let node = spot.expect("a box within bin bounds always fits a fresh layer");
+        // always has a spot after the reset.
+        let node = spot?;
         placements.push(Placement {
             index: i,
             x: node.x,

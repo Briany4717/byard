@@ -1,0 +1,28 @@
+[package]
+name = "byard-test-controller"
+description = "Test process controller speaking RFC-0080 §14 over stdin/stdout JSON lines."
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "byard-test-controller"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+byard-core = { path = "../byard-core", features = ["process-controllers"] }
+byard-project = { path = "../byard-project" }
+byard-compiler = { path = "../byard-compiler" }
+byard = { path = "../byard", default-features = false, features = ["process-controllers"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }

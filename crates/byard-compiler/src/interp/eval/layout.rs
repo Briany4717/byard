@@ -1338,37 +1338,25 @@ impl Interpreter {
         use std::collections::{HashMap, HashSet};
         let mut dirtied = false;
         // 1. Each item's key, read in the loop's scope.
-        let (key_item, mut key_fn, key_span) = {
-            let k = self.for_pools[pool]
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state");
-            (
-                k.key_item,
-                k.key_fn.take().expect("the key is not already running"),
-                k.key_span,
-            )
+        let Some(mut keyed) = self.for_pools[pool].keyed.take() else {
+            return false;
         };
+        let Some(mut key_fn) = keyed.key_fn.take() else {
+            self.for_pools[pool].keyed = Some(keyed);
+            return false;
+        };
+        let key_item = keyed.key_item;
+        let key_span = keyed.key_span;
         let mut reprs: Vec<KeyRepr> = Vec::with_capacity(items.len());
         for it in items.iter_mut() {
             self.ctx.swap_row(key_item, it);
             reprs.push(KeyRepr::of(&key_fn(&mut self.ctx)));
             self.ctx.swap_row(key_item, it);
         }
-        self.for_pools[pool]
-            .keyed
-            .as_mut()
-            .expect("a keyed for has its key state")
-            .key_fn = Some(key_fn);
+        keyed.key_fn = Some(key_fn);
         // 2. Match them with the rows there are. A second item with a key an
         // earlier one has is not drawn.
-        let old_keys = std::mem::take(
-            &mut self.for_pools[pool]
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state")
-                .keys,
-        );
+        let mut old_keys = std::mem::take(&mut keyed.keys);
         let old_by_key: HashMap<&KeyRepr, usize> =
             old_keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
         let mut seen: HashSet<&KeyRepr> = HashSet::with_capacity(items.len());
@@ -1409,13 +1397,7 @@ impl Interpreter {
             .map(Some)
             .collect();
         let old_slots = std::mem::take(&mut f.item_slots);
-        let old_index_slots = std::mem::take(
-            &mut f
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state")
-                .index_slots,
-        );
+        let old_index_slots = std::mem::take(&mut keyed.index_slots);
         let mut n_bodies = Vec::with_capacity(live.len());
         let mut n_scopes = Vec::with_capacity(live.len());
         let mut n_slots = Vec::with_capacity(live.len());
@@ -1424,23 +1406,22 @@ impl Interpreter {
         let mut moved = false;
         for (pos, &(old, j)) in live.iter().enumerate() {
             if let Some(o) = old {
+                let (Some(body), Some(scope)) = (bodies[o].take(), scopes[o].take()) else {
+                    continue;
+                };
                 moved |= o != pos;
-                n_bodies.push(bodies[o].take().expect("a row is kept once"));
-                n_scopes.push(scopes[o].take().expect("a row is kept once"));
+                n_bodies.push(body);
+                n_scopes.push(scope);
                 n_slots.push(old_slots[o]);
                 n_index.push(old_index_slots[o]);
             } else {
                 moved = true;
-                let (slot, index) = self.for_pools[pool]
-                    .keyed
-                    .as_mut()
-                    .and_then(|k| k.spare.pop())
-                    .unwrap_or_else(|| {
-                        (
-                            self.ctx.create_signal(Value::Unit),
-                            self.ctx.create_signal(Value::Int(0)),
-                        )
-                    });
+                let (slot, index) = keyed.spare.pop().unwrap_or_else(|| {
+                    (
+                        self.ctx.create_signal(Value::Unit),
+                        self.ctx.create_signal(Value::Int(0)),
+                    )
+                });
                 // Written before the body is lowered, so what a `var` starts
                 // from reads the item it is made for.
                 self.ctx.swap_row(slot, &mut items[j]);
@@ -1489,11 +1470,14 @@ impl Interpreter {
         }
         moved |= started_leaving || !dying.is_empty();
         for &o in leaving.iter().chain(dying.iter()) {
-            n_bodies.push(bodies[o].take().expect("a row is only in one place"));
-            n_scopes.push(scopes[o].take().expect("a row is only in one place"));
+            let (Some(body), Some(scope)) = (bodies[o].take(), scopes[o].take()) else {
+                continue;
+            };
+            n_bodies.push(body);
+            n_scopes.push(scope);
             n_slots.push(old_slots[o]);
             n_index.push(old_index_slots[o]);
-            n_keys.push(old_keys[o].clone());
+            n_keys.push(std::mem::replace(&mut old_keys[o], KeyRepr::Other));
         }
         let seq = self.frame_seq;
         let f = &mut self.for_pools[pool];
@@ -1505,11 +1489,9 @@ impl Interpreter {
         if started_leaving {
             f.leaving_since = seq;
         }
-        {
-            let k = f.keyed.as_mut().expect("a keyed for has its key state");
-            k.index_slots = n_index;
-            k.keys = n_keys;
-        }
+        keyed.index_slots = n_index;
+        keyed.keys = n_keys;
+        f.keyed = Some(keyed);
         // Each row is on screen by the place it has now.
         for (at, scopes) in f.slot_scopes.iter().enumerate() {
             self.ctx.shown_while(scopes, f.list, Shown::Row(at));
@@ -1527,10 +1509,10 @@ impl Interpreter {
             }
             let (slot, index) = {
                 let f = &self.for_pools[pool];
-                (
-                    f.item_slots[pos],
-                    f.keyed.as_ref().expect("keyed").index_slots[pos],
-                )
+                let Some(k) = f.keyed.as_ref() else {
+                    break;
+                };
+                (f.item_slots[pos], k.index_slots[pos])
             };
             let item = std::mem::replace(&mut items[j], Snapshot::Inline(Value::Unit));
             dirtied |= self.ctx.update_row(slot, item);
@@ -1551,10 +1533,12 @@ impl Interpreter {
         let to = self.for_pools[pool].bodies.len();
         self.drop_slot_state(pool, from, to);
         let f = &mut self.for_pools[pool];
+        let Some(k) = f.keyed.as_mut() else {
+            return;
+        };
         let bodies = f.bodies.split_off(from);
         let scopes = f.slot_scopes.split_off(from);
         let slots = f.item_slots.split_off(from);
-        let k = f.keyed.as_mut().expect("a keyed for has its key state");
         let indices = k.index_slots.split_off(from);
         k.keys.truncate(from);
         k.spare.extend(slots.into_iter().zip(indices));

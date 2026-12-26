@@ -13,6 +13,12 @@
 Checkbox requires a bind or value attribute: `Checkbox`
     docs/guide/src/controls.md#checkbox
 
+`Chart` has no descriptor: run `byard controllers`: `inject`
+    examples/sky
+
+`Drums` has no descriptor: run `byard controllers`: `inject`
+    examples/pulse
+
 `Http` has no descriptor: run `byard controllers`: `inject`
     crates/byard-cli/examples/weather
     docs/guide/src/data-and-io.md#asking-and-being-answered
@@ -21,12 +27,15 @@ Checkbox requires a bind or value attribute: `Checkbox`
     docs/guide/src/data-and-io.md#late-answers
     docs/guide/src/language-reference.md#previews
     docs/guide/src/learn/principles.md#a-view-never-waits
+    examples/aura_weather
 
 `Json` has no descriptor: run `byard controllers`: `inject`
     docs/guide/src/data-and-io.md#json
 
 `Store` has no descriptor: run `byard controllers`: `inject`
     docs/guide/src/data-and-io.md#store
+    examples/inventory
+    examples/plan
 
 `System` has no descriptor: run `byard controllers`: `inject`
     docs/guide/src/data-and-io.md#system
@@ -38,9 +47,6 @@ animated properties are not supported: `radius`
     docs/guide/src/motion.md#a-view-you-call-more-than-once
     docs/guide/src/motion.md#corners-and-spacing-slot-by-slot
 
-animated properties are not supported: `width`
-    docs/guide/src/motion.md#where-with-goes
-
 controller call does not match its descriptor: `processes`
     docs/guide/src/desktop.md#processes (2027)
 
@@ -51,13 +57,11 @@ expected a layout container without content, action or anchor: `Column`
     docs/guide/src/menus.md#popup-overlays
 
 expected a list of integers, floats, booleans, strings, enums or records: `List`
+    crates/byard-cli/examples/todo
     docs/guide/src/state.md#let-a-value-worked-out-from-other-values
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
     docs/guide/src/rust-platform-views.md#commands
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Callout`
-    docs/guide/src/views-and-parameters.md#passing-children
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Canvas`
     docs/guide/src/drawing.md#a-curve-from-data
@@ -71,9 +75,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
     docs/guide/src/drawing.md#the-shapes
     docs/guide/src/drawing.md#the-shapes-2
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Card`
-    docs/guide/src/language-reference.md#slots
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Clip`
     docs/guide/src/drawing.md#clip-masks
@@ -110,14 +111,12 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ScrollView`
     docs/guide/src/layout.md#scrollview
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Tabs`
-    docs/guide/src/views-and-parameters.md#context-values-for-everything-a-view-draws
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
     docs/guide/src/foreign-content.md#a-platform-view
     docs/guide/src/rust-platform-views.md#using-it
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Window`
+    crates/byard-cli/examples/windows
     docs/guide/src/windows.md#a-window-for-every-item
     docs/guide/src/windows.md#several-windows
     docs/guide/src/windows.md#the-title-bar
@@ -141,61 +140,37 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/motion.md#lists-that-arrive-in-turn
     docs/guide/src/views-and-parameters.md#leaving-a-value-out-2
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `inject`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/desk_bar
-    crates/byard-cli/examples/dev_loop
-    crates/byard-cli/examples/launcher
-    crates/byard-cli/examples/modal_dialog
-    crates/byard-cli/examples/my_example
-    crates/byard-cli/examples/notifications
-    crates/byard-cli/examples/packages/app
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/shadows
-    crates/byard-cli/examples/shape_morph
-    crates/byard-cli/examples/shell
-    crates/byard-cli/examples/todo
-    crates/byard-cli/examples/windows
-    docs/guide/src/desktop.md#one-state-for-every-screen
-    docs/guide/src/language-reference.md#stores
-    docs/guide/src/language-reference.md#stores-2
-    docs/guide/src/learn/building.md#exercise-4-a-primary-action
-    docs/guide/src/learn/building.md#name-your-looks
-    docs/guide/src/motion.md#named-motion
-    docs/guide/src/state.md#sharing-state-between-views
-    docs/guide/src/theming.md#colours-chosen-while-the-app-runs
-    docs/guide/src/theming.md#theming
-    examples/aura_weather
-    examples/controller_demo
-    examples/inventory
-    examples/plan
-    examples/pulse
-    examples/sky
-    examples/sparkline_view
-    examples/web_shell
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `k`
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/colour
-    crates/byard-cli/examples/components
-    crates/byard-cli/examples/controls
-    crates/byard-cli/examples/data
-    crates/byard-cli/examples/drawing
-    crates/byard-cli/examples/forms
-    crates/byard-cli/examples/layout
-    crates/byard-cli/examples/motion
-    crates/byard-cli/examples/navigation
-    crates/byard-cli/examples/overlays
-    crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/surfaces
-    crates/byard-cli/examples/text
-    crates/byard-cli/examples/theme
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
     docs/guide/src/events-and-actions.md#events-of-a-view
     docs/guide/src/events-and-actions.md#memory-pressure
     docs/guide/src/layout.md#knowing-your-own-size
     docs/guide/src/windows.md#in-front-or-behind
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `provide`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/colour
+    crates/byard-cli/examples/components
+    crates/byard-cli/examples/controls
+    crates/byard-cli/examples/data
+    crates/byard-cli/examples/dev_loop
+    crates/byard-cli/examples/drawing
+    crates/byard-cli/examples/forms
+    crates/byard-cli/examples/layout
+    crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/motion
+    crates/byard-cli/examples/my_example
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/overlays
+    crates/byard-cli/examples/performance
+    crates/byard-cli/examples/scrolling
+    crates/byard-cli/examples/shape_morph
+    crates/byard-cli/examples/surfaces
+    crates/byard-cli/examples/text
+    crates/byard-cli/examples/theme
+    docs/guide/src/views-and-parameters.md#context-values-for-everything-a-view-draws
+    examples/controller_demo
+    examples/sparkline_view
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `shortcut`
     docs/guide/src/events-and-actions.md#shortcuts
@@ -215,9 +190,6 @@ expected an assignment or a supported native action: `for`
 expected start, center, end or stretch: `align`
     docs/guide/src/styling.md#keywords-chosen-by-a-condition
 
-missing component argument: `content`
-    docs/guide/src/views-and-parameters.md#passing-children-2
-
 missing component argument: `label`
     docs/guide/src/packages.md#packages
     docs/guide/src/styling.md#states-of-another-element
@@ -226,11 +198,16 @@ missing component argument: `label`
 multiline TextField is not supported in native views: `lines`
     docs/guide/src/controls.md#more-than-one-line
 
+native controller calls require edition 2027: `apps`
+    crates/byard-cli/examples/launcher (2026)
+
 native controller calls require edition 2027: `bluetooth`
     docs/guide/src/desktop.md#bluetooth (2026)
 
 native controller calls require edition 2027: `clock`
+    crates/byard-cli/examples/desk_bar (2026)
     docs/guide/src/desktop.md#desktop-services (2026)
+    docs/guide/src/desktop.md#one-state-for-every-screen (2026)
 
 native controller calls require edition 2027: `commands`
     docs/guide/src/desktop.md#commands (2026)
@@ -255,6 +232,7 @@ native controller calls require edition 2027: `processes`
     docs/guide/src/desktop.md#processes-2 (2026)
 
 native controller calls require edition 2027: `server`
+    crates/byard-cli/examples/notifications (2026)
     docs/guide/src/desktop.md#notifications (2026)
 
 native controller calls require edition 2027: `sockets`
@@ -271,12 +249,49 @@ package cannot serialize controller descriptors: `bluetooth`
 
 package cannot serialize controller descriptors: `clock`
     docs/guide/src/desktop.md#desktop-services (2027)
+    docs/guide/src/desktop.md#one-state-for-every-screen (2027)
+
+persisted stores are not supported in native views: `inject`
+    docs/guide/src/language-reference.md#stores-2
+    examples/web_shell
 
 record literal does not match expected type
     docs/guide/src/expressions.md#record-types
 
+style state blocks are not supported in native views: `on`
+    docs/guide/src/motion.md#where-with-goes
+    docs/guide/src/styling.md#states-written-in-the-element
+
+style state blocks are not supported in native views: `style`
+    docs/guide/src/controls.md#a-control-you-build-from-a-box
+    docs/guide/src/language-reference.md#styles
+    docs/guide/src/learn/byld.md#step-3-styles
+    docs/guide/src/motion.md#transforms
+    docs/guide/src/motion.md#transforms-2
+    docs/guide/src/navigation.md#tabs-with-navhost
+    docs/guide/src/styling.md#frosted-glass-and-ripple-2
+    docs/guide/src/styling.md#responsive-styles
+    docs/guide/src/styling.md#states
+    docs/guide/src/styling.md#states-2
+    docs/guide/src/styling.md#styling
+
+unknown native binding: `footer`
+    docs/guide/src/language-reference.md#slots
+
+unknown native binding: `leading`
+    docs/guide/src/views-and-parameters.md#several-slots
+
 unknown native binding: `screens`
+    crates/byard-cli/examples/shell
     docs/guide/src/panels.md#a-bar-on-every-screen
+
+unknown native binding: `t`
+    crates/byard-cli/examples/packages/app
+    docs/guide/src/learn/building.md#exercise-4-a-primary-action
+    docs/guide/src/learn/building.md#name-your-looks
+    docs/guide/src/motion.md#named-motion
+    docs/guide/src/theming.md#colours-chosen-while-the-app-runs
+    docs/guide/src/theming.md#theming
 
 unknown native binding: `tag`
     docs/guide/src/learn/byld.md#exercise-3-no-empty-tags
@@ -316,9 +331,14 @@ unsupported native controller type `Connection?` in `Network.connection`: `netwo
     docs/guide/src/desktop.md#network (2027)
 
 unsupported native controller type `JsonFile` in `Files.json`: `files`
+    crates/byard-cli/examples/desk_bar (2027)
     docs/guide/src/desktop.md#files (2027)
 
+unsupported native controller type `List<App>` in `Apps.list`: `apps`
+    crates/byard-cli/examples/launcher (2027)
+
 unsupported native controller type `List<Notification>` in `Notifications.list`: `server`
+    crates/byard-cli/examples/notifications (2027)
     docs/guide/src/desktop.md#notifications (2027)
 
 unsupported native controller type `List<Str>` in `Processes.run`: `processes`
@@ -339,6 +359,9 @@ unsupported native expression
     docs/guide/src/views-and-parameters.md#passing-behaviour
     docs/guide/src/views-and-parameters.md#views-and-parameters
 
+unsupported native expression: `0x0E1217`
+    crates/byard-cli/examples/shadows
+
 unsupported native expression: `180deg`
     docs/guide/src/language-reference.md#literals (2026)
 
@@ -351,22 +374,6 @@ unsupported native expression: `moment`
 unsupported native expression: `name`
     docs/guide/src/learn/principles.md#the-screen-follows-the-state
     docs/guide/src/learn/principles.md#try-it-one-more-reader
-
-unsupported native expression: `style`
-    docs/guide/src/controls.md#a-control-you-build-from-a-box
-    docs/guide/src/language-reference.md#styles
-    docs/guide/src/learn/byld.md#step-3-styles
-    docs/guide/src/motion.md#looping-2
-    docs/guide/src/motion.md#transforms
-    docs/guide/src/motion.md#transforms-2
-    docs/guide/src/navigation.md#tabs-with-navhost
-    docs/guide/src/styling.md#frosted-glass-and-ripple-2
-    docs/guide/src/styling.md#responsive-styles
-    docs/guide/src/styling.md#states
-    docs/guide/src/styling.md#states-2
-    docs/guide/src/styling.md#style-a-name-for-a-set-of-attributes
-    docs/guide/src/styling.md#style-a-name-for-a-set-of-attributes-2
-    docs/guide/src/styling.md#styling
 
 unsupported native expression: `sub`
     docs/guide/src/language-reference.md#shared-functions-2
@@ -384,7 +391,6 @@ unsupported native property: `a11y_role`
     docs/guide/src/accessibility.md#grids-and-spin-buttons-3
     docs/guide/src/accessibility.md#names
     docs/guide/src/events-and-actions.md#where-the-pointer-is-and-dragging
-    docs/guide/src/styling.md#states-written-in-the-element
 
 unsupported native property: `align_self`
     docs/guide/src/layout.md#alignment-2
@@ -415,6 +421,7 @@ unsupported native property: `fuse`
     docs/guide/src/styling.md#joined-backgrounds
 
 unsupported native property: `gradient`
+    docs/guide/src/motion.md#looping-2
     docs/guide/src/styling.md#gradients
     docs/guide/src/styling.md#gradients-2
 
@@ -453,7 +460,9 @@ unsupported native property: `tap`
 
 unsupported native property: `weight`
     docs/guide/src/layout.md#layout
+    docs/guide/src/styling.md#style-a-name-for-a-set-of-attributes
     docs/guide/src/styling.md#text
+    docs/guide/src/views-and-parameters.md#passing-children
 
 unsupported native property: `wrap`
     docs/guide/src/layout.md#a-row-that-wraps
@@ -469,9 +478,6 @@ unsupported native type: `Map`
     docs/guide/src/expressions.md#maps-and-sets
     docs/guide/src/language-reference.md#maps-and-sets
     docs/guide/src/language-reference.md#maps-and-sets-2
-
-unsupported native type: `Slot`
-    docs/guide/src/views-and-parameters.md#several-slots
 
 unsupported record literal: no matching type declaration
     docs/guide/src/expressions.md#-a-value-or-a-default

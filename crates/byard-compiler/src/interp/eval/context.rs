@@ -171,7 +171,9 @@ impl Interpreter {
                         Some(d) if !is_none(d) => self.eval_pure(d),
                         _ => Value::Unit,
                     };
-                    (f.name.clone(), self.ctx.create_signal(start))
+                    let sig = self.ctx.create_signal(start);
+                    self.ctx.watch_store_signal(sig);
+                    (Symbol::intern(f.name.as_str()), sig)
                 })
                 .collect();
             self.stores.insert(store.clone(), signals);

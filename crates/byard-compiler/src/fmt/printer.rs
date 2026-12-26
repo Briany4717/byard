@@ -40,7 +40,8 @@ pub(super) fn print(source: &str) -> String {
             pieces: &file.pieces,
             out: String::with_capacity(source.len() + source.len() / 8),
             eol,
-            frames: vec![Frame::ROOT],
+            root: Frame::ROOT,
+            frames: Vec::new(),
             s: State::START,
             plan: &plan,
             marks: Vec::new(),
@@ -317,6 +318,7 @@ struct Printer<'a, 's> {
     pieces: &'a [(Piece<'s>, Span)],
     out: String,
     eol: &'static str,
+    root: Frame,
     frames: Vec<Frame>,
     s: State,
     /// Breaks made to keep lines within the width.
@@ -336,13 +338,11 @@ struct Snapshot {
 
 impl<'s> Printer<'_, 's> {
     fn top(&self) -> &Frame {
-        self.frames.last().expect("the root frame is never popped")
+        self.frames.last().unwrap_or(&self.root)
     }
 
     fn top_mut(&mut self) -> &mut Frame {
-        self.frames
-            .last_mut()
-            .expect("the root frame is never popped")
+        self.frames.last_mut().unwrap_or(&mut self.root)
     }
 
     fn text(&self, span: Span) -> &'s str {
@@ -501,7 +501,7 @@ impl<'s> Printer<'_, 's> {
                 self.open(FrameKind::Attr, vertical);
                 self.top_mut().mode = attr_mode;
             }
-            K::RParen | K::RBrack | K::RBrace if self.frames.len() > 1 => {
+            K::RParen | K::RBrack | K::RBrace if !self.frames.is_empty() => {
                 // What follows the closer belongs to the line the bracket was
                 // opened on (`] {`, `) =>`), not to the one it is closed on.
                 if let Some(closed) = self.frames.pop() {

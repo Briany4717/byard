@@ -2505,9 +2505,9 @@ impl LayoutAtlas {
     ) -> Result<(), AtlasError> {
         self.assert_building("compute");
 
-        let root = self
-            .root
-            .expect("LayoutAtlas::compute called without a root node, call set_root first");
+        let Some(root) = self.root else {
+            panic!("LayoutAtlas::compute called without a root node, call set_root first");
+        };
 
         let available = Size {
             width: AvailableSpace::Definite(viewport.width),
@@ -2735,10 +2735,13 @@ impl LayoutAtlas {
             "LayoutAtlas::populate_frame called before compute, geometry is not available yet"
         );
 
-        let root = self.root.expect(
-            "LayoutAtlas::populate_frame reached Computed state without a root node, \
-         this indicates an internal state-machine inconsistency",
-        );
+        let Some(root) = self.root else {
+            debug_assert!(
+                false,
+                "LayoutAtlas::populate_frame reached Computed state without a root node"
+            );
+            return;
+        };
 
         self.mark_dirty_slots(dirty_targets, &mut scratch.dirty);
         let matched = self.walk_and_push(root, frame, scratch);
@@ -3167,10 +3170,12 @@ impl LayoutAtlas {
          the initial layout pass must run via compute() first"
         );
 
-        let root = self.root.expect(
-            "LayoutAtlas::recompute_dirty reached Computed state without a root node, \
-         this indicates an internal state-machine inconsistency",
-        );
+        let Some(root) = self.root else {
+            return Err(AtlasError::Backend(
+                "LayoutAtlas::recompute_dirty reached Computed state without a root node"
+                    .to_string(),
+            ));
+        };
 
         let available = Size {
             width: AvailableSpace::Definite(viewport.width),
@@ -3224,9 +3229,9 @@ fn walk_rects(
         };
         let x = parent_x + layout.location.x;
         let y = parent_y + layout.location.y;
-        let index = *tree
-            .get_node_context(node)
-            .expect("every node the atlas builds carries its build-order index");
+        let Some(&index) = tree.get_node_context(node) else {
+            continue;
+        };
         visit(
             index,
             Rect {

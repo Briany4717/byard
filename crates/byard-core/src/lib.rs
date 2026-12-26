@@ -325,6 +325,15 @@ pub enum ByardError {
     },
 }
 
+/// Why a process controller could not be started or used (RFC-0080 §14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessControllerError {
+    /// The controller's name.
+    pub name: String,
+    /// Why it could not be started or used.
+    pub message: String,
+}
+
 /// Why a set of registrations cannot be honoured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -341,6 +350,14 @@ pub enum RegistrationError {
     /// A controller descriptor failed validation in
     /// [`Interface::of`](crate::bridge::contract::Interface::of).
     InvalidDescriptor(String),
+    /// Controller names that appear in both `byard.toml` `[controllers]` and
+    /// `App::provide` (RFC-0080 §14).
+    ConflictingControllers(Vec<String>),
+    /// A process controller failed to start, timed out waiting for `hello`,
+    /// sent a bad protocol message or handshake, or the `process-controllers`
+    /// feature is disabled when `[controllers]` is present (RFC-0080 §14).
+    /// Boxed to keep [`ByardError`] at its existing size.
+    ProcessController(Box<ProcessControllerError>),
 }
 
 impl fmt::Display for RegistrationError {
@@ -372,6 +389,16 @@ impl fmt::Display for RegistrationError {
                 Ok(())
             }
             Self::InvalidDescriptor(msg) => f.write_str(msg),
+            Self::ConflictingControllers(names) => write!(
+                f,
+                "these controllers are declared in both `byard.toml` `[controllers]` \
+                 and `App::provide` (RFC-0080 §14): {}. Keep each controller in one \
+                 place.",
+                names.join(", ")
+            ),
+            Self::ProcessController(err) => {
+                write!(f, "controller `{}`: {}", err.name, err.message)
+            }
         }
     }
 }

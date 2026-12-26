@@ -942,7 +942,7 @@ fn icns_from(picture: image::DynamicImage) -> Result<Vec<u8>, String> {
             .map_err(|e| e.to_string())?;
         chunks.push((kind, png.into_inner()));
     }
-    Ok(icns(&chunks))
+    icns(&chunks)
 }
 
 /// The sizes of a freedesktop.org icon theme a Linux desktop looks for.
@@ -968,18 +968,22 @@ fn write_hicolor_icons(
 
 /// The `.icns` container: `icns`, its length, then each chunk as its type,
 /// its length (header included) and its data, lengths big-endian.
-fn icns(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
-    let len = |n: usize| u32::try_from(n).expect("an icon under 4 GiB").to_be_bytes();
+fn icns(chunks: &[(&[u8; 4], Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let len = |n: usize| {
+        u32::try_from(n)
+            .map(u32::to_be_bytes)
+            .map_err(|_| "icon exceeds 4 GiB".to_string())
+    };
     let body: usize = chunks.iter().map(|(_, data)| 8 + data.len()).sum();
     let mut out = Vec::with_capacity(8 + body);
     out.extend_from_slice(b"icns");
-    out.extend_from_slice(&len(8 + body));
+    out.extend_from_slice(&len(8 + body)?);
     for (kind, data) in chunks {
         out.extend_from_slice(*kind);
-        out.extend_from_slice(&len(8 + data.len()));
+        out.extend_from_slice(&len(8 + data.len())?);
         out.extend_from_slice(data);
     }
-    out
+    Ok(out)
 }
 
 /// Text for an XML element's content.
@@ -1251,7 +1255,7 @@ mod tests {
 
     #[test]
     fn the_icns_container_is_typed_and_sized() {
-        let bytes = icns(&[(b"ic07", vec![1, 2, 3]), (b"ic08", vec![4])]);
+        let bytes = icns(&[(b"ic07", vec![1, 2, 3]), (b"ic08", vec![4])]).unwrap();
         assert_eq!(&bytes[..4], b"icns");
         assert_eq!(
             u32::from_be_bytes(bytes[4..8].try_into().unwrap()),

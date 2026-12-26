@@ -4,7 +4,10 @@
 View Main() {
     var active = false
     Column {
-        Button("Toggle") #[bg: active ? 0x1E88E5 : 0x43A047, radius: active ? 0 : 6] => active = !active
+        Button("Toggle") #[
+            bg: active ? 0x1E88E5 : 0x43A047,
+            radius: active ? 0 : 6,
+        ] => active = !active
         Text("active: {active}")
     }
 }

@@ -43,6 +43,8 @@ struct Bindings<'a> {
     init_values: Scope<'a>,
     writable: HashSet<&'a Symbol>,
     list_literals: HashMap<usize, ListLiteral<'a>>,
+    styles: HashMap<&'a Symbol, &'a Expr>,
+    slots: HashMap<&'a Symbol, Option<(&'a [Member], usize)>>,
     lets: Vec<usize>,
 }
 
@@ -73,8 +75,14 @@ impl<'a> Bindings<'a> {
                 .iter()
                 .map(|(&slot, &literal)| (slot, literal))
                 .collect(),
+            styles: self.styles.iter().map(|(&k, &v)| (k, v)).collect(),
+            slots: self.slots.iter().map(|(&k, &v)| (k, v)).collect(),
             lets: copy_ids(&self.lets),
         }
+    }
+
+    fn snapshot(&self) -> Self {
+        self.child_from(&self.init_values)
     }
 }
 
@@ -237,6 +245,8 @@ struct Lower<'a> {
     has_nav: bool,
     navs: Vec<nav::NavContainer>,
     var_owners: HashMap<usize, (usize, usize)>,
+    stores: HashMap<&'a str, (Value, Value)>,
+    slot_envs: Vec<Bindings<'a>>,
     nav_shared_map: HashMap<usize, (usize, usize)>,
     nav_shared_owners: Vec<(usize, usize, usize)>,
     nav_reflect_ids: HashSet<usize>,
@@ -358,6 +368,8 @@ fn lower_with_scopes(
         has_nav,
         navs: Vec::new(),
         var_owners: HashMap::new(),
+        stores: HashMap::new(),
+        slot_envs: Vec::new(),
         nav_shared_map: HashMap::new(),
         nav_shared_owners: Vec::new(),
         nav_reflect_ids: HashSet::new(),
@@ -1257,6 +1269,42 @@ impl<'a> Lower<'a> {
         let mut positional = args.iter().filter(|arg| arg.name.is_none());
         let mut frame = None;
         for param in &view.params {
+            let is_content = param.name.as_str() == crate::interp::eval::RESERVED_CONTENT;
+            let is_slot_type =
+                matches!(&param.ty, Some(Type::Named { name, .. }) if name.as_str() == "Slot");
+            if is_content || is_slot_type {
+                let slot_val = if is_content
+                    && let Some(el) = call
+                    && !el.children.is_empty()
+                {
+                    let idx = self.slot_envs.len();
+                    self.slot_envs.push(parent.snapshot());
+                    Some((el.children.as_slice(), idx))
+                } else if let Some(arg) = args.iter().find(|a| a.name.as_ref() == Some(&param.name))
+                {
+                    match &arg.value {
+                        Expr::SlotBlock { members, .. } => {
+                            let idx = self.slot_envs.len();
+                            self.slot_envs.push(parent.snapshot());
+                            Some((members.as_slice(), idx))
+                        }
+                        Expr::Ident(n, _) if n.as_str() == "none" => None,
+                        Expr::Ident(id, _) if parent.slots.contains_key(id) => {
+                            parent.slots.get(id).copied().flatten()
+                        }
+                        _ => return Err((arg.span, "expected a slot block or none")),
+                    }
+                } else if is_content
+                    || param.optional
+                    || matches!(&param.default, Some(Expr::Ident(n, _)) if n.as_str() == "none")
+                {
+                    None
+                } else {
+                    return Err((param.span, "missing slot argument"));
+                };
+                env.slots.insert(&param.name, slot_val);
+                continue;
+            }
             if matches!(param.ty, Some(Type::Function { .. })) {
                 // A callback is always given by name.
                 let arg = args.iter().find(|a| a.name.as_ref() == Some(&param.name));
@@ -1339,15 +1387,32 @@ impl<'a> Lower<'a> {
             match member {
                 Member::Inject {
                     ty: Type::Named { name, .. },
+                    name: alias,
                     span,
-                    ..
-                } if name.as_str() != "Theme"
-                    && !view.records.iter().any(|r| r.context && r.name == *name) =>
-                {
-                    self.check_controller(name, *span)?;
+                } => {
+                    if let Some(decl_idx) = root_view(&self.program.views).and_then(|root| {
+                        root.records.iter().position(|r| r.store && r.name == *name)
+                    }) {
+                        self.bind_store(decl_idx, alias, *span, &mut env)?;
+                    } else if name.as_str() != "Theme"
+                        && !view.records.iter().any(|r| r.context && r.name == *name)
+                    {
+                        self.check_controller(name, *span)?;
+                    }
                 }
                 Member::Var { name, init, ty, .. } => {
                     self.state(name, init, ty.as_ref(), &mut env)?;
+                }
+                Member::Let {
+                    name,
+                    init,
+                    ty: None,
+                    ..
+                } if matches!(init, Expr::StyleValue { .. } | Expr::Merge { .. })
+                    || matches!(init, Expr::Ident(id, _) if env.styles.contains_key(id)) =>
+                {
+                    layout::check_style_expr(init, &env, &mut HashSet::new())?;
+                    env.styles.insert(name, init);
                 }
                 Member::Let {
                     name,
@@ -1363,10 +1428,12 @@ impl<'a> Lower<'a> {
                 } => {
                     let action = self.expressions.named_action(params, types, body)?;
                     env.writable.remove(name);
+                    env.styles.remove(name);
                     env.values.insert_callback(name, action);
                     env.init_values.insert_callback(name, action);
                 }
                 Member::Let { name, init, ty, .. } => {
+                    env.styles.remove(name);
                     self.bind_let(
                         name,
                         init,
@@ -1380,6 +1447,43 @@ impl<'a> Lower<'a> {
             }
         }
         self.stack.pop();
+        Ok(())
+    }
+
+    fn bind_store(
+        &mut self,
+        decl_index: usize,
+        alias: &'a Symbol,
+        span: Span,
+        env: &mut Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let Some(root) = root_view(&self.program.views) else {
+            return Err((span, "missing entry view"));
+        };
+        let store_name = root.records[decl_index].name.as_str();
+        let (live, init) = if let Some(&pair) = self.stores.get(store_name) {
+            pair
+        } else {
+            let (rec_id, init_literal) =
+                self.expressions.register_store_record(decl_index, span)?;
+            let id = self.model.fields.len();
+            let field_name = format!("f{id}");
+            let local = format!("_if_{id}");
+            let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {init_literal};");
+            let rust_ty = self.expressions.rust_type(Kind::Record(rec_id));
+            self.model.fields.push((field_name, rust_ty, local));
+            let live = self
+                .expressions
+                .place(Kind::Record(rec_id), format!("_rvars.f{id}"));
+            let init = self
+                .expressions
+                .place(Kind::Record(rec_id), format!("_if_{id}"));
+            self.stores.insert(store_name, (live, init));
+            (live, init)
+        };
+        env.writable.insert(alias);
+        env.values.insert(alias, live);
+        env.init_values.insert(alias, init);
         Ok(())
     }
 
@@ -1601,16 +1705,36 @@ impl<'a> Lower<'a> {
             }
             Member::Element(el)
                 if el.attrs.is_empty()
+                    && el.content.is_empty()
                     && el.children.is_empty()
                     && el.anchor_name.is_none()
-                    && el.action.is_none() =>
+                    && el.action.is_none()
+                    && env.slots.contains_key(&el.name) =>
             {
-                let view = self
-                    .program
-                    .views
-                    .iter()
-                    .find(|v| v.name == el.name)
-                    .ok_or((el.span, "unsupported native element"))?;
+                if let Some(Some((members, caller_idx))) = env.slots.get(&el.name).copied() {
+                    let caller_env = self.slot_envs[caller_idx].snapshot();
+                    for child in members {
+                        self.member(child, &caller_env)?;
+                    }
+                }
+            }
+            Member::Element(el)
+                if el.attrs.is_empty()
+                    && el.anchor_name.is_none()
+                    && el.action.is_none()
+                    && self.program.views.iter().any(|v| v.name == el.name) =>
+            {
+                let Some(view) = self.program.views.iter().find(|v| v.name == el.name) else {
+                    return Err((el.span, "unsupported native element"));
+                };
+                if !el.children.is_empty()
+                    && !view
+                        .params
+                        .iter()
+                        .any(|p| p.name.as_str() == crate::interp::eval::RESERVED_CONTENT)
+                {
+                    return Err((el.span, "view does not accept child content"));
+                }
                 self.component(view, Some(el), env)?;
             }
             Member::When {

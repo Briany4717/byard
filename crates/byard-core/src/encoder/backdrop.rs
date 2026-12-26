@@ -473,31 +473,33 @@ fn ensure_scratch(
     src_size: (u32, u32),
     scaled_size: (u32, u32),
 ) {
-    let stale_textures = scratch.get(&slot).is_none_or(|s| {
-        s.src_size != src_size || s.scaled_size != scaled_size || s.format != format
-    });
-    if stale_textures {
-        let (src, src_view) = scratch_texture(device, format, src_size, "ByardCore - Backdrop Src");
-        let (a, a_view) = scratch_texture(device, format, scaled_size, "ByardCore - Backdrop A");
-        let (b, b_view) = scratch_texture(device, format, scaled_size, "ByardCore - Backdrop B");
-        let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ByardCore - Backdrop Composite BG"),
-            layout: &pipes.composite_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&a_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipes.sampler),
-                },
-            ],
+    let s = {
+        let needs_new = scratch.get(&slot).is_none_or(|s| {
+            s.src_size != src_size || s.scaled_size != scaled_size || s.format != format
         });
-        pipes.count_bind_group();
-        scratch.insert(
-            slot,
-            BlurScratch {
+        if needs_new {
+            let (src, src_view) =
+                scratch_texture(device, format, src_size, "ByardCore - Backdrop Src");
+            let (a, a_view) =
+                scratch_texture(device, format, scaled_size, "ByardCore - Backdrop A");
+            let (b, b_view) =
+                scratch_texture(device, format, scaled_size, "ByardCore - Backdrop B");
+            let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ByardCore - Backdrop Composite BG"),
+                layout: &pipes.composite_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&a_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&pipes.sampler),
+                    },
+                ],
+            });
+            pipes.count_bind_group();
+            let entry = BlurScratch {
                 src_size,
                 src,
                 src_view,
@@ -509,13 +511,15 @@ fn ensure_scratch(
                 blur_bgs: None,
                 _a: a,
                 _b: b,
-            },
-        );
-    }
-
-    let s = scratch
-        .get_mut(&slot)
-        .expect("the scratch slot was just inserted");
+            };
+            scratch.entry(slot).insert_entry(entry).into_mut()
+        } else {
+            let std::collections::hash_map::Entry::Occupied(entry) = scratch.entry(slot) else {
+                return;
+            };
+            entry.into_mut()
+        }
+    };
     let binding_len = regions.blur_h.len;
     let stale_bgs = s.blur_bgs.as_ref().is_none_or(|bgs| {
         bgs.arena_buffers != arena.buffer_creations() || bgs.binding_len != binding_len
@@ -570,8 +574,8 @@ fn create_blur_bind_group(
 
 /// A region's offset as the `u32` a dynamic offset is. The arena would have to
 /// reach 4 GiB first; it grows by doubling from 64 KiB to the size of the UI.
-fn dynamic_offset(region: super::instance_arena::Region) -> u32 {
-    u32::try_from(region.offset).expect("the instance arena stays below 4 GiB")
+fn dynamic_offset(region: super::instance_arena::Region) -> Option<u32> {
+    u32::try_from(region.offset).ok()
 }
 
 /// One off-screen blur pass: fullscreen triangle from the bind group's source
@@ -608,7 +612,10 @@ fn blur_pass(
     pass.set_pipeline(pipeline);
     // The blur pass binds its own group 0 (the source texture and sampler),
     // not the shared viewport group, so it takes no clip offset.
-    pass.set_bind_group(0, bind, &[dynamic_offset(region)]);
+    let Some(offset) = dynamic_offset(region) else {
+        return;
+    };
+    pass.set_bind_group(0, bind, &[offset]);
     pass.draw(0..3, 0..1);
 }
 
@@ -685,10 +692,9 @@ fn blur_region(
     ds: f32,
     sigma: f32,
 ) {
-    let bgs = s
-        .blur_bgs
-        .as_ref()
-        .expect("ensure_scratch always leaves the blur bind groups built");
+    let Some(bgs) = s.blur_bgs.as_ref() else {
+        return;
+    };
     let params = BlurParams {
         texel: [1.0 / s.scaled_size.0 as f32, 1.0 / s.scaled_size.1 as f32],
         dir: [0.0, 0.0],

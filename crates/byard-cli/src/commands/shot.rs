@@ -662,7 +662,8 @@ impl Project {
 /// The view `name` names among `views`, or the root when there is no name.
 pub fn pick_view<'a>(views: &'a [ViewDecl], name: Option<&str>) -> Result<&'a ViewDecl, String> {
     let Some(name) = name else {
-        return Ok(byard_compiler::parser::ast::root_view(views).expect("a program with a view"));
+        return byard_compiler::parser::ast::root_view(views)
+            .ok_or_else(|| "this project has no views".to_string());
     };
     let Some(view) = views.iter().find(|v| v.name.as_str() == name) else {
         let mut near: Vec<(usize, &str)> = views

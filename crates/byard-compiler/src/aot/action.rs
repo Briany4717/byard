@@ -493,6 +493,11 @@ impl<'a> Lower<'a> {
         }
         place.push_str(slot_code);
         for segment in fields {
+            if cur == ValType::plain(Kind::Theme) && *segment == "dark" {
+                place.push_str(").dark");
+                cur = ValType::plain(Kind::Bool);
+                continue;
+            }
             let ValType {
                 kind: Kind::Record(rec_id),
                 optional: false,

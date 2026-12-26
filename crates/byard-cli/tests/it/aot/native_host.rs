@@ -29,6 +29,9 @@ pub trait Mounted {
     fn act(&mut self, act: Act<'_>) -> Answer;
     fn advance(&mut self, now_ms: u64) -> Answer;
     fn next_wake(&self) -> Option<u64>;
+    /// Whether the picture is still on its way somewhere.
+    fn animates(&self) -> bool;
+    fn system_scheme(&mut self, dark: bool) -> Answer;
     fn state(&self) -> &[i64];
 }
 
@@ -174,6 +177,14 @@ macro_rules! mounted {
                 Self::next_wake(self)
             }
 
+            fn animates(&self) -> bool {
+                Self::animates(self)
+            }
+
+            fn system_scheme(&mut self, dark: bool) -> $crate::host::Answer {
+                Self::system_scheme(self, dark).map(|u| (u.changed, u.overflow))
+            }
+
             fn state(&self) -> &[i64] {
                 Self::state(self)
             }
@@ -223,6 +234,9 @@ fn step(view: &mut dyn Mounted, screen: &Screen, line: &str) -> Result<Answer, S
         let now = at.parse().map_err(|e| format!("{line}: {e}"))?;
         return Ok(view.advance(now));
     }
+    if verb == "system" {
+        return Ok(view.system_scheme(at == "1"));
+    }
     let at: usize = at.parse().map_err(|e| format!("{line}: {e}"))?;
     let control = screen
         .controls
@@ -268,8 +282,9 @@ fn play(entry: &Entry, clock: &str, script: &[&str]) -> Result<(), String> {
     for line in script {
         println!("@step {line}");
         retired(&mut *view, &mut seen, &screen);
+        let moving = view.animates();
         let answer = step(&mut *view, &screen, line)?;
-        let changed = matches!(answer, Some((true, _)));
+        let changed = moving || matches!(answer, Some((true, _)));
         match answer {
             None => println!("@update none"),
             Some((changed, None)) => println!("@update {changed}"),

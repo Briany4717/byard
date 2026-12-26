@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 9;
+pub(super) const SCHEMA: u32 = 10;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -610,6 +610,10 @@ impl<T> Rows<T> {
 pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
     let model = &lower.model;
     let controllers = lower.calls.first.is_some();
+    let theme = lower.expressions.theme;
+    let faded = model.theme.filter(|_| super::theme::fades(theme));
+    // What moves with the time keeps the time it was last told.
+    let timed = lower.has_effects || model.uses_clock || faded.is_some();
     let unhandled = if controllers { ", unhandled: None" } else { "" };
     let mut out = format!(
         "/// Native interface version.\npub const SCHEMA: u32 = {SCHEMA};\n/// Byld edition.\npub const EDITION: &str = {:?};\n",
@@ -858,6 +862,17 @@ pub struct Update {
 /// Text that borrows literals and owns computed strings.
 #[allow(dead_code)]
 pub type Str = std::borrow::Cow<'static, str>;
+/// What a host paints with where the program names no colour, in linear RGBA.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Behind all the view draws.
+    pub ground: [f32; 4],
+    /// Text.
+    pub ink: [f32; 4],
+    /// What is on, held or chosen.
+    pub accent: [f32; 4],
+}
 ",
     );
     if model.has_dynamic() {
@@ -899,9 +914,14 @@ pub type Str = std::borrow::Cow<'static, str>;
     {
         out.push_str(SLIDER_HELPER);
     }
-    if model.colors {
-        out.push_str(COLOR_HELPER);
+    out.push_str(COLOR_HELPER);
+    if model.theme.is_some() {
+        super::theme::emit(theme, &mut out);
     }
+    lower
+        .expressions
+        .emit_colors(model.theme.is_some(), &mut out);
+    lower.expressions.emit_text_helpers(&mut out);
     if model.repeats {
         out.push_str(REPEATS_HELPER);
     }
@@ -968,7 +988,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     if lower.has_nav {
         out.push_str("nav_shared: std::collections::HashMap<(usize, usize), ByldNavShared>,\n");
     }
-    if lower.has_effects || model.uses_clock {
+    if timed {
         out.push_str("now_ms: u64,\n");
     }
     if model.uses_clock {
@@ -1032,10 +1052,13 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if lower.has_nav {
             out.push_str("nav_shared: std::collections::HashMap::new(),");
         }
+        if timed {
+            out.push_str("now_ms: 0,");
+        }
         if lower.has_effects {
             let _ = write!(
                 out,
-                "now_ms: 0, next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
+                "next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
                 lower.scopes[0].effects.len()
             );
         }
@@ -1186,8 +1209,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     if !model.fields.is_empty() {
         out.push_str("let _rvars = &self.vars;\n");
     }
+    if let Some(id) = faded {
+        let _ = writeln!(out, "_rvars.f{id}.draw(self.now_ms);");
+    }
     out.push_str(&model.visit);
     out.push_str("}\n");
+    super::theme::methods(lower, unhandled, &mut out);
     if model.has_dynamic() {
         let _ = writeln!(out, "fn sync_rows(&mut self) {{ {} }}", model.sync_root);
     }
@@ -1317,7 +1344,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     pub fn advance(&mut self, now_ms: u64) -> Option<Update> {
 ",
         );
-        if model.uses_clock {
+        if timed {
             out.push_str("if now_ms >= self.now_ms { self.now_ms = now_ms; }\n");
         } else {
             out.push_str("let _ = now_ms;\n");
@@ -1507,6 +1534,22 @@ const WINDOW: &str = r"
                 column.slider(value, min, max, step, enabled, control, &style(props));
             }
         });
+    }
+
+    fn look(&self) -> byard_platform::aot::Look {
+        let Look { ground, ink, accent } = View::look(self);
+        byard_platform::aot::Look { ground, ink, accent }
+    }
+
+    fn animates(&self) -> bool {
+        View::animates(self)
+    }
+
+    fn system_scheme(&mut self, dark: bool) -> Option<byard_platform::aot::Update> {
+        View::system_scheme(self, dark).map(|update| byard_platform::aot::Update {
+            changed: update.changed,
+            overflow: update.overflow,
+        })
     }
 
     fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {

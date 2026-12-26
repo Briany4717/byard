@@ -20,7 +20,10 @@ use byard_core::{
 mod controllers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
+mod look;
 mod scene;
+pub use look::Look;
+use look::Palette;
 use byard_core::text::TypeSpacing;
 pub use scene::{Align, Column, Justify, Style};
 use scene::{BUTTON_INSET, FIELD_INSET, GLYPH, Kind, Scene};
@@ -89,6 +92,19 @@ pub trait View: Send + 'static {
 
     /// Stream the view tree in source order. Action and control IDs stay stable for the view's lifetime.
     fn draw(&self, column: &mut Column<'_>);
+    /// The colours to paint with where the program names none.
+    fn look(&self) -> Look {
+        Look::default()
+    }
+    /// Whether what was last drawn is on its way somewhere, and so is drawn
+    /// again at the next frame.
+    fn animates(&self) -> bool {
+        false
+    }
+    /// Take whether the system is dark.
+    fn system_scheme(&mut self, _dark: bool) -> Option<Update> {
+        None
+    }
     /// Keep a controlled thumb under the pointer while its owner replies.
     fn pressed_slider(&mut self, _control: Option<usize>) {}
     /// Apply a button action, returning the original source span on overflow.
@@ -117,11 +133,6 @@ const NO_TIMER: std::time::Duration = std::time::Duration::MAX;
 const CONTROL_ID_BASE: u32 = 1 << 30;
 const BUTTON_ID_BASE: u32 = 1 << 31;
 const CONTROL_FONT_SIZE: f32 = 16.0;
-const ACCENT: [f32; 4] = [0.03, 0.12, 0.46, 1.0];
-const FOCUS_ACCENT: [f32; 4] = [0.15, 0.07, 0.52, 1.0];
-const PRESSED_ACCENT: [f32; 4] = [0.02, 0.05, 0.23, 1.0];
-const MUTED: [f32; 4] = [0.40, 0.42, 0.48, 1.0];
-const SELECTION_COLOR: [f32; 4] = [0.15, 0.35, 0.90, 0.30];
 
 fn button_access_id(action: usize) -> Option<AccessId> {
     let action = u32::try_from(action).ok()?;
@@ -284,6 +295,7 @@ fn push_stroke_quad(frame: &mut RenderFrame, a: [f32; 2], b: [f32; 2], t: f32, c
 
 /// Paints a placed scene and records what the runtime hit-tests.
 struct Painter<'a> {
+    palette: Palette,
     frame: Option<&'a mut RenderFrame>,
     items: &'a mut Vec<FocusItem>,
     rows: &'a mut Vec<Row>,
@@ -451,11 +463,11 @@ impl Painter<'_> {
         if let Some(id) = action {
             let target = FocusTarget::Button(id);
             let color = if pressed == Some(target) {
-                PRESSED_ACCENT
+                self.palette.pressed
             } else if focus == Some(target) {
-                FOCUS_ACCENT
+                self.palette.focus
             } else {
-                item.style.bg.unwrap_or(ACCENT)
+                item.style.bg.unwrap_or(self.palette.look.accent)
             };
             frame.push_instance(BoxInstance {
                 rect: [x, y, width, height],
@@ -485,9 +497,9 @@ impl Painter<'_> {
                 color: if let Some(color) = item.style.color {
                     color
                 } else if action.is_some() {
-                    [1.0; 4]
+                    self.palette.mark
                 } else {
-                    [0.015, 0.023, 0.05, 1.0]
+                    self.palette.look.ink
                 },
                 align: if action.is_some() {
                     TextAlign::Center
@@ -636,9 +648,9 @@ impl Painter<'_> {
             return;
         };
         let border_color = if focused {
-            FOCUS_ACCENT
+            self.palette.focus
         } else {
-            dim_alpha(MUTED, enabled)
+            dim_alpha(self.palette.muted, enabled)
         };
         frame.push_instance(BoxInstance {
             rect: [x, y, width, height],
@@ -648,9 +660,9 @@ impl Painter<'_> {
             smooth: 0.0,
         });
         let bg = if enabled {
-            [1.0, 1.0, 1.0, 1.0]
+            self.palette.field
         } else {
-            [0.92, 0.93, 0.96, 1.0]
+            self.palette.field_off
         };
         frame.push_instance(BoxInstance {
             rect: [
@@ -667,7 +679,7 @@ impl Painter<'_> {
         if focused {
             frame.push_instance(BoxInstance {
                 rect: [x, y + height - 2.0, width, 2.0],
-                color: ACCENT,
+                color: self.palette.look.accent,
                 radii: [0.0; 4],
                 transform: Transform::IDENTITY,
                 smooth: 0.0,
@@ -681,7 +693,7 @@ impl Painter<'_> {
         if let Some((x0, x1)) = selection.filter(|(a, b)| b > a) {
             frame.push_instance(BoxInstance {
                 rect: [origin_x + x0, text_y - 1.0, x1 - x0, font_size + 2.0],
-                color: SELECTION_COLOR,
+                color: self.palette.selection,
                 radii: [0.0; 4],
                 transform: Transform::IDENTITY,
                 smooth: 0.0,
@@ -689,7 +701,7 @@ impl Painter<'_> {
         }
         let is_placeholder = item.label.is_empty() && preedit.is_none();
         let value_color = dim_alpha(
-            item.style.color.unwrap_or([0.015, 0.023, 0.05, 1.0]),
+            item.style.color.unwrap_or(self.palette.look.ink),
             enabled,
         );
         let text_color = if is_placeholder {
@@ -836,9 +848,9 @@ impl Painter<'_> {
             return;
         };
         let track_color = if checked {
-            if focused { FOCUS_ACCENT } else { ACCENT }
+            if focused { self.palette.focus } else { self.palette.look.accent }
         } else {
-            MUTED
+            self.palette.muted
         };
         let radius = height / 2.0;
         frame.push_instance(BoxInstance {
@@ -943,9 +955,9 @@ impl Painter<'_> {
         let fill = if filled {
             item.style
                 .bg
-                .unwrap_or(if focused { FOCUS_ACCENT } else { ACCENT })
+                .unwrap_or(if focused { self.palette.focus } else { self.palette.look.accent })
         } else {
-            MUTED
+            self.palette.muted
         };
         frame.push_instance(BoxInstance {
             rect: [ox, oy, side, side],
@@ -954,7 +966,7 @@ impl Painter<'_> {
             transform: Transform::IDENTITY,
             smooth: 0.0,
         });
-        let mark_color = dim_alpha(item.style.color.unwrap_or([1.0; 4]), enabled);
+        let mark_color = dim_alpha(item.style.color.unwrap_or(self.palette.mark), enabled);
         if indeterminate {
             let bar_w = side * 0.5;
             let bar_h = (side * 0.12).max(2.0);
@@ -1063,13 +1075,13 @@ impl Painter<'_> {
             return;
         };
         let t = slider_ratio(value, min, max);
-        let accent = if focused { FOCUS_ACCENT } else { ACCENT };
+        let accent = if focused { self.palette.focus } else { self.palette.look.accent };
         let track_h = (height * 0.28).clamp(4.0, 8.0);
         let track_y = y + (height - track_h) / 2.0;
         let track_r = track_h / 2.0;
         frame.push_instance(BoxInstance {
             rect: [x, track_y, width, track_h],
-            color: dim_alpha(MUTED, enabled),
+            color: dim_alpha(self.palette.muted, enabled),
             radii: [track_r; 4],
             transform: Transform::IDENTITY,
             smooth: 0.0,
@@ -1265,6 +1277,7 @@ impl<V: View> Runtime<V> {
             .pressed_slider(self.dragging_slider.map(|(_, id)| id));
         let scene = Scene::build(self.size, |column| self.view.draw(column));
         let mut painter = Painter {
+            palette: self.view.look().into(),
             frame: None,
             items: &mut self.items,
             rows: &mut self.rows,
@@ -1596,6 +1609,14 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::AccessAction => self.access_action(event),
+            EventKind::SystemScheme => {
+                if let Some(InputPayload::Bool(dark)) = event.payload
+                    && let Some(update) = self.view.system_scheme(dark)
+                {
+                    Self::report_overflow(update.overflow);
+                    self.dirty = true;
+                }
+            }
             EventKind::WindowFocus if matches!(event.payload, Some(InputPayload::Bool(false))) => {
                 if self.pressed.is_some()
                     || self.focus.is_some()
@@ -1880,7 +1901,8 @@ impl<V: View> Runtime<V> {
             self.input_event(event);
             self.dispatch();
         }
-        let needs_draw = self.dirty || saw_access || frame.instances().is_empty();
+        let needs_draw =
+            self.dirty || saw_access || self.view.animates() || frame.instances().is_empty();
         if !needs_draw {
             return;
         }
@@ -1892,17 +1914,20 @@ impl<V: View> Runtime<V> {
         if frame.access_wanted() {
             frame.begin_access();
         }
+        self.view
+            .pressed_slider(self.dragging_slider.map(|(_, id)| id));
+        let scene = Scene::build(self.size, |column| self.view.draw(column));
+        // Read once the view has drawn, which is what moves its colours on.
+        let look = self.view.look();
         frame.push_instance(BoxInstance {
             rect: [0.0, 0.0, self.size.0, self.size.1],
-            color: [0.95, 0.96, 0.99, 1.0],
+            color: look.ground,
             radii: [0.0; 4],
             transform: Transform::IDENTITY,
             smooth: 0.0,
         });
-        self.view
-            .pressed_slider(self.dragging_slider.map(|(_, id)| id));
-        let scene = Scene::build(self.size, |column| self.view.draw(column));
         let mut painter = Painter {
+            palette: look.into(),
             frame: Some(frame),
             items: &mut self.items,
             rows: &mut self.rows,
@@ -1957,8 +1982,12 @@ impl<V: View> LogicRuntime for Runtime<V> {
         update.changed
     }
 
+    fn wants_another_frame(&self) -> bool {
+        self.view.animates()
+    }
+
     fn at_rest(&self) -> Option<std::time::Duration> {
-        if self.dirty {
+        if self.dirty || self.view.animates() {
             return None;
         }
         let Some(at) = self.deadline() else {
@@ -2263,6 +2292,17 @@ impl<V: View> PlatformHost for Host<V> {
     fn text_input(&self, _surface: SurfaceId) -> Option<TextInputState> {
         self.engine.as_ref()?.text_input()
     }
+    fn on_system_scheme(&mut self, dark: bool) {
+        // Told before there is a window, it is what the view opens in.
+        if let Some(view) = &mut self.view {
+            let _ = view.system_scheme(dark);
+        }
+        self.send(InputEvent {
+            kind: EventKind::SystemScheme,
+            payload: Some(InputPayload::Bool(dark)),
+            ..Default::default()
+        });
+    }
     fn on_window_focus(&mut self, surface: SurfaceId, focused: bool) {
         if !focused {
             self.mods = KeyModifiers::default();
@@ -2325,14 +2365,15 @@ mod tests {
     #[test]
     fn a_button_uses_its_background_and_still_shows_focus_and_press() {
         let mut runtime = runtime();
+        let palette = Palette::from(Look::default());
         let target = FocusTarget::Button(0);
         for (focus, pressed, expected) in [
             (None, None, [0.1, 0.2, 0.3, 1.0]),
-            (Some(target), None, FOCUS_ACCENT),
+            (Some(target), None, palette.focus),
             (
                 Some(target),
                 Some((PointerId::default(), target)),
-                PRESSED_ACCENT,
+                palette.pressed,
             ),
         ] {
             runtime.focus = focus;

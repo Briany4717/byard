@@ -210,7 +210,6 @@ impl<'a> Lower<'a> {
         if value.optional || value.kind != Kind::Int {
             return Err((attr.span, "expected a color"));
         }
-        self.model.colors = true;
         Ok(format!("byld_color({})", self.expressions.code(value)))
     }
 

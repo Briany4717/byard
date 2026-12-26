@@ -143,11 +143,24 @@ expected a single label without anchors or children: `Button`
 expected a writable state slot of the same type: `n`
     docs/guide/src/views-and-parameters.md#binding-a-var-2
 
+expected a writable state slot of the same type: `t`
+    docs/guide/src/theming.md#colours-chosen-while-the-app-runs
+
 expected an assignment or a supported native action: `for`
     docs/guide/src/language-reference.md#actions-2
 
 expected start, center, end or stretch: `align`
     docs/guide/src/styling.md#keywords-chosen-by-a-condition
+
+from edition 2027 text is counted by what a reader sees as one character, which native views do not do
+    docs/guide/src/language-reference.md#text-3 (2027)
+
+from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `name`
+    docs/guide/src/learn/principles.md#the-screen-follows-the-state
+    docs/guide/src/learn/principles.md#try-it-one-more-reader
+
+from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `t`
+    docs/guide/src/views-and-parameters.md#at-the-call (2027)
 
 missing component argument: `label`
     docs/guide/src/packages.md#packages
@@ -221,6 +234,32 @@ nested lists are not supported: `List`
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
 
+optional value cannot be used for a non-optional type: `Color`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/colour
+    crates/byard-cli/examples/components
+    crates/byard-cli/examples/controls
+    crates/byard-cli/examples/data
+    crates/byard-cli/examples/dev_loop
+    crates/byard-cli/examples/drawing
+    crates/byard-cli/examples/forms
+    crates/byard-cli/examples/layout
+    crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/motion
+    crates/byard-cli/examples/my_example
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/overlays
+    crates/byard-cli/examples/performance
+    crates/byard-cli/examples/scrolling
+    crates/byard-cli/examples/shape_morph
+    crates/byard-cli/examples/surfaces
+    crates/byard-cli/examples/text
+    crates/byard-cli/examples/theme
+    examples/controller_demo
+    examples/inventory (2027)
+    examples/sparkline_view
+
 package cannot serialize controller descriptors: `bluetooth`
     docs/guide/src/desktop.md#bluetooth (2027)
 
@@ -241,6 +280,7 @@ style state blocks are not supported in native views: `on`
     docs/guide/src/styling.md#states-written-in-the-element
 
 style state blocks are not supported in native views: `style`
+    crates/byard-cli/examples/shadows
     docs/guide/src/controls.md#a-control-you-build-from-a-box
     docs/guide/src/language-reference.md#styles
     docs/guide/src/learn/byld.md#exercise-5-a-style-for-the-tags
@@ -266,38 +306,6 @@ unknown native binding: `leading`
 unknown native binding: `screens`
     crates/byard-cli/examples/shell
     docs/guide/src/panels.md#a-bar-on-every-screen
-
-unknown native binding: `t`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/colour
-    crates/byard-cli/examples/components
-    crates/byard-cli/examples/controls
-    crates/byard-cli/examples/data
-    crates/byard-cli/examples/dev_loop
-    crates/byard-cli/examples/drawing
-    crates/byard-cli/examples/forms
-    crates/byard-cli/examples/layout
-    crates/byard-cli/examples/modal_dialog
-    crates/byard-cli/examples/motion
-    crates/byard-cli/examples/my_example
-    crates/byard-cli/examples/navigation
-    crates/byard-cli/examples/overlays
-    crates/byard-cli/examples/packages/app
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/shape_morph
-    crates/byard-cli/examples/surfaces
-    crates/byard-cli/examples/text
-    crates/byard-cli/examples/theme
-    docs/guide/src/learn/building.md#exercise-4-a-primary-action
-    docs/guide/src/learn/building.md#name-your-looks
-    docs/guide/src/motion.md#named-motion
-    docs/guide/src/theming.md#colours-chosen-while-the-app-runs
-    docs/guide/src/theming.md#theming
-    examples/controller_demo
-    examples/inventory (2027)
-    examples/sparkline_view
 
 unknown native binding: `tag`
     docs/guide/src/learn/byld.md#exercise-3-no-empty-tags
@@ -366,18 +374,13 @@ unsupported native controller type `Str?` in `Sockets.lines`: `sockets`
     docs/guide/src/desktop.md#sockets (2027)
 
 unsupported native expression
-    docs/guide/src/expressions.md#text-methods
     docs/guide/src/iris.md#designing-and-inspecting-with-iris
-    docs/guide/src/language-reference.md#text-3
     docs/guide/src/learn/byld.md#exercise-1-an-amber-tag
     docs/guide/src/learn/byld.md#step-1-views
     docs/guide/src/packages.md#what-a-package-shares-and-what-it-keeps
     docs/guide/src/styling.md#shadows-2
     docs/guide/src/views-and-parameters.md#passing-behaviour
     docs/guide/src/views-and-parameters.md#views-and-parameters
-
-unsupported native expression: `0x0E1217`
-    crates/byard-cli/examples/shadows
 
 unsupported native expression: `180deg`
     docs/guide/src/language-reference.md#literals (2026)
@@ -391,18 +394,15 @@ unsupported native expression: `90deg`
 unsupported native expression: `moment`
     docs/guide/src/expressions.md#numbers-2
 
-unsupported native expression: `name`
-    docs/guide/src/learn/principles.md#the-screen-follows-the-state
-    docs/guide/src/learn/principles.md#try-it-one-more-reader
-
 unsupported native expression: `sub`
     docs/guide/src/language-reference.md#shared-functions-2
 
-unsupported native expression: `t`
-    docs/guide/src/views-and-parameters.md#at-the-call
-
 unsupported native expression: `time`
     docs/guide/src/data-and-io.md#the-clock
+
+unsupported native method
+    docs/guide/src/expressions.md#text-methods
+    docs/guide/src/language-reference.md#text-3 (2026)
 
 unsupported native property: `a11y_role`
     docs/guide/src/accessibility.md#controls-you-build-from-a-box
@@ -467,6 +467,9 @@ unsupported native property: `p`
     docs/guide/src/getting-started.md#make-a-project
     docs/guide/src/motion.md#looping
 
+unsupported native property: `scale`
+    docs/guide/src/motion.md#named-motion
+
 unsupported native property: `shadow`
     docs/guide/src/styling.md#shadows
 
@@ -477,6 +480,12 @@ unsupported native property: `tap`
     docs/guide/src/events-and-actions.md#events-and-actions
     docs/guide/src/events-and-actions.md#writing-a-handler
     docs/guide/src/motion.md#colours-and-gradients-2
+
+unsupported native property: `typo`
+    crates/byard-cli/examples/packages/app
+    docs/guide/src/learn/building.md#exercise-4-a-primary-action
+    docs/guide/src/learn/building.md#name-your-looks
+    docs/guide/src/theming.md#theming
 
 unsupported native property: `weight`
     docs/guide/src/layout.md#layout

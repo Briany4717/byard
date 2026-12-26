@@ -11,6 +11,8 @@ use super::callback::{Callback, Runs};
 use super::{Bindings, Failure};
 use crate::Span;
 use crate::desugar::Desugared;
+use crate::edition::Edition;
+use crate::interp::theme::Theme;
 use crate::parser::ast::{Arg, BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
 use crate::symbol::Symbol;
 
@@ -44,7 +46,7 @@ impl ScalarKind {
             Kind::Str => Some(Self::Str),
             Kind::Record(id) => Some(Self::Record(id)),
             Kind::Enum(id) => Some(Self::Enum(id)),
-            Kind::List(_) | Kind::None => None,
+            Kind::List(_) | Kind::Theme | Kind::None => None,
         }
     }
 }
@@ -98,6 +100,8 @@ pub(super) enum Kind {
     Record(usize),
     Enum(usize),
     List(ElemKind),
+    /// The theme of the project, which no program can name the type of.
+    Theme,
     None,
 }
 
@@ -283,9 +287,52 @@ const HELPER_TEXT_TO_INT: u16 = 1 << 4;
 const HELPER_TEXT_TO_FLOAT: u16 = 1 << 5;
 const HELPER_FILTER: u16 = 1 << 6;
 const HELPER_SORT_BY: u16 = 1 << 7;
+const HELPER_REPLACE: u16 = 1 << 8;
+const HELPER_SPLIT: u16 = 1 << 9;
+const HELPER_URL: u16 = 1 << 10;
+
+/// Every occurrence, left to right. Nothing is found where nothing is looked for.
+const REPLACE: &str = r"
+fn byld_replace(text: &str, from: &str, to: &str) -> Str {
+    Str::Owned(if from.is_empty() { text.to_owned() } else { text.replace(from, to) })
+}
+";
+
+const SPLIT: &str = r"
+fn byld_split(text: &str, sep: &str) -> std::borrow::Cow<'static, [Str]> {
+    std::borrow::Cow::Owned(if sep.is_empty() {
+        text.chars().map(|c| Str::Owned(c.to_string())).collect()
+    } else {
+        text.split(sep).map(|part| Str::Owned(part.to_owned())).collect()
+    })
+}
+";
+
+const URL: &str = r#"
+fn byld_url(text: &str) -> Str {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    Str::Owned(out)
+}
+"#;
+
+/// What stands in the way of counting text.
+const CLUSTERS: &str =
+    "from edition 2027 text is counted by what a reader sees as one character, which native views do not do";
 
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
+    pub(super) theme: &'a Theme,
+    /// What a refusal says when it names something of the program's.
+    pub(super) reason: Option<String>,
+    pub(super) colors: super::color::Used,
     desugared: &'a Desugared,
     pub(super) checked_reply: Option<(Span, Value)>,
     codes: Vec<String>,
@@ -317,9 +364,12 @@ pub(super) struct Expressions<'a> {
 }
 
 impl<'a> Expressions<'a> {
-    pub fn new(root: &'a ViewDecl, desugared: &'a Desugared) -> Self {
+    pub fn new(root: &'a ViewDecl, desugared: &'a Desugared, theme: &'a Theme) -> Self {
         Self {
             root,
+            theme,
+            reason: None,
+            colors: super::color::Used::default(),
             desugared,
             checked_reply: None,
             codes: Vec::new(),
@@ -477,7 +527,7 @@ impl<'a> Expressions<'a> {
         match kind {
             Kind::Str | Kind::Record(_) | Kind::List(_) => true,
             Kind::Enum(id) => !self.enums[id].is_plain(),
-            Kind::Int | Kind::Float | Kind::Bool | Kind::None => false,
+            Kind::Int | Kind::Float | Kind::Bool | Kind::Theme | Kind::None => false,
         }
     }
 
@@ -566,7 +616,7 @@ impl<'a> Expressions<'a> {
             Kind::List(elem) => self.has_float_at(elem.base.to_kind(), depth + 1),
             Kind::Record(id) => self.record_has_float_at(id, depth + 1),
             Kind::Enum(id) => self.enum_has_float_at(id, depth + 1),
-            Kind::Int | Kind::Bool | Kind::Str | Kind::None => false,
+            Kind::Int | Kind::Bool | Kind::Str | Kind::Theme | Kind::None => false,
         }
     }
 
@@ -634,6 +684,7 @@ impl<'a> Expressions<'a> {
             Kind::List(elem) => {
                 format!("std::borrow::Cow<'static, [{}]>", self.rust_elem_type(elem))
             }
+            Kind::Theme => "ByldTheme".to_owned(),
             Kind::None => "()".to_owned(),
         }
     }
@@ -2293,6 +2344,15 @@ impl<'a> Expressions<'a> {
                 | "get"
                 | "first"
                 | "last"
+                | "alpha"
+                | "mix"
+                | "lighten"
+                | "darken"
+                | "startsWith"
+                | "endsWith"
+                | "replace"
+                | "split"
+                | "urlEncoded"
         ) {
             return Ok(None);
         }
@@ -2323,9 +2383,19 @@ impl<'a> Expressions<'a> {
                 | "atan2"
                 | "toFloat"
                 | "toInt"
+                | "startsWith"
+                | "endsWith"
+                | "replace"
+                | "split"
+                | "urlEncoded"
         );
         if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
             return Err((span, "unsupported method argument"));
+        }
+        if matches!(method, "alpha" | "mix" | "lighten" | "darken") {
+            return self
+                .color_method(base_val, method, args, span, scope)
+                .map(Some);
         }
 
         if is_scalar_method
@@ -2739,6 +2809,50 @@ impl<'a> Expressions<'a> {
                 };
                 self.value(Kind::Str, format!("Str::Owned(({code}).{op})"))
             }
+            (Kind::Str, "startsWith" | "endsWith") if !base.optional => {
+                let [arg] = args else { return Err(err) };
+                let part = self.text_argument(arg, scope)?;
+                let op = if method == "startsWith" {
+                    "starts_with"
+                } else {
+                    "ends_with"
+                };
+                let text = format!(
+                    "({}).as_ref().{op}(({part}).as_ref() as &str)",
+                    self.codes[base.code]
+                );
+                self.value(Kind::Bool, text)
+            }
+            (Kind::Str, "replace") if !base.optional => {
+                let [from, to] = args else { return Err(err) };
+                let from = self.text_argument(from, scope)?;
+                let to = self.text_argument(to, scope)?;
+                self.helpers |= HELPER_REPLACE;
+                let text = format!(
+                    "byld_replace(&({}), &({from}), &({to}))",
+                    self.codes[base.code]
+                );
+                self.value(Kind::Str, text)
+            }
+            (Kind::Str, "split") if !base.optional => {
+                let [arg] = args else { return Err(err) };
+                // Every character is a piece of its own when there is nothing
+                // to cut at, and what one is has changed with the edition.
+                let cuts = matches!(&arg.value, Expr::StrLit(parts, _)
+                    if parts.iter().any(|p| matches!(p, StrPart::Text(t) if !t.is_empty())));
+                if !cuts && self.root.editions.at(span) >= Edition::E2027 {
+                    return Err((arg.value.span(), CLUSTERS));
+                }
+                let sep = self.text_argument(arg, scope)?;
+                self.helpers |= HELPER_SPLIT;
+                let text = format!("byld_split(&({}), &({sep}))", self.codes[base.code]);
+                self.value(Kind::List(ElemKind::STR), text)
+            }
+            (Kind::Str, "urlEncoded") if args.is_empty() && !base.optional => {
+                self.helpers |= HELPER_URL;
+                let text = format!("byld_url(&({code}))");
+                self.value(Kind::Str, text)
+            }
             (Kind::Str, "contains") => {
                 let [arg] = args else { return Err(err) };
                 let needle = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Str)))?;
@@ -2880,6 +2994,28 @@ impl<'a> Expressions<'a> {
         Ok(Some(val))
     }
 
+    /// The code of an argument that has to be text.
+    fn text_argument(&mut self, arg: &Arg, scope: &Scope<'_>) -> Result<String, Failure> {
+        let value = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Str)))?;
+        if value.kind != Kind::Str || value.optional {
+            return Err((arg.value.span(), "expected text"));
+        }
+        Ok(self.code(value).to_owned())
+    }
+
+    /// Writes the helpers for text the view calls.
+    pub fn emit_text_helpers(&self, out: &mut String) {
+        for (helper, code) in [
+            (HELPER_REPLACE, REPLACE),
+            (HELPER_SPLIT, SPLIT),
+            (HELPER_URL, URL),
+        ] {
+            if self.helpers & helper != 0 {
+                out.push_str(code);
+            }
+        }
+    }
+
     fn bind_borrowed_list(&self, list: Value) -> String {
         let code = self.code(list);
         if list.place {
@@ -2944,6 +3080,23 @@ impl<'a> Expressions<'a> {
             } else {
                 Ok(self.value(Kind::Int, format!("(({code}).len() as i64)")))
             };
+        }
+        if base.kind == Kind::Theme {
+            return self.token(base, field, span);
+        }
+        if base.kind == Kind::Str && field == "len" {
+            if self.root.editions.at(span) >= Edition::E2027 {
+                return Err((span, CLUSTERS));
+            }
+            let code = self.code(base);
+            return Ok(if base.optional {
+                self.value_opt(
+                    Kind::Int,
+                    format!("({code}).as_ref().map(|_s| _s.chars().count() as i64)"),
+                )
+            } else {
+                self.value(Kind::Int, format!("(({code}).chars().count() as i64)"))
+            });
         }
         let Kind::Record(rec_id) = base.kind else {
             return Err((span, "unsupported native expression"));
@@ -3370,7 +3523,7 @@ impl<'a> Expressions<'a> {
         let shows = match value.kind {
             Kind::Int | Kind::Float | Kind::Bool | Kind::Str | Kind::Enum(_) => true,
             Kind::Record(_) | Kind::List(_) => shows_collections,
-            Kind::None => false,
+            Kind::Theme | Kind::None => false,
         };
         if !shows {
             out.push_str("\"\"");
@@ -3440,7 +3593,7 @@ impl<'a> Expressions<'a> {
                         "byld_format(match ({code}) {{ Some(_v) => ByldArg::Str(_v.byld_text()), None => ByldArg::None }}, {spec_code})"
                     );
                 }
-                Kind::Record(_) | Kind::List(_) | Kind::None => {
+                Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::None => {
                     let _ = write!(out, "byld_format(ByldArg::None, {spec_code})");
                 }
             }
@@ -3463,7 +3616,7 @@ impl<'a> Expressions<'a> {
             Kind::Enum(_) => {
                 let _ = write!(out, "ByldArg::Str(({code}).byld_text())");
             }
-            Kind::Record(_) | Kind::List(_) | Kind::None => {
+            Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::None => {
                 out.push_str("ByldArg::Str(\"\")");
             }
         }
@@ -3673,7 +3826,8 @@ mod tests {
     fn boolean_and_ternary_are_typed() {
         let view = view("View Main() { let result = (on && !off) ? 1 : 2 }");
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let names = ["on", "off"].map(Symbol::intern);
         let mut scope = Scope::default();
         for name in &names {
@@ -3699,7 +3853,8 @@ mod tests {
                 "View Main() {{ let result = ({condition}) ? 1 : 2 }}"
             ));
             let desugared = Desugared::default();
-            let mut expressions = Expressions::new(&view, &desugared);
+            let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
             let on = Symbol::intern("on");
             let mut scope = Scope::default();
             let slot = expressions.place(Kind::Bool, "state");
@@ -3713,7 +3868,8 @@ mod tests {
     fn optional_method_flattens_a_fallible_result() {
         let view = view("View Main() { let result = name?.toInt() }");
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let name = Symbol::intern("name");
         let mut scope = Scope::default();
         scope.insert(&name, expressions.value_opt(Kind::Str, "input"));
@@ -3725,7 +3881,8 @@ mod tests {
     fn integer_division_handles_zero() {
         let view = view("View Main() { let result = 7 / 0 }");
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let value = expressions
             .compile(initializer(&view), &Scope::default())
             .expect("scalar");
@@ -3737,7 +3894,8 @@ mod tests {
         let view = view("View Main() { let result = count + 1 }");
         let mut scope = Scope::default();
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let slot = expressions.place(Kind::Int, "state[0]");
         let count = Symbol::intern("count");
         scope.insert(&count, slot);
@@ -3761,7 +3919,8 @@ mod tests {
                 "View Main() {{ let result = [1, 2].map({body}) }}"
             ));
             let desugared = Desugared::default();
-            let mut expressions = Expressions::new(&view, &desugared);
+            let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
             let slot = expressions.place(Kind::Int, "state[0]");
             let name = Symbol::intern("n");
             let mut scope = Scope::default();
@@ -3777,7 +3936,8 @@ mod tests {
             "fn twice(n: Int) -> Int => n * 2\nView Main() { let result = twice(1) + twice(2) }",
         );
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let value = expressions
             .compile(initializer(&view), &Scope::default())
             .expect("scalar");
@@ -3790,9 +3950,10 @@ mod tests {
 
     #[test]
     fn format_helper_is_requested_only_for_formatted_interpolations() {
+        let theme = Theme::byard_base();
         let plain = view(r#"View Main() { let result = "x={1}" }"#);
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&plain, &desugared);
+        let mut expressions = Expressions::new(&plain, &desugared, &theme);
         expressions
             .compile(initializer(&plain), &Scope::default())
             .expect("plain");
@@ -3800,7 +3961,7 @@ mod tests {
 
         let formatted = view(r#"View Main() { let result = "x={1:.2}" }"#);
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&formatted, &desugared);
+        let mut expressions = Expressions::new(&formatted, &desugared, &theme);
         let value = expressions
             .compile(initializer(&formatted), &Scope::default())
             .expect("formatted");

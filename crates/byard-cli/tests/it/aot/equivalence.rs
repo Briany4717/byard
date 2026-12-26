@@ -144,16 +144,23 @@ fn documented(out: &mut Vec<Entry>) {
 fn fixtures(out: &mut Vec<Entry>) {
     let mut files = Vec::new();
     files_under(&suite_dir(), "byd", &mut files);
-    // Descriptor projects have their own scripted hosts below.
-    files.retain(|p| !p.with_file_name("byard.toml").is_file());
-    for path in files {
+    for mut path in files {
         let text = fs::read_to_string(&path).unwrap();
         let name = from_root(&path);
         let (steps, editions) = directives(&name, &text);
+        let source = if !path.with_file_name("byard.toml").is_file() {
+            Source::Sample(text, crate::conformance::web_view())
+        } else if !steps.is_empty() {
+            path.pop();
+            Source::Path(path)
+        } else {
+            // One with a descriptor has a scripted host of its own below.
+            continue;
+        };
         out.push(Entry {
             name,
             line: None,
-            source: Source::Sample(text, crate::conformance::web_view()),
+            source,
             editions,
             steps,
         });
@@ -319,7 +326,7 @@ fn compare_replies(name: &str, script: &str) {
     let dir = suite_dir().join(name);
     let mut manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let module = byard_compiler::aot::emit_rust(&program).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
     let mut interp = Interpreter::new();
     interp.load_views(&program.views);
     let preview = &program.previews[0];
@@ -358,7 +365,7 @@ fn main() {
     manifest.edition = byard_compiler::edition::Edition::E2026;
     let (old, _) = byard_project::deps::resolve_project(&manifest).unwrap();
     assert!(
-        byard_compiler::aot::emit_rust(&old)
+        byard_compiler::aot::emit_rust(&old, &manifest.theme)
             .unwrap_err()
             .contains("error[aot]: native controller calls require edition 2027")
     );
@@ -478,7 +485,7 @@ fn keyed_rows_cancel_only_the_removed_subscription() {
     let dir = suite_dir().join("row_reply");
     let manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let module = byard_compiler::aot::emit_rust(&program).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
     super::Project::new("row_reply").run(module.as_bytes(),r#"
 pub mod native;
 use native::*;

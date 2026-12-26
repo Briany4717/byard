@@ -67,7 +67,7 @@ pub fn run_native(
     }
     let (program, _provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
     if output != Output::Atlas {
-        let view = byard_compiler::aot::compile(&program)?;
+        let view = byard_compiler::aot::compile(&program, &manifest.theme)?;
         return write_native(&manifest, &view, output, destination, source_map);
     }
 

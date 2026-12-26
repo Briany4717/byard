@@ -1,0 +1,60 @@
+//# tap: Flip
+//# wait: 100
+//# wait: 100
+//# tap: Flip
+//# wait: 50
+//# tap: Count 0
+//# wait: 1000
+//# tap: Dark
+//# wait: 399
+//# wait: 1
+//# toggle: 0
+//# wait: 150
+//# wait: 600
+//# system: light
+//# wait: 200
+//# system: dark
+//# system: dark
+//# wait: 1000
+context Tint {
+    ink: Color = #808080
+}
+
+View Tinted(content) {
+    inject Theme as t
+    let shades = [t.ink, t.paper, t.same]
+    provide Tint(ink: shades[0] ?? #000000)
+
+    content
+}
+
+View Label(text: Str) {
+    inject Tint as own
+    inject Theme as t
+    Text(text) #[color: own.ink, size: t.note]
+}
+
+View Main() {
+    inject Theme as t
+    var n = 0
+    let ground = t.dark ? 0x05070A : 0xFFFFFF
+
+    Column #[bg: t.paper, radius: t.card, p: t.cornerSm] {
+        Text("The scheme is {t.mode}, {t.dark}, {t.durationBlink}") #[color: t.ink, size: t.titleLarge]
+        Text("The same in both") #[color: t.same]
+        Row #[bg: t.veil.alpha(0.5)] {
+            Box #[bg: ground, width: 20, height: 20]
+        }
+        Tinted {
+            Label(text: "given")
+            when t.dark {
+                Label(text: "only in the dark")
+            }
+        }
+        Label(text: "by default")
+        Button("Flip") #[bg: t.primary] => t.dark = !t.dark
+        Button("Dark") => t.dark = true
+        Button("Count {n}") #[color: t.paper] => n += 1
+        Toggle #[bind: t.dark, bg: t.ink]
+    }
+}

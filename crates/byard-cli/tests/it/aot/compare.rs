@@ -18,6 +18,7 @@
 //! | `//# submit: 0` | Presses Enter in it. |
 //! | `//# slide: 0 0.25` | Presses the first `Slider` a quarter of the way along. |
 //! | `//# wait: 300` | Lets that many milliseconds pass. |
+//! | `//# system: dark` | Turns the system dark, or `light`. |
 //!
 //! # What is compared
 //!
@@ -142,6 +143,7 @@ pub(super) enum Step {
     Submit(usize),
     Slide(usize, f32),
     Wait(u64),
+    System(bool),
 }
 
 /// The steps and the editions a fixture's `//#` lines name.
@@ -166,6 +168,7 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
             "submit" => Step::Submit(index()),
             "slide" => Step::Slide(index(), more.parse().unwrap_or_else(|_| wrong())),
             "wait" => Step::Wait(at.parse().unwrap_or_else(|_| wrong())),
+            "system" if matches!(rest, "dark" | "light") => Step::System(rest == "dark"),
             "edition" => {
                 editions.retain(|e| e.as_str() == rest);
                 continue;
@@ -376,6 +379,14 @@ impl<'a> Reference<'a> {
             }
             Step::Wait(ms) => {
                 self.wait_until(self.session.now_ms() + ms);
+                Ok(())
+            }
+            Step::System(dark) => {
+                let interp = &mut self.session.interp;
+                let was = interp.theme_is_dark();
+                interp.set_system_dark(*dark);
+                let ran = (interp.theme_is_dark() != was).then_some(());
+                self.show(format!("system {}", u8::from(*dark)), ran);
                 Ok(())
             }
         }
@@ -640,7 +651,7 @@ fn reason(program: &ResolvedProgram, refusal: &str) -> Option<String> {
 fn outcome(entry: &Entry, edition: Edition) -> Outcome {
     let (program, theme) = entry.resolve(edition);
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        compile(&program).map(|view| view.module())
+        compile(&program, &theme).map(|view| view.module())
     }));
     let module = match made {
         Ok(Ok(module)) => module,
@@ -717,7 +728,7 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     }
     let _ = writeln!(
         main,
-        "const SCHEMA: u32 = 9;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
+        "const SCHEMA: u32 = 10;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
     );
     let main_path = dir.join("main.rs");
     fs::write(&main_path, main).unwrap();

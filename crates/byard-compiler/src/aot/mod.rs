@@ -3,6 +3,7 @@
 
 mod action;
 mod callback;
+mod color;
 mod controller;
 mod controller_values;
 mod controls;
@@ -11,6 +12,7 @@ mod flow;
 mod layout;
 mod nav;
 mod rust;
+mod theme;
 mod types;
 
 use crate::Span;
@@ -18,6 +20,7 @@ use crate::diagnostics::CompileError;
 use crate::edition::Edition;
 use crate::infer::member_span;
 use crate::interp::intrinsics::lookup_shared;
+use crate::interp::theme::Theme;
 use crate::parser::ast::{
     Arg, ElementNode, Expr, LifecycleKind, Member, StrPart, Type, ViewDecl, root_view,
 };
@@ -237,10 +240,11 @@ struct Model {
     root_init: String,
     sync_root: String,
     visit: String,
-    colors: bool,
     /// Whether a loop has to look for items with the key of an earlier one.
     repeats: bool,
     uses_clock: bool,
+    /// The field of the root that keeps the scheme, where the view reads it.
+    theme: Option<usize>,
     sites: Vec<(&'static str, Span)>,
 }
 
@@ -268,6 +272,8 @@ struct Lower<'a> {
     navs: Vec<nav::NavContainer>,
     var_owners: HashMap<usize, (usize, usize)>,
     stores: HashMap<&'a str, (Value, Value)>,
+    /// The theme as it is read, and as it is while the view mounts.
+    theme: Option<(Value, Value)>,
     slot_envs: Vec<SlotEnv<'a>>,
     /// The contexts provided where the walk is, the nearest last.
     contexts: Vec<Provided<'a>>,
@@ -282,21 +288,25 @@ struct Lower<'a> {
 }
 
 /// Emit a standalone model and visitor with no platform dependency.
-pub fn emit_rust(program: &ResolvedProgram) -> Result<String, String> {
-    Ok(compile(program)?.module())
+pub fn emit_rust(program: &ResolvedProgram, theme: &Theme) -> Result<String, String> {
+    Ok(compile(program, theme)?.module())
 }
 
 /// Emit a native entry point linked against the platform host.
-pub fn emit_window(program: &ResolvedProgram) -> Result<String, String> {
-    Ok(compile(program)?.window())
+pub fn emit_window(program: &ResolvedProgram, theme: &Theme) -> Result<String, String> {
+    Ok(compile(program, theme)?.window())
 }
 
 /// A checked native view shared by the emitter and the debug map writer.
 pub struct CompiledView<'a>(Lower<'a>);
 
-/// Resolve the native slots and actions once for all requested outputs.
-pub fn compile(program: &ResolvedProgram) -> Result<CompiledView<'_>, String> {
-    lower(program).map(CompiledView)
+/// Resolve the native slots and actions once for all requested outputs. `theme`
+/// is the project's, whose tokens the view has as numbers.
+pub fn compile<'a>(
+    program: &'a ResolvedProgram,
+    theme: &'a Theme,
+) -> Result<CompiledView<'a>, String> {
+    lower_with_scopes(program, theme, false).map(CompiledView)
 }
 
 impl CompiledView<'_> {
@@ -345,14 +355,11 @@ impl CompiledView<'_> {
     }
 }
 
-fn lower(program: &ResolvedProgram) -> Result<Lower<'_>, String> {
-    lower_with_scopes(program, false)
-}
-
-fn lower_with_scopes(
-    program: &ResolvedProgram,
+fn lower_with_scopes<'a>(
+    program: &'a ResolvedProgram,
+    theme: &'a Theme,
     controller_scopes: bool,
-) -> Result<Lower<'_>, String> {
+) -> Result<Lower<'a>, String> {
     if let Some(error) = program.errors.iter().find(|e| !e.is_warning()) {
         return Err(program.source_map.render_line(error));
     }
@@ -378,7 +385,7 @@ fn lower_with_scopes(
     let has_nav = anywhere(is_nav);
     let mut lower = Lower {
         program,
-        expressions: Expressions::new(root, &program.desugared),
+        expressions: Expressions::new(root, &program.desugared, theme),
         model: Model::default(),
         calls,
         stack: Vec::new(),
@@ -394,6 +401,7 @@ fn lower_with_scopes(
         navs: Vec::new(),
         var_owners: HashMap::new(),
         stores: HashMap::new(),
+        theme: None,
         slot_envs: Vec::new(),
         contexts: Vec::new(),
         nav_shared_map: HashMap::new(),
@@ -410,14 +418,23 @@ fn lower_with_scopes(
             refusal(
                 program,
                 span,
-                lower.calls.reason.as_deref().unwrap_or(reason),
+                lower
+                    .calls
+                    .reason
+                    .as_deref()
+                    .or(lower.expressions.reason.as_deref())
+                    .unwrap_or(reason),
             )
         })?;
     // A call inside a row or branch can introduce the first unmount
     // effect after its parent's sync arguments have already been emitted.
     // Regenerate those calls with the effect counter from the start.
     if !has_effects && !lower.model.effects.is_empty() {
-        return lower_with_scopes(program, true);
+        return lower_with_scopes(program, theme, true);
+    }
+    if theme.follows_system {
+        // Its window takes the system's scheme, whatever the program reads.
+        lower.theme_state();
     }
     lower.finalize();
     Ok(lower)
@@ -1423,7 +1440,7 @@ impl<'a> Lower<'a> {
                         Some((at, false)) => {
                             self.inject_context(at, name, alias, *span, &mut env)?;
                         }
-                        None if name.as_str() == "Theme" => {}
+                        None if name.as_str() == "Theme" => self.bind_theme(alias, &mut env),
                         None => self.check_controller(name, *span)?,
                     }
                 }

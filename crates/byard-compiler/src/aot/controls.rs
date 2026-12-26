@@ -637,6 +637,7 @@ impl<'a> Lower<'a> {
 mod tests {
     use crate::aot::compile;
     use crate::edition::Edition;
+    use crate::interp::theme::Theme;
     use crate::resolve::{PackageProvider, SourceFile, resolve_program_in};
 
     fn compile_module(source: &str) -> String {
@@ -658,7 +659,7 @@ mod tests {
             &mut NoPackages,
             Edition::BASELINE,
         );
-        match compile(&program) {
+        match compile(&program, &Theme::byard_base()) {
             Ok(view) => view.module(),
             Err(err) => panic!("aot::compile failed: {err}"),
         }

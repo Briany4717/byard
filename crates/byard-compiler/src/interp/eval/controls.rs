@@ -8,10 +8,10 @@
 //! resolved to the `var` they name here.
 
 use super::Interpreter;
-use super::paint::dim_alpha;
 use crate::interp::env::{SignalId, Value};
 use crate::interp::reactive::ReactiveCtx;
 use crate::parser::ast::{Attr, AttrKind, Expr};
+use byard_core::controls;
 
 /// Decimal places a `Slider` without an explicit `step` quantises its value to.
 ///
@@ -89,41 +89,17 @@ fn set_number(
     ctx.write_signal(sig, value);
 }
 
-/// Pushes a single rounded stroke quad from `a` to `b` of thickness `t`,
-/// rotated to the segment angle about its midpoint and composed under
-/// `transform` (so an element/group transform carries the mark with it). Backs
-/// the RFC-0018 `Checkbox` checkmark. Emitted on the **decorated** pipeline so it
-/// paints above the checkbox's decorated (bordered) container, which is pushed
-/// first.
-fn push_stroke_quad(
-    frame: &mut byard_core::frame::RenderFrame,
-    a: [f32; 2],
-    b: [f32; 2],
-    t: f32,
-    color: [f32; 4],
+/// Where a control laid out at `rect` is drawn.
+fn spot(
+    rect: crate::interp::intrinsics::Rect,
     transform: byard_core::frame::Transform,
-) {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len = (dx * dx + dy * dy).sqrt();
-    let cx = f32::midpoint(a[0], b[0]);
-    let cy = f32::midpoint(a[1], b[1]);
-    let seg = byard_core::frame::Transform {
-        rotate: dy.atan2(dx),
-        origin: [cx, cy],
-        ..byard_core::frame::Transform::IDENTITY
-    };
-    frame.push_decorated(byard_core::frame::DecoratedBox {
-        base: byard_core::BoxInstance {
-            rect: [cx - len / 2.0, cy - t / 2.0, len, t],
-            color,
-            radii: [t / 2.0; 4],
-            transform: transform.compose(&seg),
-            smooth: 0.0,
-        },
-        dirty: true,
-        ..Default::default()
-    });
+    opacity: f32,
+) -> controls::Spot {
+    controls::Spot {
+        rect: [rect.x, rect.y, rect.w, rect.h],
+        transform,
+        opacity,
+    }
 }
 
 impl Interpreter {
@@ -226,8 +202,7 @@ impl Interpreter {
     ) {
         let is_on = bound_sig.is_some_and(|s| self.ctx.peek_signal(s).as_bool().unwrap_or(false));
 
-        // The full-height pill track. `bg` is the ON accent (default: theme
-        // primary); OFF is a muted surface tint.
+        // `bg` is the ON accent (default: theme primary).
         let accent = self
             .eval_color_prop(attrs, "bg")
             .unwrap_or(self.theme.primary());
@@ -235,36 +210,8 @@ impl Interpreter {
         // that owns its visuals: the layered pieces (thumb over track, dot
         // under ring, disc under disc) are composed for an opaque accent and
         // sit on the SolidBox pass. Fading a control is `opacity:`'s job.
-        let track_color = if is_on {
-            super::intrinsics::color_to_rgba(accent, false)
-        } else {
-            [0.40_f32, 0.42, 0.48, 1.0]
-        };
-        let radius = rect.h / 2.0;
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [rect.x, rect.y, rect.w, rect.h],
-            color: dim_alpha(track_color, opacity),
-            radii: [radius; 4],
-            transform,
-            smooth: 0.0,
-        });
-
-        // Thumb: a white circle inset from the track edges, sliding L↔R.
-        let pad = (rect.h * 0.12).max(2.0);
-        let thumb_size = (rect.h - pad * 2.0).max(2.0);
-        let thumb_y = rect.y + pad;
-        let thumb_x = if is_on {
-            rect.x + rect.w - thumb_size - pad
-        } else {
-            rect.x + pad
-        };
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [thumb_x, thumb_y, thumb_size, thumb_size],
-            color: dim_alpha([1.0, 1.0, 1.0, 1.0], opacity),
-            radii: [thumb_size / 2.0; 4],
-            transform,
-            smooth: 0.0,
-        });
+        let accent = super::intrinsics::color_to_rgba(accent, false);
+        controls::toggle(frame, &spot(rect, transform, opacity), is_on, accent);
 
         // Tap handler to flip the bool.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
@@ -324,21 +271,15 @@ impl Interpreter {
     ) {
         let is_on = bound_sig.is_some_and(|s| self.ctx.peek_signal(s).as_bool().unwrap_or(false));
         let indeterminate = self.eval_bool_prop(attrs, "indeterminate").unwrap_or(false);
-        // A checkbox is square: use the smaller side so a non-square rect still
-        // yields crisp, proportional geometry, centred in the laid-out box.
-        let side = rect.w.min(rect.h);
-        let ox = rect.x + (rect.w - side) / 2.0;
-        let oy = rect.y + (rect.h - side) / 2.0;
-        let radius = (side * 0.18).max(2.0);
-        let filled = is_on || indeterminate;
+        let mark = match (indeterminate, is_on) {
+            (true, _) => controls::Mark::Mixed,
+            (false, true) => controls::Mark::On,
+            (false, false) => controls::Mark::Off,
+        };
 
-        // The container is a rounded `DecoratedBox` so it can carry a `border`
-        // (RFC-0024 lets a style set `border`/`on checked { border }`). `bg` is
-        // the checked accent (default: theme primary); when unchecked, a styled
-        // `border` yields an outlined box with a transparent interior (the M3
-        // look), otherwise a muted filled slot (`Toggle`'s OFF tint). The
-        // container is pushed *before* the mark, both on the decorated pipeline,
-        // so the mark lands on top.
+        // It can carry a `border` (RFC-0024 lets a style set `border`/`on checked
+        // { border }`): unchecked, that is an outlined box with nothing inside
+        // (the M3 look).
         let bg = self.eval_color_prop(attrs, "bg");
         let border = self.eval_color_prop(attrs, "border");
         let border_width = if border.is_some() {
@@ -349,92 +290,25 @@ impl Interpreter {
         };
         // A border is a plain stroke on the blended pass, so its alpha byte
         // counts, as on any `Box`.
-        let border_rgba = border.map_or([0.0; 4], |c| {
-            dim_alpha(super::intrinsics::color_rgba_auto(c), opacity)
-        });
+        let border = border.map(|c| (border_width, super::intrinsics::color_rgba_auto(c)));
         // Opaque accent, as for `Toggle`.
         let accent = bg.unwrap_or_else(|| self.theme.primary());
-        let fill = if filled {
-            dim_alpha(super::intrinsics::color_to_rgba(accent, false), opacity)
-        } else if border.is_some() {
-            [0.0; 4]
+        let accent = super::intrinsics::color_to_rgba(accent, false);
+        // Resolve the ink of the mark only when there is one.
+        let ink = if mark == controls::Mark::Off {
+            None
         } else {
-            dim_alpha([0.40, 0.42, 0.48, 1.0], opacity)
-        };
-        frame.push_decorated(byard_core::frame::DecoratedBox {
-            base: byard_core::BoxInstance {
-                rect: [ox, oy, side, side],
-                color: fill,
-                radii: [radius; 4],
-                transform,
-                smooth: 0.0,
-            },
-            border_width,
-            border_color: border_rgba,
-            dirty: true,
-            ..Default::default()
-        });
-
-        // Resolve the mark only when drawing a tick or dash.
-        let mut mark = || {
-            let ink = self.eval_color_prop(attrs, "color").or_else(|| {
+            self.eval_color_prop(attrs, "color").or_else(|| {
                 if bg.is_none() {
                     self.theme.color("onPrimary", self.theme.active_dark)
                 } else {
                     None
                 }
-            });
-            let rgba = ink.map_or_else(
-                || {
-                    // The fill is already linear RGB. Choose the higher WCAG
-                    // contrast: black wins when (L + 0.05)^2 >= 1.05 * 0.05.
-                    let l = 0.2126 * fill[0] + 0.7152 * fill[1] + 0.0722 * fill[2];
-                    if (l + 0.05).powi(2) >= 1.05 * 0.05 {
-                        [0.0, 0.0, 0.0, 1.0]
-                    } else {
-                        [1.0; 4]
-                    }
-                },
-                super::intrinsics::color_rgba_auto,
-            );
-            dim_alpha(rgba, opacity)
+            })
         };
-        if indeterminate {
-            // Mixed state: a single horizontal bar (checked overrides mixed only
-            // in the container fill; the dash renders whenever `indeterminate`).
-            let bar_w = side * 0.5;
-            let bar_h = (side * 0.12).max(2.0);
-            frame.push_decorated(byard_core::frame::DecoratedBox {
-                base: byard_core::BoxInstance {
-                    rect: [
-                        ox + (side - bar_w) / 2.0,
-                        oy + (side - bar_h) / 2.0,
-                        bar_w,
-                        bar_h,
-                    ],
-                    color: mark(),
-                    radii: [bar_h / 2.0; 4],
-                    transform,
-                    smooth: 0.0,
-                },
-                dirty: true,
-                ..Default::default()
-            });
-        } else if is_on {
-            // A two-stroke checkmark: canonical vertices in the unit square,
-            // each segment a rounded quad rotated to its angle.
-            let mark = mark();
-            let t = (side * 0.13).max(2.0);
-            let pts = [
-                [ox + side * 0.26, oy + side * 0.52], // short-stroke start
-                [ox + side * 0.44, oy + side * 0.70], // bottom vertex
-                [ox + side * 0.76, oy + side * 0.32], // long-stroke end
-                [ox + side * 0.41, oy + side * 0.70], // long-stroke start
-            ];
-            for (a, b) in [(pts[0], pts[1]), (pts[3], pts[2])] {
-                push_stroke_quad(frame, a, b, t, mark, transform);
-            }
-        }
+        let ink = ink.map(super::intrinsics::color_rgba_auto);
+        let spot = spot(rect, transform, opacity);
+        controls::checkbox(frame, &spot, mark, accent, border, ink);
 
         // Handlers: Tap + Space flip the bool; `change` write-back; focusable.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
@@ -542,54 +416,13 @@ impl Interpreter {
             _ => false,
         });
 
-        // A radio is circular: use the smaller side, centred in the laid-out box.
-        let side = rect.w.min(rect.h);
-        let ox = rect.x + (rect.w - side) / 2.0;
-        let oy = rect.y + (rect.h - side) / 2.0;
-        let r = side / 2.0;
-
         let accent = self
             .eval_color_prop(attrs, "bg")
             .unwrap_or(self.theme.primary());
         // Opaque accent, as for `Toggle`.
         let accent_rgba = super::intrinsics::color_to_rgba(accent, false);
-        let ring_color = if selected {
-            accent_rgba
-        } else {
-            [0.55, 0.57, 0.62, 1.0]
-        };
-
-        // Inner dot FIRST (solid pipeline) so it sits beneath the ring; the ring's
-        // interior is transparent, so the dot shows through regardless. Only drawn
-        // when selected.
-        if selected {
-            let dot = side * 0.5;
-            let inset = (side - dot) / 2.0;
-            frame.push_instance(byard_core::BoxInstance {
-                rect: [ox + inset, oy + inset, dot, dot],
-                color: dim_alpha(accent_rgba, opacity),
-                radii: [dot / 2.0; 4],
-                transform,
-                smooth: 0.0,
-            });
-        }
-
-        // Outer ring: a transparent-interior DecoratedBox with a full-radius
-        // border. Width scales with size so it reads as a ring, not a hairline.
-        let ring_w = (side * 0.12).max(2.0);
-        frame.push_decorated(byard_core::frame::DecoratedBox {
-            base: byard_core::BoxInstance {
-                rect: [ox, oy, side, side],
-                color: [0.0; 4],
-                radii: [r; 4],
-                transform,
-                smooth: 0.0,
-            },
-            border_width: ring_w,
-            border_color: dim_alpha(ring_color, opacity),
-            dirty: true,
-            ..Default::default()
-        });
+        let spot = spot(rect, transform, opacity);
+        controls::radio(frame, &spot, selected, accent_rgba);
 
         // ── Group registration + handlers ────────────────────────────────────
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
@@ -719,11 +552,7 @@ impl Interpreter {
             Value::Int(n) => n as f32,
             _ => min,
         });
-        let t = if (max - min).abs() > f32::EPSILON {
-            ((cur_val - min) / (max - min)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let along = controls::along(cur_val, min, max);
 
         // `bg` is the fill accent (default: theme primary); the unfilled track
         // is a muted tint.
@@ -733,50 +562,8 @@ impl Interpreter {
         // Opaque accent, as for `Toggle`.
         let accent_rgba = super::intrinsics::color_to_rgba(accent, false);
 
-        // Track (unfilled remainder).
-        let track_h = (rect.h * 0.28).clamp(4.0, 8.0);
-        let track_y = rect.y + (rect.h - track_h) / 2.0;
-        let track_r = track_h / 2.0;
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [rect.x, track_y, rect.w, track_h],
-            color: dim_alpha([0.40, 0.42, 0.48, 1.0], opacity),
-            radii: [track_r; 4],
-            transform,
-            smooth: 0.0,
-        });
-
-        // Fill up to the thumb.
-        let fill_w = t * rect.w;
-        if fill_w > 0.0 {
-            frame.push_instance(byard_core::BoxInstance {
-                rect: [rect.x, track_y, fill_w, track_h],
-                color: dim_alpha(accent_rgba, opacity),
-                radii: [track_r; 4],
-                transform,
-                smooth: 0.0,
-            });
-        }
-
-        // Thumb: white circle with a thin accent ring (drawn as accent disc
-        // under a slightly smaller white disc).
-        let thumb_size = (rect.h * 0.85).clamp(14.0, 22.0);
-        let thumb_x = rect.x + t * (rect.w - thumb_size);
-        let thumb_y = rect.y + (rect.h - thumb_size) / 2.0;
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [thumb_x, thumb_y, thumb_size, thumb_size],
-            color: dim_alpha(accent_rgba, opacity),
-            radii: [thumb_size / 2.0; 4],
-            transform,
-            smooth: 0.0,
-        });
-        let inner = thumb_size - 5.0;
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [thumb_x + 2.5, thumb_y + 2.5, inner, inner],
-            color: dim_alpha([1.0, 1.0, 1.0, 1.0], opacity),
-            radii: [inner / 2.0; 4],
-            transform,
-            smooth: 0.0,
-        });
+        let spot = spot(rect, transform, opacity);
+        controls::slider(frame, &spot, along, accent_rgba);
 
         // Handlers: PointerDown + PointerDrag.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {

@@ -104,23 +104,7 @@ pub(super) fn dim_alpha(mut color: [f32; 4], opacity: f32) -> [f32; 4] {
     color
 }
 
-/// Pushes a plain fill onto the pass its alpha belongs to: an opaque one onto
-/// `SolidBox`, which writes depth and occludes, and a translucent one onto the
-/// blended decorated pass, which only tests it. A translucent fill on the solid
-/// pass would stamp a nearer depth over its whole rect and cull whatever later
-/// passes draw beneath it.
-pub(super) fn push_fill(frame: &mut byard_core::frame::RenderFrame, fill: byard_core::BoxInstance) {
-    if fill.color[3] < 1.0 {
-        frame.push_decorated(byard_core::frame::DecoratedBox {
-            base: fill,
-            opacity: 1.0,
-            dirty: true,
-            ..Default::default()
-        });
-    } else {
-        frame.push_instance(fill);
-    }
-}
+pub(super) use byard_core::controls::push_fill;
 
 impl Interpreter {
     /// Renders one node, with its hit regions registered under its

@@ -31,6 +31,7 @@ pub mod cap;
 pub mod clipboard;
 pub mod color;
 pub mod console;
+pub mod controls;
 pub mod edit;
 pub mod encoder;
 pub mod engine;

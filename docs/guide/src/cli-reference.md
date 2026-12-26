@@ -417,7 +417,7 @@ and lists of those scalars or records. A wrong shape runs `err` with kind
 
 ### Native language support
 
-Native schema 10 accepts the following constructs.
+Native schema 11 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -577,7 +577,10 @@ Native schema 10 accepts the following constructs.
   toggles and checkboxes, drag/arrow keys for sliders, and exposes matching
   accessibility roles, values and actions while staying idle when nothing
   changes.
-- Layout containers `Column`, `Row`, `Box` and `ZStack`, nested to any depth and
+- A grid accepts column and row templates, including fractions, pixels, auto
+  tracks and repeated tracks. Its children can set their row and column and
+  span multiple cells. Templates and placements can change with state.
+- Layout containers `Grid`, `Column`, `Row`, `Box` and `ZStack`, nested to any depth and
   mixed with `Text`, `Button`, `Spacer`, `when`, `for` and components. The
   generated visitor streams `Node::Open`, `Node::Close`,
   `Node::Spacer`, `Node::Text`, `Node::Button`, `Node::TextField`,

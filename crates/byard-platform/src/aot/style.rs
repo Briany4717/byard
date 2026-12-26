@@ -3,7 +3,7 @@
 use byard_core::atlas::{ContainerStyle, FlexDir, FlexItem, Spacing};
 use byard_core::text::{TextFace, TypeSpacing};
 
-pub use byard_core::atlas::{Align, Justify, StackAlign};
+pub use byard_core::atlas::{Align, GridItemPlacement, Justify, StackAlign};
 pub use byard_core::frame::TextAlign;
 
 /// How a container places what is in it.
@@ -16,6 +16,8 @@ pub enum Flow {
     Row,
     /// One over the other, each at this place.
     Stack(StackAlign),
+    /// Layout by column and row templates.
+    Grid,
 }
 
 /// How the text of an element is set.
@@ -95,6 +97,10 @@ pub struct Style {
     pub gap: f32,
     /// Space between the lines of a row that wraps, when it is not the gap.
     pub row_gap: Option<f32>,
+    /// Column gap overriding the common gap in a grid.
+    pub col_gap: Option<f32>,
+    /// Placement if the immediate parent is a grid.
+    pub grid_item: Option<GridItemPlacement>,
     /// Space inside its edges.
     pub padding: [f32; 4],
     /// Space around it.
@@ -150,6 +156,8 @@ impl Default for Style {
             max: [None; 2],
             gap: 0.0,
             row_gap: None,
+            col_gap: None,
+            grid_item: None,
             padding: [0.0; 4],
             margin: [0.0; 4],
             align: Align::Stretch,

@@ -892,6 +892,45 @@ impl<'a> Lower<'a> {
             "max_height" => set("max_height", self.length(attr, course, env)?),
             "gap" => set("gap", self.amount(attr, course, env)?),
             "row_gap" => set("row_gap", self.length(attr, course, env)?),
+            "col_gap" if role == Role::Container("Grid") => {
+                set("col_gap", self.length(attr, course, env)?);
+            }
+            "columns" | "rows" if role == Role::Container("Grid") => {
+                let expr = prop(attr)?;
+                if let Expr::StrLit(parts, _) = expr
+                    && parts.iter().all(|p| matches!(p, StrPart::Text(_)))
+                    && token(expr)
+                        .and_then(byard_core::atlas::layout::parse_grid_template)
+                        .is_none()
+                {
+                    return Err((attr.span, "invalid grid template"));
+                }
+                let value = self.expressions.compile_in(expr, &env.values, None)?;
+                if value.optional || value.kind != Kind::Str {
+                    return Err((attr.span, "expected a grid template string"));
+                }
+                let field = if attr.name.as_str() == "columns" {
+                    "columns"
+                } else {
+                    "rows"
+                };
+                set(field, format!("&*({})", self.expressions.code(value)));
+            }
+            "col" | "row" | "col_span" | "row_span" if matches!(role, Role::Container(_)) => {
+                let value = self
+                    .expressions
+                    .compile_in(prop(attr)?, &env.values, None)?;
+                if value.optional || value.kind != Kind::Int {
+                    return Err((attr.span, "expected an integer grid position or span"));
+                }
+                let field = match attr.name.as_str() {
+                    "col" => "grid_col",
+                    "row" => "grid_row",
+                    "col_span" => "col_span",
+                    _ => "row_span",
+                };
+                set(field, format!("Some({})", self.expressions.code(value)));
+            }
             "grow" => set("grow", self.amount(attr, course, env)?),
             "basis" => set("basis", self.length(attr, course, env)?),
             "shrink" => set("shrink", self.length(attr, course, env)?),

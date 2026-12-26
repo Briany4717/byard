@@ -2538,10 +2538,6 @@ impl Interpreter {
         let opened = self.record_open();
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
-        let mut placements: Vec<(
-            byard_core::atlas::layout::AtlasNodeId,
-            byard_core::atlas::GridItemPlacement,
-        )> = Vec::new();
         let mut temp_flat = Vec::new();
         let enclosing = self.anim_slot;
         for c in concrete.iter() {
@@ -2549,9 +2545,7 @@ impl Interpreter {
             self.stacked = Stacked::InGrid;
             self.grid_place = None;
             if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {
-                if let Some(p) = self.grid_place.take() {
-                    placements.push((cid, p));
-                }
+                self.atlas.place_grid_child(cid, self.grid_place.take())?;
                 child_ids.push(cid);
             }
         }
@@ -2566,11 +2560,6 @@ impl Interpreter {
         let id = self
             .atlas
             .add_grid_container(base, &cols, &rows, col_gap, row_gap, &child_ids)?;
-        for (cid, p) in placements {
-            // A rejected placement (e.g. a foreign node) is non-fatal, the child
-            // simply auto-places, so it never aborts the frame.
-            let _ = self.atlas.set_grid_item(cid, p);
-        }
         flat_ids.push(id);
         flat_ids.extend(temp_flat);
         Ok(id)
@@ -2587,19 +2576,7 @@ impl Interpreter {
         let row = self.eval_int_prop(attrs, "row");
         let col_span = self.eval_int_prop(attrs, "col_span");
         let row_span = self.eval_int_prop(attrs, "row_span");
-        if col.is_none() && row.is_none() && col_span.is_none() && row_span.is_none() {
-            return None;
-        }
-        Some(byard_core::atlas::GridItemPlacement {
-            col_start: col.and_then(|n| i16::try_from(n).ok()),
-            col_span: col_span
-                .and_then(|n| u16::try_from(n.max(1)).ok())
-                .unwrap_or(1),
-            row_start: row.and_then(|n| i16::try_from(n).ok()),
-            row_span: row_span
-                .and_then(|n| u16::try_from(n.max(1)).ok())
-                .unwrap_or(1),
-        })
+        byard_core::atlas::GridItemPlacement::from_byld(col, row, col_span, row_span)
     }
 
     /// Parses a `Grid`'s `columns:`/`rows:` templates (RFC-0018). A missing or

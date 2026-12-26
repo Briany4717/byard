@@ -743,58 +743,7 @@ fn focus_reachable(attrs: &[Attr]) -> bool {
     tap && role_focus
 }
 
-/// Parses a `Grid` `columns:`/`rows:` template string (RFC-0018) into engine
-/// grid tracks. Accepted, whitespace-separated: `Nfr` (flexible fraction), a
-/// bare number (fixed logical px), `auto`, and `repeat(N, <track>)` (expanded to
-/// `N` copies of a single inner track). Returns `None` on any malformed token or
-/// an empty template, the caller turns that into a
-/// [`CompileError::InvalidGridTemplate`].
-///
-/// [`CompileError::InvalidGridTemplate`]: crate::diagnostics::CompileError::InvalidGridTemplate
-#[must_use]
-pub fn parse_grid_template(s: &str) -> Option<Vec<byard_core::atlas::GridTrack>> {
-    let mut out = Vec::new();
-    let mut rest = s.trim();
-    while !rest.is_empty() {
-        rest = rest.trim_start();
-        if rest.is_empty() {
-            break;
-        }
-        if let Some(after) = rest.strip_prefix("repeat(") {
-            let close = after.find(')')?;
-            let inner = &after[..close];
-            rest = &after[close + 1..];
-            let (count_s, track_s) = inner.split_once(',')?;
-            let count: usize = count_s.trim().parse().ok()?;
-            if count == 0 {
-                return None;
-            }
-            let track = parse_grid_track(track_s.trim())?;
-            for _ in 0..count {
-                out.push(track);
-            }
-        } else {
-            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            let (tok, tail) = rest.split_at(end);
-            rest = tail;
-            out.push(parse_grid_track(tok)?);
-        }
-    }
-    if out.is_empty() { None } else { Some(out) }
-}
-
-/// Parses one grid track token (`1fr`, `100`, `auto`), the leaf of
-/// [`parse_grid_template`].
-fn parse_grid_track(t: &str) -> Option<byard_core::atlas::GridTrack> {
-    use byard_core::atlas::GridTrack;
-    if t == "auto" {
-        return Some(GridTrack::Auto);
-    }
-    if let Some(fr) = t.strip_suffix("fr") {
-        return fr.trim().parse::<f32>().ok().map(GridTrack::Fr);
-    }
-    t.parse::<f32>().ok().map(GridTrack::Px)
-}
+pub use byard_core::atlas::layout::parse_grid_template;
 
 /// The type a native or platform property has in Byld.
 pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropType {

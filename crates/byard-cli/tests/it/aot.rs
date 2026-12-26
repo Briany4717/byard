@@ -57,7 +57,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -217,13 +217,22 @@ fn window_mode_emits_an_entry_point_and_rejects_conflicting_modes() {
     assert_eq!(conflict.stdout, b"");
     fs::write(
         file.as_path(),
-        "View Main() { Grid { Text(\"unsupported\") } }",
+        "View Main() { ScrollView { Text(\"unsupported\") } }",
     )
     .unwrap();
     let unsupported = build(&[]);
     assert!(!unsupported.status.success());
     assert_eq!(unsupported.stdout, b"");
     assert!(String::from_utf8_lossy(&unsupported.stderr).contains("error[aot]"));
+    fs::write(
+        file.as_path(),
+        r#"View Main() { Grid #[columns: "repeat(0, 1fr)"] { Text("A") } }"#,
+    )
+    .unwrap();
+    let invalid = build(&[]);
+    assert!(!invalid.status.success());
+    assert_eq!(invalid.stdout, b"");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid grid template"));
 }
 
 #[test]
@@ -530,7 +539,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -946,7 +955,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1411,7 +1420,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1602,7 +1611,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1817,7 +1826,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1923,7 +1932,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -1989,7 +1998,7 @@ fn rejects_unsupported_nested_and_conditional_forms() {
             "none state requires an optional type",
         ),
         (
-            "View Main() { Column { for o in [1, 2] key o { when o == 1 { Grid { Text(\"no\") } } } } }",
+            "View Main() { Column { for o in [1, 2] key o { when o == 1 { ScrollView { Text(\"no\") } } } } }",
             "error[aot]",
             "expected a native element",
         ),
@@ -2077,7 +2086,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2652,7 +2661,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -3181,7 +3190,7 @@ fn buttons(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     let mut view = {init};
     let _ = collect(&view);
     {script}
@@ -4130,7 +4139,7 @@ fn toggles(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 10);
+    assert_eq!(native::SCHEMA, 11);
     let mut view = View::default();
     collect(&view);
     {script}

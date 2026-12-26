@@ -275,6 +275,59 @@ pub enum GridTrack {
     Auto,
 }
 
+/// Parses a `Grid` `columns:`/`rows:` template string (RFC-0018) into engine
+/// grid tracks. Accepted, whitespace-separated: `Nfr` (flexible fraction), a
+/// bare number (fixed logical px), `auto`, and `repeat(N, <track>)` (expanded to
+/// `N` copies of a single inner track). Returns `None` on any malformed token or
+/// an empty template. Track counts must fit the layout engine's signed lines.
+#[must_use]
+pub fn parse_grid_template(s: &str) -> Option<Vec<GridTrack>> {
+    let mut out = Vec::new();
+    let mut rest = s.trim();
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(after) = rest.strip_prefix("repeat(") {
+            let close = after.find(')')?;
+            let inner = &after[..close];
+            rest = &after[close + 1..];
+            let (count_s, track_s) = inner.split_once(',')?;
+            let count: usize = count_s.trim().parse().ok()?;
+            if count == 0 || count > i16::MAX as usize - out.len() {
+                return None;
+            }
+            let track = parse_grid_track(track_s.trim())?;
+            for _ in 0..count {
+                out.push(track);
+            }
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let (tok, tail) = rest.split_at(end);
+            rest = tail;
+            if out.len() == i16::MAX as usize {
+                return None;
+            }
+            out.push(parse_grid_track(tok)?);
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Parses one grid track token (`1fr`, `100`, `auto`), the leaf of
+/// [`parse_grid_template`].
+fn parse_grid_track(t: &str) -> Option<GridTrack> {
+    if t == "auto" {
+        return Some(GridTrack::Auto);
+    }
+    let amount = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    if let Some(fr) = t.strip_suffix("fr") {
+        return amount(fr.trim()).map(GridTrack::Fr);
+    }
+    amount(t).map(GridTrack::Px)
+}
+
 /// Where a grid child sits in the grid (RFC-0018). `col_start`/`row_start` are
 /// 1-based grid lines (CSS convention; negative counts from the end); `None`
 /// leaves the axis to Taffy's auto-placement. Spans default to 1.
@@ -288,6 +341,28 @@ pub struct GridItemPlacement {
     pub row_start: Option<i16>,
     /// Number of rows to span (≥ 1).
     pub row_span: u16,
+}
+
+impl GridItemPlacement {
+    /// Resolve Byld's optional grid lines and spans. Missing lines are automatic.
+    #[must_use]
+    pub fn from_byld(
+        col: Option<i64>,
+        row: Option<i64>,
+        col_span: Option<i64>,
+        row_span: Option<i64>,
+    ) -> Option<Self> {
+        if [col, row, col_span, row_span].iter().all(Option::is_none) {
+            return None;
+        }
+        let span = |n: Option<i64>| n.and_then(|v| u16::try_from(v.max(1)).ok()).unwrap_or(1);
+        Some(Self {
+            col_start: col.and_then(|v| i16::try_from(v).ok()),
+            row_start: row.and_then(|v| i16::try_from(v).ok()),
+            col_span: span(col_span),
+            row_span: span(row_span),
+        })
+    }
 }
 
 /// A wrapping `Text` leaf (RFC-0005 default wrap). The atlas sizes it through a
@@ -2088,6 +2163,31 @@ impl LayoutAtlas {
             .f32(row_gap)
             .children(children);
         self.place(NodeKind::Grid, fp.finish(), taffy_style, children, None)
+    }
+
+    /// Apply the placement for this frame, including a return to auto-placement.
+    /// A retained node can occupy a different branch's slot after a state change.
+    ///
+    /// # Errors
+    /// Returns an error for a foreign node or a rejected restyle.
+    ///
+    /// # Panics
+    /// Panics if the atlas has already been computed.
+    pub fn place_grid_child(
+        &mut self,
+        node: AtlasNodeId,
+        placement: Option<GridItemPlacement>,
+    ) -> Result<(), AtlasError> {
+        if let Some(p) = placement {
+            return self.set_grid_item(node, p);
+        }
+        self.assert_building("place_grid_child");
+        self.validate_node(node)?;
+        if self.grid_items.contains_key(&node.node_id) {
+            self.set_grid_item(node, GridItemPlacement::default())?;
+            self.grid_items.remove(&node.node_id);
+        }
+        Ok(())
     }
 
     /// Places an already-created grid child explicitly (RFC-0018): sets its

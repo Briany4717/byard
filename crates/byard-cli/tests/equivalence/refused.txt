@@ -50,26 +50,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/rust-platform-views.md#commands
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Canvas`
-    docs/guide/src/drawing.md#a-curve-from-data
-    docs/guide/src/drawing.md#charts-from-data
-    docs/guide/src/drawing.md#drawing
-    docs/guide/src/drawing.md#fills-and-fades
-    docs/guide/src/drawing.md#fills-and-fades-2
-    docs/guide/src/drawing.md#fills-and-fades-3
-    docs/guide/src/drawing.md#paths
-    docs/guide/src/drawing.md#shapes-that-change-into-each-other
-    docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
-    docs/guide/src/drawing.md#the-shapes
-    docs/guide/src/drawing.md#the-shapes-2
-    examples/inventory (2027)
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `ContextMenu`
-    docs/guide/src/menus.md#a-context-menu
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Dot`
-    docs/guide/src/views-and-parameters.md#layout-on-a-call
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Grid`
     crates/byard-cli/examples/accessibility
     crates/byard-cli/examples/checkbox
     crates/byard-cli/examples/colour
@@ -92,11 +72,26 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/surfaces
     crates/byard-cli/examples/text
     crates/byard-cli/examples/theme
-    docs/guide/src/accessibility.md#grids-and-spin-buttons-2
-    docs/guide/src/layout.md#grid
-    docs/guide/src/styling.md#responsive-styles
+    docs/guide/src/drawing.md#a-curve-from-data
+    docs/guide/src/drawing.md#charts-from-data
+    docs/guide/src/drawing.md#drawing
+    docs/guide/src/drawing.md#fills-and-fades
+    docs/guide/src/drawing.md#fills-and-fades-2
+    docs/guide/src/drawing.md#fills-and-fades-3
+    docs/guide/src/drawing.md#paths
+    docs/guide/src/drawing.md#shapes-that-change-into-each-other
+    docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
+    docs/guide/src/drawing.md#the-shapes
+    docs/guide/src/drawing.md#the-shapes-2
     examples/controller_demo
+    examples/inventory (2027)
     examples/sparkline_view
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `ContextMenu`
+    docs/guide/src/menus.md#a-context-menu
+
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Dot`
+    docs/guide/src/views-and-parameters.md#layout-on-a-call
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Image`
     docs/guide/src/accessibility.md#hiding-decoration
@@ -152,6 +147,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a role that native views have: `a11y_role`
     docs/guide/src/accessibility.md#grids-and-spin-buttons
+    docs/guide/src/accessibility.md#grids-and-spin-buttons-2
     docs/guide/src/accessibility.md#names
 
 expected a single label without anchors or children: `Button`

@@ -282,6 +282,13 @@ impl Words<'_> {
             max,
             gap: self.read(),
             row_gap: self.maybe(),
+            col_gap: self.maybe(),
+            grid_item: byard_core::atlas::GridItemPlacement::from_byld(
+                self.maybe(),
+                self.maybe(),
+                self.maybe(),
+                self.maybe(),
+            ),
             padding: self.four(),
             margin: self.four(),
             align: self.align().unwrap(),
@@ -445,6 +452,10 @@ impl View for Remote {
                 "area" => words.area(column),
                 "effects" => words.effects(column),
                 "shadows" => words.shadows(column),
+                "grid" => {
+                    let style = words.style();
+                    column.open_grid(&style, &words.text(), &words.text());
+                }
                 "open" => column.open(&words.style()),
                 "close" => column.close(),
                 "spacer" => column.spacer(&words.style()),

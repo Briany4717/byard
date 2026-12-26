@@ -234,7 +234,7 @@ macro_rules! mounted {
                 fn all(props: &Props) -> Said {
                     let &Props {
                         shape, row, place, wrap, width, height, min_width, min_height, max_width,
-                        max_height, gap, row_gap, padding, margin, align, justify, align_self,
+                        max_height, gap, row_gap, columns: _, rows: _, col_gap, grid_col, grid_row, col_span, row_span, padding, margin, align, justify, align_self,
                         grow, basis, shrink, bg, radius, smooth, border, border_width, opacity,
                         carries, cut, color, size, weight, line, tracking, text_wrap, max_lines, clip,
                         text_align, hint, selection, indicator,
@@ -242,6 +242,7 @@ macro_rules! mounted {
                     let said = Said::default().case(shape).say(row).case(place).say(wrap);
                     let said = said.say(width).say(height).say(min_width).say(min_height);
                     let said = said.say(max_width).say(max_height).say(gap).say(row_gap);
+                    let said = said.say(col_gap).say(grid_col).say(grid_row).say(col_span).say(row_span);
                     let said = said.say(padding).say(margin).case(align).case(justify);
                     let said = match align_self {
                         Some(align) => said.case(align),
@@ -326,7 +327,11 @@ macro_rules! mounted {
                         screen.area(tap.map(|(_, action)| *action));
                     }
                     Node::Open { props: p } => {
-                        screen.sent("open", &all(p));
+                        if p.shape == $crate::$module::Shape::Grid {
+                            screen.sent("grid", &all(p).text(p.columns).text(p.rows));
+                        } else {
+                            screen.sent("open", &all(p));
+                        }
                         screen.open(format_args!(
                             "{:?} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?}",
                             p.shape, p.row, p.width, p.height, p.gap, p.padding, p.margin,

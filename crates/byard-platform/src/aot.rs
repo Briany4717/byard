@@ -30,7 +30,7 @@ pub use look::Look;
 use paint::Painter;
 pub use scene::Column;
 use scene::Scene;
-pub use style::{Align, Flow, Justify, Lettering, StackAlign, Style, TextAlign};
+pub use style::{Align, Flow, GridItemPlacement, Justify, Lettering, StackAlign, Style, TextAlign};
 use touch::{Item, LastTap, Press, Use};
 
 /// Typed input delivered to a compiled control.

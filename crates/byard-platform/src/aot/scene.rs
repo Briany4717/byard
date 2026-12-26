@@ -213,6 +213,18 @@ impl Column<'_> {
         self.open.push(id);
     }
 
+    /// Start a grid. Store templates in the same frame buffer as text.
+    pub fn open_grid(&mut self, style: &Style, columns: &str, rows: &str) {
+        let cols = self.tree.say(format_args!("{columns}"));
+        let rows = self.tree.say(format_args!("{rows}"));
+        let grid = Style {
+            flow: Flow::Grid,
+            ..*style
+        };
+        let id = self.push(&grid, Kind::Container, cols, rows);
+        self.open.push(id);
+    }
+
     /// End the innermost open container.
     pub fn close(&mut self) {
         if let Some(id) = self.open.pop() {
@@ -469,6 +481,25 @@ impl Build<'_> {
             let style = &self.tree.items[open].style;
             let (base, inside) = (style.container(), &self.pending[first..]);
             let node = match style.flow {
+                Flow::Grid => {
+                    use byard_core::atlas::{GridTrack, layout::parse_grid_template};
+                    let item = &self.tree.items[open];
+                    let cols = parse_grid_template(self.tree.text(item.label));
+                    let rows = parse_grid_template(self.tree.text(item.placeholder));
+                    let grid = self.atlas.add_grid_container(
+                        base,
+                        cols.as_deref().unwrap_or(&[GridTrack::Auto]),
+                        rows.as_deref().unwrap_or_default(),
+                        style.col_gap.unwrap_or(style.gap),
+                        style.row_gap.unwrap_or(style.gap),
+                        inside,
+                    )?;
+                    for (child, &node) in self.tree.children(open).zip(inside) {
+                        self.atlas
+                            .place_grid_child(node, self.tree.items[child].style.grid_item)?;
+                    }
+                    grid
+                }
                 Flow::Stack(place) => self.atlas.add_stack_container(base, place, inside)?,
                 Flow::Row | Flow::Column => self.atlas.add_container(base, inside)?,
             };
@@ -576,4 +607,38 @@ fn text_leaf(
         max_lines: (text.max_lines > 0).then_some(u32::from(text.max_lines)),
     };
     atlas.add_text_leaf_cow(leaf, boxed)
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+    use byard_core::atlas::GridItemPlacement;
+
+    #[test]
+    fn retained_grid_returns_a_child_to_auto_placement() {
+        let mut scene = Scene::default();
+        for (col, x) in [(Some(2), 110.0), (None, 0.0), (Some(2), 110.0)] {
+            scene.update((210.0, 40.0), |column| {
+                column.open_grid(
+                    &Style {
+                        width: Some(210.0),
+                        height: Some(40.0),
+                        col_gap: Some(10.0),
+                        ..Style::default()
+                    },
+                    "repeat(2, 1fr)",
+                    "auto",
+                );
+                column.open(&Style {
+                    grid_item: GridItemPlacement::from_byld(col, None, None, None),
+                    ..Style::default()
+                });
+                column.close();
+                column.close();
+            });
+            let rect = scene.tree.items[1].rect;
+            assert!((rect[0] - x).abs() < 0.01, "{rect:?}");
+            assert!((rect[2] - 100.0).abs() < 0.01, "{rect:?}");
+        }
+    }
 }

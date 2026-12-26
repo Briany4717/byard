@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 10;
+pub(super) const SCHEMA: u32 = 11;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -621,7 +621,7 @@ pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
         lower.edition()
     );
     out.push_str(
-        r"
+        r#"
 /// Key identifying a repeated row.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -643,6 +643,8 @@ pub enum Shape {
     Box,
     /// One child over the other.
     ZStack,
+    /// A two-dimensional layout.
+    Grid,
     /// A container that cuts what is in it at its edge.
     Clip,
 }
@@ -717,7 +719,7 @@ pub enum TextAlign {
 /// from the top round to the left.
 #[allow(dead_code, clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Props {
+pub struct Props<'a> {
     /// Container kind; meaningless on leaves.
     pub shape: Shape,
     /// Whether children flow horizontally.
@@ -742,6 +744,20 @@ pub struct Props {
     pub gap: f32,
     /// Space between the lines of a row that wraps, when it is not the gap.
     pub row_gap: Option<f32>,
+    /// Column tracks.
+    pub columns: &'a str,
+    /// Row tracks.
+    pub rows: &'a str,
+    /// Space between columns.
+    pub col_gap: Option<f32>,
+    /// First column of this item.
+    pub grid_col: Option<i64>,
+    /// First row of this item.
+    pub grid_row: Option<i64>,
+    /// Columns occupied.
+    pub col_span: Option<i64>,
+    /// Rows occupied.
+    pub row_span: Option<i64>,
     /// Space inside its edges.
     pub padding: [f32; 4],
     /// Space around it.
@@ -800,7 +816,7 @@ pub struct Props {
     pub indicator: bool,
 }
 #[allow(dead_code)]
-impl Props {
+impl Props<'_> {
     const DEFAULT: Self = Self {
         shape: Shape::Column,
         row: false,
@@ -814,6 +830,13 @@ impl Props {
         max_height: None,
         gap: 0.0,
         row_gap: None,
+        columns: "",
+        rows: "",
+        col_gap: None,
+        grid_col: None,
+        grid_row: None,
+        col_span: None,
+        row_span: None,
         padding: [0.0; 4],
         margin: [0.0; 4],
         align: Align::Stretch,
@@ -870,14 +893,14 @@ pub enum Node<'a> {
     /// Start of a container; its children follow until the matching close.
     Open {
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// End of the innermost open container.
     Close,
     /// A flexible gap.
     Spacer {
         /// Grow and basis.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A noninteractive label.
     Text {
@@ -886,7 +909,7 @@ pub enum Node<'a> {
         /// Loop site and key for repeated rows.
         row: Option<(usize, Key<'a>)>,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A tappable label.
     Button {
@@ -897,7 +920,7 @@ pub enum Node<'a> {
         /// Whether it takes a press.
         enabled: bool,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A single-line editable text field.
     TextField {
@@ -910,7 +933,7 @@ pub enum Node<'a> {
         /// Identifier passed to the input handler.
         control: usize,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A binary switch control.
     Toggle {
@@ -921,7 +944,7 @@ pub enum Node<'a> {
         /// Identifier passed to the input handler.
         control: usize,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A checkbox control.
     Checkbox {
@@ -936,7 +959,7 @@ pub enum Node<'a> {
         /// Identifier passed to the input handler.
         control: usize,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A numeric range slider.
     Slider {
@@ -953,7 +976,7 @@ pub enum Node<'a> {
         /// Identifier passed to the input handler.
         control: usize,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
 }
 /// Typed input delivered to a mounted control.
@@ -991,7 +1014,7 @@ pub struct Update {
     pub changed: bool,
     /// Source byte range of an overflowing assignment.
     pub overflow: Option<std::ops::Range<u32>>,
-",
+"#,
     );
     if controllers {
         out.push_str("    /// First failed call without an error arm.\n    pub unhandled: Option<std::ops::Range<u32>>,\n");
@@ -1735,6 +1758,8 @@ const WINDOW: &str = r"
                 max: [props.max_width, props.max_height],
                 gap: props.gap,
                 row_gap: props.row_gap,
+                col_gap: props.col_gap,
+                grid_item: host::GridItemPlacement::from_byld(props.grid_col, props.grid_row, props.col_span, props.row_span),
                 padding: props.padding,
                 margin: props.margin,
                 align: align(props.align),
@@ -1876,6 +1901,7 @@ const WINDOW: &str = r"
                 };
                 column.area(&area, on);
             }
+            Node::Open { props } if props.shape == Shape::Grid => column.open_grid(&style(props), props.columns, props.rows),
             Node::Open { props } => column.open(&style(props)),
             Node::Close => column.close(),
             Node::Spacer { props } => column.spacer(&style(props)),

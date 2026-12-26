@@ -1931,7 +1931,7 @@ impl<'a> Lower<'a> {
             Member::Element(el)
                 if matches!(
                     el.name.as_str(),
-                    "Row" | "Column" | "Box" | "ZStack" | "Clip"
+                    "Row" | "Column" | "Box" | "ZStack" | "Clip" | "Grid"
                 ) =>
             {
                 self.container(el, env)?;
@@ -2518,6 +2518,7 @@ impl<'a> Lower<'a> {
             "Box" => "Box",
             "Clip" => "Clip",
             "ZStack" => "ZStack",
+            "Grid" => "Grid",
             _ => "Column",
         };
         let parts = self.parts(el, env)?;

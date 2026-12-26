@@ -1,0 +1,81 @@
+//# tap: More
+//# append: 0 a
+//# tap: Turn
+//# tap: By size
+//# append: 0 r
+//# tap: First
+//# tap: Drop
+//# tap: Least
+//# tap: Half
+//# clear: 0
+//# tap: Both
+//# tap: More
+//# tap: Swap
+//# wheel: 50 200 0 40
+
+// What is worked out from a list is kept while nothing it reads changes, and is
+// another as soon as any of it does.
+type Part = { name: Str, size: Int, cost: Float }
+store Shelf {
+    parts: List<Part> = [
+        { name: "arm", size: 3, cost: 1.5 },
+        { name: "bar", size: 1, cost: 4.0 },
+        { name: "car", size: 2, cost: 0.5 },
+    ]
+}
+
+View Listed(parts: List<Part>, least: Int = 0) {
+    var bySize = false
+    let some = parts.filter(p => p.size >= least)
+    let inOrder = bySize ? some.sortBy(p => p.size) : some.sortBy(p => p.name)
+    let names = inOrder.map(p => p.name)
+    Text("{names.join(" ")} {names.len}")
+    Button("By size") => bySize = !bySize
+}
+
+View Main() {
+    inject Shelf as shelf
+    var parts: List<Part> = [
+        { name: "gear", size: 4, cost: 2.0 },
+        { name: "axle", size: 9, cost: 7.25 },
+        { name: "rod", size: 6, cost: 3.0 },
+    ]
+    var query = ""
+    var turned = false
+    var least = 0
+    var part = 1.0
+    let q = query.trim()
+    let found = parts.filter(p => p.name.contains(q))
+    let sorted = found.sortBy(p => p.name)
+    let rows = turned ? sorted.reverse() : sorted
+    // Read twice, and so not one that can be moved.
+    let dear = parts.filter(p => p.cost > 2.0)
+    let cost = dear.map(p => p.cost * part).sum()
+    let last = dear.last()
+    ScrollView #[height: 300] {
+        Column {
+            Text("{rows.map(p => "{p.name}{p.size}").join(" ")} of {parts.len}")
+            Text("{cost:.2} {last?.name ?? "none"} {dear.len}")
+            for p in rows key p.name {
+                Text(p.name)
+            }
+            Listed(parts: parts, least: least)
+            Listed(parts: shelf.parts)
+            TextField() #[bind: query, placeholder: "Find"]
+            Button("More") => {
+                parts = parts.push({ name: "cam{parts.len}", size: parts.len, cost: 9.0 })
+                shelf.parts = shelf.parts.push({ name: "pin", size: 0, cost: 1.0 })
+            }
+            Button("Turn") => turned = !turned
+            Button("First") => parts[0].name = "grip"
+            Button("Drop") => parts = parts.filter(p => p.size != 9)
+            Button("Least") => least = 5
+            Button("Half") => part = 0.5
+            Button("Both") => {
+                parts[0].cost = 100.0
+                part = cost
+            }
+            Button("Swap") => parts = shelf.parts
+        }
+    }
+}

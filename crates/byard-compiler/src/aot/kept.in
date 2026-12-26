@@ -1,0 +1,24 @@
+/// What tells one content of a state from another.
+#[allow(dead_code)]
+trait ByldMark { fn mark(&self) -> u64; }
+impl<T> ByldMark for Held<T> { fn mark(&self) -> u64 { self.changes } }
+impl ByldMark for bool { fn mark(&self) -> u64 { u64::from(*self) } }
+impl ByldMark for i64 { fn mark(&self) -> u64 { u64::from_ne_bytes(self.to_ne_bytes()) } }
+impl ByldMark for f64 { fn mark(&self) -> u64 { self.to_bits() } }
+/// What a `let` over a list is, kept until something it reads changes.
+#[allow(dead_code)]
+struct Kept<T, const N: usize>(std::cell::RefCell<Option<([u64; N], std::sync::Arc<T>)>>);
+#[allow(dead_code)]
+impl<T, const N: usize> Kept<T, N> {
+    const NEW: Self = Self(std::cell::RefCell::new(None));
+    fn get(&self, marks: [u64; N], make: impl FnOnce() -> T) -> std::sync::Arc<T> {
+        if let Some((was, value)) = &*self.0.borrow() && *was == marks {
+            return std::sync::Arc::clone(value);
+        }
+        // What it was goes first, not to hold both.
+        self.0.take();
+        let value = std::sync::Arc::new(make());
+        self.0.replace(Some((marks, std::sync::Arc::clone(&value))));
+        value
+    }
+}

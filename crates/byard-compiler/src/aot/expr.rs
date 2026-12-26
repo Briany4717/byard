@@ -462,6 +462,13 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    /// `value` worked out by `code`.
+    pub fn rewritten(&mut self, value: Value, code: String) -> Value {
+        let id = self.codes.len();
+        self.codes.push(code);
+        Value { code: id, ..value }
+    }
+
     pub fn value_opt(&mut self, kind: Kind, code: impl Into<String>) -> Value {
         let id = self.codes.len();
         self.codes.push(code.into());

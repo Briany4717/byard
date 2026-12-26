@@ -5332,6 +5332,49 @@ View Bar(u: U, used: Fn(U), unused: Fn(), dead: Fn(), absent: Fn(Str) = none) {
     }
 }
 
+#[test]
+fn a_list_only_the_next_let_reads_is_moved_and_the_last_is_kept() {
+    let source = |more: &str| {
+        format!(
+            r#"
+type Part = {{ name: Str, size: Int }}
+View Main() {{
+    var parts: List<Part> = [{{ name: "rod", size: 6 }}]
+    var turned = false
+    let found = parts.filter(p => p.size > 2)
+    let sorted = turned ? found.sortBy(p => p.name) : found.sortBy(p => p.size)
+    let rows = turned ? sorted.reverse() : sorted
+    {more}
+    Column {{
+        for p in rows {{ Text(p.name) }}
+        Button("turn") => turned = !turned
+        Button("one more") => parts = parts.push({{ name: "gear", size: 4 }})
+    }}
+}}
+"#
+        )
+    };
+    let project = Project::new("moved-lists");
+    for edition in ["2026", "2027"] {
+        let kept = |more: &str| {
+            let output = project.emit(edition, &source(more));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stderr}");
+            let module = String::from_utf8_lossy(&output.stdout);
+            let visit = module.split("pub fn visit(").nth(1).unwrap();
+            let visit = visit.split("pub fn ").next().unwrap();
+            let lists: Vec<_> = visit.lines().filter(|l| l.contains(".get([")).collect();
+            assert!(lists.iter().all(|l| l.contains(".mark()")), "{lists:?}");
+            // A copy of one `let` for another, and not of a name to sort by.
+            (lists.len(), lists.concat().matches("(&((*_l").count())
+        };
+        assert_eq!(kept(""), (1, 0));
+        // One that something else reads too is kept as well, and copied from.
+        let (lists, copies) = kept("Text(\"{sorted.len}\")");
+        assert!(lists == 2 && copies > 0, "{lists} {copies}");
+    }
+}
+
 /// The declarations beside `View Main` of a refused program, the members of
 /// `Main`, and what refuses it.
 const CALLBACK_REJECTIONS: &[(&str, &str, &str)] = &[

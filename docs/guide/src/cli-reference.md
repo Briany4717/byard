@@ -647,7 +647,8 @@ Native schema 15 accepts the following constructs.
   `weight`, `typo`, `color`, `max_lines`, `overflow`, `text_align`) are laid out
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
-  says nothing of them. Unsupported properties such as `blur` and `ripple` stop
+  says nothing of them. What a `let` makes of a list, by a `filter` or a `sortBy`,
+  is kept until a state it reads changes. Unsupported properties such as `blur` and `ripple` stop
   the build with an `error[aot]` diagnostic.
 - A declared project font selected by a theme style or a literal `font`.
   `Text` also accepts a reactive width axis through `variations: (wdth: ...)`.

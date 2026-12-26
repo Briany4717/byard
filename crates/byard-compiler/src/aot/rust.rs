@@ -1430,6 +1430,7 @@ pub struct Look {
         out.push_str("fn byld_float_eq(a: f64, b: f64) -> bool { (a - b).abs() < f64::EPSILON }\n");
     }
     super::types::emit(&lower.expressions, &mut out);
+    lower.emit_kept(&mut out);
     lower.expressions.emit_lambda_helpers(&mut out);
     out.extend(lower.expressions.statics().iter().map(String::as_str));
     if lower.expressions.uses_float_to_int() {

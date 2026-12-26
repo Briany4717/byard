@@ -14,6 +14,7 @@ mod controls;
 mod effects;
 mod expr;
 mod flow;
+mod kept;
 mod layout;
 mod leaving;
 mod light;
@@ -39,6 +40,7 @@ use crate::parser::ast::{
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
 use expr::{ElemKind, Expressions, Kind, ScalarKind, Scope, Value};
+use kept::Readers;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -107,6 +109,10 @@ struct LetCode {
     rhs_code: usize,
     rhs_copy: bool,
     narrowed: bool,
+    /// What it is worked out from, when that is only the states of the view.
+    reads: Option<kept::Reads>,
+    /// The start of what takes it from where it is kept, and whether it is a list.
+    kept: Option<(String, bool)>,
 }
 
 impl LetCode {
@@ -127,12 +133,19 @@ impl LetCode {
             out.push_str("let ");
             out.push_str(&self.local);
             out.push_str(" = ");
+            if let Some((take, _)) = &self.kept {
+                out.push_str(take);
+            }
+            // A list may be one the state has, which what is kept outlives.
+            let list = matches!(self.kept, Some((_, true))) && !self.rhs_copy;
             if self.rhs_copy {
                 let _ = write!(out, "ByldCopy::byld_copy(&({rhs}))");
+            } else if list {
+                let _ = write!(out, "std::borrow::Cow::Owned(({rhs}).into_owned())");
             } else {
                 out.push_str(rhs);
             }
-            out.push_str(";\n");
+            out.push_str(if self.kept.is_some() { ");\n" } else { ";\n" });
         }
     }
 }
@@ -303,6 +316,13 @@ struct Lower<'a> {
     touched: bool,
     navs: Vec<nav::NavContainer>,
     var_owners: HashMap<usize, (usize, usize)>,
+    /// Each `let` worked out in the one that reads it, and in how many places it is
+    /// written there.
+    once: Vec<(usize, usize)>,
+    /// Whether a state counts its changes.
+    holds: bool,
+    /// The slot of every state, and whether there is a list in it.
+    states: HashMap<String, bool>,
     stores: HashMap<&'a str, (Value, Value)>,
     /// The theme as it is read, and as it is while the view mounts.
     theme: Option<(Value, Value)>,
@@ -454,6 +474,9 @@ fn lower_with_scopes<'a>(
         touched: false,
         navs: Vec::new(),
         var_owners: HashMap::new(),
+        once: Vec::new(),
+        holds: false,
+        states: HashMap::new(),
         stores: HashMap::new(),
         theme: None,
         slot_envs: Vec::new(),
@@ -726,12 +749,12 @@ impl<'a> Lower<'a> {
             if owner == 0 {
                 let _ = writeln!(
                     out,
-                    "if let Some(_p) = self.navs.shared.get_mut(&({ns_id}usize, 0usize)).and_then(|s| s.reflected.take()) {{ self.vars.f{slot_idx} = Str::Owned(_p); self.navs.again = true; }}"
+                    "if let Some(_p) = self.navs.shared.get_mut(&({ns_id}usize, 0usize)).and_then(|s| s.reflected.take()) {{ *self.vars.f{slot_idx} = Str::Owned(_p); self.navs.again = true; }}"
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    "if let Some(_p) = _rns.shared.get_mut(&({ns_id}usize, _tok_{owner})).and_then(|s| s.reflected.take()) {{ _s{owner}.vars.v{slot_idx} = Str::Owned(_p); _rns.again = true; }}"
+                    "if let Some(_p) = _rns.shared.get_mut(&({ns_id}usize, _tok_{owner})).and_then(|s| s.reflected.take()) {{ *_s{owner}.vars.v{slot_idx} = Str::Owned(_p); _rns.again = true; }}"
                 );
             }
         }
@@ -1587,12 +1610,13 @@ impl<'a> Lower<'a> {
                 }
                 Member::Let { name, init, ty, .. } => {
                     env.styles.remove(name);
+                    let readers = self.readers(view, name.as_str());
                     self.bind_let(
                         name,
                         init,
                         ty.as_ref(),
                         &mut env,
-                        false,
+                        readers,
                         self.passive_depth == 0,
                     )?;
                 }
@@ -1743,14 +1767,14 @@ impl<'a> Lower<'a> {
             self.expressions
                 .context_literal(decl_index, written, &env.values, span)?;
         let value = self.expressions.value(Kind::Record(rec), literal);
-        let (let_id, live) = self.hold_let(value, false);
+        let (let_id, live) = self.hold_let(value, Readers::Any);
         let mut init = live;
         if self.passive_depth == 0 {
             let (rec, literal) =
                 self.expressions
                     .context_literal(decl_index, written, &env.init_values, span)?;
             let value = self.expressions.value(Kind::Record(rec), literal);
-            init = self.hold_init(let_id, value, false, env);
+            init = self.hold_init(let_id, value, Readers::Any, env);
         }
         Ok((live, init))
     }
@@ -1776,10 +1800,11 @@ impl<'a> Lower<'a> {
             let local = format!("_if_{id}");
             let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {init_literal};");
             let rust_ty = self.expressions.rust_type(Kind::Record(rec_id));
+            let record = self.expressions.value(Kind::Record(rec_id), "");
+            let slot = format!("_rvars.f{id}");
+            let (place, rust_ty, local) = self.keep_state(&slot, record, (rust_ty, local));
             self.model.fields.push((field_name, rust_ty, local));
-            let live = self
-                .expressions
-                .place(Kind::Record(rec_id), format!("_rvars.f{id}"));
+            let live = self.expressions.place(Kind::Record(rec_id), place);
             let init = self
                 .expressions
                 .place(Kind::Record(rec_id), format!("_if_{id}"));
@@ -1806,7 +1831,7 @@ impl<'a> Lower<'a> {
         init: &'a Expr,
         ty: Option<&Type>,
         env: &mut Bindings<'a>,
-        narrowed: bool,
+        readers: Readers,
         in_dynamic_scope: bool,
     ) -> Result<(), Failure> {
         let expected = ty
@@ -1818,7 +1843,11 @@ impl<'a> Lower<'a> {
         if value.kind == Kind::None {
             return Err((init.span(), "none binding requires an optional type"));
         }
-        let (let_id, live_val) = self.hold_let(value, narrowed);
+        let (let_id, live_val) = self.hold_let(value, readers);
+        let readers = match readers {
+            Readers::Once(_) if live_val.place => Readers::Any,
+            readers => readers,
+        };
         if expected.is_none_or(|ty| ty.kind == Kind::Int) {
             self.expressions.keep_bounds(init, &env.values, &[live_val]);
         }
@@ -1830,7 +1859,7 @@ impl<'a> Lower<'a> {
                 .expressions
                 .compile_in(init, &env.init_values, expected)?;
             let init_val = self.expressions.coerce(init_val, expected);
-            let init_place = self.hold_init(let_id, init_val, narrowed, env);
+            let init_place = self.hold_init(let_id, init_val, readers, env);
             if expected.is_none_or(|ty| ty.kind == Kind::Int) {
                 self.expressions
                     .keep_bounds(init, &env.init_values, &[init_place]);
@@ -1846,20 +1875,55 @@ impl<'a> Lower<'a> {
     }
 
     /// Gives `value` a local of its own in the current scope, one that ends the
-    /// walk when `narrowed` finds nothing in it.
-    fn hold_let(&mut self, value: Value, narrowed: bool) -> (usize, Value) {
+    /// walk when a branch is only there while it holds something, and that is only
+    /// written in the `let` that reads it when it is a list for that one alone.
+    fn hold_let(&mut self, value: Value, readers: Readers) -> (usize, Value) {
+        let value = self.take_in(value);
+        let narrowed = readers == Readers::Narrowed;
         let let_id = self.lets.len();
         let local = format!("_l{let_id}");
         let rhs_copy = value.place && self.expressions.needs_copy(value.kind);
         if rhs_copy {
             self.expressions.mark_traits();
         }
+        let reads = self.reads_of(self.expressions.code(value));
+        let list = matches!(value.kind, Kind::List(_)) && !value.optional;
+        if let Readers::Once(places) = readers
+            && list
+            && !value.place
+            && reads.as_ref().is_some_and(|reads| reads.list)
+        {
+            self.once.push((let_id, places));
+            let live = self.expressions.value(value.kind, &*local);
+            self.lets.push(LetCode {
+                scope: self.cur_scope,
+                local,
+                rhs_code: value.code,
+                rhs_copy: false,
+                narrowed: false,
+                reads,
+                kept: None,
+            });
+            return (let_id, live);
+        }
+        let kept = if narrowed {
+            None
+        } else {
+            self.keep_let(value, reads.as_ref())
+        };
+        let place = if kept.is_some() {
+            format!("(*{local})")
+        } else {
+            String::from(&*local)
+        };
         let entry = LetCode {
             scope: self.cur_scope,
             local,
             rhs_code: value.code,
             rhs_copy,
             narrowed,
+            reads,
+            kept: kept.map(|take| (take, list)),
         };
         entry.write_stmt(
             &mut self.scopes[self.cur_scope].visit_body,
@@ -1867,10 +1931,9 @@ impl<'a> Lower<'a> {
             "unreachable!()",
         );
         let live_val = if value.optional && !narrowed {
-            self.expressions
-                .place_opt(value.kind, format!("_l{let_id}"))
+            self.expressions.place_opt(value.kind, place)
         } else {
-            self.expressions.place(value.kind, format!("_l{let_id}"))
+            self.expressions.place(value.kind, place)
         };
         self.lets.push(entry);
         (let_id, live_val)
@@ -1882,10 +1945,12 @@ impl<'a> Lower<'a> {
         &mut self,
         let_id: usize,
         value: Value,
-        narrowed: bool,
+        readers: Readers,
         env: &mut Bindings<'a>,
     ) -> Value {
+        let narrowed = readers == Readers::Narrowed;
         let local = format!("_il{let_id}");
+        let value = self.take_in_init(value);
         let owned = self.expressions.owned(value);
         let init = &mut self.scopes[self.cur_scope].init_stmts;
         if narrowed {
@@ -1895,6 +1960,9 @@ impl<'a> Lower<'a> {
             );
         } else {
             let _ = writeln!(init, "let {local} = {owned};");
+        }
+        if let Readers::Once(_) = readers {
+            return self.expressions.value(value.kind, local);
         }
         env.lets.push(let_id);
         self.scopes[self.cur_scope].own_lets.push(let_id);
@@ -1935,11 +2003,6 @@ impl<'a> Lower<'a> {
         };
         let cur = self.cur_scope;
         let rust_ty = self.expressions.rust_value_type(value.kind, value.optional);
-        let list_ty = if cur == 0 && matches!(value.kind, Kind::List(_)) && !value.optional {
-            Some(self.expressions.rust_type(value.kind))
-        } else {
-            None
-        };
         let owned = self.expressions.owned(value);
         let (live_place, init_local, owner_slot) = if cur == 0 {
             if value.kind == Kind::Int && !value.optional {
@@ -1947,22 +2010,19 @@ impl<'a> Lower<'a> {
                 let local = format!("_iv_{slot}");
                 let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
                 self.model.integers.push(local);
-                (format!("_rstate[{slot}]"), format!("_iv_{slot}"), None)
-            } else if let Some(ty) = list_ty {
-                let id = self.model.fields.len();
-                let field_name = format!("f{id}");
-                let local = format!("_if_{id}");
-                let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
-                self.model.fields.push((field_name, ty, local));
-                (format!("_rvars.f{id}"), format!("_if_{id}"), None)
+                let place = format!("_rstate[{slot}]");
+                self.states.insert(String::from(&*place), false);
+                (place, format!("_iv_{slot}"), None)
             } else {
                 let id = self.model.fields.len();
                 let field_name = format!("f{id}");
                 let local = format!("_if_{id}");
                 let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
+                let slot = format!("_rvars.f{id}");
+                let (place, rust_ty, local) = self.keep_state(&slot, value, (rust_ty, local));
                 self.model.fields.push((field_name, rust_ty, local));
                 (
-                    format!("_rvars.f{id}"),
+                    place,
                     format!("_if_{id}"),
                     (value.kind == Kind::Str && !value.optional).then_some(id),
                 )
@@ -1972,13 +2032,15 @@ impl<'a> Lower<'a> {
             let field = format!("v{slot}");
             let local = format!("_iv_{cur}_{slot}");
             let _ = writeln!(self.scopes[cur].init_stmts, "let {local} = {owned};");
+            let at = format!("_v{cur}.v{slot}");
+            let (place, rust_ty, local) = self.keep_state(&at, value, (rust_ty, local));
             self.scopes[cur].vars.push(VarSlot {
                 field,
                 rust_ty,
                 local,
             });
             (
-                format!("_v{cur}.v{slot}"),
+                place,
                 format!("_iv_{cur}_{slot}"),
                 (value.kind == Kind::Str && !value.optional).then_some(slot),
             )
@@ -2368,8 +2430,12 @@ impl<'a> Lower<'a> {
                 self.member(child, local)?;
                 continue;
             };
-            let narrowed = guard.is_some_and(|cond| narrowed_by(cond, *span, init));
-            self.bind_let(name, init, ty.as_ref(), local, narrowed, in_dynamic_scope)?;
+            let readers = if guard.is_some_and(|cond| narrowed_by(cond, *span, init)) {
+                Readers::Narrowed
+            } else {
+                Readers::Any
+            };
+            self.bind_let(name, init, ty.as_ref(), local, readers, in_dynamic_scope)?;
         }
         Ok(())
     }

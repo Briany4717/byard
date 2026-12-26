@@ -138,7 +138,7 @@ macro_rules! mounted {
                             p.width, p.height, p.bg
                         ));
                     }
-                    Node::Checkbox { checked, indeterminate, enabled, control, props: p } => {
+                    Node::Checkbox { checked, indeterminate, enabled, control, props: p, .. } => {
                         screen.control("toggle", control, "", format_args!(
                             "Checkbox on={checked} mixed={indeterminate} enabled={enabled} w={:?} h={:?} bg={:?} color={:?}",
                             p.width, p.height, p.bg, p.color

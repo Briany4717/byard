@@ -12,6 +12,8 @@ use std::fmt::Write as _;
 
 #[derive(Clone, Copy)]
 pub(super) enum ControlKind {
+    // Reserve a unique accessibility id without generating an input arm.
+    Display,
     TextField,
     Toggle,
     Slider,
@@ -407,15 +409,35 @@ impl<'a> Lower<'a> {
             }
         }
 
+        let enabled_expr = disabled
+            .as_deref()
+            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
+        let props = self.finish_props(&style_fields);
+        let id = self.model.controls.len();
+        let control_expr = self.control_id_expr(id);
         let Some(bind_attr) = bind_attr else {
-            return Err((
-                el.span,
-                if checkbox {
-                    "Checkbox requires a bind or value attribute"
-                } else {
-                    "Toggle requires a bind or value attribute"
-                },
-            ));
+            if !checkbox {
+                return Err((el.span, "Toggle requires a bind or value attribute"));
+            }
+            if let Some(attr) = el.attrs.iter().find(|a| a.name.as_str() == "change") {
+                return Err((
+                    attr.span,
+                    "Checkbox change requires a bind or value attribute",
+                ));
+            }
+            let ind = indeterminate.as_deref().unwrap_or("false");
+            let _ = writeln!(
+                self.scopes[self.cur_scope].visit_body,
+                "send(Node::Checkbox {{ checked: false, interactive: false, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
+            );
+            self.model.controls.push(ControlCode {
+                kind: ControlKind::Display,
+                dynamic: self.cur_scope != 0,
+                code: String::new(),
+                submit: String::new(),
+            });
+            self.site += 1;
+            return Ok(());
         };
         let (place, kind, controlled) = self.control_value(el, bind_attr, env)?;
         let handlers = self.change_handlers(el, env, kind)?;
@@ -430,19 +452,13 @@ impl<'a> Lower<'a> {
             ));
         }
 
-        let enabled_expr = disabled
-            .as_deref()
-            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.finish_props(&style_fields);
-        let id = self.model.controls.len();
-        let control_expr = self.control_id_expr(id);
         let target = place_code(&place, &self.expressions);
 
         if checkbox {
             let ind = indeterminate.as_deref().unwrap_or("false");
             let _ = writeln!(
                 self.scopes[self.cur_scope].visit_body,
-                "send(Node::Checkbox {{ checked: {target}, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
+                "send(Node::Checkbox {{ checked: {target}, interactive: true, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
             );
         } else {
             let _ = writeln!(

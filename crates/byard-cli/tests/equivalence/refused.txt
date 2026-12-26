@@ -10,9 +10,6 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
-Checkbox requires a bind or value attribute: `Checkbox`
-    docs/guide/src/controls.md#checkbox
-
 `Chart` has no descriptor: run `byard controllers`: `inject`
     examples/sky
 

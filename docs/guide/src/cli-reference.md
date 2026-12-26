@@ -554,7 +554,9 @@ Native schema 9 accepts the following constructs.
   optional payload name bound to the current `Str` value); multiline attributes
   (`lines`, `min_lines`, `max_lines`) are rejected. `Toggle` takes a `Bool`
   bind, `disabled`, `width`, `height` and `bg`. `Checkbox` adds `indeterminate`
-  and `color`. `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
+  and `color`. Without `bind` or `value`, a checkbox displays its state without
+  accepting focus or input. Omit `change` on these display-only checkboxes.
+  `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
   `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
   to `step` (or 3 decimal places without one), matching the interpreter.
   `Toggle`, `Checkbox` and `Slider` accept `change(v)`. From edition 2027

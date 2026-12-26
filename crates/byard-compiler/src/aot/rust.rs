@@ -784,6 +784,8 @@ pub enum Node<'a> {
     Checkbox {
         /// Whether the box is checked.
         checked: bool,
+        /// Whether the box has a binding or a controlled value.
+        interactive: bool,
         /// Whether the box shows a mixed state.
         indeterminate: bool,
         /// Whether the box accepts input.
@@ -879,7 +881,11 @@ pub type Str = std::borrow::Cow<'static, str>;
     if !model.actions.is_empty() {
         let _ = writeln!(out, "const ACTION_COUNT: usize = {};", model.actions.len());
     }
-    if !model.controls.is_empty() {
+    if model
+        .controls
+        .iter()
+        .any(|c| c.dynamic || !matches!(c.kind, ControlKind::Display))
+    {
         let _ = writeln!(
             out,
             "const CONTROL_COUNT: usize = {};",
@@ -1367,7 +1373,11 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     fn apply_input(&mut self, event: Input<'_>, _exact: bool) -> Option<Update> {
 ",
     );
-    if model.controls.is_empty() {
+    if model
+        .controls
+        .iter()
+        .all(|c| matches!(c.kind, ControlKind::Display))
+    {
         out.push_str("let _ = (self, event); None\n");
     } else {
         if model.uses_clock {
@@ -1486,8 +1496,12 @@ const WINDOW: &str = r"
             Node::Toggle { checked, enabled, control, props } => {
                 column.toggle(checked, enabled, control, &style(props));
             }
-            Node::Checkbox { checked, indeterminate, enabled, control, props } => {
-                column.checkbox(checked, indeterminate, enabled, control, &style(props));
+            Node::Checkbox { checked, interactive, indeterminate, enabled, control, props } => {
+                if interactive {
+                    column.checkbox(checked, indeterminate, enabled, control, &style(props));
+                } else {
+                    column.checkbox_sample(indeterminate, enabled, control, &style(props));
+                }
             }
             Node::Slider { value, min, max, step, enabled, control, props } => {
                 column.slider(value, min, max, step, enabled, control, &style(props));

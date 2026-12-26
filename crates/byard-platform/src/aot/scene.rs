@@ -129,7 +129,7 @@ pub(super) enum Kind {
     },
     Checkbox {
         control: usize,
-        checked: bool,
+        checked: Option<bool>,
         indeterminate: bool,
         enabled: bool,
     },
@@ -251,7 +251,28 @@ impl Column<'_> {
             style,
             Kind::Checkbox {
                 control,
-                checked,
+                checked: Some(checked),
+                indeterminate,
+                enabled,
+            },
+            String::new(),
+            String::new(),
+        );
+    }
+
+    /// Draw a checkbox without binding, focus or input actions.
+    pub fn checkbox_sample(
+        &mut self,
+        indeterminate: bool,
+        enabled: bool,
+        control: usize,
+        style: &Style,
+    ) {
+        self.push(
+            style,
+            Kind::Checkbox {
+                control,
+                checked: None,
                 indeterminate,
                 enabled,
             },

@@ -254,7 +254,8 @@ impl Interpreter {
             let control = RecordedControl {
                 name,
                 elem,
-                enabled,
+                // A sample checkbox has normal paint but no tap handler.
+                enabled: enabled && (name != "Checkbox" || bound.is_some()),
                 range,
             };
             log.push(line, Some(control));

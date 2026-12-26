@@ -869,7 +869,7 @@ impl Painter<'_> {
         &mut self,
         item: &scene::Item,
         control: usize,
-        checked: bool,
+        checked: Option<bool>,
         indeterminate: bool,
         enabled: bool,
         [x, top, width, height]: [f32; 4],
@@ -878,30 +878,37 @@ impl Painter<'_> {
         self.row = self.row.saturating_add(1);
         self.rows.push(Row { top, height });
         let y = top - self.scroll;
-        self.items.push(FocusItem {
-            top,
-            left: x,
-            width,
-            height,
-            row,
-            enabled,
-            kind: FocusKind::Checkbox { control },
-        });
-        let focused = enabled && self.focus == Some(FocusTarget::Control(control));
+        let interactive = checked.is_some();
+        let checked = checked.unwrap_or(false);
+        if interactive {
+            self.items.push(FocusItem {
+                top,
+                left: x,
+                width,
+                height,
+                row,
+                enabled,
+                kind: FocusKind::Checkbox { control },
+            });
+        }
+        let focused = interactive && enabled && self.focus == Some(FocusTarget::Control(control));
         if let Some(id) = control_access_id(control) {
             let mut flags = AccessFlags::empty();
-            let mut actions = AccessActions::SCROLL_INTO_VIEW;
+            let mut actions = AccessActions::empty();
+            if interactive {
+                actions.insert(AccessActions::SCROLL_INTO_VIEW);
+            }
             if checked {
                 flags.insert(AccessFlags::CHECKED);
             }
             if indeterminate {
                 flags.insert(AccessFlags::MIXED);
             }
-            if enabled {
+            if interactive && enabled {
                 flags.insert(AccessFlags::FOCUSABLE);
                 actions.insert(AccessActions::PRESS);
                 actions.insert(AccessActions::FOCUS);
-            } else {
+            } else if !enabled {
                 flags.insert(AccessFlags::DISABLED);
             }
             self.push_access(
@@ -2410,6 +2417,15 @@ mod tests {
                 &Style::default(),
             );
             column.toggle(self.switch_on, true, 1, &Style::default());
+            column.checkbox_sample(
+                true,
+                true,
+                4,
+                &Style {
+                    bg: Some([0.25, 0.5, 0.75, 1.0]),
+                    ..Style::default()
+                },
+            );
             column.checkbox(self.checked, false, true, 2, &Style::default());
             column.slider(
                 self.slider,
@@ -2587,6 +2603,16 @@ mod tests {
         let Some(check) = tree.node(AccessId(CONTROL_ID_BASE | 2)) else {
             panic!("checkbox node");
         };
+        let sample = tree.node(AccessId(CONTROL_ID_BASE | 4)).unwrap();
+        assert!(sample.flags.contains(AccessFlags::MIXED));
+        assert!(!sample.flags.contains(AccessFlags::FOCUSABLE));
+        assert!(!sample.flags.contains(AccessFlags::DISABLED));
+        assert!(sample.actions.is_empty());
+        assert!(
+            frame.instances().iter().any(
+                |item| item.color.map(f32::to_bits) == [0.25, 0.5, 0.75, 1.0].map(f32::to_bits)
+            )
+        );
         assert_eq!(check.role, AccessRole::CheckBox);
         assert!(!check.flags.contains(AccessFlags::CHECKED));
 

@@ -13,6 +13,9 @@
 NavHost `active` must be a Str expression: `tabs`
     crates/byard-cli/examples/navigation
 
+TextField requires a bind or value attribute: `TextField`
+    docs/guide/src/styling.md#states
+
 `Chart` has no descriptor: run `byard controllers`: `inject`
     examples/sky
 
@@ -29,6 +32,9 @@ a lambda is only supported in a list method
     examples/aura_weather (2027)
 
 animations that repeat, wait or say where they start are not supported in native views: `anim`
+    crates/byard-cli/examples/colour
+    crates/byard-cli/examples/motion
+    crates/byard-cli/examples/performance
     docs/guide/src/motion.md#lists-that-arrive-in-turn
     docs/guide/src/motion.md#looping
     docs/guide/src/motion.md#looping-2
@@ -39,7 +45,11 @@ controller call does not match its descriptor: `processes`
     docs/guide/src/desktop.md#processes (2027)
 
 expected a control without content arguments, children, action or anchor: `TextField`
+    crates/byard-cli/examples/components
     docs/guide/src/layout.md#anchored-to-an-element
+
+expected a layout container without content or anchor: `Box`
+    crates/byard-cli/examples/overlays
 
 expected a layout container without content or anchor: `Column`
     crates/byard-cli/examples/modal_dialog
@@ -60,6 +70,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     examples/sparkline_view
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Image`
+    crates/byard-cli/examples/theme
     docs/guide/src/accessibility.md#hiding-decoration
     docs/guide/src/layout.md#images-and-icons
 
@@ -78,11 +89,15 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/rust-native-views.md#commands
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `RadioButton`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/controls
     docs/guide/src/accessibility.md#names
     docs/guide/src/controls.md#controls
     docs/guide/src/controls.md#radiobutton
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ScrollView`
+    crates/byard-cli/examples/scrolling
+    crates/byard-cli/examples/surfaces
     docs/guide/src/layout.md#scrollview
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `VectorIcon`
@@ -105,8 +120,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
     docs/guide/src/events-and-actions.md#memory-pressure
-    docs/guide/src/layout.md#knowing-your-own-size
-    examples/inventory (2027)
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `path`
     docs/guide/src/drawing.md#clip-masks
@@ -116,9 +129,11 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/events-and-actions.md#shortcuts-2
     docs/guide/src/events-and-actions.md#shortcuts-3
 
-expected a numeric property: `wide`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/my_example
+expected a numeric property: `percent`
+    crates/byard-cli/examples/drawing
+
+expected a numeric property: `weight`
+    crates/byard-cli/examples/text
 
 expected a role that native views have: `a11y_role`
     docs/guide/src/accessibility.md#grids-and-spin-buttons
@@ -137,6 +152,9 @@ expected a writable state slot of the same type: `query`
 expected a writable state slot of the same type: `t`
     docs/guide/src/theming.md#colours-chosen-while-the-app-runs
 
+expected a writable state slot of the same type: `tab`
+    examples/inventory (2027)
+
 expected a writable state slot of the same type: `value`
     docs/guide/src/learn/building.md#exercise-2-one-stepper-of-its-own
 
@@ -146,11 +164,17 @@ expected an assignment or a supported native action: `for`
 expected fixed path commands: `path`
     docs/guide/src/drawing.md#a-curve-from-data
 
+expected one of the words of this property: `alignment`
+    crates/byard-cli/examples/layout
+
 from edition 2027 text is counted by what a reader sees as one character, which native views do not do
     docs/guide/src/language-reference.md#text-3 (2027)
 
 from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `asked`
     docs/guide/src/data-and-io.md#late-answers (2027)
+
+from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `email`
+    docs/guide/src/controls.md#disabled-focused-invalid (2027)
 
 from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `name`
     docs/guide/src/learn/principles.md#the-screen-follows-the-state
@@ -166,6 +190,9 @@ missing component argument: `label`
 
 multiline TextField is not supported in native views: `lines`
     docs/guide/src/controls.md#more-than-one-line
+
+multiline TextField is not supported in native views: `min_lines`
+    crates/byard-cli/examples/forms
 
 native controller calls require edition 2027: `apps`
     crates/byard-cli/examples/launcher (2026)
@@ -183,6 +210,9 @@ native controller calls require edition 2027: `commands`
 
 native controller calls require edition 2027: `files`
     docs/guide/src/desktop.md#files (2026)
+
+native controller calls require edition 2027: `greeter`
+    examples/controller_demo (2026)
 
 native controller calls require edition 2027: `history`
     examples/aot_counter (2026)
@@ -217,6 +247,7 @@ native controller calls require edition 2027: `sockets`
     docs/guide/src/desktop.md#sockets (2026)
 
 native controller calls require edition 2027: `store`
+    crates/byard-cli/examples/data (2026)
     examples/aura_weather (2026)
     examples/inventory (2026)
 
@@ -247,9 +278,6 @@ persisted stores are not supported in native views: `inject`
     docs/guide/src/language-reference.md#stores-2
     examples/web_shell
 
-style state blocks are not supported on this element in native views: `on`
-    docs/guide/src/styling.md#states
-
 this state of an element is not supported in native views: `on`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
     docs/guide/src/learn/byld.md#step-4-motion
@@ -268,8 +296,14 @@ unsupported native canvas shape: `text`
     docs/guide/src/drawing.md#drawing
     docs/guide/src/drawing.md#the-shapes
 
+unsupported native controller type `Any` in `Greeter.greet`: `greeter`
+    examples/controller_demo (2027)
+
 unsupported native controller type `Any` in `Json.parse`: `json`
     docs/guide/src/data-and-io.md#json (2027)
+
+unsupported native controller type `Any` in `Store.get`: `store`
+    crates/byard-cli/examples/data (2027)
 
 unsupported native controller type `AudioDevice?` in `Audio.output`: `audio`
     docs/guide/src/desktop.md#audio
@@ -312,14 +346,8 @@ unsupported native controller type `Str?` in `Sockets.lines`: `sockets`
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop
 
-unsupported native event: `key_down`
-    docs/guide/src/accessibility.md#grids-and-spin-buttons-3
-
 unsupported native event: `pinch`
     docs/guide/src/events-and-actions.md#the-events
-
-unsupported native event: `pointer_down`
-    docs/guide/src/events-and-actions.md#where-the-pointer-is-and-dragging
 
 unsupported native expression
     docs/guide/src/styling.md#shadows-2
@@ -336,23 +364,6 @@ unsupported native expression: `brand`
 unsupported native expression: `moment`
     docs/guide/src/expressions.md#numbers-2
 
-unsupported native expression: `on`
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/colour
-    crates/byard-cli/examples/components
-    crates/byard-cli/examples/controls
-    crates/byard-cli/examples/data
-    crates/byard-cli/examples/drawing
-    crates/byard-cli/examples/forms
-    crates/byard-cli/examples/layout
-    crates/byard-cli/examples/motion
-    crates/byard-cli/examples/overlays
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/surfaces
-    crates/byard-cli/examples/text
-    crates/byard-cli/examples/theme
-
 unsupported native expression: `sub`
     docs/guide/src/language-reference.md#shared-functions-2
 
@@ -362,9 +373,6 @@ unsupported native expression: `time`
 unsupported native method
     docs/guide/src/expressions.md#text-methods
     docs/guide/src/language-reference.md#text-3 (2026)
-
-unsupported native property: `a11y_label`
-    examples/controller_demo
 
 unsupported native property: `blur`
     docs/guide/src/styling.md#frosted-glass-and-ripple
@@ -378,12 +386,12 @@ unsupported native property: `cursor`
 unsupported native property: `drag_out`
     docs/guide/src/events-and-actions.md#drag-and-drop-2
 
+unsupported native property: `focused`
+    docs/guide/src/accessibility.md#grids-and-spin-buttons-3
+
 unsupported native property: `fuse`
     docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
     docs/guide/src/styling.md#joined-backgrounds
-
-unsupported native property: `invalid`
-    docs/guide/src/controls.md#disabled-focused-invalid
 
 unsupported native property: `morph`
     crates/byard-cli/examples/shape_morph

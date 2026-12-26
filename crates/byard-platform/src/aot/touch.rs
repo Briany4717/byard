@@ -9,7 +9,7 @@ use byard_core::edit::{FieldFont, Outcome};
 use byard_core::frame::Transform;
 use byard_core::{InputEvent, PointerId};
 
-use super::area::{Event, Target, Touch};
+use super::area::{Details, Event, Target, Touch};
 use super::paint::measure;
 use super::{Input, Runtime, View};
 
@@ -151,9 +151,8 @@ impl<V: View> Runtime<V> {
 
     fn answers(&self, item: &Item, what: Event) -> bool {
         match item.kind {
-            Use::Actions => self.action(item, what).is_some(),
-            Use::Toggle => what == Event::Tap,
-            Use::TextField { .. } | Use::Slider { .. } => false,
+            Use::Toggle if what == Event::Tap => true,
+            _ => self.action(item, what).is_some(),
         }
     }
 
@@ -211,10 +210,28 @@ impl<V: View> Runtime<V> {
         Some(item.within.start)
     }
 
-    pub(super) fn run(&mut self, action: usize) {
-        Self::report_overflow(self.view.activate(action));
+    pub(super) fn run(&mut self, action: usize, with: &Details<'_>) {
+        Self::report_overflow(self.view.activate(action, with));
         self.dirty = true;
         self.refresh_rows();
+    }
+
+    /// What an event of the pointer hands to `item`: where it is there, and how
+    /// far it went from where the press began.
+    fn details(&self, item: &Item) -> Details<'static> {
+        let at = self.pointer.unwrap_or_default();
+        let from = self.press.as_ref().map_or(at, |press| press.pos);
+        let ([left, top, width, height], (x, y)) = (item.rect, item.local(at));
+        let (sx, sy) = item.local(from);
+        Details {
+            x: f64::from(x - left),
+            y: f64::from(y - top),
+            width: f64::from(width),
+            height: f64::from(height),
+            dx: f64::from(x - sx),
+            dy: f64::from(y - sy),
+            key: "",
+        }
     }
 
     /// Does what `what` does to the item at `index`, if it takes input.
@@ -228,9 +245,17 @@ impl<V: View> Runtime<V> {
             }
             _ => {
                 if let Some(action) = self.action(item, what) {
-                    self.run(action);
+                    let with = self.details(item);
+                    self.run(action, &with);
                 }
             }
+        }
+    }
+
+    /// Does what `what` does to `target`, while it is there.
+    fn happen_to(&mut self, target: Option<Target>, what: Event) {
+        if let Some(index) = target.and_then(|target| self.find(target)) {
+            self.happen(index, what);
         }
     }
 
@@ -242,7 +267,8 @@ impl<V: View> Runtime<V> {
         let Some(index) = self.topmost(at, |item| self.answers(item, what)) else {
             return;
         };
-        if what != Event::LongPress
+        if what.is_press()
+            && what != Event::LongPress
             && self
                 .press_owner(at)
                 .is_some_and(|owner| self.items[owner].target != self.items[index].target)
@@ -252,8 +278,6 @@ impl<V: View> Runtime<V> {
         self.happen(index, what);
     }
 
-    /// Tells the view which elements the pointer and the keyboard are on, and
-    /// draws it again if that shows.
     /// Which elements the pointer and the keyboard are on.
     pub(super) fn touch_now(&self) -> Touch {
         Touch {
@@ -261,9 +285,12 @@ impl<V: View> Runtime<V> {
             pressed: self.press.as_ref().and_then(|press| press.on).or(self.held),
             focused: self.focus,
             focus_visible: self.focus_visible,
+            dragging: self.press.as_ref().is_some_and(|press| press.far),
         }
     }
 
+    /// Tells the view which elements those are, and draws it again if that
+    /// shows.
     pub(super) fn touched(&mut self) {
         let touch = self.touch_now();
         if std::mem::replace(&mut self.touch, touch) == touch {
@@ -274,6 +301,41 @@ impl<V: View> Runtime<V> {
             self.dirty = true;
             self.refresh_rows();
         }
+    }
+
+    /// What `leave` and `enter` run when the pointer or the keyboard goes from
+    /// `old` to `new`. An element is entered when it comes to it or to anything
+    /// in it, and left when it leaves all of that: the innermost is left first,
+    /// and entered last.
+    fn crossed(
+        &self,
+        [leave, enter]: [Event; 2],
+        old: Option<Target>,
+        new: Option<Target>,
+    ) -> Vec<(usize, Details<'static>)> {
+        let (from, to) = (self.place_of(old), self.place_of(new));
+        let over = |what: Event, now: Option<usize>, before: Option<usize>| {
+            let holds =
+                |item: &Item, at: Option<usize>| at.is_some_and(|at| item.within.contains(&at));
+            let mut out: Vec<(usize, usize, Details<'static>)> = self
+                .items
+                .iter()
+                .filter(|item| item.enabled && holds(item, now) && !holds(item, before))
+                .filter_map(|item| {
+                    let action = self.action(item, what)?;
+                    Some((item.within.len(), action, self.details(item)))
+                })
+                .collect();
+            out.sort_by_key(|&(size, ..)| size);
+            out
+        };
+        let mut out = over(leave, from, to);
+        let mut entered = over(enter, to, from);
+        entered.reverse();
+        out.append(&mut entered);
+        out.into_iter()
+            .map(|(_, action, with)| (action, with))
+            .collect()
     }
 
     /// Gives the keyboard to `new`. `visible` says it shows that it has it: a
@@ -291,11 +353,15 @@ impl<V: View> Runtime<V> {
         };
         let blur = edge(self, self.focus, Event::Blur);
         let focus = edge(self, new, Event::Focus);
+        let crossed = self.crossed([Event::FocusOut, Event::FocusIn], self.focus, new);
         self.focus = new;
         self.focus_visible = visible;
         self.dirty = true;
         for action in [blur, focus].into_iter().flatten() {
-            self.run(action);
+            self.run(action, &Details::default());
+        }
+        for (action, with) in crossed {
+            self.run(action, &with);
         }
         self.drop_unfocused_preedit();
         self.touched();
@@ -345,6 +411,7 @@ impl<V: View> Runtime<V> {
             far: false,
             long: false,
         });
+        self.happen_at(event.pos, Event::Down);
         let owner = self.press_owner(event.pos);
         if let Some(at) = owner.filter(|&at| self.items[at].enabled)
             && let Target::Control(control) = self.items[at].target
@@ -407,8 +474,17 @@ impl<V: View> Runtime<V> {
     pub(super) fn pointer_move(&mut self, event: &InputEvent) {
         if let Some(press) = &mut self.press {
             let (dx, dy) = (event.pos.0 - press.pos.0, event.pos.1 - press.pos.1);
+            let begins = !press.far && press.on.is_some() && dx.hypot(dy) > TAP_SLOP;
             press.far |= dx.hypot(dy) > TAP_SLOP;
+            let dragged = press.on.filter(|_| press.far);
+            self.happen_at(event.pos, Event::Move);
+            if begins {
+                self.happen_to(dragged, Event::DragStart);
+            }
+            self.happen_to(dragged, Event::Drag);
+            self.touched();
         } else {
+            self.happen_at(event.pos, Event::Move);
             self.hover(event.pos);
         }
         if let Some((pointer, control)) = self.dragging_slider {
@@ -422,33 +498,15 @@ impl<V: View> Runtime<V> {
         }
     }
 
-    /// Moves the pointer to `at`. An element is entered when the pointer comes
-    /// to it or to anything in it, and left when it leaves all of that: the
-    /// innermost is left first, and entered last.
+    /// Moves the pointer to `at`.
     fn hover(&mut self, at: (f32, f32)) {
         let new = self.hit(at).map(|at| self.items[at].target);
         let old = std::mem::replace(&mut self.hovered, new);
         if old == new {
             return;
         }
-        let (from, to) = (self.place_of(old), self.place_of(new));
-        let crossed = |what: Event, now: Option<usize>, before: Option<usize>| {
-            let holds =
-                |item: &Item, at: Option<usize>| at.is_some_and(|at| item.within.contains(&at));
-            let mut out: Vec<(usize, usize)> = self
-                .items
-                .iter()
-                .filter(|item| item.enabled && holds(item, now) && !holds(item, before))
-                .filter_map(|item| Some((item.within.len(), self.action(item, what)?)))
-                .collect();
-            out.sort_by_key(|&(size, _)| size);
-            out
-        };
-        let left = crossed(Event::Leave, from, to);
-        let mut entered = crossed(Event::Enter, to, from);
-        entered.reverse();
-        for (_, action) in left.into_iter().chain(entered) {
-            self.run(action);
+        for (action, with) in self.crossed([Event::Leave, Event::Enter], old, new) {
+            self.run(action, &with);
         }
         self.touched();
     }
@@ -470,7 +528,14 @@ impl<V: View> Runtime<V> {
                 state.dragging = false;
             }
         }
-        let Some(press) = self.press.take_if(|press| press.pointer == event.pointer) else {
+        let own = |press: &Press| press.pointer == event.pointer;
+        if !self.press.as_ref().is_some_and(own) {
+            return;
+        }
+        self.happen_at(event.pos, Event::Up);
+        let dragged = self.press.as_ref().filter(|press| press.far);
+        self.happen_to(dragged.and_then(|press| press.on), Event::DragEnd);
+        let Some(press) = self.press.take() else {
             return;
         };
         let on = self.hit(event.pos).map(|at| self.items[at].target);
@@ -557,6 +622,21 @@ impl<V: View> Runtime<V> {
             self.happen(at, Event::Tap);
         }
         true
+    }
+
+    /// Tells what has the keyboard of a key.
+    pub(super) fn tell_key(&mut self, what: Event, key: &str) {
+        let Some(index) = self.focus.and_then(|target| self.find(target)) else {
+            return;
+        };
+        let item = &self.items[index];
+        if let Some(action) = self.action(item, what).filter(|_| item.enabled) {
+            let with = Details {
+                key,
+                ..Details::default()
+            };
+            self.run(action, &with);
+        }
     }
 
     /// Presses what has the keyboard with `key`, once however long the key is

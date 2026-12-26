@@ -191,7 +191,7 @@ impl<'a> Written<'a> {
 
     /// The styles first, in the order they are written, and what the element
     /// says itself over them.
-    fn all(
+    pub(super) fn all(
         &mut self,
         attrs: &[&'a Attr],
         env: &Bindings<'a>,
@@ -487,7 +487,14 @@ impl<'a> Lower<'a> {
         course: &Course,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
-        Ok(format!("Some({})", self.amount(attr, course, env)?))
+        let (value, mover) = self.said(attr, course)?;
+        if mover.is_none() {
+            return self.choose(value, env, &mut |this, value| match token(value) {
+                Some("none") => Ok("None".to_owned()),
+                _ => Ok(format!("Some({})", this.number(value, env)?)),
+            });
+        }
+        Ok(format!("Some({})", self.one(value, mover.as_deref(), env)?))
     }
 
     fn color(
@@ -678,17 +685,6 @@ impl<'a> Lower<'a> {
     ) -> Result<Drawn, Failure> {
         let refs: Vec<&'a Attr> = el.attrs.iter().collect();
         self.props_from(&refs, role, el, env)
-    }
-
-    /// The attributes written on an element, with those of its styles.
-    pub(super) fn attributes(
-        &mut self,
-        attrs: &'a [Attr],
-        env: &Bindings<'a>,
-    ) -> Result<Written<'a>, Failure> {
-        let mut out = Written::default();
-        out.all(&attrs.iter().collect::<Vec<_>>(), env, &mut HashSet::new())?;
-        Ok(out)
     }
 
     /// [`props`](Self::props) of the attributes that are not the element's

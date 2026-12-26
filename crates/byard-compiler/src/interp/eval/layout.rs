@@ -2092,6 +2092,9 @@ impl Interpreter {
                 // A `?:` between keywords is read now that the scope is back.
                 let attrs = self.pick_keywords(attrs);
                 let attrs: &[Attr] = &attrs;
+                if let Some(sig) = bound_sig.filter(|sig| self.controlled.contains_key(sig)) {
+                    self.follow_source(name.as_str(), attrs, sig, *uid);
+                }
                 // Taken before the children are built, so only the direct child
                 // of a `ZStack` sees that it is one.
                 let parent = std::mem::take(&mut self.stacked);

@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 14;
+pub(super) const SCHEMA: u32 = 15;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -1678,8 +1678,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     out.push_str(
         r"
     /// Apply a button action, returning None for an unknown ID.
-    #[allow(unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
     pub fn tap(&mut self, action: usize) -> Option<Update> {
+        self.act(action, &Details::default())
+    }
+    /// Apply an action with what its event hands over.
+    #[allow(unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
+    pub fn act(&mut self, action: usize, _with: &Details<'_>) -> Option<Update> {
 ",
     );
     // One with no code is a number and no more.
@@ -1910,6 +1914,16 @@ const WINDOW: &str = r"
                 Event::Leave => host::Event::Leave,
                 Event::Focus => host::Event::Focus,
                 Event::Blur => host::Event::Blur,
+                Event::FocusIn => host::Event::FocusIn,
+                Event::FocusOut => host::Event::FocusOut,
+                Event::Down => host::Event::Down,
+                Event::Up => host::Event::Up,
+                Event::Move => host::Event::Move,
+                Event::DragStart => host::Event::DragStart,
+                Event::Drag => host::Event::Drag,
+                Event::DragEnd => host::Event::DragEnd,
+                Event::KeyDown => host::Event::KeyDown,
+                Event::KeyUp => host::Event::KeyUp,
             }
         }
         fn curve(curve: Curve) -> host::MotionCurve {
@@ -1997,6 +2011,7 @@ const WINDOW: &str = r"
                 let on = area.on.iter().map(|&(what, action)| (event(what), action));
                 let area = host::Area {
                     id: area.id,
+                    measured: area.measured,
                     enabled: area.enabled,
                     tracked: area.tracked,
                     through: area.through,
@@ -2071,6 +2086,7 @@ const WINDOW: &str = r"
             pressed: touch.pressed.map(target),
             focused: touch.focused.map(target),
             focus_visible: touch.focus_visible,
+            dragging: touch.dragging,
         })
     }
 
@@ -2083,8 +2099,9 @@ const WINDOW: &str = r"
         })
     }
 
-    fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
-        self.tap(action).and_then(|update| update.overflow)
+    fn activate(&mut self, action: usize, with: &byard_platform::aot::Details<'_>) -> Option<std::ops::Range<u32>> {
+        let byard_platform::aot::Details { x, y, width, height, dx, dy, key } = *with;
+        self.act(action, &Details { x, y, width, height, dx, dy, key }).and_then(|update| update.overflow)
     }
 
     fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {

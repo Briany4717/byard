@@ -508,6 +508,34 @@ fn radio_arrow_keys_move_selection_with_wrap() {
 }
 
 #[test]
+fn a_controlled_toggle_is_laid_out_with_what_it_is_given_now() {
+    let mut parsed = parse(
+        r"View Main() {
+        var on = true
+        Toggle #[value: on, change(v) => on = v]
+    }",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    std::sync::Arc::make_mut(&mut parsed.views[0].editions).push(0, crate::edition::Edition::E2027);
+    let mut interp = Interpreter::new();
+    interp.record_layout(true);
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    let on = interp.var_signal(&Symbol::intern("on")).unwrap();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    let mut laid_out = |app: &mut Interpreter| {
+        app.tick();
+        frame.clear();
+        app.render(&tree, &mut frame, 400.0, 300.0);
+        let records = app.take_layout_records();
+        records.iter().any(|r| r.line.starts_with("Toggle on=true"))
+    };
+    assert!(laid_out(&mut interp), "on its first frame");
+    interp.write_var(on, Value::Bool(false));
+    assert!(!laid_out(&mut interp), "on the frame after a change");
+}
+
+#[test]
 fn a_controlled_slider_tracks_the_finger_until_a_fresh_answer() {
     use byard_core::{EventKind, InputEvent, InputPayload};
     let mut parsed = parse(

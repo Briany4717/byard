@@ -79,8 +79,10 @@ impl Expressions<'_> {
             return Ok(None);
         };
         let kind = last.kind;
-        if matches!(kind, Kind::None | Kind::Theme | Kind::Window)
-            || values.iter().any(|v| v.kind != kind || v.optional)
+        if matches!(
+            kind,
+            Kind::None | Kind::Theme | Kind::Window | Kind::Details(_)
+        ) || values.iter().any(|v| v.kind != kind || v.optional)
         {
             return Ok(None);
         }

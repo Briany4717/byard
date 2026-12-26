@@ -92,6 +92,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Motion, transforms, gradients and shadows in native Byld.** A view compiled with `byard build --aot` moves a value `with` a curve, turns, grows and moves its elements, and paints gradients, shadows, overlays and outlines, with the engine's own code and as the interpreter does. An animation that repeats, waits or has keyframes still stops the build.
 - **Light in native Byld.** `light`, `hand_light` and `aurora` are in a view compiled with `byard build --aot`, with the engine's own code: the edge follows the hand, a press runs round it and an aurora comes up while something works. A window is drawn again only while the pointer is near an edge that answers it.
+- **What an event hands over, in native Byld.** In a view compiled with `byard build --aot`, `pointer_down(e)`, `pointer_up`, `pointer_move`, `pointer_enter`, `drag_start`, `drag(e)` and `drag_end` say where the pointer is in the element and how far it went, `key_down(key)` and `key_up` say which key, `focus_in` and `focus_out` follow the keyboard through a group, and `on measure` tells an element its size and place. `Toggle`, `Checkbox`, `Slider` and `TextField` take `a11y_*`, `on hover`, `on checked`, `on invalid` and the other states of a style, and `focus`, `blur` and the pointer coming and going.
 - **Controllers in native Byld.** `byard build --emit-window` and `--emit-rust` compile the controller calls of edition 2027, with `ok`, `err`, `each` and `done`, checked against the descriptor when the window opens and on every call. Nested records and calls with arms in `on unmount` still stop the build.
 
 - **`#[byard(deadline = "30s")]`** gives a controller method a time limit from its first poll. When it passes the call fails with `timed_out`; a `complete` write still finishes and keeps its turn.
@@ -244,6 +245,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A controlled `Toggle`, `Checkbox` or `Slider` is laid out with what it is given now.** One written `value: x, change(v) => …` took `x` only when it was painted, so its `on checked` layout and the size around it were a frame late, and wrong on the first one.
 - **Elements that share a style do not share its motion.** Two cards with one style that says `on hover { bg: … }` with a curve moved as one: the last drawn told both where to go, so the one under the pointer did not change. Each now goes its own way, and one that is shown again starts from what it is and not from where it was left.
 - **The pointer finds a `Slider`, a `TextField` and a `CodeEditor` where they are drawn.** A slider that was moved, was inside something larger or had been scrolled sideways took the value of another place, and a press in a field of several lines on a scrolled page put the caret in another line.
 - **`NavStack` and `NavHost` draw what they accept.** `border`, `gradient`, `shadow`, `overlay`, `outline`, `blur`, `light` and `ripple` passed the check and were not drawn. One that is turned or faded takes its text along, and one that is moved is pressed where it is.

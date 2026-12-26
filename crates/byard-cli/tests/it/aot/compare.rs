@@ -240,6 +240,8 @@ struct Expected {
     /// What the program was sent, and the app clock after it.
     events: Vec<InputEvent>,
     now_ms: u64,
+    /// How many frames were drawn for it.
+    frames: usize,
 }
 
 /// A program in the interpreter, and what it has shown so far.
@@ -282,9 +284,13 @@ impl<'a> Reference<'a> {
                 overflow.push((span.start, span.end));
             }
         }
-        let frame = self.session.frame();
+        let frames = Self::frames(self.program);
+        let mut frame = self.session.frame();
+        for _ in 1..frames {
+            frame = self.session.frame();
+        }
         let mut now = described(&frame);
-        now.push(asks(self.session.interp.has_active_animations()));
+        now.push(asks(self.session.interp.needs_another_frame()));
         let last = self.shown.last().map(|shown| &shown.drawn);
         let drawn = match last.filter(|last| ***last == now) {
             Some(same) => Arc::clone(same),
@@ -315,6 +321,7 @@ impl<'a> Reference<'a> {
             drawn,
             events: std::mem::take(&mut self.session.sent),
             now_ms: self.session.now_ms(),
+            frames,
         });
     }
 
@@ -328,6 +335,14 @@ impl<'a> Reference<'a> {
                 let text = &file.source[at.start as usize..at.end as usize];
                 ["+=", "-=", "++", "--"].iter().any(|op| text.contains(op))
             })
+    }
+
+    /// How many frames a step is given: what an element does with its size is
+    /// only drawn at the next one.
+    fn frames(program: &ResolvedProgram) -> usize {
+        let mut files = program.source_map.entries().iter();
+        let measures = files.any(|file| file.source.contains("on measure"));
+        if measures { 3 } else { 1 }
     }
 
     /// The place on screen of each control of these kinds, in order.
@@ -661,7 +676,7 @@ fn difference(
     let mut host = views.open(named, WINDOW);
     for (i, want) in expected.iter().enumerate() {
         let at = |what: String| Some(format!("step {i} (`{}`): {what}", want.step));
-        let drawn = host.draw(&want.events, want.now_ms);
+        let drawn = host.draw(&want.events, want.now_ms, want.frames);
         let (did, said) = host.report();
         let got = actual(&said);
         if let Some(fault) = did.fault.as_deref().or(got.fault) {
@@ -874,7 +889,7 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     }
     let _ = writeln!(
         main,
-        "const SCHEMA: u32 = 14;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
+        "const SCHEMA: u32 = 15;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
     );
     let main_path = dir.join("main.rs");
     fs::write(&main_path, main).unwrap();

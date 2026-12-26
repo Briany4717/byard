@@ -31,7 +31,10 @@ impl<'a> Lower<'a> {
         let mut same = String::new();
         for (i, watched) in watched.iter().enumerate() {
             let value = self.expressions.compile_in(watched, &env.values, None)?;
-            if matches!(value.kind, Kind::None | Kind::Theme | Kind::Window) {
+            if matches!(
+                value.kind,
+                Kind::None | Kind::Theme | Kind::Window | Kind::Details(_)
+            ) {
                 return Err((watched.span(), "expected a value to watch"));
             }
             let code = self.expressions.code(value);

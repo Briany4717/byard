@@ -2552,7 +2552,9 @@ impl<'a> Lower<'a> {
         let open = props.sent(|props| format!("send(Node::Open {{ props: {props} }});"));
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         visit.push_str(&open);
-        for child in &el.children {
+        // `parts` has read how it is measured.
+        let drawn = |child: &&Member| !matches!(child, Member::Measure { .. });
+        for child in el.children.iter().filter(drawn) {
             self.member(child, env)?;
         }
         self.scopes[self.cur_scope]

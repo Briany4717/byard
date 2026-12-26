@@ -47,7 +47,7 @@ impl ScalarKind {
             Kind::Str => Some(Self::Str),
             Kind::Record(id) => Some(Self::Record(id)),
             Kind::Enum(id) => Some(Self::Enum(id)),
-            Kind::List(_) | Kind::Theme | Kind::Window | Kind::None => None,
+            Kind::List(_) | Kind::Theme | Kind::Window | Kind::Details(_) | Kind::None => None,
         }
     }
 }
@@ -105,6 +105,8 @@ pub(super) enum Kind {
     Theme,
     /// The window the view is in, which none can either.
     Window,
+    /// What an event hands over.
+    Details(super::area::Hands),
     None,
 }
 
@@ -551,7 +553,13 @@ impl<'a> Expressions<'a> {
         match kind {
             Kind::Str | Kind::Record(_) | Kind::List(_) => true,
             Kind::Enum(id) => !self.enums[id].is_plain(),
-            Kind::Int | Kind::Float | Kind::Bool | Kind::Theme | Kind::Window | Kind::None => false,
+            Kind::Int
+            | Kind::Float
+            | Kind::Bool
+            | Kind::Theme
+            | Kind::Window
+            | Kind::Details(_)
+            | Kind::None => false,
         }
     }
 
@@ -640,7 +648,13 @@ impl<'a> Expressions<'a> {
             Kind::List(elem) => self.has_float_at(elem.base.to_kind(), depth + 1),
             Kind::Record(id) => self.record_has_float_at(id, depth + 1),
             Kind::Enum(id) => self.enum_has_float_at(id, depth + 1),
-            Kind::Int | Kind::Bool | Kind::Str | Kind::Theme | Kind::Window | Kind::None => false,
+            Kind::Int
+            | Kind::Bool
+            | Kind::Str
+            | Kind::Theme
+            | Kind::Window
+            | Kind::Details(_)
+            | Kind::None => false,
         }
     }
 
@@ -710,6 +724,7 @@ impl<'a> Expressions<'a> {
             }
             Kind::Theme => "ByldTheme".to_owned(),
             Kind::Window => "Window".to_owned(),
+            Kind::Details(_) => "Details<'_>".to_owned(),
             Kind::None => "()".to_owned(),
         }
     }
@@ -3117,6 +3132,13 @@ impl<'a> Expressions<'a> {
         if base.kind == Kind::Window {
             return self.window_field(base, field, span);
         }
+        if let Kind::Details(hands) = base.kind {
+            let field = hands
+                .field(field)
+                .ok_or((span, "this event hands over no such value"))?;
+            let code = format!("{}.{field}", self.code(base));
+            return Ok(self.place(Kind::Float, code).with_decimal(true));
+        }
         if base.kind == Kind::Str && field == "len" {
             if self.root.editions.at(span) >= Edition::E2027 {
                 return Err((span, CLUSTERS));
@@ -3556,7 +3578,7 @@ impl<'a> Expressions<'a> {
         let shows = match value.kind {
             Kind::Int | Kind::Float | Kind::Bool | Kind::Str | Kind::Enum(_) => true,
             Kind::Record(_) | Kind::List(_) => shows_collections,
-            Kind::Theme | Kind::Window | Kind::None => false,
+            Kind::Theme | Kind::Window | Kind::Details(_) | Kind::None => false,
         };
         if !shows {
             out.push_str("\"\"");
@@ -3626,7 +3648,12 @@ impl<'a> Expressions<'a> {
                         "byld_format(match ({code}) {{ Some(_v) => ByldArg::Str(_v.byld_text()), None => ByldArg::None }}, {spec_code})"
                     );
                 }
-                Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::Window | Kind::None => {
+                Kind::Record(_)
+                | Kind::List(_)
+                | Kind::Theme
+                | Kind::Window
+                | Kind::Details(_)
+                | Kind::None => {
                     let _ = write!(out, "byld_format(ByldArg::None, {spec_code})");
                 }
             }
@@ -3649,7 +3676,12 @@ impl<'a> Expressions<'a> {
             Kind::Enum(_) => {
                 let _ = write!(out, "ByldArg::Str(({code}).byld_text())");
             }
-            Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::Window | Kind::None => {
+            Kind::Record(_)
+            | Kind::List(_)
+            | Kind::Theme
+            | Kind::Window
+            | Kind::Details(_)
+            | Kind::None => {
                 out.push_str("ByldArg::Str(\"\")");
             }
         }

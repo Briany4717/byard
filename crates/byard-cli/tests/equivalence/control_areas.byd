@@ -1,0 +1,76 @@
+// What the controls that hold a value are told as, how they are drawn in each
+// state, and what they answer to besides the value.
+
+//# toggle: 0
+//# toggle: 1
+//# hover: 40 40
+//# hover: 300 40
+//# append: 0 ana
+//# append: 1 x
+//# key: Tab
+//# key: Tab
+//# clear: 0
+//# hold: 60 150
+//# hover: 160 150
+//# release: 160 150
+
+View Main() {
+    var dark = false
+    var some = true
+    var level = 0.4
+    var name = ""
+    var note = "a note"
+    var said = "nothing"
+    var over = 0
+
+    let field = style {
+        bg: 0x20242C, radius: 8, p: 10, border_width: 1, border: 0x3A3F4A,
+        on hover { border: 0x5A6070 }
+        on focused { border: 0x6750A4 }
+        on invalid { border: 0xCC3344 }
+        on disabled { opacity: 0.4 }
+    }
+
+    Column #[p: 24, gap: 12, align: stretch] {
+        Row #[gap: 12, align: center] {
+            Toggle #[
+                bind: dark,
+                a11y_label: "Dark",
+                a11y_description: "Draws it at night",
+                focus => said = "dark has it",
+                blur => said = "dark left it",
+                pointer_enter => over = over + 1,
+            ]
+            Checkbox #[bind: some, a11y_label: "Some of them", indeterminate: dark]
+            Toggle #[value: some, a11y_label: "Told of it", change(on) => some = on, disabled: dark]
+        }
+        Slider #[
+            bind: level,
+            a11y_label: "Level",
+            a11y_value: "{(level * 100).round()} percent",
+            min: 0,
+            max: 1,
+        ]
+        TextField #[
+            bind: name,
+            placeholder: "Your name",
+            placeholder_color: 0x808890,
+            ..field,
+            invalid: name == "7" || name == "ana",
+            a11y_label: "Name",
+            a11y_description: "Not a number",
+            focus => said = "name has it",
+            blur => said = "name left it",
+            input(typed) => said = "typed {typed}",
+        ]
+        TextField #[
+            value: note,
+            ..field,
+            disabled: dark,
+            a11y_label: "Note",
+            focus_in => over = over + 10,
+            focus_out => over = over + 100,
+        ]
+        Text("{said}, {over}, {name}, {note}")
+    }
+}

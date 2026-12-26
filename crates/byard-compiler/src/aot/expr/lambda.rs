@@ -425,7 +425,12 @@ impl Expressions<'_> {
                 ));
             }
             // Records and lists all tie, which leaves the list as it was.
-            Kind::Enum(_) | Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::Window => {
+            Kind::Enum(_)
+            | Kind::Record(_)
+            | Kind::List(_)
+            | Kind::Theme
+            | Kind::Window
+            | Kind::Details(_) => {
                 return Ok(list);
             }
             Kind::None => return Err((body.span(), "sortBy needs a key that is never none")),

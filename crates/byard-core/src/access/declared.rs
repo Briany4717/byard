@@ -96,6 +96,20 @@ impl AccessNode {
         if let Some(text) = said.description.filter(|text| !text.is_empty()) {
             self.description = Some(text);
         }
+        // One that is only called a slider or a field reports what an empty one
+        // does until it says more.
+        if !built_in && self.value.is_none() {
+            self.value = match self.role {
+                AccessRole::Slider => Some(AccessValue::Number {
+                    value: 0.0,
+                    min: 0.0,
+                    max: 1.0,
+                    step: None,
+                }),
+                AccessRole::TextInput => Some(AccessValue::Text(String::new())),
+                _ => None,
+            };
+        }
         if let Some(text) = said.value {
             self.value = Some(AccessValue::Text(text));
         }

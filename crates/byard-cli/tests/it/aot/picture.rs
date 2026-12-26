@@ -18,9 +18,9 @@ use byard_core::frame::{RenderFrame, Transform};
 use byard_core::light::Light;
 use byard_core::platform::InputEvent;
 use byard_platform::aot::{
-    Align, Area, Column, Effects, Event, Flow, Glow, Gradient, GradientKind, Input, Justify,
-    Lettering, Look, MotionCurve, Moving, Runtime, Shadow, StackAlign, Stops, Style, Target,
-    TextAlign, Touch, Update, View, Window,
+    Align, Area, Column, Details, Effects, Event, Flow, Glow, Gradient, GradientKind, Input,
+    Justify, Lettering, Look, MotionCurve, Moving, Runtime, Shadow, StackAlign, Stops, Style,
+    Target, TextAlign, Touch, Update, View, Window,
 };
 
 /// The text a word is the bytes of.
@@ -98,7 +98,7 @@ impl Words<'_> {
 
     /// What the element of the next line is besides what it draws.
     fn area(&mut self, column: &mut Column<'_>) {
-        let id = self.maybe();
+        let (id, measured) = (self.maybe(), self.maybe());
         let (enabled, tracked, through) = (self.read(), self.read(), self.read());
         let apart = self.read();
         let role = self.word();
@@ -128,6 +128,16 @@ impl Words<'_> {
                 "Leave" => Event::Leave,
                 "Focus" => Event::Focus,
                 "Blur" => Event::Blur,
+                "FocusIn" => Event::FocusIn,
+                "FocusOut" => Event::FocusOut,
+                "Down" => Event::Down,
+                "Up" => Event::Up,
+                "Move" => Event::Move,
+                "DragStart" => Event::DragStart,
+                "Drag" => Event::Drag,
+                "DragEnd" => Event::DragEnd,
+                "KeyDown" => Event::KeyDown,
+                "KeyUp" => Event::KeyUp,
                 other => panic!("{other} is no event"),
             };
             on.push((event, self.read()));
@@ -135,6 +145,7 @@ impl Words<'_> {
         column.area(
             &Area {
                 id,
+                measured,
                 enabled,
                 tracked,
                 through,
@@ -604,7 +615,7 @@ impl View for Remote {
                 None => write!(what, " -"),
             };
         }
-        let _ = write!(what, " {}", touch.focus_visible);
+        let _ = write!(what, " {} {}", touch.focus_visible, touch.dragging);
         self.0.lock().unwrap().word(&what) == "true"
     }
 
@@ -621,8 +632,25 @@ impl View for Remote {
         ))
     }
 
-    fn activate(&mut self, action: usize) -> Option<Range<u32>> {
-        self.act(&format!("tap {action}"))?.overflow
+    fn activate(&mut self, action: usize, with: &Details<'_>) -> Option<Range<u32>> {
+        let mut what = format!("act {action}");
+        let Details {
+            x,
+            y,
+            width,
+            height,
+            dx,
+            dy,
+            key,
+        } = with;
+        for part in [x, y, width, height, dx, dy] {
+            let _ = write!(what, " {part:?}");
+        }
+        what.push_str(" x");
+        for byte in key.bytes() {
+            let _ = write!(what, "{byte:02x}");
+        }
+        self.act(&what)?.overflow
     }
 
     fn input(&mut self, event: Input<'_>) -> Option<Range<u32>> {
@@ -690,13 +718,22 @@ pub(super) struct Host {
 }
 
 impl Host {
-    /// Takes the view to `now_ms` and through `events`, and draws it.
-    pub(super) fn draw(&mut self, events: &[InputEvent], now_ms: u64) -> Vec<String> {
+    /// Takes the view to `now_ms` and through `events`, and draws it so many
+    /// times.
+    pub(super) fn draw(&mut self, events: &[InputEvent], now_ms: u64, times: usize) -> Vec<String> {
         self.runtime.set_now_ms(now_ms);
         // A new frame is filled whatever the host thinks changed.
-        let mut frame = RenderFrame::new();
-        frame.set_access_wanted(true);
+        let new = || {
+            let mut frame = RenderFrame::new();
+            frame.set_access_wanted(true);
+            frame
+        };
+        let mut frame = new();
         self.runtime.evaluate_tick(&mut frame, events, &[]);
+        for _ in 1..times {
+            frame = new();
+            self.runtime.evaluate_tick(&mut frame, &[], &[]);
+        }
         let mut shown = described(&frame);
         shown.push(asks(self.runtime.wants_another_frame()));
         shown
@@ -741,6 +778,15 @@ fn lit(light: &Light) -> String {
     )
 }
 
+/// Where a transform puts the corner of the window, how much larger it draws
+/// and how far it turns. Which point it turns round says nothing when it does
+/// not turn.
+fn turn(t: Transform) -> [f32; 5] {
+    let [x, y] = round(t.apply_point([0.0, 0.0]), 2);
+    let [sx, sy, by] = round([t.scale[0], t.scale[1], t.rotate], 3);
+    [x, y, sx, sy, by]
+}
+
 /// Whether what draws is to draw again though nothing happens.
 pub(super) fn asks(again: bool) -> String {
     format!("asks for another frame: {again}")
@@ -758,12 +804,6 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
                 let rect = place([r.x, r.y, r.width, r.height]);
                 (rect, place(c.corner_radii()))
             })
-    };
-    // Which point it turns round says nothing when it does not turn.
-    let turn = |t: Transform| {
-        let [x, y] = t.apply_point([0.0, 0.0]);
-        let [sx, sy] = t.scale;
-        round([x, y, sx, sy, t.rotate], 3)
     };
     let mut pieces: Vec<(f32, String)> = Vec::new();
     let boxes = frame.instances().iter().zip(frame.solid_depths());
@@ -843,7 +883,7 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
         );
         pieces.push((depth, line));
     }
-    drawing_pieces(frame, &mut pieces, clip, turn);
+    drawing_pieces(frame, &mut pieces, clip);
     pieces.extend(groups(frame));
     // The greater the depth, the further back.
     pieces.sort_by(|(a, _), (b, _)| b.total_cmp(a));
@@ -859,7 +899,6 @@ fn drawing_pieces<T: std::fmt::Debug>(
     frame: &RenderFrame,
     pieces: &mut Vec<(f32, String)>,
     clip: impl Fn(Option<u16>) -> T,
-    turn: impl Fn(Transform) -> [f32; 5],
 ) {
     let color = |v| round(v, 4);
     for ((shape, &depth), &at) in frame

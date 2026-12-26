@@ -25,13 +25,64 @@ pub enum Event {
     Focus,
     /// The keyboard went elsewhere.
     Blur,
+    /// The keyboard came to it or to something in it.
+    FocusIn,
+    /// The keyboard left it and all that is in it.
+    FocusOut,
+    /// A press began on it.
+    Down,
+    /// A press was let go on it.
+    Up,
+    /// The pointer moved over it.
+    Move,
+    /// A press that began on it went far enough to be a drag.
+    DragStart,
+    /// The pointer moved in one.
+    Drag,
+    /// One was let go.
+    DragEnd,
+    /// A key went down while it has the keyboard.
+    KeyDown,
+    /// One came up.
+    KeyUp,
 }
 
 impl Event {
     /// Whether it begins with a press, which only one element has.
     pub(super) const fn is_press(self) -> bool {
-        matches!(self, Self::Tap | Self::DoubleTap | Self::LongPress)
+        matches!(
+            self,
+            Self::Tap
+                | Self::DoubleTap
+                | Self::LongPress
+                | Self::Down
+                | Self::Up
+                | Self::DragStart
+                | Self::Drag
+                | Self::DragEnd
+        )
     }
+}
+
+/// What an event hands over. Lengths are logical pixels, in the space the
+/// element was laid out in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Details<'a> {
+    /// Where the pointer is, from the top left corner of the element, or where
+    /// one that was measured is in the one it is inside of.
+    pub x: f64,
+    /// The same down.
+    pub y: f64,
+    /// How wide the element is.
+    pub width: f64,
+    /// How tall.
+    pub height: f64,
+    /// How far the pointer went since the press.
+    pub dx: f64,
+    /// The same down.
+    pub dy: f64,
+    /// The key.
+    pub key: &'a str,
 }
 
 /// An element, by what the generated view numbers it with.
@@ -54,6 +105,8 @@ pub struct Touch {
     pub focused: Option<Target>,
     /// Whether that one shows it, which it does when a key brought it there.
     pub focus_visible: bool,
+    /// Whether the press that is held is a drag.
+    pub dragging: bool,
 }
 
 /// What comes with an element, given right before it. The words of the
@@ -63,6 +116,8 @@ pub struct Touch {
 pub struct Area<'a> {
     /// The element from one frame to the next, when it is more than told of.
     pub id: Option<usize>,
+    /// The action to run when it is given another place or size.
+    pub measured: Option<usize>,
     /// Whether it takes input.
     pub enabled: bool,
     /// Whether it is drawn another way under the pointer or a press.
@@ -102,6 +157,7 @@ impl Default for Area<'_> {
     fn default() -> Self {
         Self {
             id: None,
+            measured: None,
             enabled: true,
             tracked: false,
             through: false,
@@ -128,6 +184,7 @@ pub(super) struct Kept {
     pub id: Option<usize>,
     /// Its handlers among the tree's.
     pub on: Range<usize>,
+    pub measured: Option<usize>,
     pub enabled: bool,
     pub tracked: bool,
     pub through: bool,
@@ -183,6 +240,7 @@ impl Tree {
         let kept = Kept {
             id: area.id,
             on,
+            measured: area.measured,
             enabled: area.enabled,
             tracked: area.tracked,
             through: area.through,

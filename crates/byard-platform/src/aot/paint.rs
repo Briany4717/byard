@@ -562,6 +562,8 @@ impl Painter<'_> {
     ) -> Usable {
         let target = Target::Control(control);
         let taps = matches!(kind, Use::Toggle);
+        let tree = self.tree;
+        let area = tree.items[at].area.map(|area| &tree.areas[area]);
         self.keep(
             at,
             spot,
@@ -574,9 +576,9 @@ impl Painter<'_> {
                 drawn: Transform::IDENTITY,
                 enabled,
                 within: 0..0,
-                on: 0..0,
+                on: area.map_or(0..0, |area| area.on.start..area.on.end),
                 focusable: true,
-                tracked: false,
+                tracked: area.is_some_and(|area| area.tracked),
                 through: false,
                 group: None,
                 keys: ActivationKeys::of(Some(role)),

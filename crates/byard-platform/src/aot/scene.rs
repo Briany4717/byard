@@ -476,6 +476,12 @@ impl Scene {
         Ok(())
     }
 
+    /// Where the element at `at` is in the one it is inside of.
+    pub fn offset(&self, at: usize) -> Option<(f32, f32)> {
+        let node = self.nodes.get(at).copied().flatten()?;
+        self.atlas.local_offset(node).ok().flatten()
+    }
+
     fn build(&mut self, size: (f32, f32)) -> Result<(), AtlasError> {
         self.nodes.clear();
         self.nodes.resize(self.tree.items.len(), None);

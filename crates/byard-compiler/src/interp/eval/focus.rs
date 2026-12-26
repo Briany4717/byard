@@ -24,7 +24,7 @@ pub(super) struct LiveScope {
 
 impl Interpreter {
     /// The layout index `uid` has in this frame's layout.
-    fn index_of_uid(&self, uid: u32) -> Option<u32> {
+    pub(super) fn index_of_uid(&self, uid: u32) -> Option<u32> {
         self.prev_elem_uids
             .iter()
             .find(|(_, u)| *u == uid)

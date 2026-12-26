@@ -188,7 +188,7 @@ fn a_glyph_paints_the_colour_a_box_of_the_same_hex_paints() {
 #[test]
 fn native_column_paints_and_updates_the_counter() {
     use byard_core::{EventKind, InputEvent, LogicRuntime, PointerButton};
-    use byard_platform::aot::{Column, Runtime, Style, View};
+    use byard_platform::aot::{Column, Details, Runtime, Style, View};
 
     struct Counter(u32);
     impl View for Counter {
@@ -201,7 +201,7 @@ fn native_column_paints_and_updates_the_counter() {
             };
             column.button(format_args!("Add one"), true, 0, &blue);
         }
-        fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
+        fn activate(&mut self, action: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
             assert_eq!(action, 0);
             self.0 += 1;
             None

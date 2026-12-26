@@ -2,9 +2,10 @@
 //! plain-data nodes and typed `View::input` arms matching the interpreter.
 
 use super::action::{Place, write_target};
+use super::area::Held;
 use super::expr::{Kind, ValType};
 use super::flow::Flow;
-use super::layout::{Role, prop};
+use super::layout::{Drawn, Role, prop};
 use super::{Bindings, Failure, Lower, ScopeKind};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, StrPart};
 use crate::symbol::Symbol;
@@ -56,6 +57,24 @@ impl<'a> Lower<'a> {
             "Slider" => self.lower_slider(el, env),
             _ => Err((el.span, "unsupported native control")),
         }
+    }
+
+    /// How a control is drawn by `attrs`, after what comes before it is sent,
+    /// and whether it takes input.
+    fn held_props(
+        &mut self,
+        el: &'a ElementNode,
+        attrs: &[&'a Attr],
+        held: Held<'_>,
+        role: Role,
+        env: &Bindings<'a>,
+    ) -> Result<(Drawn, String), Failure> {
+        let parts = self.parts_of(el, attrs, Some(held), env)?;
+        let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
+        self.scopes[self.cur_scope]
+            .visit_body
+            .push_str(&parts.before);
+        Ok((props, parts.enabled))
     }
 
     fn resolve_bind(
@@ -210,9 +229,6 @@ impl<'a> Lower<'a> {
                         "multiline TextField is not supported in native views",
                     ));
                 }
-                (AttrKind::Event { .. }, _) => {
-                    return Err((attr.span, "unsupported native TextField event"));
-                }
                 _ => rest.push(attr),
             }
         }
@@ -226,12 +242,15 @@ impl<'a> Lower<'a> {
         }
 
         let placeholder_code = placeholder.unwrap_or_else(|| "format_args!(\"\")".to_owned());
-        let enabled_expr = disabled
-            .as_deref()
-            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.props_from(&rest, Role::TextField, el, env)?;
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
+        let held = Held {
+            number: &control_expr,
+            disabled: disabled.as_deref(),
+            checked: None,
+            mixed: None,
+        };
+        let (props, enabled_expr) = self.held_props(el, &rest, held, Role::TextField, env)?;
 
         let target = place_code(&place, &self.expressions);
         let node = props.sent(|props| format!("send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
@@ -364,19 +383,18 @@ impl<'a> Lower<'a> {
                 (AttrKind::Prop { .. }, "indeterminate") if checkbox => {
                     indeterminate = Some(self.compile_bool_prop(attr, env)?);
                 }
-                (AttrKind::Event { .. }, _) => {
-                    return Err((attr.span, "unsupported native event"));
-                }
                 _ => rest.push(attr),
             }
         }
 
-        let enabled_expr = disabled
-            .as_deref()
-            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.props_from(&rest, Role::Drawn, el, env)?;
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
+        let mut held = Held {
+            number: &control_expr,
+            disabled: disabled.as_deref(),
+            checked: None,
+            mixed: indeterminate.as_deref(),
+        };
         let Some(bind_attr) = bind_attr else {
             if !checkbox {
                 return Err((el.span, "Toggle requires a bind or value attribute"));
@@ -388,6 +406,7 @@ impl<'a> Lower<'a> {
                 ));
             }
             let ind = indeterminate.as_deref().unwrap_or("false");
+            let (props, enabled_expr) = self.held_props(el, &rest, held, Role::Drawn, env)?;
             let node = props.sent(|props| format!("send(Node::Checkbox {{ checked: false, interactive: false, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
             self.scopes[self.cur_scope].visit_body.push_str(&node);
             self.model.controls.push(ControlCode {
@@ -412,6 +431,9 @@ impl<'a> Lower<'a> {
             ));
         }
 
+        let checked = format!("({})", place_code(&place, &self.expressions));
+        held.checked = Some(&checked);
+        let (props, enabled_expr) = self.held_props(el, &rest, held, Role::Drawn, env)?;
         let target = place_code(&place, &self.expressions);
 
         if checkbox {
@@ -473,9 +495,6 @@ impl<'a> Lower<'a> {
                 (AttrKind::Prop { .. }, "step") => {
                     step_expr = Some(self.compile_f64_prop(attr, env)?);
                 }
-                (AttrKind::Event { .. }, _) => {
-                    return Err((attr.span, "unsupported native event"));
-                }
                 _ => rest.push(attr),
             }
         }
@@ -500,12 +519,15 @@ impl<'a> Lower<'a> {
             None if is_int => "Some(1.0f64)".to_owned(),
             None => "None".to_owned(),
         };
-        let enabled_expr = disabled
-            .as_deref()
-            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.props_from(&rest, Role::Drawn, el, env)?;
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
+        let held = Held {
+            number: &control_expr,
+            disabled: disabled.as_deref(),
+            checked: None,
+            mixed: None,
+        };
+        let (props, enabled_expr) = self.held_props(el, &rest, held, Role::Drawn, env)?;
         let target = place_code(&place, &self.expressions);
         if controlled {
             if self.cur_scope != 0 {

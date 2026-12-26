@@ -194,6 +194,21 @@ fn clause(attr: &Attr) -> Option<&Expr> {
     }
 }
 
+/// The two sides of `color.alpha(amount with …)`.
+pub(super) fn fading(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let Expr::Call { callee, args, .. } = expr else {
+        return None;
+    };
+    match (callee.as_ref(), args.as_slice()) {
+        (Expr::Member { base, field, .. }, [arg])
+            if field.as_str() == "alpha" && matches!(arg.value, Expr::Animated { .. }) =>
+        {
+            Some((base, &arg.value))
+        }
+        _ => None,
+    }
+}
+
 /// What an attribute that only a state writes is without it, when that is
 /// something to come from (RFC-0059).
 fn resting(name: &str) -> Option<&'static str> {
@@ -412,11 +427,19 @@ impl<'a> Lower<'a> {
             let mover = self.mover(anim, None)?;
             return self.packed(value, Some(&mover), env);
         }
-        let value = self.expressions.compile_in(expr, &env.values, None)?;
-        if value.optional || value.kind != Kind::Int {
-            return Err((expr.span(), "expected a color"));
-        }
-        let code = self.expressions.code(value).to_owned();
+        let code = if let Some((color, amount)) = fading(expr) {
+            // Its amount is a number on its way, and not the colour.
+            let color = self.packed(color, None, env)?;
+            let amount = self.number(amount, env)?;
+            self.expressions.colors.alpha = true;
+            format!("byld_alpha({color}, f64::from({amount}))")
+        } else {
+            let value = self.expressions.compile_in(expr, &env.values, None)?;
+            if value.optional || value.kind != Kind::Int {
+                return Err((expr.span(), "expected a color"));
+            }
+            self.expressions.code(value).to_owned()
+        };
         Ok(match mover {
             Some(mover) => mover.color(&code),
             None => code,

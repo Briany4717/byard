@@ -121,15 +121,24 @@ pub enum Moving<'a> {
 struct Seen<T> {
     value: T,
     at: u64,
+    /// The visit that asked for it first.
+    born: u64,
 }
 
 impl<T> Seen<T> {
     const fn new(value: T) -> Self {
-        Self { value, at: 0 }
+        Self {
+            value,
+            at: 0,
+            born: 0,
+        }
     }
 
     fn at(&mut self, visit: u64) -> &mut T {
         self.at = visit;
+        if self.born == 0 {
+            self.born = visit;
+        }
         &mut self.value
     }
 }
@@ -147,6 +156,12 @@ pub(super) struct Motions {
     /// Whether what moves is to be where it goes at once.
     calm: bool,
     visit: u64,
+    /// The last visit of the frames before this one.
+    shown: u64,
+    /// Whether what has not moved yet is put where it goes, as where it was is
+    /// only where it was before something was measured: all of it, or what no
+    /// frame before this one had.
+    settles: Option<bool>,
     /// Whether any is on its way.
     active: bool,
     numbers: FxHashMap<(usize, u8), Seen<Motion>>,
@@ -161,6 +176,18 @@ impl Motions {
         self.calm = calm;
         self.visit += 1;
         self.active = false;
+    }
+
+    /// Says that what the visits from now on change was only waiting to be
+    /// measured (RFC-0038): `all` of it, or what no frame has shown yet.
+    pub const fn settle(&mut self, all: bool) {
+        self.settles = Some(all);
+    }
+
+    /// Ends the frame that the visits so far were for.
+    pub const fn show(&mut self) {
+        self.settles = None;
+        self.shown = self.visit;
     }
 
     /// Forgets what the visit did not ask for.
@@ -186,8 +213,14 @@ impl Motions {
                 }
                 for (part, value) in (0..).zip(parts) {
                     let new = || Seen::new(Motion::at(*value, curve, now));
-                    let motion = self.numbers.entry((id, part)).or_insert_with(new);
-                    let motion = motion.at(visit);
+                    let seen = self.numbers.entry((id, part)).or_insert_with(new);
+                    let settles = self
+                        .settles
+                        .is_some_and(|all| all || seen.born > self.shown);
+                    let motion = seen.at(visit);
+                    if settles && (motion.from - motion.to).abs() <= f32::EPSILON {
+                        *motion = Motion::at(*value, curve, now);
+                    }
                     *value = motion.head_for(*value, curve, now);
                     self.active |= !motion.has_arrived(now);
                 }

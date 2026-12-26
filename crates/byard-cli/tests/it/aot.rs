@@ -57,7 +57,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -539,7 +539,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -955,7 +955,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1420,7 +1420,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1611,7 +1611,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1826,7 +1826,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1932,7 +1932,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -2086,7 +2086,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2534,10 +2534,7 @@ fn unsupported_layout_properties_fail_strictly() {
             "Box #[align: sideways] { Text(\"a\") }",
             "the words of this property",
         ),
-        (
-            "Box #[light: 0.5] { Text(\"a\") }",
-            "unsupported native property",
-        ),
+        ("Box #[light: 0.5] { Text(\"a\") }", "expected a color"),
         ("Box #[bg: 1.5] { Text(\"a\") }", "color"),
         ("Box #[gap: \"x\"] { Text(\"a\") }", "numeric"),
     ] {
@@ -2661,7 +2658,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -3190,7 +3187,7 @@ fn buttons(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     let mut view = {init};
     let _ = collect(&view);
     {script}
@@ -3476,14 +3473,13 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         // Unsupported lifecycle variants
         "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
         "View Main() {\n var x = \"\"\n on notification_click(id) => x = id\n Column { Text(\"{x}\") }\n}",
-        // on memory_pressure, on measure, shortcut, style, fn, route, on leave, key_down
+        // on memory_pressure, shortcut, style, fn, route, on leave, wheel
         "View Main() {\n var x = \"\"\n on memory_pressure(level) => x = \"low\"\n Column { Text(\"{x}\") }\n}",
-        "View Main() {\n var w = 0.0\n Column {\n on measure => w = it.w\n Text(\"{w}\")\n }\n}",
         "View Main() {\n var n = 0\n shortcut \"mod+k\" => n += 1\n Column { Text(\"{n}\") }\n}",
         "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
         "View Main() {\n fn double(x: Int) -> Int => x * 2\n Column { Text(\"{double(2)}\") }\n}",
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
-        "View Main() {\n var n = 0\n Column #[key_down(e) => n += 1] { Text(\"{n}\") }\n}",
+        "View Main() {\n var n = 0\n Column #[wheel(e) => n += 1] { Text(\"{n}\") }\n}",
         "View Main() {\n var show = true\n Column {\n when show {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
         // nowUtc()
         "View Main() {\n var t = \"\"\n on mount => t = nowUtc()\n Column { Text(\"{t}\") }\n}",
@@ -4139,7 +4135,7 @@ fn toggles(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 14);
+    assert_eq!(native::SCHEMA, 15);
     let mut view = View::default();
     collect(&view);
     {script}

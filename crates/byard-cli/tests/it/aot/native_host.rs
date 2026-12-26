@@ -15,6 +15,8 @@ use std::ops::Range;
 /// One use of a control or of the clock.
 #[derive(Clone, Copy)]
 pub enum Act<'a> {
+    /// An action, with the numbers and the key its event hands over.
+    Act(usize, [f64; 6], &'a str),
     Tap(usize),
     Text(usize, &'a str),
     Submit(usize),
@@ -37,8 +39,9 @@ pub trait Mounted {
     /// Whether the picture is still on its way somewhere.
     fn animates(&self) -> bool;
     /// Tells it what is hovered, pressed and focused, each a control or not and
-    /// its number, and whether the last one shows it.
-    fn touch(&mut self, on: [Option<(bool, usize)>; 3], shows: bool) -> bool;
+    /// its number, whether the last one shows it and whether the second is
+    /// dragged.
+    fn touch(&mut self, on: [Option<(bool, usize)>; 3], is: [bool; 2]) -> bool;
     /// Tells it `[width, height]` and `[focused, dark, less motion]`.
     fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> Answer;
     fn state(&self) -> &[i64];
@@ -357,10 +360,10 @@ macro_rules! mounted {
                     }
                     Node::Area(area) => {
                         let &Area {
-                            id, on, enabled, tracked, through, apart, role, hidden, label, description,
+                            id, on, measured, enabled, tracked, through, apart, role, hidden, label, description,
                             value, checked, mixed, selected, expanded, disabled, live, range,
                         } = area;
-                        let said = none().say(id).say(enabled).say(tracked).say(through);
+                        let said = none().say(id).say(measured).say(enabled).say(tracked).say(through);
                         let said = said.say(apart).word(role);
                         let said = said.say(hidden).words(label).words(description).words(value);
                         let said = said.say(checked).say(mixed).say(selected).say(expanded);
@@ -444,6 +447,10 @@ macro_rules! mounted {
                 use $crate::host::Act;
                 use $crate::$module::Input;
                 let update = match act {
+                    Act::Act(action, [x, y, width, height, dx, dy], key) => {
+                        use $crate::$module::Details;
+                        self.act(action, &Details { x, y, width, height, dx, dy, key })
+                    }
                     Act::Tap(action) => self.tap(action),
                     Act::Text(control, value) => self.input(Input::Text { control, value }),
                     Act::Submit(control) => self.input(Input::Submit { control }),
@@ -465,14 +472,15 @@ macro_rules! mounted {
                 Self::animates(self)
             }
 
-            fn touch(&mut self, on: [Option<(bool, usize)>; 3], shows: bool) -> bool {
+            fn touch(&mut self, on: [Option<(bool, usize)>; 3], is: [bool; 2]) -> bool {
                 use $crate::$module::{Target, Touch};
                 let [hovered, pressed, focused] = on.map(|on| {
                     on.map(|(control, id)| {
                         if control { Target::Control(id) } else { Target::Action(id) }
                     })
                 });
-                let touch = Touch { hovered, pressed, focused, focus_visible: shows };
+                let [focus_visible, dragging] = is;
+                let touch = Touch { hovered, pressed, focused, focus_visible, dragging };
                 Self::touch(self, touch)
             }
 
@@ -586,6 +594,17 @@ fn number<T: std::str::FromStr>(word: Option<&str>) -> Result<T, String> {
         .ok_or_else(|| "a number is missing".to_owned())
 }
 
+/// Text, which goes by its bytes, as what a view draws goes back.
+fn unhexed(word: Option<&str>) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    let word = word.unwrap_or("x");
+    for at in (1..word.len()).step_by(2) {
+        let byte = u8::from_str_radix(&word[at..at + 2], 16);
+        bytes.push(byte.map_err(|e| e.to_string())?);
+    }
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
 /// Opens the view a line names: `open name edition clock`.
 fn open(entries: &[Entry], mut words: std::str::Split<'_, char>) -> Result<Open, String> {
     let name = words.next().unwrap_or("");
@@ -623,7 +642,8 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
                 let id = word.get(1..)?.parse().ok()?;
                 Some((word.starts_with('c'), id))
             });
-            view.touch(on, words.next() == Some("true")).to_string()
+            let mut is = || words.next() == Some("true");
+            view.touch(on, [is(), is()]).to_string()
         }
         "wake" => view.next_wake().map_or_else(String::new, |ms| ms.to_string()),
         "advance" => answered(view.advance(number(words.next())?)),
@@ -636,19 +656,20 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
             let id = number(words.next())?;
             let text;
             let act = match verb {
+                "act" => {
+                    let mut with = [0.0; 6];
+                    for part in &mut with {
+                        *part = number(words.next())?;
+                    }
+                    text = unhexed(words.next())?;
+                    Act::Act(id, with, &text)
+                }
                 "tap" => Act::Tap(id),
                 "submit" => Act::Submit(id),
                 "toggle" => Act::Toggle(id),
                 "slide" => Act::Slide(id, number(words.next())?),
                 "text" => {
-                    // By its bytes, as what a view draws goes back.
-                    let mut bytes = Vec::new();
-                    let word = words.next().unwrap_or("x");
-                    for at in (1..word.len()).step_by(2) {
-                        let byte = u8::from_str_radix(&word[at..at + 2], 16);
-                        bytes.push(byte.map_err(|e| e.to_string())?);
-                    }
-                    text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+                    text = unhexed(words.next())?;
                     Act::Text(id, &text)
                 }
                 _ => return Err(format!("{verb} is nothing a view does")),

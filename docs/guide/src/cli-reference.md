@@ -417,7 +417,7 @@ and lists of those scalars or records. A wrong shape runs `err` with kind
 
 ### Native language support
 
-Native schema 14 accepts the following constructs.
+Native schema 15 accepts the following constructs.
 
 - A sized `Canvas` with circles, arcs, lines, rectangles, polygons, cubic
   Béziers and body paths. Paths accept `move`, `line`, `quad`, `cubic` and
@@ -566,7 +566,8 @@ Native schema 14 accepts the following constructs.
   `error[aot]`. Inputs for unmounted, retired or disabled controls return
   `None`. `TextField` takes a `Str` bind, `placeholder`, `disabled`, `width`,
   `height`, `size`, `color`, and `input`/`change`/`submit` handlers (with an
-  optional payload name bound to the current `Str` value); multiline attributes
+  optional payload name bound to the current `Str` value), `invalid` and
+  `placeholder_color`; multiline attributes
   (`lines`, `min_lines`, `max_lines`) are rejected. `Toggle` takes a `Bool`
   bind, `disabled`, `width`, `height` and `bg`. `Checkbox` adds `indeterminate`
   and `color`. Without `bind` or `value`, a checkbox displays its state without
@@ -625,12 +626,22 @@ Native schema 14 accepts the following constructs.
 - `style { … }` values with `merge` and spreads, and their `on` blocks for
   `hover`, `pressed`, `focused`, `focus_visible`, `disabled`, `selected`,
   `invalid`, a window size and any of these together, on a container, a `Text`
-  or a `Button`. A block on a value control, and the states `focus_within`,
-  `dragging`, `enter`, `leave` and those of another element, stop the build.
+  or a `Button`, and with `checked` and `indeterminate` on a value control.
+  `dragging` is on an element a press moves. The states `focus_within`,
+  `drop_target`, `enter`, `leave` and those of another element stop the build.
 - The events `tap` (or `click`), `double_tap`, `long_press`, `pointer_enter`,
-  `pointer_exit`, `focus` and `blur` on a container, a `Text` or a `Button`, with
-  `disabled` and `interactive`. An event that hands over a value (`tap(e)`),
-  a drag and the keys stop the build.
+  `pointer_exit`, `pointer_down`, `pointer_up`, `pointer_move`, `drag_start`,
+  `drag`, `drag_end`, `key_down`, `key_up`, `focus`, `blur`, `focus_in` and
+  `focus_out` on a container, a `Text` or a `Button`, with `disabled` and
+  `interactive`. A value control takes the ones about the pointer coming and
+  going and about focus. A pointer event hands over `x`, `y`, `width` and
+  `height`, a drag also `dx` and `dy`, and a key event the key. The wheel, the
+  trackpad gestures, `secondary`, `chord`, drops, and the `outside` and `screen`
+  of a `drag_end` stop the build.
+- `on measure` in a container, with `it.w`, `it.h`, `it.x` and `it.y`. The host
+  runs the action in `Area::measured` when the element is given another place or
+  size, and what it writes is drawn at the next frame. An animation that was
+  only waiting for the first measure starts from it.
 - The `a11y_*` attributes except `a11y_described_by` and menu and grid roles.
   A `radio_group` or `tab_list` takes one Tab stop. Arrows skip disabled
   members and wrap. Moving onto a radio selects it. A tab waits for
@@ -641,8 +652,8 @@ Native schema 14 accepts the following constructs.
   is also a layout attribute.
 - What an element is besides what it draws comes right before it in a
   `Node::Area`: its number, the action of each event, whether it takes input,
-  and its `a11y_*` values. Give an action's number to `View::tap`, whatever the
-  event. If a state block can change the picture, tell the view what the pointer
+  and its `a11y_*` values. Give an action's number to `View::tap`, or to
+  `View::act` with the `Details` its event hands over. If a state block can change the picture, tell the view what the pointer
   and the keyboard are on with `View::touch(Touch { … })`, which says whether to
   draw again.
 - `context` declarations and `provide`, read and written from any depth, and

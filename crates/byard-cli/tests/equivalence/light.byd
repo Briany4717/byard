@@ -37,17 +37,40 @@ View Main() {
         on hover { light_halo: 0xFF0F4B }
     }
     Column #[gap: 24, p: 24] {
-        Box #[bg: 0x191E26, width: 120, height: 48, radius: 14, hand_light: taps < 4, a11y_role: button,
-            a11y_label: "Edge", tap => taps++] {}
+        Box #[
+            bg: 0x191E26,
+            width: 120,
+            height: 48,
+            radius: 14,
+            hand_light: taps < 4,
+            a11y_role: button,
+            a11y_label: "Edge",
+            tap => taps++,
+        ] {}
         Row #[gap: 12] {
             for name in ["One", "Two", "Three"] key name {
-                Box #[..glow, width: 60, height: 32, radius: (4, 16, 4, 16), smooth: 0.6] { Text(name) #[size: 12] }
+                Box #[..glow, width: 60, height: 32, radius: (4, 16, 4, 16), smooth: 0.6] { Text(
+                    name
+                ) #[size: 12] }
             }
         }
-        Button("Work") #[light: 0x1BE67E, light_look: busy ? clear : lit, light_rest: 0.4,
-            aurora: busy, aurora_light: 3, hand_light: true] => busy = !busy
-        Box #[width: 200, height: 40, light: 0xFFC02E, light_at: (busy ? 0.9 : near, 0.5) with anim.easeInOut(300),
-            light_reach: (60, 40), rotate: 8deg, opacity: 0.8] {}
+        Button("Work") #[
+            light: 0x1BE67E,
+            light_look: busy ? clear : lit,
+            light_rest: 0.4,
+            aurora: busy,
+            aurora_light: 3,
+            hand_light: true,
+        ] => busy = !busy
+        Box #[
+            width: 200,
+            height: 40,
+            light: 0xFFC02E,
+            light_at: (busy ? 0.9 : near, 0.5) with anim.easeInOut(300),
+            light_reach: (60, 40),
+            rotate: 8deg,
+            opacity: 0.8,
+        ] {}
         TextField #[bind: near_text, light: 0xA45CFF, hand_light: true, bg: 0x202020, radius: 8]
         Toggle #[bind: busy, hand_light: true, light: busy ? 0x2E9BFF : 0x808080]
         Text("{taps}") #[size: 12]

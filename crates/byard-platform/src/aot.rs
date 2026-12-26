@@ -13,6 +13,7 @@ use byard_core::{
     LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState, SurfaceId,
     WindowSize,
 };
+use rustc_hash::FxHashMap;
 mod area;
 mod canvas;
 pub use byard_core::canvas::{PathCommand, Primitive};
@@ -26,7 +27,7 @@ mod paint;
 mod scene;
 mod style;
 mod touch;
-pub use area::{Area, Event, Target, Touch};
+pub use area::{Area, Details, Event, Target, Touch};
 pub use byard_core::frame::{
     FontFace, FontTable, Gradient, GradientKind, MotionCurve, Shadow, Stops,
 };
@@ -156,8 +157,9 @@ pub trait View: Send + 'static {
     }
     /// Keep a controlled thumb under the pointer while its owner replies.
     fn pressed_slider(&mut self, _control: Option<usize>) {}
-    /// Apply a button action, returning the original source span on overflow.
-    fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>>;
+    /// Apply an action with what its event hands over, returning the original
+    /// source span on overflow.
+    fn activate(&mut self, action: usize, with: &Details<'_>) -> Option<std::ops::Range<u32>>;
     /// Apply a control input, returning the original source span on overflow.
     fn input(&mut self, _event: Input<'_>) -> Option<std::ops::Range<u32>> {
         None
@@ -184,6 +186,18 @@ fn slider_key_step(min: f64, max: f64, step: Option<f64>) -> f64 {
         .unwrap_or((max - min) / 10.0)
 }
 
+/// A width, a height and a place, by their bits.
+type Place = [u32; 4];
+
+/// What the elements that ask for their size know of it.
+#[derive(Default)]
+struct Sizes {
+    /// What each was last told, by its action, and the frame that saw it.
+    last: FxHashMap<usize, (Place, u64)>,
+    /// Whether the last frame told one, and what came of it is to be drawn.
+    told: bool,
+}
+
 struct Composition {
     owner: usize,
     text: String,
@@ -201,6 +215,7 @@ pub struct Runtime<V> {
     /// What the last frame painted, to tell what the next one changes.
     paint: PaintDigest,
     items: Vec<Item>,
+    sizes: Sizes,
     /// What a reader is told as the view is painted.
     walk: Walk,
     edit: EditStore,
@@ -253,6 +268,7 @@ impl<V: View> Runtime<V> {
             scene,
             paint: PaintDigest::default(),
             items: Vec::new(),
+            sizes: Sizes::default(),
             walk: Walk::default(),
             edit: EditStore::default(),
             clipboard: Box::new(MemoryClipboard::new()),
@@ -402,6 +418,50 @@ impl<V: View> Runtime<V> {
     fn refresh_rows(&mut self) {
         self.visit(None);
         self.forget_gone();
+    }
+
+    /// Tells the elements that ask for their size of it, where it is not what
+    /// they were told last (RFC-0038). What they do with it is drawn at the next
+    /// frame.
+    fn measure(&mut self) {
+        self.sizes.told = false;
+        let seq = self.seq;
+        // The ones that hear it for the first time, and the others.
+        let mut news = [Vec::new(), Vec::new()];
+        for (at, item) in self.scene.tree.items.iter().enumerate() {
+            let area = item.area.map(|area| &self.scene.tree.areas[area]);
+            let Some(action) = area.and_then(|area| area.measured) else {
+                continue;
+            };
+            let [_, _, width, height] = item.rect;
+            let (x, y) = self.scene.offset(at).unwrap_or_default();
+            let place = [width, height, x, y].map(f32::to_bits);
+            let last = self.sizes.last.insert(action, (place, seq));
+            if last.is_none_or(|(last, _)| last != place) {
+                let [x, y, width, height] = [x, y, width, height].map(f64::from);
+                let size = Details {
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..Details::default()
+                };
+                news[usize::from(last.is_some())].push((action, size));
+            }
+        }
+        self.sizes.last.retain(|_, (_, seen)| *seen == seq);
+        for (told, first) in news.into_iter().zip([true, false]) {
+            if told.is_empty() {
+                continue;
+            }
+            for (action, size) in told {
+                Self::report_overflow(self.view.activate(action, &size));
+            }
+            (self.dirty, self.sizes.told) = (true, true);
+            self.scene.motions.settle(first);
+            self.refresh_rows();
+        }
+        self.scene.motions.show();
     }
 
     fn composing(&self) -> bool {
@@ -723,6 +783,7 @@ impl<V: View> Runtime<V> {
             EventKind::KeyUp => {
                 if let Some(InputPayload::Key(key)) = &event.payload {
                     self.release_key(key);
+                    self.tell_key(Event::KeyUp, key);
                 }
             }
             EventKind::KeyDown => {
@@ -764,6 +825,7 @@ impl<V: View> Runtime<V> {
                     return;
                 }
                 let Some(Target::Control(control)) = self.focus else {
+                    self.tell_key(Event::KeyDown, key);
                     return;
                 };
                 let Some(index) = self.find(Target::Control(control)) else {
@@ -811,6 +873,7 @@ impl<V: View> Runtime<V> {
         }
         let needs_draw = self.dirty || saw_access || self.moves() || frame.ground()[3] <= 0.0;
         if !needs_draw {
+            self.sizes.told = false;
             return;
         }
         self.dirty = false;
@@ -819,6 +882,7 @@ impl<V: View> Runtime<V> {
         }
         self.visit(Some(&mut *frame));
         self.paint.apply(frame);
+        self.measure();
     }
 }
 
@@ -847,7 +911,7 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 
     fn wants_another_frame(&self) -> bool {
-        self.moves()
+        self.sizes.told || self.moves()
     }
 
     fn at_rest(&self) -> Option<std::time::Duration> {
@@ -1233,7 +1297,7 @@ mod tests {
             column.close();
         }
 
-        fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
+        fn activate(&mut self, action: usize, _with: &Details<'_>) -> Option<std::ops::Range<u32>> {
             self.activated.push(action);
             None
         }
@@ -1285,7 +1349,7 @@ mod tests {
     fn removed_buttons_cannot_be_activated_by_stale_actions() {
         let mut runtime = runtime();
         runtime.refresh_rows();
-        runtime.run(0);
+        runtime.run(0, &Details::default());
         runtime.input_event(&InputEvent {
             kind: EventKind::AccessAction,
             payload: Some(InputPayload::Access {
@@ -1359,7 +1423,11 @@ mod tests {
             column.close();
         }
 
-        fn activate(&mut self, _action: usize) -> Option<std::ops::Range<u32>> {
+        fn activate(
+            &mut self,
+            _action: usize,
+            _with: &Details<'_>,
+        ) -> Option<std::ops::Range<u32>> {
             None
         }
 
@@ -1678,7 +1746,11 @@ mod tests {
             column.close();
         }
 
-        fn activate(&mut self, _action: usize) -> Option<std::ops::Range<u32>> {
+        fn activate(
+            &mut self,
+            _action: usize,
+            _with: &Details<'_>,
+        ) -> Option<std::ops::Range<u32>> {
             None
         }
 
@@ -1824,7 +1896,11 @@ mod tests {
                 }
                 column.button(format_args!("Switch"), true, 1, &Style::default());
             }
-            fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
+            fn activate(
+                &mut self,
+                action: usize,
+                _with: &Details<'_>,
+            ) -> Option<std::ops::Range<u32>> {
                 if action == 1 {
                     self.second = !self.second;
                 }
@@ -1857,7 +1933,7 @@ mod tests {
         assert!(runtime.composing());
 
         // Switch away: the text field leaves the screen, so focus and preedit clear.
-        runtime.run(1);
+        runtime.run(1, &Details::default());
         assert_eq!(runtime.focus, None);
         assert!(!runtime.composing());
         assert!(

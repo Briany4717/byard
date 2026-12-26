@@ -119,6 +119,34 @@ impl Interpreter {
         self.first_bound(attrs, &["bind"])
     }
 
+    /// Puts what a controlled control is given in `sig`, which is what it shows.
+    ///
+    /// Before anything reads that, so that its layout and its `on checked` are
+    /// of what it is given now and not of what it was given a frame ago. One
+    /// that is held shows what the hand says, and a slider goes on with that
+    /// until it is given something else.
+    pub(super) fn follow_source(&mut self, name: &str, attrs: &[Attr], sig: SignalId, uid: u32) {
+        let Some(value) = attrs.iter().find_map(|attr| match &attr.kind {
+            AttrKind::Prop { value } if attr.name.as_str() == "value" => Some(value),
+            _ => None,
+        }) else {
+            return;
+        };
+        let source = self.eval_pure(value);
+        let held = self
+            .index_of_uid(uid)
+            .is_some_and(|at| self.router.press_gesture(at).is_some());
+        if !held && (name != "Slider" || self.controlled.get(&sig) != Some(&source)) {
+            match source {
+                Value::Bool(b) => self.ctx.write_signal(sig, Value::Bool(b)),
+                Value::Int(n) => self.ctx.write_signal(sig, Value::Int(n)),
+                Value::Float(f) => self.ctx.write_signal(sig, Value::Float(f)),
+                _ => (),
+            }
+        }
+        self.controlled.insert(sig, source);
+    }
+
     fn first_bound(&mut self, attrs: &[Attr], names: &[&str]) -> Option<SignalId> {
         attrs.iter().find_map(|attr| match &attr.kind {
             AttrKind::Prop { value } if names.contains(&attr.name.as_str()) => {

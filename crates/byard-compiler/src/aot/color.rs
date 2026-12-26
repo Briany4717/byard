@@ -68,7 +68,7 @@ fn byld_alpha(color: i64, amount: f64) -> i64 {
 #[derive(Default)]
 pub(super) struct Used {
     towards: bool,
-    alpha: bool,
+    pub(super) alpha: bool,
 }
 
 impl Expressions<'_> {

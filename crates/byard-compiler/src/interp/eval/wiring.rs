@@ -229,14 +229,20 @@ impl Interpreter {
                 continue;
             }
             let (px, py) = ev.pos;
+            let held = self.capturing_view(ev);
             for target in targets.iter().rev() {
                 let r = target.rect;
-                if px < r.x || px >= r.x + r.w || py < r.y || py >= r.y + r.h {
+                let captured = held == Some(target.slot);
+                if held.is_some() && !captured {
+                    continue;
+                }
+                let outside = px < r.x || px >= r.x + r.w || py < r.y || py >= r.y + r.h;
+                if outside && !captured {
                     continue;
                 }
                 // Something drawn over the view that takes presses here gets
                 // this one: what is on top is what the pointer is on.
-                if self.router.claims_pointer_from((px, py), target.drawn_at) {
+                if !captured && self.router.claims_pointer_from((px, py), target.drawn_at) {
                     break;
                 }
                 let Some(entry) = self
@@ -257,13 +263,38 @@ impl Interpreter {
                 {
                     *slot_cursor = Some(icon);
                 }
-                if handled == Handled::Yes {
+                if cx.is_pointer_captured() && ev.kind == byard_core::EventKind::PointerDown {
+                    self.native_captures.push((ev.pointer, target.slot));
+                }
+                // A pointer that is held is nobody else's, taken or not.
+                if handled == Handled::Yes || captured {
                     consumed[i] = true;
                     break;
                 }
             }
         }
         consumed
+    }
+
+    /// The slot of the view that keeps the pointer of `ev`, when one does and
+    /// `ev` is a move or the release that ends it. A press ends whatever a
+    /// release that never came left behind, and so does the view's end.
+    fn capturing_view(&mut self, ev: &byard_core::InputEvent) -> Option<usize> {
+        use byard_core::EventKind::{Hover, PointerDown, PointerMove, PointerUp};
+
+        if !matches!(ev.kind, PointerDown | PointerUp | PointerMove | Hover) {
+            return None;
+        }
+        let at = self
+            .native_captures
+            .iter()
+            .position(|(pointer, _)| *pointer == ev.pointer)?;
+        let (_, slot) = self.native_captures[at];
+        let shown = self.native_targets.iter().any(|t| t.slot == slot);
+        if !shown || matches!(ev.kind, PointerDown | PointerUp) {
+            self.native_captures.swap_remove(at);
+        }
+        (shown && ev.kind != PointerDown).then_some(slot)
     }
 
     /// Makes this element's native-view instance and returns its slot

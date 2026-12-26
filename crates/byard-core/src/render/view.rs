@@ -192,13 +192,35 @@ impl Handled {
 #[derive(Debug, Default)]
 pub struct EventCtx {
     cursor: Option<crate::platform::CursorIcon>,
+    captured: bool,
 }
 
 impl EventCtx {
     /// Creates an empty event context.
     #[must_use]
     pub const fn new() -> Self {
-        Self { cursor: None }
+        Self {
+            cursor: None,
+            captured: false,
+        }
+    }
+
+    /// Keeps the pointer that was pressed for this view until it is let go:
+    /// its moves and its release come here wherever it is, over another
+    /// element or out of the window, and nowhere else. `local` is measured
+    /// from the view's corner as always, so it can be under zero or over the
+    /// view's size.
+    ///
+    /// Asked for from a `PointerDown`, it is what a drag that may leave the
+    /// view needs. Without it the events go to whatever is under the pointer.
+    pub fn capture_pointer(&mut self) {
+        self.captured = true;
+    }
+
+    /// Whether the view asked for the pointer during `on_event`.
+    #[must_use]
+    pub const fn is_pointer_captured(&self) -> bool {
+        self.captured
     }
 
     /// Requests the pointer cursor shape while the pointer is over this view

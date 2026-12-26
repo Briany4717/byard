@@ -106,6 +106,9 @@ impl NativeView for Sparkline {
 - **`on_event`** handles a routed input event, in the view's own coordinates, and says
   whether it took it. Declining passes the event on to whatever is behind. Calling
   `cx.set_cursor(icon)` sets the pointer cursor while the pointer is over the view.
+  `cx.capture_pointer()` on a `PointerDown` keeps that pointer for the view until it is let
+  go, so a drag goes on over another element or out of the window. Without it, moves go to
+  whatever is under the pointer.
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
 - **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
   a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.

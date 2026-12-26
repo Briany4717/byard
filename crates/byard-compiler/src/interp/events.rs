@@ -185,14 +185,7 @@ impl InputEvent {
     }
 }
 
-/// Tap displacement threshold (logical px), E4.
-pub const TAP_SLOP: f32 = 8.0;
-/// Tap interval upper bound (ms), E4.
-pub const TAP_MS: u64 = 500;
-/// Long-press hold threshold (ms).
-pub const LONG_PRESS_MS: u64 = 500;
-/// Double-tap interval upper bound (ms), E4.
-pub const DOUBLE_TAP_MS: u64 = 300;
+pub use byard_core::controls::{DOUBLE_TAP_MS, LONG_PRESS_MS, TAP_MS, TAP_SLOP};
 
 thread_local! {
     /// The position of the event currently being dispatched, for use by
@@ -413,16 +406,7 @@ struct DownState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct StyleState(u16);
 
-/// Which of Space and Enter presses a focused element (RFC-0052 §3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActivationKeys {
-    /// Both: a button.
-    Both,
-    /// Space only: a checkbox, a radio button.
-    Space,
-    /// Enter only: a link.
-    Enter,
-}
+pub use byard_core::access::ActivationKeys;
 
 /// What a group's arrow keys do (RFC-0052 §3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1138,15 +1122,9 @@ impl EventRouter {
     /// Whether a key press of `key` ("Space" or "Enter", however the platform
     /// spells them) presses `elem`.
     fn activates(&self, elem: u32, key: &str) -> bool {
-        let space = key != "Enter";
-        self.activatable.iter().any(|&(e, keys)| {
-            e == elem
-                && match keys {
-                    ActivationKeys::Both => true,
-                    ActivationKeys::Space => space,
-                    ActivationKeys::Enter => !space,
-                }
-        })
+        self.activatable
+            .iter()
+            .any(|&(e, keys)| e == elem && keys.has(key))
     }
 
     /// Makes `elem` keep the drag of a press that began on it (RFC-0041 §4).

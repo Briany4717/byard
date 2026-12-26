@@ -245,6 +245,27 @@ pub(crate) fn is_layout_attribute(name: &str) -> bool {
     name == "basis" || LAYOUT.iter().any(|(n, _)| *n == name)
 }
 
+/// Whether layout is another with another value of `name`: where an element and
+/// what is in it go, or how much room its text takes.
+pub(crate) fn is_measured(name: &str) -> bool {
+    is_layout_attribute(name)
+        || matches!(
+            name,
+            "align"
+                | "justify"
+                | "direction"
+                | "size"
+                | "typo"
+                | "weight"
+                | "font"
+                | "variations"
+                | "tracking"
+                | "line_height"
+                | "wrap"
+                | "max_lines"
+        )
+}
+
 const LAYOUT: &[(&str, PropDef)] = &[
     ("width", lay(PropType::Int)),
     ("height", lay(PropType::Int)),
@@ -647,28 +668,6 @@ fn events_from(focusable: bool, extra: &[&'static str]) -> HashSet<&'static str>
     s
 }
 
-/// Whether a role puts an element with a `tap` into the Tab order (RFC-0052
-/// §2): the roles marked "focus implied".
-#[must_use]
-pub fn role_implies_focus(role: AccessRole) -> bool {
-    matches!(
-        role,
-        AccessRole::Button
-            | AccessRole::ToggleButton
-            | AccessRole::Switch
-            | AccessRole::CheckBox
-            | AccessRole::RadioButton
-            | AccessRole::Tab
-            | AccessRole::MenuItem
-            | AccessRole::Link
-            // RFC-0067: a cell of a grid is pressed and reached as a tab is.
-            | AccessRole::GridCell
-            // A list item you can tap opens something, as a row in a settings
-            // list does; one without a `tap` stays out, like the others.
-            | AccessRole::ListItem
-    )
-}
-
 /// The words `a11y_live:` takes (RFC-0066 §4).
 const A11Y_LIVE: &[&str] = &["polite", "assertive", "off"];
 
@@ -691,7 +690,7 @@ fn role_value_may_take_focus(value: &Expr) -> bool {
     // A bare word that is no role is reported on its own; here it is just not
     // one that takes focus. A name the program binds is a value.
     word.and_then(AccessRole::from_keyword)
-        .is_some_and(role_implies_focus)
+        .is_some_and(AccessRole::takes_focus)
 }
 
 /// Whether an `a11y_role:` value can be a role with a value that has a range:

@@ -13,6 +13,15 @@ pub use field::{Field, PAD, PLACEHOLDER_ALPHA, Preedit, SELECTION_ALPHA, field, 
 /// (RFC-0003 E8).
 pub const HIT_MIN: f32 = 44.0;
 
+/// How far a press may move and still be a tap, in logical pixels.
+pub const TAP_SLOP: f32 = 8.0;
+/// How long a press may take and still be a tap.
+pub const TAP_MS: u64 = 500;
+/// How long a press is held before it is a long one.
+pub const LONG_PRESS_MS: u64 = 500;
+/// How soon after a tap the next one makes a double tap of them.
+pub const DOUBLE_TAP_MS: u64 = 300;
+
 /// Where a press counts as one on the element at `rect`: at least
 /// [`HIT_MIN`] both ways, around the middle of it and inside `parent`.
 #[must_use]

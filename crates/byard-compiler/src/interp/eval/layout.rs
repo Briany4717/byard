@@ -2500,7 +2500,7 @@ impl Interpreter {
             !b.states.is_empty()
                 && b.attrs
                     .iter()
-                    .any(|a| crate::interp::intrinsics::layout_motion(a.name.as_str()))
+                    .any(|a| crate::interp::intrinsics::is_measured(a.name.as_str()))
         });
         if !moves_layout {
             return std::borrow::Cow::Borrowed(attrs);

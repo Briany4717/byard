@@ -17,6 +17,7 @@ use byard_core::text::{TextMeasurer, TypeSpacing};
 
 use super::area::{Event, Kept, Target, Touch};
 use super::effects::Motions;
+use super::layers::Layers;
 use super::scene::{Item, Kind, Tree};
 use super::screens::{Edge, Turned};
 use super::scroll::{Along, Placed, Reachable, Scroller, Scrolling};
@@ -26,23 +27,23 @@ use super::{Composition, Look};
 
 /// What an element takes from the ones it is inside of.
 #[derive(Clone, Copy)]
-struct Under {
-    group: Option<Group>,
-    transform: Transform,
+pub(super) struct Under {
+    pub group: Option<Group>,
+    pub transform: Transform,
     /// Where a press on it lands: where it is drawn, but for its own size and
     /// turn, which a pointer at its edge would go in and out of (RFC-0011).
-    pressed: Transform,
-    opacity: f32,
+    pub pressed: Transform,
+    pub opacity: f32,
     /// The box of the one it is directly inside of.
-    parent: [f32; 4],
+    pub parent: [f32; 4],
     /// Whether the pointer goes through it.
-    through: bool,
+    pub through: bool,
     /// What of the window the ones that scroll it show, when any does.
-    seen: Option<Rect>,
+    pub seen: Option<Rect>,
     /// The innermost of those a person can scroll, among the painter's.
-    scroller: Option<usize>,
+    pub scroller: Option<usize>,
     /// The container of screens it is directly inside of.
-    turned: Option<Turned>,
+    pub turned: Option<Turned>,
 }
 
 /// Where the hand of a person is.
@@ -82,6 +83,7 @@ pub(super) struct Painter<'a> {
     pub motions: &'a mut Motions,
     pub scrolling: &'a mut Scrolling,
     pub edges: &'a mut Vec<Edge>,
+    pub layers: &'a mut Layers,
     /// Whether what is painted now is out of sight.
     pub out: bool,
     pub edit: &'a mut EditStore,
@@ -178,20 +180,16 @@ impl Painter<'_> {
             self.scrolling.reachable.clear();
         }
         self.scrolling.scrollers.clear();
-        let under = Under {
-            transform: Transform::IDENTITY,
-            pressed: Transform::IDENTITY,
-            opacity: 1.0,
-            parent: [0.0, 0.0, size.0, size.1],
-            through: false,
-            group: None,
-            seen: None,
-            scroller: None,
-            turned: None,
-        };
+        let under = Under::window(size);
         self.edges.clear();
+        self.layers.begin();
         for at in tree.siblings(0, tree.items.len()) {
-            self.node(at, &under);
+            if !tree.is_layer(at) {
+                self.node(at, &under);
+            }
+        }
+        for &at in &tree.layers {
+            self.layer(at, size);
         }
         let radios = std::mem::take(self.radios);
         if let Some(told) = self.told() {
@@ -204,7 +202,7 @@ impl Painter<'_> {
         }
     }
 
-    fn node(&mut self, at: usize, under: &Under) {
+    pub(super) fn node(&mut self, at: usize, under: &Under) {
         let tree = self.tree;
         let item = &tree.items[at];
         let extra = item.extra.map(|extra| &tree.extras[extra]);
@@ -458,7 +456,7 @@ impl Painter<'_> {
         let stacked = matches!(item.style.flow, Flow::Stack(_));
         let start = self.cursor();
         let mut before = None;
-        for child in tree.children(at) {
+        for child in tree.flow(at) {
             let from = self.cursor();
             if !self.scrolling.read && !self.out && self.is_out(child, &inside) {
                 // It is still there for the keyboard, and to be scrolled to.
@@ -694,6 +692,7 @@ impl Painter<'_> {
                 focusable,
                 tracked: !text && area.tracked,
                 through: false,
+                layer: 0,
                 group: match area.role {
                     Some(AccessRole::RadioButton | AccessRole::Tab) => {
                         under.group.map(|group| (group, area.chosen()))
@@ -723,6 +722,7 @@ impl Painter<'_> {
         item.drawn = under.pressed;
         item.within = at..self.tree.items[at].end;
         item.through = under.through;
+        item.layer = self.layers.at;
         (item.seen, item.scroller) = (under.seen, under.scroller);
         self.items.push(item);
     }
@@ -758,6 +758,7 @@ impl Painter<'_> {
                 focusable: true,
                 tracked: area.is_some_and(|area| area.tracked),
                 through: false,
+                layer: 0,
                 group: None,
                 keys: ActivationKeys::of(Some(role)),
             },
@@ -772,7 +773,7 @@ impl Painter<'_> {
     }
 
     /// What a reader is told, when one listens.
-    fn told(&mut self) -> Option<&mut AccessTree> {
+    pub(super) fn told(&mut self) -> Option<&mut AccessTree> {
         self.frame
             .as_deref_mut()
             .filter(|frame| frame.access_wanted())
@@ -815,6 +816,9 @@ impl Painter<'_> {
             let mut node = self
                 .walk
                 .leaf(role, id, self.name(area), Self::bounds(spot));
+            if self.layers.is_dialog(role) {
+                node.flags.insert(AccessFlags::MODAL);
+            }
             more(&mut node);
             if let Some(used) = used.filter(|_| node.role != AccessRole::ScrollView) {
                 used.tell(&mut node);
@@ -843,19 +847,19 @@ impl Painter<'_> {
         self.walk.enter(told, node, how)
     }
 
-    fn untell(&mut self, scope: Scope) {
+    pub(super) fn untell(&mut self, scope: Scope) {
         let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
         self.walk.leave(told, scope);
     }
 
     /// The name an author gave it.
-    fn name(&self, area: Option<&Kept>) -> Option<String> {
+    pub(super) fn name(&self, area: Option<&Kept>) -> Option<String> {
         let label = self.tree.text(area?.label?);
         (!label.is_empty()).then(|| label.to_owned())
     }
 
     /// The number of what nothing else numbers.
-    fn number(&mut self) -> AccessId {
+    pub(super) fn number(&mut self) -> AccessId {
         let id = AccessId(self.labels);
         self.labels = self.labels.saturating_add(1);
         id
@@ -1065,6 +1069,15 @@ impl Painter<'_> {
         }
     }
 
+    /// Where the selection of the field `elem` begins and ends in its `value`. It has
+    /// one from the first time it is drawn with the keyboard.
+    fn selected(&mut self, elem: u32, focused: bool, value: &str) -> Option<(usize, usize)> {
+        if focused && self.frame.is_some() {
+            return Some(self.edit.state(elem).ends_in(value));
+        }
+        Some(self.edit.get(elem)?.ends_in(value))
+    }
+
     fn text_field(&mut self, at: usize, spot: &Spot, under: &Under, control: usize, enabled: bool) {
         let tree = self.tree;
         let item = &tree.items[at];
@@ -1086,9 +1099,7 @@ impl Painter<'_> {
         );
         let key = u32::try_from(control).ok();
         let focused = enabled && used.focused;
-        let selected = key
-            .and_then(|elem| self.edit.get(elem))
-            .map(|state| state.ends_in(value));
+        let selected = key.and_then(|elem| self.selected(elem, focused, value));
         // The text a reader walks is the field's own; one the program put
         // another value on has none to walk.
         let walked = item.area.is_none_or(|area| !tree.areas[area].says_value());
@@ -1122,7 +1133,7 @@ impl Painter<'_> {
         let Some(frame) = self.frame.as_deref_mut() else {
             // Its selection stays while it is on screen, drawn or not.
             if let Some(elem) = key.filter(|_| focused) {
-                self.edit.state(elem).seen = self.seq;
+                self.edit.touch(elem, self.seq);
             }
             return;
         };

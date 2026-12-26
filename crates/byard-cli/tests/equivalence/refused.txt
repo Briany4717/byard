@@ -10,9 +10,6 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
-NavHost `active` must be a Str expression: `tabs`
-    crates/byard-cli/examples/navigation
-
 TextField requires a bind or value attribute: `TextField`
     docs/guide/src/styling.md#states
 
@@ -22,9 +19,6 @@ TextField requires a bind or value attribute: `TextField`
 `Drums` has no descriptor: run `byard controllers`: `inject`
     examples/pulse
 
-a NavStack slides unless it says otherwise, and native views switch screens at once; write `transition: none`: `NavStack`
-    docs/guide/src/navigation.md#navstack
-
 a callback is only supported as a parameter of a component: `Fn`
     docs/guide/src/views-and-parameters.md#context-values-for-everything-a-view-draws
 
@@ -33,6 +27,9 @@ a lambda is only supported in a list method
 
 controller call does not match its descriptor: `processes`
     docs/guide/src/desktop.md#processes (2027)
+
+deep links are not supported in native views; remove `deep_link`: `deep_link`
+    crates/byard-cli/examples/navigation
 
 expected a control without content arguments, children, action or anchor: `TextField`
     crates/byard-cli/examples/components
@@ -67,9 +64,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `MenuBar`
     docs/guide/src/menus.md#a-menu-bar
     docs/guide/src/menus.md#a-menu-bar-2
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Overlay`
-    docs/guide/src/layout.md#overlay
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Panel`
     docs/guide/src/panels.md#panels-and-screens
@@ -129,9 +123,6 @@ expected a writable state slot of the same type: `query`
 
 expected a writable state slot of the same type: `t`
     docs/guide/src/theming.md#colours-chosen-while-the-app-runs
-
-expected a writable state slot of the same type: `tab`
-    examples/inventory (2027)
 
 expected a writable state slot of the same type: `value`
     docs/guide/src/learn/building.md#exercise-2-one-stepper-of-its-own
@@ -232,10 +223,6 @@ native controller calls require edition 2027: `store`
 native controller calls require edition 2027: `system`
     docs/guide/src/data-and-io.md#system (2026)
 
-native views switch screens at once; write `transition: none`: `transition`
-    docs/guide/src/navigation.md#navigation
-    docs/guide/src/navigation.md#tabs-with-navhost
-
 nested lists are not supported: `List`
     examples/plan
 
@@ -259,6 +246,7 @@ persisted stores are not supported in native views: `inject`
 this state of an element is not supported in native views: `on`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
     docs/guide/src/learn/byld.md#step-4-motion
+    examples/inventory (2027)
 
 this value is not of the type the callback takes: `places`
     crates/byard-cli/examples/weather
@@ -343,14 +331,8 @@ unsupported native expression: `brand`
 unsupported native expression: `isLow`
     docs/guide/src/expressions.md#lambdas-2
 
-unsupported native expression: `moment`
-    docs/guide/src/expressions.md#numbers-2
-
 unsupported native expression: `sub`
     docs/guide/src/language-reference.md#shared-functions-2
-
-unsupported native expression: `time`
-    docs/guide/src/data-and-io.md#the-clock
 
 unsupported native method
     docs/guide/src/expressions.md#text-methods

@@ -1073,6 +1073,18 @@ pub enum Node<'a> {
         /// the same place.
         arrives: bool,
     },
+    /// The container that comes next is a layer over the window, which takes no place
+    /// where it is written. Its area says what `Event::Dismiss` runs.
+    Overlay {
+        /// Whether nothing under it can be used while it is there.
+        modal: bool,
+        /// Whether a press beside what is in it, or Escape, asks it to go.
+        outside: bool,
+        /// What a modal one dims the page with, when it is not the theme's scrim.
+        scrim: Option<[f32; 4]>,
+    },
+    /// Where in the window the container that comes next is put, directly in a layer.
+    Anchor(Anchor),
     /// The rows of the list that is open come next, and only the ones in view are
     /// asked for.
     Rows {
@@ -1267,6 +1279,7 @@ pub type Str = std::borrow::Cow<'static, str>;
     out.push_str(super::light::GLOW);
     out.push_str(super::scroll::ALONG);
     out.push_str(super::nav::TURN);
+    out.push_str(super::overlay::ANCHOR);
     out.push_str(
         "/// What a host paints with where the program names no colour, in linear RGBA.
 #[allow(dead_code)]
@@ -1280,6 +1293,8 @@ pub struct Look {
     pub accent: [f32; 4],
     /// What is drawn on the accent, when the theme says so.
     pub on_accent: Option<[f32; 4]>,
+    /// Over the page, under a layer that has to be answered.
+    pub scrim: [f32; 4],
     /// Whether they are on a dark ground.
     pub dark: bool,
     /// What the light of a hand is made of.
@@ -2096,6 +2111,7 @@ const WINDOW: &str = r"
                 Event::DragEnd => host::Event::DragEnd,
                 Event::KeyDown => host::Event::KeyDown,
                 Event::KeyUp => host::Event::KeyUp,
+                Event::Dismiss => host::Event::Dismiss,
             }
         }
         fn curve(curve: Curve) -> host::MotionCurve {
@@ -2209,6 +2225,16 @@ const WINDOW: &str = r"
                 column.turning(&host::Turning { id, how, turn, back });
             }
             Node::Screen { arrives } => column.screen(arrives),
+            Node::Overlay { modal, outside, scrim } => {
+                column.overlay(host::Overlay { modal, outside, scrim });
+            }
+            Node::Anchor(anchor) => column.anchor(match anchor {
+                Anchor::Center => host::Anchor::Center,
+                Anchor::Top => host::Anchor::Top,
+                Anchor::Bottom => host::Anchor::Bottom,
+                Anchor::Start => host::Anchor::Start,
+                Anchor::End => host::Anchor::End,
+            }),
             Node::Rows { tall, room, shown } => column.rows(tall, room, shown),
             Node::Move { id, laid, curve: how, plays, value } => {
                 column.go(id, laid, curve(how), plays.map(played).as_ref(), moving(value));
@@ -2283,8 +2309,8 @@ const WINDOW: &str = r"
         table
     }
     fn look(&self) -> byard_platform::aot::Look {
-        let Look { ground, ink, accent, on_accent, dark, light, aurora } = View::look(self);
-        byard_platform::aot::Look { ground, ink, accent, on_accent, dark, light, aurora }
+        let Look { ground, ink, accent, on_accent, scrim, dark, light, aurora } = View::look(self);
+        byard_platform::aot::Look { ground, ink, accent, on_accent, scrim, dark, light, aurora }
     }
 
     fn animates(&self) -> bool {

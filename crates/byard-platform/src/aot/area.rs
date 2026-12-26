@@ -45,6 +45,8 @@ pub enum Event {
     KeyDown,
     /// One came up.
     KeyUp,
+    /// A press beside a layer, or Escape, asks it to go.
+    Dismiss,
 }
 
 impl Event {

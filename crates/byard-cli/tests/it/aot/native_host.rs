@@ -133,10 +133,24 @@ struct Control {
     id: usize,
 }
 
+/// What is described together: the page, or a layer over it, which comes after all
+/// that was written before it.
+#[derive(Default)]
+struct Layer {
+    lines: String,
+    depth: usize,
+    controls: Vec<Control>,
+}
+
 /// What one visit of a view sent.
 #[derive(Default)]
 pub struct Screen {
-    lines: String,
+    /// The page first.
+    layers: Vec<Layer>,
+    /// The layers that are open, the innermost last.
+    inside: Vec<usize>,
+    /// Whether the container that comes next is one.
+    over: bool,
     /// Each element as `picture.rs` reads it.
     picture: String,
     /// How much of that was sent on already.
@@ -144,8 +158,6 @@ pub struct Screen {
     /// Whether some rows of a list were left out, as they are out of view. They
     /// are not gone, and what is in them is still there to be used.
     partial: bool,
-    depth: usize,
-    controls: Vec<Control>,
 }
 
 impl Screen {
@@ -190,20 +202,46 @@ impl Screen {
         }
     }
 
+    fn here(&mut self) -> &mut Layer {
+        if self.layers.is_empty() {
+            self.layers.push(Layer::default());
+        }
+        let at = self.inside.last().copied().unwrap_or_default();
+        &mut self.layers[at]
+    }
+
     fn line(&mut self, text: Arguments<'_>) {
-        let _ = writeln!(self.lines, "{:1$}{text}", "", self.depth * 2);
+        let here = self.here();
+        let _ = writeln!(here.lines, "{:1$}{text}", "", here.depth * 2);
+    }
+
+    /// Says that the container that comes next is a layer over the window, which is
+    /// no element but what is in it.
+    pub fn layer(&mut self) {
+        self.over = true;
     }
 
     pub fn open(&mut self, text: Arguments<'_>) {
+        if std::mem::take(&mut self.over) {
+            self.here();
+            self.inside.push(self.layers.len());
+            self.layers.push(Layer::default());
+            return;
+        }
         self.line(text);
-        self.depth += 1;
+        self.here().depth += 1;
     }
 
     pub fn close(&mut self) {
-        match self.depth.checked_sub(1) {
-            Some(depth) => self.depth = depth,
+        match self.here().depth.checked_sub(1) {
+            Some(depth) => self.here().depth = depth,
+            None if self.inside.pop().is_some() => {}
             None => self.line(format_args!("a close with nothing open")),
         }
+    }
+
+    fn controls(&self) -> impl Iterator<Item = &Control> {
+        self.layers.iter().flat_map(|layer| &layer.controls)
     }
 
     pub fn leaf(&mut self, text: Arguments<'_>) {
@@ -214,13 +252,13 @@ impl Screen {
     /// what it is and no more.
     pub fn area(&mut self, tap: Option<usize>) {
         if let Some(id) = tap {
-            self.controls.push(Control { kind: "tap", id });
+            self.here().controls.push(Control { kind: "tap", id });
         }
     }
 
     pub fn control(&mut self, kind: &'static str, id: usize, line: Arguments<'_>) {
         self.line(line);
-        self.controls.push(Control { kind, id });
+        self.here().controls.push(Control { kind, id });
     }
 
     /// A button is recorded as the box it is, with its label inside.
@@ -233,9 +271,9 @@ impl Screen {
     ) {
         let [w, h] = size;
         self.control("tap", id, format_args!("Button w={w:?} h={h:?}"));
-        self.depth += 1;
+        self.here().depth += 1;
         self.text(label, [&None::<f32>, &None::<f32>], text);
-        self.depth -= 1;
+        self.here().depth -= 1;
     }
 
     pub fn text(&mut self, label: impl Display, extent: [&dyn Debug; 2], size: impl Debug) {
@@ -260,8 +298,8 @@ macro_rules! mounted {
                 said
             }
             fn look(&self) -> $crate::host::Said {
-                let $crate::$module::Look { ground, ink, accent, on_accent, dark, light, aurora } = Self::look(self);
-                let said = $crate::host::Said::default().say(ground).say(ink).say(accent).say(on_accent);
+                let $crate::$module::Look { ground, ink, accent, on_accent, scrim, dark, light, aurora } = Self::look(self);
+                let said = $crate::host::Said::default().say(ground).say(ink).say(accent).say(on_accent).say(scrim);
                 said.say(dark).say(light).say(aurora)
             }
 
@@ -346,6 +384,11 @@ macro_rules! mounted {
                         screen.sent("turning", &said);
                     }
                     Node::Screen { arrives } => screen.sent("screen", &none().say(arrives)),
+                    Node::Overlay { modal, outside, scrim } => {
+                        screen.sent("overlay", &none().say(modal).say(outside).say(scrim));
+                        screen.layer();
+                    }
+                    Node::Anchor(anchor) => screen.sent("anchor", &none().case(anchor)),
                     Node::Rows { tall, room, shown } => screen.rows(none().say(tall).say(room), shown),
                     Node::Move { id, laid, curve: how, plays, value } => {
                         let how = played(curve(none().say(id).say(laid), how), plays).word(None);
@@ -626,7 +669,7 @@ impl Open {
     /// Uses every control that has left the screen, and says which one
     /// answered. Whatever is no longer shown is no longer there to be used.
     fn retired(&mut self, out: &mut String) {
-        for control in &self.screen.controls {
+        for control in self.screen.controls() {
             if !self.seen.contains(&(control.kind, control.id)) {
                 self.seen.push((control.kind, control.id));
             }
@@ -635,7 +678,7 @@ impl Open {
             return;
         }
         for &(kind, id) in &self.seen {
-            let mut here = self.screen.controls.iter();
+            let mut here = self.screen.controls();
             if here.any(|c| (c.kind, c.id) == (kind, id)) {
                 continue;
             }
@@ -659,8 +702,10 @@ impl Open {
     fn report(&mut self) -> String {
         let mut out = String::new();
         self.retired(&mut out);
-        if self.screen.depth != 0 {
-            let _ = writeln!(out, "@fault {} containers were never closed", self.screen.depth);
+        let depths = self.screen.layers.iter().map(|layer| layer.depth);
+        let open = depths.sum::<usize>() + self.screen.inside.len();
+        if open != 0 {
+            let _ = writeln!(out, "@fault {open} containers were never closed");
         }
         if let Some(ms) = self.view.next_wake() {
             let _ = writeln!(out, "@wake {ms}");
@@ -670,7 +715,9 @@ impl Open {
             let _ = write!(out, " {value}");
         }
         out.push('\n');
-        out.push_str(&self.screen.lines);
+        for layer in &self.screen.layers {
+            out.push_str(&layer.lines);
+        }
         out
     }
 

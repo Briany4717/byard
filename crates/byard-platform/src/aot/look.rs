@@ -13,6 +13,8 @@ pub struct Look {
     pub accent: [f32; 4],
     /// What is drawn on the accent, when the theme says so.
     pub on_accent: Option<[f32; 4]>,
+    /// Over the page, under a layer that has to be answered.
+    pub scrim: [f32; 4],
     /// Whether they are on a dark ground.
     pub dark: bool,
     /// What the light of a hand is made of.
@@ -28,6 +30,7 @@ impl Default for Look {
             ink: [0.015, 0.023, 0.05, 1.0],
             accent: [0.03, 0.12, 0.46, 1.0],
             on_accent: None,
+            scrim: [0.0, 0.0, 0.0, byard_core::controls::overlay::SCRIM_ALPHA],
             dark: false,
             light: [[0.0; 4]; 5],
             aurora: [[0.0; 4]; 5],

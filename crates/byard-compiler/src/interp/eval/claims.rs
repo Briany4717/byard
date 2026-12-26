@@ -55,7 +55,7 @@ impl Interpreter {
         } else {
             byard_core::controls::scroll::WHEEL_LINE_PX
         };
-        self.scroll_targets
+        self.scrollable_now()
             .iter()
             .any(|t| holds(&t.rect) && self.can_nudge(t, delta.0 * step, delta.1 * step))
             || self.wheel_code.iter().any(|(rect, _)| holds(rect))
@@ -64,6 +64,13 @@ impl Interpreter {
                 .into_iter()
                 .any(|kind| self.router.listens(at, kind))
             || self.native_targets.iter().any(|t| holds(&t.rect))
+    }
+
+    /// The scroll views a wheel or a press reaches: the ones no modal overlay
+    /// covers.
+    pub(super) fn scrollable_now(&self) -> &[super::scroll::ScrollTarget] {
+        let covered = self.router.covered_scrolls();
+        self.scroll_targets.get(covered..).unwrap_or_default()
     }
 
     /// Whether anything at `at` listens to a pinch.

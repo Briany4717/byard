@@ -85,6 +85,8 @@ pub(super) struct Item {
     pub within: Range<usize>,
     /// What of the window the ones that scroll it show, when any does.
     pub seen: Option<Rect>,
+    /// The layer it is in, as [`Layers::at`](super::layers::Layers::at).
+    pub layer: usize,
     /// The innermost of those a person can scroll, among the runtime's.
     pub scroller: Option<usize>,
     /// What it answers to, among the tree's.
@@ -123,6 +125,9 @@ impl Item {
         self.shows(at) && holds(self.rect, self.local(at))
     }
 }
+
+/// The layer something is in, and its place in the tree.
+type Place = Option<(usize, usize)>;
 
 /// A press that is held.
 pub(super) struct Press {
@@ -171,10 +176,21 @@ impl<V: View> Runtime<V> {
     /// that was grown past its element is only for the space around it, so it
     /// does not take what is on another, unless that one holds it.
     fn topmost(&self, at: (f32, f32), keep: impl Fn(&Item) -> bool) -> Option<usize> {
+        self.topmost_from(self.layers.floor, at, keep)
+    }
+
+    /// The same of the items from `first` on, as the ones before are under a layer.
+    fn topmost_from(
+        &self,
+        first: usize,
+        at: (f32, f32),
+        keep: impl Fn(&Item) -> bool,
+    ) -> Option<usize> {
         let mut under = self
             .items
             .iter()
             .enumerate()
+            .skip(first)
             .rev()
             .filter(|(_, item)| !item.through && item.takes(at) && keep(item));
         let (top, item) = under.next()?;
@@ -194,12 +210,13 @@ impl<V: View> Runtime<V> {
         let used = |item: &Item| !matches!(item.kind, Use::Actions) || !item.on.is_empty();
         self.topmost(at, used).or_else(|| {
             let shown = |item: &Item| item.tracked && !item.through && item.takes(at);
-            self.items.iter().rposition(shown)
+            let over = self.items.iter().enumerate().skip(self.layers.floor);
+            over.rev().find_map(|(at, item)| shown(item).then_some(at))
         })
     }
 
     pub(super) fn focusable_at(&self, at: (f32, f32)) -> Option<usize> {
-        self.topmost(at, |item| item.focusable && item.enabled)
+        self.topmost_from(self.layers.focus, at, |item| item.focusable && item.enabled)
     }
 
     /// The element a press at `at` is the business of.
@@ -216,9 +233,9 @@ impl<V: View> Runtime<V> {
         self.items.iter().position(|item| item.target == target)
     }
 
-    fn place_of(&self, target: Option<Target>) -> Option<usize> {
+    fn place_of(&self, target: Option<Target>) -> Place {
         let item = &self.items[self.find(target?)?];
-        Some(item.within.start)
+        Some((item.layer, item.within.start))
     }
 
     pub(super) fn run(&mut self, action: usize, with: &Details<'_>) {
@@ -329,9 +346,11 @@ impl<V: View> Runtime<V> {
         new: Option<Target>,
     ) -> Vec<(usize, Details<'static>)> {
         let (from, to) = (self.place_of(old), self.place_of(new));
-        let over = |what: Event, now: Option<usize>, before: Option<usize>| {
-            let holds =
-                |item: &Item, at: Option<usize>| at.is_some_and(|at| item.within.contains(&at));
+        let over = |what: Event, now: Place, before: Place| {
+            // What is in a layer is over what that is written in, and not in it.
+            let holds = |item: &Item, at: Place| {
+                at.is_some_and(|(layer, at)| item.layer == layer && item.within.contains(&at))
+            };
             let mut out: Vec<(usize, usize, Details<'static>)> = self
                 .items
                 .iter()
@@ -386,10 +405,12 @@ impl<V: View> Runtime<V> {
         }
     }
 
-    pub(super) fn cycle_focus(&mut self, reverse: bool) {
+    /// What Tab goes through of the items from `from` on, in order.
+    fn stops(&self, from: usize) -> Vec<Target> {
         let live = self
             .items
             .iter()
+            .skip(from)
             .filter(|item| item.focusable && item.enabled);
         // Each group contributes one stop at its focused, selected or first enabled member.
         let mut chosen = std::collections::HashMap::new();
@@ -402,17 +423,26 @@ impl<V: View> Runtime<V> {
                 }
             }
         }
-        let mut stops = live
-            .filter(|item| {
-                item.group.is_none_or(|(group, _)| {
-                    chosen.get(&group).is_some_and(|&(_, id)| id == item.target)
-                })
+        live.filter(|item| {
+            item.group.is_none_or(|(group, _)| {
+                chosen.get(&group).is_some_and(|&(_, id)| id == item.target)
             })
-            .map(|item| item.target);
+        })
+        .map(|item| item.target)
+        .collect()
+    }
+
+    /// The first of them.
+    pub(super) fn first_stop(&self, from: usize) -> Option<Target> {
+        self.stops(from).first().copied()
+    }
+
+    pub(super) fn cycle_focus(&mut self, reverse: bool) {
+        let stops = self.stops(self.layers.focus).into_iter();
         let next = if reverse {
             adjacent(stops.rev(), self.focus)
         } else {
-            adjacent(&mut stops, self.focus)
+            adjacent(stops, self.focus)
         };
         if let Some(target) = next {
             self.give_focus(Some(target), true);
@@ -571,6 +601,9 @@ impl<V: View> Runtime<V> {
         let (dx, dy) = (event.pos.0 - press.pos.0, event.pos.1 - press.pos.1);
         let long = event.time_ms.saturating_sub(press.time_ms);
         let before = self.last_tap.take();
+        if on.is_none() && press.on.is_none() && dx.hypot(dy) < TAP_SLOP && long < TAP_MS {
+            self.press_aside(event.pos);
+        }
         if let Some(target) = on.filter(|_| on == press.on && dx.hypot(dy) < TAP_SLOP) {
             if long < TAP_MS {
                 // The second of two is a double one only where something

@@ -604,6 +604,12 @@ Native schema 15 accepts the following constructs.
   writes the ones in view, and one that writes nothing is given all of them. `snap`,
   `page`, `pull_refresh`, `collapse_header` and the events of scrolling stop the
   build.
+- `Overlay` with `modal`, `dismiss_on_outside`, `scrim`, `dismiss =>`, `a11y_label` and
+  `a11y_hidden`, and `anchor` by one of its words on a container directly in it. A
+  `Node::Overlay` comes before the container that is the layer, and a `Node::Anchor`
+  before one that is put at a side of the window. The host draws the layers last, in
+  the order written, keeps what is done over a modal one from the page, gives it the
+  keyboard and gives that back. `anchor_to`, `at`, `popup` and `cursor` are refused.
 - Layout containers `Grid`, `Column`, `Row`, `Box`, `ZStack` and `ScrollView`, nested to any depth and
   mixed with `Text`, `Button`, `Spacer`, `when`, `for` and components. The
   generated visitor streams `Node::Open`, `Node::Close`,
@@ -729,7 +735,7 @@ Native schema 15 accepts the following constructs.
   with an `error[aot]` diagnostic naming what to remove. The native window host
   clears focus and any active IME preedit when a text field leaves the screen.
 
-This backend still lacks overlays, images, recursive and uninstantiated generic types, maps, sets, lists of lists (`chunk`),
+This backend still lacks overlays placed by an element, images, recursive and uninstantiated generic types, maps, sets, lists of lists (`chunk`),
 anonymous shapes (`enumerate`, `zip`),
 deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record

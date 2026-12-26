@@ -593,6 +593,10 @@ pub struct EventRouter {
     /// modal overlay's scope begins. `Tab` traversal is restricted to
     /// focusables at or above it, so focus cannot leave a modal overlay.
     focusable_floor: usize,
+    /// How many of the frame's hover regions, and of its scroll views, the
+    /// topmost modal scrim covers: neither takes the pointer.
+    hover_floor: usize,
+    scroll_floor: usize,
     /// Handler indices of the mounted modal scrims, in mount order (topmost
     /// last). `Escape` fires the topmost one's `dismiss` action (RFC-0017
     /// resolved-questions: accessibility). Rebuilt every render.
@@ -781,6 +785,8 @@ impl EventRouter {
         self.last_modal_floor = self.modal_floor;
         self.modal_floor = 0;
         self.focusable_floor = 0;
+        self.hover_floor = 0;
+        self.scroll_floor = 0;
         self.modal_scrims.clear();
         self.scrim_keep.clear();
         self.light_dismiss.clear();
@@ -1168,6 +1174,7 @@ impl EventRouter {
         }
         self.modal_floor = self.handlers.len();
         self.focusable_floor = self.focusables.len();
+        self.hover_floor = self.hover_regions.len();
         self.cursor_modal_floor = self.cursor_regions.len();
         let idx = self.handlers.len();
         let dismissable = dismiss.is_some();
@@ -1187,6 +1194,20 @@ impl EventRouter {
         if dismissable {
             self.escapes.push(Escape::Scrim(idx));
         }
+    }
+
+    /// Puts the first `scrolls` scroll views of the frame behind the scrim that
+    /// has just been registered, where a wheel does not reach them.
+    pub fn cover_scrolls(&mut self, scrolls: usize) {
+        if !self.inert {
+            self.scroll_floor = scrolls;
+        }
+    }
+
+    /// How many of the frame's scroll views are behind a modal scrim.
+    #[must_use]
+    pub const fn covered_scrolls(&self) -> usize {
+        self.scroll_floor
     }
 
     /// Marks `rect` as the content of the most recent modal scrim: a press
@@ -2599,22 +2620,24 @@ impl EventRouter {
         _atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         pos: (f32, f32),
     ) -> Option<u32> {
-        self.topmost_handler(pos, |i, h| i >= self.modal_floor && !h.through)
-            .map(|i| self.handlers[i].elem)
+        let top = self.topmost_handler(pos, |i, h| i >= self.modal_floor && !h.through);
+        let own = |&i: &usize| !self.modal_scrims.contains(&i);
+        let elem = |i: usize| self.handlers[i].elem;
+        top.filter(own)
+            .map(elem)
             // Fall back to declarative hover/press regions (RFC-0016) for
             // elements that style interaction states but register no handler.
-            // Suppressed under a modal overlay, nothing beneath the scrim may
-            // report hover/press either.
+            // Nothing beneath the scrim of a modal overlay reports hover or
+            // press, and what is in the overlay is over the scrim.
             .or_else(|| {
-                if self.modal_floor > 0 {
-                    return None;
-                }
                 self.hover_regions
+                    .get(self.hover_floor..)?
                     .iter()
                     .rev()
                     .find(|(_, rect, frame)| hits(*rect, *frame, pos))
                     .map(|(elem, _, _)| *elem)
             })
+            .or(top.map(elem))
     }
 
     pub(crate) fn focusable_at(

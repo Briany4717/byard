@@ -216,6 +216,7 @@ impl<V: View> Runtime<V> {
             .scrolling
             .scrollers
             .iter()
+            .skip(self.layers.scrollers)
             .rev()
             .find(|s| s.seen.contains(event.pos.0, event.pos.1) && s.can_go(by));
         let Some(over) = over else {
@@ -239,7 +240,8 @@ impl<V: View> Runtime<V> {
             on.is_some_and(|on| on.iter().any(|(event, _)| to.contains(event)))
         };
         let (mut claimed, mut waits) = (false, true);
-        for item in self.items.iter().filter(|item| item.takes(event.pos)) {
+        let over = self.items.iter().skip(self.layers.floor);
+        for item in over.filter(|item| item.takes(event.pos)) {
             let (taps, drags) = match item.kind {
                 Use::Actions => (
                     answers(item, &[Event::Tap, Event::Down]),
@@ -264,6 +266,7 @@ impl<V: View> Runtime<V> {
             .scrolling
             .scrollers
             .iter()
+            .skip(self.layers.scrollers)
             .rev()
             .find(under)
             .map(|s| Drag {

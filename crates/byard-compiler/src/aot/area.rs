@@ -57,6 +57,8 @@ pub enum Event {
     KeyDown,
     /// One came up.
     KeyUp,
+    /// A press beside a layer, or Escape, asks it to go.
+    Dismiss,
 }
 /// What an event hands over. Lengths are logical pixels, in the space the
 /// element was laid out in.
@@ -308,6 +310,7 @@ fn event(name: &str) -> Option<(&'static str, Hands)> {
         "drag_end" => ("DragEnd", Hands::Drag),
         "key_down" => ("KeyDown", Hands::Key),
         "key_up" => ("KeyUp", Hands::Key),
+        "dismiss" => ("Dismiss", Hands::Nothing),
         _ => return None,
     })
 }
@@ -531,6 +534,7 @@ impl<'a> Lower<'a> {
         written.all(attrs, env, &mut HashSet::new())?;
         let Written { attrs, blocks } = written;
         let button = el.name.as_str() == "Button";
+        let layer = el.name.as_str() == "Overlay";
         let (mut told, mut through) = (Told::default(), None);
         let mut on: Vec<Answer<'a>> = Vec::new();
         let mut rest = Vec::with_capacity(attrs.len());
@@ -552,6 +556,9 @@ impl<'a> Lower<'a> {
                     let Some((what, hands)) = event(name) else {
                         return Err((attr.span, "unsupported native event"));
                     };
+                    if layer != (what == "Dismiss") {
+                        return Err((attr.span, "unsupported native event"));
+                    }
                     if control.is_some()
                         && !matches!(
                             what,
@@ -615,8 +622,9 @@ impl<'a> Lower<'a> {
             StyleStateKind::FocusVisible,
             StyleStateKind::Dragging,
         ]);
-        let numbered =
-            control.is_none() && (button || touched || !on.is_empty() || states.disabled.is_some());
+        // A layer is known from one frame to the next by its number.
+        let numbered = control.is_none()
+            && (button || layer || touched || !on.is_empty() || states.disabled.is_some());
         let enabled = states
             .disabled
             .as_deref()

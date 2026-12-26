@@ -1442,13 +1442,13 @@ impl Interpreter {
                     && py < t.rect.y + t.rect.h
             };
             let (dx, dy) = (ev.delta.0 * step, ev.delta.1 * step);
-            let Some(t) = self
-                .scroll_targets
+            let targets = self.scrollable_now();
+            let Some(t) = targets
                 .iter()
                 .rev()
                 .filter(inside)
                 .find(|t| self.can_nudge(t, dx, dy))
-                .or_else(|| self.scroll_targets.iter().rev().find(inside))
+                .or_else(|| targets.iter().rev().find(inside))
                 .copied()
             else {
                 continue;
@@ -1552,7 +1552,7 @@ impl Interpreter {
                     let target = if claimed && !pending {
                         None
                     } else {
-                        self.scroll_targets
+                        self.scrollable_now()
                             .iter()
                             .rev()
                             .find(|t| {

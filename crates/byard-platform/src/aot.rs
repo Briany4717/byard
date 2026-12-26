@@ -20,6 +20,7 @@ pub use byard_core::canvas::{PathCommand, Primitive};
 pub use canvas::CanvasPaint;
 mod controllers;
 mod effects;
+mod layers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
 mod look;
@@ -30,11 +31,13 @@ mod scroll;
 mod style;
 mod touch;
 pub use area::{Area, Details, Event, Target, Touch};
+pub use byard_core::controls::overlay::Anchor;
 pub use byard_core::frame::{
     FontFace, FontTable, Gradient, GradientKind, MotionCurve, Shadow, Stops,
 };
 pub use byard_core::light::Glow;
 pub use effects::{Effects, Moving, Plays, Start};
+pub use layers::Overlay;
 pub use look::Look;
 use paint::{Painter, Reach};
 pub use scene::Column;
@@ -219,6 +222,7 @@ struct Composition {
 
 /// Logic-thread state for a compiled view. Use [`LogicRuntime::evaluate_tick`]
 /// directly to drive the same model and frame builder without a window.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Runtime<V> {
     controllers: Option<controllers::Controllers>,
     view: V,
@@ -238,6 +242,12 @@ pub struct Runtime<V> {
     /// back in one.
     edges: Vec<screens::Edge>,
     swiping: Option<screens::Swipe>,
+    /// What the layers over the window let through, and the ones that have the
+    /// keyboard, the topmost last.
+    layers: layers::Layers,
+    open: Vec<layers::Open>,
+    /// Whether the last thing the person did was press a key.
+    by_key: bool,
     edit: EditStore,
     clipboard: Box<dyn Clipboard>,
     composition: Option<Composition>,
@@ -295,6 +305,9 @@ impl<V: View> Runtime<V> {
             scrolling: Scrolling::default(),
             edges: Vec::new(),
             swiping: None,
+            layers: layers::Layers::default(),
+            open: Vec::new(),
+            by_key: false,
             edit: EditStore::default(),
             clipboard: Box::new(MemoryClipboard::new()),
             composition: None,
@@ -438,6 +451,7 @@ impl<V: View> Runtime<V> {
             motions: &mut self.scene.motions,
             scrolling: &mut self.scrolling,
             edges: &mut self.edges,
+            layers: &mut self.layers,
             out: false,
             edit: &mut self.edit,
             composition: self.composition.as_ref(),
@@ -830,6 +844,7 @@ impl<V: View> Runtime<V> {
             EventKind::PointerDown
                 if self.press.is_none() && event.button == Some(PointerButton::Left) =>
             {
+                self.by_key = false;
                 self.pointer_down(event);
             }
             EventKind::PointerMove => self.pointer_move(event),
@@ -843,6 +858,7 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::KeyDown => {
+                self.by_key = true;
                 let Some(InputPayload::Key(key)) = &event.payload else {
                     return;
                 };
@@ -866,6 +882,9 @@ impl<V: View> Runtime<V> {
                     if !event.repeat {
                         self.cycle_focus(event.mods.shift);
                     }
+                    return;
+                }
+                if key == "Escape" && self.escape() {
                     return;
                 }
                 if !(event.mods.ctrl || event.mods.alt || event.mods.meta)
@@ -956,6 +975,14 @@ impl<V: View> Runtime<V> {
         self.visit(Some(&mut *frame));
         self.paint.apply(frame);
         self.measure();
+        if self.settle_layers() {
+            self.sizes.told = true;
+            // A reader is told at once, and the frame that shows it comes next.
+            if let Some(told) = frame.access_mut() {
+                told.focus = (self.focus.and_then(Target::access_id))
+                    .filter(|&id| told.nodes.iter().any(|node| node.id == id));
+            }
+        }
     }
 }
 

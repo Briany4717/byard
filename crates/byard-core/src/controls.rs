@@ -8,6 +8,7 @@ use crate::frame::{BoxInstance, DecoratedBox, RenderFrame, Transform};
 
 mod field;
 pub use field::{Field, PAD, PLACEHOLDER_ALPHA, Preedit, SELECTION_ALPHA, field, indicator};
+pub mod overlay;
 pub mod screens;
 pub mod scroll;
 

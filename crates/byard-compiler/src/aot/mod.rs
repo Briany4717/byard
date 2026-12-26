@@ -16,6 +16,7 @@ mod flow;
 mod layout;
 mod light;
 mod nav;
+mod overlay;
 mod rust;
 mod scroll;
 mod theme;
@@ -1990,6 +1991,7 @@ impl<'a> Lower<'a> {
             {
                 self.container(el, env)?;
             }
+            Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
             Member::Element(el) if el.name.as_str() == "Spacer" => {
                 if !el.content.is_empty()
                     || el.action.is_some()
@@ -2604,6 +2606,7 @@ impl<'a> Lower<'a> {
             let scrolls = self.scroll(&mut parts.rest, env)?;
             parts.before.push_str(&scrolls);
         }
+        parts.before.push_str(&Self::anchor(&mut parts.rest)?);
         let role = layout::Role::Container(shape);
         let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
         self.scopes[self.cur_scope]

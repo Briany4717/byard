@@ -1,6 +1,8 @@
 //! The design tokens of the project's theme, which a native view has as
 //! numbers: the manifest is read when the view is made, not when it runs.
 
+use byard_core::controls::overlay::SCRIM_ALPHA;
+
 use super::expr::{Expressions, Kind, Value};
 use super::{Bindings, Failure, Lower};
 use crate::Span;
@@ -142,6 +144,11 @@ pub(super) fn methods(lower: &Lower<'_>, out: &mut String) {
         |colors| format!("Some({})", code(colors, "pick")),
     );
     let _ = writeln!(out, "            on_accent: {mark},");
+    let scrim = code(named("scrim").unwrap_or_default(), "pick");
+    let _ = writeln!(
+        out,
+        "            scrim: {{ let [r, g, b, _] = {scrim}; [r, g, b, {SCRIM_ALPHA:?}] }},"
+    );
     let dark = match state {
         Some(id) => format!("self.vars.f{id}.dark"),
         None => theme.active_dark.to_string(),

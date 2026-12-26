@@ -18,9 +18,10 @@ use byard_core::frame::{RenderFrame, Transform};
 use byard_core::light::Light;
 use byard_core::platform::InputEvent;
 use byard_platform::aot::{
-    Align, Along, Area, Column, Details, Effects, Event, Flow, Glow, Gradient, GradientKind, Input,
-    Justify, Lettering, Look, MotionCurve, Moving, NavTransition, Plays, Runtime, Scroll, Shadow,
-    StackAlign, Start, Stops, Style, Target, TextAlign, Touch, Turn, Turning, Update, View, Window,
+    Align, Along, Anchor, Area, Column, Details, Effects, Event, Flow, Glow, Gradient,
+    GradientKind, Input, Justify, Lettering, Look, MotionCurve, Moving, NavTransition, Overlay,
+    Plays, Runtime, Scroll, Shadow, StackAlign, Start, Stops, Style, Target, TextAlign, Touch,
+    Turn, Turning, Update, View, Window,
 };
 
 /// The text a word is the bytes of.
@@ -155,6 +156,7 @@ impl Words<'_> {
                 "DragEnd" => Event::DragEnd,
                 "KeyDown" => Event::KeyDown,
                 "KeyUp" => Event::KeyUp,
+                "Dismiss" => Event::Dismiss,
                 other => panic!("{other} is no event"),
             };
             on.push((event, self.read()));
@@ -603,6 +605,19 @@ fn element(line: &str, column: &mut Column<'_>) {
         "scroll" => words.scroll(column),
         "turning" => words.turning(column),
         "screen" => column.screen(words.read()),
+        "overlay" => column.overlay(Overlay {
+            modal: words.read(),
+            outside: words.read(),
+            scrim: words.color(),
+        }),
+        "anchor" => column.anchor(match words.word() {
+            "Center" => Anchor::Center,
+            "Top" => Anchor::Top,
+            "Bottom" => Anchor::Bottom,
+            "Start" => Anchor::Start,
+            "End" => Anchor::End,
+            other => panic!("{other} is no side of a window"),
+        }),
         "path" => words.path(column),
         "shadows" => words.shadows(column),
         "grid" => {
@@ -720,6 +735,7 @@ impl View for Remote {
             ink: words.four(),
             accent: words.four(),
             on_accent: words.color(),
+            scrim: words.four(),
             dark: words.read(),
             light: std::array::from_fn(|_| words.four()),
             aurora: std::array::from_fn(|_| words.four()),

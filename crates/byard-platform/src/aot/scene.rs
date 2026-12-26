@@ -13,6 +13,7 @@ use byard_core::atlas::{
     Align, AtlasError, AtlasNodeId, ContainerStyle, FlexDir, LayoutAtlas, LeafSize, TextBox,
     TextLeaf,
 };
+use byard_core::controls::overlay::{self, Anchor};
 use byard_core::controls::scroll::rows_in_view;
 use byard_core::frame::{MotionCurve, Shadow, Viewport};
 use byard_core::light::{Glow, Glows};
@@ -20,6 +21,7 @@ use byard_core::text::TextMeasurer;
 
 use super::area::{Area, Event, Kept};
 use super::effects::{Effects, Motions, Moving, Plays, Start};
+use super::layers::Overlay;
 use super::screens::{Turned, Turning, Turns};
 use super::scroll::{Offsets, Placed, Scroll};
 use super::style::{Flow, Style, spacing};
@@ -107,6 +109,10 @@ pub(super) struct Extra {
     /// Whether it is the screen that arrives, or that is there, of a navigation
     /// container, or the one that goes.
     pub screen: Option<bool>,
+    /// What it is as a layer over the window.
+    pub overlay: Option<Overlay>,
+    /// Where in the window it is put, directly in a layer.
+    pub anchor: Option<Anchor>,
 }
 
 /// The elements of one visit, each container before what is in it.
@@ -121,6 +127,8 @@ pub(super) struct Tree {
     pub shadows: Vec<Shadow>,
     pub paths: Vec<(Range<usize>, super::CanvasPaint)>,
     pub commands: Vec<super::PathCommand>,
+    /// The items that are layers over the window, in the order written.
+    pub layers: Vec<usize>,
     words: String,
 }
 
@@ -136,6 +144,7 @@ impl Tree {
         self.shadows.clear();
         self.paths.clear();
         self.commands.clear();
+        self.layers.clear();
         self.words.clear();
     }
 
@@ -153,6 +162,21 @@ impl Tree {
     pub fn siblings(&self, at: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
         let next = move |&at: &usize| self.items.get(at).map(|item| item.end);
         std::iter::successors(Some(at), next).take_while(move |&at| at < end)
+    }
+
+    /// The items directly inside `at` that take a place in it, as a layer does
+    /// not.
+    pub fn flow(&self, at: usize) -> impl Iterator<Item = usize> + '_ {
+        self.children(at).filter(|&child| !self.is_layer(child))
+    }
+
+    /// Whether the item at `at` is a layer over the window.
+    pub fn is_layer(&self, at: usize) -> bool {
+        self.extra(at).is_some_and(|extra| extra.overlay.is_some())
+    }
+
+    pub fn extra(&self, at: usize) -> Option<&Extra> {
+        self.extras.get(self.items.get(at)?.extra?)
     }
 
     pub fn say(&mut self, words: Arguments<'_>) -> Words {
@@ -195,6 +219,9 @@ impl Column<'_> {
             rect: [0.0; 4],
             moves: self.motions.take_drawn(),
         });
+        if self.tree.is_layer(id) {
+            self.tree.layers.push(id);
+        }
         id
     }
 
@@ -244,6 +271,19 @@ impl Column<'_> {
     /// same place, and does not move what is around it.
     pub fn screen(&mut self, arrives: bool) {
         self.extra().screen = Some(arrives);
+    }
+
+    /// Say that the container that comes next is a layer over the window. It takes no
+    /// place where it is written, and closes by what its area does on
+    /// [`Event::Dismiss`].
+    pub fn overlay(&mut self, overlay: Overlay) {
+        self.extra().overlay = Some(overlay);
+    }
+
+    /// Say where in the window the container that comes next is put, directly in a
+    /// layer.
+    pub fn anchor(&mut self, anchor: Anchor) {
+        self.extra().anchor = Some(anchor);
     }
 
     /// Say what the light of the element that comes next is.
@@ -547,6 +587,7 @@ pub(super) struct Scene {
     open: Vec<usize>,
     pending: Vec<AtlasNodeId>,
     marks: Vec<(usize, usize)>,
+    layers: Vec<(usize, AtlasNodeId)>,
 }
 
 impl Scene {
@@ -640,6 +681,7 @@ impl Scene {
         self.nodes.resize(self.tree.items.len(), None);
         self.pending.clear();
         self.marks.clear();
+        self.layers.clear();
         Build {
             tree: &self.tree,
             measurer: self.measurer.get_or_insert_with(TextMeasurer::new),
@@ -647,6 +689,7 @@ impl Scene {
             nodes: &mut self.nodes,
             pending: &mut self.pending,
             marks: &mut self.marks,
+            layers: &mut self.layers,
         }
         .run(size)
     }
@@ -662,6 +705,8 @@ struct Build<'a> {
     pending: &'a mut Vec<AtlasNodeId>,
     /// The containers that are open, with how many were pending before each.
     marks: &'a mut Vec<(usize, usize)>,
+    /// The layers over the window, with the place of each in the tree.
+    layers: &'a mut Vec<(usize, AtlasNodeId)>,
 }
 
 impl Build<'_> {
@@ -678,12 +723,38 @@ impl Build<'_> {
             self.add(at, node, node, stacked)?;
         }
         self.close(self.tree.items.len())?;
-        if self.pending.is_empty() {
-            return Ok(());
+        let window =
+            || ContainerStyle::new(Some(width), Some(height)).with_direction(FlexDir::Column);
+        let mut root = None;
+        if !self.pending.is_empty() {
+            root = Some(self.atlas.add_container(window(), self.pending)?);
         }
-        let window = ContainerStyle::new(Some(width), Some(height)).with_direction(FlexDir::Column);
-        let root = self.atlas.add_container(window, self.pending)?;
-        self.atlas.set_root(root)
+        if !self.layers.is_empty() {
+            // Over the page, each over the ones written before it.
+            self.layers.sort_unstable_by_key(|&(at, _)| at);
+            self.pending.clear();
+            self.pending.extend(root);
+            self.pending
+                .extend(self.layers.iter().map(|&(_, node)| node));
+            root = Some(self.atlas.add_container(window(), self.pending)?);
+        }
+        root.map_or(Ok(()), |root| self.atlas.set_root(root))
+    }
+
+    /// The layer the item at `open` is, as big as the window, with what is in it
+    /// from `first` on where it says.
+    fn layer(&mut self, open: usize, first: usize) -> Result<(), AtlasError> {
+        for (i, child) in (first..self.pending.len()).zip(self.tree.flow(open)) {
+            let anchor = self.tree.extra(child).and_then(|extra| extra.anchor);
+            let around = overlay::around(anchor);
+            self.pending[i] = self.atlas.add_container(around, &[self.pending[i]])?;
+        }
+        let over = ContainerStyle::default().with_absolute(true);
+        let node = self.atlas.add_container(over, &self.pending[first..])?;
+        self.pending.truncate(first);
+        self.nodes[open] = Some(node);
+        self.layers.push((open, node));
+        Ok(())
     }
 
     /// Makes the containers that end at `at`.
@@ -692,6 +763,10 @@ impl Build<'_> {
             && self.tree.items[open].end <= at
         {
             self.marks.pop();
+            if self.tree.is_layer(open) {
+                self.layer(open, first)?;
+                continue;
+            }
             let style = &self.tree.items[open].style;
             let (mut base, inside) = (style.container(), &self.pending[first..]);
             if style.is_strip() {
@@ -713,7 +788,7 @@ impl Build<'_> {
                         style.row_gap.unwrap_or(style.gap),
                         inside,
                     )?;
-                    for (child, &node) in self.tree.children(open).zip(inside) {
+                    for (child, &node) in self.tree.flow(open).zip(inside) {
                         self.atlas
                             .place_grid_child(node, self.tree.items[child].style.grid_item)?;
                     }

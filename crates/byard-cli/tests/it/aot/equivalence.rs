@@ -523,6 +523,43 @@ fn a_checked_reply_runs_the_error_arm_on_the_first_wrong_field() {
 }
 
 #[test]
+fn what_a_server_says_is_read_to_the_bottom_or_told_where_it_is_wrong() {
+    compare_replies(
+        "http_reply",
+        r#"
+    fn text(said: &str) -> Data { Data::Str(said.into()) }
+    fn record<const N: usize>(fields: [(&str, Data); N]) -> Data {
+        Data::Record(fields.into_iter().map(|(name, value)| (name.into(), value)).collect())
+    }
+    fn day(name: &str, max: Data, notes: Vec<Data>) -> Data {
+        record([("name", text(name)), ("max", max), ("notes", Data::List(notes))])
+    }
+    fn reply(body: &str, json: Data) -> Answer {
+        Answer::M0(Ok(Payload0 { f0: 200, f1: true, f2: body.into(), f3: json }))
+    }
+    fn forecast(days: Vec<Data>) -> Data {
+        record([("place", record([("city", text("Lima"))])), ("days", Data::List(days))])
+    }
+    let mut view = View::default();
+    assert_eq!(view.take_orders().len(), 3);
+    show(&view);
+    view.advance(100);
+    let days = vec![
+        day("Mon", Data::Int(21), vec![text("wind"), Data::Unit]),
+        day("Tue", Data::Float(19.5), Vec::new()),
+    ];
+    assert!(view.answer(vec![(1, reply("", forecast(days)))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    let days = vec![day("Mon", Data::Int(21), Vec::new()), day("Tue", text("hot"), Vec::new())];
+    let late = vec![(2, reply("", forecast(days))), (3, reply("plain", Data::Unit))];
+    assert!(view.answer(late).unwrap().changed);
+    show(&view);
+"#,
+    );
+}
+
+#[test]
 fn keyed_rows_cancel_only_the_removed_subscription() {
     let dir = suite_dir().join("row_reply");
     let manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();

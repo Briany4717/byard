@@ -165,14 +165,10 @@ enum Command {
         /// project.
         path: Option<PathBuf>,
         /// The app's executable, built (`cargo build --release`).
-        #[arg(
-            long,
-            value_name = "EXE",
-            required_unless_present = "aot",
-            conflicts_with = "aot"
-        )]
+        #[arg(long, value_name = "EXE", required_unless_present = "aot")]
         bin: Option<PathBuf>,
-        /// Compile the app natively and omit the Byld project from the bundle.
+        /// Leave the project out of the bundle: its view is native. Without `--bin`
+        /// it is compiled here; with it, the executable has it already.
         #[arg(long)]
         aot: bool,
         /// Where to write the bundle. Defaults to the project's
@@ -756,13 +752,14 @@ pub fn main(runner: Runner) {
         Command::Bundle {
             path,
             bin,
-            aot: _,
+            aot,
             out,
             layout,
             archive,
         } => commands::bundle::run(
             path.as_deref(),
             bin.as_deref(),
+            aot,
             out.as_deref(),
             layout.unwrap_or_else(commands::bundle::Layout::host),
             archive,

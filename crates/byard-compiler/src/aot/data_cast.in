@@ -1,4 +1,10 @@
 impl Data {
+    // The place of `rest` in what is at `at`.
+    fn at(at: std::fmt::Arguments<'_>, rest: &str) -> String {
+        let dot = if rest.is_empty() || rest.starts_with('[') { "" } else { "." };
+        format!("{at}{dot}{rest}")
+    }
+
     fn mismatch(&self, path:&str, wanted:&str)->Failure {
         let found=match self {
             Self::Unit=>"nothing", Self::Bool(_)=>"true or false",

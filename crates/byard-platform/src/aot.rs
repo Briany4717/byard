@@ -2,7 +2,6 @@
 //! Only the generated model crosses into the logic thread. All drawing goes
 //! through the regular engine and its frame relay.
 
-use crate::WinitHost;
 use crate::clipboard::SystemClipboard;
 use byard_core::access::walk::Walk;
 use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
@@ -14,6 +13,7 @@ use byard_core::{
     PointerState, SurfaceId, SwipeDirection, WindowSize,
 };
 use rustc_hash::FxHashMap;
+mod app;
 mod area;
 mod canvas;
 pub use byard_core::canvas::{PathCommand, Primitive};
@@ -30,6 +30,7 @@ mod screens;
 mod scroll;
 mod style;
 mod touch;
+pub use app::{App, services};
 pub use area::{Area, Details, Event, Target, Touch};
 pub use byard_core::controls::overlay::Anchor;
 pub use byard_core::frame::{
@@ -1066,50 +1067,6 @@ impl<V: View> LogicRuntime for Runtime<V> {
         let _ = self.advance_timers(std::time::Instant::now());
         self.evaluate_tick_inner(frame, events);
     }
-}
-
-/// Run a compiled view on the main thread.
-///
-/// # Errors
-/// Returns platform, GPU initialization or event loop failures.
-pub fn run(
-    title: &str,
-    width: u32,
-    height: u32,
-    view: impl View,
-    registry: ControllerRegistry,
-) -> Result<(), ByardError> {
-    controllers::check(&view, &registry)?;
-    byard_core::telemetry::limit_heap_arenas();
-    let host = Host {
-        engine: None,
-        view: Some(view),
-        registry,
-        asked: Window::default(),
-        mods: KeyModifiers::default(),
-        started: std::time::Instant::now(),
-    };
-    // As `App::run` does: Byard's own backend in a Wayland session, which winit
-    // is built without, and winit anywhere else.
-    if let crate::Backend::Shell { connection, .. } = crate::choose_backend(false) {
-        let mut shell = crate::ShellHost::new(title, app_id())
-            .with_size(width, height)
-            .windows_only();
-        if let Some(connection) = connection {
-            shell = shell.with_connection(connection);
-        }
-        return shell.run(host);
-    }
-    WinitHost::new(title, width, height).run(host)
-}
-
-/// The id a desktop tells the window by: the program's own name, as for an app
-/// that is not bundled.
-fn app_id() -> String {
-    let exe = std::env::current_exe().ok();
-    let name = exe.as_deref().and_then(std::path::Path::file_stem);
-    let name = name.map_or("app".into(), std::ffi::OsStr::to_string_lossy);
-    format!("dev.byard.{name}")
 }
 
 struct Host<V> {

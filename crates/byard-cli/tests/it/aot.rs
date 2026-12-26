@@ -210,7 +210,7 @@ fn window_mode_emits_an_entry_point_and_rejects_conflicting_modes() {
     );
     let source = String::from_utf8(output.stdout).unwrap();
     assert!(source.contains("fn main()"));
-    assert!(source.contains("byard_platform::aot::run("));
+    assert!(source.contains("APP.run("));
     assert!(!source.contains("byard_compiler"));
     let conflict = build(&["--emit-rust"]);
     assert!(!conflict.status.success());

@@ -309,28 +309,51 @@ counter and both keyed rows. Press Tab to move to **Reset**, then Enter to reset
 the count. Shift+Tab moves backwards. Space also activates a focused button.
 
 The executable links the window host and engine. It can run from another directory
-without the compiler, manifest or Byld sources. The window opens at 480 × 360. Wheel and trackpad
+without the compiler, manifest or Byld sources. This one opens its window at 480 × 360. Wheel and trackpad
 scrolling reveal offscreen rows. Tab moves focus and scrolls the focused button into
 view. The host exposes labels and button actions through the platform's `a11y` feature.
 
-To generate an entry point for your own Cargo binary, add a dependency on the
-matching `byard-platform` crate. In a checkout you can use a path dependency on
-`crates/byard-platform`. Run the following from the workspace root, using a new
-file for the output. Shell redirection truncates an existing file.
+### Compile the view of an app with a Rust half
+
+`--aot` has the services of Byard's own in it, `Store`, `Http`, `Json` and `System`, each only
+if the view asks for it. A controller you wrote is in your own Cargo package, so the package
+compiles the view. Its build script is one call, with `byard-project` among the
+build dependencies.
+
+```rust,ignore
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    byard_project::native::build_script()
+}
+```
+
+It writes the view of the project beside the script to Cargo's output directory, and
+writes it again when the project or a package of it changes. The program depends on
+`byard-platform` and includes that file, which has `View`, `APP` and `services()`.
+
+```rust,ignore
+include!(concat!(env!("OUT_DIR"), "/window.rs"));
+
+fn main() -> Result<(), byard_core::ByardError> {
+    let mut registry = services();
+    registry.insert(std::sync::Arc::new(History { label: "Counter" }));
+    APP.run(View::with_clock(byard_platform::aot::local_now), registry)
+}
+```
+
+`APP` is the window that `byard.toml` describes: `[bundle] name` or the project's name as its
+title, `[bundle] id`, `[project] icon`, and 1280 × 720 to begin with. Start from it to change
+one of them, as in `aot::App { size: (480, 360), ..APP }`. The data of `Store` is kept under
+`[bundle] id`, or under the name of the executable without one. The window checks
+the required methods against the registered descriptors before it opens.
+
+The [counter](https://github.com/Briany4717/byard/tree/main/examples/aot_counter) is the smallest
+such app, and [Stockroom](https://github.com/Briany4717/byard/tree/main/examples/inventory) one
+that has both programs, interpreted and native. To write the same file by hand, from the
+workspace root, redirect `--emit-window` to a new one. Shell redirection truncates an existing file.
 
 ```sh
 cargo run -q -p byard-cli -- build --emit-window examples/aot_counter > window.rs
 ```
-
-For a view without controller calls, use `window.rs` as the binary's entry point.
-The counter calls `History.reset(count)` before resetting the display, so its
-[main function](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/src/main.rs)
-registers `History` and passes the registry to `byard_platform::aot::run`.
-The window checks the required methods against the registered descriptors
-before it opens. Reset prints the previous count to the terminal. The
-[example build script](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/build.rs)
-shows how to generate it directly in Cargo's output directory. Use this route for application controllers. The standalone `--aot` build
-cannot link the application's Rust code.
 
 ### Compile a view to Rust
 
@@ -411,10 +434,10 @@ call was made. Supply the fallback explicitly in `store.get("rows", [])`.
 Replies can also be flat records and lists of scalars or flat records.
 For a method returning
 `Any`, start the `ok` arm with a binding or assignment such as
-`let reading = raw as Reading` or `rows = raw as List<Product>`.
-The decoder accepts `Bool`, `Int`, `Float`, `Str`, flat records of those types
-and lists of those scalars or records. A wrong shape runs `err` with kind
-`shape`. Other uses of `Any` and calls with arms in `on unmount` stop the build.
+`let reading = raw as Reading` or `rows = raw as List<Product>`, and with
+`let forecast = reply.json as Forecast` for what `Http` answers. The type may be a
+scalar, a record, a list of either, and records and lists in those at any depth.
+A wrong shape runs `err` with kind `shape` and the place it is wrong at. Other uses of `Any` and calls with arms in `on unmount` stop the build.
 
 ### Native language support
 
@@ -764,7 +787,7 @@ line and column. Keep this file alongside debug symbols for diagnosing an overfl
 ## `byard bundle`
 
 ```text
-byard bundle [OPTIONS] (--bin <EXE> | --aot) [PATH]
+byard bundle [OPTIONS] (--bin <EXE> | --aot | --aot --bin <EXE>) [PATH]
 ```
 
 Packages a built app with its project, to run where its sources are not: a `.app` on macOS, a
@@ -774,7 +797,7 @@ directory elsewhere, or with `--layout linux` a prefix with a launcher entry and
 | Argument or flag | Default | |
 |------------------|---------|-|
 | `[PATH]` | the current project | The project directory or `byard.toml`. |
-| `--aot` | | Compile a native application and bundle the executable without the source project. Uses the same strict backend as `build --aot`. |
+| `--aot` | | Leave the project out of the bundle, since the view is native. Without `--bin` the application is compiled here, by the same strict backend as `build --aot`. |
 | `--bin <EXE>` | required unless using `--aot` | The app's executable, built, as by `cargo build --release`. |
 | `-o`, `--out <DIR>` | `.byard/bundle/` in the project | Where to write the bundle. |
 | `--layout <LAYOUT>` | the shape your system uses | `app`, a macOS application bundle, `dir`, a directory holding the executable and `project/` beside it, or `linux`, a freedesktop.org prefix with `bin/`, `share/`, a `.desktop` entry, icons and AppStream metainfo. |

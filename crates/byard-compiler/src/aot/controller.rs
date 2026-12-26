@@ -1,5 +1,5 @@
 //! Typed orders and continuations for the standalone host.
-use super::controller_values::error_fields;
+use super::controller_values::{Payload, error_fields, fields_of};
 use super::expr::{RecordFieldInfo, ValType};
 use super::{
     Bindings, Edition, EffectKind, EffectMeta, Expr, Failure, Kind, Lower, ResolvedProgram, Span,
@@ -21,6 +21,10 @@ pub(super) struct Calls<'a> {
     captures: String,
     count: usize,
     pub first: Option<Span>,
+    /// The first call to one that is not Byard's own.
+    pub own: Option<Span>,
+    /// Whether an arm reads data as a type.
+    reads_data: bool,
     pub reason: Option<String>,
     pub unmount: bool,
 }
@@ -38,15 +42,31 @@ impl<'a> Calls<'a> {
             captures: String::new(),
             count: 0,
             first: None,
+            own: None,
+            reads_data: false,
             reason: None,
             unmount: false,
         }
     }
 
+    /// The controllers of Byard's own that are called, each once.
+    pub fn services(&self) -> Vec<&'a str> {
+        let mut names: Vec<&str> = Vec::new();
+        for (api, _) in &self.methods {
+            if byard_core::cap::is_reserved(&api.name) && !names.contains(&&*api.name) {
+                names.push(&api.name);
+            }
+        }
+        names
+    }
+
     fn uses_data(&self) -> bool {
-        self.methods
-            .iter()
-            .any(|(_, m)| matches!(m.answer, Answer::Once(Type::Any)))
+        self.methods.iter().any(|(api, m)| match &m.answer {
+            Answer::Once(Type::Any) => true,
+            Answer::Once(ty) | Answer::Each(ty) => {
+                fields_of(api, ty).is_some_and(|fields| fields.iter().any(|f| f.ty == Type::Any))
+            }
+        })
     }
 
     fn has_data_arguments(&self) -> bool {
@@ -59,7 +79,7 @@ impl<'a> Calls<'a> {
         if self.uses_data() || self.has_data_arguments() {
             out.push_str(include_str!("data.in"));
         }
-        if self.uses_data() {
+        if self.reads_data {
             out.push_str(include_str!("data_cast.in"));
         }
         let _ = writeln!(
@@ -375,20 +395,21 @@ impl<'a> Lower<'a> {
             .iter()
             .position(|&(a, m)| a == api && m == method)
             .unwrap_or(self.calls.methods.len());
-        let (payload, checked) = if *item == Type::Any {
-            let Some((payload, cast)) = ok.and_then(|arm| self.checked_reply(arm)) else {
+        let checked = ok
+            .or(each)
+            .and_then(|arm| self.checked_reply(arm, fields_of(api, item)));
+        self.calls.reads_data |= checked.is_some();
+        let payload = if *item == Type::Any {
+            if checked.is_none() {
                 self.calls.reason = Some(unsupported(item));
                 return Err((*span, "Any requires a checked cast"));
-            };
-            (payload, Some(cast))
+            }
+            Payload::DATA
         } else {
-            (
-                self.payload(api, item, mid, *span)
-                    .inspect_err(|_| self.calls.reason = Some(unsupported(item)))?,
-                None,
-            )
+            self.payload(api, item, mid, *span)
+                .inspect_err(|_| self.calls.reason = Some(unsupported(item)))?
         };
-        let rust = &payload.rust;
+        let rust = &*payload.rust;
         let extra = method
             .err
             .as_ref()
@@ -482,6 +503,9 @@ impl<'a> Lower<'a> {
         let id = self.calls.count;
         self.calls.count += 1;
         self.calls.first.get_or_insert(*span);
+        if !byard_core::cap::is_reserved(&api.name) {
+            self.calls.own.get_or_insert(*span);
+        }
         let owner = if !armed && !latest && !stream {
             "None"
         } else if self.cur_scope == 0 {
@@ -554,12 +578,23 @@ impl<'a> Lower<'a> {
                     "let _value=match _answer {{ Answer::M{mid}(Err(e))=>e, Answer::Failed(e)=>Error{mid}{{kind:e.kind,message:e.message,..Default::default()}},_=>unreachable!() }};"
                 );
             }
-            if checked.is_some() && which == 0 {
+            if let Some(read) = &checked
+                && which == 0
+            {
+                if let Some(at) = read.field {
+                    let _ = write!(
+                        resumes,
+                        "let mut _reply=_value;let _value=std::mem::replace(&mut _reply.f{at},Data::Unit);"
+                    );
+                }
                 let _ = write!(
                     resumes,
-                    "let _payload=match {} {{Ok(v)=>v,Err(e)=>{{answer=Answer::Failed(e);continue;}}}};",
-                    payload.projection
+                    "let _read=match {} {{Ok(v)=>v,Err(e)=>{{answer=Answer::Failed(e);continue;}}}};",
+                    read.projection
                 );
+                if read.field.is_some() {
+                    resumes.push_str("let _value=_reply;");
+                }
             }
             resumes.push_str(&restore);
             if which != 0 || !stream {
@@ -600,7 +635,7 @@ impl<'a> Lower<'a> {
                         );
                         Kind::Record(rec)
                     }
-                    0 if checked.is_some() => payload.kind,
+                    0 if payload.projection.is_empty() => Kind::None,
                     0 => {
                         let _ = write!(resumes, "let _payload = {};", payload.projection);
                         payload.kind
@@ -610,13 +645,17 @@ impl<'a> Lower<'a> {
                 local.writable.remove(&arm.binding);
                 let place = self.expressions.place(payload, "_payload");
                 let old = self.expressions.checked_reply.take();
-                if let Some(cast) = checked
-                    && which == 0
-                {
+                let read = checked.as_ref().filter(|_| which == 0);
+                if let Some(read) = read {
+                    let value = self.expressions.place(read.kind, "_read");
+                    self.expressions.checked_reply = Some((read.cast, value));
+                }
+                // The whole of a reply that is data is only what it was read as.
+                if read.is_some_and(|read| read.field.is_none()) {
                     if local.values.contains_key(&arm.binding) {
-                        return Err((cast, "a checked reply cannot shadow another binding"));
+                        let why = "a checked reply cannot shadow another binding";
+                        return Err((read.map_or(*span, |read| read.cast), why));
                     }
-                    self.expressions.checked_reply = Some((cast, place));
                 } else {
                     local.values.push_local(&arm.binding, place);
                 }

@@ -66,6 +66,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/menus.md#a-menu-bar-2
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Panel`
+    docs/guide/src/desktop.md#desktop-services (2027)
     docs/guide/src/panels.md#panels-and-screens
     docs/guide/src/panels.md#popups
 
@@ -229,16 +230,6 @@ nested lists are not supported: `List`
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
 
-package cannot serialize controller descriptors: `bluetooth`
-    docs/guide/src/desktop.md#bluetooth (2027)
-
-package cannot serialize controller descriptors: `clock`
-    docs/guide/src/desktop.md#desktop-services (2027)
-    docs/guide/src/desktop.md#one-state-for-every-screen (2027)
-
-package cannot serialize controller descriptors: `system`
-    docs/guide/src/data-and-io.md#system (2027)
-
 persisted stores are not supported in native views: `inject`
     docs/guide/src/language-reference.md#stores-2
     examples/web_shell
@@ -251,6 +242,7 @@ this may be nothing, and the callback takes a value: say what it is then, with `
 
 unknown native binding: `screens`
     crates/byard-cli/examples/shell
+    docs/guide/src/desktop.md#one-state-for-every-screen (2027)
     docs/guide/src/panels.md#a-bar-on-every-screen
 
 unknown record field: `user`
@@ -285,16 +277,6 @@ unsupported native controller type `Command` in `Commands.on`: `commands`
 unsupported native controller type `Connection?` in `Network.connection`: `network`
     docs/guide/src/desktop.md#network (2027)
 
-unsupported native controller type `HttpResponse` in `Http.get`: `http`
-    docs/guide/src/data-and-io.md#data-and-io (2027)
-    docs/guide/src/data-and-io.md#http (2027)
-    docs/guide/src/language-reference.md#previews (2027)
-    docs/guide/src/learn/principles.md#a-view-never-waits
-
-unsupported native controller type `JsonFile` in `Files.json`: `files`
-    crates/byard-cli/examples/desk_bar (2027)
-    docs/guide/src/desktop.md#files (2027)
-
 unsupported native controller type `List<App>` in `Apps.list`: `apps`
     crates/byard-cli/examples/launcher (2027)
 
@@ -308,8 +290,18 @@ unsupported native controller type `Player?` in `Media.player`: `media`
 unsupported native controller type `Run?` in `Processes.run`: `processes`
     docs/guide/src/desktop.md#processes-2 (2027)
 
+unsupported native controller type `ServiceError` in `Files.json`: `files`
+    crates/byard-cli/examples/desk_bar (2027)
+    docs/guide/src/desktop.md#files (2027)
+
 unsupported native controller type `ServiceError` in `Sockets.lines`: `sockets`
     docs/guide/src/desktop.md#sockets (2027)
+
+unsupported native controller type `Str?` in `System.saveFile`: `system`
+    docs/guide/src/data-and-io.md#system (2027)
+
+unsupported native data argument
+    docs/guide/src/data-and-io.md#http (2027)
 
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop
@@ -328,6 +320,9 @@ unsupported native expression: `brand`
 
 unsupported native expression: `isLow`
     docs/guide/src/expressions.md#lambdas-2
+
+unsupported native expression: `res`
+    docs/guide/src/learn/principles.md#a-view-never-waits
 
 unsupported native expression: `sub`
     docs/guide/src/language-reference.md#shared-functions-2

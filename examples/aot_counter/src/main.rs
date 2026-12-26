@@ -18,15 +18,14 @@ impl History {
 
 fn main() -> Result<(), byard_core::ByardError> {
     use byard_platform::aot;
-    let mut registry = aot::ControllerRegistry::new();
+    let mut registry = services();
     registry.insert(std::sync::Arc::new(History { label: "Counter" }));
-    aot::run(
-        "Counter",
-        480,
-        360,
-        View::with_clock(aot::local_now),
-        registry,
-    )
+    let app = aot::App {
+        title: "Counter",
+        size: (480, 360),
+        ..APP
+    };
+    app.run(View::with_clock(aot::local_now), registry)
 }
 
 #[cfg(test)]

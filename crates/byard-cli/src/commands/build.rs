@@ -135,12 +135,14 @@ fn write_native(
     source_map: Option<&Path>,
 ) -> Result<(), String> {
     use std::io::Write as _;
+    let icon = byard_project::native::icon(manifest).map_err(|e| e.to_string())?;
+    let app = byard_project::native::app(manifest, &icon);
     let source = if output == Output::Module {
         view.module()
     } else if output == Output::Executable {
-        view.executable()?
+        view.executable(&app)?
     } else {
-        view.window()
+        view.window(&app)
     };
     let map = source_map.map(|_| view.source_map());
     if output == Output::Executable {

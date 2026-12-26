@@ -2,15 +2,38 @@
 use super::controller::scalar;
 use super::expr::RecordFieldInfo;
 use super::{ElemKind, Expr, Failure, Kind, Lower, Span};
+use crate::parser::ast::Type as Written;
 use byard_core::bridge::contract::{Interface, Shape, Type};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
 pub(super) struct Payload {
     pub kind: Kind,
-    pub rust: String,
+    pub rust: Cow<'static, str>,
     pub declaration: String,
+    /// What makes the view's own of the `_value` that came, or nothing for data,
+    /// which an arm reads as a type.
+    pub projection: Cow<'static, str>,
+}
+
+impl Payload {
+    pub const DATA: Self = Self {
+        kind: Kind::None,
+        rust: Cow::Borrowed("Data"),
+        declaration: String::new(),
+        projection: Cow::Borrowed(""),
+    };
+}
+
+/// Data in a reply that an arm reads as a type before anything else it does.
+pub(super) struct Checked {
+    pub kind: Kind,
+    /// What makes a value of that type of the data in `_value`, or a `Failure`.
     pub projection: String,
+    /// The `as` that says the type.
+    pub cast: Span,
+    /// The field of the reply it reads, or none for the whole of it.
+    pub field: Option<usize>,
 }
 
 impl<'a> Lower<'a> {
@@ -23,7 +46,7 @@ impl<'a> Lower<'a> {
     ) -> Result<Payload, Failure> {
         let ty = element(item);
         let mut declaration = String::new();
-        let (kind, rust, projection) = if let Type::Named(index) = ty {
+        let (kind, rust, projection): (_, Cow<'static, str>, _) = if let Type::Named(index) = ty {
             let (name, Shape::Record(fields)) = &api.types[*index] else {
                 return Err((span, "expected a record reply"));
             };
@@ -34,6 +57,7 @@ impl<'a> Lower<'a> {
             } else {
                 let fields = fields
                     .iter()
+                    .filter(|f| f.ty != Type::Any)
                     .map(|f| {
                         let (kind, _, optional) =
                             field_type(&f.ty).ok_or((span, "unsupported reply field"))?;
@@ -69,6 +93,10 @@ impl<'a> Lower<'a> {
                 "/// Owned controller reply record.\npub struct Payload{mid} {{"
             );
             for (j, f) in fields.iter().enumerate() {
+                if f.ty == Type::Any {
+                    let _ = writeln!(declaration, "/// {:?}\npub f{j}:Data,", f.name);
+                    continue;
+                }
                 let (_, rust, optional) =
                     field_type(&f.ty).ok_or((span, "unsupported controller record field"))?;
                 let rust = if optional {
@@ -79,7 +107,11 @@ impl<'a> Lower<'a> {
                 let _ = writeln!(declaration, "/// {:?}\npub f{j}:{rust},", f.name);
             }
             declaration.push_str("}\n");
-            (Kind::Record(rec), format!("Payload{mid}"), projection)
+            (
+                Kind::Record(rec),
+                format!("Payload{mid}").into(),
+                projection,
+            )
         } else {
             let (kind, rust) = scalar(ty).ok_or((span, "unsupported controller answer"))?;
             let projection = if kind == Kind::Str {
@@ -94,19 +126,20 @@ impl<'a> Lower<'a> {
                 ElemKind::from_val(kind, false).ok_or((span, "unsupported controller list"))?;
             Ok(Payload {
                 kind: Kind::List(elem),
-                rust: format!("Vec<{rust}>"),
+                rust: format!("Vec<{rust}>").into(),
                 declaration,
                 projection: format!(
                     "std::borrow::Cow::<'static, [{0}]>::Owned(_value.into_iter().map(|_value| {projection}).collect())",
                     self.expressions.rust_value_type(kind, false)
-                ),
+                )
+                .into(),
             })
         } else {
             Ok(Payload {
                 kind,
                 rust,
                 declaration,
-                projection,
+                projection: projection.into(),
             })
         }
     }
@@ -114,6 +147,18 @@ impl<'a> Lower<'a> {
 
 pub(super) fn element(t: &Type) -> &Type {
     if let Type::List(inner) = t { inner } else { t }
+}
+
+/// The fields of a reply that is a record.
+pub(super) fn fields_of<'a>(
+    api: &'a Interface,
+    ty: &Type,
+) -> Option<&'a [byard_core::bridge::contract::Field]> {
+    let Type::Named(at) = ty else { return None };
+    match &api.types[*at].1 {
+        Shape::Record(fields) => Some(fields),
+        _ => None,
+    }
 }
 
 fn field_type(ty: &Type) -> Option<(Kind, &'static str, bool)> {
@@ -129,7 +174,8 @@ fn field_type(ty: &Type) -> Option<(Kind, &'static str, bool)> {
 pub(super) fn supported(api: &Interface, t: &Type) -> bool {
     match element(t) {
         Type::Named(i) => {
-            matches!(&api.types[*i].1,Shape::Record(fields) if fields.iter().all(|f| field_type(&f.ty).is_some()))
+            let data = |ty: &Type| *ty == Type::Any && !matches!(t, Type::List(_));
+            matches!(&api.types[*i].1,Shape::Record(fields) if fields.iter().all(|f| data(&f.ty) || field_type(&f.ty).is_some()))
         }
         _ => scalar(element(t)).is_some(),
     }
@@ -158,6 +204,8 @@ pub(super) fn decode(api: &Interface, t: &Type, mid: usize, out: &mut String) {
                     out.push_str("match field {None|Some(HostValue::Unit)=>None,Some(v)=>{");
                     decode(api, inner, mid, out);
                     out.push_str("Some(v)}}},");
+                } else if f.ty == Type::Any {
+                    out.push_str("field.map_or(Data::Unit,data)},");
                 } else {
                     out.push_str("let v=field?;");
                     decode(api, &f.ty, mid, out);
@@ -190,6 +238,10 @@ pub(super) fn error_fields<'a>(
     };
     let mut fields: Vec<&byard_core::bridge::contract::Field> = Vec::new();
     for f in cases.iter().flat_map(|case| &case.fields) {
+        // An arm for a failure reads the rest of it.
+        if f.ty == Type::Any {
+            continue;
+        }
         if scalar(&f.ty)?.0 == Kind::None {
             return None;
         }
@@ -207,10 +259,13 @@ pub(super) fn error_fields<'a>(
 impl Lower<'_> {
     /// Decode before the first statement only. A later cast might have
     /// writes before it that must survive a failure.
+    ///
+    /// `fields` are those of a reply that is a record, one of which may be the data.
     pub(super) fn checked_reply(
         &mut self,
         arm: &crate::parser::ast::ResultArm,
-    ) -> Option<(Payload, Span)> {
+        fields: Option<&[byard_core::bridge::contract::Field]>,
+    ) -> Option<Checked> {
         let body = match arm.action.as_ref() {
             Expr::Lambda { body, .. } => body.as_ref(),
             body => body,
@@ -225,77 +280,104 @@ impl Lower<'_> {
         let Expr::Cast { value, ty, span } = value.as_ref() else {
             return None;
         };
-        if !matches!(value.as_ref(),Expr::Ident(name,_) if name==&arm.binding) {
-            return None;
-        }
-        let kind = self.expressions.kind_from_type(ty).ok()?;
-        let mut projection = String::from("(|| -> Result<_,Failure> {");
-        let (item, item_ty) = if let Kind::List(elem) = kind {
-            let crate::parser::ast::Type::Named { args, .. } = ty else {
-                return None;
-            };
-            if elem.optional {
-                return None;
+        let field = match (value.as_ref(), fields) {
+            (Expr::Ident(name, _), None) if *name == arm.binding => None,
+            (Expr::Member { base, field, .. }, Some(fields)) if matches!(base.as_ref(), Expr::Ident(name, _) if *name == arm.binding) => {
+                Some(
+                    fields
+                        .iter()
+                        .position(|f| *f.name == *field.as_str() && f.ty == Type::Any)?,
+                )
             }
-            projection.push_str(r#"let Data::List(items)=_value else {return Err(_value.mismatch("","a list"))};
-                let mut decoded=Vec::with_capacity(items.len());
-                for (index,_value) in items.into_iter().enumerate() {
-                    let path=|field:&str| if field.is_empty() {format!("[{index}]")} else {format!("[{index}].{field}")};
-                    decoded.push({"#);
-            (elem.to_kind(), args.first()?)
-        } else {
-            projection.push_str("let path=|field:&str|field.to_owned(); Ok({");
-            (kind, ty)
+            _ => return None,
         };
-        if let Kind::Record(rec) = item {
-            let crate::parser::ast::Type::Named { name, .. } = item_ty else {
-                return None;
-            };
-            let wanted = format!("a `{name}`");
-            let _ = write!(
-                projection,
-                "let Data::Record(mut fields)=_value else {{return Err(_value.mismatch(&path(\"\"),{wanted:?}))}}; ByldRec{rec}{{"
-            );
-            for (j, f) in self.expressions.records()[rec].fields.iter().enumerate() {
-                let key = &*f.name;
-                let _ = write!(
-                    projection,
-                    "f{j}:{{let field=fields.iter().position(|(name,_)|name=={key:?}).map(|i|fields.swap_remove(i).1);match field {{"
+        let kind = self.expressions.kind_from_type(ty).ok()?;
+        let mut projection = String::from(
+            "(|| -> Result<_,Failure> {let path=|rest:&str|rest.to_owned();let v=_value;Ok(",
+        );
+        self.decode_data(ty, &mut projection)?;
+        projection.push_str(")})()");
+        Some(Checked {
+            kind,
+            projection,
+            cast: *span,
+            field,
+        })
+    }
+
+    /// Writes what makes a value of type `ty` of the `Data` in `v`, or fails with where
+    /// it is not one: `path` says the place of what is in it.
+    fn decode_data(&mut self, ty: &Written, out: &mut String) -> Option<()> {
+        let kind = self.expressions.kind_from_type(ty).ok()?;
+        let Written::Named { name, args, .. } = ty else {
+            return None;
+        };
+        match kind {
+            Kind::List(elem) => {
+                out.push_str(
+                    r#"{let Data::List(items)=v else {return Err(v.mismatch(&path(""),"a list"))};
+                    let mut decoded=Vec::with_capacity(items.len());
+                    for (index,v) in items.into_iter().enumerate() {
+                        let path=|rest:&str| path(&Data::at(format_args!("[{index}]"),rest));
+                        decoded.push("#,
                 );
-                if f.optional {
-                    projection.push_str("None|Some(Data::Unit)=>None,Some(v)=>Some(");
+                let item = args.first()?;
+                if let (true, Written::Optional { inner, .. }) = (elem.optional, item) {
+                    out.push_str("if let Data::Unit=v {None} else {Some(");
+                    self.decode_data(inner, out)?;
+                    out.push_str(")}");
                 } else {
-                    let _ = write!(
-                        projection,
-                        "None|Some(Data::Unit)=>return Err(Failure{{kind:\"shape\".into(),message:format!(\"`{{}}` has no `{key}`\",path({key:?}))}}),Some(v)=>("
-                    );
+                    self.decode_data(item, out)?;
                 }
-                decode_scalar(f.kind, key, &mut projection)?;
-                projection.push_str(")}},");
+                out.push_str(");}std::borrow::Cow::Owned(decoded)}");
             }
-            projection.push('}');
-        } else {
-            projection.push_str("let v=_value;");
-            decode_scalar(item, "", &mut projection)?;
+            Kind::Record(rec) => {
+                let program = self.program;
+                let declared = super::root_view(&program.views)?
+                    .records
+                    .iter()
+                    .find(|record| record.name == *name && record.type_params.is_empty())?;
+                let _ = write!(
+                    out,
+                    "{{let Data::Record(mut fields)=v else {{return Err(v.mismatch(&path(\"\"),{:?}))}};ByldRec{rec}{{",
+                    format!("a `{}`", name.as_str())
+                );
+                for field in &declared.fields {
+                    let key = field.name.as_str();
+                    let at = self.expressions.records()[rec]
+                        .fields
+                        .iter()
+                        .position(|f| f.name == key)?;
+                    let _ = write!(
+                        out,
+                        "f{at}:{{let field=fields.iter().position(|(name,_)|name=={key:?}).map(|i|fields.swap_remove(i).1);match field {{"
+                    );
+                    let (some, end) = if field.optional {
+                        out.push_str("None|Some(Data::Unit)=>None");
+                        ("Some(", ")")
+                    } else {
+                        let _ = write!(
+                            out,
+                            "None|Some(Data::Unit)=>return Err(Failure{{kind:\"shape\".into(),message:format!(\"`{{}}` has no `{key}`\",path({key:?}))}})"
+                        );
+                        ("", "")
+                    };
+                    let _ = write!(
+                        out,
+                        ",Some(v)=>{{let path=|rest:&str| path(&Data::at(format_args!({key:?}),rest));{some}"
+                    );
+                    self.decode_data(&field.ty, out)?;
+                    let _ = write!(out, "{end}}}}}}},");
+                }
+                out.push_str("}}");
+            }
+            kind => decode_scalar(kind, out)?,
         }
-        projection.push_str("})");
-        if matches!(kind, Kind::List(_)) {
-            projection.push_str(";} Ok(std::borrow::Cow::Owned(decoded))");
-        }
-        projection.push_str("})()");
-        Some((
-            Payload {
-                kind,
-                rust: "Data".into(),
-                declaration: String::new(),
-                projection,
-            },
-            *span,
-        ))
+        Some(())
     }
 }
 
-fn decode_scalar(kind: Kind, path: &str, out: &mut String) -> Option<()> {
+fn decode_scalar(kind: Kind, out: &mut String) -> Option<()> {
     let (pattern, wanted) = match kind {
         Kind::Bool => ("Data::Bool(b)=>b", "true or false"),
         Kind::Int => ("Data::Int(n)=>n", "a number"),
@@ -305,7 +387,7 @@ fn decode_scalar(kind: Kind, path: &str, out: &mut String) -> Option<()> {
     };
     let _ = write!(
         out,
-        "match v {{{pattern},other=>return Err(other.mismatch(&path({path:?}),{wanted:?}))}}"
+        "match v {{{pattern},other=>return Err(other.mismatch(&path(\"\"),{wanted:?}))}}"
     );
     Some(())
 }

@@ -2,6 +2,7 @@
 //! All names in generated Rust come from numeric slots, never user identifiers.
 
 mod action;
+mod app;
 mod area;
 mod callback;
 mod canvas;
@@ -23,6 +24,8 @@ mod scroll;
 mod theme;
 mod types;
 mod window;
+
+pub use app::App;
 
 use crate::Span;
 use crate::diagnostics::CompileError;
@@ -329,11 +332,6 @@ pub fn emit_rust(program: &ResolvedProgram, theme: &Theme) -> Result<String, Str
     Ok(compile(program, theme)?.module())
 }
 
-/// Emit a native entry point linked against the platform host.
-pub fn emit_window(program: &ResolvedProgram, theme: &Theme) -> Result<String, String> {
-    Ok(compile(program, theme)?.window())
-}
-
 /// A checked native view shared by the emitter and the debug map writer.
 pub struct CompiledView<'a>(Lower<'a>);
 
@@ -350,24 +348,25 @@ impl CompiledView<'_> {
     /// Generate the platform-independent Rust model.
     #[must_use]
     pub fn module(&self) -> String {
-        rust::emit(&self.0, false)
+        rust::emit(&self.0, None)
     }
-    /// Generate the platform adapter. A controller host supplies its own main.
+    /// Generate the view for the platform's window, with `APP` and `services()`. A
+    /// program with controllers of its own supplies its own main.
     #[must_use]
-    pub fn window(&self) -> String {
-        rust::emit(&self.0, true)
+    pub fn window(&self, app: &App<'_>) -> String {
+        rust::emit(&self.0, Some(app))
     }
 
-    /// Generate a binary without linking any application controller code.
-    pub fn executable(&self) -> Result<String, String> {
-        if let Some(span) = self.0.calls.first {
+    /// Generate a whole program, which no controller of the app's own can be in.
+    pub fn executable(&self, app: &App<'_>) -> Result<String, String> {
+        if let Some(span) = self.0.calls.own {
             return Err(refusal(
                 self.0.program,
                 span,
-                "a controller requires a Rust host: use --emit-window with a build script (see examples/aot_counter)",
+                "a controller of the app's own is written in Rust: compile the view in its build script, with `byard_project::native::build_script` (see examples/aot_counter)",
             ));
         }
-        Ok(rust::emit(&self.0, true))
+        Ok(self.window(app))
     }
     /// Build a tab-delimited index of program byte ranges and source locations.
     #[must_use]

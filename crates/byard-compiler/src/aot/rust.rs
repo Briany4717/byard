@@ -719,7 +719,7 @@ impl<T> Rows<T> {
 }
 ";
 
-pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
+pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
     let model = &lower.model;
     let controllers = lower.calls.first.is_some();
     let theme = lower.expressions.theme;
@@ -1409,16 +1409,9 @@ pub struct Look {
     out.push_str("/// Declared name, resolved family and font data for each used face.\n#[allow(dead_code)]\npub static FONTS: &[(&str,&str,&[u8])] = &[\n");
     for name in &model.fonts {
         if let Some(font) = theme.font(name) {
-            let _ = write!(out, "({name:?},{:?},b\"", font.resolved);
-            for &byte in font.bytes.iter() {
-                match byte {
-                    b' '..=b'~' if !matches!(byte, b'"' | b'\\') => out.push(char::from(byte)),
-                    _ => {
-                        let _ = write!(out, "\\x{byte:02x}");
-                    }
-                }
-            }
-            out.push_str("\"),\n");
+            let _ = write!(out, "({name:?},{:?},", font.resolved);
+            super::app::literal(&font.bytes, &mut out);
+            out.push_str("),\n");
         }
     }
     out.push_str("];\n");
@@ -2028,7 +2021,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("Some(update)\n");
     }
     out.push_str("}\n}\n");
-    if window {
+    if let Some(app) = app {
         out.push_str("impl byard_platform::aot::View for View {");
         if !model.controlled_sliders.is_empty() {
             out.push_str(
@@ -2038,11 +2031,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str(WINDOW);
         if controllers {
             lower.calls.window(&mut out);
-            out.push_str("}\n");
-        } else {
-            out.push_str("}\n\n");
-            out.push_str(MAIN);
         }
+        out.push_str("}\n\n");
+        app.emit(lower, &mut out);
     }
     out
 }
@@ -2442,8 +2433,3 @@ const WINDOW: &str = r"
         })
     }
 ";
-const MAIN: &str = r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
-    byard_platform::aot::run("Byard", 480, 360, View::with_clock(byard_platform::aot::local_now), byard_platform::aot::ControllerRegistry::new())?;
-    Ok(())
-}
-"#;

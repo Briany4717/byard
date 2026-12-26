@@ -92,7 +92,9 @@ fn compile_native(
     manifest: &Manifest,
     program: &byard_compiler::resolve::ResolvedProgram,
 ) -> Result<PathBuf, String> {
-    let source = byard_compiler::aot::compile(program, &manifest.theme)?.executable()?;
+    let icon = byard_project::native::icon(manifest).map_err(|e| e.to_string())?;
+    let app = byard_project::native::app(manifest, &icon);
+    let source = byard_compiler::aot::compile(program, &manifest.theme)?.executable(&app)?;
     if manifest.name.is_empty()
         || !manifest
             .name
@@ -113,6 +115,7 @@ fn compile_native(
 pub fn run(
     file: Option<&Path>,
     bin: Option<&Path>,
+    aot: bool,
     out: Option<&Path>,
     layout: Layout,
     archive: bool,
@@ -121,7 +124,6 @@ pub fn run(
         return Err("--archive packs the Linux layout: add `--layout linux`".to_string());
     }
     let (manifest, provider, program) = load(file)?;
-    let native = bin.is_none();
     let compiled;
     let bin = if let Some(bin) = bin {
         bin
@@ -155,14 +157,14 @@ pub fn run(
     let written = write_bundle(
         &manifest,
         &naming,
-        (!native).then_some(deps.as_slice()),
+        (!aot).then_some(deps.as_slice()),
         bin,
         &out,
         layout,
     )?;
 
     // Load the copy as the app will, with the checks the original passed.
-    if !native {
+    if !aot {
         load(Some(&written.project)).map_err(|e| {
             format!(
                 "the bundle's project does not load: {e}\n\

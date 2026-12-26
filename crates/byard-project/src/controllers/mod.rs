@@ -97,6 +97,12 @@ pub fn parse_json(text: &str) -> Result<Interface, String> {
     })
 }
 
+/// `interface` as a compiled view has it: its digest and its file.
+#[must_use]
+pub fn written(interface: &Interface) -> (String, String) {
+    (digest(interface), text(interface))
+}
+
 /// Reads the file at `path`, or `None` when there is none.
 pub fn read(path: &Path) -> Result<Option<Interface>, ProjectError> {
     let text = match std::fs::read_to_string(path) {

@@ -151,6 +151,7 @@ before launch. Consumers must stage stdout themselves and check success.
 | `build --aot` | Release executable, by default under `.byard/bin/` |
 | `bundle --aot` | Same window compilation in the requested package layout, including platform metadata and icon where applicable |
 | `bundle --bin` | Package the caller's executable under the existing rules, with no native guarantee |
+| `bundle --aot --bin` | Package the caller's executable without the project, on the caller's word that its view is native |
 
 Today `compile_window` makes a temporary Cargo package against the local
 `byard-platform` with `a11y` enabled. `bundle.rs::compile_native` uses the

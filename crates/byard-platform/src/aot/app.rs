@@ -1,0 +1,112 @@
+//! A compiled program as an app: its window and what it is known by.
+use super::{ControllerRegistry, Host, View, Window, controllers};
+use crate::WinitHost;
+use byard_core::{ByardError, KeyModifiers};
+use std::borrow::Cow;
+
+/// The services of Byard's own, for the registry of a program that asks for them.
+pub mod services {
+    pub use byard_core::cap::{Http, Json, Store, System};
+}
+
+/// How a compiled program opens and what the system knows it by. The compiler writes
+/// one as `APP`, from the project's `byard.toml`, and a program may run another made
+/// from it: `App { size: (480, 360), ..APP }`.
+#[derive(Clone, Copy, Debug)]
+pub struct App {
+    /// What the window says at its top.
+    pub title: &'static str,
+    /// `[bundle] id`, or empty for one with the name of the executable.
+    pub id: &'static str,
+    /// The room in the window at first, in logical pixels.
+    pub size: (u32, u32),
+    /// The picture in the window, the taskbar and the Dock: a PNG or a JPEG. Empty
+    /// for none.
+    pub icon: &'static [u8],
+}
+
+impl App {
+    /// What the app keeps its data under: the same as when it is interpreted, so one
+    /// build of a program finds what another saved.
+    #[must_use]
+    pub fn data_name(&self) -> Cow<'static, str> {
+        if self.id.is_empty() {
+            executable().into()
+        } else {
+            self.id.into()
+        }
+    }
+
+    /// The id a desktop tells the window by.
+    fn window_id(&self) -> Cow<'static, str> {
+        if self.id.is_empty() {
+            format!("dev.byard.{}", executable()).into()
+        } else {
+            self.id.into()
+        }
+    }
+
+    /// Opens the window with `view` in it, on the main thread, until it is closed.
+    ///
+    /// # Errors
+    /// A controller the view needs is not in `registry` or is another version, or the
+    /// platform, the GPU or the event loop fails.
+    pub fn run(self, view: impl View, registry: ControllerRegistry) -> Result<(), ByardError> {
+        controllers::check(&view, &registry)?;
+        byard_core::telemetry::limit_heap_arenas();
+        let (width, height) = self.size;
+        let host = Host {
+            engine: None,
+            view: Some(view),
+            registry,
+            asked: Window::default(),
+            mods: KeyModifiers::default(),
+            started: std::time::Instant::now(),
+        };
+        // As `App::run` does: Byard's own backend in a Wayland session, which winit
+        // is built without, and winit anywhere else.
+        if let crate::Backend::Shell { connection, .. } = crate::choose_backend(false) {
+            let mut shell = crate::ShellHost::new(self.title, self.window_id())
+                .with_size(width, height)
+                .windows_only();
+            if let Some(connection) = connection {
+                shell = shell.with_connection(connection);
+            }
+            return shell.run(host);
+        }
+        let mut window = WinitHost::new(self.title, width, height).with_app_id(self.window_id());
+        if !self.icon.is_empty() {
+            window = window.with_icon(self.icon);
+        }
+        window.run(host)
+    }
+}
+
+/// The name of the program's own file.
+fn executable() -> String {
+    let exe = std::env::current_exe().ok();
+    let name = exe.as_deref().and_then(std::path::Path::file_stem);
+    name.map_or("app".into(), |name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::App;
+
+    #[test]
+    fn an_app_is_known_by_its_id_or_by_its_own_file() {
+        let app = App {
+            title: "Counter",
+            id: "org.example.counter",
+            size: (480, 360),
+            icon: b"",
+        };
+        assert_eq!(app.data_name(), "org.example.counter");
+        assert_eq!(app.window_id(), "org.example.counter");
+        let unnamed = App { id: "", ..app };
+        let file = super::executable();
+        assert!(file.starts_with("byard_platform"), "{file}");
+        assert_eq!(unnamed.data_name(), file);
+        assert_eq!(unnamed.window_id(), format!("dev.byard.{file}"));
+    }
+}

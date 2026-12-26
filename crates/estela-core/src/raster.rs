@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kurbo::{Affine, Point, Rect};
 
 use crate::doc::{Board, Document};
-use crate::eval::{Evaluator, Piece, along, goes_along, rings};
+use crate::eval::{Evaluator, Piece, along, goes_along, ring_count, rings};
 use crate::geom::{self, Region, Winding};
 use crate::icon::Drawn;
 use crate::paint::{Paint, Ramp, Rgba};
@@ -168,6 +168,16 @@ impl Canvas {
         }
     }
 
+    /// Puts so `much` of `over` on it, which is as large.
+    fn put(&mut self, over: &Self, much: f64) {
+        for (under, over) in self.pixels.iter_mut().zip(&over.pixels) {
+            let left = 1.0 - over[3] * much as f32;
+            for (u, o) in under.iter_mut().zip(over) {
+                *u = o * much as f32 + *u * left;
+            }
+        }
+    }
+
     fn done(self) -> Picture {
         let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
         let rgba = self
@@ -236,9 +246,35 @@ pub fn draw(
     canvas.done()
 }
 
+/// Paints `piece`. One that is seen through and is painted in more than one go is
+/// painted whole first, so what is under its line does not come through.
 fn paint_piece(
     canvas: &mut Canvas,
     piece: &Piece,
+    tolerance: f64,
+    color: &impl Fn(&crate::paint::Ink) -> Rgba,
+) {
+    let line = piece.stroke.as_ref().filter(|s| s.width > 0.0);
+    let goes = usize::from(piece.fill.is_some())
+        + line.map_or(0, |s| if goes_along(&s.paint) { 2 } else { 1 })
+        + usize::from(piece.glow > 0.0);
+    if piece.opacity > 0.999 || goes < 2 {
+        paint_whole(canvas, piece, piece.opacity, tolerance, color);
+    } else if piece.opacity > 0.0 {
+        let mut own = Canvas {
+            pixels: vec![[0.0; 4]; canvas.pixels.len()],
+            covered: vec![0.0; canvas.covered.len()],
+            ..*canvas
+        };
+        paint_whole(&mut own, piece, 1.0, tolerance, color);
+        canvas.put(&own, piece.opacity);
+    }
+}
+
+fn paint_whole(
+    canvas: &mut Canvas,
+    piece: &Piece,
+    opacity: f64,
     tolerance: f64,
     color: &impl Fn(&crate::paint::Ink) -> Rgba,
 ) {
@@ -258,19 +294,20 @@ fn paint_piece(
             piece.stroke.as_ref().map(|s| &s.paint)
         };
         if let Some(ink) = paint.and_then(Paint::first) {
-            for (wide, much) in rings(piece.glow) {
+            let pixels = canvas.to.as_coeffs()[0];
+            for (wide, much) in rings(piece.glow, ring_count(piece.glow * pixels)) {
                 let ring = seen(whole.clone().grown(wide / 2.0));
-                canvas.paint(&ring, &Ink::Flat(color(ink)), piece.opacity * much);
+                canvas.paint(&ring, &Ink::Flat(color(ink)), opacity * much);
             }
         }
     }
     let mut fill = |region: Region, paint: &Paint, area: Option<Rect>| match paint {
         Paint::None => {}
-        Paint::Flat(ink) => canvas.paint(&region, &Ink::Flat(color(ink)), piece.opacity),
+        Paint::Flat(ink) => canvas.paint(&region, &Ink::Flat(color(ink)), opacity),
         Paint::Gradient(g) => {
             let area = area.unwrap_or(Rect::ZERO);
             let ramp = Ramp::new(g, area, piece.turned, color);
-            canvas.paint(&region, &Ink::Ramp(&ramp), piece.opacity);
+            canvas.paint(&region, &Ink::Ramp(&ramp), opacity);
         }
     };
     if piece.fill.is_some() {
@@ -284,9 +321,10 @@ fn paint_piece(
         if let Paint::Gradient(g) = &stroke.paint {
             let ramp = Ramp::new(g, Rect::ZERO, 0.0, color);
             // Each part has the ends the line has, and the next covers its end.
-            for (path, t) in along(&piece.path, tolerance) {
+            let dash = stroke.dash.map(|d| (d, stroke.offset));
+            for (path, t) in along(&piece.path, dash, 96, tolerance) {
                 let line = Region::stroked(&path, stroke.width, stroke.cap, stroke.join, tolerance);
-                canvas.paint(&seen(line), &Ink::Flat(ramp.at(t)), piece.opacity);
+                canvas.paint(&seen(line), &Ink::Flat(ramp.at(t)), opacity);
             }
         }
         return;

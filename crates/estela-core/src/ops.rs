@@ -1119,3 +1119,58 @@ mod tests {
         assert_eq!(split(&mut document, id, &[3]).len(), 2);
     }
 }
+
+/// Where something goes beside another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Beside {
+    /// Over it.
+    Over,
+    /// Under it.
+    Under,
+    /// In it, over the rest of what it holds.
+    Inside,
+}
+
+/// Puts `ids` beside node `to`, in the group it is in or in it. They stay where they
+/// are seen and in their own order. One that is `to`, or that `to` is in, stays.
+pub fn put(board: &mut Board, ids: &[Id], to: Id, at: Beside, evaluator: &mut Evaluator) {
+    let above = board.above(to);
+    let mut ids = topmost(board, ids);
+    ids.retain(|id| *id != to && !above.contains(id));
+    let Some(home) = board.node(to).cloned() else {
+        return;
+    };
+    let at = if at == Beside::Inside && home.shape().is_some() {
+        Beside::Over
+    } else {
+        at
+    };
+    let mut into = way_to(board, to, evaluator);
+    if at == Beside::Inside {
+        let own = evaluator.frame(&home, Evaluator::tolerance(board));
+        into *= own.map(|(_, way)| way).unwrap_or_default();
+    }
+    if into.determinant().abs() < 1e-12 {
+        return;
+    }
+    let mut moved = Vec::new();
+    for id in ids {
+        let by = into.inverse() * way_to(board, id, evaluator);
+        let Some(node) = board.take(id) else { continue };
+        moved.push(if by == Affine::IDENTITY {
+            node
+        } else {
+            Arc::new(mapped(&node, by, true, evaluator))
+        });
+    }
+    if at == Beside::Inside {
+        board.change(to, |group| {
+            if let Body::Group { nodes, .. } = &mut group.body {
+                nodes.append(&mut moved);
+            }
+        });
+    } else if let Some((list, i)) = board.place(to) {
+        let i = if at == Beside::Over { i + 1 } else { i };
+        list.splice(i..i, moved);
+    }
+}

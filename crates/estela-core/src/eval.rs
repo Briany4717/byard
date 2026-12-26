@@ -460,63 +460,166 @@ fn placed(node: &Node, bounds: impl FnOnce() -> Option<Rect>) -> Option<Affine> 
     )
 }
 
-/// The rings of a light that goes `far` round something: how wide a line round its
-/// edge is, and how much of the colour it has. All of them over each other fade out as
-/// a light does.
-#[must_use]
-pub fn rings(far: f64) -> [(f64, f64); 8] {
-    std::array::from_fn(|i| {
-        #[allow(clippy::cast_precision_loss, reason = "one of eight")]
-        let t = (8 - i) as f64 / 8.0;
-        (far * 2.0 * t, 0.10 * (1.0 - t * 0.72))
+/// The rings of a light that goes `far` round something, the widest first: how wide a
+/// line round its edge is, and how much of the colour it has. All of them over each
+/// other fade out as a light does, whether they are `count` few or many.
+pub fn rings(far: f64, count: u32) -> impl Iterator<Item = (f64, f64)> {
+    let count = count.max(1);
+    // What is to be seen at a share of the way out.
+    let seen = |t: f64| 0.55 * (1.0 - t).powi(2);
+    (0..count).map(move |i| {
+        let out = |i: u32| 1.0 - f64::from(i) / f64::from(count);
+        let inside = 0.5 / f64::from(count);
+        let before = if i == 0 {
+            0.0
+        } else {
+            seen(out(i - 1) - inside)
+        };
+        let share = 1.0 - (1.0 - seen(out(i) - inside)) / (1.0 - before);
+        (far * 2.0 * out(i), share)
     })
 }
 
-/// A line with a ramp along it, as short parts of one colour each. `t` is where on
-/// the ramp a part is.
+/// How many rings a light `far` pixels wide needs for no eye to find one.
 #[must_use]
-pub fn along(path: &BezPath, tolerance: f64) -> Vec<(BezPath, f64)> {
-    const PARTS: f64 = 96.0;
-    let lines = geom::flatten(path, tolerance);
-    let long =
-        |line: &geom::Line| -> f64 { line.points.windows(2).map(|p| p[0].distance(p[1])).sum() };
+pub fn ring_count(far: f64) -> u32 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "held between 6 and 32"
+    )]
+    let count = (far / 2.5).clamp(6.0, 32.0) as u32;
+    count
+}
+
+/// Points along a line, or along a dash of one, each with how far along the whole line
+/// it is, from 0 to 1.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ribbon {
+    /// The points. One is on every border of a part.
+    pub points: Vec<(Point, f64)>,
+    /// Whether the last is the first again, with all of the line between them.
+    pub closed: bool,
+}
+
+/// How far a line with a dash goes on, piece by piece, over `whole` of its length. The
+/// last goes over the end when it is one with the first.
+fn spans(whole: f64, closed: bool, dash: Option<((f64, f64), f64)>) -> Vec<(f64, f64)> {
+    let Some(((on, off), offset)) = dash.filter(|((on, off), _)| on + off > 1e-6 && *off > 0.0)
+    else {
+        return vec![(0.0, whole)];
+    };
+    let (on, turn) = (on.max(1e-6), on.max(1e-6) + off);
+    let mut from = -offset.rem_euclid(turn);
     let mut out = Vec::new();
-    for line in &lines {
-        let mut points = line.points.clone();
-        if line.closed {
-            points.extend(line.points.first());
+    while from < whole {
+        let (a, b) = (from.max(0.0), (from + on).min(whole));
+        if b > a {
+            out.push((a, b));
         }
-        let whole = long(&geom::Line {
-            points: points.clone(),
-            closed: false,
-        });
+        from += turn;
+    }
+    let meets = |a: &(f64, f64), b: &(f64, f64)| a.0 <= 0.0 && b.1 >= whole;
+    if closed
+        && out.len() > 1
+        && out
+            .first()
+            .zip(out.last())
+            .is_some_and(|(a, b)| meets(a, b))
+    {
+        let (_, more) = out.remove(0);
+        if let Some(last) = out.last_mut() {
+            last.1 += more;
+        }
+    }
+    out
+}
+
+/// `path` as ribbons cut in `parts` along each of its lines, one for each dash.
+#[must_use]
+pub fn ribbons(
+    path: &BezPath,
+    dash: Option<((f64, f64), f64)>,
+    parts: u32,
+    tolerance: f64,
+) -> Vec<Ribbon> {
+    let mut out = Vec::new();
+    for line in geom::flatten(path, tolerance) {
+        let mut points = line.points;
+        if line.closed {
+            points.extend(points.first().copied());
+        }
+        let mut far = Vec::with_capacity(points.len());
+        let mut whole = 0.0;
+        for (i, p) in points.iter().enumerate() {
+            whole += if i == 0 {
+                0.0
+            } else {
+                p.distance(points[i - 1])
+            };
+            far.push(whole);
+        }
         if whole <= 0.0 {
             continue;
         }
-        let step = whole / PARTS;
-        let (mut gone, mut from) = (0.0, points[0]);
-        let mut part = BezPath::new();
-        part.move_to(from);
-        let mut start = 0.0;
-        for &to in &points[1..] {
-            let mut left = from.distance(to);
-            while gone + left - start >= step {
-                let cut = from.lerp(to, (start + step - gone) / left.max(1e-12));
-                part.line_to(cut);
-                out.push((std::mem::take(&mut part), (start + step / 2.0) / whole));
-                part.move_to(cut);
-                start += step;
-                left -= from.distance(cut);
-                gone += from.distance(cut);
-                from = cut;
+        let step = whole / f64::from(parts.max(1));
+        let place = |s: f64| {
+            let s = if s > whole { s - whole } else { s };
+            let i = far.partition_point(|f| *f < s).clamp(1, points.len() - 1);
+            let t = (s - far[i - 1]) / (far[i] - far[i - 1]).max(1e-12);
+            points[i - 1].lerp(points[i], t.clamp(0.0, 1.0))
+        };
+        let around = if line.closed { 2 } else { 1 };
+        for (a, b) in spans(whole, line.closed, dash) {
+            // The corners of the line and the borders of the parts that are in it.
+            let turns = (0..around).flat_map(|k| far.iter().map(move |f| f + whole * f64::from(k)));
+            let borders = (0..=parts * around).map(|i| step * f64::from(i));
+            let mut at: Vec<f64> = turns.chain(borders).filter(|s| *s > a && *s < b).collect();
+            at.extend([a, b]);
+            at.sort_unstable_by(f64::total_cmp);
+            at.dedup_by(|b, a| *b - *a < whole * 1e-7);
+            out.push(Ribbon {
+                points: at.into_iter().map(|s| (place(s), s / whole)).collect(),
+                closed: line.closed && dash.is_none(),
+            });
+        }
+    }
+    out
+}
+
+/// A line with a ramp along it, as short parts of one colour each. The second of a part
+/// is where on the ramp it is.
+#[must_use]
+pub fn along(
+    path: &BezPath,
+    dash: Option<((f64, f64), f64)>,
+    parts: u32,
+    tolerance: f64,
+) -> Vec<(BezPath, f64)> {
+    let count = f64::from(parts.max(1));
+    let part_of = |a: f64, b: f64| (f64::midpoint(a, b) * count).floor();
+    let mut out: Vec<(BezPath, f64)> = Vec::new();
+    let mut run: Vec<Point> = Vec::new();
+    for ribbon in ribbons(path, dash, parts, tolerance) {
+        let mut now = None;
+        let mut end = |run: &mut Vec<Point>, part: Option<f64>| {
+            if let Some(part) = part {
+                let path = geom::fit_line(run, tolerance);
+                out.push((path, ((part + 0.5) / count).fract()));
             }
-            part.line_to(to);
-            gone += left;
-            from = to;
+            run.clear();
+        };
+        for pair in ribbon.points.windows(2) {
+            let ((a, s), (b, t)) = (pair[0], pair[1]);
+            let part = Some(part_of(s, t));
+            if now != part {
+                end(&mut run, now);
+                now = part;
+                run.push(a);
+            }
+            run.push(b);
         }
-        if gone - start > step * 1e-3 {
-            out.push((part, (f64::midpoint(start, gone) / whole).min(1.0)));
-        }
+        end(&mut run, now);
     }
     out
 }
@@ -566,11 +669,38 @@ mod tests {
     #[test]
     fn a_line_with_a_ramp_is_cut_in_even_parts() {
         let path = BezPath::from_svg("M0 0H96V96").unwrap();
-        let parts = along(&path, 0.01);
+        let parts = along(&path, None, 96, 0.01);
         assert_eq!(parts.len(), 96);
         assert!((parts[0].1 - 1.0 / 192.0).abs() < 1e-9);
         let whole: f64 = parts.iter().map(|(p, _)| geom::length(p)).sum();
         assert!((whole - 192.0).abs() < 1e-6, "{whole}");
+    }
+
+    #[test]
+    fn a_dashed_line_keeps_its_ramp_and_its_last_dash_goes_on_as_the_first() {
+        let path = BezPath::from_svg("M0 0H40V40H0Z").unwrap();
+        let of = |offset| ribbons(&path, Some(((10.0, 10.0), offset)), 16, 0.01);
+        assert_eq!(of(0.0).len(), 8);
+        let turned = of(5.0);
+        assert_eq!(turned.len(), 8, "the two halves at the start are one");
+        let last = &turned[7];
+        assert!(last.points.first().unwrap().1 < 1.0 && last.points.last().unwrap().1 > 1.0);
+        let parts = along(&path, Some(((10.0, 10.0), 5.0)), 16, 0.01);
+        let long: f64 = parts.iter().map(|(p, _)| geom::length(p)).sum();
+        assert!((long - 80.0).abs() < 1e-6, "{long}");
+        assert!(parts.iter().all(|(_, t)| (0.0..1.0).contains(t)));
+    }
+
+    #[test]
+    fn a_light_fades_out_alike_with_few_rings_and_with_many() {
+        let seen = |count| rings(10.0, count).fold(0.0, |seen, (_, a)| seen + a * (1.0 - seen));
+        assert!((seen(6) - seen(32)).abs() < 0.08);
+        assert!(rings(10.0, 32).all(|(_, a)| a > 0.0 && a < 0.08));
+        assert!(
+            rings(10.0, 8)
+                .next()
+                .is_some_and(|(wide, _)| (wide - 20.0).abs() < 1e-9)
+        );
     }
 
     #[test]

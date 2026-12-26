@@ -164,7 +164,6 @@ impl Sub {
     #[must_use]
     pub fn all_of(path: &BezPath) -> Vec<Self> {
         let mut subs: Vec<Self> = Vec::new();
-        let near = |a: Point, b: Point| a.distance_squared(b) < 1e-12;
         for el in path.elements() {
             match *el {
                 PathEl::MoveTo(p) => subs.push(Self {
@@ -211,11 +210,6 @@ impl Sub {
         }
         subs.retain(|s| s.knots.len() > 1);
         for sub in &mut subs {
-            // One that ends where it started is closed all the same.
-            let ends = sub.knots.first().zip(sub.knots.last());
-            if !sub.closed && sub.knots.len() > 3 && ends.is_some_and(|(a, b)| near(a.at, b.at)) {
-                sub.close();
-            }
             for knot in &mut sub.knots {
                 knot.tie = tie_of(knot);
             }

@@ -304,7 +304,8 @@ impl<F: Fn(&Ink) -> Rgba> Writer<'_, F> {
                 };
                 let attrs = self.line_attrs(&round, stroke.width);
                 let _ = write!(self.body, "<g fill=\"none\"{attrs}>");
-                for (part, t) in along(&piece.path, self.tolerance) {
+                let dash = stroke.dash.map(|d| (d, stroke.offset));
+                for (part, t) in along(&piece.path, dash, 96, self.tolerance) {
                     let _ = write!(
                         self.body,
                         "<path d=\"{}\"{}/>",

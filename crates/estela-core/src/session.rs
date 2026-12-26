@@ -135,6 +135,15 @@ impl Session {
         self.saved = Arc::clone(&self.document);
     }
 
+    /// Says that no file has what it is now, as after it was brought back from a draft.
+    pub fn unsaved(&mut self) {
+        self.saved = Arc::new(Document {
+            name: String::new(),
+            boards: Vec::new(),
+            ..Document::clone(&self.document)
+        });
+    }
+
     /// What going back would undo.
     #[must_use]
     pub fn can_undo(&self) -> Option<&str> {

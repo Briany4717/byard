@@ -87,14 +87,17 @@ fn write_board(out: &mut String, board: &Board) {
             board.symmetry.around, board.symmetry.mirror
         );
     }
-    // A node has an id in the file only when a pose speaks of it.
+    // A node has an id in the file only when a pose speaks of it, counted as they are
+    // on the board, so a drawing that was read is written the same.
+    let poses = &board.motion.poses;
     let mut posed: BTreeMap<Id, usize> = BTreeMap::new();
-    for pose in &board.motion.poses {
-        for id in pose.nodes.keys() {
-            let next = posed.len() + 1;
-            posed.entry(*id).or_insert(next);
+    let mut order = Vec::new();
+    board.walk(|node| {
+        if poses.iter().any(|p| p.nodes.contains_key(&node.id)) {
+            order.push(node.id);
+            posed.insert(node.id, order.len());
         }
-    }
+    });
     if board.nodes.is_empty() {
         let _ = writeln!(out, "nodes = []");
     } else {
@@ -110,13 +113,11 @@ fn write_board(out: &mut String, board: &Board) {
             "\n[[board.pose]]\nname = {}\nnodes = [",
             quoted(&pose.name)
         );
-        for (id, node) in &pose.nodes {
-            // One that is gone from the board has no pose either.
-            if board.node(*id).is_some() {
-                let mut kept = Node::clone(node);
-                kept.id = *id;
-                write_node(out, &kept, &posed, 1);
-            }
+        // One that is gone from the board has no pose either.
+        for (id, node) in order.iter().filter_map(|id| pose.nodes.get_key_value(id)) {
+            let mut kept = Node::clone(node);
+            kept.id = *id;
+            write_node(out, &kept, &posed, 1);
         }
         let _ = writeln!(out, "]");
     }

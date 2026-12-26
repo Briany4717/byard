@@ -349,7 +349,7 @@ impl Region {
         let mut path = BezPath::new();
         for ring in self.shapes.iter().flatten() {
             let points: Vec<Point> = ring.iter().map(|p| Point::new(p[0], p[1])).collect();
-            fit_closed(&points, tolerance, &mut path);
+            fit_closed(&plain(&points, tolerance * 0.15), tolerance, &mut path);
         }
         path
     }
@@ -386,6 +386,62 @@ fn unit(v: Vec2) -> Vec2 {
     if long > 0.0 { v / long } else { v }
 }
 
+/// The closed ring `points` without those that are within `off` of the sides that are
+/// left. What was grown and shrunk has a few at every corner of what it was made from,
+/// and they say nothing of its form.
+fn plain(points: &[Point], off: f64) -> Vec<Point> {
+    let Some(&start) = points.first() else {
+        return Vec::new();
+    };
+    let far = |among: std::ops::Range<usize>, of: &dyn Fn(Point) -> f64| {
+        among.fold((0, 0.0), |(at, most), i| {
+            let d = of(points[i % points.len()]);
+            if d > most { (i, d) } else { (at, most) }
+        })
+    };
+    let n = points.len();
+    let (across, _) = far(0..n, &|p| p.distance(start));
+    if across == 0 {
+        return vec![start];
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[across] = true;
+    let mut open = vec![(0, across), (across, n)];
+    while let Some((a, b)) = open.pop() {
+        let side = PathSeg::Line(kurbo::Line::new(points[a], points[b % n]));
+        let (worst, much) = far(a + 1..b, &|p| nearest(&side, p).1);
+        if much > off {
+            keep[worst] = true;
+            open.extend([(a, worst), (worst, b)]);
+        }
+    }
+    points
+        .iter()
+        .zip(keep)
+        .filter_map(|(p, kept)| kept.then_some(*p))
+        .collect()
+}
+
+/// The way a curve goes at `b`, when it goes by `a`, `b` and `c`. A side goes as the
+/// curve does in its middle, so the shorter of the two says more of it.
+fn through(a: Point, b: Point, c: Point) -> Vec2 {
+    let (before, after) = (b - a, c - b);
+    unit(unit(before) * after.hypot() + unit(after) * before.hypot())
+}
+
+/// The way a curve leaves `a`, when it goes on by `b` and `c`: the first side turned back
+/// by as much as the curve turned since it left.
+fn leaving(a: &Point, b: &Point, c: Option<&Point>) -> Vec2 {
+    let first = *b - *a;
+    let own = unit(first);
+    let Some(next) = c.map(|c| *c - *b).filter(|n| own.dot(unit(*n)) > 0.9) else {
+        return own;
+    };
+    let share = first.hypot() / (first.hypot() + next.hypot()).max(1e-12);
+    unit(own - (unit(next) - own) * share)
+}
+
 /// Fits few curves to the closed ring `points` and adds them to `path`. A long side
 /// stays a line and a sharp turn a corner.
 pub fn fit_closed(points: &[Point], tolerance: f64, path: &mut BezPath) {
@@ -395,12 +451,14 @@ pub fn fit_closed(points: &[Point], tolerance: f64, path: &mut BezPath) {
     }
     let at = |i: usize| points[i % n];
     let side = |i: usize| at(i + 1) - at(i);
-    // How long most sides are says what a long one is: an arc is drawn with
-    // sides of one length, and a straight edge is one side.
+    // How long the sides near it are says what a long one is: an arc is drawn with
+    // sides of one length, and a straight edge is one side. Two are looked at each way,
+    // since the edge of a pen along a curve goes long and short by turns.
     let around: f64 = (0..n).map(|i| side(i).hypot()).sum();
     let long = |i: usize| {
         let own = side(i).hypot();
-        let (before, after) = (side(i + n - 1).hypot(), side(i + 1).hypot());
+        let near = |a: usize, b: usize| side(i + a).hypot().max(side(i + b).hypot());
+        let (before, after) = (near(n - 1, n - 2), near(1, 2));
         own > tolerance * 12.0 && own > 2.6 * before.min(after) && own > around / 400.0
             || own > around / 9.0
     };
@@ -412,11 +470,11 @@ pub fn fit_closed(points: &[Point], tolerance: f64, path: &mut BezPath) {
         // Round all along: start anywhere, and leave it as it is entered.
         let mut ring: Vec<Point> = points.to_vec();
         ring.push(points[0]);
-        let way = unit(at(1) - at(n - 1));
+        let way = through(at(n - 1), at(0), at(1));
         path.move_to(points[0]);
         // In halves, so a circle is not one curve on itself.
         let half = n / 2;
-        let across = unit(at(half + 1) - at(half - 1));
+        let across = through(at(half - 1), at(half), at(half + 1));
         fit(&ring[..=half], way, across, tolerance, path);
         fit(&ring[half..], across, way, tolerance, path);
         path.close_path();
@@ -440,12 +498,44 @@ pub fn fit_closed(points: &[Point], tolerance: f64, path: &mut BezPath) {
             run.push(at(from + taken + 1));
             taken += 1;
         }
-        let last = run.len() - 1;
-        let (start, end) = (unit(run[1] - run[0]), unit(run[last] - run[last - 1]));
-        fit(&run, start, end, tolerance, path);
+        fit_run(&run, tolerance, path);
         i += taken;
     }
     path.close_path();
+}
+
+/// Fits few curves to `run`, which has no corners, from where `path` is.
+fn fit_run(run: &[Point], tolerance: f64, path: &mut BezPath) {
+    let [first, second, ..] = run else { return };
+    let start = leaving(first, second, run.get(2));
+    let mut back = run.iter().rev();
+    let end = match (back.next(), back.next()) {
+        (Some(last), Some(before)) => -leaving(last, before, back.next()),
+        _ => start,
+    };
+    fit(run, start, end, tolerance, path);
+}
+
+/// Fits few curves to `points`, which are on a line and not from a hand: where they
+/// turn sharply there is a corner.
+#[must_use]
+pub fn fit_line(points: &[Point], tolerance: f64) -> BezPath {
+    let mut path = BezPath::new();
+    let Some(&first) = points.first() else {
+        return path;
+    };
+    path.move_to(first);
+    let mut from = 0;
+    for i in 1..points.len() {
+        let turns = points
+            .get(i + 1)
+            .is_none_or(|next| unit(points[i] - points[i - 1]).dot(unit(*next - points[i])) < 0.9);
+        if turns {
+            fit_run(&points[from..=i], tolerance, &mut path);
+            from = i;
+        }
+    }
+    path
 }
 
 /// Fits few curves to the open run of `points`, as a hand drew it.
@@ -554,7 +644,7 @@ fn fit(p: &[Point], from: Vec2, to: Vec2, tolerance: f64, path: &mut BezPath) {
         }
     }
     let split = split.clamp(1, n - 2);
-    let way = unit(p[split + 1] - p[split - 1]);
+    let way = through(p[split - 1], p[split], p[split + 1]);
     fit(&p[..=split], from, way, tolerance, path);
     fit(&p[split..], way, to, tolerance, path);
 }
@@ -582,7 +672,11 @@ fn nearest_cubic(p: &[Point], u: &[f64], from: Vec2, to: Vec2) -> CubicBez {
     } else {
         ((x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det)
     };
-    if l < 1e-3 * far || r < 1e-3 * far {
+    // A handle longer than the way there is one that found the points and nothing in
+    // between, as few points nearly in a line allow.
+    let long: f64 = p.windows(2).map(|p| p[0].distance(p[1])).sum();
+    let odd = |handle: f64| !(1e-3 * far..=long).contains(&handle);
+    if odd(l) || odd(r) {
         l = far / 3.0;
         r = far / 3.0;
     }
@@ -842,5 +936,42 @@ mod tests {
         assert_eq!(steps.len(), 6);
         assert!(steps[3].0.distance(Point::new(10.0, 2.0)) < 0.01);
         assert!((steps[3].1 - Vec2::new(0.0, 1.0)).hypot() < 0.01);
+    }
+
+    #[test]
+    fn no_curve_of_a_fit_goes_out_of_what_it_fits() {
+        // A few points nearly in a line, which a cubic can go by from far away.
+        let points: Vec<Point> = [
+            (0.0, 0.0),
+            (1.0, 0.47),
+            (2.0, 0.99),
+            (2.3, 1.13),
+            (4.0, 2.1),
+        ]
+        .into_iter()
+        .map(Point::from)
+        .collect();
+        for tolerance in [0.001, 0.005, 0.02, 0.1] {
+            let mut path = BezPath::new();
+            path.move_to(points[0]);
+            let ways = (Vec2::new(0.9, 0.43), Vec2::new(0.86, 0.5));
+            fit(&points, unit(ways.0), unit(ways.1), tolerance, &mut path);
+            let all = path.control_box();
+            assert!(all.x0 > -0.5 && all.x1 < 4.5, "{tolerance}: {all:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_was_melted_is_still_few_curves() {
+        let ring = kurbo::Circle::new((12.0, 12.0), 8.25).to_path(1e-4);
+        let rect = kurbo::RoundedRect::new(4.0, 4.0, 20.0, 20.0, 3.0).to_path(1e-4);
+        for (path, most) in [(ring, 24), (rect, 24)] {
+            let line = Region::stroked(&path, 1.75, Cap::Round, Join::Round, 0.002).melted(0.7);
+            let (whole, fitted) = (line.area(), line.path());
+            let curves = fitted.elements().len();
+            assert!(curves <= most, "{curves}");
+            let again = Region::of(&fitted, Winding::NonZero, 0.002).area();
+            assert!((again - whole).abs() < whole * 2e-3, "{again} {whole}");
+        }
     }
 }

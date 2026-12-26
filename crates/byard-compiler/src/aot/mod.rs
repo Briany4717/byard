@@ -1712,10 +1712,8 @@ impl<'a> Lower<'a> {
                     && env.slots.contains_key(&el.name) =>
             {
                 if let Some(Some((members, caller_idx))) = env.slots.get(&el.name).copied() {
-                    let caller_env = self.slot_envs[caller_idx].snapshot();
-                    for child in members {
-                        self.member(child, &caller_env)?;
-                    }
+                    let mut caller_env = self.slot_envs[caller_idx].snapshot();
+                    self.branch_members(members, &mut caller_env, None, self.passive_depth == 0)?;
                 }
             }
             Member::Element(el)

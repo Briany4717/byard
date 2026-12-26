@@ -10,8 +10,10 @@ View Card(title: Str, foot: Slot = none, content) {
 View Main() {
     var on = false
     Column {
-        Card(title: "With foot", foot: { Text("footer") }) {
-            Text("body {on}")
+        Card(title: "With foot", foot: { let label = "footer"
+            Text(label) }) {
+            let label = "body {on}"
+            Text(label)
         }
         Card(title: "No foot") {
             Button("Flip") => on = !on

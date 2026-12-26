@@ -74,6 +74,7 @@ mod memory_pressure;
 mod menus;
 mod modal_overlay;
 mod native_view_async;
+mod native_view_capture;
 mod native_view_commands;
 mod native_view_element;
 mod native_view_input;

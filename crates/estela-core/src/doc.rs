@@ -420,9 +420,9 @@ fn change_in<F: FnOnce(&mut Node)>(nodes: &mut [Arc<Node>], id: Id, change: F) -
         // Looked for first, so a group without it is not made again.
         if find(node.children(), id).is_some() {
             if let Body::Group { nodes, .. } = &mut Arc::make_mut(node).body {
-                match change_in(nodes, id, change) {
-                    None => return None,
-                    Some(back) => change = back,
+                {
+                    let back = change_in(nodes, id, change)?;
+                    change = back;
                 }
             }
         }
@@ -434,7 +434,9 @@ fn place_in(nodes: &mut Vec<Arc<Node>>, id: Id) -> Option<(&mut Vec<Arc<Node>>, 
     if let Some(i) = nodes.iter().position(|n| n.id == id) {
         return Some((nodes, i));
     }
-    let i = nodes.iter().position(|n| find(n.children(), id).is_some())?;
+    let i = nodes
+        .iter()
+        .position(|n| find(n.children(), id).is_some())?;
     match &mut Arc::make_mut(&mut nodes[i]).body {
         Body::Group { nodes, .. } => place_in(nodes, id),
         Body::Shape(_) => None,

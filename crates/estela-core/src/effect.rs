@@ -294,10 +294,22 @@ impl Effect {
         }
     }
 
+    /// Puts what of it is a place where `to` says.
+    pub fn place(&mut self, to: impl Fn(Point) -> Point) {
+        let fields = self.kind.spec().fields;
+        let find = |key: &str| fields.iter().position(|f| f.key == key);
+        if let (Some(x), Some(y)) = (find("x"), find("y")) {
+            let p = to(Point::new(self.values[x], self.values[y]));
+            (self.values[x], self.values[y]) = (p.x, p.y);
+        }
+    }
+
     /// Makes what of it is a length as much longer as the shape it is on got.
     pub fn grow(&mut self, by: f64) {
         for (value, field) in self.values.iter_mut().zip(self.kind.spec().fields) {
-            let lengths = ["dx", "dy", "shift", "radius", "by", "amount", "size", "height", "length"];
+            let lengths = [
+                "dx", "dy", "shift", "radius", "by", "amount", "size", "height", "length",
+            ];
             let share = self.kind == Kind::Trim;
             if lengths.contains(&field.key) && !share {
                 *value *= by;
@@ -329,7 +341,10 @@ impl Effect {
                 copies(&pieces, &[(Affine::IDENTITY, 1.0), (flip, 1.0)])
             }
             Kind::Around => {
-                let (n, at) = (self.count("count"), Point::new(self.get("x"), self.get("y")));
+                let (n, at) = (
+                    self.count("count"),
+                    Point::new(self.get("x"), self.get("y")),
+                );
                 let sweep = self.get("sweep");
                 // A whole turn ends where it starts, and a part of one has a copy
                 // at each end.
@@ -394,7 +409,13 @@ impl Effect {
             Kind::Taper => {
                 let share = |key| self.get(key) / 100.0;
                 for piece in &mut pieces {
-                    tapered(piece, share("start"), share("end"), share("full"), tolerance);
+                    tapered(
+                        piece,
+                        share("start"),
+                        share("end"),
+                        share("full"),
+                        tolerance,
+                    );
                 }
                 pieces
             }
@@ -590,9 +611,12 @@ fn tapered(piece: &mut Piece, start: f64, end: f64, full: f64, tolerance: f64) {
 
 /// A number from -1 to 1 that is always the same for the same `i` and `seed`.
 fn chance(i: i64, seed: f64) -> f64 {
-    #[allow(clippy::cast_possible_truncation, reason = "a seed is under ten thousand")]
-    let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64.cast_signed()) ^ (seed * 7919.0) as i64;
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9_u64.cast_signed());
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a seed is under ten thousand"
+    )]
+    let mut x = i.wrapping_mul(-0x61C8_8646_80B5_83EB) ^ (seed * 7919.0) as i64;
+    x = (x ^ (x >> 30)).wrapping_mul(-0x40A7_B892_E31B_1A47);
     x ^= x >> 27;
     #[allow(clippy::cast_precision_loss, reason = "held to a million")]
     let share = x.rem_euclid(2_000_001) as f64;
@@ -736,7 +760,11 @@ mod tests {
     use kurbo::Shape as _;
 
     fn square() -> Piece {
-        Piece::new(1, Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1), Paint::Flat(Ink::Own(Rgba::BLACK)))
+        Piece::new(
+            1,
+            Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1),
+            Paint::Flat(Ink::Own(Rgba::BLACK)),
+        )
     }
 
     fn line() -> Piece {
@@ -800,7 +828,10 @@ mod tests {
         let trim = with(Kind::Trim, &[("to", 50.0), ("shift", 75.0)]);
         let path = &trim.apply(vec![square()], 0.01)[0].path;
         assert!((geom::length(path) - 20.0).abs() < 0.01);
-        let moves = path.elements().iter().filter(|e| matches!(e, PathEl::MoveTo(_)));
+        let moves = path
+            .elements()
+            .iter()
+            .filter(|e| matches!(e, PathEl::MoveTo(_)));
         assert_eq!(moves.count(), 1);
         let none = with(Kind::Trim, &[("to", 0.0)]);
         assert!(none.apply(vec![line()], 0.01)[0].path.is_empty());
@@ -811,7 +842,8 @@ mod tests {
         let taper = with(Kind::Taper, &[("full", 100.0)]);
         let piece = &taper.apply(vec![line()], 0.01)[0];
         assert!(piece.stroke.is_none() && piece.fill.is_some());
-        let inside = |x: f64, y: f64| geom::contains(&piece.path, Winding::NonZero, Point::new(x, y));
+        let inside =
+            |x: f64, y: f64| geom::contains(&piece.path, Winding::NonZero, Point::new(x, y));
         assert!(inside(99.0, 1.8) && !inside(5.0, 1.0) && inside(5.0, 0.05));
     }
 
@@ -821,7 +853,10 @@ mod tests {
         let one = hand.apply(vec![square()], 0.01);
         let two = hand.apply(vec![square()], 0.01);
         assert_eq!(one[0].path, two[0].path);
-        assert!(matches!(one[0].path.elements().last(), Some(PathEl::ClosePath)));
+        assert!(matches!(
+            one[0].path.elements().last(),
+            Some(PathEl::ClosePath)
+        ));
         let area = one[0].region(0.01).area();
         assert!((60.0..140.0).contains(&area), "{area}");
     }
@@ -830,7 +865,10 @@ mod tests {
     fn a_wave_goes_as_high_as_it_says() {
         let wave = with(Kind::Wave, &[("height", 5.0), ("length", 25.0)]);
         let bounds = wave.apply(vec![line()], 0.01)[0].path.bounding_box();
-        assert!((bounds.y1 - 5.0).abs() < 0.3 && (bounds.y0 + 5.0).abs() < 0.3, "{bounds:?}");
+        assert!(
+            (bounds.y1 - 5.0).abs() < 0.3 && (bounds.y0 + 5.0).abs() < 0.3,
+            "{bounds:?}"
+        );
     }
 
     #[test]

@@ -350,7 +350,7 @@ pub fn mixed(a: &Node, b: &Node, t: f64) -> Node {
         effects: mix_effects(&a.effects, &b.effects, t),
         hidden: a.hidden && b.hidden || near.hidden && a.hidden != b.hidden,
         id: a.id,
-        name: a.name.to_string(),
+        name: a.name.clone(),
         role: a.role,
         delay: a.delay,
         locked: a.locked,
@@ -674,7 +674,8 @@ fn mix_sub(a: &Sub, b: &Sub, t: f64) -> Sub {
 }
 
 /// `sub` with all of its points in its middle.
-fn gathered(sub: &Sub) -> Sub {
+#[must_use]
+pub fn gathered(sub: &Sub) -> Sub {
     let mut path = BezPath::new();
     sub.draw(&mut path);
     let middle = geom::bounds(&path).map_or(Point::ZERO, |b| b.center());
@@ -723,6 +724,42 @@ pub fn matched(a: &Sub, b: &Sub) -> (Sub, Sub) {
     let (own, other) = (shares(&a), shares(&b));
     (cut_at(&a, &own, &other), cut_at(&b, &other, &own))
 }
+
+/// Any number of lines with as many knots as each other ([`matched`]).
+#[must_use]
+pub fn matched_all(subs: &[Sub]) -> Vec<Sub> {
+    let Some(first) = subs.first() else {
+        return Vec::new();
+    };
+    let alike = |s: &Sub| s.closed == first.closed && s.knots.len() == first.knots.len();
+    if subs.iter().all(alike) {
+        return subs.to_vec();
+    }
+    if let [a, b] = subs {
+        let (a, b) = matched(a, b);
+        return vec![a, b];
+    }
+    // Of more than two, each has as many points at even steps.
+    subs.iter()
+        .map(|sub| {
+            let mut path = BezPath::new();
+            sub.draw(&mut path);
+            let long = geom::length(&path);
+            let points = geom::walk(&path, long / f64::from(EVEN));
+            let count = EVEN as usize;
+            let at = |i: usize| points.get(i.min(points.len().saturating_sub(1)));
+            Sub {
+                knots: (0..count)
+                    .filter_map(|i| at(i).map(|(p, _)| Knot::corner(*p)))
+                    .collect(),
+                closed: first.closed,
+            }
+        })
+        .collect()
+}
+
+/// How many points a line gets when more than two have to go into each other.
+const EVEN: u32 = 72;
 
 /// `sub` with its round corners as curves.
 fn baked(sub: &Sub) -> Sub {
@@ -775,7 +812,7 @@ fn cut_at(sub: &Sub, own: &[f64], other: &[f64]) -> Sub {
         // Where the other one has a knot in this side.
         let cuts: Vec<f64> = other
             .iter()
-            .filter(|&&at| at > from && at < to || (at <= 0.0) != (from <= 0.0) && at == from)
+            .filter(|&&at| at > from && at < to)
             .copied()
             .collect();
         let mut gone = 0.0;
@@ -796,10 +833,18 @@ fn cut_at(sub: &Sub, own: &[f64], other: &[f64]) -> Sub {
         let mut now = Knot { before, ..start };
         for place in places {
             let cut = side.subsegment(gone..place).to_cubic();
-            now.after = if straight { Vec2::ZERO } else { cut.p1 - cut.p0 };
+            now.after = if straight {
+                Vec2::ZERO
+            } else {
+                cut.p1 - cut.p0
+            };
             knots.push(now);
             now = Knot::corner(cut.p3);
-            now.before = if straight { Vec2::ZERO } else { cut.p2 - cut.p3 };
+            now.before = if straight {
+                Vec2::ZERO
+            } else {
+                cut.p2 - cut.p3
+            };
             gone = place;
         }
         // It is the first knot of the next side.
@@ -871,7 +916,12 @@ mod tests {
         for (a, b) in [(&square, &round), (&round, &star), (&star, &square)] {
             let (x, y) = matched(a, b);
             assert_eq!(x.knots.len(), y.knots.len());
-            assert!((area(&x) - area(a)).abs() < 0.05, "{} {}", area(&x), area(a));
+            assert!(
+                (area(&x) - area(a)).abs() < 0.05,
+                "{} {}",
+                area(&x),
+                area(a)
+            );
             assert!((area(&y) - area(b)).abs() < 0.05);
             let half = area(&mix_sub(&x, &y, 0.5));
             let (least, most) = (area(a).min(area(b)), area(a).max(area(b)));
@@ -939,10 +989,20 @@ mod tests {
             hold: 0.0,
             ..Step::to(5)
         });
-        let x = |ms: f64, i: usize| at(&board, ms).nodes[i].shape().unwrap().path().bounding_box().x0;
+        let x = |ms: f64, i: usize| {
+            at(&board, ms).nodes[i]
+                .shape()
+                .unwrap()
+                .path()
+                .bounding_box()
+                .x0
+        };
         assert!((x(50.0, 0) - 20.0).abs() < 1e-6 && x(50.0, 1).abs() < 1e-6);
         assert!((x(150.0, 1) - 40.0).abs() < 1e-6);
-        assert!((x(9000.0, 1) - 40.0).abs() < 1e-6, "it stays where it ended");
+        assert!(
+            (x(9000.0, 1) - 40.0).abs() < 1e-6,
+            "it stays where it ended"
+        );
     }
 
     #[test]
@@ -958,7 +1018,7 @@ mod tests {
         );
         let mut turned = kept(&group);
         turned.turn = 30.0;
-        assert!(turned.children().is_empty());
+        assert_eq!(turned.children(), []);
         board.nodes.push(Arc::new(group));
         board.motion.poses.push(Pose {
             id: 5,

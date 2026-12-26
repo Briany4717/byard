@@ -16,7 +16,7 @@ kurbo     = "0.12"
 # Uniting, taking away and widening outlines, on whole numbers (RFC-0091 §2).
 i_overlay = "9.5"
 # The file a drawing is kept in.
-toml      = { workspace = true }
+toml      = { workspace = true, features = ["preserve_order"] }
 # Reading an SVG. In the tree already, under `usvg`.
 roxmltree = "0.20"
 # The outlines of a text's letters, at any weight. In the tree already.

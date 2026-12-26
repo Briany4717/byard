@@ -100,7 +100,10 @@ impl Letters {
     }
 
     fn location(font: &FontRef<'_>, text: &Text) -> Location {
-        #[allow(clippy::cast_possible_truncation, reason = "a weight is under a thousand")]
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a weight is under a thousand"
+        )]
         font.axes().location([("wght", text.weight as f32)])
     }
 

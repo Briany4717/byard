@@ -135,7 +135,8 @@ impl Sub {
             }
             let (p, q) = (self.knots[(i + n - 1) % n], self.knots[(i + 1) % n]);
             let own = p.after == Vec2::ZERO && q.before == Vec2::ZERO;
-            own.then(|| round_corner(p.at, k.at, q.at, k.round)).flatten()
+            own.then(|| round_corner(p.at, k.at, q.at, k.round))
+                .flatten()
         };
         let start = rounded(0).map_or(first.at, |c| c.1);
         path.move_to(start);
@@ -177,7 +178,10 @@ impl Sub {
                 }
                 _ => {
                     // What comes after a close with no move starts where it did.
-                    let from = subs.last().filter(|s| s.closed).and_then(|s| s.knots.first());
+                    let from = subs
+                        .last()
+                        .filter(|s| s.closed)
+                        .and_then(|s| s.knots.first());
                     if let Some(&k) = from {
                         subs.push(Self {
                             knots: vec![Knot::corner(k.at)],
@@ -460,6 +464,12 @@ impl Shape {
         }
     }
 
+    /// The box round it, but for a text's.
+    #[must_use]
+    pub fn path_bounds(&self) -> Rect {
+        crate::geom::bounds(&self.path()).unwrap_or(Rect::ZERO)
+    }
+
     /// How the parts of it that overlap are filled.
     #[must_use]
     pub const fn winding(&self) -> Winding {
@@ -607,9 +617,21 @@ fn corners(rect: Rect, radii: [f64; 4], curve: impl Fn(f64) -> (f64, f64)) -> Be
     let Rect { x0, y0, x1, y1 } = rect;
     let ways = [
         (Point::new(x0, y0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)),
-        (Point::new(x1, y0), Vec2::new(-1.0, 0.0), Vec2::new(0.0, 1.0)),
-        (Point::new(x1, y1), Vec2::new(0.0, -1.0), Vec2::new(-1.0, 0.0)),
-        (Point::new(x0, y1), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0)),
+        (
+            Point::new(x1, y0),
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(0.0, 1.0),
+        ),
+        (
+            Point::new(x1, y1),
+            Vec2::new(0.0, -1.0),
+            Vec2::new(-1.0, 0.0),
+        ),
+        (
+            Point::new(x0, y1),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, -1.0),
+        ),
     ];
     let mut path = BezPath::new();
     for (i, ((at, enter, leave), radius)) in ways.into_iter().zip(radii).enumerate() {
@@ -639,7 +661,9 @@ fn ellipse(center: Point, radii: Vec2, start: f64, sweep: f64, hole: f64) -> Bez
     }
     let (from, turn) = (start.to_radians(), sweep.to_radians());
     let mut path = BezPath::from_vec(
-        Arc::new(center, radii, from, turn, 0.0).path_elements(fine).collect(),
+        Arc::new(center, radii, from, turn, 0.0)
+            .path_elements(fine)
+            .collect(),
     );
     if hole > 0.0 {
         // The part of a ring: back along the inner side.
@@ -665,7 +689,7 @@ fn ngon(center: Point, radius: f64, n: u32, corner: f64, inner: f64, notch: f64)
     let far = radius - corner;
     let near = far * inner.clamp(0.0, 1.0) * half.cos();
     let at = |i: u32| {
-        let reach = if i.is_multiple_of(2) { far } else { near };
+        let reach = if i % 2 == 0 { far } else { near };
         let turn = f64::from(i) * half - FRAC_PI_2;
         center + Vec2::new(turn.cos(), turn.sin()) * reach
     };
@@ -689,7 +713,7 @@ fn ngon(center: Point, radius: f64, n: u32, corner: f64, inner: f64, notch: f64)
     for i in 0..count {
         let (before, after) = (out((i + count - 1) % count), out(i));
         let bend = before.cross(after);
-        if i.is_multiple_of(2) {
+        if i % 2 == 0 {
             // A point: an arc from the side before it to the one after.
             to(&mut path, at(i) + before * corner, &mut started);
             if corner > 0.0 {
@@ -831,7 +855,11 @@ mod tests {
     #[test]
     fn part_of_a_ring_has_an_inside_and_an_arc_has_two_ends() {
         let ring = ellipse(Point::ZERO, Vec2::new(10.0, 10.0), 0.0, 180.0, 0.5);
-        assert!((area(&ring) - PI * 75.0 / 2.0).abs() < 0.2, "{}", area(&ring));
+        assert!(
+            (area(&ring) - PI * 75.0 / 2.0).abs() < 0.2,
+            "{}",
+            area(&ring)
+        );
         let arc = Shape::Ellipse {
             center: Point::ZERO,
             radii: Vec2::new(1.0, 1.0),

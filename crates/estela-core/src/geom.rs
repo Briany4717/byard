@@ -36,7 +36,11 @@ pub fn flatten(path: &BezPath, tolerance: f64) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut now = Line::default();
     let push = |now: &mut Line, p: Point| {
-        if now.points.last().is_none_or(|q| q.distance_squared(p) > 1e-16) {
+        if now
+            .points
+            .last()
+            .is_none_or(|q| q.distance_squared(p) > 1e-16)
+        {
             now.points.push(p);
         }
     };
@@ -213,9 +217,7 @@ impl Region {
 
     fn overlay(&self, other: &Self, rule: OverlayRule) -> Self {
         Self {
-            shapes: self
-                .shapes
-                .overlay(&other.shapes, rule, FillRule::NonZero),
+            shapes: self.shapes.overlay(&other.shapes, rule, FillRule::NonZero),
             tolerance: self.tolerance,
         }
     }
@@ -308,7 +310,12 @@ impl Region {
     /// How much it covers.
     #[must_use]
     pub fn area(&self) -> f64 {
-        self.shapes.iter().flatten().map(|r| signed_area(r)).sum::<f64>().abs()
+        self.shapes
+            .iter()
+            .flatten()
+            .map(|r| signed_area(r))
+            .sum::<f64>()
+            .abs()
     }
 
     /// How many parts and how many holes over `least` it has.
@@ -489,7 +496,13 @@ pub fn fit_open(points: &[Point], tolerance: f64) -> BezPath {
         let ends = |a: usize, b: usize| unit(run[b] - run[a]);
         let last = run.len() - 1;
         let look = (last / 4).clamp(1, 3);
-        fit(run, ends(0, look), ends(last - look, last), tolerance, &mut path);
+        fit(
+            run,
+            ends(0, look),
+            ends(last - look, last),
+            tolerance,
+            &mut path,
+        );
     }
     path
 }
@@ -515,7 +528,9 @@ fn fit(p: &[Point], from: Vec2, to: Vec2, tolerance: f64, path: &mut BezPath) {
         u[i] = u[i - 1] + p[i].distance(p[i - 1]);
     }
     let whole = u[n - 1];
-    u.iter_mut().for_each(|x| *x /= whole);
+    for x in &mut u {
+        *x /= whole;
+    }
     let mut split = n / 2;
     for _ in 0..6 {
         let curve = nearest_cubic(p, &u, from, to);
@@ -565,10 +580,7 @@ fn nearest_cubic(p: &[Point], u: &[f64], from: Vec2, to: Vec2) -> CubicBez {
     let (mut l, mut r) = if det.abs() < 1e-18 {
         (0.0, 0.0)
     } else {
-        (
-            (x0 * c11 - x1 * c01) / det,
-            (c00 * x1 - c01 * x0) / det,
-        )
+        ((x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det)
     };
     if l < 1e-3 * far || r < 1e-3 * far {
         l = far / 3.0;
@@ -597,7 +609,10 @@ fn closer(curve: &CubicBez, t: f64, q: Point) -> f64 {
 /// The box round what `path` draws, or `None` for a path that draws nothing.
 #[must_use]
 pub fn bounds(path: &BezPath) -> Option<Rect> {
-    let started = path.elements().iter().any(|e| !matches!(e, PathEl::ClosePath));
+    let started = path
+        .elements()
+        .iter()
+        .any(|e| !matches!(e, PathEl::ClosePath));
     started.then(|| {
         let b = path.bounding_box();
         // A path of moves alone has a box of nothing at the origin.
@@ -645,6 +660,7 @@ pub fn distance(path: &BezPath, at: Point) -> f64 {
 /// that is straight. A hand draws many of those.
 #[must_use]
 pub fn nearest(segment: &PathSeg, at: Point) -> (f64, f64) {
+    const LOOKS: u32 = 16;
     if let PathSeg::Line(line) = segment {
         let way = line.p1 - line.p0;
         let long = way.hypot2();
@@ -655,7 +671,6 @@ pub fn nearest(segment: &PathSeg, at: Point) -> (f64, f64) {
         };
         return (t, line.eval(t).distance(at));
     }
-    const LOOKS: u32 = 16;
     let far = |t: f64| segment.eval(t).distance_squared(at);
     let step = 1.0 / f64::from(LOOKS);
     let mut best = (0..=LOOKS)
@@ -734,8 +749,16 @@ mod tests {
 
     #[test]
     fn two_that_touch_are_one_and_what_is_taken_is_gone() {
-        let a = Region::of(&Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1), Winding::NonZero, 0.01);
-        let b = Region::of(&Rect::new(5.0, 0.0, 15.0, 10.0).to_path(0.1), Winding::NonZero, 0.01);
+        let a = Region::of(
+            &Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1),
+            Winding::NonZero,
+            0.01,
+        );
+        let b = Region::of(
+            &Rect::new(5.0, 0.0, 15.0, 10.0).to_path(0.1),
+            Winding::NonZero,
+            0.01,
+        );
         let area = |r: Region| r.area().round();
         assert!((area(a.clone().with(&b)) - 150.0).abs() < 0.1);
         assert!((area(a.clone().without(&b)) - 50.0).abs() < 0.1);
@@ -755,7 +778,11 @@ mod tests {
         let melted = line.melted(1.0);
         // Four corners, each a square of 1 less a quarter of a circle.
         let filled = 4.0 * (1.0 - std::f64::consts::PI / 4.0);
-        assert!((melted.area() - before - filled).abs() < 0.03, "{}", melted.area() - before);
+        assert!(
+            (melted.area() - before - filled).abs() < 0.03,
+            "{}",
+            melted.area() - before
+        );
     }
 
     #[test]
@@ -784,9 +811,15 @@ mod tests {
         let path = fit_open(&points, 0.8);
         let n = path.segments().count();
         assert!((2..=6).contains(&n), "{n}: {}", path.to_svg());
-        let off = points.iter().map(|&p| distance(&path, p)).fold(0.0, f64::max);
+        let off = points
+            .iter()
+            .map(|&p| distance(&path, p))
+            .fold(0.0, f64::max);
         assert!(off < 1.7, "{off}");
-        assert!(distance(&path, Point::new(90.0, 50.0)) < 0.5, "the corner stays");
+        assert!(
+            distance(&path, Point::new(90.0, 50.0)) < 0.5,
+            "the corner stays"
+        );
     }
 
     #[test]

@@ -151,7 +151,10 @@ impl Piece {
     /// Whether a press at `at` is on it, with `slack` round it.
     #[must_use]
     pub fn is_at(&self, at: Point, slack: f64) -> bool {
-        if !self.reach().is_some_and(|b| b.inflate(slack, slack).contains(at)) {
+        if !self
+            .reach()
+            .is_some_and(|b| b.inflate(slack, slack).contains(at))
+        {
             return false;
         }
         if self
@@ -457,6 +460,67 @@ fn placed(node: &Node, bounds: impl FnOnce() -> Option<Rect>) -> Option<Affine> 
     )
 }
 
+/// The rings of a light that goes `far` round something: how wide a line round its
+/// edge is, and how much of the colour it has. All of them over each other fade out as
+/// a light does.
+#[must_use]
+pub fn rings(far: f64) -> [(f64, f64); 8] {
+    std::array::from_fn(|i| {
+        #[allow(clippy::cast_precision_loss, reason = "one of eight")]
+        let t = (8 - i) as f64 / 8.0;
+        (far * 2.0 * t, 0.10 * (1.0 - t * 0.72))
+    })
+}
+
+/// A line with a ramp along it, as short parts of one colour each. `t` is where on
+/// the ramp a part is.
+#[must_use]
+pub fn along(path: &BezPath, tolerance: f64) -> Vec<(BezPath, f64)> {
+    const PARTS: f64 = 96.0;
+    let lines = geom::flatten(path, tolerance);
+    let long =
+        |line: &geom::Line| -> f64 { line.points.windows(2).map(|p| p[0].distance(p[1])).sum() };
+    let mut out = Vec::new();
+    for line in &lines {
+        let mut points = line.points.clone();
+        if line.closed {
+            points.extend(line.points.first());
+        }
+        let whole = long(&geom::Line {
+            points: points.clone(),
+            closed: false,
+        });
+        if whole <= 0.0 {
+            continue;
+        }
+        let step = whole / PARTS;
+        let (mut gone, mut from) = (0.0, points[0]);
+        let mut part = BezPath::new();
+        part.move_to(from);
+        let mut start = 0.0;
+        for &to in &points[1..] {
+            let mut left = from.distance(to);
+            while gone + left - start >= step {
+                let cut = from.lerp(to, (start + step - gone) / left.max(1e-12));
+                part.line_to(cut);
+                out.push((std::mem::take(&mut part), (start + step / 2.0) / whole));
+                part.move_to(cut);
+                start += step;
+                left -= from.distance(cut);
+                gone += from.distance(cut);
+                from = cut;
+            }
+            part.line_to(to);
+            gone += left;
+            from = to;
+        }
+        if gone - start > step * 1e-3 {
+            out.push((part, (f64::midpoint(start, gone) / whole).min(1.0)));
+        }
+    }
+    out
+}
+
 /// Whether a gradient goes along the line and not over the box.
 #[must_use]
 pub fn goes_along(paint: &Paint) -> bool {
@@ -500,6 +564,16 @@ mod tests {
     }
 
     #[test]
+    fn a_line_with_a_ramp_is_cut_in_even_parts() {
+        let path = BezPath::from_svg("M0 0H96V96").unwrap();
+        let parts = along(&path, 0.01);
+        assert_eq!(parts.len(), 96);
+        assert!((parts[0].1 - 1.0 / 192.0).abs() < 1e-9);
+        let whole: f64 = parts.iter().map(|(p, _)| geom::length(p)).sum();
+        assert!((whole - 192.0).abs() < 1e-6, "{whole}");
+    }
+
+    #[test]
     fn a_group_is_put_together_as_it_says() {
         let two = || vec![square(1, 0.0, 0.0, 10.0), square(2, 5.0, 0.0, 10.0)];
         let mut e = evaluator();
@@ -527,7 +601,10 @@ mod tests {
     fn a_blend_goes_from_one_to_the_other() {
         let nodes = vec![square(1, 0.0, 0.0, 10.0), square(2, 100.0, 0.0, 30.0)];
         let pieces = evaluator().node(&group(Joint::Blend(3), nodes), 0.01);
-        let wide: Vec<f64> = pieces.iter().map(|p| p.path.bounding_box().width().round()).collect();
+        let wide: Vec<f64> = pieces
+            .iter()
+            .map(|p| p.path.bounding_box().width().round())
+            .collect();
         assert_eq!(wide, [10.0, 15.0, 20.0, 25.0, 30.0]);
     }
 
@@ -545,7 +622,10 @@ mod tests {
         node.effects.push(Effect::new(Kind::Grid, Point::ZERO));
         let many = e.node(&Arc::new(node), 0.01);
         assert_eq!(many.len(), 9);
-        assert!((bounds(&many[1..]).x0 - bounds(&many).x0 - 24.0).abs() < 1e-6, "along the board");
+        assert!(
+            (bounds(&many[1..]).x0 - bounds(&many).x0 - 24.0).abs() < 1e-6,
+            "along the board"
+        );
     }
 
     #[test]

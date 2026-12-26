@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use kurbo::{Point, Rect};
+
 use crate::geom::{Cap, Join};
 
 /// How many colours a gradient may have: as many as the engine draws.
@@ -241,7 +243,7 @@ impl Ink {
                 a: byte(alpha),
                 ..*c
             }),
-            Self::Named(name, _) => Self::Named(name.to_string(), byte(alpha)),
+            Self::Named(name, _) => Self::Named(name.clone(), byte(alpha)),
         }
     }
 
@@ -377,6 +379,70 @@ impl Gradient {
     }
 }
 
+/// A gradient over a box, with the colours of a scheme.
+#[derive(Debug, Clone)]
+pub struct Ramp {
+    /// Its colours in order.
+    pub stops: Vec<(f64, Rgba)>,
+    gradient: Gradient,
+    area: Rect,
+}
+
+impl Ramp {
+    /// `gradient` over `area`, turned by `turned` degrees with the shape it is on.
+    /// `color` says what each ink is.
+    #[must_use]
+    pub fn new(gradient: &Gradient, area: Rect, turned: f64, color: impl Fn(&Ink) -> Rgba) -> Self {
+        let mut stops: Vec<(f64, Rgba)> = gradient
+            .stops
+            .iter()
+            .map(|s| (s.at, color(&s.ink)))
+            .collect();
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Self {
+            stops,
+            gradient: Gradient {
+                angle: gradient.angle + turned,
+                ..gradient.clone()
+            },
+            area,
+        }
+    }
+
+    /// The gradient, with its turn in its angle.
+    #[must_use]
+    pub const fn gradient(&self) -> &Gradient {
+        &self.gradient
+    }
+
+    /// The box it is over.
+    #[must_use]
+    pub const fn area(&self) -> Rect {
+        self.area
+    }
+
+    /// The colour at `t`, from 0 to 1.
+    #[must_use]
+    pub fn at(&self, t: f64) -> Rgba {
+        let Some(next) = self.stops.iter().position(|s| s.0 >= t) else {
+            return self.stops.last().map_or(Rgba::BLACK, |s| s.1);
+        };
+        if next == 0 {
+            return self.stops[0].1;
+        }
+        let ((from, a), (to, b)) = (self.stops[next - 1], self.stops[next]);
+        a.mixed(b, (t - from) / (to - from).max(1e-9))
+    }
+
+    /// The colour at a point of a board.
+    #[must_use]
+    pub fn color(&self, at: Point) -> Rgba {
+        let (w, h) = (self.area.width().max(1e-9), self.area.height().max(1e-9));
+        let share = ((at.x - self.area.x0) / w, (at.y - self.area.y0) / h);
+        self.at(self.gradient.place(share, (w, h)))
+    }
+}
+
 /// What a shape or a line is painted with.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Paint {
@@ -481,7 +547,9 @@ mod tests {
 
     #[test]
     fn a_colour_goes_to_oklab_and_to_its_hue_and_back() {
-        for hex in ["#2E9BFF", "#1BE67E", "#FFC02E", "#FF5169", "#A45CFF", "#777777"] {
+        for hex in [
+            "#2E9BFF", "#1BE67E", "#FFC02E", "#FF5169", "#A45CFF", "#777777",
+        ] {
             let c = Rgba::parse(hex).unwrap();
             assert_eq!(Rgba::from_oklab(c.oklab(), 1.0), c);
             assert_eq!(Rgba::from_hsv(c.hsv(), 255), c);

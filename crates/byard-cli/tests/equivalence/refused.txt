@@ -397,15 +397,6 @@ unsupported native property: `align`
 unsupported native property: `aurora`
     docs/guide/src/styling.md#light-while-something-works
 
-unsupported native property: `bg`
-    docs/guide/src/accessibility.md#accessibility
-    docs/guide/src/controls.md#button
-    docs/guide/src/events-and-actions.md#events-and-actions
-    docs/guide/src/getting-started.md#make-a-project
-    docs/guide/src/introduction.md#introduction
-    docs/guide/src/motion.md#looping
-    docs/guide/src/views-and-parameters.md#binding-a-var
-
 unsupported native property: `border`
     docs/guide/src/styling.md#a-gap-in-a-border
     docs/guide/src/styling.md#text-2
@@ -444,6 +435,11 @@ unsupported native property: `origin`
 unsupported native property: `overlay`
     docs/guide/src/styling.md#outline-and-overlay
 
+unsupported native property: `p`
+    docs/guide/src/accessibility.md#accessibility
+    docs/guide/src/getting-started.md#make-a-project
+    docs/guide/src/motion.md#looping
+
 unsupported native property: `shadow`
     docs/guide/src/styling.md#shadows
 
@@ -451,6 +447,7 @@ unsupported native property: `shrink`
     docs/guide/src/layout.md#size-2
 
 unsupported native property: `tap`
+    docs/guide/src/events-and-actions.md#events-and-actions
     docs/guide/src/events-and-actions.md#writing-a-handler
     docs/guide/src/motion.md#colours-and-gradients-2
 

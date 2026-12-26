@@ -455,12 +455,12 @@ impl Painter<'_> {
             } else if focus == Some(target) {
                 FOCUS_ACCENT
             } else {
-                ACCENT
+                item.style.bg.unwrap_or(ACCENT)
             };
             frame.push_instance(BoxInstance {
                 rect: [x, y, width, height],
                 color,
-                radii: [10.0; 4],
+                radii: item.style.radius.map(|r| r.max(0.0)),
                 transform: Transform::IDENTITY,
                 smooth: 0.0,
             });
@@ -2288,6 +2288,8 @@ mod tests {
             let small = Style {
                 width: Some(100.0),
                 height: Some(30.0),
+                bg: Some([0.1, 0.2, 0.3, 1.0]),
+                radius: [6.0; 4],
                 ..Style::default()
             };
             column.button(format_args!("First"), 0, &small);
@@ -2311,6 +2313,32 @@ mod tests {
             },
             (200.0, 75.0),
         )
+    }
+
+    #[test]
+    fn a_button_uses_its_background_and_still_shows_focus_and_press() {
+        let mut runtime = runtime();
+        let target = FocusTarget::Button(0);
+        for (focus, pressed, expected) in [
+            (None, None, [0.1, 0.2, 0.3, 1.0]),
+            (Some(target), None, FOCUS_ACCENT),
+            (
+                Some(target),
+                Some((PointerId::default(), target)),
+                PRESSED_ACCENT,
+            ),
+        ] {
+            runtime.focus = focus;
+            runtime.pressed = pressed;
+            let mut frame = RenderFrame::new();
+            runtime.evaluate_tick(&mut frame, &[], &[]);
+            let button = frame
+                .instances()
+                .iter()
+                .find(|item| item.radii.map(f32::to_bits) == [6.0_f32.to_bits(); 4])
+                .unwrap();
+            assert_eq!(button.color.map(f32::to_bits), expected.map(f32::to_bits));
+        }
     }
 
     #[test]

@@ -193,11 +193,11 @@ impl<'a> Lower<'a> {
                         _ => return Err((attr.span, "expected row or column")),
                     };
                 }
-                ("bg", Role::Container(_)) => {
+                ("bg", Role::Container(_) | Role::Button) => {
                     let value = self.color(attr, env)?;
                     put(&mut fields, "bg", format!("Some({value})"));
                 }
-                ("radius", Role::Container(_)) => {
+                ("radius", Role::Container(_) | Role::Button) => {
                     let value = self.length(attr, env)?;
                     put(&mut fields, "radius", format!("[{value}; 4]"));
                 }
@@ -215,6 +215,9 @@ impl<'a> Lower<'a> {
         let mut literal = String::from("Props { ");
         if let Role::Container(shape) = role {
             let _ = write!(literal, "shape: Shape::{shape}, row: {row}, ");
+        }
+        if role == Role::Button && !fields.iter().any(|(name, _)| *name == "radius") {
+            literal.push_str("radius: [10.0; 4], ");
         }
         if role == Role::Spacer {
             if !has[0] {

@@ -2479,6 +2479,42 @@ View Main() {
 }
 
 #[test]
+fn button_paint_follows_state_and_keeps_an_explicit_zero_radius() {
+    let source = include_str!("../equivalence/button_bg.byd");
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let paint = |view: &View| {
+        let mut result = None;
+        view.visit(|node| if let Node::Button { props, .. } = node {
+            result = Some((props.bg.unwrap(), props.radius));
+        });
+        result.unwrap()
+    };
+    let (green, rounded) = paint(&view);
+    assert!(green[1] > green[2]);
+    assert_eq!(rounded, [6.0; 4]);
+    view.tap(0).unwrap();
+    let (blue, square) = paint(&view);
+    assert!(blue[2] > blue[1]);
+    assert_eq!(square, [0.0; 4]);
+}
+"#;
+    let project = Project::new("button-paint");
+    for edition in ["2026", "2027"] {
+        let module = project.emit(edition, source);
+        assert!(
+            module.status.success(),
+            "{}",
+            String::from_utf8_lossy(&module.stderr)
+        );
+        project.run(&module.stdout, host);
+    }
+}
+
+#[test]
 fn unsupported_layout_properties_fail_strictly() {
     let project = Project::new("layout-reject");
     for (body, reason) in [

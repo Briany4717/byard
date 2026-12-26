@@ -579,7 +579,9 @@ Native schema 9 accepts the following constructs.
   `center`, `end`, `between`, `around`, `evenly`), `grow` (integer), `basis`,
   `direction` (`row` or `column`), `bg` (an integer color) and `radius` (one
   length). `Spacer` takes `grow` and `basis`. `Text` and `Button` take `width`,
-  `height`, `size` and `color`. Lengths and colors may read state and are
+  `height`, `size` and `color`. A `Button` also takes `bg` and `radius` (one length,
+  default 10). Focus and press accents take precedence over its background.
+  Lengths and colors may read state and are
   recomputed on every visit, so `update.changed` is unchanged by them. A written
   property later in the list overrides an earlier one, as in the interpreter.
   The window host places the tree with its own flex layout (labels are not

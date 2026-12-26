@@ -1092,6 +1092,19 @@ fn a_long_ternary_breaks_before_its_two_signs() {
 }
 
 #[test]
+fn a_ternary_of_long_tuples_in_an_attribute_stays_as_it_was_broken() {
+    // The tuple is open over several lines, so what is before it is short now.
+    let out = fmt_stable(
+        "View M() {\nBox #[width: 48, bg: 0x101010, gradient: on ? (kind: radial, center: (0.2, 0.8), radius: 0.9, from: 0x80FFFFFF, mid: 0x40FFFFFF, to: 0x00FFFFFF) : (stops: [0xFF0000, 0x00FF00], at: [0, 1])]\n}\n",
+    );
+    assert!(
+        out.contains("gradient: on\n            ? (\n                kind: radial,\n"),
+        "{out}"
+    );
+    assert!(out.contains("\n            : (stops: "), "{out}");
+}
+
+#[test]
 fn an_operator_breaks_further_only_where_it_is_still_too_long() {
     let out = member(
         "let ok = firstConditionOfTheMany && secondConditionOfTheMany || thirdConditionOfTheMany && fourthConditionOfTheMany",

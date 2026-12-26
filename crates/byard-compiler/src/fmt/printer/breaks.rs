@@ -60,7 +60,7 @@ struct Group {
 
 /// How loosely a binary operator binds, loosest first; `None` for a token
 /// that is not one.
-fn looseness(token: &Token, role: Role) -> Option<u8> {
+pub(super) fn looseness(token: &Token, role: Role) -> Option<u8> {
     Some(match token {
         Token::With => 0,
         Token::Question if role == Role::Plain => 1,

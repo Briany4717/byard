@@ -92,6 +92,8 @@ pub(super) struct Item {
     pub rect: [f32; 4],
     /// Whether anything it draws is on its way somewhere.
     pub moves: bool,
+    /// What it is in that is on its way out, one past its place among the tree's.
+    pub leaves: u32,
 }
 
 /// What an element draws besides its box.
@@ -129,6 +131,8 @@ pub(super) struct Tree {
     pub commands: Vec<super::PathCommand>,
     /// The items that are layers over the window, in the order written.
     pub layers: Vec<usize>,
+    /// What is on its way out, by the numbers the view gives.
+    pub leaving: Vec<usize>,
     words: String,
 }
 
@@ -145,6 +149,7 @@ impl Tree {
         self.paths.clear();
         self.commands.clear();
         self.layers.clear();
+        self.leaving.clear();
         self.words.clear();
     }
 
@@ -203,6 +208,8 @@ pub struct Column<'a> {
     next: Option<usize>,
     /// What it draws besides its box.
     extra: Option<usize>,
+    /// How many are open that are on their way out.
+    inside: usize,
 }
 
 impl Column<'_> {
@@ -218,6 +225,7 @@ impl Column<'_> {
             end: id + 1,
             rect: [0.0; 4],
             moves: self.motions.take_drawn(),
+            leaves: self.motions.leaves,
         });
         if self.tree.is_layer(id) {
             self.tree.layers.push(id);
@@ -284,6 +292,32 @@ impl Column<'_> {
     /// layer.
     pub fn anchor(&mut self, anchor: Anchor) {
         self.extra().anchor = Some(anchor);
+    }
+
+    /// Whether the element that comes next was not in the last frame, whose values are
+    /// others in the first. `id` is the same from one visit to the next.
+    pub fn enter(&mut self, id: usize) -> bool {
+        self.motions.enter(id)
+    }
+
+    /// Say that what comes until the matching [`left`](Self::left) has gone, and is only
+    /// drawn until nothing in it moves. `id` is what [`View::leave`](super::View::leave)
+    /// is told it by then.
+    pub fn leaving(&mut self, id: usize) {
+        self.tree.leaving.push(id);
+        self.inside += 1;
+        if self.inside == 1 {
+            // One in another goes with that.
+            self.motions.leaves = u32::try_from(self.tree.leaving.len()).unwrap_or(u32::MAX);
+        }
+    }
+
+    /// Say that this is the end of what has gone.
+    pub fn left(&mut self) {
+        self.inside = self.inside.saturating_sub(1);
+        if self.inside == 0 {
+            self.motions.leaves = 0;
+        }
     }
 
     /// Say what the light of the element that comes next is.
@@ -619,6 +653,7 @@ impl Scene {
             tall: size.1,
             next: None,
             extra: None,
+            inside: 0,
         };
         draw(&mut column);
         while !column.open.is_empty() {

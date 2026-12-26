@@ -495,10 +495,16 @@ impl<'a> Lower<'a> {
                     None => return Ok(None),
                 },
                 StyleStateKind::Dragging => format!("{}[4]", states.on),
-                StyleStateKind::FocusWithin
-                | StyleStateKind::DropTarget
-                | StyleStateKind::Enter
-                | StyleStateKind::Leave => {
+                StyleStateKind::Enter => match &states.enters {
+                    Some(code) => code.to_owned(),
+                    None => return Ok(None),
+                },
+                // One that is in nothing that goes does not go.
+                StyleStateKind::Leave => match self.going() {
+                    Some(code) => code,
+                    None => return Ok(None),
+                },
+                StyleStateKind::FocusWithin | StyleStateKind::DropTarget => {
                     return Err((
                         block.span,
                         "this state of an element is not supported in native views",
@@ -717,6 +723,10 @@ impl<'a> Lower<'a> {
             );
         }
 
+        // What a canvas draws has no first frame of its own.
+        if has(&[StyleStateKind::Enter]) && el.name.as_str() != "Canvas" {
+            states.enters = Some(self.arrival(&mut before));
+        }
         let mut ranked = Vec::with_capacity(blocks.len());
         for block in blocks {
             if let Some(cond) = self.condition(block, &states)? {
@@ -747,6 +757,8 @@ struct States {
     invalid: Option<String>,
     checked: Option<String>,
     mixed: Option<String>,
+    /// Whether it is drawn for the first time.
+    enters: Option<String>,
 }
 
 /// Whether what these attributes say is one element's and not that of the
@@ -787,9 +799,17 @@ fn moves(value: &Expr) -> bool {
     }
 }
 
-/// The names of the styles in `views` that [`is_own`] says so of. One name may
-/// be of two styles, in two views, and is here for either.
+/// The names of the styles in `views` that [`is_own`] says so of.
 pub(super) fn own_styles(views: &[ViewDecl]) -> HashSet<&Symbol> {
+    named_styles(views, is_own_style)
+}
+
+/// The names of the styles in `views` that something `is` so of. One name may be of
+/// two styles, in two views, and is here for either.
+pub(super) fn named_styles(
+    views: &[ViewDecl],
+    is: fn(&Expr, &HashSet<&Symbol>) -> bool,
+) -> HashSet<&Symbol> {
     let mut found = HashSet::new();
     let styles = || {
         let members = views.iter().flat_map(|view| &view.body);
@@ -801,7 +821,7 @@ pub(super) fn own_styles(views: &[ViewDecl]) -> HashSet<&Symbol> {
     // A style may be made of another that is written after it.
     loop {
         let more: Vec<&Symbol> = styles()
-            .filter(|(name, style)| !found.contains(name) && is_own_style(style, &found))
+            .filter(|(name, style)| !found.contains(name) && is(style, &found))
             .map(|(name, _)| name)
             .collect();
         if more.is_empty() {

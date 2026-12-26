@@ -103,6 +103,9 @@ impl Painter<'_> {
     pub(super) fn layer(&mut self, at: usize, (width, height): (f32, f32)) {
         let tree = self.tree;
         let item = &tree.items[at];
+        if item.leaves != 0 && !self.inert {
+            return self.leaving(|this| this.layer(at, (width, height)));
+        }
         let Some(what) = item.extra.and_then(|extra| tree.extras[extra].overlay) else {
             return;
         };
@@ -122,7 +125,7 @@ impl Painter<'_> {
         }
         let role = first_role(tree, at);
         let asks = matches!(role, Some(AccessRole::Dialog | AccessRole::Menu));
-        if what.modal || asks {
+        if (what.modal || asks) && !self.inert {
             self.layers.focus = self.items.len();
             if let Some(key) = area.and_then(|area| area.id) {
                 let first = self.items.len();
@@ -140,7 +143,7 @@ impl Painter<'_> {
         if let Some(frame) = self.frame.as_deref_mut() {
             frame.begin_clip(window);
         }
-        if what.modal {
+        if what.modal && !self.inert {
             self.layers.floor = self.items.len();
             self.layers.scrollers = self.scrolling.scrollers.len();
             self.edges.clear();
@@ -152,7 +155,8 @@ impl Painter<'_> {
             self.layers.keep.clear();
             let content = tree.flow(at).filter(|&at| !fills(at)).map(placed);
             self.layers.keep.extend(content);
-
+        }
+        if what.modal {
             let color = what.scrim.unwrap_or(self.look.scrim);
             // One that is written by hand is not drawn over.
             let own = what.scrim.is_none() && tree.flow(at).any(fills);

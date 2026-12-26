@@ -215,11 +215,7 @@ fn window_mode_emits_an_entry_point_and_rejects_conflicting_modes() {
     let conflict = build(&["--emit-rust"]);
     assert!(!conflict.status.success());
     assert_eq!(conflict.stdout, b"");
-    fs::write(
-        file.as_path(),
-        "View Main() { ScrollView { Text(\"unsupported\") } }",
-    )
-    .unwrap();
+    fs::write(file.as_path(), "View Main() { Image(\"unsupported.png\") }").unwrap();
     let unsupported = build(&[]);
     assert!(!unsupported.status.success());
     assert_eq!(unsupported.stdout, b"");
@@ -1325,11 +1321,6 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "View Main() { var xs = [1, 2]\nvar out = 0\nvar i = 0\nColumn { Button(\"Set\") => out = xs[i] } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
         "View Main() { var xs = [1, 2]\nColumn { Button(\"Bad\") => xs = xs.insert(0, 9) } }",
         "error[",
     ),
@@ -1998,7 +1989,7 @@ fn rejects_unsupported_nested_and_conditional_forms() {
             "none state requires an optional type",
         ),
         (
-            "View Main() { Column { for o in [1, 2] key o { when o == 1 { ScrollView { Text(\"no\") } } } } }",
+            "View Main() { Column { for o in [1, 2] key o { when o == 1 { Image(\"no.png\") } } } }",
             "error[aot]",
             "expected a native element",
         ),
@@ -3473,14 +3464,17 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         // Unsupported lifecycle variants
         "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
         "View Main() {\n var x = \"\"\n on notification_click(id) => x = id\n Column { Text(\"{x}\") }\n}",
-        // on memory_pressure, shortcut, style, fn, route, on leave, wheel
+        // on memory_pressure, shortcut, style, fn, route, wheel
         "View Main() {\n var x = \"\"\n on memory_pressure(level) => x = \"low\"\n Column { Text(\"{x}\") }\n}",
         "View Main() {\n var n = 0\n shortcut \"mod+k\" => n += 1\n Column { Text(\"{n}\") }\n}",
         "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
         "View Main() {\n fn double(x: Int) -> Int => x * 2\n Column { Text(\"{double(2)}\") }\n}",
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
         "View Main() {\n var n = 0\n Column #[wheel(e) => n += 1] { Text(\"{n}\") }\n}",
-        "View Main() {\n var show = true\n Column {\n when show {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
+        // What leaves and has to be kept row by row, value by value or screen by screen
+        "View Main() {\n var xs = [1]\n Column {\n for x in xs key x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
+        "View Main() {\n var xs = [1]\n Column {\n Button(\"More\") => xs = xs.push(2)\n when xs.len > 0 {\n Box {\n on leave { opacity: 0.0 }\n for x in xs key x { Text(\"{x}\") }\n }\n }\n }\n}",
+        "View Main() {\n var x: Int? = 1\n Column {\n when let y = x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"{y}\")\n }\n }\n }\n}",
         // nowUtc()
         "View Main() {\n var t = \"\"\n on mount => t = nowUtc()\n Column { Text(\"{t}\") }\n}",
     ];
@@ -3982,6 +3976,7 @@ View Main() {
         for item in items key item.id { Text("{item.price / 2}") }
         Text("{(xs.max() ?? 0) / 2.0} {(xs.max() ?? 0) + 1} {xs.max() - 1.5} {(xs.last() ?? 0) / 2}")
         Text("{whole / 2} {found / 2} {kept / 2} {shares.join(\"-\")}")
+        Text("{xs.min() % 2} {xs.max() * n}")
         Text("{FIXED.map(x => x / 2).join(\"-\")} {FIXED.reduce(1.0, (a, x) => a / x)} {FIXED.reduce(1, (a, x) => a / x)}")
         Text("{items.map(i => i.price / 2).join(\"-\")} {items.reduce(0.0, (a, i) => a + i.price) / 2}")
         Text("{(xs.find(x => x > 0.0) ?? 0) * 0.5} {xs.map(x => x * 2 + 1).sum()} {xs.reduce(0, (a, x) => a + x)}")
@@ -3999,8 +3994,6 @@ fn whole_numbers_kept_as_decimals_divide_as_the_interpreter_divides_them() {
     for edition in ["2026", "2027"] {
         for value in [
             "xs.max() / 2",
-            "xs.min() % 2",
-            "xs.max() * n",
             "(xs.find(x => x > 0.0) ?? 0) / 2",
             "xs.reduce(0, (a, x) => a + x) / 2",
         ] {
@@ -5310,13 +5303,13 @@ View Main() {
     var u: U = { name: "ann", tags: ["x"] }
     var log = "log"
     Column {
-        Bar(u: u, used: {|v| log = "{v.name}{v.tags.len} once" }, unused: { log = "never written" }, dead: { log = "never reached" })
+        Bar(u: u, used: {|v| log = "{v.name}{v.tags.len} given" }, unused: { log = "uncalled one" }, dead: { log = "uncalled two" })
         Text(log)
     }
 }
 View Bar(u: U, used: Fn(U), unused: Fn(), dead: Fn(), absent: Fn(Str) = none) {
     Column {
-        Button("go") => { used(u)  absent("never worked out") }
+        Button("go") => { used(u)  absent("uncalled three") }
         when absent != none { Button("dead") => dead() }
     }
 }
@@ -5327,8 +5320,8 @@ View Bar(u: U, used: Fn(U), unused: Fn(), dead: Fn(), absent: Fn(Str) = none) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         let module = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(module.matches(" once").count(), 1, "{module}");
-        assert!(!module.contains("never"), "{module}");
+        assert_eq!(module.matches("}{} given").count(), 1, "{module}");
+        assert!(!module.contains("uncalled"), "{module}");
         for word in ["dyn ", "Box<", "Rc<", "RefCell"] {
             assert!(!module.contains(word), "{word}: {module}");
         }

@@ -590,11 +590,11 @@ impl<'a> Lower<'a> {
                 ),
                 "outline_width" => {
                     let width = mover.numbers(Parts::One, rest, "None");
-                    ("outline_width", format!("{width}[0]"))
+                    ("outline_width", format!("({width})[0]"))
                 }
                 _ => {
                     let offset = mover.numbers(Parts::One, rest, "None");
-                    ("outline_offset", format!("{offset}[0]"))
+                    ("outline_offset", format!("({offset})[0]"))
                 }
             });
         course.shared = Some(Rc::new(mover));
@@ -950,7 +950,7 @@ impl<'a> Lower<'a> {
             return Ok(value);
         }
         let one = self.moved(mover, Parts::One, format!("[{value}]"), env)?;
-        Ok(format!("{one}[0]"))
+        Ok(format!("({one})[0]"))
     }
 
     /// The statements that send the shadows `expr` is.

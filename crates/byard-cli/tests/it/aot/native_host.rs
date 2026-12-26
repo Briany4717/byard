@@ -46,6 +46,7 @@ pub trait Mounted {
     fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> Answer;
     fn turns(&mut self, moves: bool);
     fn turn(&mut self, id: usize, turn: &str) -> Answer;
+    fn leave(&mut self, gone: &[usize]) -> Answer;
     fn state(&self) -> &[i64];
 }
 
@@ -178,6 +179,12 @@ impl Screen {
         self.asks("rows", how, &mut now);
         self.partial |= now != [shown.start, shown.end];
         *shown = now[0]..now[1];
+    }
+
+    /// Has the window say whether the element that comes next is new.
+    pub fn enter(&mut self, id: usize, first: &mut bool) {
+        let how = Said::default().say(id);
+        self.asks("enter", how, std::slice::from_mut(first));
     }
 
     /// Asks the window for `parts`, once it has what was drawn before.
@@ -389,6 +396,9 @@ macro_rules! mounted {
                         screen.layer();
                     }
                     Node::Anchor(anchor) => screen.sent("anchor", &none().case(anchor)),
+                    Node::Enter { id, first } => screen.enter(id, first),
+                    Node::Leaving { id } => screen.sent("leaving", &none().say(id)),
+                    Node::Left => screen.sent("left", &none()),
                     Node::Rows { tall, room, shown } => screen.rows(none().say(tall).say(room), shown),
                     Node::Move { id, laid, curve: how, plays, value } => {
                         let how = played(curve(none().say(id).say(laid), how), plays).word(None);
@@ -641,6 +651,10 @@ macro_rules! mounted {
                 Self::turn(self, id, turn).map(|u| (u.changed, u.overflow))
             }
 
+            fn leave(&mut self, gone: &[usize]) -> $crate::host::Answer {
+                Self::leave(self, gone).map(|u| (u.changed, u.overflow))
+            }
+
             fn state(&self) -> &[i64] {
                 Self::state(self)
             }
@@ -804,6 +818,10 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
         "turn" => {
             let id = number(words.next())?;
             answered(view.turn(id, words.next().unwrap_or("")))
+        }
+        "leave" => {
+            let gone: Vec<usize> = words.map(|id| number(Some(id))).collect::<Result<_, _>>()?;
+            answered(view.leave(&gone))
         }
         "wake" => view.next_wake().map_or_else(String::new, |ms| ms.to_string()),
         "advance" => answered(view.advance(number(words.next())?)),

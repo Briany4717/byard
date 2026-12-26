@@ -243,12 +243,10 @@ persisted stores are not supported in native views: `inject`
     docs/guide/src/language-reference.md#stores-2
     examples/web_shell
 
-this state of an element is not supported in native views: `on`
+rows that leave (`on leave`) are not supported in native views: put it in a `when`: `tags`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
-    docs/guide/src/learn/byld.md#step-4-motion
-    examples/inventory (2027)
 
-this value is not of the type the callback takes: `places`
+this may be nothing, and the callback takes a value: say what it is then, with `??`: `places`
     crates/byard-cli/examples/weather
 
 unknown native binding: `screens`
@@ -304,13 +302,13 @@ unsupported native controller type `List<Notification>` in `Notifications.list`:
     crates/byard-cli/examples/notifications (2027)
     docs/guide/src/desktop.md#notifications (2027)
 
-unsupported native controller type `List<Str>` in `Processes.run`: `processes`
-    docs/guide/src/desktop.md#processes-2 (2027)
-
 unsupported native controller type `Player?` in `Media.player`: `media`
     docs/guide/src/desktop.md#media (2027)
 
-unsupported native controller type `Str?` in `Sockets.lines`: `sockets`
+unsupported native controller type `Run?` in `Processes.run`: `processes`
+    docs/guide/src/desktop.md#processes-2 (2027)
+
+unsupported native controller type `ServiceError` in `Sockets.lines`: `sockets`
     docs/guide/src/desktop.md#sockets (2027)
 
 unsupported native event: `drag_over`

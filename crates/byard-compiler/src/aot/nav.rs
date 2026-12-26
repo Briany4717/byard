@@ -86,6 +86,7 @@ impl<'a> Lower<'a> {
         el: &'a ElementNode,
         env: &Bindings<'a>,
     ) -> Result<(), Failure> {
+        super::leaving::refuse(self.going().is_some(), el.span, super::leaving::SCREENS)?;
         let is_stack = el.name.as_str() == "NavStack";
         let want_kind = if is_stack {
             RouteKind::Route
@@ -913,6 +914,7 @@ pub(super) fn methods(lower: &Lower<'_>, unhandled: &str, out: &mut String) {
     } else {
         "let _ = (self, moves);\n}\n"
     });
+    super::leaving::methods(lower, unhandled, out);
     out.push_str(
         r"    /// Take what became of the screens of the navigation container by that number.
     /// `None` when none that shows has it.

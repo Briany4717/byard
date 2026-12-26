@@ -605,6 +605,8 @@ fn element(line: &str, column: &mut Column<'_>) {
         "scroll" => words.scroll(column),
         "turning" => words.turning(column),
         "screen" => column.screen(words.read()),
+        "leaving" => column.leaving(words.read()),
+        "left" => column.left(),
         "overlay" => column.overlay(Overlay {
             modal: words.read(),
             outside: words.read(),
@@ -677,21 +679,26 @@ impl View for Remote {
         let mut drawn = Vec::new();
         // It asks for something in the middle, once it has said what comes
         // before.
-        while let Some(asked) =
-            said.pop_if(|line| line.starts_with("@move ") || line.starts_with("@rows "))
-        {
+        let asks = |line: &mut String| {
+            ["@move ", "@rows ", "@enter "]
+                .iter()
+                .any(|what| line.starts_with(what))
+        };
+        while let Some(asked) = said.pop_if(asks) {
             for line in &said {
                 element(line, column);
             }
             drawn.append(&mut said);
             let mut words = Words(asked.split(' '));
-            let now = if words.word() == "@move" {
-                words.go(column)
-            } else {
-                let (row, room) = (words.maybe(), words.maybe());
-                let mut shown = words.read()..words.read();
-                column.rows(row, room, &mut shown);
-                format!("{} {}", shown.start, shown.end)
+            let now = match words.word() {
+                "@move" => words.go(column),
+                "@enter" => column.enter(words.read()).to_string(),
+                _ => {
+                    let (row, room) = (words.maybe(), words.maybe());
+                    let mut shown = words.read()..words.read();
+                    column.rows(row, room, &mut shown);
+                    format!("{} {}", shown.start, shown.end)
+                }
             };
             said = shared.program.lock().unwrap().ask(&now);
         }
@@ -819,6 +826,14 @@ impl View for Remote {
 
     fn turn(&mut self, id: usize, turn: Turn) -> Option<Update> {
         self.act(&format!("turn {id} {turn:?}"))
+    }
+
+    fn leave(&mut self, gone: &[usize]) -> Option<Update> {
+        let mut what = String::from("leave");
+        for id in gone {
+            let _ = write!(what, " {id}");
+        }
+        self.act(&what)
     }
 
     fn advance(&mut self, now_ms: u64) -> Option<Update> {

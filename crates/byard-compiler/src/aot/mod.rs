@@ -14,6 +14,7 @@ mod effects;
 mod expr;
 mod flow;
 mod layout;
+mod leaving;
 mod light;
 mod nav;
 mod overlay;
@@ -178,6 +179,8 @@ struct ScopeNode {
     effects: Vec<usize>,
     has_effect_subtree: bool,
     has_unmount_subtree: bool,
+    /// Whether it is still drawn for a while once it has gone.
+    leaves: bool,
     init_stmts: String,
     sync_body: String,
     visit_body: String,
@@ -195,6 +198,7 @@ impl ScopeNode {
             effects: Vec::new(),
             has_effect_subtree: false,
             has_unmount_subtree: false,
+            leaves: false,
             init_stmts: String::new(),
             sync_body: String::new(),
             visit_body: String::new(),
@@ -286,6 +290,8 @@ struct Lower<'a> {
     shines: Vec<byard_core::light::Shine>,
     /// The styles that say what only one element is.
     own_styles: HashSet<&'a Symbol>,
+    /// The styles that say how one goes, or none in a program where nothing does.
+    leaving_styles: Option<HashSet<&'a Symbol>>,
     passive_tmp: usize,
     passive_depth: usize,
     has_effects: bool,
@@ -411,10 +417,20 @@ fn lower_with_scopes<'a>(
     let calls = controller::Calls::new(program);
     let anywhere = |counts: &dyn Fn(&Member) -> bool| {
         let mut seen = HashSet::new();
-        any_member(&root.body, &program.views, &mut seen, &|_| false, counts)
+        any_member(
+            &root.body,
+            &program.views,
+            &mut seen,
+            &|_| false,
+            counts,
+            true,
+        )
     };
     let has_effects = controller_scopes || anywhere(&is_effect);
     let has_nav = anywhere(&is_nav);
+    let leaving_styles = area::named_styles(&program.views, leaving::style_leaves);
+    let leaving_styles =
+        anywhere(&|member| leaving::leaves(member, &leaving_styles)).then_some(leaving_styles);
     let mut lower = Lower {
         program,
         expressions: Expressions::new(root, &program.desugared, theme),
@@ -431,6 +447,7 @@ fn lower_with_scopes<'a>(
         rows: None,
         shines: Vec::new(),
         own_styles: area::own_styles(&program.views),
+        leaving_styles,
         passive_tmp: 0,
         passive_depth: 0,
         has_effects,
@@ -453,6 +470,13 @@ fn lower_with_scopes<'a>(
         slots: HashMap::new(),
         emptied: None,
     };
+    if lower.leaving_styles.is_some() {
+        let (name, ty, init) = leaving::GONE;
+        lower
+            .model
+            .fields
+            .push((name.into(), ty.into(), init.into()));
+    }
     let lowered = lower
         .component(root, None, &Bindings::default())
         .and_then(|()| lower.expressions.finish_checks());
@@ -642,6 +666,10 @@ impl<'a> Lower<'a> {
                         self.model.structs,
                         "#[allow(dead_code)]\nstruct ByldBranch{id} {{\n    token: usize,"
                     );
+                    if self.scopes[id].leaves {
+                        let texts = "    texts: std::cell::RefCell<ByldTexts>,\n";
+                        self.model.structs.push_str(texts);
+                    }
                 }
                 ScopeKind::Row { elem_ty, .. } => {
                     let _ = writeln!(
@@ -1061,6 +1089,9 @@ impl<'a> Lower<'a> {
         {
             out.push_str(" token: _tok,");
         }
+        if self.scopes[id].leaves {
+            out.push_str(" texts: std::cell::RefCell::default(),");
+        }
         if matches!(self.scopes[id].kind, ScopeKind::Row { .. })
             && self.has_effects
             && self.scopes[id].has_unmount_subtree
@@ -1190,9 +1221,15 @@ impl<'a> Lower<'a> {
         }
         let init_struct = self.scope_struct_init(id, true);
         // One that comes back starts again from its first values, as a view
-        // whose `when` was false does.
-        self.model.sync_fns.push_str(
-            "if !_branch.mounted || _branch.state.is_none() {\nlet _tok = *_next_token;\n*_next_token += 1;\n",
+        // whose `when` was false does, unless it had not gone yet.
+        let kept = if self.scopes[id].leaves {
+            "!std::mem::take(&mut _branch.leaving) && !_branch.mounted"
+        } else {
+            "!_branch.mounted"
+        };
+        let _ = writeln!(
+            self.model.sync_fns,
+            "if {kept} || _branch.state.is_none() {{\nlet _tok = *_next_token;\n*_next_token += 1;"
         );
         self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
         let _ = writeln!(
@@ -2144,9 +2181,15 @@ impl<'a> Lower<'a> {
             return self.branch_members(members, &mut local, None, dynamic);
         }
         let (then, els) = settled.map_or((then, els), |members| (members, None));
-        let then_dyn = self.any_in(then, env, &|member| is_dynamic(member, &self.own_styles));
-        let els_dyn = els
-            .is_some_and(|m| self.any_in(m, env, &|member| is_dynamic(member, &self.own_styles)));
+        // One in a branch that is on its way out stays as it was.
+        let going = self.going();
+        let goes = |members| settled.is_none() && self.any_leaves(members, env);
+        let goes = [goes(then), els.is_some_and(goes)];
+        leaving::refuse(goes[0] && narrows(then, cond), cond.span(), leaving::LET)?;
+        let own = |members| self.any_in(members, env, &|m| is_dynamic(m, &self.own_styles));
+        let keeps = |members, goes| goes || going.is_some() || own(members);
+        let then_dyn = keeps(then, goes[0]);
+        let els_dyn = els.is_some_and(|members| keeps(members, goes[1]));
         let parent = self.cur_scope;
         if !then_dyn && !els_dyn {
             let _ = writeln!(self.scopes[parent].visit_body, "if {cond_expr} {{");
@@ -2158,101 +2201,91 @@ impl<'a> Lower<'a> {
             self.scopes[parent].visit_body.push_str("}\n");
             return Ok(());
         }
-        let parent_prefix = self.scope_child_prefix(parent);
-        let t_id = if then_dyn {
-            let id = self.scopes.len();
-            self.scopes
-                .push(ScopeNode::new(Some(parent), ScopeKind::Branch));
-            self.scopes[parent].children.push(id);
-            Some(id)
-        } else {
-            None
+        let mut branch = |dynamic: bool, leaves: bool| {
+            dynamic.then(|| {
+                let id = self.scopes.len();
+                let mut scope = ScopeNode::new(Some(parent), ScopeKind::Branch);
+                scope.leaves = leaves;
+                self.scopes.push(scope);
+                self.scopes[parent].children.push(id);
+                id
+            })
         };
-        let e_id = if els_dyn {
-            let id = self.scopes.len();
-            self.scopes
-                .push(ScopeNode::new(Some(parent), ScopeKind::Branch));
-            self.scopes[parent].children.push(id);
-            Some(id)
-        } else {
-            None
-        };
+        let ids = [branch(then_dyn, goes[0]), branch(els_dyn, goes[1])];
+        let prefix = self.scope_child_prefix(parent);
+        let at = |id: usize| format!("{prefix}b_{id}");
         let call_args = self.sync_call_args(parent);
-        let _ = writeln!(self.scopes[parent].sync_body, "if {cond_expr} {{");
-        if let Some(id) = t_id {
-            let _ = writeln!(
-                self.scopes[parent].sync_body,
-                "byld_sync_{id}(&mut {parent_prefix}b_{id}, {call_args});"
-            );
+        let mut sync = format!("if {cond_expr} {{\n");
+        for (there, gone) in [(0, 1), (1, 0)] {
+            if there == 1 {
+                sync.push_str("} else {\n");
+            }
+            if let Some(id) = ids[there] {
+                let _ = writeln!(sync, "byld_sync_{id}(&mut {}, {call_args});", at(id));
+            }
+            if let Some(id) = ids[gone] {
+                let _ = if goes[gone] {
+                    writeln!(
+                        sync,
+                        "{}.leave(|s| _rvars.gone.contains(&s.token));",
+                        at(id)
+                    )
+                } else {
+                    writeln!(sync, "{}.mounted = false;", at(id))
+                };
+            }
         }
-        if let Some(id) = e_id {
-            let _ = writeln!(
-                self.scopes[parent].sync_body,
-                "{parent_prefix}b_{id}.mounted = false;"
-            );
-        }
-        self.scopes[parent].sync_body.push_str("} else {\n");
-        if let Some(id) = t_id {
-            let _ = writeln!(
-                self.scopes[parent].sync_body,
-                "{parent_prefix}b_{id}.mounted = false;"
-            );
-        }
-        if let Some(id) = e_id {
-            let _ = writeln!(
-                self.scopes[parent].sync_body,
-                "byld_sync_{id}(&mut {parent_prefix}b_{id}, {call_args});"
-            );
-        }
-        self.scopes[parent].sync_body.push_str("}\n");
+        sync.push_str("}\n");
+        self.scopes[parent].sync_body.push_str(&sync);
 
-        // Lower `then`
-        let _ = writeln!(self.scopes[parent].visit_body, "if {cond_expr} {{");
-        if let Some(id) = t_id {
+        let on = match (going, ids) {
+            (Some(going), [Some(id), _]) => {
+                format!("if {going} {{ {}.mounted }} else {{ {cond_expr} }}", at(id))
+            }
+            _ => cond_expr,
+        };
+        let mut bodies = [String::new(), String::new()];
+        for (which, members) in [Some(then), els].into_iter().enumerate() {
+            let Some(members) = members else { continue };
+            let guard = (which == 0).then_some(cond);
+            let Some(id) = ids[which] else {
+                let before = std::mem::take(&mut self.scopes[parent].visit_body);
+                self.passive_branch(members, env, guard)?;
+                bodies[which] = std::mem::replace(&mut self.scopes[parent].visit_body, before);
+                continue;
+            };
             self.cur_scope = id;
             let mut local = env.child_live();
-            self.branch_members(then, &mut local, Some(cond), true)?;
+            self.branch_members(members, &mut local, guard, true)?;
             self.cur_scope = parent;
             self.propagate_effect_flags(id);
             self.emit_sync_branch(id, parent, &env.lets);
-            let _ = writeln!(
-                self.scopes[parent].visit_body,
-                "if {parent_prefix}b_{id}.mounted && let Some(_s{id}) = &{parent_prefix}b_{id}.state {{"
-            );
-            if !self.scopes[id].vars.is_empty() {
-                let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
-            }
-            let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
-            self.scopes[parent].visit_body.push_str(&body_visit);
-            self.scopes[parent].visit_body.push_str("}\n");
-        } else {
-            self.passive_branch(then, env, Some(cond))?;
-        }
-        // Lower `else`
-        if let Some(other) = els {
-            self.scopes[parent].visit_body.push_str("} else {\n");
-            if let Some(id) = e_id {
-                self.cur_scope = id;
-                let mut local = env.child_live();
-                self.branch_members(other, &mut local, None, true)?;
-                self.cur_scope = parent;
-                self.propagate_effect_flags(id);
-                self.emit_sync_branch(id, parent, &env.lets);
-                let _ = writeln!(
-                    self.scopes[parent].visit_body,
-                    "if {parent_prefix}b_{id}.mounted && let Some(_s{id}) = &{parent_prefix}b_{id}.state {{"
-                );
-                if !self.scopes[id].vars.is_empty() {
-                    let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
-                }
-                let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
-                self.scopes[parent].visit_body.push_str(&body_visit);
-                self.scopes[parent].visit_body.push_str("}\n");
+            let body = std::mem::take(&mut self.scopes[id].visit_body);
+            let at = at(id);
+            bodies[which] = if goes[which] {
+                let on = ["_on", "!_on"][which];
+                self.drawn_until_gone(id, &at, on, &body)
             } else {
-                self.passive_branch(other, env, None)?;
-            }
+                let vars = if self.scopes[id].vars.is_empty() {
+                    String::new()
+                } else {
+                    format!("let _v{id} = &_s{id}.vars;\n")
+                };
+                format!("if {at}.mounted && let Some(_s{id}) = &{at}.state {{\n{vars}{body}}}\n")
+            };
         }
-        self.scopes[parent].visit_body.push_str("}\n");
+        let [then, other] = bodies;
+        let visit = match goes {
+            [false, false] if els.is_none() => format!("if {on} {{\n{then}}}\n"),
+            [false, false] => format!("if {on} {{\n{then}}} else {{\n{other}}}\n"),
+            // The one on its way out is drawn before the one that has come.
+            [true, false] => format!("{{\nlet _on = {on};\n{then}if !_on {{\n{other}}}\n}}\n"),
+            [false, true] => format!("{{\nlet _on = {on};\n{other}if _on {{\n{then}}}\n}}\n"),
+            [true, true] => format!(
+                "{{\nlet _on = {on};\nfor _then in [!_on, _on] {{\nif _then {{\n{then}}} else {{\n{other}}}\n}}\n}}\n"
+            ),
+        };
+        self.scopes[parent].visit_body.push_str(&visit);
         Ok(())
     }
 
@@ -2264,9 +2297,28 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
         counts: &dyn Fn(&Member) -> bool,
     ) -> bool {
+        self.any_within(members, env, counts, true)
+    }
+
+    /// Whether what is in `members` says how it goes. What is on a screen in there
+    /// goes with that one.
+    fn any_leaves(&self, members: &'a [Member], env: &Bindings<'a>) -> bool {
+        self.leaving_styles.as_ref().is_some_and(|styles| {
+            self.any_within(members, env, &|m| leaving::leaves(m, styles), false)
+        })
+    }
+
+    /// [`any_in`](Self::any_in), on the `screens` in there too or not.
+    fn any_within(
+        &self,
+        members: &'a [Member],
+        env: &Bindings<'a>,
+        counts: &dyn Fn(&Member) -> bool,
+        screens: bool,
+    ) -> bool {
         let slot = |name: &Symbol| {
             matches!(env.slots.get(name), Some(&Some((members, caller)))
-                if self.any_in(members, &self.slot_envs[caller].names, counts))
+                if self.any_within(members, &self.slot_envs[caller].names, counts, screens))
         };
         any_member(
             members,
@@ -2274,6 +2326,7 @@ impl<'a> Lower<'a> {
             &mut HashSet::new(),
             &slot,
             counts,
+            screens,
         )
     }
 
@@ -2316,11 +2369,7 @@ impl<'a> Lower<'a> {
                 self.member(child, local)?;
                 continue;
             };
-            let narrowed = matches!(guard,
-                Some(Expr::Binary { op: crate::parser::ast::BinOp::Ne, lhs, rhs, span: at })
-                    if at == span && lhs.span() == init.span()
-                        && matches!(rhs.as_ref(), Expr::Ident(word, _) if word.as_str() == "none")
-            );
+            let narrowed = guard.is_some_and(|cond| narrowed_by(cond, *span, init));
             self.bind_let(name, init, ty.as_ref(), local, narrowed, in_dynamic_scope)?;
         }
         Ok(())
@@ -2419,6 +2468,9 @@ impl<'a> Lower<'a> {
         } else {
             None
         };
+        leaving::refuse(self.any_leaves(body, env), iter.span(), leaving::ROWS)?;
+        let changes = !literal.is_some_and(|list| list.fixed) && self.going().is_some();
+        leaving::refuse(changes, iter.span(), leaving::LIST)?;
         let mut row_dyn = self.any_in(body, env, &|member| is_dynamic(member, &self.own_styles));
         let parent = self.cur_scope;
         let label_site = self.site;
@@ -3463,6 +3515,13 @@ impl<'a> Lower<'a> {
             count = 1;
         }
         let label = format!("format_args!({:?}, {args})", "{}".repeat(count));
+        let fixed = matches!(&arg.value, Expr::StrLit(items, _)
+            if items.iter().all(|item| matches!(item, StrPart::Text(_))));
+        let (said, label) = if fixed {
+            (String::new(), label)
+        } else {
+            self.kept_label(label)
+        };
         let node = if role == layout::Role::Text {
             let row = self.rows_stack.last().map_or_else(
                 || "None".into(),
@@ -3480,6 +3539,7 @@ impl<'a> Lower<'a> {
         };
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         visit.push_str(&parts.before);
+        visit.push_str(&said);
         visit.push_str(&node);
         self.site += 1;
         Ok(())
@@ -3495,12 +3555,14 @@ fn any_member<'a>(
     seen: &mut HashSet<&'a Symbol>,
     slot: &dyn Fn(&Symbol) -> bool,
     counts: &dyn Fn(&Member) -> bool,
+    screens: bool,
 ) -> bool {
     members.iter().any(|m| {
         if counts(m) {
             return true;
         }
-        let mut inside = |members: &'a [Member]| any_member(members, views, seen, slot, counts);
+        let mut inside =
+            |members: &'a [Member]| any_member(members, views, seen, slot, counts, screens);
         match m {
             Member::Element(el) => {
                 let given = el.content.iter().any(
@@ -3517,15 +3579,32 @@ fn any_member<'a>(
                 }
                 // What its slots are given was looked through where it is
                 // written, which is here.
-                let found = any_member(&view.body, views, seen, &|_| false, counts);
+                let found = any_member(&view.body, views, seen, &|_| false, counts, screens);
                 seen.remove(&view.name);
                 found
             }
             Member::When { then, els, .. } => inside(then) || els.as_deref().is_some_and(inside),
-            Member::For { body, .. } | Member::Route { body, .. } => inside(body),
+            Member::For { body, .. } => inside(body),
+            Member::Route { body, .. } => screens && inside(body),
             _ => false,
         }
     })
+}
+
+/// Whether `members` begin with what `cond` says is not nothing, as a `when let`
+/// does.
+fn narrows(members: &[Member], cond: &Expr) -> bool {
+    members.iter().any(
+        |member| matches!(member, Member::Let { init, span, .. } if narrowed_by(cond, *span, init)),
+    )
+}
+
+/// Whether `cond` is that the value a `let` written at `at` takes is not nothing.
+fn narrowed_by(cond: &Expr, at: Span, init: &Expr) -> bool {
+    matches!(cond,
+        Expr::Binary { op: crate::parser::ast::BinOp::Ne, lhs, rhs, span }
+            if *span == at && lhs.span() == init.span()
+                && matches!(rhs.as_ref(), Expr::Ident(word, _) if word.as_str() == "none"))
 }
 
 /// Whether a member keeps something from one frame to the next, or answers to

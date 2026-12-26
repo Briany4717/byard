@@ -91,6 +91,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Checked controller calls in edition 2027.** A call written in a file of edition 2027 to a controller with a descriptor, or to a built-in capability, checks its arguments before the method runs and the answer before the view reads it. A value of the wrong type, a missing field or a number out of range reaches `err` as `bad_argument` or `bad_reply` with the `path` of the field, where earlier editions put `0`, `""` or an empty list. Every error has `kind` and `message`; a method that fails with text gives `failed`, and `byard fix` rewrites `"{e}"` to `"{e.message}"`. A message holds up to 16 MiB and 32 levels, and a controller runs up to 1,024 calls at once. Files of edition 2026 keep their conversions.
 
 - **Motion, transforms, gradients and shadows in native Byld.** A view compiled with `byard build --aot` moves a value `with` a curve, turns, grows and moves its elements, and paints gradients, shadows, overlays and outlines, with the engine's own code and as the interpreter does. An animation that repeats, waits or has keyframes still stops the build.
+- **What comes and goes, in native Byld.** `on enter` and `on leave` compile with `byard build --aot`: a card, a dialog or the other side of a `when` starts from the values of one and is drawn on its way to those of the other, takes nothing while it goes and turns round if it is shown again.
 - **Records sent to a controller, in native Byld.** A call takes records and lists of them where the descriptor names their type, checked field by field when it is compiled.
 - **`Overlay` in native Byld.** Dialogs and sheets compile with `byard build --aot`: modal or not, with their scrim, `dismiss =>` and Escape, the keyboard that goes in and comes back, and `anchor` at a side of the window.
 - **Screens that move in native Byld.** A `NavStack` slides and a `NavHost` fades in a view compiled with `byard build --aot`, by every `transition` and with the finger: `swipe_back` from the edge and `gestures` with two fingers, by the clock and the geometry `byard dev` uses.
@@ -254,6 +255,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **What has left goes when its motion ends.** A window that was at rest kept the last frame of an `on leave` until something else drew it, and a `ScrollView` on its way out still followed the wheel.
 - **The page under a modal `Overlay` stays still.** A wheel scrolled it and a swipe from the edge went back in it.
 - **`on hover` works inside a modal `Overlay`** on an element that only looks another way and handles nothing.
 - **Arithmetic no longer writes `-0`.** `{-x}` of a zero, and a zero multiplied by a negative number, read as `0`.

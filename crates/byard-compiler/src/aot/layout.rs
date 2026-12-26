@@ -464,7 +464,7 @@ impl<'a> Lower<'a> {
             return self.one(value, mover.as_ref(), env);
         }
         if is_keyframes_call(expr) {
-            return Ok(format!("{}[0]", self.steps(expr, Some(Parts::One), env)?));
+            return Ok(format!("({})[0]", self.steps(expr, Some(Parts::One), env)?));
         }
         let value = self.expressions.compile_in(expr, &env.values, None)?;
         if value.optional || !matches!(value.kind, Kind::Int | Kind::Float) {

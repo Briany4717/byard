@@ -224,12 +224,24 @@ pub(super) struct Motions {
     shadows: FxHashMap<usize, Seen<Journey<Vec<Shadow>>>>,
     /// The time of each that repeats or waits.
     times: FxHashMap<(usize, u8), Seen<Timeline>>,
+    /// How many frames there have been, and the last one that an element which says
+    /// how it arrives was new in.
+    frame: u64,
+    entering: u64,
+    /// The first frame of each of those, and the visit that asked last.
+    entered: FxHashMap<usize, (u64, u64)>,
+    /// What is visited now is on its way out in, or 0 when it is there.
+    pub leaves: u32,
+    /// What of that still moves.
+    keeps: Vec<u32>,
 }
 
 impl Motions {
     pub fn begin(&mut self, now_ms: u64, calm: bool) {
         self.now_ms = u32::try_from(now_ms).unwrap_or(u32::MAX);
         self.calm = calm;
+        self.leaves = 0;
+        self.keeps.clear();
         self.visit += 1;
         self.stirs = Stirs::default();
     }
@@ -240,9 +252,12 @@ impl Motions {
     }
 
     /// Says that one is on its way.
-    const fn note(&mut self, moves: bool) {
+    fn note(&mut self, moves: bool) {
         if self.stirs.laid {
             self.stirs.active |= moves;
+            if moves {
+                self.keep_drawn(self.leaves);
+            }
         } else {
             self.stirs.drawn |= moves;
         }
@@ -254,9 +269,35 @@ impl Motions {
         std::mem::replace(&mut self.stirs.drawn, false)
     }
 
-    /// Says that what is on its way is in sight.
-    pub const fn seen(&mut self) {
+    /// Says that what is on its way is in sight, in what `leaves` if it does.
+    pub fn seen(&mut self, leaves: u32) {
         self.stirs.active = true;
+        self.keep_drawn(leaves);
+    }
+
+    fn keep_drawn(&mut self, leaves: u32) {
+        if leaves != 0 && !self.keeps.contains(&leaves) {
+            self.keeps.push(leaves);
+        }
+    }
+
+    /// Whether what leaves by this number still moves.
+    pub fn keeps(&self, leaves: u32) -> bool {
+        self.keeps.contains(&leaves)
+    }
+
+    /// Whether the element was not in the last frame. The next one is where it has
+    /// its own values, so there is one.
+    pub fn enter(&mut self, id: usize) -> bool {
+        let (frame, visit) = (self.frame + 1, self.visit);
+        let (born, seen) = self.entered.entry(id).or_insert((frame, visit));
+        *seen = visit;
+        let first = *born == frame;
+        if first {
+            self.entering = frame;
+            self.stirs.drawn = true;
+        }
+        first
     }
 
     /// Says that what the visits from now on change was only waiting to be
@@ -269,6 +310,7 @@ impl Motions {
     pub const fn show(&mut self) {
         self.settles = None;
         self.shown = self.visit;
+        self.frame += 1;
     }
 
     /// Forgets what the visit did not ask for.
@@ -279,6 +321,7 @@ impl Motions {
         self.ramps.retain(|_, seen| seen.at == visit);
         self.shadows.retain(|_, seen| seen.at == visit);
         self.times.retain(|_, seen| seen.at == visit);
+        self.entered.retain(|_, (_, seen)| *seen == visit);
     }
 
     pub const fn active(&self) -> bool {
@@ -421,8 +464,8 @@ impl Motions {
     fn since(&mut self, of: (usize, u8), ends: u64, plays: &Plays<'_>) -> Option<u32> {
         let tick = Tick {
             now_ms: self.now_ms,
-            seq: self.visit,
-            entering: 0,
+            seq: self.frame + 1,
+            entering: self.entering,
             revealing: false,
         };
         let ends = ends ^ plays.again.unwrap_or(0);

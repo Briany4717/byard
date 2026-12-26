@@ -122,6 +122,8 @@ impl Interpreter {
         // input, is out of the Tab order and out of the accessibility tree.
         let leaving = self.anim_slot.leave != 0;
         let was_inert = leaving.then(|| self.router.set_inert(true));
+        // The frame after the last of its motion is the one it is gone from.
+        self.any_active |= leaving;
         if leaving && self.access.on {
             self.access.hide();
         }
@@ -1552,10 +1554,14 @@ impl Interpreter {
                         );
                         let parent = self.scroll_parent;
                         self.scroll_parent = Some(self.scroll_targets.len());
+                        // A view that is itself scrolled away takes no pointer
+                        // where it is not shown, and one on its way out none.
+                        let mut rect = scrolled_hit_rect(view, (0.0, 0.0), cull_clip);
+                        if self.anim_slot.leave != 0 {
+                            (rect.w, rect.h) = (0.0, 0.0);
+                        }
                         self.scroll_targets.push(ScrollTarget {
-                            // A view that is itself scrolled away takes no
-                            // pointer where it is not shown.
-                            rect: scrolled_hit_rect(view, (0.0, 0.0), cull_clip),
+                            rect,
                             view,
                             drawn_at,
                             parent,
@@ -1945,7 +1951,9 @@ impl Interpreter {
                 }
                 // Every container is a target; each gesture checks its own
                 // switch (`swipe_back`, `gestures`) when it begins.
-                self.nav_targets.push((hit_rect, *pool));
+                if self.anim_slot.leave == 0 {
+                    self.nav_targets.push((hit_rect, *pool));
+                }
             }
             RenderNode::Image {
                 attrs,

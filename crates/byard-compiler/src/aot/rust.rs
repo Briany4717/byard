@@ -472,12 +472,20 @@ impl OwnedKey {
 #[allow(dead_code)]
 struct WhenState<T> {
     mounted: bool,
+    // Whether it has gone and is still drawn.
+    leaving: bool,
     state: Option<T>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
     fn new() -> Self {
-        Self { mounted: false, state: None }
+        Self { mounted: false, leaving: false, state: None }
+    }
+
+    fn leave(&mut self, gone: impl Fn(&T) -> bool) {
+        self.leaving |= self.mounted;
+        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.mounted = false;
     }
 }
 #[allow(dead_code)]
@@ -551,12 +559,20 @@ impl OwnedKey {
 #[allow(dead_code)]
 struct WhenState<T> {
     mounted: bool,
+    // Whether it has gone and is still drawn.
+    leaving: bool,
     state: Option<T>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
     fn new() -> Self {
-        Self { mounted: false, state: None }
+        Self { mounted: false, leaving: false, state: None }
+    }
+
+    fn leave(&mut self, gone: impl Fn(&T) -> bool) {
+        self.leaving |= self.mounted;
+        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.mounted = false;
     }
 }
 #[allow(dead_code)]
@@ -630,12 +646,20 @@ impl OwnedKey {
 #[allow(dead_code)]
 struct WhenState<T> {
     mounted: bool,
+    // Whether it has gone and is still drawn.
+    leaving: bool,
     state: Option<T>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
     fn new() -> Self {
-        Self { mounted: false, state: None }
+        Self { mounted: false, leaving: false, state: None }
+    }
+
+    fn leave(&mut self, gone: impl Fn(&T) -> bool) {
+        self.leaving |= self.mounted;
+        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.mounted = false;
     }
 }
 #[allow(dead_code)]
@@ -1085,6 +1109,22 @@ pub enum Node<'a> {
     },
     /// Where in the window the container that comes next is put, directly in a layer.
     Anchor(Anchor),
+    /// The element that comes next has values of its own for the first frame it is
+    /// drawn in, and is asked whether this is it.
+    Enter {
+        /// The element, from one visit to the next.
+        id: usize,
+        /// Where to put whether it is.
+        first: &'a mut bool,
+    },
+    /// What comes until the matching `Left` has gone and is on its way out: it is drawn
+    /// and nothing else.
+    Leaving {
+        /// What it is, for `View::leave`.
+        id: usize,
+    },
+    /// The end of what is on its way out.
+    Left,
     /// The rows of the list that is open come next, and only the ones in view are
     /// asked for.
     Rows {
@@ -1327,6 +1367,9 @@ pub struct Look {
     }
     if changes.is_some() {
         out.push_str(super::change::MOUNTED);
+    }
+    if lower.leaving_styles.is_some() {
+        out.push_str(super::leaving::TEXTS);
     }
     if model.uses_clock {
         out.push_str(CLOCK_HELPER);
@@ -2235,6 +2278,9 @@ const WINDOW: &str = r"
                 Anchor::Start => host::Anchor::Start,
                 Anchor::End => host::Anchor::End,
             }),
+            Node::Enter { id, first } => *first = column.enter(id),
+            Node::Leaving { id } => column.leaving(id),
+            Node::Left => column.left(),
             Node::Rows { tall, room, shown } => column.rows(tall, room, shown),
             Node::Move { id, laid, curve: how, plays, value } => {
                 column.go(id, laid, curve(how), plays.map(played).as_ref(), moving(value));
@@ -2354,6 +2400,13 @@ const WINDOW: &str = r"
             byard_platform::aot::Turn::Undo => Turn::Undo,
         };
         View::turn(self, id, turn).map(|update| byard_platform::aot::Update {
+            changed: update.changed,
+            overflow: update.overflow,
+        })
+    }
+
+    fn leave(&mut self, gone: &[usize]) -> Option<byard_platform::aot::Update> {
+        View::leave(self, gone).map(|update| byard_platform::aot::Update {
             changed: update.changed,
             overflow: update.overflow,
         })

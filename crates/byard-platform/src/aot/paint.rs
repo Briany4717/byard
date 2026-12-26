@@ -86,6 +86,8 @@ pub(super) struct Painter<'a> {
     pub layers: &'a mut Layers,
     /// Whether what is painted now is out of sight.
     pub out: bool,
+    /// Whether it is on its way out, and cannot be used.
+    pub inert: bool,
     pub edit: &'a mut EditStore,
     pub composition: Option<&'a Composition>,
     pub focus: Option<Target>,
@@ -202,9 +204,22 @@ impl Painter<'_> {
         }
     }
 
+    /// Paints what is only drawn: nobody can use it, and a reader is not told of it.
+    pub(super) fn leaving(&mut self, paint: impl FnOnce(&mut Self)) {
+        self.inert = true;
+        self.walk.hide();
+        paint(self);
+        self.walk.unhide();
+        self.inert = false;
+    }
+
     pub(super) fn node(&mut self, at: usize, under: &Under) {
         let tree = self.tree;
         let item = &tree.items[at];
+        // One on its way out is drawn, and that is all.
+        if item.leaves != 0 && !self.inert {
+            return self.leaving(|this| this.node(at, under));
+        }
         let extra = item.extra.map(|extra| &tree.extras[extra]);
         let own = extra.map(|extra| extra.effects.transform(item.rect));
         // A screen is where it has got to in what holds it.
@@ -232,7 +247,7 @@ impl Painter<'_> {
             opacity: under.opacity * item.style.opacity.clamp(0.0, 1.0),
         };
         if item.moves && !self.out {
-            self.motions.seen();
+            self.motions.seen(item.leaves);
         }
         let area = item.area.map(|area| &tree.areas[area]);
         let under = &Under {
@@ -416,6 +431,7 @@ impl Painter<'_> {
     fn container(&mut self, at: usize, spot: Spot, under: &Under) {
         let tree = self.tree;
         let item = &tree.items[at];
+        let first = self.cursor();
         let mut spot = spot;
         let faded = (spot.opacity - 1.0).abs() > f32::EPSILON;
         // One that is turned is drawn upright and turned as a picture, so its
@@ -482,10 +498,18 @@ impl Painter<'_> {
         {
             frame.end_clip();
         }
-        if grouped && let Some(frame) = self.frame.as_deref_mut() {
-            frame.end_group();
+        if let Some(frame) = self.frame.as_deref_mut() {
+            if grouped {
+                frame.end_group();
+            }
+            // One out of its place may be over anything drawn before it.
+            if inside.transform != under.transform {
+                frame.layer_if_over(LayerMark::default(), first);
+            }
         }
-        if let (Some(Turned { turning, .. }), Some(rect)) = (turned, inside.seen) {
+        if let (Some(Turned { turning, .. }), Some(rect)) = (turned, inside.seen)
+            && !self.inert
+        {
             self.edges.push(Edge {
                 id: turning.id,
                 how: turning.how,
@@ -539,7 +563,9 @@ impl Painter<'_> {
                 transform.translate[i] -= at * transform.scale[i];
             }
             let most = most(placed, item);
-            if let Some(new) = Scroller::new(placed, most, [view, shown], scroller) {
+            if let Some(new) = Scroller::new(placed, most, [view, shown], scroller)
+                && !self.inert
+            {
                 scroller = Some(self.scrolling.scrollers.len());
                 self.scrolling.scrollers.push(new);
             }
@@ -717,6 +743,9 @@ impl Painter<'_> {
 
     /// Keeps what can be used, with where it is.
     fn keep(&mut self, at: usize, spot: &Spot, under: &Under, mut item: Used) {
+        if self.inert {
+            return;
+        }
         item.rect = spot.rect;
         item.area = controls::hit_area(spot.rect, under.parent);
         item.drawn = under.pressed;

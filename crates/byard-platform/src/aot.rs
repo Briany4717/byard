@@ -171,6 +171,11 @@ pub trait View: Send + 'static {
     fn turn(&mut self, _id: usize, _turn: Turn) -> Option<Update> {
         None
     }
+    /// Let go of the branches that [`Column::leaving`] was told were on their way out,
+    /// once nothing in them moves. `None` when the view keeps none.
+    fn leave(&mut self, _gone: &[usize]) -> Option<Update> {
+        None
+    }
     /// Keep a controlled thumb under the pointer while its owner replies.
     fn pressed_slider(&mut self, _control: Option<usize>) {}
     /// Apply an action with what its event hands over, returning the original
@@ -248,6 +253,8 @@ pub struct Runtime<V> {
     open: Vec<layers::Open>,
     /// Whether the last thing the person did was press a key.
     by_key: bool,
+    /// What the view is told has gone before the next frame.
+    gone: Vec<usize>,
     edit: EditStore,
     clipboard: Box<dyn Clipboard>,
     composition: Option<Composition>,
@@ -308,6 +315,7 @@ impl<V: View> Runtime<V> {
             layers: layers::Layers::default(),
             open: Vec::new(),
             by_key: false,
+            gone: Vec::new(),
             edit: EditStore::default(),
             clipboard: Box::new(MemoryClipboard::new()),
             composition: None,
@@ -397,10 +405,27 @@ impl<V: View> Runtime<V> {
         self.refresh_rows();
     }
 
+    /// Lets go of what the last frame drew on its way out and nothing moves any more.
+    fn let_go(&mut self) {
+        if self.gone.is_empty() {
+            return;
+        }
+        let gone = std::mem::take(&mut self.gone);
+        if let Some(update) = self.view.leave(&gone) {
+            self.dispatch();
+            Self::report_overflow(update.overflow);
+            self.dirty = true;
+        }
+        // Its room is used again.
+        self.gone = gone;
+        self.gone.clear();
+    }
+
     /// Whether something is on its way to where it goes.
     fn moves(&self) -> bool {
         let glows = &self.scene.glows;
-        self.view.animates()
+        !self.scene.tree.leaving.is_empty()
+            || self.view.animates()
             || self.scene.motions.active()
             || self.scene.turns.active()
             || glows.travels()
@@ -453,6 +478,7 @@ impl<V: View> Runtime<V> {
             edges: &mut self.edges,
             layers: &mut self.layers,
             out: false,
+            inert: false,
             edit: &mut self.edit,
             composition: self.composition.as_ref(),
             focus: self.focus,
@@ -963,6 +989,7 @@ impl<V: View> Runtime<V> {
             self.dispatch();
         }
         self.arrive();
+        self.let_go();
         let needs_draw = self.dirty || saw_access || self.moves() || frame.ground()[3] <= 0.0;
         if !needs_draw {
             self.sizes.told = false;
@@ -975,6 +1002,10 @@ impl<V: View> Runtime<V> {
         self.visit(Some(&mut *frame));
         self.paint.apply(frame);
         self.measure();
+        let motions = &self.scene.motions;
+        let leaving = (1..).zip(&self.scene.tree.leaving);
+        let gone = leaving.filter(|&(group, _)| !motions.keeps(group));
+        self.gone.extend(gone.map(|(_, &id)| id));
         if self.settle_layers() {
             self.sizes.told = true;
             // A reader is told at once, and the frame that shows it comes next.

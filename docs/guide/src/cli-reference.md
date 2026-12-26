@@ -653,7 +653,15 @@ Native schema 15 accepts the following constructs.
   `invalid`, a window size and any of these together, on a container, a `Text`
   or a `Button`, and with `checked` and `indeterminate` on a value control.
   `dragging` is on an element a press moves. The states `focus_within`,
-  `drop_target`, `enter`, `leave` and those of another element stop the build.
+  `drop_target` and those of another element stop the build.
+- `on enter` and `on leave`, on what a `when` or its `else` shows. `Node::Enter`
+  asks the host whether the element that comes next is new, and one that writes
+  nothing has it start at its own values. What leaves is drawn between a
+  `Node::Leaving` and a `Node::Left`, with what it said last, until the host
+  tells the view that nothing of it moves with `View::leave(&[id])`; its effects
+  end as it begins to leave. An `on leave` in the rows of a `for` or in the branch
+  of a `when let`, and a list that changes or a navigation container inside what
+  leaves, stop the build.
 - The events `tap` (or `click`), `double_tap`, `long_press`, `pointer_enter`,
   `pointer_exit`, `pointer_down`, `pointer_up`, `pointer_move`, `drag_start`,
   `drag`, `drag_end`, `key_down`, `key_up`, `focus`, `blur`, `focus_in` and
@@ -709,7 +717,7 @@ Native schema 15 accepts the following constructs.
   sleeps until `next_wake()` (staying idle with no deadline when no timer is
   mounted). `nowUtc()`, `on key`, `on open`,
   `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
-  `on leave`, `shortcut` and every other member stop the build with an
+  `shortcut` and every other member stop the build with an
   `error[aot]` diagnostic.
 - Navigation containers `NavStack(path: …)` with `route "pattern" {|params| … }`
   and `NavHost(active: …)` with `tab "name" { … }`, including nesting inside

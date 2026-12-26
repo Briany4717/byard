@@ -1,0 +1,17 @@
+View Bar(bar: Slot = none) {
+    Column {
+        when bar != none { bar } else { Text("Absent") }
+        when none == bar { Text("Default") }
+    }
+}
+
+View Pass(bar: Slot = none) {
+    Bar(bar: bar)
+}
+
+View Main() {
+    Column {
+        Pass(bar: { Text("Given") })
+        Pass()
+    }
+}

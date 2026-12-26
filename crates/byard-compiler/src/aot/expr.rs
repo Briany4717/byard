@@ -234,6 +234,7 @@ pub(super) struct Scope<'a> {
     values: HashMap<&'a Symbol, Value>,
     /// The names that are run instead of read. No name is in both tables.
     callbacks: HashMap<&'a Symbol, Runs>,
+    slots: HashMap<&'a Symbol, bool>,
 }
 
 impl<'a> Scope<'a> {
@@ -243,6 +244,7 @@ impl<'a> Scope<'a> {
         Self {
             stack,
             values: self.values.iter().map(|(&k, &v)| (k, v)).collect(),
+            slots: self.slots.iter().map(|(&k, &v)| (k, v)).collect(),
             callbacks: self.callbacks.iter().map(|(&k, &v)| (k, v)).collect(),
         }
     }
@@ -256,7 +258,9 @@ impl<'a> Scope<'a> {
     }
 
     pub fn contains_key(&self, name: &Symbol) -> bool {
-        self.values.contains_key(name) || self.callbacks.contains_key(name)
+        self.values.contains_key(name)
+            || self.callbacks.contains_key(name)
+            || self.slots.contains_key(name)
     }
 
     pub fn stack_values(&self) -> impl Iterator<Item = (&'a Symbol, Value)> + '_ {
@@ -273,10 +277,18 @@ impl<'a> Scope<'a> {
     pub fn insert(&mut self, name: &'a Symbol, value: Value) {
         self.stack.retain(|&n| n != name);
         self.callbacks.remove(name);
+        self.slots.remove(name);
         self.values.insert(name, value);
     }
 
+    pub fn insert_slot(&mut self, name: &'a Symbol, given: bool) {
+        self.values.remove(name);
+        self.callbacks.remove(name);
+        self.slots.insert(name, given);
+    }
+
     pub fn insert_callback(&mut self, name: &'a Symbol, runs: Runs) {
+        self.slots.remove(name);
         self.values.remove(name);
         self.callbacks.insert(name, runs);
     }
@@ -1666,7 +1678,7 @@ impl<'a> Expressions<'a> {
     ) -> Result<Value, Failure> {
         let error = (span, "unsupported native expression");
         if matches!(op, BinOp::Eq | BinOp::Ne)
-            && let Some(given) = callback_is_given(lhs, rhs, scope)
+            && let Some(given) = argument_is_given(lhs, rhs, scope)
         {
             let holds = given == (op == BinOp::Ne);
             return Ok(self.value(Kind::Bool, if holds { "true" } else { "false" }));
@@ -3775,9 +3787,9 @@ pub(super) fn runs_action(expr: &Expr) -> bool {
     }
 }
 
-/// Whether the component was given the callback that `lhs == rhs` compares
+/// Whether the component was given the slot or callback that `lhs == rhs` compares
 /// with `none`, when it does that.
-fn callback_is_given(lhs: &Expr, rhs: &Expr, scope: &Scope<'_>) -> Option<bool> {
+fn argument_is_given(lhs: &Expr, rhs: &Expr, scope: &Scope<'_>) -> Option<bool> {
     let (Expr::Ident(lhs, _), Expr::Ident(rhs, _)) = (lhs, rhs) else {
         return None;
     };
@@ -3792,6 +3804,7 @@ fn callback_is_given(lhs: &Expr, rhs: &Expr, scope: &Scope<'_>) -> Option<bool> 
     scope
         .callback(callback)
         .map(|runs| !matches!(runs, Runs::Nothing))
+        .or_else(|| scope.slots.get(callback).copied())
 }
 
 pub(super) fn is_const_item(expr: &Expr) -> bool {

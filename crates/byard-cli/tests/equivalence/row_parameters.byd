@@ -1,0 +1,9 @@
+View Item(i: Int, n: Int) {
+    Text("{i} = {n}")
+}
+
+View Main() {
+    Column {
+        for i, n in [5, 7, 11] { Item(i: i, n: n) }
+    }
+}

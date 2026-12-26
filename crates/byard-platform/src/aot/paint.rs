@@ -57,13 +57,13 @@ pub(super) struct Painter<'a> {
 
 /// The font a field is set in, whose lines are the height its caret and its
 /// selection are drawn to.
-pub(super) fn field_font(text: &Lettering) -> FieldFont {
+fn field_font(text: &Lettering, tree: &Tree) -> FieldFont {
     let mut face = text.face();
     face.spacing.line = TypeSpacing::default().line;
     FieldFont {
         size: text.size,
         face,
-        family: None,
+        family: tree.family(text).map(std::sync::Arc::clone),
     }
 }
 
@@ -676,7 +676,16 @@ impl Painter<'_> {
             && text.align != TextAlign::Start
             && (clipped || {
                 let measurer = self.measurer.get_or_insert_with(TextMeasurer::new);
-                measurer.measure(label, text.size, face, None).0 + 0.5 < room
+                measurer
+                    .measure(
+                        label,
+                        text.size,
+                        face,
+                        self.tree.family(text).map(AsRef::as_ref),
+                    )
+                    .0
+                    + 0.5
+                    < room
             });
         if clipped {
             let cut = frame.upright(transform).bounds_of(Rect::new(x, y, w, h));
@@ -705,8 +714,10 @@ impl Painter<'_> {
                 font_size: text.size * scale,
                 weight: face.weight,
                 spacing: face.spacing,
-                family: None,
-                variations: None,
+                family: self.tree.family(text).map(std::sync::Arc::clone),
+                variations: text
+                    .width_axis
+                    .map(|width| std::sync::Arc::from([(*b"wdth", width)])),
                 color: spot.color(text.color.unwrap_or(self.look.ink)),
                 dirty: true,
             },
@@ -725,11 +736,11 @@ impl Painter<'_> {
         let style = &item.style;
         let value = tree.text(item.label);
         let placeholder = tree.text(item.placeholder);
-        let font = field_font(&style.text);
+        let font = field_font(&style.text, self.tree);
         let [.., pad] = style.padding;
         let kind = Use::TextField {
             value: value.to_owned(),
-            font: field_font(&style.text),
+            font: field_font(&style.text, self.tree),
             pad,
         };
         let used = self.control(

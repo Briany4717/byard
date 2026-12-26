@@ -228,6 +228,7 @@ struct SlotEnv<'a> {
 
 #[derive(Default)]
 struct Model {
+    fonts: Vec<String>,
     integers: Vec<String>,
     fields: Vec<(String, String, String)>,
     actions: Vec<(bool, String)>,
@@ -288,6 +289,7 @@ struct Lower<'a> {
     /// The theme as it is read, and as it is while the view mounts.
     theme: Option<(Value, Value)>,
     slot_envs: Vec<SlotEnv<'a>>,
+    layouts: Vec<layout::Call<'a>>,
     /// The contexts provided where the walk is, the nearest last.
     contexts: Vec<Provided<'a>>,
     nav_shared_map: HashMap<usize, (usize, usize)>,
@@ -419,6 +421,7 @@ fn lower_with_scopes<'a>(
         stores: HashMap::new(),
         theme: None,
         slot_envs: Vec::new(),
+        layouts: Vec::new(),
         contexts: Vec::new(),
         nav_shared_map: HashMap::new(),
         nav_shared_owners: Vec::new(),
@@ -1372,6 +1375,8 @@ impl<'a> Lower<'a> {
                 } else {
                     return Err((param.span, "missing slot argument"));
                 };
+                env.values.insert_slot(&param.name, slot_val.is_some());
+                env.init_values.insert_slot(&param.name, slot_val.is_some());
                 env.slots.insert(&param.name, slot_val);
                 continue;
             }
@@ -1545,6 +1550,10 @@ impl<'a> Lower<'a> {
                 self.provide_context(name, fields, *span, &mut env)?;
             }
         }
+        let before = self.layouts.len();
+        if let Some(element) = call {
+            self.call_layout(element, view, parent)?;
+        }
         for member in &view.body {
             if !matches!(
                 member,
@@ -1561,6 +1570,7 @@ impl<'a> Lower<'a> {
                 self.member(member, &env)?;
             }
         }
+        self.layouts.truncate(before);
         self.contexts.truncate(outer);
         self.stack.pop();
         Ok(())
@@ -1976,8 +1986,7 @@ impl<'a> Lower<'a> {
                 }
             }
             Member::Element(el)
-                if el.attrs.is_empty()
-                    && el.anchor_name.is_none()
+                if el.anchor_name.is_none()
                     && el.action.is_none()
                     && self.program.views.iter().any(|v| v.name == el.name) =>
             {
@@ -2380,12 +2389,14 @@ impl<'a> Lower<'a> {
                 .expressions
                 .place(elem_kind.to_kind(), format!("(*{item_name})"));
             nested.values.insert(var, item_place);
+            nested.init_values.insert(var, item_place);
             nested.writable.remove(var);
             if let Some(index) = index {
                 let idx_val = self
                     .expressions
                     .value(Kind::Int, format!("({idx_name} as i64)"));
                 nested.values.insert(index, idx_val);
+                nested.init_values.insert(index, idx_val);
                 nested.writable.remove(index);
             }
             let list = self.expressions.code_by_id(iter_code_id);

@@ -27,7 +27,9 @@ mod scene;
 mod style;
 mod touch;
 pub use area::{Area, Event, Target, Touch};
-pub use byard_core::frame::{Gradient, GradientKind, MotionCurve, Shadow, Stops};
+pub use byard_core::frame::{
+    FontFace, FontTable, Gradient, GradientKind, MotionCurve, Shadow, Stops,
+};
 pub use effects::{Effects, Moving};
 pub use look::Look;
 use paint::Painter;
@@ -127,6 +129,11 @@ pub trait View: Send + 'static {
 
     /// Stream the view tree in source order. Action and control IDs stay stable for the view's lifetime.
     fn draw(&self, column: &mut Column<'_>);
+
+    /// Faces carried by the view for measurement and rendering.
+    fn fonts(&self) -> FontTable {
+        FontTable::default()
+    }
     /// The colours to paint with where the program names none.
     fn look(&self) -> Look {
         Look::default()
@@ -234,12 +241,13 @@ impl<V: View> Runtime<V> {
         if let Some(update) = view.window(window) {
             Self::report_overflow(update.overflow);
         }
+        let scene = Scene::with_fonts(view.fonts());
         Self {
             controllers: None,
             view,
             size,
             window,
-            scene: Scene::default(),
+            scene,
             paint: PaintDigest::default(),
             items: Vec::new(),
             walk: Walk::default(),
@@ -350,6 +358,9 @@ impl<V: View> Runtime<V> {
         let look = view.look();
         if let Some(frame) = frame.as_deref_mut() {
             let [r, g, b, _] = look.ground;
+            if !self.scene.tree.fonts.faces().is_empty() {
+                frame.set_fonts(std::sync::Arc::clone(&self.scene.tree.fonts));
+            }
             frame.set_ground([r, g, b].map(byard_core::color::linear_to_srgb));
         }
         Painter {

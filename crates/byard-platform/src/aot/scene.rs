@@ -89,6 +89,7 @@ pub(super) struct Extra {
 /// The elements of one visit, each container before what is in it.
 #[derive(Default)]
 pub(super) struct Tree {
+    pub fonts: std::sync::Arc<super::FontTable>,
     pub items: Vec<Item>,
     pub areas: Vec<Kept>,
     /// What the areas answer to, and the action of each.
@@ -101,6 +102,9 @@ pub(super) struct Tree {
 }
 
 impl Tree {
+    pub fn family(&self, text: &super::Lettering) -> Option<&std::sync::Arc<str>> {
+        self.fonts.faces().get(text.family?).map(|f| &f.resolved)
+    }
     fn clear(&mut self) {
         self.items.clear();
         self.areas.clear();
@@ -397,6 +401,17 @@ pub(super) struct Scene {
 }
 
 impl Scene {
+    pub fn with_fonts(fonts: super::FontTable) -> Self {
+        let mut scene = Self::default();
+        if !fonts.faces().is_empty() {
+            let measurer = scene.measurer.get_or_insert_with(TextMeasurer::new);
+            for font in fonts.faces() {
+                measurer.register_family(&font.bytes);
+            }
+            scene.tree.fonts = std::sync::Arc::new(fonts);
+        }
+        scene
+    }
     /// Visits the view with `draw` and places what it drew in a window of
     /// `size`.
     pub fn update(&mut self, size: (f32, f32), draw: impl FnOnce(&mut Column<'_>)) {
@@ -490,7 +505,7 @@ impl Build<'_> {
                 self.marks.push((at, self.pending.len()));
                 continue;
             }
-            let node = leaf(self.atlas, self.measurer, item, self.tree.text(item.label))?;
+            let node = leaf(self.atlas, self.measurer, item, self.tree)?;
             // A text sits where its stack puts it, whatever it says.
             let stacked = self.stacked() && item.kind != Kind::Text;
             self.add(at, node, stacked)?;
@@ -566,7 +581,7 @@ fn leaf(
     atlas: &mut LayoutAtlas,
     measurer: &mut TextMeasurer,
     item: &Item,
-    label: &str,
+    tree: &Tree,
 ) -> Result<AtlasNodeId, AtlasError> {
     let style = &item.style;
     let sized = |w: f32, h: f32| LeafSize::new(style.width.unwrap_or(w), style.height.unwrap_or(h));
@@ -587,9 +602,13 @@ fn leaf(
         }
         Kind::TextField { .. } if spans => atlas.add_stretched_leaf(sized(200.0, 36.0)),
         Kind::TextField { .. } => atlas.add_growing_leaf(sized(200.0, 36.0), style.grow),
-        Kind::Text | Kind::Container | Kind::Button { .. } => {
-            text_leaf(atlas, measurer, style, label)
-        }
+        Kind::Text | Kind::Container | Kind::Button { .. } => text_leaf(
+            atlas,
+            measurer,
+            style,
+            tree.text(item.label),
+            tree.family(&style.text),
+        ),
     }
 }
 
@@ -598,6 +617,7 @@ fn text_leaf(
     measurer: &mut TextMeasurer,
     style: &Style,
     label: &str,
+    family: Option<&std::sync::Arc<str>>,
 ) -> Result<AtlasNodeId, AtlasError> {
     let text = &style.text;
     let face = text.face();
@@ -611,9 +631,9 @@ fn text_leaf(
         max_height: None,
     };
     let (w, h) = if text.wrap && style.width.is_none() {
-        measurer.measure_intrinsic(label, text.size, face, None)
+        measurer.measure_intrinsic(label, text.size, face, family.map(AsRef::as_ref))
     } else {
-        measurer.measure(label, text.size, face, None)
+        measurer.measure(label, text.size, face, family.map(AsRef::as_ref))
     };
     let [top, right, bottom, left] = style.padding;
     let natural = (w + left + right, h + top + bottom);
@@ -633,8 +653,8 @@ fn text_leaf(
         font_size: text.size,
         weight: face.weight,
         spacing: face.spacing,
-        axes: None,
-        family: None,
+        axes: face.axes.to_keep(),
+        family: family.map(std::sync::Arc::clone),
         width: style.width,
         fallback: natural,
         max_lines: (text.max_lines > 0).then_some(u32::from(text.max_lines)),

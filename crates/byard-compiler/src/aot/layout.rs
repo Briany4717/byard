@@ -7,7 +7,6 @@ use super::area::State;
 use super::effects::{self, Course, moved};
 use super::expr::Kind;
 use super::{Bindings, Failure, Lower};
-use crate::Span;
 use crate::interp::intrinsics::draws_itself;
 use crate::interp::theme::{ShapeToken, resolve_typo};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StateBlock, StrPart};
@@ -16,6 +15,93 @@ use byard_core::controls;
 use byard_core::text::TypeSpacing;
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::rc::Rc;
+
+type Given<'a> = (&'a Attr, Rc<Bindings<'a>>);
+
+/// Attributes evaluated in the caller's scope, only for the roots of the call.
+pub(super) struct Call<'a> {
+    roots: Vec<&'a ElementNode>,
+    given: Vec<Given<'a>>,
+}
+
+fn roots<'a>(members: &'a [Member], out: &mut Vec<&'a ElementNode>) {
+    for member in members {
+        match member {
+            Member::Element(el) => out.push(el),
+            Member::When { then, els, .. } => {
+                roots(then, out);
+                if let Some(other) = els {
+                    roots(other, out);
+                }
+            }
+            Member::For { body, .. } => roots(body, out),
+            _ => {}
+        }
+    }
+}
+
+impl<'a> Lower<'a> {
+    fn given_layout(&self, el: &ElementNode) -> Vec<Given<'a>> {
+        self.layouts
+            .iter()
+            .rev()
+            .find(|call| call.roots.iter().any(|&root| std::ptr::eq(root, el)))
+            .map(|call| {
+                call.given
+                    .iter()
+                    .map(|(attr, env)| (*attr, Rc::clone(env)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn call_layout(
+        &mut self,
+        el: &'a ElementNode,
+        view: &'a super::ViewDecl,
+        parent: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let inherited = self.given_layout(el);
+        if inherited.is_empty() && el.attrs.is_empty() {
+            return Ok(());
+        }
+        let mut given: Vec<Given<'a>> = Vec::new();
+        let mut caller = None;
+        for attr in &el.attrs {
+            if !crate::interp::intrinsics::VIEW_CALL_LAYOUT.contains(&attr.name.as_str())
+                || attr.axis.is_some()
+                || !matches!(attr.kind, AttrKind::Prop { .. })
+            {
+                return Err((
+                    attr.span,
+                    "expected a layout property on the component call",
+                ));
+            }
+            if inherited.iter().any(|(outer, _)| outer.name == attr.name) {
+                continue;
+            }
+            if given.iter().any(|(had, _)| had.name == attr.name) {
+                return Err((attr.span, "repeated layout property"));
+            }
+            let env = caller.get_or_insert_with(|| Rc::new(parent.snapshot()));
+            given.push((attr, Rc::clone(env)));
+        }
+        given.extend(inherited);
+        for (attr, _) in &given {
+            if view.params.iter().any(|p| p.name == attr.name) {
+                return Err((attr.span, "pass the component parameter in parentheses"));
+            }
+        }
+        let mut call = Call {
+            roots: Vec::new(),
+            given,
+        };
+        roots(&view.body, &mut call.roots);
+        self.layouts.push(call);
+        Ok(())
+    }
+}
 
 /// The style `expr` is the name of.
 fn named<'a>(expr: &Expr, env: &Bindings<'a>) -> Result<(&'a Symbol, &'a Expr), Failure> {
@@ -255,6 +341,7 @@ const WEIGHT: Words = &[
 
 /// How a `typo` sets text, each part as an expression.
 struct Type {
+    family: String,
     size: String,
     weight: String,
     line: String,
@@ -267,6 +354,7 @@ impl Type {
         let spacing = TypeSpacing::default();
         Self {
             size,
+            family: "None".into(),
             weight: "400u16".to_owned(),
             line: number(spacing.line),
             tracking: number(spacing.tracking),
@@ -504,6 +592,22 @@ impl<'a> Lower<'a> {
         (theme.kind == Kind::Theme).then(|| field.as_str())
     }
 
+    /// Keep just the families the emitted view uses. Aliases of one face share its byte string.
+    fn font_slot(&mut self, family: &str) -> Option<usize> {
+        let theme = self.expressions.theme;
+        let font = theme.font(family)?;
+        let fonts = &mut self.model.fonts;
+        if let Some(slot) = fonts.iter().position(|name| {
+            theme
+                .font(name)
+                .is_some_and(|known| known.resolved == font.resolved && known.bytes == font.bytes)
+        }) {
+            return Some(slot);
+        }
+        fonts.push(family.to_owned());
+        Some(fonts.len() - 1)
+    }
+
     /// How a `typo` sets text: a style of the theme, by its name or through
     /// the theme, or a size.
     fn typo(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<Type, Failure> {
@@ -515,6 +619,7 @@ impl<'a> Lower<'a> {
             let (then, els) = (self.typo(then, env)?, self.typo(els, env)?);
             let either = |then, els| format!("(if {cond} {{ {then} }} else {{ {els} }})");
             return Ok(Type {
+                family: either(then.family, els.family),
                 size: either(then.size, els.size),
                 weight: either(then.weight, els.weight),
                 line: either(then.line, els.line),
@@ -534,11 +639,14 @@ impl<'a> Lower<'a> {
                 .ok_or((expr.span(), "the theme has no text style of this name"))?;
             return Ok(Type::plain(number(size.trunc())));
         };
-        if style.family.as_deref().is_some_and(|f| theme.has_font(f)) {
-            return Err((expr.span(), FONTS));
-        }
+        let family = style
+            .family
+            .as_deref()
+            .or_else(|| theme.typo("body")?.family.as_deref())
+            .and_then(|name| self.font_slot(name));
         let spacing = style.spacing();
         Ok(Type {
+            family: format!("{family:?}"),
             size: number(style.size.trunc()),
             weight: format!("{}u16", style.weight.axis()),
             line: number(spacing.line),
@@ -615,6 +723,7 @@ impl<'a> Lower<'a> {
         let mut fields: Vec<(&'static str, String)> = Vec::new();
         let mut drawing = Drawing::default();
         let theme = self.expressions.theme;
+        let given = self.given_layout(el);
         let around = match role {
             Role::Button => {
                 let (tall, wide) = theme.button_padding;
@@ -669,7 +778,9 @@ impl<'a> Lower<'a> {
                     ));
                 }
                 let min = ["width", "height"].map(|axis| {
-                    if attrs.iter().any(|a| a.name.as_str() == axis) {
+                    if attrs.iter().any(|a| a.name.as_str() == axis)
+                        || given.iter().any(|(a, _)| a.name.as_str() == axis)
+                    {
                         "None".to_owned()
                     } else {
                         format!("Some({})", number(theme.button_min_size))
@@ -686,7 +797,7 @@ impl<'a> Lower<'a> {
             Role::Text | Role::TextField | Role::Drawn => {}
         }
         if matches!(role, Role::Text | Role::Button | Role::TextField) {
-            self.lettering(attrs, states, role, el.span, env, &mut fields)?;
+            self.lettering(attrs, states, role, env, &mut fields)?;
         }
         let mut done: Vec<(&Symbol, Option<&Symbol>)> = Vec::new();
         for attr in attrs
@@ -694,6 +805,15 @@ impl<'a> Lower<'a> {
             .copied()
             .chain(states.iter().flat_map(|state| state.attrs))
         {
+            if attr.axis.is_none() && given.iter().any(|(outer, _)| outer.name == attr.name) {
+                if states
+                    .iter()
+                    .any(|s| s.attrs.iter().any(|a| a.name == attr.name))
+                {
+                    return Err((attr.span, "a layout override conflicts with a state"));
+                }
+                continue;
+            }
             let called = (&attr.name, attr.axis.as_ref());
             if done.contains(&called) {
                 continue;
@@ -706,6 +826,9 @@ impl<'a> Lower<'a> {
                 .filter_map(|state| Some((state.cond.as_str(), state.attrs.iter().find(same)?)))
                 .collect();
             self.lay(base, &over, role, env, (&mut fields, &mut drawing))?;
+        }
+        for (attr, caller) in given {
+            self.lay(Some(attr), &[], role, &caller, (&mut fields, &mut drawing))?;
         }
         let mut literal = String::from("Props { ");
         for (steps, field, from) in [
@@ -826,7 +949,6 @@ impl<'a> Lower<'a> {
         attrs: &[&'a Attr],
         states: &[State<'a>],
         role: Role,
-        span: Span,
         env: &Bindings<'a>,
         fields: &mut Vec<(&'static str, String)>,
     ) -> Result<(), Failure> {
@@ -837,8 +959,8 @@ impl<'a> Lower<'a> {
         } else {
             // What names no font is in the one the theme gives its body.
             let body = theme.typo("body").and_then(|style| style.family.as_deref());
-            if body.is_some_and(|family| theme.has_font(family)) {
-                return Err((span, FONTS));
+            if let Some(slot) = body.and_then(|name| self.font_slot(name)) {
+                put(fields, "family", format!("Some({slot})"));
             }
             if role != Role::TextField {
                 put(fields, "size", number(theme.font_size));
@@ -862,6 +984,7 @@ impl<'a> Lower<'a> {
     ) -> Result<(), Failure> {
         let set = self.typo(prop(attr)?, env)?;
         for (name, body) in [
+            ("family", set.family),
             ("size", set.size),
             ("weight", set.weight),
             ("line", set.line),
@@ -976,14 +1099,37 @@ impl<'a> Lower<'a> {
             "selection" => set("selection", self.color(attr, course, env)?),
             "indicator" => set("indicator", self.word(attr, INDICATOR, env)?),
             "typo" => {}
-            "font" => return Err((attr.span, FONTS)),
+            "font" => {
+                let expr = prop(attr)?;
+                let name = token(expr)
+                    .filter(|_| !matches!(expr,Expr::Ident(id,_) if env.values.get(id).is_some()));
+                let slot = name
+                    .and_then(|n| self.font_slot(n))
+                    .ok_or((attr.span, FONTS))?;
+                set("family", format!("Some({slot})"));
+            }
+            "variations" if role == Role::Text => {
+                let Expr::Tuple(args, _) = prop(attr)? else {
+                    return Err((attr.span, "expected font axes"));
+                };
+                let [axis] = args.as_slice() else {
+                    return Err((attr.span, "expected a single width axis"));
+                };
+                if axis.name.as_ref().is_none_or(|n| n.as_str() != "wdth") {
+                    return Err((attr.span, "expected the wdth font axis"));
+                }
+                set(
+                    "width_axis",
+                    format!("Some({})", self.number(&axis.value, env)?),
+                );
+            }
             _ => return Err((attr.span, "unsupported native property")),
         }
         Ok(())
     }
 }
 
-const FONTS: &str = "the project's own fonts are not supported in native views";
+const FONTS: &str = "expected a declared project font";
 
 #[cfg(test)]
 mod tests {

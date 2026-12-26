@@ -52,9 +52,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ContextMenu`
     docs/guide/src/menus.md#a-context-menu
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Dot`
-    docs/guide/src/views-and-parameters.md#layout-on-a-call
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Image`
     docs/guide/src/accessibility.md#hiding-decoration
     docs/guide/src/layout.md#images-and-icons
@@ -111,6 +108,7 @@ expected a role that native views have: `a11y_role`
     docs/guide/src/accessibility.md#grids-and-spin-buttons
     docs/guide/src/accessibility.md#grids-and-spin-buttons-2
     docs/guide/src/accessibility.md#names
+    examples/inventory (2027)
 
 expected a single label without anchors or children: `Button`
     docs/guide/src/accessibility.md#names-2
@@ -238,10 +236,6 @@ persisted stores are not supported in native views: `inject`
 style state blocks are not supported on this element in native views: `on`
     docs/guide/src/styling.md#states
 
-the project's own fonts are not supported in native views: `t`
-    crates/byard-cli/examples/packages/app
-    examples/inventory (2027)
-
 this state of an element is not supported in native views: `on`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
     docs/guide/src/learn/byld.md#step-4-motion
@@ -249,20 +243,9 @@ this state of an element is not supported in native views: `on`
 this value is not of the type the callback takes: `places`
     crates/byard-cli/examples/weather
 
-unknown native binding: `footer`
-    docs/guide/src/language-reference.md#slots
-
-unknown native binding: `leading`
-    docs/guide/src/views-and-parameters.md#several-slots
-
 unknown native binding: `screens`
     crates/byard-cli/examples/shell
     docs/guide/src/panels.md#a-bar-on-every-screen
-
-unknown native binding: `tag`
-    docs/guide/src/learn/byld.md#exercise-3-no-empty-tags
-    docs/guide/src/learn/byld.md#step-2-state
-    docs/guide/src/learn/byld.md#step-3-styles
 
 unsupported helper signature: `total`
     docs/guide/src/language-reference.md#shared-functions-3

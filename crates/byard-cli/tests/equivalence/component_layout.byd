@@ -1,0 +1,23 @@
+//# tap: Resize
+//# tap: Resize
+View Tile(big: Bool) {
+    let span = 12
+    when big {
+        Box #[width: span, height: 24, bg: 0x225588] { Text("Wide") }
+    } else {
+        Box #[width: span, height: 18, bg: 0x118855] { Text("Small") }
+    }
+}
+
+View Wrap(big: Bool) {
+    Tile(big: big) #[width: 22]
+}
+
+View Main() {
+    var big = false
+    let span = big ? 120 : 64
+    Column {
+        Button("Resize") => big = !big
+        Wrap(big: big) #[width: span, ml: 6, align_self: center]
+    }
+}

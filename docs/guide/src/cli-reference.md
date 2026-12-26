@@ -417,7 +417,7 @@ and lists of those scalars or records. A wrong shape runs `err` with kind
 
 ### Native language support
 
-Native schema 12 accepts the following constructs.
+Native schema 13 accepts the following constructs.
 
 - A sized `Canvas` with circles, arcs, lines, rectangles, polygons, cubic
   Béziers and body paths. Paths accept `move`, `line`, `quad`, `cubic` and
@@ -601,8 +601,12 @@ Native schema 12 accepts the following constructs.
   `weight`, `typo`, `color`, `max_lines`, `overflow`, `text_align`) are laid out
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
-  says nothing of them. Fonts of the project, `light`, `blur`, `ripple` and every
-  other property stop the build with an `error[aot]` diagnostic.
+  says nothing of them. Unsupported properties such as `light`, `blur` and
+  `ripple` stop the build with an `error[aot]` diagnostic.
+- A declared project font selected by a theme style or a literal `font`.
+  `Text` also accepts a reactive width axis through `variations: (wdth: ...)`.
+  The generated module embeds the used faces in `FONTS`. Custom hosts use
+  `Props.family` as an index into that table for both layout and paint.
 - `translate`, `scale`, `rotate` and `origin`, `gradient` and `gradient_offset`,
   `overlay`, `outline` with its width and offset, and `shadow`. They come right
   before the element in a `Node::Effects` and a `Node::Shadows`, which an element

@@ -30,6 +30,7 @@ pub trait Mounted {
     fn draw(&self, screen: &mut Screen);
     /// The colours it is painted with where it names none.
     fn look(&self) -> Said;
+    fn fonts(&self) -> Said;
     fn act(&mut self, act: Act<'_>) -> Answer;
     fn advance(&mut self, now_ms: u64) -> Answer;
     fn next_wake(&self) -> Option<u64>;
@@ -59,9 +60,12 @@ impl Said {
         self
     }
 
-    pub fn text(mut self, text: impl Display) -> Self {
+    pub fn text(self,text:impl Display)->Self {
+        self.bytes(text.to_string().as_bytes())
+    }
+    pub fn bytes(mut self,text:&[u8])->Self {
         self.0.push_str(" x");
-        for byte in text.to_string().bytes() {
+        for byte in text {
             let _ = write!(self.0, "{byte:02x}");
         }
         self
@@ -222,6 +226,13 @@ impl Screen {
 macro_rules! mounted {
     ($module:ident) => {
         impl $crate::host::Mounted for $crate::$module::View {
+            fn fonts(&self)->$crate::host::Said {
+                let mut said=$crate::host::Said::default();
+                for &(name,family,data) in $crate::$module::FONTS{
+                    said=said.text(name).text(family).bytes(data);
+                }
+                said
+            }
             fn look(&self) -> $crate::host::Said {
                 let $crate::$module::Look { ground, ink, accent, on_accent } = Self::look(self);
                 $crate::host::Said::default().say(ground).say(ink).say(accent).say(on_accent)
@@ -236,7 +247,7 @@ macro_rules! mounted {
                         shape, row, place, wrap, width, height, min_width, min_height, max_width,
                         max_height, gap, row_gap, columns: _, rows: _, col_gap, grid_col, grid_row, col_span, row_span, padding, margin, align, justify, align_self,
                         grow, basis, shrink, bg, radius, smooth, border, border_width, opacity,
-                        carries, cut, color, size, weight, line, tracking, text_wrap, max_lines, clip,
+                        carries, cut, color, size, weight, line, tracking, family,width_axis,text_wrap, max_lines, clip,
                         text_align, hint, selection, indicator,
                     } = props;
                     let said = Said::default().case(shape).say(row).case(place).say(wrap);
@@ -251,7 +262,7 @@ macro_rules! mounted {
                     let said = said.say(grow).say(basis).say(shrink).say(bg).say(radius);
                     let said = said.say(smooth).say(border).say(border_width).say(opacity);
                     let said = said.say(carries).say(cut).say(color).say(size).say(weight).say(line);
-                    let said = said.say(tracking).say(text_wrap).say(max_lines).say(clip);
+                    let said = said.say(tracking).say(family).say(width_axis).say(text_wrap).say(max_lines).say(clip);
                     said.case(text_align).say(hint).say(selection).say(indicator)
                 }
                 let none = Said::default;
@@ -593,6 +604,7 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
         "draw" => open.draw(),
         "report" => open.report(),
         "look" => view.look().0,
+        "fonts"=>view.fonts().0,
         "animates" => view.animates().to_string(),
         "touch" => {
             let on = [(); 3].map(|()| {

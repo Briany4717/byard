@@ -24,11 +24,14 @@ use byard_platform::aot::{
 
 /// The text a word is the bytes of.
 fn unhexed(word: &str) -> String {
+    String::from_utf8(raw_bytes(word)).unwrap()
+}
+fn raw_bytes(word: &str) -> Vec<u8> {
     let bytes = word.as_bytes()[1..].chunks(2).map(|pair| {
         let pair = std::str::from_utf8(pair).unwrap();
         u8::from_str_radix(pair, 16).unwrap()
     });
-    String::from_utf8(bytes.collect()).unwrap()
+    bytes.collect()
 }
 
 /// The words of one line, read one by one.
@@ -361,6 +364,8 @@ impl Words<'_> {
                 weight: self.read(),
                 line: self.read(),
                 tracking: self.read(),
+                family: self.maybe(),
+                width_axis: self.maybe(),
                 wrap: self.read(),
                 max_lines: self.read(),
                 clip: self.read(),
@@ -539,6 +544,20 @@ impl View for Remote {
                 other => panic!("{other} is no element"),
             }
         }
+    }
+
+    fn fonts(&self) -> byard_platform::aot::FontTable {
+        let said = self.0.lock().unwrap().word("fonts");
+        let mut table = byard_platform::aot::FontTable::default();
+        let mut words = said.split_whitespace();
+        while let Some(name) = words.next() {
+            table.push(byard_platform::aot::FontFace {
+                declared: unhexed(name),
+                resolved: unhexed(words.next().unwrap()).into(),
+                bytes: raw_bytes(words.next().unwrap()).into(),
+            });
+        }
+        table
     }
 
     fn look(&self) -> Look {
@@ -750,7 +769,7 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
     let texts = texts.zip(frame.text_clips()).zip(frame.text_wraps());
     for (((text, &depth), &at), wrap) in texts {
         let line = format!(
-            "text {:?} at={:?} size={:?} weight={} line={:?} tracking={:?} {:?} {:?} lines={} cut={} family={:?} wrap={:?} clip={:?}",
+            "text {:?} at={:?} size={:?} weight={} line={:?} tracking={:?} {:?} {:?} lines={} cut={} family={:?} axes={:?} wrap={:?} clip={:?}",
             text.text,
             round([text.x, text.y], 2),
             text.font_size,
@@ -762,6 +781,7 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
             text.max_lines,
             text.ellipsis,
             text.family,
+            text.variations,
             wrap.map(|w| round([w], 2)),
             clip(at)
         );

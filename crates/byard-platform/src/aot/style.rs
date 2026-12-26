@@ -23,6 +23,10 @@ pub enum Flow {
 /// How the text of an element is set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lettering {
+    /// Family index in the native view's font table.
+    pub family: Option<usize>,
+    /// Variable font width axis.
+    pub width_axis: Option<f32>,
     /// Font size in logical pixels.
     pub size: f32,
     /// The weight, from 100 to 900.
@@ -48,6 +52,8 @@ impl Default for Lettering {
     fn default() -> Self {
         let spacing = TypeSpacing::default();
         Self {
+            family: None,
+            width_axis: None,
             size: 16.0,
             weight: 400,
             line: spacing.line,
@@ -68,7 +74,10 @@ impl Lettering {
                 line: self.line,
                 tracking: self.tracking,
             },
-            ..self.weight.into()
+            axes: self.width_axis.map_or_else(Default::default, |width| {
+                byard_core::text::Axes::of(Some(&[(*b"wdth", width)]))
+            }),
+            weight: self.weight,
         }
     }
 }

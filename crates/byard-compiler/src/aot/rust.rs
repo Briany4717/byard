@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 12;
+pub(super) const SCHEMA: u32 = 13;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -799,7 +799,11 @@ pub struct Props<'a> {
     /// Height of a line, as a part of the font size.
     pub line: f32,
     /// Space after each letter, as a part of the font size.
-    pub tracking: f32,
+    pub tracking:f32,
+    /// Index into FONTS.
+    pub family:Option<usize>,
+    /// Variable typeface width.
+    pub width_axis:Option<f32>,
     /// Whether text goes on to another line where it does not fit.
     pub text_wrap: bool,
     /// The most lines text takes, 0 for as many as there are.
@@ -858,6 +862,7 @@ impl Props<'_> {
         weight: 400,
         line: 1.2,
         tracking: 0.0,
+        family:None,width_axis:None,
         text_wrap: true,
         max_lines: 0,
         clip: false,
@@ -1164,6 +1169,22 @@ pub struct Look {
     {
         out.push_str(SLIDER_HELPER);
     }
+    out.push_str("/// Declared name, resolved family and font data for each used face.\n#[allow(dead_code)]\npub static FONTS: &[(&str,&str,&[u8])] = &[\n");
+    for name in &model.fonts {
+        if let Some(font) = theme.font(name) {
+            let _ = write!(out, "({name:?},{:?},b\"", font.resolved);
+            for &byte in font.bytes.iter() {
+                match byte {
+                    b' '..=b'~' if !matches!(byte, b'"' | b'\\') => out.push(char::from(byte)),
+                    _ => {
+                        let _ = write!(out, "\\x{byte:02x}");
+                    }
+                }
+            }
+            out.push_str("\"),\n");
+        }
+    }
+    out.push_str("];\n");
     out.push_str(COLOR_HELPER);
     if model.theme.is_some() {
         super::theme::emit(theme, &mut out);
@@ -1854,6 +1875,7 @@ const WINDOW: &str = r"
                     weight: props.weight,
                     line: props.line,
                     tracking: props.tracking,
+                    family:props.family,width_axis:props.width_axis,
                     color: props.color,
                     wrap: props.text_wrap,
                     max_lines: props.max_lines,
@@ -2009,6 +2031,13 @@ const WINDOW: &str = r"
         });
     }
 
+    fn fonts(&self)->byard_platform::aot::FontTable {
+        let mut table=byard_platform::aot::FontTable::default();
+        for &(declared,resolved,bytes) in FONTS {
+            table.push(byard_platform::aot::FontFace{declared:declared.into(),resolved:resolved.into(),bytes:bytes.into()});
+        }
+        table
+    }
     fn look(&self) -> byard_platform::aot::Look {
         let Look { ground, ink, accent, on_accent } = View::look(self);
         byard_platform::aot::Look { ground, ink, accent, on_accent }

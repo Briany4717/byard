@@ -1,6 +1,7 @@
 //! What there is to build and to run in a project, as `cargo metadata` tells
 //! it.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -75,6 +76,16 @@ pub struct Workspace {
     packages: Vec<Package>,
 }
 
+// Cargo metadata can spell the same path without the verbatim prefix
+// that canonicalize adds on Windows. Compare both in the same form.
+fn comparable(path: &Path) -> Cow<'_, Path> {
+    if cfg!(windows) && path.to_str().is_some_and(|s| s.starts_with(r"\\?\")) {
+        Cow::Owned(PathBuf::from(crate::tree::shown(path)))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
 impl Workspace {
     /// That of the project in `root`.
     ///
@@ -101,7 +112,17 @@ impl Workspace {
     }
 
     fn parse(json: &[u8]) -> Result<Self, String> {
-        let read: Read = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+        let mut read: Read = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+        for package in &mut read.packages {
+            if let Cow::Owned(path) = comparable(&package.manifest_path) {
+                package.manifest_path = path;
+            }
+            for target in &mut package.targets {
+                if let Cow::Owned(path) = comparable(&target.src_path) {
+                    target.src_path = path;
+                }
+            }
+        }
         Ok(Self {
             packages: read.packages,
         })
@@ -110,6 +131,8 @@ impl Workspace {
     /// What there is for the project in `root`.
     #[must_use]
     pub fn targets(&self, root: &Path) -> Targets {
+        let root = comparable(root);
+        let root = root.as_ref();
         let is_own = |p: &Package| p.manifest_path.parent() == Some(root);
         let mut programs: Vec<(u8, Target)> = Vec::new();
         for package in &self.packages {
@@ -145,6 +168,8 @@ impl Workspace {
     /// as `command` would be asked for it.
     #[must_use]
     pub fn ask_for(&self, path: &Path, command: &str) -> CargoAsk {
+        let path = comparable(path);
+        let path = path.as_ref();
         let mut ask = CargoAsk {
             command: command.to_owned(),
             ..CargoAsk::default()
@@ -225,6 +250,25 @@ mod tests {
                 ("example", "demo", true),
                 ("bin", "other", false),
             ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_match_cargo_metadata() {
+        let json = serde_json::json!({ "packages": [{
+            "name": "app", "manifest_path": r"C:\w\app\Cargo.toml",
+            "targets": [
+                { "kind": ["bin"], "name": "tool", "src_path": r"C:\w\app\src\bin\tool.rs" }
+            ]
+        }] });
+        let workspace = Workspace::parse(json.to_string().as_bytes()).unwrap();
+        let root = Path::new(r"\\?\C:\w\app");
+        assert_eq!(workspace.targets(root).package, "app");
+        let ask = workspace.ask_for(&root.join("src/bin/tool.rs"), "run");
+        assert_eq!(
+            (&*ask.package, &*ask.kind, &*ask.target),
+            ("app", "bin", "tool")
         );
     }
 

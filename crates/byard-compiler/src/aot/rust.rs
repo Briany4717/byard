@@ -612,6 +612,7 @@ pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
     let controllers = lower.calls.first.is_some();
     let theme = lower.expressions.theme;
     let faded = model.theme.filter(|_| super::theme::fades(theme));
+    let changes = lower.changes();
     // What moves with the time keeps the time it was last told.
     let timed = lower.has_effects || model.uses_clock || faded.is_some();
     let unhandled = if controllers { ", unhandled: None" } else { "" };
@@ -894,6 +895,9 @@ pub struct Look {
     if lower.has_effects {
         out.push_str(EFFECTS_HELPER);
     }
+    if changes.is_some() {
+        out.push_str(super::change::MOUNTED);
+    }
     if model.uses_clock {
         out.push_str(CLOCK_HELPER);
     }
@@ -1000,6 +1004,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     }
     if lower.has_effects {
         out.push_str("next_effect: u64,\nnext_timer: u64,\ntimers: Vec<ByldTimer>,\n");
+        if changes.is_some() {
+            out.push_str("changes: Vec<ByldChange>,\n");
+        }
     }
     if !model.root_effects_init.is_empty() {
         let _ = writeln!(
@@ -1065,6 +1072,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 "next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
                 lower.scopes[0].effects.len()
             );
+            if changes.is_some() {
+                out.push_str("changes: Vec::new(),");
+            }
         }
         if !model.root_effects_init.is_empty() {
             let _ = write!(out, "effects: {},", model.root_effects_init);
@@ -1136,6 +1146,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 "next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
                 lower.scopes[0].effects.len()
             );
+            if changes.is_some() {
+                out.push_str("changes: Vec::new(),");
+            }
         }
         if !model.root_effects_init.is_empty() {
             let _ = write!(out, "effects: {},", model.root_effects_init);
@@ -1235,17 +1248,49 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         );
         out.push_str(&model.collect_effects_root);
         out.push_str(
-            "}\n_unmounted_buf.sort_unstable_by_key(|entry| entry.0);\n_mounted_buf.sort_unstable_by_key(|entry| entry.0);\nlet _pass_changed = !_unmounted_buf.is_empty() || !_mounted_buf.is_empty();\nfor (_, _eid, _tok, _tid) in _unmounted_buf {\nif _tid != 0 { self.timers.retain(|t| t.id != _tid); }\nself.run_unmount(_eid, _tok, update);\n}\nfor (_, _eid, _tok) in _mounted_buf {\nself.arm_effect(_eid, _tok);\nself.run_mount(_eid, _tok, update);\n}\n",
+            "}\n_unmounted_buf.sort_unstable_by_key(|entry| entry.0);\n_mounted_buf.sort_unstable_by_key(|entry| entry.0);\nlet mut _pass_changed = !_unmounted_buf.is_empty() || !_mounted_buf.is_empty();\nfor (_, _eid, _tok, _tid) in _unmounted_buf {\nif _tid != 0 { self.timers.retain(|t| t.id != _tid); }\n",
         );
-        out.push_str(&model.clear_retired_root);
-        out.push_str("if !_pass_changed || _passes >= 64 { break; }\n_passes += 1;\n}\n}\n");
-        for (fn_name, matches_kind) in
-            [("run_mount", 0u8), ("run_unmount", 1u8), ("run_timer", 2u8)]
-        {
+        if let Some(changes) = &changes {
             let _ = writeln!(
                 out,
-                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn {fn_name}(&mut self, effect: usize, _token: usize, update: &mut Update) {{"
+                "if matches!(_eid, {changes}) {{ self.changes.retain(|c| (c.effect, c.token) != (_eid, _tok)); }}"
             );
+        }
+        out.push_str("self.run_unmount(_eid, _tok, update);\n}\nfor (_, _eid, _tok) in _mounted_buf {\nself.arm_effect(_eid, _tok);\n");
+        if let Some(changes) = &changes {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {changes}) {{ self.changes.push(ByldChange {{ effect: _eid, token: _tok, fresh: true }}); }}"
+            );
+        }
+        out.push_str("self.run_mount(_eid, _tok, update);\n}\n");
+        if changes.is_some() {
+            out.push_str("for _i in 0..self.changes.len() {\nlet ByldChange { effect, token, fresh } = self.changes[_i];\nself.changes[_i].fresh = false;\n_pass_changed |= self.run_change(effect, token, fresh, update);\n}\n");
+        }
+        out.push_str(&model.clear_retired_root);
+        out.push_str("if !_pass_changed || _passes >= 64 { break; }\n_passes += 1;\n}\n}\n");
+        for (fn_name, matches_kind) in [
+            ("run_mount", 0u8),
+            ("run_unmount", 1u8),
+            ("run_timer", 2u8),
+            ("run_change", 3u8),
+        ] {
+            let watches = matches_kind == 3;
+            if watches && changes.is_none() {
+                continue;
+            }
+            let (more, answer) = if watches {
+                ("_fresh: bool, ", " -> bool")
+            } else {
+                ("", "")
+            };
+            let _ = writeln!(
+                out,
+                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn {fn_name}(&mut self, effect: usize, _token: usize, {more}update: &mut Update){answer} {{"
+            );
+            if watches {
+                out.push_str("let mut _fired = false;\n");
+            }
             if model.uses_clock {
                 out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
             }
@@ -1258,6 +1303,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                     super::EffectKind::Mount => matches_kind == 0,
                     super::EffectKind::Unmount => matches_kind == 1,
                     super::EffectKind::Timer { .. } => matches_kind == 2,
+                    super::EffectKind::Change => watches,
                 };
                 if want {
                     let _ = writeln!(
@@ -1267,7 +1313,8 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                     );
                 }
             }
-            out.push_str("_ => {}\n}\n}\n");
+            out.push_str("_ => {}\n}\n");
+            out.push_str(if watches { "_fired\n}\n" } else { "}\n" });
         }
         let has_timers = model
             .effects

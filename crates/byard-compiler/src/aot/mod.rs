@@ -3,6 +3,7 @@
 
 mod action;
 mod callback;
+mod change;
 mod color;
 mod controller;
 mod controller_values;
@@ -151,6 +152,7 @@ enum EffectKind {
     Mount,
     Unmount,
     Timer { every: bool },
+    Change,
 }
 
 struct EffectMeta {
@@ -2012,6 +2014,11 @@ impl<'a> Lower<'a> {
             } => {
                 self.lower_timer(*every, dur, action, *span, env)?;
             }
+            Member::Change {
+                watched,
+                action,
+                span,
+            } => self.lower_change(watched, action, *span, env)?,
             _ => {
                 return Err((
                     member_span(member),
@@ -3383,7 +3390,10 @@ fn any_member<'a>(
 /// an input, and so has to know which mount of it it is.
 fn is_dynamic(member: &Member) -> bool {
     match member {
-        Member::Var { .. } | Member::Lifecycle { .. } | Member::Timer { .. } => true,
+        Member::Var { .. }
+        | Member::Lifecycle { .. }
+        | Member::Timer { .. }
+        | Member::Change { .. } => true,
         Member::Element(el) => {
             (el.name.as_str() == "Button" && el.action.is_some())
                 || matches!(
@@ -3396,7 +3406,10 @@ fn is_dynamic(member: &Member) -> bool {
 }
 
 fn is_effect(member: &Member) -> bool {
-    matches!(member, Member::Lifecycle { .. } | Member::Timer { .. })
+    matches!(
+        member,
+        Member::Lifecycle { .. } | Member::Timer { .. } | Member::Change { .. }
+    )
 }
 
 fn is_nav(member: &Member) -> bool {

@@ -2481,7 +2481,7 @@ View Main() {
 #[test]
 fn button_paint_follows_state_and_keeps_an_explicit_zero_radius() {
     let source = include_str!("../equivalence/button_bg.byd");
-    let host = r#"
+    let host = r"
 pub mod native;
 use native::{Node, View};
 fn main() {
@@ -2501,7 +2501,7 @@ fn main() {
     assert!(blue[2] > blue[1]);
     assert_eq!(square, [0.0; 4]);
 }
-"#;
+";
     let project = Project::new("button-paint");
     for edition in ["2026", "2027"] {
         let module = project.emit(edition, source);

@@ -14,6 +14,94 @@ struct ByldNavShared {
     replace_next: bool,
     reflected: Option<String>,
 }
+// What the navigation containers of the view share.
+#[allow(dead_code)]
+#[derive(Default)]
+struct ByldNavs {
+    shared: std::collections::HashMap<(usize, usize), ByldNavShared>,
+    // Whether one screen goes over another on its way in.
+    moves: bool,
+    // What became of the screens of one, by its number.
+    asked: Option<(usize, Turn)>,
+    // Whether the path of one was written back, and what reads it is to know.
+    again: bool,
+}
+#[allow(dead_code)]
+struct ByldNavEntry<B> {
+    path: String,
+    body: B,
+}
+// One screen that gives way to another, and whether it goes back.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct ByldTurn {
+    from: usize,
+    to: usize,
+    back: bool,
+}
+#[allow(dead_code)]
+struct ByldNav<B> {
+    entries: Vec<ByldNavEntry<B>>,
+    // The ones that are gone, until what they do as they go has run.
+    retired: Vec<ByldNavEntry<B>>,
+    current: usize,
+    last_path: Option<String>,
+    turn: Option<ByldTurn>,
+    turns: u32,
+}
+#[allow(dead_code)]
+impl<B> ByldNav<B> {
+    fn new() -> Self {
+        Self { entries: Vec::new(), retired: Vec::new(), current: 0, last_path: None, turn: None, turns: 0 }
+    }
+    // The screens that show, the one behind first.
+    fn on_screen(&self) -> std::iter::Flatten<std::array::IntoIter<Option<usize>, 2>> {
+        let (behind, over) = match self.turn {
+            None => (None, self.current),
+            Some(turn) if turn.back => (Some(turn.to), turn.from),
+            Some(turn) => (Some(turn.from), turn.to),
+        };
+        [behind, Some(over)].into_iter().flatten()
+    }
+    fn drop_from(&mut self, at: usize) {
+        let at = at.min(self.entries.len());
+        if NAV_RETIRES { self.retired.extend(self.entries.drain(at..)); } else { self.entries.truncate(at); }
+    }
+    fn arrive(&mut self) {
+        if let Some(turn) = self.turn.take() { self.settle(turn.back); }
+    }
+    // What was gone back from is no more.
+    fn settle(&mut self, back: bool) {
+        if back { self.drop_from(self.current + 1); }
+    }
+    fn go(&mut self, to: usize, back: bool, moves: bool) {
+        let from = std::mem::replace(&mut self.current, to);
+        if moves && from != to {
+            self.turns = self.turns.wrapping_add(1);
+            self.turn = Some(ByldTurn { from, to, back });
+        } else {
+            self.settle(back);
+        }
+    }
+    // Says whether its path is now another by the hand of a person.
+    fn told(&mut self, turn: Turn) -> bool {
+        match (turn, self.turn) {
+            (Turn::Arrived, _) => self.arrive(),
+            (Turn::Back, None) if self.current > 0 => self.go(self.current - 1, true, true),
+            (Turn::Keep, Some(turn)) => return turn.back,
+            (Turn::Undo, Some(turn)) => {
+                self.go(turn.from, false, true);
+            }
+            _ => {}
+        }
+        false
+    }
+    fn share(&self, shared: &mut ByldNavShared) {
+        shared.paths.clear();
+        shared.paths.extend(self.entries.iter().map(|e| String::from(e.path.as_str())));
+        shared.current = self.current;
+    }
+}
 #[allow(dead_code)]
 fn byld_match_route<'a>(path: &'a str, pattern: &[&str]) -> Option<Vec<&'a str>> {
     let mut params = Vec::new();
@@ -967,6 +1055,24 @@ pub enum Node<'a> {
         /// The number of their motion and how it goes, when they have one.
         moves: Option<(usize, Curve)>,
     },
+    /// The container that comes next is one of screens. There are two while one gives
+    /// way to the other, and how far it has gone is for the host to say.
+    Turning {
+        /// The container, from one visit to the next, for `View::turn`.
+        id: usize,
+        /// How a screen gives way to another.
+        how: Passage,
+        /// While one does, which time it is and whether it goes back.
+        turn: Option<(u32, bool)>,
+        /// Whether a person may go back now, from the edge and with two fingers.
+        back: [bool; 2],
+    },
+    /// The container that comes next is a screen of the one that is open.
+    Screen {
+        /// Whether it is the one that arrives, or that is there. The other is over
+        /// the same place.
+        arrives: bool,
+    },
     /// The rows of the list that is open come next, and only the ones in view are
     /// asked for.
     Rows {
@@ -1160,6 +1266,7 @@ pub type Str = std::borrow::Cow<'static, str>;
     out.push_str(super::effects::EFFECTS);
     out.push_str(super::light::GLOW);
     out.push_str(super::scroll::ALONG);
+    out.push_str(super::nav::TURN);
     out.push_str(
         "/// What a host paints with where the program names no colour, in linear RGBA.
 #[allow(dead_code)]
@@ -1193,6 +1300,12 @@ pub struct Look {
     }
     if lower.has_nav {
         out.push_str(NAV_HELPER);
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code)]\nconst NAV_RETIRES: bool = {};\n#[allow(dead_code)]\nconst NAV_COUNT: usize = {};",
+            lower.has_effects,
+            lower.navs.len()
+        );
     }
     if lower.has_effects {
         out.push_str(EFFECTS_HELPER);
@@ -1323,7 +1436,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("next_token: usize,\n");
     }
     if lower.has_nav {
-        out.push_str("nav_shared: std::collections::HashMap<(usize, usize), ByldNavShared>,\n");
+        out.push_str("navs: ByldNavs,\n");
     }
     if timed {
         out.push_str("now_ms: u64,\n");
@@ -1390,7 +1503,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("next_token: 1,");
         }
         if lower.has_nav {
-            out.push_str("nav_shared: std::collections::HashMap::new(),");
+            out.push_str("navs: ByldNavs::default(),");
         }
         if timed {
             out.push_str("now_ms: 0,");
@@ -1466,7 +1579,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("next_token: 1,");
         }
         if lower.has_nav {
-            out.push_str("nav_shared: std::collections::HashMap::new(),");
+            out.push_str("navs: ByldNavs::default(),");
         }
         out.push_str("now_ms: 0, clock,");
         if lower.has_effects {
@@ -1624,7 +1737,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
             }
             if lower.has_nav {
-                out.push_str("let _rns = &mut self.nav_shared;\n");
+                out.push_str("let _rns = &mut self.navs;\n");
             }
             out.push_str("match effect {\n");
             for (eid, fx) in model.effects.iter().enumerate() {
@@ -1751,7 +1864,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
         }
         if lower.has_nav {
-            out.push_str("let _rns = &mut self.nav_shared;\n");
+            out.push_str("let _rns = &mut self.navs;\n");
         }
         out.push_str("let mut update=Update { changed:false, overflow:None");
         out.push_str(unhandled);
@@ -1778,6 +1891,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("Some(update)\n");
     }
     out.push_str("}\n");
+    super::nav::methods(lower, unhandled, &mut out);
     out.push_str(
         "    /// Keep which elements the pointer and the keyboard are on. Says whether the view is drawn by it.\n    pub fn touch(&mut self, touch: Touch) -> bool {\n",
     );
@@ -1808,7 +1922,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
         }
         if lower.has_nav {
-            out.push_str("let _rns = &mut self.nav_shared;\n");
+            out.push_str("let _rns = &mut self.navs;\n");
         }
         out.push_str("let mut update = Update { changed: false, overflow: None");
         out.push_str(unhandled);
@@ -2085,6 +2199,16 @@ const WINDOW: &str = r"
                 });
                 column.scroll(&host::Scroll { id, along });
             }
+            Node::Turning { id, how, turn, back } => {
+                let how = match how {
+                    Passage::None => host::NavTransition::None,
+                    Passage::Slide => host::NavTransition::Slide,
+                    Passage::SlideUp => host::NavTransition::SlideUp,
+                    Passage::Fade => host::NavTransition::Fade,
+                };
+                column.turning(&host::Turning { id, how, turn, back });
+            }
+            Node::Screen { arrives } => column.screen(arrives),
             Node::Rows { tall, room, shown } => column.rows(tall, room, shown),
             Node::Move { id, laid, curve: how, plays, value } => {
                 column.go(id, laid, curve(how), plays.map(played).as_ref(), moving(value));
@@ -2187,6 +2311,23 @@ const WINDOW: &str = r"
         let byard_platform::aot::Window { width, height, focused, system_dark, reduced_motion } = window;
         let window = Window { width, height, focused, system_dark, reduced_motion };
         View::window(self, window).map(|update| byard_platform::aot::Update {
+            changed: update.changed,
+            overflow: update.overflow,
+        })
+    }
+
+    fn turns(&mut self, moves: bool) {
+        View::turns(self, moves);
+    }
+
+    fn turn(&mut self, id: usize, turn: byard_platform::aot::Turn) -> Option<byard_platform::aot::Update> {
+        let turn = match turn {
+            byard_platform::aot::Turn::Arrived => Turn::Arrived,
+            byard_platform::aot::Turn::Back => Turn::Back,
+            byard_platform::aot::Turn::Keep => Turn::Keep,
+            byard_platform::aot::Turn::Undo => Turn::Undo,
+        };
+        View::turn(self, id, turn).map(|update| byard_platform::aot::Update {
             changed: update.changed,
             overflow: update.overflow,
         })

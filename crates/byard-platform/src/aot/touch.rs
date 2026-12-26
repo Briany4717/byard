@@ -455,6 +455,10 @@ impl<V: View> Runtime<V> {
             self.give_focus(Some(item.target), shows);
         }
         self.touched();
+        // Last, as it puts another screen under the finger.
+        if self.swipe_from(event.pos) {
+            self.scrolling.drag = None;
+        }
     }
 
     fn press_field(&mut self, at: usize, control: usize, event: &InputEvent) {
@@ -516,7 +520,9 @@ impl<V: View> Runtime<V> {
         {
             self.drag_field(control, event.pos);
         }
-        self.pull(event);
+        if !self.swipe_to(event.pos.0) {
+            self.pull(event);
+        }
     }
 
     /// Moves the pointer to `at`.
@@ -534,6 +540,7 @@ impl<V: View> Runtime<V> {
 
     pub(super) fn pointer_up(&mut self, event: &InputEvent) {
         self.scrolling.drag = None;
+        self.swipe_end();
         if self
             .dragging_slider
             .is_some_and(|(p, _)| p == event.pointer)

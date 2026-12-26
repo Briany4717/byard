@@ -4470,36 +4470,20 @@ View Main() {
 }
 
 #[test]
-fn nav_rejects_unsupported_transitions_gestures_and_properties() {
+fn nav_rejects_unsupported_properties_and_words_that_are_not_written() {
     let project = Project::new("nav_reject");
     let cases = [
         (
-            r#"View Main() { var p = "/" NavStack(path: p) { route "/" { Text("a") } } }"#,
-            "write `transition: none`",
+            r#"View Main() { var p = "/" var soft = true NavStack(path: p) #[transition: soft ? fade : none] { route "/" { Text("a") } } }"#,
+            "a native view needs the name of the `transition`",
         ),
         (
-            r#"View Main() { var t = "a" NavHost(active: t) { tab "a" { Text("a") } } }"#,
-            "write `transition: none`",
+            r#"View Main() { var p = "/" var can = true NavStack(path: p) #[swipe_back: can] { route "/" { Text("a") } } }"#,
+            "write `true` or `false` here",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide] { route "/" { Text("a") } } }"#,
-            "transition",
-        ),
-        (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide_up] { route "/" { Text("a") } } }"#,
-            "transition",
-        ),
-        (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: fade] { route "/" { Text("a") } } }"#,
-            "transition",
-        ),
-        (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, swipe_back: true] { route "/" { Text("a") } } }"#,
-            "swipe_back",
-        ),
-        (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, gestures: true] { route "/" { Text("a") } } }"#,
-            "gestures",
+            r#"View Main() { var p = "/" var can = true NavStack(path: p) #[gestures: !can] { route "/" { Text("a") } } }"#,
+            "write `true` or `false` here",
         ),
         (
             r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, deep_link: true] { route "/" { Text("a") } } }"#,
@@ -4508,10 +4492,6 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
         (
             r#"View Main() { var p = "/" var last = "" NavStack(path: p) #[transition: none, route_change => last = "changed"] { route "/" { Text("{last}") } } }"#,
             "route_change",
-        ),
-        (
-            r#"View Main() { var t = "a" NavHost(active: t) #[transition: fade] { tab "a" { Text("a") } } }"#,
-            "transition",
         ),
         (
             r#"View Main() { var t = "a" NavHost(active: t) #[transition: none, max_depth: 5] { tab "a" { Text("a") } } }"#,

@@ -1598,16 +1598,8 @@ impl<'a> Expressions<'a> {
                         });
                     let val = self.compile_in(&arg.value, scope, param_expected)?;
                     let val = self.coerce(val, param_expected);
-                    if let Some(p) = param
-                        && !p.optional
-                        && param_expected.is_none_or(|e| !e.optional)
-                        && val.optional
-                    {
-                        return Err((
-                            arg.value.span(),
-                            "optional or indexed value cannot be passed to a non-optional helper parameter",
-                        ));
-                    }
+                    // One given nothing where its type says something reads it as the
+                    // nothing it is, in a function of its own.
                     values.push(val);
                 }
                 let sig = values
@@ -2442,6 +2434,31 @@ impl<'a> Expressions<'a> {
         self.compile_method_value(receiver, method, args, span, scope)
     }
 
+    /// The code that looks for `needle` in a list with what `find` makes of the
+    /// test for it. One that is nothing at times is `missing` then: a list whose
+    /// items are all something does not have it.
+    fn look_for(
+        &mut self,
+        needle: Value,
+        list: Value,
+        missing: &str,
+        find: impl FnOnce(&str) -> String,
+    ) -> String {
+        let find = find(if needle.kind == Kind::Float {
+            self.helpers |= HELPER_FLOAT_EQ;
+            "|&_x| byld_float_eq(_x, _needle)"
+        } else {
+            "|_x| _x == &_needle"
+        });
+        let bind = self.bind_borrowed_list(list);
+        let owned = self.owned(needle);
+        if needle.optional {
+            format!("match {owned} {{ None => {missing}, Some(_needle) => {{ {bind} {find} }} }}")
+        } else {
+            format!("{{ let _needle = {owned}; {bind} {find} }}")
+        }
+    }
+
     fn compile_method_value(
         &mut self,
         base_val: Value,
@@ -2713,42 +2730,27 @@ impl<'a> Expressions<'a> {
             "contains" => {
                 let [arg] = args else { return Err(err) };
                 let needle = self.compile_in(&arg.value, scope, Some(elem.to_val()))?;
-                let needle = need_concrete(self.widen(needle, Some(elem_kind)), arg.value.span())?;
+                let needle = self.widen(needle, Some(elem_kind));
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
-                let mut text = String::from("{ let _needle = ");
-                text.push_str(&self.owned(needle));
-                let bind = self.bind_borrowed_list(base_val);
-                let pred = if elem == ElemKind::FLOAT {
-                    self.helpers |= HELPER_FLOAT_EQ;
-                    "|&_x| byld_float_eq(_x, _needle)"
-                } else {
-                    "|_x| _x == &_needle"
-                };
-                let _ = write!(text, "; {bind} _xs.iter().any({pred}) }}");
+                let text = self.look_for(needle, base_val, "false", |same| {
+                    format!("_xs.iter().any({same})")
+                });
                 self.value(Kind::Bool, text)
             }
             "indexOf" => {
                 let [arg] = args else { return Err(err) };
                 let needle = self.compile_in(&arg.value, scope, Some(elem.to_val()))?;
-                let needle = need_concrete(self.widen(needle, Some(elem_kind)), arg.value.span())?;
+                let needle = self.widen(needle, Some(elem_kind));
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
-                let mut text = String::from("{ let _needle = ");
-                text.push_str(&self.owned(needle));
-                let bind = self.bind_borrowed_list(base_val);
-                let pred = if elem == ElemKind::FLOAT {
-                    self.helpers |= HELPER_FLOAT_EQ;
-                    "|&_x| byld_float_eq(_x, _needle)"
-                } else {
-                    "|_x| _x == &_needle"
-                };
-                let _ = write!(
-                    text,
-                    "; {bind} _xs.iter().position({pred}).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1) }}"
-                );
+                let text = self.look_for(needle, base_val, "-1", |same| {
+                    format!(
+                        "_xs.iter().position({same}).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1)"
+                    )
+                });
                 self.value(Kind::Int, text)
             }
             "sum" => {
@@ -3824,7 +3826,8 @@ impl<'a> Expressions<'a> {
                     && {
                         let mut declared = self.val_type_from_type(ty)?;
                         declared.optional |= param.optional;
-                        declared != *kind
+                        // One may be given nothing where it says it is something.
+                        declared.kind != kind.kind || (declared.optional && !kind.optional)
                     }
                 {
                     return Err(error);
@@ -3847,7 +3850,7 @@ impl<'a> Expressions<'a> {
         let value = self.compile_in(body, &scope, expected)?;
         let value = self.coerce(value, expected);
         if let Some(expected_kind) = expected
-            && (expected_kind.kind != value.kind || expected_kind.optional != value.optional)
+            && (expected_kind.kind != value.kind || (expected_kind.optional && !value.optional))
         {
             return Err(error);
         }

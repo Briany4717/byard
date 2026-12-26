@@ -9,9 +9,9 @@ use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
 use byard_core::edit::{EditStore, Keymap, Outcome, access_runs};
 use byard_core::frame::{PaintDigest, RenderFrame, TargetId, TextInputState};
 use byard_core::{
-    ByardError, Clipboard, Engine, EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers,
-    LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState, SurfaceId,
-    WindowSize,
+    ByardError, Clipboard, Engine, EventKind, GesturePhase, ImeEvent, InputEvent, InputPayload,
+    KeyModifiers, LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId,
+    PointerState, SurfaceId, SwipeDirection, WindowSize,
 };
 use rustc_hash::FxHashMap;
 mod area;
@@ -25,6 +25,7 @@ pub use controllers::{Delivery, Order, Reply};
 mod look;
 mod paint;
 mod scene;
+mod screens;
 mod scroll;
 mod style;
 mod touch;
@@ -38,6 +39,7 @@ pub use look::Look;
 use paint::{Painter, Reach};
 pub use scene::Column;
 use scene::Scene;
+pub use screens::{NavTransition, Turn, Turning};
 use scroll::Scrolling;
 pub use scroll::{Along, Scroll};
 pub use style::{Align, Flow, GridItemPlacement, Justify, Lettering, StackAlign, Style, TextAlign};
@@ -158,6 +160,14 @@ pub trait View: Send + 'static {
     fn touched(&mut self, _touch: Touch) -> bool {
         false
     }
+    /// Say whether a screen goes over another on its way in, or is there at once.
+    /// Until this is said it is there at once.
+    fn turns(&mut self, _moves: bool) {}
+    /// Take what became of the screens of a navigation container. `None` when it
+    /// has none by that number.
+    fn turn(&mut self, _id: usize, _turn: Turn) -> Option<Update> {
+        None
+    }
     /// Keep a controlled thumb under the pointer while its owner replies.
     fn pressed_slider(&mut self, _control: Option<usize>) {}
     /// Apply an action with what its event hands over, returning the original
@@ -224,6 +234,10 @@ pub struct Runtime<V> {
     /// The radio buttons it is told of, to be put in their groups.
     radios: Vec<(usize, usize)>,
     scrolling: Scrolling,
+    /// The navigation containers, the inner ones first, and the finger that goes
+    /// back in one.
+    edges: Vec<screens::Edge>,
+    swiping: Option<screens::Swipe>,
     edit: EditStore,
     clipboard: Box<dyn Clipboard>,
     composition: Option<Composition>,
@@ -265,6 +279,7 @@ impl<V: View> Runtime<V> {
         if let Some(update) = view.window(window) {
             Self::report_overflow(update.overflow);
         }
+        view.turns(!window.reduced_motion);
         let scene = Scene::with_fonts(view.fonts());
         Self {
             controllers: None,
@@ -278,6 +293,8 @@ impl<V: View> Runtime<V> {
             walk: Walk::default(),
             radios: Vec::new(),
             scrolling: Scrolling::default(),
+            edges: Vec::new(),
+            swiping: None,
             edit: EditStore::default(),
             clipboard: Box::new(MemoryClipboard::new()),
             composition: None,
@@ -370,7 +387,11 @@ impl<V: View> Runtime<V> {
     /// Whether something is on its way to where it goes.
     fn moves(&self) -> bool {
         let glows = &self.scene.glows;
-        self.view.animates() || self.scene.motions.active() || glows.travels() || glows.is_endless()
+        self.view.animates()
+            || self.scene.motions.active()
+            || self.scene.turns.active()
+            || glows.travels()
+            || glows.is_endless()
     }
 
     /// Visits the view again and places it, and with a frame paints it too.
@@ -390,7 +411,9 @@ impl<V: View> Runtime<V> {
             touch: self.touch_now(),
         };
         self.scene.motions.begin(self.now_ms, calm);
+        self.scene.turns.begin(self.now_ms);
         self.scene.update(self.size, |column| view.draw(column));
+        self.scene.turns.end();
         // Read once the view has drawn, which is what moves its colours on.
         let look = view.look();
         if let Some(frame) = frame.as_deref_mut() {
@@ -414,6 +437,7 @@ impl<V: View> Runtime<V> {
             items: &mut self.items,
             motions: &mut self.scene.motions,
             scrolling: &mut self.scrolling,
+            edges: &mut self.edges,
             out: false,
             edit: &mut self.edit,
             composition: self.composition.as_ref(),
@@ -681,6 +705,7 @@ impl<V: View> Runtime<V> {
         if std::mem::replace(&mut self.window, window) == window {
             return;
         }
+        self.view.turns(!window.reduced_motion);
         if let Some(update) = self.view.window(window) {
             Self::report_overflow(update.overflow);
             self.dirty |= update.changed;
@@ -722,6 +747,17 @@ impl<V: View> Runtime<V> {
                 self.dragging_slider = None;
             }
             EventKind::Wheel | EventKind::Scroll => self.wheel(event),
+            EventKind::Swipe => {
+                if let Some(InputPayload::Swipe {
+                    direction,
+                    phase,
+                    progress,
+                }) = event.payload
+                    && (phase != GesturePhase::Began || direction == SwipeDirection::Right)
+                {
+                    self.swipe_with(event.pos, phase, progress);
+                }
+            }
             EventKind::AccessAction => self.access_action(event),
             EventKind::WindowFocus if matches!(event.payload, Some(InputPayload::Bool(false))) => {
                 // What has the keyboard has it again when the window does.
@@ -907,6 +943,7 @@ impl<V: View> Runtime<V> {
             self.input_event(event);
             self.dispatch();
         }
+        self.arrive();
         let needs_draw = self.dirty || saw_access || self.moves() || frame.ground()[3] <= 0.0;
         if !needs_draw {
             self.sizes.told = false;
@@ -1142,6 +1179,28 @@ impl<V: View> PlatformHost for Host<V> {
             pos: (x, y),
             delta: (dx, dy),
             payload: Some(InputPayload::Wheel { phase, precise }),
+            ..Default::default()
+        });
+    }
+
+    fn on_swipe(
+        &mut self,
+        surface: SurfaceId,
+        direction: SwipeDirection,
+        phase: GesturePhase,
+        progress: f64,
+        x: f32,
+        y: f32,
+    ) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::Swipe,
+            pos: (x, y),
+            payload: Some(InputPayload::Swipe {
+                direction,
+                phase,
+                progress,
+            }),
             ..Default::default()
         });
     }

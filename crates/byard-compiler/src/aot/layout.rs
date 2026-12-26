@@ -484,6 +484,26 @@ impl<'a> Lower<'a> {
         self.one(value, mover.as_deref(), env)
     }
 
+    /// An [`amount`](Self::amount) that is as if it was not written, `unsaid`, when
+    /// what it reads is nothing.
+    fn amount_or(
+        &mut self,
+        attr: &'a Attr,
+        course: &Course<'a>,
+        env: &Bindings<'a>,
+        unsaid: &str,
+    ) -> Result<String, Failure> {
+        let (value, mover) = self.said(attr, course)?;
+        if mover.is_none() && !is_keyframes_call(value) {
+            let read = self.expressions.compile_in(value, &env.values, None)?;
+            if read.optional && matches!(read.kind, Kind::Int | Kind::Float) {
+                let read = self.expressions.code(read);
+                return Ok(format!("({read}).map_or({unsaid}, |v| v as f32)"));
+            }
+        }
+        self.one(value, mover.as_deref(), env)
+    }
+
     /// A property that an element may leave unsaid.
     fn length(
         &mut self,
@@ -1056,7 +1076,10 @@ impl<'a> Lower<'a> {
             "max_height" => set("max_height", self.length(attr, course, env)?),
             // It is read before the rest.
             "axis" if role == Role::Container("ScrollView") => {}
-            "gap" => set("gap", self.amount(attr, course, env)?),
+            "gap" => {
+                let gap = self.amount_or(attr, course, env, "Props::DEFAULT.gap")?;
+                set("gap", gap);
+            }
             "row_gap" => set("row_gap", self.length(attr, course, env)?),
             "col_gap" if role == Role::Container("Grid") => {
                 set("col_gap", self.length(attr, course, env)?);
@@ -1097,7 +1120,11 @@ impl<'a> Lower<'a> {
                 };
                 set(field, format!("Some({})", self.expressions.code(value)));
             }
-            "grow" => set("grow", self.amount(attr, course, env)?),
+            "grow" if role == Role::Spacer => set("grow", self.amount(attr, course, env)?),
+            "grow" => {
+                let grow = self.amount_or(attr, course, env, "Props::DEFAULT.grow")?;
+                set("grow", grow);
+            }
             "basis" => set("basis", self.length(attr, course, env)?),
             "shrink" => set("shrink", self.length(attr, course, env)?),
             "align" => {
@@ -1128,7 +1155,10 @@ impl<'a> Lower<'a> {
             "smooth" => set("smooth", self.amount(attr, course, env)?),
             "border" => set("border", self.color(attr, course, env)?),
             "border_width" => set("border_width", self.amount(attr, course, env)?),
-            "opacity" => set("opacity", self.amount(attr, course, env)?),
+            "opacity" => {
+                let opacity = self.amount_or(attr, course, env, "Props::DEFAULT.opacity")?;
+                set("opacity", opacity);
+            }
             "color" => set("color", self.color(attr, course, env)?),
             "size" => set("size", self.amount(attr, course, env)?),
             "weight" => set("weight", self.weight(attr, env)?),

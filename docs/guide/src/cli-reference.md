@@ -718,17 +718,20 @@ Native schema 15 accepts the following constructs.
   with its state, stops its timers and mounts fresh on the next visit.
   `max_depth` accepts an integer literal on `NavStack` (default `10`, `0`
   disables) and reflects the current path back when a push is refused.
-  A native view switches screens at once, so the container has to say
-  `transition: none`: left out, a `NavStack` slides and a `NavHost` fades. Layout
-  and paint container properties are supported; any other `transition`,
-  `swipe_back`, `gestures`, `deep_link`, `on open`, `route_change`, `max_depth`
+  `transition` by its name, `swipe_back` and `gestures` written as `true` or
+  `false`, and the layout and paint properties of a container are supported. A
+  `Node::Turning` comes before the container and a `Node::Screen` before each
+  screen that shows, two of them while one gives way to the other. The host keeps
+  the clock and the finger: it says it does with `View::turns(true)`, and what
+  became of the screens with `View::turn(id, Turn::…)`. Without the first, a screen
+  is there at once. `deep_link`, `on open`, `route_change`, `max_depth`
   on `NavHost`, non-literal `max_depth` and any other unsupported property fail
   with an `error[aot]` diagnostic naming what to remove. The native window host
   clears focus and any active IME preedit when a text field leaves the screen.
 
 This backend still lacks overlays, images, recursive and uninstantiated generic types, maps, sets, lists of lists (`chunk`),
 anonymous shapes (`enumerate`, `zip`),
-screen transitions, edge swipe, deep links, `nowUtc()`, direct async I/O and multiple surfaces.
+deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record
 elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
 whole number where the checker does not know the type of the value read

@@ -1,0 +1,60 @@
+//# tap: On
+//# tap: On
+//# tap: On
+//# tap: On
+//# tap: Pick
+//# tap: Back
+
+// What is read past the end of a list is nothing, wherever it goes.
+type Part = { name: Str, price: Float, left: Int }
+
+fn money(v: Float) -> Str => "${v:,.2}"
+
+fn half(v: Float) -> Float => v / 2.0
+
+fn few(n: Int) -> Bool => n < 3
+
+fn worth(p: Part) -> Float => p.price * p.left
+
+fn named(s: Str) -> Str => s == "" ? "unnamed" : s
+
+View Main() {
+    var at = 1
+    var name = "none yet"
+    let names = ["Bolt", "", "Nut"]
+    let prices = [1204.5, 3.0, 12.25]
+    let left = [2, 40, 0]
+    let parts: List<Part> = [
+        { name: "Bolt", price: 2.5, left: 4 },
+        { name: "Nut", price: 1.0, left: 9 },
+        { name: "Pin", price: 0.5, left: 3 },
+    ]
+
+    Column #[gap: 4, p: 8] {
+        Text("{at}: {names[at]} {prices[at]:.1} {left[at]}")
+        Text(money(prices[at]))
+        Text("{half(prices[at])} {few(left[at])} {named(names[at])}")
+        Text("{worth(parts[at])} {parts[at].name}")
+        Text(name)
+        Text("{names.indexOf(name)} {names.contains(name)}")
+        Row #[height: 8] {
+            Box #[grow: prices[at] / 2000.0, basis: 0, bg: 0x58A6FF, opacity: prices[at]]
+            Box #[grow: 1.0 - prices[at] / 2000.0, basis: 0, bg: 0x30363D]
+        }
+        Share(of: prices[at], label: names[at], few: few(left[at]))
+        Row #[gap: 6] {
+            Button("On") => at += 1
+            Button("Back") => at = 0
+            Button("Pick") => name = names[at]
+        }
+    }
+}
+
+View Share(of: Float, label: Str, few: Bool) {
+    Text("{label} is {of * 2.0}, {few ? "few" : "many"}") #[
+        opacity: few ? 0.5 : 1,
+        size: of > 100.0 ? 18 : 12,
+    ]
+    when of > 10.0 { Text("Dear") }
+    when label == "" { Text("It has no name") }
+}

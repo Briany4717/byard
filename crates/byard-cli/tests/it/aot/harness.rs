@@ -14,7 +14,9 @@ use byard_compiler::interp::theme::Theme;
 use byard_compiler::parser::ast::root_view;
 use byard_compiler::resolve::ResolvedProgram;
 use byard_core::frame::RenderFrame;
-use byard_core::platform::{EventKind, InputEvent, InputPayload, KeyModifiers, PointerButton};
+use byard_core::platform::{
+    EventKind, GesturePhase, InputEvent, InputPayload, KeyModifiers, PointerButton, SwipeDirection,
+};
 
 /// A project of one file in a directory of its own, removed when dropped.
 pub(super) struct Project(pub(super) PathBuf);
@@ -283,6 +285,20 @@ impl Session {
             ..self.pointer(EventKind::Wheel, pos, 20)
         };
         self.dispatch([turned]);
+    }
+
+    /// Goes back with two fingers over a point, by as much as `progress`.
+    pub(super) fn swipe(&mut self, pos: (f32, f32), phase: GesturePhase, progress: f64) {
+        let went = InputEvent {
+            payload: Some(InputPayload::Swipe {
+                direction: SwipeDirection::Right,
+                phase,
+                progress,
+            }),
+            button: None,
+            ..self.pointer(EventKind::Swipe, pos, 20)
+        };
+        self.dispatch([went]);
     }
 
     /// Presses a point and does not let go.

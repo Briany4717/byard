@@ -23,6 +23,7 @@
 //! | `//# release: 20 30` | Lets go there. |
 //! | `//# twice: 20 30` | Presses there twice, as fast as a double press is. |
 //! | `//# wheel: 20 30 0 -3` | Turns the wheel there: no lines sideways, and three down. |
+//! | `//# swipe: 20 30 0 0.4 1` | Goes back with two fingers there, that far each time. The first begins and the last lets go. |
 //! | `//# key: Tab` | Presses that key and lets it go. |
 //! | `//# wait: 300` | Lets that many milliseconds pass. |
 //! | `//# window: width=480 dark=1` | Changes the window: `width`, `height`, and with 1 or 0 `focused`, `dark` and `calm` (less motion). |
@@ -59,7 +60,7 @@ use byard_compiler::resolve::{ResolvedProgram, SourceFile, resolve_program_in};
 use super::harness::{Session, WINDOW, rustc};
 use super::picture::{Views, asks, described};
 use crate::guide::NoPackages;
-use byard_core::platform::{EventKind, InputEvent, InputPayload};
+use byard_core::platform::{EventKind, GesturePhase, InputEvent, InputPayload};
 
 /// The time of day every program starts at.
 const CLOCK: &str = "2026-11-05T09:30:00";
@@ -173,6 +174,8 @@ pub(super) enum Step {
     Point(Pointer, (f32, f32)),
     /// The wheel turns by so many lines at that point.
     Wheel([f32; 4]),
+    /// Two fingers go back at that point, as far as each of these.
+    Swipe((f32, f32), Vec<f64>),
     Key(String),
     Wait(u64),
     Window(Vec<(String, f32)>),
@@ -204,6 +207,13 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
             "wheel" => {
                 let all: Vec<f32> = rest.split(' ').map_while(|n| n.parse().ok()).collect();
                 Step::Wheel(all.try_into().unwrap_or_else(|_| wrong()))
+            }
+            "swipe" => {
+                let all: Vec<f64> = rest.split(' ').map_while(|n| n.parse().ok()).collect();
+                let [x, y, _, .., _] = all[..] else { wrong() };
+                #[allow(clippy::cast_possible_truncation)]
+                let at = (x as f32, y as f32);
+                Step::Swipe(at, all[2..].to_vec())
             }
             "key" => Step::Key(rest.to_owned()),
             "tap" => Step::Tap(rest.to_owned()),
@@ -441,9 +451,10 @@ impl<'a> Reference<'a> {
         let field = |this: &Self, n| nth(this, &["TextField"], n);
         match step {
             Step::Tap(label) => {
-                let at = self
-                    .button(label)
-                    .ok_or_else(|| format!("no button is labelled {label:?}"))?;
+                let at = self.button(label).ok_or_else(|| {
+                    let screen: Vec<&str> = self.screen.iter().map(|r| r.line.as_str()).collect();
+                    format!("no button is labelled {label:?} in\n{}", screen.join("\n"))
+                })?;
                 self.act(at, "tap", "", 0.0)
             }
             Step::Toggle(n) => {
@@ -464,6 +475,19 @@ impl<'a> Reference<'a> {
             Step::Wheel([x, y, dx, dy]) => {
                 self.session.wheel((*x, *y), (*dx, *dy));
                 self.show(format!("wheel {x} {y} {dx} {dy}"));
+                Ok(())
+            }
+            Step::Swipe(at, went) => {
+                let last = went.len() - 1;
+                for (i, &progress) in went.iter().enumerate() {
+                    let phase = match i {
+                        0 => GesturePhase::Began,
+                        i if i == last => GesturePhase::Ended,
+                        _ => GesturePhase::Changed,
+                    };
+                    self.session.swipe(*at, phase, progress);
+                    self.show(format!("swipe {at:?} {progress}"));
+                }
                 Ok(())
             }
             Step::Key(key) => {

@@ -18,6 +18,7 @@ use byard_core::text::{TextMeasurer, TypeSpacing};
 use super::area::{Event, Kept, Target, Touch};
 use super::effects::Motions;
 use super::scene::{Item, Kind, Tree};
+use super::screens::{Edge, Turned};
 use super::scroll::{Along, Placed, Reachable, Scroller, Scrolling};
 use super::style::{Flow, Lettering, Style};
 use super::touch::{Group, Item as Used, Use};
@@ -40,6 +41,8 @@ struct Under {
     seen: Option<Rect>,
     /// The innermost of those a person can scroll, among the painter's.
     scroller: Option<usize>,
+    /// The container of screens it is directly inside of.
+    turned: Option<Turned>,
 }
 
 /// Where the hand of a person is.
@@ -78,6 +81,7 @@ pub(super) struct Painter<'a> {
     pub items: &'a mut Vec<Used>,
     pub motions: &'a mut Motions,
     pub scrolling: &'a mut Scrolling,
+    pub edges: &'a mut Vec<Edge>,
     /// Whether what is painted now is out of sight.
     pub out: bool,
     pub edit: &'a mut EditStore,
@@ -183,7 +187,9 @@ impl Painter<'_> {
             group: None,
             seen: None,
             scroller: None,
+            turned: None,
         };
+        self.edges.clear();
         for at in tree.siblings(0, tree.items.len()) {
             self.node(at, &under);
         }
@@ -203,6 +209,18 @@ impl Painter<'_> {
         let item = &tree.items[at];
         let extra = item.extra.map(|extra| &tree.extras[extra]);
         let own = extra.map(|extra| extra.effects.transform(item.rect));
+        // A screen is where it has got to in what holds it.
+        let screen = extra.and_then(|extra| extra.screen).zip(under.turned);
+        let mut under = *under;
+        under.turned = None;
+        if let Some((arrives, turned)) = screen {
+            let [_, _, width, height] = under.parent;
+            let motion = turned.screen(arrives, width, height);
+            under.transform.translate[0] += motion.dx * under.transform.scale[0];
+            under.transform.translate[1] += motion.dy * under.transform.scale[1];
+            under.opacity *= motion.opacity;
+        }
+        let under = &under;
         let mut pressed = under.transform;
         if let Some(own) = own {
             pressed = pressed.compose(&Transform {
@@ -405,7 +423,10 @@ impl Painter<'_> {
         // One that is turned is drawn upright and turned as a picture, so its
         // text, which cannot be, turns with it.
         let turned = is_turned(&spot.transform);
+        // A screen is no element of the program: what is in it fades each by itself.
+        let screen = item.extra.and_then(|extra| tree.extras[extra].screen);
         let grouped = (faded && !item.style.carries || turned)
+            && screen.is_none()
             && item.end > at + 1
             && self.group(spot.opacity, &spot.transform);
         if grouped {
@@ -415,10 +436,13 @@ impl Painter<'_> {
         let scrolls = item
             .extra
             .and_then(|extra| tree.extras[extra].scroll.as_ref());
-        // What scrolls is cut at its corners, as its background is.
-        let cut = match scrolls {
-            Some(_) => Some(item.style.radius),
-            None => item.style.cut,
+        let turned = item.extra.and_then(|extra| tree.extras[extra].turned);
+        // What scrolls is cut at its corners, as its background is, and a screen on
+        // its way at the edge of what holds it.
+        let cut = match (scrolls, turned) {
+            (Some(_), _) => Some(item.style.radius),
+            (_, Some(_)) => Some([0.0; 4]),
+            _ => item.style.cut,
         };
         self.drawings(at, &spot);
         if let (Some(corners), Some(frame)) = (cut, self.frame.as_deref_mut()) {
@@ -463,6 +487,14 @@ impl Painter<'_> {
         if grouped && let Some(frame) = self.frame.as_deref_mut() {
             frame.end_group();
         }
+        if let (Some(Turned { turning, .. }), Some(rect)) = (turned, inside.seen) {
+            self.edges.push(Edge {
+                id: turning.id,
+                how: turning.how,
+                rect,
+                back: turning.back,
+            });
+        }
     }
 
     /// What the canvas at `at` holds.
@@ -496,6 +528,11 @@ impl Painter<'_> {
             .and_then(|extra| tree.extras[extra].scroll.as_ref());
         let mut transform = spot.transform;
         let (mut seen, mut scroller) = (under.seen, under.scroller);
+        let turned = item.extra.and_then(|extra| tree.extras[extra].turned);
+        if turned.is_some() {
+            let view = Self::bounds(spot);
+            seen = Some(seen.map_or(view, |around| view.intersect(around)));
+        }
         if let Some(placed) = scrolls {
             let view = Self::bounds(spot);
             let shown = seen.map_or(view, |around| view.intersect(around));
@@ -514,6 +551,7 @@ impl Painter<'_> {
             pressed: transform,
             seen,
             scroller,
+            turned,
             opacity: spot.opacity,
             parent: spot.rect,
             through: under.through,

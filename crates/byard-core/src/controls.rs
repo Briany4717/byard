@@ -8,6 +8,7 @@ use crate::frame::{BoxInstance, DecoratedBox, RenderFrame, Transform};
 
 mod field;
 pub use field::{Field, PAD, PLACEHOLDER_ALPHA, Preedit, SELECTION_ALPHA, field, indicator};
+pub mod screens;
 pub mod scroll;
 
 /// The least width and height a finger is given to press, in logical pixels

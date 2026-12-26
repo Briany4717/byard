@@ -5,7 +5,7 @@ use super::action::write_target;
 use super::expr::{Kind, RecordFieldInfo, ValType};
 use super::layout::{Role, prop, token};
 use super::{Bindings, Failure, Lower, ScopeKind, ScopeNode};
-use crate::interp::nav::{RoutePattern, RouteSegment, split_path};
+use crate::interp::nav::{NavTransition, RoutePattern, RouteSegment, split_path};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, RouteKind};
 use crate::symbol::Symbol;
 use std::fmt::Write as _;
@@ -31,6 +31,8 @@ pub(super) struct NavContainer {
     pub(super) max_depth: usize,
     /// `(owner_scope, ns_id)` when driven by a writable `var`.
     pub(super) shared: Option<(usize, usize)>,
+    /// Whether a screen is on its way for a time.
+    moves: bool,
     pub(super) cases: Vec<NavCaseMeta>,
 }
 
@@ -120,7 +122,7 @@ impl<'a> Lower<'a> {
         }
 
         let target_val = self.expressions.compile_in(&arg.value, &env.values, None)?;
-        if target_val.optional || target_val.kind != Kind::Str {
+        if target_val.kind != Kind::Str || (is_stack && target_val.optional) {
             return Err((
                 arg.value.span(),
                 if is_stack {
@@ -133,8 +135,14 @@ impl<'a> Lower<'a> {
 
         // Partition attributes: nav-specific options vs layout/paint props.
         let mut max_depth = DEFAULT_MAX_DEPTH;
-        // Left out, the interpreter slides a stack and fades tabs.
-        let mut at_once = false;
+        // A stack that is pushed on has a direction, and changing tabs has none.
+        let mut how = if is_stack {
+            NavTransition::Slide
+        } else {
+            NavTransition::Fade
+        };
+        // From the edge, and with two fingers.
+        let mut back = [false; 2];
         let mut layout_attrs: Vec<&'a Attr> = Vec::new();
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -157,32 +165,30 @@ impl<'a> Lower<'a> {
                 }
                 AttrKind::Prop { .. } => match name {
                     "transition" => {
-                        let expr = prop(attr)?;
-                        if token(expr) != Some("none") {
-                            return Err((
-                                attr.span,
-                                "native views switch screens at once; write `transition: none`",
-                            ));
-                        }
-                        at_once = true;
+                        let named = token(prop(attr)?).and_then(NavTransition::from_token);
+                        how = named.ok_or((
+                            attr.span,
+                            "a native view needs the name of the `transition`: slide, slide_up, fade or none",
+                        ))?;
                     }
-                    "swipe_back" => {
-                        let expr = prop(attr)?;
-                        if !is_literal_false(expr) {
+                    "swipe_back" | "gestures" => {
+                        let Expr::Ident(word, _) = prop(attr)? else {
                             return Err((
                                 attr.span,
-                                "edge swipe is not supported in native views; remove `swipe_back`",
+                                "write `true` or `false` here in native views",
                             ));
-                        }
-                    }
-                    "gestures" => {
-                        let expr = prop(attr)?;
-                        if !is_literal_false(expr) {
-                            return Err((
-                                attr.span,
-                                "trackpad back gestures are not supported in native views; remove `gestures`",
-                            ));
-                        }
+                        };
+                        let allowed = match word.as_str() {
+                            "true" => is_stack,
+                            "false" => false,
+                            _ => {
+                                return Err((
+                                    attr.span,
+                                    "write `true` or `false` here in native views",
+                                ));
+                            }
+                        };
+                        back[usize::from(name == "gestures")] = allowed;
                     }
                     "deep_link" => {
                         let expr = prop(attr)?;
@@ -219,16 +225,6 @@ impl<'a> Lower<'a> {
                 },
             }
         }
-        if !at_once {
-            return Err((
-                el.span,
-                if is_stack {
-                    "a NavStack slides unless it says otherwise, and native views switch screens at once; write `transition: none`"
-                } else {
-                    "a NavHost fades unless it says otherwise, and native views switch screens at once; write `transition: none`"
-                },
-            ));
-        }
         let mut told = super::area::Told::default();
         let mut rest = Vec::with_capacity(layout_attrs.len());
         for attr in layout_attrs {
@@ -256,7 +252,7 @@ impl<'a> Lower<'a> {
             None
         };
         if is_stack
-            && max_depth > 0
+            && (max_depth > 0 || back != [false; 2])
             && let Some((_, ns_id)) = shared
         {
             self.nav_reflect_ids.insert(ns_id);
@@ -268,6 +264,7 @@ impl<'a> Lower<'a> {
             is_stack,
             max_depth: max_depth_usize,
             shared,
+            moves: how != NavTransition::None,
             cases: Vec::new(),
         });
         let parent = self.cur_scope;
@@ -383,9 +380,22 @@ impl<'a> Lower<'a> {
         let parent_prefix = self.scope_child_prefix(parent);
         let call_args = self.sync_call_args(parent);
         let target_code = self.expressions.code_by_id(target_val.code);
+        // What is not a name shows the first.
+        let target = if target_val.optional {
+            let first = el.children.iter().find_map(|child| match child {
+                Member::Route { pattern, .. } => Some(pattern.as_str()),
+                _ => None,
+            });
+            format!(
+                "({target_code}).as_ref().map_or({:?}, |_t| &**_t)",
+                first.unwrap_or_default()
+            )
+        } else {
+            format!("&({target_code})")
+        };
         let _ = writeln!(
             self.scopes[parent].sync_body,
-            "byld_sync_nav_{nav_id}(&mut {parent_prefix}n_{nav_id}, &({target_code}), {call_args});"
+            "byld_sync_nav_{nav_id}(&mut {parent_prefix}n_{nav_id}, {target}, {call_args});"
         );
 
         let visit = &mut self.scopes[parent].visit_body;
@@ -395,16 +405,37 @@ impl<'a> Lower<'a> {
                 "send(Node::Area(&Area {{ {area}..Area::DEFAULT }}));"
             );
         }
+        let nav = format!("{parent_prefix}n_{nav_id}");
+        let id = self.nav_instance(nav_id, parent, false);
+        let passage = match how {
+            NavTransition::None => "None",
+            NavTransition::Slide => "Slide",
+            NavTransition::SlideUp => "SlideUp",
+            NavTransition::Fade => "Fade",
+        };
+        let back = back.map(|on| {
+            if on {
+                format!("{nav}.current > 0")
+            } else {
+                "false".to_owned()
+            }
+        });
+        let visit = &mut self.scopes[parent].visit_body;
+        let _ = writeln!(
+            visit,
+            "send(Node::Turning {{ id: {id}, how: Passage::{passage}, turn: {nav}.turn.map(|_t| ({nav}.turns, _t.back)), back: [{}, {}] }});",
+            back[0], back[1]
+        );
         let tab = if is_stack {
             String::new()
         } else {
             format!(
-                "send(Node::Area(&Area {{ role: Some(\"tab\"), apart: true, selected: true, label: Some(format_args!(\"{{}}\", _ne_{nav_id}.path)), ..Area::DEFAULT }}));\n"
+                "send(Node::Area(&Area {{ role: Some(\"tab\"), apart: true, selected: _at_{nav_id} == {nav}.current, label: Some(format_args!(\"{{}}\", _ne_{nav_id}.path)), ..Area::DEFAULT }}));\n"
             )
         };
         let _ = writeln!(
             visit,
-            "{open}if let Some(_ne_{nav_id}) = {parent_prefix}n_{nav_id}.entries.get({parent_prefix}n_{nav_id}.current) {{\n{tab}send(Node::Open {{ props: &Props {{ grow: 1.0, ..Props::DEFAULT }} }});\nmatch &_ne_{nav_id}.body {{"
+            "{open}for _at_{nav_id} in {nav}.on_screen() {{\nlet Some(_ne_{nav_id}) = {nav}.entries.get(_at_{nav_id}) else {{ continue; }};\n{tab}send(Node::Screen {{ arrives: _at_{nav_id} == {nav}.current }});\nsend(Node::Open {{ props: &Props {{ grow: 1.0, ..Props::DEFAULT }} }});\nmatch &_ne_{nav_id}.body {{"
         );
         for (case_idx, case) in self.navs[nav_id].cases.iter().enumerate() {
             let sid = case.scope_id;
@@ -454,28 +485,19 @@ impl<'a> Lower<'a> {
             self.model.structs.push_str("}\n");
             let _ = writeln!(
                 self.model.structs,
-                "#[allow(dead_code)]\nstruct ByldNavEntry{nav_id} {{\n    path: String,\n    body: ByldNavBody{nav_id},\n}}"
+                "type ByldNav{nav_id} = ByldNav<ByldNavBody{nav_id}>;"
             );
-            let _ = writeln!(
-                self.model.structs,
-                "#[allow(dead_code)]\nstruct ByldNav{nav_id} {{\n    entries: Vec<ByldNavEntry{nav_id}>,"
-            );
-            if self.has_effects {
-                self.model.structs.push_str("    retired: Vec<ByldNavEntry");
-                let _ = writeln!(self.model.structs, "{nav_id}>,");
-            }
-            self.model
-                .structs
-                .push_str("    current: usize,\n    last_path: Option<String>,\n}\n");
-            let _ = writeln!(
-                self.model.structs,
-                "#[allow(dead_code)]\nimpl ByldNav{nav_id} {{\n    fn new() -> Self {{\n        Self {{ entries: Vec::new(),{} current: 0, last_path: None }}\n    }}\n}}",
-                if self.has_effects {
-                    " retired: Vec::new(),"
-                } else {
-                    ""
-                }
-            );
+        }
+    }
+
+    /// The number a container has from one visit to the next, in the code of a visit
+    /// or in that which brings its screens up to date.
+    fn nav_instance(&self, nav_id: usize, scope: usize, sync: bool) -> String {
+        match self.scopes[scope].kind {
+            ScopeKind::Root => format!("{nav_id}"),
+            ScopeKind::Row { .. } => format!("{nav_id} + _tok_{scope} * NAV_COUNT"),
+            _ if sync => format!("{nav_id} + _tok_{scope} * NAV_COUNT"),
+            _ => format!("{nav_id} + _s{scope}.token * NAV_COUNT"),
         }
     }
 
@@ -503,56 +525,56 @@ impl<'a> Lower<'a> {
             };
             format!("({ns_id}usize, {tok})")
         });
-        let drain_target = |out: &mut String, from_expr: &str, has_effects: bool| {
-            if has_effects {
-                let _ = writeln!(
-                    out,
-                    "_nav.retired.extend(_nav.entries.drain({from_expr}..));"
-                );
-            } else {
-                let _ = writeln!(out, "_nav.entries.truncate({from_expr});");
-            }
+        let moves = if self.navs[nav_id].moves {
+            "_rns.moves"
+        } else {
+            "false"
         };
-        let sync_shared = |out: &mut String| {
-            if let Some(key) = &shared_key {
-                let _ = writeln!(
-                    out,
-                    "let _ns = _rns.entry({key}).or_default();\n_ns.paths.clear();\nfor _e in &_nav.entries {{ _ns.paths.push(String::from(_e.path.as_str())); }}\n_ns.current = _nav.current;"
-                );
-            }
-        };
-
-        self.model.sync_fns.push_str("'nav: {\n");
+        let id = self.nav_instance(nav_id, parent_scope, true);
+        let share = shared_key.as_ref().map_or_else(String::new, |key| {
+            format!("_nav.share(_rns.shared.entry({key}).or_default());\n")
+        });
+        let out = &mut self.model.sync_fns;
+        let _ = writeln!(
+            out,
+            "'nav: {{\nif let Some((_, _turn)) = _rns.asked.take_if(|(_id, _)| *_id == {id}) {{\nlet _back = _nav.told(_turn);"
+        );
+        if let Some(key) = shared_key.as_ref().filter(|_| is_stack) {
+            let _ = writeln!(
+                out,
+                "if _back && let Some(_path) = _nav.entries.get(_nav.current).map(|_e| String::from(_e.path.as_str())) {{\n_nav.last_path = Some(String::from(_path.as_str()));\n_rns.shared.entry({key}).or_default().reflected = Some(_path);\n}}"
+            );
+        }
+        out.push_str(&share);
+        // What is asked for is still the path from before that.
+        out.push_str("if _back { break 'nav; }\n}\n");
         self.model
             .sync_fns
             .push_str("if _nav.last_path.as_deref() == Some(_target) { break 'nav; }\n");
         self.model
             .sync_fns
-            .push_str("_nav.last_path = Some(String::from(_target));\n");
+            .push_str("_nav.last_path = Some(String::from(_target));\n_nav.arrive();\n");
         if is_stack && let Some(key) = &shared_key {
             let _ = writeln!(
                 self.model.sync_fns,
-                "let _replacing = std::mem::take(&mut _rns.entry({key}).or_default().replace_next);"
+                "let _replacing = std::mem::take(&mut _rns.shared.entry({key}).or_default().replace_next);"
             );
         } else {
             self.model.sync_fns.push_str("let _replacing = false;\n");
         }
         self.model.sync_fns.push_str(
-            "if !_replacing && _nav.entries.get(_nav.current).is_some_and(|e| e.path == _target) { break 'nav; }\n",
+            "if !_replacing && _nav.entries.get(_nav.current).is_some_and(|e| e.path == _target) {\n",
         );
+        self.model.sync_fns.push_str(&share);
+        self.model.sync_fns.push_str("break 'nav;\n}\n");
         self.model.sync_fns.push_str(
             "if !_replacing && let Some(_to) = _nav.entries.iter().position(|e| e.path == _target) {\n",
         );
-        if is_stack {
-            self.model
-                .sync_fns
-                .push_str("let _pop = _to < _nav.current;\n_nav.current = _to;\nif _pop {\n");
-            drain_target(&mut self.model.sync_fns, "_to + 1", self.has_effects);
-            self.model.sync_fns.push_str("}\n");
-        } else {
-            self.model.sync_fns.push_str("_nav.current = _to;\n");
-        }
-        sync_shared(&mut self.model.sync_fns);
+        let _ = writeln!(
+            self.model.sync_fns,
+            "let _back = {is_stack} && _to < _nav.current;\n_nav.go(_to, _back, {moves});"
+        );
+        self.model.sync_fns.push_str(&share);
         self.model.sync_fns.push_str("break 'nav;\n}\n");
 
         // Pattern match in declaration order (first match wins).
@@ -591,26 +613,16 @@ impl<'a> Lower<'a> {
             if let Some(key) = &shared_key {
                 let _ = writeln!(
                     self.model.sync_fns,
-                    "if let Some(_cur_path) = _nav.entries.get(_nav.current).map(|e| e.path.as_str()) {{\n_nav.last_path = Some(String::from(_cur_path));\n_rns.entry({key}).or_default().reflected = Some(String::from(_cur_path));\n}}"
+                    "if let Some(_cur_path) = _nav.entries.get(_nav.current).map(|e| e.path.as_str()) {{\n_nav.last_path = Some(String::from(_cur_path));\n_rns.shared.entry({key}).or_default().reflected = Some(String::from(_cur_path));\n}}"
                 );
             }
             self.model.sync_fns.push_str("break 'nav;\n}\n");
         }
 
         if is_stack {
-            self.model
-                .sync_fns
-                .push_str("if _replacing {\nlet _from = _nav.current;\n");
-            drain_target(&mut self.model.sync_fns, "_from", self.has_effects);
-            self.model
-                .sync_fns
-                .push_str("_nav.current = _from.saturating_sub(1);\n} else if _nav.entries.len() > _nav.current + 1 {\n");
-            drain_target(
-                &mut self.model.sync_fns,
-                "_nav.current + 1",
-                self.has_effects,
+            self.model.sync_fns.push_str(
+                "if _replacing {\n_nav.drop_from(_nav.current);\n_nav.current = _nav.current.saturating_sub(1);\n} else {\n_nav.drop_from(_nav.current + 1);\n}\n",
             );
-            self.model.sync_fns.push_str("}\n");
         }
 
         if !self.navs[nav_id].cases.is_empty() {
@@ -650,20 +662,20 @@ impl<'a> Lower<'a> {
             self.model.sync_fns.push_str("_ => unreachable!(),\n};\n");
             let _ = writeln!(
                 self.model.sync_fns,
-                "_nav.entries.push(ByldNavEntry{nav_id} {{ path: String::from(_target), body: _body }});\n_nav.current = _nav.entries.len() - 1;"
+                "_nav.entries.push(ByldNavEntry {{ path: String::from(_target), body: _body }});\n_nav.go(_nav.entries.len() - 1, false, {moves});"
             );
-            sync_shared(&mut self.model.sync_fns);
+            self.model.sync_fns.push_str(&share);
         }
         self.model.sync_fns.push_str("}\n");
 
-        // Descend into the currently visible entry so nested `when`/`for`/`Nav` reconcile.
+        // Descend into the screens that show so nested `when`/`for`/`Nav` reconcile.
         let any_descend = self.navs[nav_id].cases.iter().any(|c| {
             let s = &self.scopes[c.scope_id];
             !s.children.is_empty() || !s.navs.is_empty()
         });
         if any_descend {
             self.model.sync_fns.push_str(
-                "if let Some(_ne) = _nav.entries.get_mut(_nav.current) {\nmatch &mut _ne.body {\n",
+                "for _at in _nav.on_screen() {\nlet Some(_ne) = _nav.entries.get_mut(_at) else { continue; };\nmatch &mut _ne.body {\n",
             );
             for case_idx in 0..self.navs[nav_id].cases.len() {
                 let sid = self.navs[nav_id].cases[case_idx].scope_id;
@@ -754,7 +766,7 @@ impl<'a> Lower<'a> {
             }
             self.flow.write(slot.code);
             return Ok(Some(format!(
-                "if let Some(_ns) = _rns.get(&{key}) && _ns.current > 0 && let Some(_prev) = _ns.paths.get(_ns.current - 1) {{ let _new = Str::Owned(String::from(_prev.as_str())); if _new != {place_code} {{ {place_code} = _new; update.changed = true; }} }}\n"
+                "if let Some(_ns) = _rns.shared.get(&{key}) && _ns.current > 0 && let Some(_prev) = _ns.paths.get(_ns.current - 1) {{ let _new = Str::Owned(String::from(_prev.as_str())); if _new != {place_code} {{ {place_code} = _new; update.changed = true; }} }}\n"
             )));
         }
 
@@ -793,7 +805,9 @@ impl<'a> Lower<'a> {
             &path_arg.value,
         )?;
         let code = if action == "replace" {
-            format!("{{ _rns.entry({key}).or_default().replace_next = true; {assign_code} }}\n")
+            format!(
+                "{{ _rns.shared.entry({key}).or_default().replace_next = true; {assign_code} }}\n"
+            )
         } else {
             assign_code
         };
@@ -844,7 +858,7 @@ impl<'a> Lower<'a> {
         let place_code = self.expressions.code(slot);
         let key = format!("({ns_id}usize, {owner_tok})");
         let block = format!(
-            "if let Some(_ns) = _rns.get(&{key}) && _ns.current > 0 && let Some(_prev) = _ns.paths.get(_ns.current - 1) {{ let _new = Str::Owned(String::from(_prev.as_str())); if _new != {place_code} {{ {place_code} = _new; update.changed = true; }} true }} else {{ false }}"
+            "if let Some(_ns) = _rns.shared.get(&{key}) && _ns.current > 0 && let Some(_prev) = _ns.paths.get(_ns.current - 1) {{ let _new = Str::Owned(String::from(_prev.as_str())); if _new != {place_code} {{ {place_code} = _new; update.changed = true; }} true }} else {{ false }}"
         );
         self.flow.write(slot.code);
         if negated {
@@ -853,4 +867,70 @@ impl<'a> Lower<'a> {
             Some(block)
         }
     }
+}
+
+/// What a host is told of screens, and what it tells the view of them.
+pub(super) const TURN: &str = r"/// How a screen gives way to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum Passage {
+    /// It is there at once.
+    None,
+    /// It comes in from the side, and goes out by it.
+    Slide,
+    /// It comes up from below.
+    SlideUp,
+    /// One fades into the other.
+    Fade,
+}
+/// What the host tells a view of the screens of a navigation container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum Turn {
+    /// The screen that was on its way is there, and the other is out of sight.
+    Arrived,
+    /// A person begins to go back.
+    Back,
+    /// They did, and it stays so.
+    Keep,
+    /// They did not go far enough, and what was there comes again.
+    Undo,
+}
+";
+
+/// The methods by which a host says how the screens go.
+pub(super) fn methods(lower: &Lower<'_>, unhandled: &str, out: &mut String) {
+    out.push_str(
+        r"
+    /// Say whether a screen goes over another on its way in, or is there at once, as
+    /// it is until this is called: who says so keeps the clock of a [`Node::Turning`].
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub fn turns(&mut self, moves: bool) {
+",
+    );
+    out.push_str(if lower.has_nav {
+        "self.navs.moves = moves;\n}\n"
+    } else {
+        "let _ = (self, moves);\n}\n"
+    });
+    out.push_str(
+        r"    /// Take what became of the screens of the navigation container by that number.
+    /// `None` when none that shows has it.
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub fn turn(&mut self, id: usize, turn: Turn) -> Option<Update> {
+",
+    );
+    if !lower.has_nav {
+        out.push_str("let _ = (self, id, turn); None\n}\n");
+        return;
+    }
+    let after = if lower.has_effects {
+        "self.settle(&mut update);"
+    } else {
+        "self.sync_rows();"
+    };
+    let _ = writeln!(
+        out,
+        "self.navs.asked = Some((id, turn));\n#[allow(unused_mut)]\nlet mut update = Update {{ changed: turn == Turn::Keep, overflow: None{unhandled} }};\n{after}\nself.navs.asked.take().is_none().then_some(update)\n}}"
+    );
 }

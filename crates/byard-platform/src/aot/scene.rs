@@ -20,6 +20,7 @@ use byard_core::text::TextMeasurer;
 
 use super::area::{Area, Event, Kept};
 use super::effects::{Effects, Motions, Moving, Plays, Start};
+use super::screens::{Turned, Turning, Turns};
 use super::scroll::{Offsets, Placed, Scroll};
 use super::style::{Flow, Style, spacing};
 
@@ -101,6 +102,11 @@ pub(super) struct Extra {
     pub glow: Option<Glow>,
     /// How it scrolls what is in it.
     pub scroll: Option<Placed>,
+    /// How its screens give way to one another.
+    pub turned: Option<Turned>,
+    /// Whether it is the screen that arrives, or that is there, of a navigation
+    /// container, or the one that goes.
+    pub screen: Option<bool>,
 }
 
 /// The elements of one visit, each container before what is in it.
@@ -168,6 +174,7 @@ pub struct Column<'a> {
     tall: f32,
     motions: &'a mut Motions,
     offsets: &'a mut Offsets,
+    turns: &'a mut Turns,
     /// What was said of the element that comes next.
     next: Option<usize>,
     /// What it draws besides its box.
@@ -223,6 +230,20 @@ impl Column<'_> {
             at,
             ..Placed::default()
         });
+    }
+
+    /// Say that the container that comes next is one of screens, of which there are
+    /// two while one gives way to the other.
+    pub fn turning(&mut self, turning: &Turning) {
+        let turned = self.turns.place(turning);
+        self.extra().turned = Some(turned);
+    }
+
+    /// Say that the container that comes next is a screen of the one that is open,
+    /// and whether it is the one that `arrives` or is there. The other is over the
+    /// same place, and does not move what is around it.
+    pub fn screen(&mut self, arrives: bool) {
+        self.extra().screen = Some(arrives);
     }
 
     /// Say what the light of the element that comes next is.
@@ -515,6 +536,7 @@ pub(super) struct Scene {
     pub measurer: Option<TextMeasurer>,
     pub motions: Motions,
     pub offsets: Offsets,
+    pub turns: Turns,
     pub glows: Glows,
     atlas: LayoutAtlas,
     /// The window the atlas was last computed for.
@@ -551,6 +573,7 @@ impl Scene {
             open: &mut self.open,
             motions: &mut self.motions,
             offsets: &mut self.offsets,
+            turns: &mut self.turns,
             cut: Vec::new(),
             tall: size.1,
             next: None,
@@ -674,6 +697,8 @@ impl Build<'_> {
             if style.is_strip() {
                 (base.width, base.grow, base.basis) = (Some(0.0), 1.0, None);
             }
+            let extra = self.tree.items[open].extra.map(|at| &self.tree.extras[at]);
+            base.absolute = extra.is_some_and(|extra| extra.screen == Some(false));
             let node = match style.flow {
                 Flow::Grid => {
                     use byard_core::atlas::{GridTrack, layout::parse_grid_template};

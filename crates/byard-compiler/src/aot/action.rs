@@ -656,6 +656,13 @@ impl<'a> Lower<'a> {
     ) -> Result<String, Failure> {
         let span = expr.span();
         let error = (span, "expected a writable state slot of the same type");
+        if slot_kind.kind == rhs.kind
+            && rhs.optional
+            && !slot_kind.optional
+            && let Place::Slot(slot) = place
+        {
+            self.emptied = self.slots.get(&slot.code).copied();
+        }
         if slot_kind.kind != rhs.kind || slot_kind.optional != rhs.optional {
             return Err(error);
         }

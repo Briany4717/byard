@@ -44,6 +44,8 @@ pub trait Mounted {
     fn touch(&mut self, on: [Option<(bool, usize)>; 3], is: [bool; 2]) -> bool;
     /// Tells it `[width, height]` and `[focused, dark, less motion]`.
     fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> Answer;
+    fn turns(&mut self, moves: bool);
+    fn turn(&mut self, id: usize, turn: &str) -> Answer;
     fn state(&self) -> &[i64];
 }
 
@@ -338,6 +340,12 @@ macro_rules! mounted {
                     }
                 };
                 self.visit(|node| match node {
+                    Node::Turning { id, how, turn, back } => {
+                        let turn = turn.map(|(time, back)| format!("{time} {back}"));
+                        let said = none().say(id).case(how).word(turn.as_deref()).say(back);
+                        screen.sent("turning", &said);
+                    }
+                    Node::Screen { arrives } => screen.sent("screen", &none().say(arrives)),
                     Node::Rows { tall, room, shown } => screen.rows(none().say(tall).say(room), shown),
                     Node::Move { id, laid, curve: how, plays, value } => {
                         let how = played(curve(none().say(id).say(laid), how), plays).word(None);
@@ -575,6 +583,21 @@ macro_rules! mounted {
                 Self::window(self, window).map(|u| (u.changed, u.overflow))
             }
 
+            fn turns(&mut self, moves: bool) {
+                Self::turns(self, moves);
+            }
+
+            fn turn(&mut self, id: usize, turn: &str) -> $crate::host::Answer {
+                use $crate::$module::Turn;
+                let turn = match turn {
+                    "Arrived" => Turn::Arrived,
+                    "Back" => Turn::Back,
+                    "Keep" => Turn::Keep,
+                    _ => Turn::Undo,
+                };
+                Self::turn(self, id, turn).map(|u| (u.changed, u.overflow))
+            }
+
             fn state(&self) -> &[i64] {
                 Self::state(self)
             }
@@ -726,6 +749,14 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
             });
             let mut is = || words.next() == Some("true");
             view.touch(on, [is(), is()]).to_string()
+        }
+        "turns" => {
+            view.turns(words.next() == Some("true"));
+            String::new()
+        }
+        "turn" => {
+            let id = number(words.next())?;
+            answered(view.turn(id, words.next().unwrap_or("")))
         }
         "wake" => view.next_wake().map_or_else(String::new, |ms| ms.to_string()),
         "advance" => answered(view.advance(number(words.next())?)),

@@ -543,7 +543,7 @@ impl<'a> Lower<'a> {
                 self.flow = before;
                 let (_, resume) = self.build_action_code(&body, &local);
                 let nav = if self.has_nav {
-                    "let _rns=&mut self.nav_shared;"
+                    "let _rns=&mut self.navs;"
                 } else {
                     ""
                 };

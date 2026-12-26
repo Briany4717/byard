@@ -19,8 +19,8 @@ use byard_core::light::Light;
 use byard_core::platform::InputEvent;
 use byard_platform::aot::{
     Align, Along, Area, Column, Details, Effects, Event, Flow, Glow, Gradient, GradientKind, Input,
-    Justify, Lettering, Look, MotionCurve, Moving, Plays, Runtime, Scroll, Shadow, StackAlign,
-    Start, Stops, Style, Target, TextAlign, Touch, Update, View, Window,
+    Justify, Lettering, Look, MotionCurve, Moving, NavTransition, Plays, Runtime, Scroll, Shadow,
+    StackAlign, Start, Stops, Style, Target, TextAlign, Touch, Turn, Turning, Update, View, Window,
 };
 
 /// The text a word is the bytes of.
@@ -257,6 +257,25 @@ impl Words<'_> {
     }
 
     /// What the light of the element of the next line is.
+    fn turning(&mut self, column: &mut Column<'_>) {
+        let id = self.read();
+        let how = match self.word() {
+            "None" => NavTransition::None,
+            "Slide" => NavTransition::Slide,
+            "SlideUp" => NavTransition::SlideUp,
+            "Fade" => NavTransition::Fade,
+            other => panic!("{other} is no way to give way"),
+        };
+        let turn = self.maybe().map(|time| (time, self.read()));
+        let back = [self.read(), self.read()];
+        column.turning(&Turning {
+            id,
+            how,
+            turn,
+            back,
+        });
+    }
+
     fn scroll(&mut self, column: &mut Column<'_>) {
         let id = self.read();
         let along = [(); 2].map(|()| match self.word() {
@@ -582,6 +601,8 @@ fn element(line: &str, column: &mut Column<'_>) {
         "effects" => words.effects(column),
         "light" => words.light(column),
         "scroll" => words.scroll(column),
+        "turning" => words.turning(column),
+        "screen" => column.screen(words.read()),
         "path" => words.path(column),
         "shadows" => words.shadows(column),
         "grid" => {
@@ -774,6 +795,14 @@ impl View for Remote {
 
     fn next_wake(&self) -> Option<u64> {
         self.0.lock().unwrap().word("wake").parse().ok()
+    }
+
+    fn turns(&mut self, moves: bool) {
+        let _ = self.0.lock().unwrap().word(&format!("turns {moves}"));
+    }
+
+    fn turn(&mut self, id: usize, turn: Turn) -> Option<Update> {
+        self.act(&format!("turn {id} {turn:?}"))
     }
 
     fn advance(&mut self, now_ms: u64) -> Option<Update> {

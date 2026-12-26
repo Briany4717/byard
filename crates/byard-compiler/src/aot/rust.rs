@@ -694,7 +694,7 @@ pub struct Props {
     pub grow: f32,
     /// Size along the parent's main axis before growing.
     pub basis: Option<f32>,
-    /// Background fill of a container.
+    /// Background fill of a container or button.
     pub bg: Option<[f32; 4]>,
     /// Corner radii of the background.
     pub radius: [f32; 4],

@@ -329,11 +329,22 @@ impl Scene {
             items,
             root,
         };
-        let (natural_width, natural_height) = scene.natural(root);
+        // Column appends parents before children, except for a synthetic root
+        // appended last. Measure that root separately. Each rectangle holds
+        // its natural size until the parent places it, so no scratch tree or
+        // per-container allocation is needed.
+        for id in (0..scene.items.len()).rev() {
+            if id != root {
+                let (w, h) = scene.natural(id);
+                scene.rects[id] = [0.0, 0.0, w, h];
+            }
+        }
         let style = scene.items[root].style;
         let width = style.width.unwrap_or(size.0).max(0.0);
-        let height = style.height.unwrap_or(natural_height.max(size.1)).max(0.0);
-        let _ = natural_width;
+        let height = style
+            .height
+            .unwrap_or_else(|| scene.natural(root).1.max(size.1))
+            .max(0.0);
         scene.place(root, [0.0, 0.0, width, height]);
         scene
     }
@@ -378,7 +389,9 @@ impl Scene {
                 let gap = style.gap.unwrap_or(0.0).max(0.0);
                 let (mut main, mut cross) = (0.0_f32, 0.0_f32);
                 for (n, &child) in item.children.iter().enumerate() {
-                    let (w, h) = self.outer(child);
+                    let [_, _, nat_w, nat_h] = self.rects[child];
+                    let margin = self.items[child].style.margin.map(|v| v.max(0.0));
+                    let (w, h) = (nat_w + margin[1] + margin[3], nat_h + margin[0] + margin[2]);
                     let (m, c) = if style.row { (w, h) } else { (h, w) };
                     main += m + if n > 0 { gap } else { 0.0 };
                     cross = cross.max(c);
@@ -396,11 +409,21 @@ impl Scene {
         }
     }
 
-    /// Natural size plus margin, along `(width, height)`.
-    fn outer(&self, id: usize) -> (f32, f32) {
-        let (w, h) = self.natural(id);
-        let m = self.items[id].style.margin.map(|v| v.max(0.0));
-        (w + m[1] + m[3], h + m[0] + m[2])
+    fn child_main(item: &Item, (nat_w, nat_h): (f32, f32), row: bool) -> (f32, f32, [f32; 4]) {
+        let natural = if row { nat_w } else { nat_h };
+        let base = if item.kind == Kind::Spacer {
+            item.style.basis.unwrap_or(0.0)
+        } else {
+            item.style.basis.unwrap_or(natural)
+        }
+        .max(0.0);
+        let margin = item.style.margin.map(|v| v.max(0.0));
+        let margin_main = if row {
+            margin[1] + margin[3]
+        } else {
+            margin[0] + margin[2]
+        };
+        (base, margin_main, margin)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -424,23 +447,17 @@ impl Scene {
         } else {
             (inner[3], inner[2])
         };
-        let mut bases = Vec::with_capacity(children.len());
         let mut total = 0.0_f32;
         let mut weights = 0.0_f32;
         for (n, &child) in children.iter().enumerate() {
-            let c = &self.items[child];
-            let (w, h) = self.natural(child);
-            let natural = if style.row { w } else { h };
-            let base = match c.kind {
-                Kind::Spacer => c.style.basis.unwrap_or(0.0),
-                _ => c.style.basis.unwrap_or(natural),
-            }
-            .max(0.0);
-            let m = c.style.margin.map(|v| v.max(0.0));
-            let margin_main = if style.row { m[1] + m[3] } else { m[0] + m[2] };
-            bases.push((base, margin_main));
+            let item = &self.items[child];
+            let (base, margin_main, _) = Self::child_main(
+                item,
+                (self.rects[child][2], self.rects[child][3]),
+                style.row,
+            );
             total += base + margin_main + if n > 0 { gap } else { 0.0 };
-            weights += c.style.grow.max(0.0);
+            weights += item.style.grow.max(0.0);
         }
         let free = (inner_main - total).max(0.0);
         let (lead, between) = if weights > 0.0 {
@@ -459,23 +476,23 @@ impl Scene {
             }
         };
         let mut cursor = (if style.row { inner[0] } else { inner[1] }) + lead;
-        for (n, &child) in children.iter().enumerate() {
-            let (base, margin_main) = bases[n];
-            let c = self.items[child].style;
-            let (nat_w, nat_h) = self.natural(child);
-            let m = c.margin.map(|v| v.max(0.0));
-            let main = base
-                + if weights > 0.0 {
-                    free * c.grow.max(0.0) / weights
-                } else {
-                    0.0
-                };
+        for &child in &children {
+            let item = &self.items[child];
+            let c = item.style;
+            let [_, _, nat_w, nat_h] = self.rects[child];
+            let (base, margin_main, m) = Self::child_main(item, (nat_w, nat_h), style.row);
+            let extra = if weights > 0.0 {
+                free * c.grow.max(0.0) / weights
+            } else {
+                0.0
+            };
+            let main = base + extra;
             let (nat_cross, explicit, margin_lead, margin_cross) = if style.row {
                 (nat_h, c.height, m[0], m[0] + m[2])
             } else {
                 (nat_w, c.width, m[3], m[1] + m[3])
             };
-            let is_spacer = self.items[child].kind == Kind::Spacer;
+            let is_spacer = item.kind == Kind::Spacer;
             let cross = if is_spacer || (explicit.is_none() && style.align == Align::Stretch) {
                 (inner_cross - margin_cross).max(0.0)
             } else {
@@ -496,16 +513,51 @@ impl Scene {
                 [cross_pos, main_pos, cross, main]
             };
             self.place(child, child_rect);
-            cursor += base
-                + margin_main
-                + gap
-                + between
-                + if weights > 0.0 {
-                    free * c.grow.max(0.0) / weights
-                } else {
-                    0.0
-                };
+            cursor += base + margin_main + gap + between + extra;
         }
         self.items[id].children = children;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_synthetic_root_measures_nested_rows_before_placing_them() {
+        let scene = Scene::build((200.0, 0.0), |column| {
+            column.open(&Style {
+                row: true,
+                gap: Some(4.0),
+                ..Style::default()
+            });
+            column.open(&Style {
+                padding: Some([2.0; 4]),
+                margin: [1.0; 4],
+                ..Style::default()
+            });
+            column.toggle(
+                false,
+                true,
+                0,
+                &Style {
+                    width: Some(60.0),
+                    height: Some(20.0),
+                    ..Style::default()
+                },
+            );
+            column.close();
+            column.spacer(&Style {
+                grow: 1.0,
+                ..Style::default()
+            });
+            column.close();
+            column.spacer(&Style::default());
+        });
+        let pad = PAGE_PADDING;
+        assert_eq!(scene.rects[0], [pad, pad, 200.0 - 2.0 * pad, 26.0]);
+        assert_eq!(scene.rects[2], [pad + 3.0, pad + 3.0, 60.0, 20.0]);
+        assert_eq!(scene.rects[3], [pad + 70.0, pad, 130.0 - 2.0 * pad, 26.0]);
+        assert_eq!(scene.rects[scene.root][3], 2.0 * pad + 26.0 + PAGE_GAP);
     }
 }

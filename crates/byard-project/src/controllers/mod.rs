@@ -5,6 +5,7 @@
 //! A file is written in one way only, so writing it twice changes no byte, and
 //! a method that changes changes its own lines and the digest.
 
+pub mod handshake;
 mod json;
 
 use std::fmt::Write as _;
@@ -354,6 +355,10 @@ fn parse(text: &str) -> Result<Interface, Wrong> {
             return wrong(line_start + offset, message);
         }
     };
+    parse_descriptor(node)
+}
+
+fn parse_descriptor(node: Node<'_>) -> Result<Interface, Wrong> {
     let mut file = Object::new(node, "the file of a controller")?;
     // Before anything else is looked at: another major may have changed it all.
     let is_newer = is_newer(file.need("format")?)?;

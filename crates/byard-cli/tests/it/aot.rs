@@ -800,8 +800,8 @@ const RECORD_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "View Main() { var p = { x: 1, y: 2 }\nColumn { Text(\"{p.x}\") } }",
-        "no matching type declaration",
+        "View Main() { var p = { x: 1, y: none }\nColumn { Text(\"{p.x}\") } }",
+        "needs a `type`",
     ),
     (
         "2027",

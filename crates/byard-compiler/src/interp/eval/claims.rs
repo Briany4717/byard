@@ -9,9 +9,6 @@ use crate::interp::events::EventKind;
 
 use super::Interpreter;
 
-/// Logical pixels a `ScrollView` scrolls per wheel line (RFC-0005).
-pub(super) const WHEEL_LINE_PX: f32 = 40.0;
-
 impl Interpreter {
     /// Whether the last key pressed was used: the focused element edits with
     /// it or handles it, it moved focus, closed something, or ran a shortcut.
@@ -53,7 +50,11 @@ impl Interpreter {
         let holds = |r: &crate::interp::intrinsics::Rect| {
             at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h
         };
-        let step = if precise { 1.0 } else { WHEEL_LINE_PX };
+        let step = if precise {
+            1.0
+        } else {
+            byard_core::controls::scroll::WHEEL_LINE_PX
+        };
         self.scroll_targets
             .iter()
             .any(|t| holds(&t.rect) && self.can_nudge(t, delta.0 * step, delta.1 * step))

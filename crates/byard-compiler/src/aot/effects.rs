@@ -195,6 +195,8 @@ pub(super) enum Parts {
 /// What moves a value: the number its motion goes by, and how.
 pub(super) struct Mover<'a> {
     id: String,
+    /// Whether what it moves changes where things are.
+    laid: bool,
     curve: String,
     spec: MotionSpec<'a>,
 }
@@ -202,21 +204,23 @@ pub(super) struct Mover<'a> {
 impl Mover<'_> {
     /// `value`, made of numbers, on its way.
     fn numbers(&self, parts: Parts, value: &str, plays: &str) -> String {
-        let Self { id, curve, .. } = self;
+        let Self {
+            id, laid, curve, ..
+        } = self;
         let ty = match parts {
             Parts::One => "[f32; 1]",
             Parts::Pair => "[f32; 2]",
             Parts::Quad => "[f32; 4]",
         };
         format!(
-            "{{ let mut v: {ty} = {value}; send(Node::Move {{ id: {id}, curve: {curve}, plays: {plays}, value: Moving::Numbers(&mut v) }}); v }}"
+            "{{ let mut v: {ty} = {value}; send(Node::Move {{ id: {id}, laid: {laid}, curve: {curve}, plays: {plays}, value: Moving::Numbers(&mut v) }}); v }}"
         )
     }
 
     fn color(&self, value: &str, plays: &str) -> String {
         let Self { id, curve, .. } = self;
         format!(
-            "{{ let mut v: i64 = {value}; send(Node::Move {{ id: {id}, curve: {curve}, plays: {plays}, value: Moving::Color(&mut v) }}); v }}"
+            "{{ let mut v: i64 = {value}; send(Node::Move {{ id: {id}, laid: false, curve: {curve}, plays: {plays}, value: Moving::Color(&mut v) }}); v }}"
         )
     }
 
@@ -361,7 +365,13 @@ impl<'a> Lower<'a> {
             ),
         };
         let id = id.map_or_else(|| self.motion_id(), str::to_owned);
-        Ok(Mover { id, curve, spec })
+        let laid = self.laid;
+        Ok(Mover {
+            id,
+            laid,
+            curve,
+            spec,
+        })
     }
 
     /// `value`, made of `parts` numbers, on its way if it is on one.
@@ -426,14 +436,14 @@ impl<'a> Lower<'a> {
             env,
         )?;
         let id = self.motion_id();
-        let over = track.duration_ms;
+        let (over, laid) = (track.duration_ms, self.laid);
         let (ty, how) = match parts {
             None => ("0i64", "Color"),
             Some(Parts::Pair) => ("[0.0f32; 2]", "Numbers"),
             Some(_) => ("[0.0f32; 1]", "Numbers"),
         };
         let made = format!(
-            "{{ let mut v = {ty}; send(Node::Steps {{ id: {id}, over_ms: {over}, plays: &{plays}, steps: &[{steps}], value: Moving::{how}(&mut v) }}); v }}"
+            "{{ let mut v = {ty}; send(Node::Steps {{ id: {id}, laid: {laid}, over_ms: {over}, plays: &{plays}, steps: &[{steps}], value: Moving::{how}(&mut v) }}); v }}"
         );
         if steps.contains("send(") || plays.contains("send(") {
             return Err((expr.span(), "a step of an animation does not move itself"));

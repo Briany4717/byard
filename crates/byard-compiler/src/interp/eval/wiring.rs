@@ -1395,7 +1395,7 @@ impl Interpreter {
             };
             let step = match ev.kind {
                 CoreKind::Wheel if precise => 1.0,
-                CoreKind::Wheel => super::claims::WHEEL_LINE_PX,
+                CoreKind::Wheel => byard_core::controls::scroll::WHEEL_LINE_PX,
                 CoreKind::Scroll => 1.0,
                 _ => continue,
             };

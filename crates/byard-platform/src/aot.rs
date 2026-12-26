@@ -25,6 +25,7 @@ pub use controllers::{Delivery, Order, Reply};
 mod look;
 mod paint;
 mod scene;
+mod scroll;
 mod style;
 mod touch;
 pub use area::{Area, Details, Event, Target, Touch};
@@ -37,6 +38,8 @@ pub use look::Look;
 use paint::{Painter, Reach};
 pub use scene::Column;
 use scene::Scene;
+use scroll::Scrolling;
+pub use scroll::{Along, Scroll};
 pub use style::{Align, Flow, GridItemPlacement, Justify, Lettering, StackAlign, Style, TextAlign};
 use touch::{Item, LastTap, Press, Use};
 
@@ -220,6 +223,7 @@ pub struct Runtime<V> {
     walk: Walk,
     /// The radio buttons it is told of, to be put in their groups.
     radios: Vec<(usize, usize)>,
+    scrolling: Scrolling,
     edit: EditStore,
     clipboard: Box<dyn Clipboard>,
     composition: Option<Composition>,
@@ -273,6 +277,7 @@ impl<V: View> Runtime<V> {
             sizes: Sizes::default(),
             walk: Walk::default(),
             radios: Vec::new(),
+            scrolling: Scrolling::default(),
             edit: EditStore::default(),
             clipboard: Box::new(MemoryClipboard::new()),
             composition: None,
@@ -396,6 +401,7 @@ impl<V: View> Runtime<V> {
                 frame.set_fonts(std::sync::Arc::clone(&self.scene.tree.fonts));
             }
             frame.set_ground([r, g, b].map(byard_core::color::linear_to_srgb));
+            self.scrolling.read = frame.access_wanted();
         }
         Painter {
             tree: &self.scene.tree,
@@ -406,6 +412,9 @@ impl<V: View> Runtime<V> {
             look,
             frame,
             items: &mut self.items,
+            motions: &mut self.scene.motions,
+            scrolling: &mut self.scrolling,
+            out: false,
             edit: &mut self.edit,
             composition: self.composition.as_ref(),
             focus: self.focus,
@@ -587,6 +596,10 @@ impl<V: View> Runtime<V> {
             return;
         };
         let id = Some(AccessId(*element));
+        if matches!(action, AccessAction::ScrollIntoView) {
+            self.show_told(AccessId(*element));
+            return;
+        }
         let named = |item: &Item| item.target.access_id() == id;
         let Some(index) = self.items.iter().position(named) else {
             return;
@@ -704,9 +717,11 @@ impl<V: View> Runtime<V> {
                 self.dirty = true;
                 self.refresh_rows();
                 self.press = None;
+                self.scrolling.drag = None;
                 self.dragging_field = None;
                 self.dragging_slider = None;
             }
+            EventKind::Wheel | EventKind::Scroll => self.wheel(event),
             EventKind::AccessAction => self.access_action(event),
             EventKind::WindowFocus if matches!(event.payload, Some(InputPayload::Bool(false))) => {
                 // What has the keyboard has it again when the window does.
@@ -718,6 +733,7 @@ impl<V: View> Runtime<V> {
                     self.dirty = true;
                 }
                 self.press = None;
+                self.scrolling.drag = None;
                 self.dragging_field = None;
                 self.dragging_slider = None;
             }
@@ -873,7 +889,18 @@ impl<V: View> Runtime<V> {
 
     fn evaluate_tick_inner(&mut self, frame: &mut RenderFrame, events: &[InputEvent]) {
         let mut saw_access = false;
+        // A wheel that says how far in pixels comes as a scroll too, for what
+        // still listens to that.
+        let precise = events.iter().any(|event| {
+            matches!(
+                event.payload,
+                Some(InputPayload::Wheel { precise: true, .. })
+            )
+        });
         for event in events {
+            if precise && event.kind == EventKind::Scroll {
+                continue;
+            }
             if matches!(event.kind, EventKind::AccessAction) {
                 saw_access = true;
             }
@@ -1950,6 +1977,132 @@ mod tests {
                 .composition
                 .as_ref()
                 .is_none_or(|c| c.text.is_empty())
+        );
+    }
+
+    /// A list of twenty rows in a window that has room for three, each with a
+    /// box that comes and goes for ever: in how it is drawn, or in how tall it is.
+    struct Loops {
+        laid: bool,
+        /// The only row that has one.
+        at: usize,
+        windowed: bool,
+        asked: std::cell::RefCell<std::ops::Range<usize>>,
+    }
+
+    impl View for Loops {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.scroll(&Scroll {
+                id: 1,
+                along: [Along::Still, Along::Own],
+            });
+            column.open(&Style {
+                width: Some(100.0),
+                height: Some(60.0),
+                scrolls: [false, true],
+                ..Style::default()
+            });
+            column.open(&Style::default());
+            let mut shown = 0..20;
+            if self.windowed {
+                column.rows(Some(20.0), Some(60.0), &mut shown);
+            }
+            for row in shown.start..shown.end {
+                let mut seen = [1.0];
+                if row == self.at {
+                    let plays = Plays {
+                        times: None,
+                        back: true,
+                        wait: 0.0,
+                        waits_again: false,
+                        again: None,
+                        from: Start::Numbers(&[0.0]),
+                        whole: true,
+                    };
+                    let curve = MotionCurve {
+                        kind: MotionCurve::LINEAR,
+                        params: [1000.0, 0.0, 0.0],
+                    };
+                    let value = Moving::Numbers(&mut seen);
+                    column.go(7, self.laid, curve, Some(&plays), value);
+                }
+                column.open(&Style {
+                    height: Some(20.0),
+                    opacity: seen[0],
+                    bg: Some([0.1, 0.2, 0.3, 1.0]),
+                    ..Style::default()
+                });
+                column.close();
+            }
+            column.close();
+            column.close();
+            self.asked.replace(shown);
+        }
+
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+    }
+
+    fn loops(laid: bool, at: usize, windowed: bool) -> Runtime<Loops> {
+        let asked = std::cell::RefCell::new(0..0);
+        let mut runtime = Runtime::new(
+            Loops {
+                laid,
+                at,
+                windowed,
+                asked,
+            },
+            (200.0, 100.0),
+        );
+        runtime.set_now_ms(0);
+        for _ in 0..2 {
+            runtime.evaluate_tick(&mut RenderFrame::new(), &[], &[]);
+        }
+        runtime
+    }
+
+    fn wheel(lines: f32) -> InputEvent {
+        InputEvent {
+            kind: EventKind::Wheel,
+            pos: (50.0, 30.0),
+            delta: (0.0, lines),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn what_moves_out_of_sight_asks_for_no_frames() {
+        assert!(loops(false, 1, false).wants_another_frame());
+        let mut away = loops(false, 15, false);
+        assert!(!away.wants_another_frame());
+        // It goes on from where it would be once it is scrolled to.
+        away.evaluate_tick(&mut RenderFrame::new(), &[wheel(-6.5)], &[]);
+        away.evaluate_tick(&mut RenderFrame::new(), &[], &[]);
+        assert!(away.wants_another_frame());
+        // One that moves what is around it is never out of sight.
+        assert!(loops(true, 15, false).wants_another_frame());
+    }
+
+    #[test]
+    fn a_long_list_visits_only_the_rows_in_view() {
+        let mut runtime = loops(false, 99, true);
+        assert_eq!(*runtime.view.asked.borrow(), 0..8);
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick(&mut frame, &[wheel(-5.0)], &[]);
+        // Two hundred pixels down: rows 10 to 13, and two on either side.
+        assert_eq!(*runtime.view.asked.borrow(), 8..16);
+        assert_eq!(frame.instances().len(), 3, "and draws the ones it shows");
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick(&mut frame, &[wheel(-90.0)], &[]);
+        let last = frame.instances().last().map(|row| {
+            let bottom = row.rect[1] + row.rect[3] + row.transform.translate[1];
+            bottom.round().to_bits()
+        });
+        assert_eq!(
+            last,
+            Some(60.0_f32.to_bits()),
+            "it ends where the last one does"
         );
     }
 }

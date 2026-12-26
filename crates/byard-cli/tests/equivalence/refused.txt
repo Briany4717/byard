@@ -78,12 +78,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
     docs/guide/src/rust-native-views.md#commands
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `ScrollView`
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/surfaces
-    docs/guide/src/layout.md#scrollview
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `VectorIcon`
     crates/byard-cli/examples/dev_loop
 
@@ -362,6 +356,9 @@ unsupported native method
     docs/guide/src/expressions.md#text-methods
     docs/guide/src/language-reference.md#text-3 (2026)
 
+unsupported native property: `backdrop_tint`
+    crates/byard-cli/examples/surfaces
+
 unsupported native property: `blur`
     docs/guide/src/styling.md#frosted-glass-and-ripple
 
@@ -387,6 +384,9 @@ unsupported native property: `morph`
 
 unsupported native property: `ripple`
     docs/guide/src/styling.md#frosted-glass-and-ripple-2
+
+unsupported native property: `snap`
+    crates/byard-cli/examples/scrolling
 
 unsupported native type: `Map`
     docs/guide/src/expressions.md#maps-and-sets

@@ -191,6 +191,18 @@ struct Ramp {
     journey: Journey<Gradient>,
 }
 
+/// What is on its way in a visit.
+#[derive(Default)]
+struct Stirs {
+    /// Whether anything is that counts.
+    active: bool,
+    /// Whether anything of the element that comes next is that only changes how
+    /// it is drawn.
+    drawn: bool,
+    /// Whether the one that is asked for now changes where things are.
+    laid: bool,
+}
+
 /// What moves in a view, by the number the generated view gives each. One that
 /// a visit does not ask for goes with its element.
 #[derive(Default)]
@@ -205,8 +217,7 @@ pub(super) struct Motions {
     /// only where it was before something was measured: all of it, or what no
     /// frame before this one had.
     settles: Option<bool>,
-    /// Whether any is on its way.
-    active: bool,
+    stirs: Stirs,
     numbers: FxHashMap<(usize, u8), Seen<Motion>>,
     colors: FxHashMap<usize, Seen<ColorMotion>>,
     ramps: FxHashMap<usize, Seen<Ramp>>,
@@ -220,7 +231,32 @@ impl Motions {
         self.now_ms = u32::try_from(now_ms).unwrap_or(u32::MAX);
         self.calm = calm;
         self.visit += 1;
-        self.active = false;
+        self.stirs = Stirs::default();
+    }
+
+    /// Says whether the ones asked for from now on change where things are.
+    pub const fn laid(&mut self, laid: bool) {
+        self.stirs.laid = laid;
+    }
+
+    /// Says that one is on its way.
+    const fn note(&mut self, moves: bool) {
+        if self.stirs.laid {
+            self.stirs.active |= moves;
+        } else {
+            self.stirs.drawn |= moves;
+        }
+    }
+
+    /// Whether anything only drawn was on its way since the last time this was
+    /// asked. It counts for nothing until it is [`seen`](Self::seen).
+    pub const fn take_drawn(&mut self) -> bool {
+        std::mem::replace(&mut self.stirs.drawn, false)
+    }
+
+    /// Says that what is on its way is in sight.
+    pub const fn seen(&mut self) {
+        self.stirs.active = true;
     }
 
     /// Says that what the visits from now on change was only waiting to be
@@ -246,7 +282,7 @@ impl Motions {
     }
 
     pub const fn active(&self) -> bool {
-        self.active
+        self.stirs.active
     }
 
     /// [`go`](Self::go), for one that does as `plays` says.
@@ -345,7 +381,7 @@ impl Motions {
                 None => keyframe_cursor(&[], &[], 0.0),
                 Some(since) => {
                     let phase = loop_phase(over_ms, since, repeat, plays.back);
-                    self.active |= !phase.finished;
+                    self.note(!phase.finished);
                     #[allow(clippy::cast_precision_loss)]
                     let progress = phase.t_secs / (over_ms as f32 / 1000.0);
                     let count = steps.len();
@@ -395,7 +431,7 @@ impl Motions {
         let cancellable = !plays.waits_again && plays.again.is_none();
         let (since, waits) = time.elapsed(tick, ends, cancellable);
         let wait = if waits { delay_ms(plays.wait) } else { 0 };
-        self.active |= since < wait;
+        self.note(since < wait);
         since.checked_sub(wait)
     }
 
@@ -404,7 +440,7 @@ impl Motions {
     fn phase(&mut self, of: (usize, u8), motions: &[Motion], plays: &Plays<'_>) -> Option<f32> {
         let since = self.since(of, Timeline::ends(motions), plays)?;
         let phase = play(motions, since, plays.repeat(), plays.back);
-        self.active |= !phase.finished;
+        self.note(!phase.finished);
         Some(phase.t_secs)
     }
 
@@ -427,7 +463,8 @@ impl Motions {
                         *motion = Motion::at(*value, curve, now);
                     }
                     *value = motion.head_for(*value, curve, now);
-                    self.active |= !motion.has_arrived(now);
+                    let moves = !motion.has_arrived(now);
+                    self.note(moves);
                 }
             }
             // A colour that fades does not travel, so one who asked for less
@@ -436,7 +473,8 @@ impl Motions {
                 let new = || Seen::new(ColorMotion::at(*color, curve, now));
                 let motion = self.colors.entry(id).or_insert_with(new).at(visit);
                 *color = motion.head_for(*color, curve, now);
-                self.active |= !motion.has_arrived(now);
+                let moves = !motion.has_arrived(now);
+                self.note(moves);
             }
             Moving::Gradient(ramp, stops) => {
                 // Where it runs from has a motion of its own.
@@ -453,7 +491,7 @@ impl Motions {
                 }
                 had.journey.head_for(goal, curve, now);
                 if let Some(here) = had.journey.on_the_way(now) {
-                    self.active = true;
+                    self.note(true);
                     *ramp = if self.calm {
                         Gradient {
                             stops: here.stops,
@@ -483,7 +521,7 @@ impl Motions {
             journey.head_for(goal.to_vec(), curve, now);
         }
         let here = journey.on_the_way(now);
-        self.active |= here.is_some();
+        self.note(here.is_some());
         here
     }
 }

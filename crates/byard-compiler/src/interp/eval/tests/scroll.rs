@@ -2090,3 +2090,54 @@ fn a_press_in_a_field_that_is_scrolled_puts_the_caret_under_it() {
     );
     assert_eq!(text, Value::Str("a\nbX\nc".into()));
 }
+
+/// A `ScrollView` inside another shows what both show, and only there does a
+/// press on what is in it count.
+#[test]
+fn a_nested_scrollview_is_not_pressed_outside_the_one_around_it() {
+    use byard_core::platform::EventKind as K;
+    let src = "View V() { var n = 0
+            ScrollView #[width: 100, height: 50] {
+                Column {
+                    ScrollView #[width: 100, height: 200] {
+                        Box #[bg: 0xFF0000, width: 100, height: 400, tap => n += 1] {}
+                    }
+                }
+            }
+        }";
+    let (mut interp, tree) = lower_named(src, "V");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let n = interp.var_signal(&Symbol::intern("n")).unwrap();
+    for (y, taps) in [(40.0, 1), (80.0, 1)] {
+        interp.dispatch_events(&[pointer(K::PointerDown, 50.0, y, 100)]);
+        interp.dispatch_events(&[pointer(K::PointerUp, 50.0, y, 120)]);
+        assert_eq!(interp.peek(n), Value::Int(taps), "after a press at {y}");
+    }
+}
+
+/// What the author writes in `align` wins over what scrolling sideways needs,
+/// written before the `axis` or after it.
+#[test]
+fn an_align_is_kept_on_either_side_of_the_axis() {
+    let left = |attrs: &str| {
+        let src = format!(
+            "View V() {{ ScrollView #[width: 200, height: 100, {attrs}] {{ \
+                 Box #[bg: 0xFF0000, width: 40, height: 40] {{}} }} }}"
+        );
+        let (mut interp, tree) = lower_named(&src, "V");
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        let [red] = frame.instances() else {
+            panic!("one box");
+        };
+        red.rect[0].round() as i32
+    };
+    assert_eq!(left("axis: horizontal"), 0);
+    assert_eq!(left("axis: horizontal, align: center"), 80);
+    assert_eq!(left("align: center, axis: horizontal"), 80);
+}

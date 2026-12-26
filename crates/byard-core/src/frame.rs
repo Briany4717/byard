@@ -156,6 +156,19 @@ impl Rect {
             height: max_y - min_y,
         }
     }
+
+    /// What of `self` is in `other` too, which is nothing wide or tall where
+    /// they do not meet.
+    #[must_use]
+    pub fn intersect(&self, other: Rect) -> Rect {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        Rect {
+            x,
+            y,
+            width: ((self.x + self.width).min(other.x + other.width) - x).max(0.0),
+            height: ((self.y + self.height).min(other.y + other.height) - y).max(0.0),
+        }
+    }
 }
 
 /// One region of a frame that takes part in deciding whether a press starts a

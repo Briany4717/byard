@@ -8,7 +8,7 @@ use super::effects::{self, Course, Parts};
 use super::expr::Kind;
 use super::{Bindings, Failure, Lower};
 use crate::interp::anim::is_keyframes_call;
-use crate::interp::intrinsics::draws_itself;
+use crate::interp::intrinsics::{draws_itself, is_measured};
 use crate::interp::theme::{ShapeToken, resolve_typo};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StateBlock, StrPart};
 use crate::symbol::Symbol;
@@ -43,7 +43,7 @@ fn roots<'a>(members: &'a [Member], out: &mut Vec<&'a ElementNode>) {
 }
 
 impl<'a> Lower<'a> {
-    fn given_layout(&self, el: &ElementNode) -> Vec<Given<'a>> {
+    pub(super) fn given_layout(&self, el: &ElementNode) -> Vec<Given<'a>> {
         self.layouts
             .iter()
             .rev()
@@ -767,6 +767,14 @@ impl<'a> Lower<'a> {
                 if el.name.as_str() == "Clip" {
                     put(&mut fields, "align", "Align::Start".to_owned());
                 }
+                if shape == "ScrollView" {
+                    let axes = super::scroll::axes(attrs)?;
+                    put(&mut fields, "scrolls", format!("{axes:?}"));
+                    // What is scrolled to sideways is as wide as it is.
+                    if axes[0] {
+                        put(&mut fields, "align", "Align::Start".to_owned());
+                    }
+                }
                 let draws = |attr: &Attr| draws_itself(attr.name.as_str());
                 if only_carries(el) && !attrs.iter().any(|attr| draws(attr)) {
                     let mut carries = "true".to_owned();
@@ -901,6 +909,8 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
         (fields, drawing): (&mut Vec<(&'static str, String)>, &mut Drawing),
     ) -> Result<(), Failure> {
+        let written = base.or_else(|| over.first().map(|&(_, attr)| attr));
+        self.laid = written.is_some_and(|attr| is_measured(attr.name.as_str()));
         let course = self.course(base, over)?;
         let mut step: Option<(bool, String)> = None;
         let all = base.map(|attr| (None, attr)).into_iter();
@@ -970,6 +980,7 @@ impl<'a> Lower<'a> {
         if let Some((margin, step)) = step {
             drawing.spacing[usize::from(margin)].push(step);
         }
+        self.laid = false;
         Ok(())
     }
 
@@ -1043,6 +1054,8 @@ impl<'a> Lower<'a> {
             "min_height" => set("min_height", self.length(attr, course, env)?),
             "max_width" => set("max_width", self.length(attr, course, env)?),
             "max_height" => set("max_height", self.length(attr, course, env)?),
+            // It is read before the rest.
+            "axis" if role == Role::Container("ScrollView") => {}
             "gap" => set("gap", self.amount(attr, course, env)?),
             "row_gap" => set("row_gap", self.length(attr, course, env)?),
             "col_gap" if role == Role::Container("Grid") => {

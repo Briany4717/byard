@@ -2417,9 +2417,12 @@ impl Interpreter {
                 let rows = self.expand_concrete(rows_raw, pools);
                 if let Some(win) = self.list_window(attrs, rows_raw, pools, rows.len()) {
                     let parent = flat_ids.len();
+                    let opened = self.record_open();
                     let list_id = self
                         .build_windowed_list(list_name, list_attrs, &rows, win, pools, flat_ids)?;
                     let style = self.eval_container_style(name.as_str(), attrs);
+                    let slot = self.atlas.next_build_slot();
+                    self.record_close(opened, name.as_str(), attrs, &style, slot);
                     let id = self.atlas.add_container(style, &[list_id])?;
                     flat_ids.insert(parent, id);
                     return Ok(id);
@@ -2736,6 +2739,7 @@ impl Interpreter {
 
         let mut child_ids = self.retained.take_children(win.end - win.start + 2);
         let parent = flat_ids.len();
+        let opened = self.record_open();
         let top = self.atlas.add_leaf(LeafSize::new(0.0, top_h))?;
         flat_ids.push(top);
         child_ids.push(top);
@@ -2752,6 +2756,8 @@ impl Interpreter {
         child_ids.push(bottom);
 
         let mut style = self.eval_container_style(list_name.as_str(), list_attrs);
+        let slot = self.atlas.next_build_slot();
+        self.record_close(opened, list_name.as_str(), list_attrs, &style, slot);
         // Rows are positioned purely by `row_height` (spacing folded in); a flex
         // gap would add phantom space around the spacers and desync the window.
         style.gap = 0.0;

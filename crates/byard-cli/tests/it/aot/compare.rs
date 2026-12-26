@@ -22,6 +22,7 @@
 //! | `//# hold: 20 30` | Presses there and does not let go. |
 //! | `//# release: 20 30` | Lets go there. |
 //! | `//# twice: 20 30` | Presses there twice, as fast as a double press is. |
+//! | `//# wheel: 20 30 0 -3` | Turns the wheel there: no lines sideways, and three down. |
 //! | `//# key: Tab` | Presses that key and lets it go. |
 //! | `//# wait: 300` | Lets that many milliseconds pass. |
 //! | `//# window: width=480 dark=1` | Changes the window: `width`, `height`, and with 1 or 0 `focused`, `dark` and `calm` (less motion). |
@@ -170,6 +171,8 @@ pub(super) enum Step {
     Slide(usize, f32),
     /// The pointer does this at that point.
     Point(Pointer, (f32, f32)),
+    /// The wheel turns by so many lines at that point.
+    Wheel([f32; 4]),
     Key(String),
     Wait(u64),
     Window(Vec<(String, f32)>),
@@ -198,6 +201,10 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
             "hold" => point(Pointer::Hold),
             "release" => point(Pointer::Release),
             "twice" => point(Pointer::Twice),
+            "wheel" => {
+                let all: Vec<f32> = rest.split(' ').map_while(|n| n.parse().ok()).collect();
+                Step::Wheel(all.try_into().unwrap_or_else(|_| wrong()))
+            }
             "key" => Step::Key(rest.to_owned()),
             "tap" => Step::Tap(rest.to_owned()),
             "toggle" => Step::Toggle(index()),
@@ -452,6 +459,11 @@ impl<'a> Reference<'a> {
             }
             Step::Point(does, at) => {
                 self.point(*does, *at);
+                Ok(())
+            }
+            Step::Wheel([x, y, dx, dy]) => {
+                self.session.wheel((*x, *y), (*dx, *dy));
+                self.show(format!("wheel {x} {y} {dx} {dy}"));
                 Ok(())
             }
             Step::Key(key) => {

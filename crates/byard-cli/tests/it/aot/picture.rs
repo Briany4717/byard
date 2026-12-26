@@ -18,9 +18,9 @@ use byard_core::frame::{RenderFrame, Transform};
 use byard_core::light::Light;
 use byard_core::platform::InputEvent;
 use byard_platform::aot::{
-    Align, Area, Column, Details, Effects, Event, Flow, Glow, Gradient, GradientKind, Input,
-    Justify, Lettering, Look, MotionCurve, Moving, Plays, Runtime, Shadow, StackAlign, Start,
-    Stops, Style, Target, TextAlign, Touch, Update, View, Window,
+    Align, Along, Area, Column, Details, Effects, Event, Flow, Glow, Gradient, GradientKind, Input,
+    Justify, Lettering, Look, MotionCurve, Moving, Plays, Runtime, Scroll, Shadow, StackAlign,
+    Start, Stops, Style, Target, TextAlign, Touch, Update, View, Window,
 };
 
 /// The text a word is the bytes of.
@@ -224,7 +224,7 @@ impl Words<'_> {
             offset: 0.0,
         };
         if let Some((id, curve)) = self.moves() {
-            column.go(id, curve, None, Moving::Gradient(&mut ramp, count));
+            column.go(id, false, curve, None, Moving::Gradient(&mut ramp, count));
         }
         Some(ramp)
     }
@@ -257,6 +257,18 @@ impl Words<'_> {
     }
 
     /// What the light of the element of the next line is.
+    fn scroll(&mut self, column: &mut Column<'_>) {
+        let id = self.read();
+        let along = [(); 2].map(|()| match self.word() {
+            "still" => Along::Still,
+            "own" => Along::Own,
+            "at" => Along::At(self.read()),
+            "kept" => Along::Kept(self.read(), self.read()),
+            other => panic!("{other} is no way to be scrolled"),
+        });
+        column.scroll(&Scroll { id, along });
+    }
+
     fn light(&mut self, column: &mut Column<'_>) {
         column.light(Glow {
             color: self.color(),
@@ -341,7 +353,7 @@ impl Words<'_> {
 
     /// Where what is asked about in the middle of a draw is now, as an answer.
     fn go(&mut self, column: &mut Column<'_>) -> String {
-        let (id, curve) = (self.read(), self.curve());
+        let (id, laid, curve) = (self.read(), self.read(), self.curve());
         let mut from = Where::Before;
         let plays = (self.word() == "plays").then(|| {
             let (times, back, wait) = (self.maybe(), self.read(), self.read());
@@ -369,9 +381,9 @@ impl Words<'_> {
                 let steps = steps
                     .iter()
                     .map(|(at, ease, value)| (*at, *ease, value.start()));
-                column.steps(id, *over, plays, &steps.collect::<Vec<_>>(), value);
+                column.steps(id, laid, *over, plays, &steps.collect::<Vec<_>>(), value);
             }
-            _ => column.go(id, curve, plays.as_ref(), value),
+            _ => column.go(id, laid, curve, plays.as_ref(), value),
         };
         let mut parts = Vec::new();
         while let Some(word) = self.0.next() {
@@ -400,6 +412,7 @@ impl Words<'_> {
             (false, false) => Flow::Column,
         };
         let wrap = self.read();
+        let scrolls = [self.read(), self.read()];
         let (width, height) = (self.maybe(), self.maybe());
         let min = [self.maybe(), self.maybe()];
         let max = [self.maybe(), self.maybe()];
@@ -407,6 +420,7 @@ impl Words<'_> {
             flow,
             labels,
             wrap,
+            scrolls,
             width,
             height,
             min,
@@ -559,83 +573,108 @@ impl Remote {
     }
 }
 
+/// Puts an element, or what is said of the next one, in `column`: a line of what a
+/// view drew.
+fn element(line: &str, column: &mut Column<'_>) {
+    let mut words = Words(line.split(' '));
+    match words.word() {
+        "area" => words.area(column),
+        "effects" => words.effects(column),
+        "light" => words.light(column),
+        "scroll" => words.scroll(column),
+        "path" => words.path(column),
+        "shadows" => words.shadows(column),
+        "grid" => {
+            let style = words.style();
+            column.open_grid(&style, &words.text(), &words.text());
+        }
+        "open" => column.open(&words.style()),
+        "close" => column.close(),
+        "canvas" => column.canvas(&words.style()),
+        "spacer" => column.spacer(&words.style()),
+        "text" => {
+            let label = words.text();
+            column.text(format_args!("{label}"), &words.style());
+        }
+        "button" => {
+            let (label, action, enabled) = (words.text(), words.read(), words.read());
+            column.button(format_args!("{label}"), enabled, action, &words.style());
+        }
+        "field" => {
+            let (value, hint) = (words.text(), words.text());
+            let (enabled, control) = (words.read(), words.read());
+            let hint = format_args!("{hint}");
+            column.text_field(&value, hint, enabled, control, &words.style());
+        }
+        "toggle" => {
+            let (checked, enabled, control) = (words.read(), words.read(), words.read());
+            column.toggle(checked, enabled, control, &words.style());
+        }
+        "checkbox" => {
+            let checked: Option<bool> = words.maybe();
+            let (mixed, enabled, control) = (words.read(), words.read(), words.read());
+            let style = words.style();
+            match checked {
+                Some(on) => column.checkbox(on, mixed, enabled, control, &style),
+                None => column.checkbox_sample(mixed, enabled, control, &style),
+            }
+        }
+        "radio" => {
+            let (picked, group) = (words.read(), words.read());
+            let (enabled, control) = (words.read(), words.read());
+            column.radio(picked, group, enabled, control, &words.style());
+        }
+        "slider" => {
+            let (value, min, max) = (words.read(), words.read(), words.read());
+            let step = words.maybe();
+            let (enabled, control) = (words.read(), words.read());
+            column.slider(value, min, max, step, enabled, control, &words.style());
+        }
+        other => panic!("{other} is no element"),
+    }
+}
+
 impl View for Remote {
     fn draw(&self, column: &mut Column<'_>) {
         let mut shared = self.0.lock().unwrap();
         let mut said = shared.program.lock().unwrap().ask("draw");
-        while let [line] = said.as_slice()
-            && let Some(moving) = line.strip_prefix("@move ")
+        let mut drawn = Vec::new();
+        // It asks for something in the middle, once it has said what comes
+        // before.
+        while let Some(asked) =
+            said.pop_if(|line| line.starts_with("@move ") || line.starts_with("@rows "))
         {
-            let now = Words(moving.split(' ')).go(column);
+            for line in &said {
+                element(line, column);
+            }
+            drawn.append(&mut said);
+            let mut words = Words(asked.split(' '));
+            let now = if words.word() == "@move" {
+                words.go(column)
+            } else {
+                let (row, room) = (words.maybe(), words.maybe());
+                let mut shown = words.read()..words.read();
+                column.rows(row, room, &mut shown);
+                format!("{} {}", shown.start, shown.end)
+            };
             said = shared.program.lock().unwrap().ask(&now);
         }
         if let [line] = said.as_mut_slice()
             && line.starts_with('@')
         {
             let line = shared.heard(std::mem::take(line));
-            if line != "@still" {
-                return;
+            if line == "@still" {
+                for line in &shared.lines {
+                    element(line, column);
+                }
             }
-        } else {
-            shared.lines = said;
+            return;
         }
-        for line in &shared.lines {
-            let mut words = Words(line.split(' '));
-            match words.word() {
-                "area" => words.area(column),
-                "effects" => words.effects(column),
-                "light" => words.light(column),
-                "path" => words.path(column),
-                "shadows" => words.shadows(column),
-                "grid" => {
-                    let style = words.style();
-                    column.open_grid(&style, &words.text(), &words.text());
-                }
-                "open" => column.open(&words.style()),
-                "close" => column.close(),
-                "canvas" => column.canvas(&words.style()),
-                "spacer" => column.spacer(&words.style()),
-                "text" => {
-                    let label = words.text();
-                    column.text(format_args!("{label}"), &words.style());
-                }
-                "button" => {
-                    let (label, action, enabled) = (words.text(), words.read(), words.read());
-                    column.button(format_args!("{label}"), enabled, action, &words.style());
-                }
-                "field" => {
-                    let (value, hint) = (words.text(), words.text());
-                    let (enabled, control) = (words.read(), words.read());
-                    let hint = format_args!("{hint}");
-                    column.text_field(&value, hint, enabled, control, &words.style());
-                }
-                "toggle" => {
-                    let (checked, enabled, control) = (words.read(), words.read(), words.read());
-                    column.toggle(checked, enabled, control, &words.style());
-                }
-                "checkbox" => {
-                    let checked: Option<bool> = words.maybe();
-                    let (mixed, enabled, control) = (words.read(), words.read(), words.read());
-                    let style = words.style();
-                    match checked {
-                        Some(on) => column.checkbox(on, mixed, enabled, control, &style),
-                        None => column.checkbox_sample(mixed, enabled, control, &style),
-                    }
-                }
-                "radio" => {
-                    let (picked, group) = (words.read(), words.read());
-                    let (enabled, control) = (words.read(), words.read());
-                    column.radio(picked, group, enabled, control, &words.style());
-                }
-                "slider" => {
-                    let (value, min, max) = (words.read(), words.read(), words.read());
-                    let step = words.maybe();
-                    let (enabled, control) = (words.read(), words.read());
-                    column.slider(value, min, max, step, enabled, control, &words.style());
-                }
-                other => panic!("{other} is no element"),
-            }
+        for line in &said {
+            element(line, column);
         }
+        drawn.append(&mut said);
+        shared.lines = drawn;
     }
 
     fn fonts(&self) -> byard_platform::aot::FontTable {

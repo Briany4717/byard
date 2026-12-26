@@ -14,6 +14,7 @@ use crate::Symbol;
 use crate::diagnostics::Span;
 use crate::interp::env::{Captured, Scope, SignalId, Value};
 use crate::parser::ast::{Attr, AttrKind, Expr, Member};
+use byard_core::controls::scroll::{can_scroll, rows_in_view, scrolled};
 
 /// RFC-0021 pull-to-refresh geometry, in logical px. The pull region resists with
 /// a diminishing-returns curve that asymptotes to [`PULL_MAX`]; releasing past
@@ -403,10 +404,6 @@ impl Interpreter {
         sv_attrs: &[Attr],
         child_count: usize,
     ) -> Option<WindowSpec> {
-        // Overscan rows on each side keep a row that is only partly scrolled into
-        // view fully materialised, and hide the one-frame lag between an input
-        // and the re-render that follows it.
-        const OVERSCAN: usize = 2;
         if self.eval_bool_prop(sv_attrs, "windowed") != Some(true) {
             return None;
         }
@@ -419,11 +416,7 @@ impl Interpreter {
         ) {
             return None;
         }
-        #[allow(clippy::cast_precision_loss)]
         let row_height = self.eval_px_prop(sv_attrs, "row_height").unwrap_or(0.0);
-        if !row_height.is_finite() || row_height <= 0.0 {
-            return None;
-        }
         // The rows to build are chosen before layout has run, so the viewport's
         // own height is not known yet. An explicit `height` is exact. Without
         // one the view's size comes from `grow`, its parent, or min/max, none
@@ -435,17 +428,11 @@ impl Interpreter {
             .eval_px_prop(sv_attrs, "height")
             .unwrap_or(self.viewport.1);
         let (_, offset_y) = self.resolve_axis_pair(sv_attrs, "offset", (0.0, 0.0));
-
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let first = (offset_y / row_height).floor().max(0.0) as usize;
-        let start = first.saturating_sub(OVERSCAN).min(child_count);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let span = ((viewport_h / row_height).ceil() as usize).saturating_add(2 * OVERSCAN + 1);
-        let end = start.saturating_add(span).min(child_count);
+        let rows = rows_in_view(offset_y, viewport_h, row_height, child_count)?;
         Some(WindowSpec {
             recycled: false,
-            start,
-            end,
+            start: rows.start,
+            end: rows.end,
             row_height,
             n: child_count,
         })
@@ -579,10 +566,7 @@ impl Interpreter {
     /// axes: not already at that end of its travel.
     pub(super) fn can_nudge(&self, t: &ScrollTarget, dx: f32, dy: f32) -> bool {
         let moves = |axis: Option<ScrollAxis>, delta: f32| {
-            axis.is_some_and(|a| {
-                let at = self.peek_scroll(a.sig);
-                ((at - delta).clamp(0.0, a.max) - at).abs() > 0.01
-            })
+            axis.is_some_and(|a| can_scroll(self.peek_scroll(a.sig), delta, a.max))
         };
         moves(t.x, dx) || moves(t.y, dy)
     }
@@ -590,7 +574,7 @@ impl Interpreter {
     /// Nudges one scroll axis by `delta` logical px (wheel/trackpad), clamped to
     /// `[0, max]`. A forward delta reveals earlier content, so the offset shrinks.
     pub(super) fn nudge_scroll(&mut self, axis: ScrollAxis, delta: f32) {
-        let next = (self.peek_scroll(axis.sig) - delta).clamp(0.0, axis.max);
+        let next = scrolled(self.peek_scroll(axis.sig), delta, axis.max);
         self.write_scroll(axis.sig, next);
     }
 
@@ -1048,7 +1032,7 @@ impl Interpreter {
     /// content follows the pointer, so the offset is the press offset minus the
     /// travel, clamped to `[0, max]` (RFC-0005 drag-to-scroll).
     pub(super) fn write_drag_axis(&mut self, axis: ScrollDragAxis, travel: f32) {
-        let next = (axis.start_offset - travel).clamp(0.0, axis.max);
+        let next = scrolled(axis.start_offset, travel, axis.max);
         let value = if axis.is_int {
             #[allow(clippy::cast_possible_truncation)]
             Value::Int(next.round() as i64)

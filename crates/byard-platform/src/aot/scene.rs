@@ -13,16 +13,20 @@ use byard_core::atlas::{
     Align, AtlasError, AtlasNodeId, ContainerStyle, FlexDir, LayoutAtlas, LeafSize, TextBox,
     TextLeaf,
 };
+use byard_core::controls::scroll::rows_in_view;
 use byard_core::frame::{MotionCurve, Shadow, Viewport};
 use byard_core::light::{Glow, Glows};
 use byard_core::text::TextMeasurer;
 
 use super::area::{Area, Event, Kept};
 use super::effects::{Effects, Motions, Moving, Plays, Start};
+use super::scroll::{Offsets, Placed, Scroll};
 use super::style::{Flow, Style, spacing};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
+    /// The place of the rows of a list that are not there.
+    Gap,
     Container,
     Canvas,
     Spacer,
@@ -83,6 +87,8 @@ pub(super) struct Item {
     pub end: usize,
     /// Its box in the window: x, y, width and height.
     pub rect: [f32; 4],
+    /// Whether anything it draws is on its way somewhere.
+    pub moves: bool,
 }
 
 /// What an element draws besides its box.
@@ -93,6 +99,8 @@ pub(super) struct Extra {
     pub shadows: Range<usize>,
     pub paths: Range<usize>,
     pub glow: Option<Glow>,
+    /// How it scrolls what is in it.
+    pub scroll: Option<Placed>,
 }
 
 /// The elements of one visit, each container before what is in it.
@@ -154,7 +162,12 @@ pub struct Column<'a> {
     tree: &'a mut Tree,
     /// The containers that are open, the innermost last.
     open: &'a mut Vec<usize>,
+    /// The lists whose last rows are not there, and the place those take.
+    cut: Vec<(usize, f32)>,
+    /// How tall the window is.
+    tall: f32,
     motions: &'a mut Motions,
+    offsets: &'a mut Offsets,
     /// What was said of the element that comes next.
     next: Option<usize>,
     /// What it draws besides its box.
@@ -173,6 +186,7 @@ impl Column<'_> {
             extra: self.extra.take(),
             end: id + 1,
             rect: [0.0; 4],
+            moves: self.motions.take_drawn(),
         });
         id
     }
@@ -201,6 +215,16 @@ impl Column<'_> {
         self.extra().effects = effects;
     }
 
+    /// Say how the element that comes next scrolls what is in it.
+    pub fn scroll(&mut self, scroll: &Scroll) {
+        let at = self.offsets.place(scroll);
+        self.extra().scroll = Some(Placed {
+            scroll: *scroll,
+            at,
+            ..Placed::default()
+        });
+    }
+
     /// Say what the light of the element that comes next is.
     pub fn light(&mut self, glow: Glow) {
         self.extra().glow = Some(glow);
@@ -214,6 +238,7 @@ impl Column<'_> {
         cast: impl IntoIterator<Item = Shadow>,
     ) {
         let from = self.tree.shadows.len();
+        self.motions.laid(false);
         self.tree.shadows.extend(cast);
         if let Some((id, curve)) = moves
             && let Some(now) = self.motions.shadows(id, curve, &self.tree.shadows[from..])
@@ -226,14 +251,17 @@ impl Column<'_> {
 
     /// Put in `value` what it is now, on its way by `curve` to what it is. `id`
     /// is the same from one visit to the next, and `plays` what there is to it
-    /// when it does not only go once.
+    /// when it does not only go once. One that is `laid` out by moves on out of
+    /// sight too, as what is in sight may be placed after it.
     pub fn go(
         &mut self,
         id: usize,
+        laid: bool,
         curve: MotionCurve,
         plays: Option<&Plays<'_>>,
         value: Moving<'_>,
     ) {
+        self.motions.laid(laid);
         match plays {
             Some(plays) => self.motions.play(id, curve, plays, value),
             None => self.motions.go(id, curve, value),
@@ -242,15 +270,17 @@ impl Column<'_> {
 
     /// Put in `value` what it is now, on its way through `steps`: each a part of
     /// the whole, how the way to it goes and what it is there. `over_ms` is how
-    /// long all of them take once.
+    /// long all of them take once, and `laid` is as for [`go`](Self::go).
     pub fn steps(
         &mut self,
         id: usize,
+        laid: bool,
         over_ms: u32,
         plays: &Plays<'_>,
         steps: &[(f32, u32, Start<'_>)],
         value: Moving<'_>,
     ) {
+        self.motions.laid(laid);
         self.motions.steps(id, over_ms, plays, steps, value);
     }
 
@@ -295,8 +325,46 @@ impl Column<'_> {
     /// End the innermost open container.
     pub fn close(&mut self) {
         if let Some(id) = self.open.pop() {
+            if let Some((_, height)) = self.cut.pop_if(|(at, _)| *at == id) {
+                self.gap(height);
+            }
             self.tree.items[id].end = self.tree.items.len();
         }
+    }
+
+    fn gap(&mut self, height: f32) {
+        let style = Style {
+            height: Some(height),
+            ..Style::default()
+        };
+        self.control(&style, Kind::Gap);
+    }
+
+    /// Say that the rows of the container that is open come next, all of them
+    /// `row` tall, and put in `shown` which of those it has are to come: the ones
+    /// in view. `room` is how tall the view is, when it says so. Without a `row`
+    /// all of them come.
+    pub fn rows(&mut self, row: Option<f32>, room: Option<f32>, shown: &mut Range<usize>) {
+        let [.., view, list] = self.open.as_slice() else {
+            return;
+        };
+        let (list, extra) = (*list, self.tree.items[*view].extra);
+        let placed = extra.and_then(|extra| self.tree.extras[extra].scroll.as_ref());
+        let (Some(placed), Some(row)) = (placed, row) else {
+            return;
+        };
+        let room = room.unwrap_or(self.tall);
+        let Some(rows) = rows_in_view(placed.at[1], room, row, shown.len()) else {
+            return;
+        };
+        // The rows are placed by how tall they are, and a gap would put them
+        // somewhere else.
+        self.tree.items[list].style.gap = 0.0;
+        #[allow(clippy::cast_precision_loss)]
+        let tall = |rows: usize| rows as f32 * row;
+        self.cut.push((list, tall(shown.len() - rows.end)));
+        self.gap(tall(rows.start));
+        *shown = rows;
     }
 
     /// Place the paths supplied since the previous element in a drawing surface.
@@ -446,6 +514,7 @@ pub(super) struct Scene {
     pub meshes: super::canvas::Meshes,
     pub measurer: Option<TextMeasurer>,
     pub motions: Motions,
+    pub offsets: Offsets,
     pub glows: Glows,
     atlas: LayoutAtlas,
     /// The window the atlas was last computed for.
@@ -476,10 +545,14 @@ impl Scene {
         self.meshes.trim(self.tree.paths.len());
         self.tree.clear();
         self.open.clear();
+        self.offsets.begin();
         let mut column = Column {
             tree: &mut self.tree,
             open: &mut self.open,
             motions: &mut self.motions,
+            offsets: &mut self.offsets,
+            cut: Vec::new(),
+            tall: size.1,
             next: None,
             extra: None,
         };
@@ -488,6 +561,7 @@ impl Scene {
             column.close();
         }
         self.motions.end();
+        self.offsets.end();
         // A scene that cannot be laid out is drawn where it was: nowhere.
         if self.place(size).is_err() {
             self.atlas.clear();
@@ -521,6 +595,12 @@ impl Scene {
                 && let Some(rect) = self.atlas.resolved_rect(*node)?
             {
                 item.rect = [rect.x, rect.y, rect.width, rect.height];
+                let extra = item.extra.map(|extra| &mut self.tree.extras[extra]);
+                if let Some(placed) = extra.and_then(|extra| extra.scroll.as_mut())
+                    && let Some((width, height)) = self.atlas.content_size(*node)?
+                {
+                    placed.content = [width, height];
+                }
             }
         }
         Ok(())
@@ -572,7 +652,7 @@ impl Build<'_> {
             let node = leaf(self.atlas, self.measurer, item, self.tree)?;
             // A text sits where its stack puts it, whatever it says.
             let stacked = self.stacked() && item.kind != Kind::Text;
-            self.add(at, node, stacked)?;
+            self.add(at, node, node, stacked)?;
         }
         self.close(self.tree.items.len())?;
         if self.pending.is_empty() {
@@ -590,7 +670,10 @@ impl Build<'_> {
         {
             self.marks.pop();
             let style = &self.tree.items[open].style;
-            let (base, inside) = (style.container(), &self.pending[first..]);
+            let (mut base, inside) = (style.container(), &self.pending[first..]);
+            if style.is_strip() {
+                (base.width, base.grow, base.basis) = (Some(0.0), 1.0, None);
+            }
             let node = match style.flow {
                 Flow::Grid => {
                     use byard_core::atlas::{GridTrack, layout::parse_grid_template};
@@ -615,8 +698,18 @@ impl Build<'_> {
                 Flow::Row | Flow::Column => self.atlas.add_container(base, inside)?,
             };
             self.pending.truncate(first);
+            let outer = if style.is_strip() {
+                let around = ContainerStyle::new(None, None)
+                    .with_min_size(Some(200.0), None)
+                    .with_direction(FlexDir::Row)
+                    .with_grow(style.container().grow)
+                    .with_basis(style.container().basis);
+                self.atlas.add_container(around, &[node])?
+            } else {
+                node
+            };
             let stacked = self.stacked();
-            self.add(open, node, stacked)?;
+            self.add(open, node, outer, stacked)?;
         }
         Ok(())
     }
@@ -627,15 +720,40 @@ impl Build<'_> {
         inside.is_some_and(|item| matches!(item.style.flow, Flow::Stack(_)))
     }
 
-    /// Takes `node` for the item `at`, with what that says of itself laid
-    /// over it.
-    fn add(&mut self, at: usize, node: AtlasNodeId, stacked: bool) -> Result<(), AtlasError> {
-        let item = self.tree.items[at].style.item(stacked);
+    /// Whether the item keeps the height it has where it does not fit, as it is
+    /// scrolled to: one that says how tall it is, or that is no more than that.
+    fn is_whole(&self, item: &Item) -> bool {
+        let inside = self.marks.last().map(|&(at, _)| &self.tree.items[at]);
+        let style = &item.style;
+        inside.is_some_and(|around| around.style.scrolls[1])
+            && match item.kind {
+                Kind::Container | Kind::Button { .. } => {
+                    style.height.is_some() || style.basis.is_some()
+                }
+                Kind::Text if style.text.wrap => style.height.is_some() || style.basis.is_some(),
+                _ => true,
+            }
+    }
+
+    /// Takes `node` for the item `at`, in `outer` if that is not the same, with
+    /// what the item says of itself laid over that.
+    fn add(
+        &mut self,
+        at: usize,
+        node: AtlasNodeId,
+        outer: AtlasNodeId,
+        stacked: bool,
+    ) -> Result<(), AtlasError> {
+        let of = &self.tree.items[at];
+        let mut item = of.style.item(stacked);
+        if self.is_whole(of) {
+            item.shrink = item.shrink.or(Some(0.0));
+        }
         if !item.is_default() || self.atlas.has_flex_items() {
-            self.atlas.set_flex_item(node, item)?;
+            self.atlas.set_flex_item(outer, item)?;
         }
         self.nodes[at] = Some(node);
-        self.pending.push(node);
+        self.pending.push(outer);
         Ok(())
     }
 }
@@ -651,7 +769,7 @@ fn leaf(
     let sized = |w: f32, h: f32| LeafSize::new(style.width.unwrap_or(w), style.height.unwrap_or(h));
     let spans = style.width.is_none() && style.align_self == Some(Align::Stretch);
     match item.kind {
-        Kind::Canvas => atlas.add_leaf(sized(0.0, 0.0)),
+        Kind::Canvas | Kind::Gap => atlas.add_leaf(sized(0.0, 0.0)),
         Kind::Spacer => atlas.add_flex_leaf(style.grow, style.basis.unwrap_or(0.0)),
         Kind::Toggle { .. } => atlas.add_leaf(sized(50.0, 30.0)),
         Kind::Checkbox { .. } => atlas.add_leaf(sized(18.0, 18.0)),

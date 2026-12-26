@@ -27,7 +27,7 @@ pub(super) struct ControlCode {
     pub(super) submit: String,
 }
 
-fn place_code<'a>(place: &'a Place, x: &'a super::expr::Expressions<'_>) -> &'a str {
+pub(super) fn place_code<'a>(place: &'a Place, x: &'a super::expr::Expressions<'_>) -> &'a str {
     match place {
         Place::Slot(val) => x.code(*val),
         Place::Field(text) => text.as_str(),
@@ -163,7 +163,7 @@ impl<'a> Lower<'a> {
         Ok(format!("format_args!({:?}, {args})", "{}".repeat(count)))
     }
 
-    fn control_id_expr(&self, id: usize) -> String {
+    pub(super) fn control_id_expr(&self, id: usize) -> String {
         let cur = self.cur_scope;
         if cur == 0 {
             format!("{id}")

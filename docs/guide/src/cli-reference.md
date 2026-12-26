@@ -596,7 +596,15 @@ Native schema 15 accepts the following constructs.
 - A grid accepts column and row templates, including fractions, pixels, auto
   tracks and repeated tracks. Its children can set their row and column and
   span multiple cells. Templates and placements can change with state.
-- Layout containers `Grid`, `Column`, `Row`, `Box` and `ZStack`, nested to any depth and
+- `ScrollView` with `axis`, `offset` (whole, or an axis on its own), `windowed` and
+  `row_height`. It comes in a `Node::Scroll`, right before its `Node::Open`, which
+  says for each axis what moves it: nothing, the host, the view, or a control the
+  host writes with `Input::Slide`. The list of a `windowed` one is a `Column` of one
+  `for` with one element in it. It asks for its rows with `Node::Rows`, where a host
+  writes the ones in view, and one that writes nothing is given all of them. `snap`,
+  `page`, `pull_refresh`, `collapse_header` and the events of scrolling stop the
+  build.
+- Layout containers `Grid`, `Column`, `Row`, `Box`, `ZStack` and `ScrollView`, nested to any depth and
   mixed with `Text`, `Button`, `Spacer`, `when`, `for` and components. The
   generated visitor streams `Node::Open`, `Node::Close`,
   `Node::Spacer`, `Node::Text`, `Node::Button`, `Node::TextField`,
@@ -718,8 +726,7 @@ Native schema 15 accepts the following constructs.
   with an `error[aot]` diagnostic naming what to remove. The native window host
   clears focus and any active IME preedit when a text field leaves the screen.
 
-This backend still lacks grids, scroll views, canvases, overlays, images,
-motion, recursive and uninstantiated generic types, maps, sets, lists of lists (`chunk`),
+This backend still lacks overlays, images, recursive and uninstantiated generic types, maps, sets, lists of lists (`chunk`),
 anonymous shapes (`enumerate`, `zip`),
 screen transitions, edge swipe, deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record

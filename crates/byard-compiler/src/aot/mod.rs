@@ -17,6 +17,7 @@ mod layout;
 mod light;
 mod nav;
 mod rust;
+mod scroll;
 mod theme;
 mod types;
 mod window;
@@ -276,6 +277,10 @@ struct Lower<'a> {
     site: usize,
     /// How many motions there are.
     motions: usize,
+    /// Whether what is said now of an element changes where things are.
+    laid: bool,
+    /// What is known of the rows of the list that comes next.
+    rows: Option<scroll::Rows>,
     /// The lights in it whose colours are the theme's.
     shines: Vec<byard_core::light::Shine>,
     /// The styles that say what only one element is.
@@ -413,6 +418,8 @@ fn lower_with_scopes<'a>(
         rows_stack: Vec::new(),
         site: 0,
         motions: 0,
+        laid: false,
+        rows: None,
         shines: Vec::new(),
         own_styles: area::own_styles(&program.views),
         passive_tmp: 0,
@@ -1954,7 +1961,7 @@ impl<'a> Lower<'a> {
             Member::Element(el)
                 if matches!(
                     el.name.as_str(),
-                    "Row" | "Column" | "Box" | "ZStack" | "Clip" | "Grid" | "Canvas"
+                    "Row" | "Column" | "Box" | "ZStack" | "Clip" | "Grid" | "Canvas" | "ScrollView"
                 ) =>
             {
                 self.container(el, env)?;
@@ -2378,6 +2385,7 @@ impl<'a> Lower<'a> {
         let Kind::List(elem_kind) = iter_val.kind else {
             return Err((iter.span(), "expected a list"));
         };
+        let rows = self.rows.take();
         let literal = if iter_val.place {
             env.list_literals.get(&iter_val.code).copied()
         } else if let Expr::Array(items, _) = iter {
@@ -2385,17 +2393,20 @@ impl<'a> Lower<'a> {
         } else {
             None
         };
-        let row_dyn = self.any_in(body, env, &|member| is_dynamic(member, &self.own_styles));
+        let mut row_dyn = self.any_in(body, env, &|member| is_dynamic(member, &self.own_styles));
         let parent = self.cur_scope;
         let label_site = self.site;
         let iter_code_id = iter_val.code;
+        let tmp = self.passive_tmp;
+        self.passive_tmp += 1;
+        let item_name = format!("_pitem_{tmp}");
+        let idx_name = format!("_pidx_{tmp}");
+        let (visit_key, distinct) =
+            self.loop_key(elem_kind, key_expr, var, literal, &item_name, &idx_name)?;
+        // How many rows there are is known before they are visited where the ones
+        // that repeat are found as the list changes.
+        row_dyn |= rows.is_some() && !distinct;
         if !row_dyn {
-            let tmp = self.passive_tmp;
-            self.passive_tmp += 1;
-            let item_name = format!("_pitem_{tmp}");
-            let idx_name = format!("_pidx_{tmp}");
-            let (visit_key, distinct) =
-                self.loop_key(elem_kind, key_expr, var, literal, &item_name, &idx_name)?;
             let mut nested = env.child();
             let item_place = self
                 .expressions
@@ -2413,7 +2424,13 @@ impl<'a> Lower<'a> {
             }
             let list = self.expressions.code_by_id(iter_code_id);
             let out = &mut self.scopes[parent].visit_body;
-            if distinct {
+            if let Some(rows) = &rows {
+                out.push_str(&rows.ask(tmp, &format!("({list}).len()")));
+                let _ = writeln!(
+                    out,
+                    "for ({idx_name}, {item_name}) in ({list}).iter().enumerate().take(_shown_{tmp}.end).skip(_shown_{tmp}.start) {{\nlet _ = {idx_name};"
+                );
+            } else if distinct {
                 let _ = if index.is_some() || key_expr.is_none() {
                     writeln!(
                         out,
@@ -2512,9 +2529,17 @@ impl<'a> Lower<'a> {
         self.cur_scope = parent;
         self.propagate_effect_flags(id);
         self.emit_sync_row(id, parent, &env.lets);
+        let visible = format!("{parent_prefix}r_{id}.visible");
+        let (ask, some) = rows.map_or_else(Default::default, |rows| {
+            let ask = rows.ask(tmp, &format!("{visible}.len()"));
+            (
+                ask,
+                format!(".take(_shown_{tmp}.end).skip(_shown_{tmp}.start)"),
+            )
+        });
         let _ = writeln!(
             self.scopes[parent].visit_body,
-            "let _items_{id} = &({});\nfor (ri_{id}, &(ii_{id}, _tok_{id})) in {parent_prefix}r_{id}.visible.iter().enumerate() {{\nlet _s{id} = &{parent_prefix}r_{id}.state[ri_{id}];",
+            "{ask}let _items_{id} = &({});\nfor (ri_{id}, &(ii_{id}, _tok_{id})) in {visible}.iter().enumerate(){some} {{\nlet _s{id} = &{parent_prefix}r_{id}.state[ri_{id}];",
             self.expressions.code_by_id(iter_code_id)
         );
         if !self.scopes[id].vars.is_empty() {
@@ -2543,9 +2568,18 @@ impl<'a> Lower<'a> {
             "Clip" => "Clip",
             "ZStack" => "ZStack",
             "Grid" => "Grid",
+            "ScrollView" => "ScrollView",
             _ => "Column",
         };
-        let parts = self.parts(el, env)?;
+        let mut parts = self.parts(el, env)?;
+        // The list of a view that shows only the rows in view takes this from it
+        // right below.
+        let mut rows = None;
+        if shape == "ScrollView" {
+            rows = self.rows(el, &mut parts.rest, env)?;
+            let scrolls = self.scroll(&mut parts.rest, env)?;
+            parts.before.push_str(&scrolls);
+        }
         let role = layout::Role::Container(shape);
         let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
         self.scopes[self.cur_scope]
@@ -2562,6 +2596,9 @@ impl<'a> Lower<'a> {
         visit.push_str(&open);
         // `parts` has read how it is measured.
         let drawn = |child: &&Member| !matches!(child, Member::Measure { .. });
+        if rows.is_some() {
+            self.rows = rows;
+        }
         for child in el.children.iter().filter(drawn) {
             self.member(child, env)?;
         }

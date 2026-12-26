@@ -647,6 +647,8 @@ pub enum Shape {
     Grid,
     /// A container that cuts what is in it at its edge.
     Clip,
+    /// One that moves what goes past its edge.
+    ScrollView,
 }
 /// Where a stack puts what does not fill it.
 #[allow(dead_code)]
@@ -728,6 +730,9 @@ pub struct Props<'a> {
     pub place: Place,
     /// Whether the children of a row go on to another line.
     pub wrap: bool,
+    /// Whether what is in it goes past its edge and is scrolled to, sideways
+    /// and down.
+    pub scrolls: [bool; 2],
     /// Explicit width.
     pub width: Option<f32>,
     /// Explicit height.
@@ -826,6 +831,7 @@ impl Props<'_> {
         row: false,
         place: Place::Center,
         wrap: false,
+        scrolls: [false; 2],
         width: None,
         height: None,
         min_width: None,
@@ -947,6 +953,13 @@ pub enum Node<'a> {
     Effects(&'a Effects),
     /// The light of the element that comes next.
     Light(&'a Glow),
+    /// How the element that comes next scrolls what is in it.
+    Scroll {
+        /// The element, from one visit to the next.
+        id: usize,
+        /// Sideways, and down.
+        along: [Along; 2],
+    },
     /// The shadows the element that comes next casts, the first over the rest.
     Shadows {
         /// All of them.
@@ -954,10 +967,22 @@ pub enum Node<'a> {
         /// The number of their motion and how it goes, when they have one.
         moves: Option<(usize, Curve)>,
     },
+    /// The rows of the list that is open come next, and only the ones in view are
+    /// asked for.
+    Rows {
+        /// How tall each is, or none when all of them come.
+        tall: Option<f32>,
+        /// How tall the view is, or none for as much as the window has.
+        room: Option<f32>,
+        /// Which there are, and where to put which come.
+        shown: &'a mut std::ops::Range<usize>,
+    },
     /// A value of the element that comes next goes to another.
     Move {
         /// The motion, from one visit to the next.
         id: usize,
+        /// Whether it changes where things are, and not only how one is drawn.
+        laid: bool,
         /// How it goes.
         curve: Curve,
         /// What more there is to it, when it does not only go once.
@@ -969,6 +994,8 @@ pub enum Node<'a> {
     Steps {
         /// The motion, from one visit to the next.
         id: usize,
+        /// Whether it changes where things are, and not only how one is drawn.
+        laid: bool,
         /// For how many milliseconds all of them go once.
         over_ms: u32,
         /// How many times they go, and when.
@@ -1132,6 +1159,7 @@ pub type Str = std::borrow::Cow<'static, str>;
     out.push_str(super::area::AREA);
     out.push_str(super::effects::EFFECTS);
     out.push_str(super::light::GLOW);
+    out.push_str(super::scroll::ALONG);
     out.push_str(
         "/// What a host paints with where the program names no colour, in linear RGBA.
 #[allow(dead_code)]
@@ -1203,7 +1231,7 @@ pub struct Look {
     if model
         .controls
         .iter()
-        .any(|c| matches!(c.kind, ControlKind::Slider))
+        .any(|c| c.code.contains("byld_slider_value("))
     {
         out.push_str(SLIDER_HELPER);
     }
@@ -1881,6 +1909,7 @@ const WINDOW: &str = r"
                 },
                 labels: matches!(props.shape, Shape::Row),
                 wrap: props.wrap,
+                scrolls: props.scrolls,
                 width: props.width,
                 height: props.height,
                 min: [props.min_width, props.min_height],
@@ -2002,7 +2031,7 @@ const WINDOW: &str = r"
                 offset,
             };
             if let Some((id, how)) = ramp.moves {
-                column.go(id, curve(how), host::Moving::Gradient(&mut gradient, ramp.count));
+                column.go(id, false, curve(how), None, host::Moving::Gradient(&mut gradient, ramp.count));
             }
             gradient
         }
@@ -2047,16 +2076,26 @@ const WINDOW: &str = r"
                 let moves = moves.map(|(id, how)| (id, curve(how)));
                 column.shadows(moves, cast.iter().map(shadow));
             }
-            Node::Move { id, curve: how, plays, value } => {
-                column.go(id, curve(how), plays.map(played).as_ref(), moving(value));
+            Node::Scroll { id, along } => {
+                let along = along.map(|along| match along {
+                    Along::Still => host::Along::Still,
+                    Along::Own => host::Along::Own,
+                    Along::At(at) => host::Along::At(at),
+                    Along::Kept(at, control) => host::Along::Kept(at, control),
+                });
+                column.scroll(&host::Scroll { id, along });
             }
-            Node::Steps { id, over_ms, plays, steps, value } => {
+            Node::Rows { tall, room, shown } => column.rows(tall, room, shown),
+            Node::Move { id, laid, curve: how, plays, value } => {
+                column.go(id, laid, curve(how), plays.map(played).as_ref(), moving(value));
+            }
+            Node::Steps { id, laid, over_ms, plays, steps, value } => {
                 let mut made = [(0.0, 0, host::Start::Before); 8];
                 for (made, &(at, how, value)) in made.iter_mut().zip(steps) {
                     *made = (at, curve(how).kind, start(value));
                 }
                 let made = &made[..steps.len().min(8)];
-                column.steps(id, over_ms, &played(plays), made, moving(value));
+                column.steps(id, laid, over_ms, &played(plays), made, moving(value));
             }
             Node::Area(area) => {
                 let on = area.on.iter().map(|&(what, action)| (event(what), action));

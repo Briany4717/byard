@@ -6,7 +6,7 @@ use std::ops::Range;
 use byard_core::access::{AccessId, ActivationKeys};
 use byard_core::controls::{DOUBLE_TAP_MS, LONG_PRESS_MS, TAP_MS, TAP_SLOP};
 use byard_core::edit::{FieldFont, Outcome};
-use byard_core::frame::Transform;
+use byard_core::frame::{Rect, Transform};
 use byard_core::{InputEvent, PointerId};
 
 use super::area::{Details, Event, Target, Touch};
@@ -83,6 +83,10 @@ pub(super) struct Item {
     pub enabled: bool,
     /// Its place in the tree, to one past the last thing in it.
     pub within: Range<usize>,
+    /// What of the window the ones that scroll it show, when any does.
+    pub seen: Option<Rect>,
+    /// The innermost of those a person can scroll, among the runtime's.
+    pub scroller: Option<usize>,
     /// What it answers to, among the tree's.
     pub on: Range<usize>,
     /// Whether it can have the keyboard.
@@ -104,14 +108,19 @@ impl Item {
         self.drawn.undo_point([x, y]).into()
     }
 
+    /// Whether `at` is where it can be seen, scrolled as it is.
+    fn shows(&self, (x, y): (f32, f32)) -> bool {
+        self.seen.is_none_or(|seen| seen.contains(x, y))
+    }
+
     /// Whether a press at `at` is one on it.
-    fn takes(&self, at: (f32, f32)) -> bool {
-        holds(self.area, self.local(at))
+    pub fn takes(&self, at: (f32, f32)) -> bool {
+        self.shows(at) && holds(self.area, self.local(at))
     }
 
     /// Whether `at` is on it, and not only near.
     fn holds(&self, at: (f32, f32)) -> bool {
-        holds(self.rect, self.local(at))
+        self.shows(at) && holds(self.rect, self.local(at))
     }
 }
 
@@ -189,7 +198,7 @@ impl<V: View> Runtime<V> {
         })
     }
 
-    fn focusable_at(&self, at: (f32, f32)) -> Option<usize> {
+    pub(super) fn focusable_at(&self, at: (f32, f32)) -> Option<usize> {
         self.topmost(at, |item| item.focusable && item.enabled)
     }
 
@@ -353,6 +362,7 @@ impl<V: View> Runtime<V> {
             self.touched();
             return;
         }
+        let shown = new.filter(|_| visible);
         let edge = |this: &Self, target: Option<Target>, what| {
             let item = this.items.get(this.find(target?)?)?;
             this.action(item, what).filter(|_| item.enabled)
@@ -371,6 +381,9 @@ impl<V: View> Runtime<V> {
         }
         self.drop_unfocused_preedit();
         self.touched();
+        if let Some(target) = shown {
+            self.show_focus(target);
+        }
     }
 
     pub(super) fn cycle_focus(&mut self, reverse: bool) {
@@ -407,6 +420,7 @@ impl<V: View> Runtime<V> {
     }
 
     pub(super) fn pointer_down(&mut self, event: &InputEvent) {
+        self.grab(event);
         let on = self.hit(event.pos).map(|at| self.items[at].target);
         self.press = Some(Press {
             pointer: event.pointer,
@@ -502,6 +516,7 @@ impl<V: View> Runtime<V> {
         {
             self.drag_field(control, event.pos);
         }
+        self.pull(event);
     }
 
     /// Moves the pointer to `at`.
@@ -518,6 +533,7 @@ impl<V: View> Runtime<V> {
     }
 
     pub(super) fn pointer_up(&mut self, event: &InputEvent) {
+        self.scrolling.drag = None;
         if self
             .dragging_slider
             .is_some_and(|(p, _)| p == event.pointer)

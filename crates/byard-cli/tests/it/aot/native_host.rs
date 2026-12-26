@@ -137,6 +137,11 @@ pub struct Screen {
     lines: String,
     /// Each element as `picture.rs` reads it.
     picture: String,
+    /// How much of that was sent on already.
+    sent: usize,
+    /// Whether some rows of a list were left out, as they are out of view. They
+    /// are not gone, and what is in them is still there to be used.
+    partial: bool,
     depth: usize,
     controls: Vec<Control>,
 }
@@ -150,13 +155,29 @@ impl Screen {
     /// Has the window say where `parts`, on their way to what they are, are now.
     /// It is asked in the middle of a draw, as that is when it is known.
     pub fn go<T: Display + std::str::FromStr>(&mut self, how: Said, parts: &mut [T]) {
+        self.asks("move", how, parts);
+    }
+
+    /// Has the window say which of the rows in `shown` are in view.
+    pub fn rows(&mut self, how: Said, shown: &mut Range<usize>) {
+        let mut now = [shown.start, shown.end];
+        self.asks("rows", how, &mut now);
+        self.partial |= now != [shown.start, shown.end];
+        *shown = now[0]..now[1];
+    }
+
+    /// Asks the window for `parts`, once it has what was drawn before.
+    fn asks<T: Display + std::str::FromStr>(&mut self, what: &str, how: Said, parts: &mut [T]) {
         let mut asked = how.0;
         for part in &*parts {
             let _ = write!(asked, " {part}");
         }
+        let drawn = &self.picture[self.sent..];
+        self.sent = self.picture.len();
+        let asked = format!("{}\n{drawn}@{what}{asked}\n", drawn.lines().count() + 1);
         let mut answer = String::new();
         let mut out = std::io::stdout().lock();
-        let said = std::io::Write::write_all(&mut out, format!("1\n@move{asked}\n").as_bytes())
+        let said = std::io::Write::write_all(&mut out, asked.as_bytes())
             .and_then(|()| std::io::Write::flush(&mut out))
             .and_then(|()| std::io::stdin().read_line(&mut answer));
         assert!(said.is_ok(), "the window went away");
@@ -248,13 +269,13 @@ macro_rules! mounted {
                 // Taken apart with no `..`, so a property cannot be left out.
                 fn all(props: &Props) -> Said {
                     let &Props {
-                        shape, row, place, wrap, width, height, min_width, min_height, max_width,
+                        shape, row, place, wrap, scrolls, width, height, min_width, min_height, max_width,
                         max_height, gap, row_gap, columns: _, rows: _, col_gap, grid_col, grid_row, col_span, row_span, padding, margin, align, justify, align_self,
                         grow, basis, shrink, bg, radius, smooth, border, border_width, opacity,
                         carries, cut, color, size, weight, line, tracking, family,width_axis,text_wrap, max_lines, clip,
                         text_align, hint, selection, indicator,
                     } = props;
-                    let said = Said::default().case(shape).say(row).case(place).say(wrap);
+                    let said = Said::default().case(shape).say(row).case(place).say(wrap).say(scrolls);
                     let said = said.say(width).say(height).say(min_width).say(min_height);
                     let said = said.say(max_width).say(max_height).say(gap).say(row_gap);
                     let said = said.say(col_gap).say(grid_col).say(grid_row).say(col_span).say(row_span);
@@ -317,13 +338,14 @@ macro_rules! mounted {
                     }
                 };
                 self.visit(|node| match node {
-                    Node::Move { id, curve: how, plays, value } => {
-                        let how = played(curve(none().say(id), how), plays).word(None);
+                    Node::Rows { tall, room, shown } => screen.rows(none().say(tall).say(room), shown),
+                    Node::Move { id, laid, curve: how, plays, value } => {
+                        let how = played(curve(none().say(id).say(laid), how), plays).word(None);
                         ask(screen, how, value);
                     }
-                    Node::Steps { id, over_ms, plays, steps, value } => {
+                    Node::Steps { id, laid, over_ms, plays, steps, value } => {
                         let still = $crate::$module::Curve::Linear(0.0);
-                        let how = played(curve(none().say(id), still), Some(plays));
+                        let how = played(curve(none().say(id).say(laid), still), Some(plays));
                         let mut how = how.word(Some("through")).say(over_ms).say(steps.len());
                         for &(at, ease, value) in steps {
                             how = start(curve(how.say(at), ease), value);
@@ -386,6 +408,16 @@ macro_rules! mounted {
                         }
                         screen.sent("light", &said.say(first));
                     }
+                    Node::Scroll { id, along } => {
+                        use $crate::$module::Along;
+                        let said = along.into_iter().fold(none().say(id), |said, along| match along {
+                            Along::Still => said.word(Some("still")),
+                            Along::Own => said.word(Some("own")),
+                            Along::At(at) => said.word(Some("at")).say(at),
+                            Along::Kept(at, control) => said.word(Some("kept")).say(at).say(control),
+                        });
+                        screen.sent("scroll", &said);
+                    }
                     Node::Area(area) => {
                         let &Area {
                             id, on, measured, enabled, tracked, through, apart, role, hidden, label, description,
@@ -412,10 +444,21 @@ macro_rules! mounted {
                         } else {
                             screen.sent("open", &all(p));
                         }
+                        let (mut width, mut grow, mut basis) = (p.width, p.grow, p.basis);
+                        // Laid out as the engine is told to: one that scrolls
+                        // and grows is a window, and a strip that spans its
+                        // column is as wide as that.
+                        if p.scrolls != [false; 2] && grow > 0.0 && p.height.is_none() {
+                            basis = Some(0.0);
+                        }
+                        let spans = p.align_self == Some($crate::$module::Align::Stretch);
+                        if p.scrolls == [true, false] && width.is_none() && spans {
+                            (width, grow, basis) = (Some(0.0), 1.0, None);
+                        }
                         screen.open(format_args!(
                             "{:?} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?}",
-                            p.shape, p.row, p.width, p.height, p.gap, p.padding, p.margin,
-                            p.align, p.justify, p.grow, p.basis
+                            p.shape, p.row, width, p.height, p.gap, p.padding, p.margin,
+                            p.align, p.justify, grow, basis
                         ));
                     }
                     Node::Close => {
@@ -565,6 +608,9 @@ impl Open {
                 self.seen.push((control.kind, control.id));
             }
         }
+        if self.screen.partial {
+            return;
+        }
         for &(kind, id) in &self.seen {
             let mut here = self.screen.controls.iter();
             if here.any(|c| (c.kind, c.id) == (kind, id)) {
@@ -610,10 +656,10 @@ impl Open {
         self.view.draw(&mut screen);
         let last = std::mem::replace(&mut self.screen, screen);
         // What did not move is not written again.
-        if last.picture == self.screen.picture {
+        if self.screen.sent == 0 && last.picture == self.screen.picture {
             return "@still".to_owned();
         }
-        String::from(self.screen.picture.as_str())
+        String::from(&self.screen.picture[self.screen.sent..])
     }
 }
 

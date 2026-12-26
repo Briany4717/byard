@@ -1578,7 +1578,12 @@ impl Interpreter {
                 // a `ScrollView`, otherwise against whatever viewport an ancestor
                 // `ScrollView` established, so rows nested under an inner `Column`
                 // are culled too, not just the `ScrollView`'s direct child.
-                let child_clip = scroll_clip.or(cull_clip);
+                // One inside another shows, and takes a press, only where both
+                // do.
+                let child_clip = match (scroll_clip, cull_clip) {
+                    (Some(own), Some(around)) => Some(own.intersect(around)),
+                    (own, around) => own.or(around),
+                };
                 // A windowed `ScrollView` hands its computed row window to its
                 // single list child (mirrors the build pass); nothing else
                 // propagates one.

@@ -275,6 +275,16 @@ impl Session {
         self.dispatch([moved]);
     }
 
+    /// Turns a wheel by `lines` over a point.
+    pub(super) fn wheel(&mut self, pos: (f32, f32), lines: (f32, f32)) {
+        let turned = InputEvent {
+            delta: lines,
+            button: None,
+            ..self.pointer(EventKind::Wheel, pos, 20)
+        };
+        self.dispatch([turned]);
+    }
+
     /// Presses a point and does not let go.
     pub(super) fn hold(&mut self, pos: (f32, f32)) {
         let down = self.pointer(EventKind::PointerDown, pos, 1000);

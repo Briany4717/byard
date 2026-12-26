@@ -16,7 +16,9 @@ use byard_core::light::{Glows, Hand, Scheme, Shine};
 use byard_core::text::{TextMeasurer, TypeSpacing};
 
 use super::area::{Event, Kept, Target, Touch};
+use super::effects::Motions;
 use super::scene::{Item, Kind, Tree};
+use super::scroll::{Along, Placed, Reachable, Scroller, Scrolling};
 use super::style::{Flow, Lettering, Style};
 use super::touch::{Group, Item as Used, Use};
 use super::{Composition, Look};
@@ -34,6 +36,10 @@ struct Under {
     parent: [f32; 4],
     /// Whether the pointer goes through it.
     through: bool,
+    /// What of the window the ones that scroll it show, when any does.
+    seen: Option<Rect>,
+    /// The innermost of those a person can scroll, among the painter's.
+    scroller: Option<usize>,
 }
 
 /// Where the hand of a person is.
@@ -70,6 +76,10 @@ pub(super) struct Painter<'a> {
     /// Nothing is drawn without one: only what can be used is kept.
     pub frame: Option<&'a mut RenderFrame>,
     pub items: &'a mut Vec<Used>,
+    pub motions: &'a mut Motions,
+    pub scrolling: &'a mut Scrolling,
+    /// Whether what is painted now is out of sight.
+    pub out: bool,
     pub edit: &'a mut EditStore,
     pub composition: Option<&'a Composition>,
     pub focus: Option<Target>,
@@ -161,7 +171,9 @@ impl Painter<'_> {
             told.nodes.clear();
             self.walk.begin();
             self.radios.clear();
+            self.scrolling.reachable.clear();
         }
+        self.scrolling.scrollers.clear();
         let under = Under {
             transform: Transform::IDENTITY,
             pressed: Transform::IDENTITY,
@@ -169,6 +181,8 @@ impl Painter<'_> {
             parent: [0.0, 0.0, size.0, size.1],
             through: false,
             group: None,
+            seen: None,
+            scroller: None,
         };
         for at in tree.siblings(0, tree.items.len()) {
             self.node(at, &under);
@@ -201,6 +215,9 @@ impl Painter<'_> {
             transform: own.map_or(under.transform, |own| under.transform.compose(&own)),
             opacity: under.opacity * item.style.opacity.clamp(0.0, 1.0),
         };
+        if item.moves && !self.out {
+            self.motions.seen();
+        }
         let area = item.area.map(|area| &tree.areas[area]);
         let under = &Under {
             through: under.through || area.is_some_and(|area| area.through),
@@ -208,19 +225,11 @@ impl Painter<'_> {
             ..*under
         };
         match item.kind {
-            Kind::Spacer => {}
-            Kind::Container | Kind::Canvas => {
-                let used = self.element(at, &spot, under);
-                let base = used
-                    .is_some_and(|used| used.taps)
-                    .then_some(AccessRole::Button);
-                let scope = self.tell(at, &spot, base, used, |_| {});
-                self.container(at, spot, under);
-                self.untell(scope);
-            }
+            Kind::Spacer | Kind::Gap => {}
+            Kind::Container | Kind::Canvas => self.boxed(at, spot, under),
             Kind::Button { .. } => {
                 let used = self.element(at, &spot, under);
-                let scope = self.tell(at, &spot, Some(AccessRole::Button), used, |_| {});
+                let scope = self.tell(at, &spot, under, Some(AccessRole::Button), used, |_| {});
                 self.container(at, spot, under);
                 self.untell(scope);
             }
@@ -228,7 +237,7 @@ impl Painter<'_> {
                 self.element(at, &spot, under);
                 let turned = extra.is_some_and(|extra| extra.effects.rotate.abs() > f32::EPSILON);
                 let grouped = turned && self.group(1.0, &spot.transform);
-                self.text(item, &spot);
+                self.text(item, &spot, under);
                 if grouped && let Some(frame) = self.frame.as_deref_mut() {
                     frame.end_group();
                 }
@@ -278,6 +287,36 @@ impl Painter<'_> {
         }
     }
 
+    /// A container or a canvas, and what is in it.
+    fn boxed(&mut self, at: usize, spot: Spot, under: &Under) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let extra = item.extra.map(|extra| &tree.extras[extra]);
+        let used = self.element(at, &spot, under);
+        let scrolls = extra.and_then(|extra| extra.scroll.as_ref());
+        let base = match scrolls {
+            Some(_) => Some(AccessRole::ScrollView),
+            None => used
+                .is_some_and(|used| used.taps)
+                .then_some(AccessRole::Button),
+        };
+        let most = scrolls.map_or([0.0; 2], |placed| most(placed, item));
+        let scope = self.tell(at, &spot, under, base, used, |node| {
+            if let Some(placed) = scrolls
+                && node.role == AccessRole::ScrollView
+            {
+                node.value = Some(AccessValue::Scroll {
+                    x: placed.at[0],
+                    y: placed.at[1],
+                    max_x: most[0],
+                    max_y: most[1],
+                });
+            }
+        });
+        self.container(at, spot, under);
+        self.untell(scope);
+    }
+
     fn toggle(
         &mut self,
         at: usize,
@@ -288,9 +327,16 @@ impl Painter<'_> {
     ) {
         let kind = (AccessRole::Switch, Use::Toggle);
         let used = self.control(at, spot, under, (control, enabled), kind);
-        let scope = self.tell(at, spot, Some(AccessRole::Switch), Some(used), |node| {
-            node.value = Some(AccessValue::Toggled(checked));
-        });
+        let scope = self.tell(
+            at,
+            spot,
+            under,
+            Some(AccessRole::Switch),
+            Some(used),
+            |node| {
+                node.value = Some(AccessValue::Toggled(checked));
+            },
+        );
         self.untell(scope);
         let accent = self.accent(&self.tree.items[at].style);
         self.veil(at, spot);
@@ -316,14 +362,21 @@ impl Painter<'_> {
         };
         let kind = (AccessRole::Slider, kind);
         let used = self.control(at, spot, under, (control, enabled), kind);
-        let scope = self.tell(at, spot, Some(AccessRole::Slider), Some(used), |node| {
-            node.value = Some(AccessValue::Number {
-                value,
-                min,
-                max,
-                step,
-            });
-        });
+        let scope = self.tell(
+            at,
+            spot,
+            under,
+            Some(AccessRole::Slider),
+            Some(used),
+            |node| {
+                node.value = Some(AccessValue::Number {
+                    value,
+                    min,
+                    max,
+                    step,
+                });
+            },
+        );
         self.untell(scope);
         let accent = self.accent(&self.tree.items[at].style);
         self.veil(at, spot);
@@ -359,47 +412,23 @@ impl Painter<'_> {
             spot.opacity = 1.0;
         }
         self.surface(at, &spot);
-        if let Some(frame) = self.frame.as_deref_mut() {
-            if let Some(index) = item.extra {
-                let paths = &tree.extras[index].paths;
-                let start = frame.cursor();
-                for i in paths.start..paths.end {
-                    let before = frame.cursor();
-                    let (range, paint) = &tree.paths[i];
-                    let placement = (spot.transform, [spot.rect[0], spot.rect[1]]);
-                    self.meshes.draw(
-                        i,
-                        &tree.commands[range.start..range.end],
-                        *paint,
-                        placement,
-                        spot.opacity,
-                        frame,
-                    );
-                    if before != start {
-                        frame.layer_if_over(start, before);
-                    }
-                }
-            }
-            if let Some(corners) = item.style.cut {
-                let [x, y, w, h] = spot.rect;
-                // Where its content is stored, which is upright.
-                let stored = frame.upright(spot.transform);
-                let edge = stored.bounds_of(Rect::new(x, y, w, h));
-                frame.begin_clip_rounded(edge, corners.map(|r| r * stored.scale[0]));
-            }
-        }
-        let inside = Under {
-            transform: spot.transform,
-            pressed: spot.transform,
-            opacity: spot.opacity,
-            parent: spot.rect,
-            through: under.through,
-            group: match item.area.and_then(|i| tree.areas[i].role) {
-                Some(AccessRole::RadioGroup) => Some(Group::Radios(at)),
-                Some(AccessRole::TabList) => Some(Group::Tabs(at)),
-                _ => under.group,
-            },
+        let scrolls = item
+            .extra
+            .and_then(|extra| tree.extras[extra].scroll.as_ref());
+        // What scrolls is cut at its corners, as its background is.
+        let cut = match scrolls {
+            Some(_) => Some(item.style.radius),
+            None => item.style.cut,
         };
+        self.drawings(at, &spot);
+        if let (Some(corners), Some(frame)) = (cut, self.frame.as_deref_mut()) {
+            let [x, y, w, h] = spot.rect;
+            // Where its content is stored, which is upright.
+            let stored = frame.upright(spot.transform);
+            let edge = stored.bounds_of(Rect::new(x, y, w, h));
+            frame.begin_clip_rounded(edge, corners.map(|r| r * stored.scale[0]));
+        }
+        let inside = self.inside(at, &spot, under);
         // What a stack holds is over one another, and so are two whose boxes
         // meet, by a negative margin.
         let stacked = matches!(item.style.flow, Flow::Stack(_));
@@ -407,6 +436,15 @@ impl Painter<'_> {
         let mut before = None;
         for child in tree.children(at) {
             let from = self.cursor();
+            if !self.scrolling.read && !self.out && self.is_out(child, &inside) {
+                // It is still there for the keyboard, and to be scrolled to.
+                let frame = self.frame.take();
+                self.out = true;
+                self.node(child, &inside);
+                self.out = false;
+                self.frame = frame;
+                continue;
+            }
             self.node(child, &inside);
             let place = tree.items[child].rect;
             if from != start
@@ -417,7 +455,7 @@ impl Painter<'_> {
             }
             before = Some(place);
         }
-        if item.style.cut.is_some()
+        if cut.is_some()
             && let Some(frame) = self.frame.as_deref_mut()
         {
             frame.end_clip();
@@ -425,6 +463,83 @@ impl Painter<'_> {
         if grouped && let Some(frame) = self.frame.as_deref_mut() {
             frame.end_group();
         }
+    }
+
+    /// What the canvas at `at` holds.
+    fn drawings(&mut self, at: usize, spot: &Spot) {
+        let tree = self.tree;
+        let extra = tree.items[at].extra.map(|extra| &tree.extras[extra]);
+        let (Some(extra), Some(frame)) = (extra, self.frame.as_deref_mut()) else {
+            return;
+        };
+        let start = frame.cursor();
+        for i in extra.paths.start..extra.paths.end {
+            let before = frame.cursor();
+            let (range, paint) = &tree.paths[i];
+            let placement = (spot.transform, [spot.rect[0], spot.rect[1]]);
+            let commands = &tree.commands[range.start..range.end];
+            self.meshes
+                .draw(i, commands, *paint, placement, spot.opacity, frame);
+            if before != start {
+                frame.layer_if_over(start, before);
+            }
+        }
+    }
+
+    /// What the elements in the one at `at` take from it, which moves them when
+    /// it scrolls.
+    fn inside(&mut self, at: usize, spot: &Spot, under: &Under) -> Under {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let scrolls = item
+            .extra
+            .and_then(|extra| tree.extras[extra].scroll.as_ref());
+        let mut transform = spot.transform;
+        let (mut seen, mut scroller) = (under.seen, under.scroller);
+        if let Some(placed) = scrolls {
+            let view = Self::bounds(spot);
+            let shown = seen.map_or(view, |around| view.intersect(around));
+            seen = Some(shown);
+            for (i, at) in placed.at.into_iter().enumerate() {
+                transform.translate[i] -= at * transform.scale[i];
+            }
+            let most = most(placed, item);
+            if let Some(new) = Scroller::new(placed, most, [view, shown], scroller) {
+                scroller = Some(self.scrolling.scrollers.len());
+                self.scrolling.scrollers.push(new);
+            }
+        }
+        Under {
+            transform,
+            pressed: transform,
+            seen,
+            scroller,
+            opacity: spot.opacity,
+            parent: spot.rect,
+            through: under.through,
+            group: match item.area.and_then(|i| tree.areas[i].role) {
+                Some(AccessRole::RadioGroup) => Some(Group::Radios(at)),
+                Some(AccessRole::TabList) => Some(Group::Tabs(at)),
+                _ => under.group,
+            },
+        }
+    }
+
+    /// Whether the item at `at` is wholly out of what shows of what it is in.
+    fn is_out(&self, at: usize, under: &Under) -> bool {
+        let Some(seen) = under.seen else {
+            return false;
+        };
+        let item = &self.tree.items[at];
+        let [left, top, width, height] = item.rect;
+        let extra = item.extra.map(|extra| &self.tree.extras[extra]);
+        let own = extra.map(|extra| extra.effects.transform(item.rect));
+        let drawn = own.map_or(under.transform, |own| under.transform.compose(&own));
+        let place = drawn.bounds_of(Rect::new(left, top, width, height));
+        place.x + place.width <= seen.x
+            || place.x >= seen.x + seen.width
+            || place.y + place.height <= seen.y
+            || place.y >= seen.y + seen.height
     }
 
     /// Draws all that comes until its end as one picture, faded and turned.
@@ -535,6 +650,8 @@ impl Painter<'_> {
                 drawn: Transform::IDENTITY,
                 enabled: area.enabled,
                 within: 0..0,
+                seen: None,
+                scroller: None,
                 on: area.on.start..area.on.end,
                 focusable,
                 tracked: !text && area.tracked,
@@ -568,6 +685,7 @@ impl Painter<'_> {
         item.drawn = under.pressed;
         item.within = at..self.tree.items[at].end;
         item.through = under.through;
+        (item.seen, item.scroller) = (under.seen, under.scroller);
         self.items.push(item);
     }
 
@@ -596,6 +714,8 @@ impl Painter<'_> {
                 drawn: Transform::IDENTITY,
                 enabled,
                 within: 0..0,
+                seen: None,
+                scroller: None,
                 on: area.map_or(0..0, |area| area.on.start..area.on.end),
                 focusable: true,
                 tracked: area.is_some_and(|area| area.tracked),
@@ -628,6 +748,7 @@ impl Painter<'_> {
         &mut self,
         at: usize,
         spot: &Spot,
+        under: &Under,
         base: Option<AccessRole>,
         used: Option<Usable>,
         more: impl FnOnce(&mut AccessNode),
@@ -657,8 +778,12 @@ impl Painter<'_> {
                 .walk
                 .leaf(role, id, self.name(area), Self::bounds(spot));
             more(&mut node);
-            if let Some(used) = used {
+            if let Some(used) = used.filter(|_| node.role != AccessRole::ScrollView) {
                 used.tell(&mut node);
+            }
+            if let Some(view) = under.scroller {
+                let (id, rect) = (node.id, node.bounds);
+                self.scrolling.reachable.push(Reachable { id, rect, view });
             }
             if let Some(area) = area {
                 let own = !matches!(item.kind, Kind::Container);
@@ -666,9 +791,14 @@ impl Painter<'_> {
             }
             node
         });
+        let scrolls = item.extra.and_then(|extra| tree.extras[extra].scroll);
+        let moved = |along: &Along| matches!(along, Along::Own | Along::Kept(..));
         let how = Enter {
             row: item.style.labels,
-            scroller: false,
+            scroller: node
+                .as_ref()
+                .is_some_and(|n| n.role == AccessRole::ScrollView)
+                && scrolls.is_some_and(|placed| placed.scroll.along.iter().any(moved)),
             apart: area.is_some_and(|area| area.apart),
         };
         let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
@@ -700,7 +830,7 @@ impl Painter<'_> {
 
     /// Tells a reader what a text says: as a word of the name of the button it
     /// is in, or by itself.
-    fn tell_text(&mut self, item: &Item, spot: &Spot) {
+    fn tell_text(&mut self, item: &Item, spot: &Spot, under: &Under) {
         let tree = self.tree;
         let label = tree.text(item.label);
         let area = item.area.map(|area| &tree.areas[area]);
@@ -718,6 +848,10 @@ impl Painter<'_> {
         let mut node = self.walk.leaf(role, id, Some(name), Self::bounds(spot));
         if let Some(area) = area {
             node.declare(area.declared(tree), false);
+        }
+        if let Some(view) = under.scroller {
+            let rect = node.bounds;
+            self.scrolling.reachable.push(Reachable { id, rect, view });
         }
         let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
         if let Some(told) = told {
@@ -751,16 +885,23 @@ impl Painter<'_> {
                 changes: false,
             }
         };
-        let scope = self.tell(at, spot, Some(AccessRole::CheckBox), Some(used), |node| {
-            for (flag, is) in [
-                (AccessFlags::CHECKED, checked == Some(true)),
-                (AccessFlags::MIXED, mark == Mark::Mixed),
-            ] {
-                if is {
-                    node.flags.insert(flag);
+        let scope = self.tell(
+            at,
+            spot,
+            under,
+            Some(AccessRole::CheckBox),
+            Some(used),
+            |node| {
+                for (flag, is) in [
+                    (AccessFlags::CHECKED, checked == Some(true)),
+                    (AccessFlags::MIXED, mark == Mark::Mixed),
+                ] {
+                    if is {
+                        node.flags.insert(flag);
+                    }
                 }
-            }
-        });
+            },
+        );
         self.untell(scope);
         let item = &self.tree.items[at];
         let style = &item.style;
@@ -789,6 +930,7 @@ impl Painter<'_> {
         let scope = self.tell(
             at,
             spot,
+            under,
             Some(AccessRole::RadioButton),
             Some(used),
             |node| {
@@ -809,10 +951,10 @@ impl Painter<'_> {
         }
     }
 
-    fn text(&mut self, item: &Item, spot: &Spot) {
+    fn text(&mut self, item: &Item, spot: &Spot, under: &Under) {
         let (style, text) = (&item.style, &item.style.text);
         let label = self.tree.text(item.label);
-        self.tell_text(item, spot);
+        self.tell_text(item, spot, under);
         let Some(frame) = self.frame.as_deref_mut() else {
             return;
         };
@@ -889,8 +1031,7 @@ impl Painter<'_> {
         let tree = self.tree;
         let item = &tree.items[at];
         let style = &item.style;
-        let value = tree.text(item.label);
-        let placeholder = tree.text(item.placeholder);
+        let (value, placeholder) = (tree.text(item.label), tree.text(item.placeholder));
         let font = field_font(&style.text, self.tree);
         let [.., pad] = style.padding;
         let kind = Use::TextField {
@@ -913,21 +1054,28 @@ impl Painter<'_> {
         // The text a reader walks is the field's own; one the program put
         // another value on has none to walk.
         let walked = item.area.is_none_or(|area| !tree.areas[area].says_value());
-        let scope = self.tell(at, spot, Some(AccessRole::TextInput), Some(used), |node| {
-            let hint = (!placeholder.is_empty()).then(|| placeholder.to_owned());
-            if node.name.is_none() {
-                node.name = hint;
-            } else if hint != node.name {
-                node.description = hint;
-            }
-            node.value = Some(AccessValue::Text(value.to_owned()));
-            if walked {
-                node.text = Some(field_text(value, selected));
-                if enabled {
-                    node.actions.insert(AccessActions::SET_SELECTION);
+        let scope = self.tell(
+            at,
+            spot,
+            under,
+            Some(AccessRole::TextInput),
+            Some(used),
+            |node| {
+                let hint = (!placeholder.is_empty()).then(|| placeholder.to_owned());
+                if node.name.is_none() {
+                    node.name = hint;
+                } else if hint != node.name {
+                    node.description = hint;
                 }
-            }
-        });
+                node.value = Some(AccessValue::Text(value.to_owned()));
+                if walked {
+                    node.text = Some(field_text(value, selected));
+                    if enabled {
+                        node.actions.insert(AccessActions::SET_SELECTION);
+                    }
+                }
+            },
+        );
         self.untell(scope);
         if let Some(elem) = key.filter(|_| !focused && !self.edit.is_empty()) {
             self.edit.touch(elem, self.seq);
@@ -997,6 +1145,18 @@ fn field_text(value: &str, selected: Option<(usize, usize)>) -> AccessText {
         focus: text.point(caret),
     });
     text
+}
+
+/// How far each axis of an item that scrolls goes: by what of its content does
+/// not fit, along the ones it scrolls or that something moves.
+fn most(placed: &Placed, item: &Item) -> [f32; 2] {
+    std::array::from_fn(|i| {
+        if item.style.scrolls[i] || matches!(placed.scroll.along[i], Along::Kept(..)) {
+            (placed.content[i] - item.rect[i + 2]).max(0.0)
+        } else {
+            0.0
+        }
+    })
 }
 
 fn is_turned(transform: &Transform) -> bool {

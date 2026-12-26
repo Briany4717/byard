@@ -555,15 +555,6 @@ impl Interpreter {
                                 _ => (false, true),
                             };
                             style = style.with_scroll_axes(x, y);
-                            // A ScrollView is `Column`, so its cross axis is x. To
-                            // scroll horizontally, content must keep its natural
-                            // width instead of being stretched to the viewport, or
-                            // Taffy caps the content extent at the viewport and
-                            // there is nothing to scroll. A `stretch` on the block
-                            // axis (vertical-only) is still what fills row width.
-                            if x {
-                                style.align = Align::Start;
-                            }
                         }
                     }
                     "width" => style.width = val_to_f32(&val),
@@ -681,6 +672,18 @@ impl Interpreter {
         // the width it has reached). A child fills it only if it asks
         // (`align_self: stretch`), and an `align` the author wrote still wins.
         if element_name == "Clip" && !attrs.iter().any(|a| a.name.as_str() == "align") {
+            style.align = Align::Start;
+        }
+        // A `ScrollView` is a `Column`, so its cross axis is x. To scroll
+        // sideways, content must keep its natural width instead of being
+        // stretched to the viewport, or Taffy caps the content extent at the
+        // viewport and there is nothing to scroll. Stretching is still what
+        // fills the width of rows that only scroll down, and an `align` the
+        // author wrote wins, before the `axis` or after it.
+        if element_name == "ScrollView"
+            && style.scroll_x
+            && !attrs.iter().any(|a| a.name.as_str() == "align")
+        {
             style.align = Align::Start;
         }
         // A `ScrollView` that grows is a window onto its content, not a

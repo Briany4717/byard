@@ -94,6 +94,9 @@ pub struct Style {
     pub labels: bool,
     /// Whether the children of a row go on to another line.
     pub wrap: bool,
+    /// Whether what is in it goes past its edge and is scrolled to, sideways
+    /// and down.
+    pub scrolls: [bool; 2],
     /// How wide it is, when it says so.
     pub width: Option<f32>,
     /// How tall it is, when it says so.
@@ -159,6 +162,7 @@ impl Default for Style {
             flow: Flow::Column,
             labels: false,
             wrap: false,
+            scrolls: [false; 2],
             width: None,
             height: None,
             min: [None; 2],
@@ -203,6 +207,10 @@ pub(super) const fn spacing([top, right, bottom, left]: [f32; 4]) -> Spacing {
 impl Style {
     pub(super) fn container(&self) -> ContainerStyle {
         let row = self.flow == Flow::Row;
+        let [scroll_x, scroll_y] = self.scrolls;
+        // One that scrolls and grows is a window onto what is in it, and asks
+        // for no room by how much of that there is.
+        let window = (scroll_x || scroll_y) && self.grow > 0.0 && self.height.is_none();
         ContainerStyle::new(self.width, self.height)
             .with_direction(if row { FlexDir::Row } else { FlexDir::Column })
             .with_gap(self.gap)
@@ -212,7 +220,17 @@ impl Style {
             .with_align(self.align)
             .with_justify(self.justify)
             .with_grow(self.grow.max(0.0))
-            .with_basis(self.basis)
+            .with_basis(if window { Some(0.0) } else { self.basis })
+            .with_scroll_axes(scroll_x, scroll_y)
+    }
+
+    /// Whether it scrolls sideways and spans the column it is in. It asks for no
+    /// more width than a control does, or what is in it would make the window
+    /// as wide as that.
+    pub(super) fn is_strip(&self) -> bool {
+        self.scrolls == [true, false]
+            && self.width.is_none()
+            && self.align_self == Some(Align::Stretch)
     }
 
     /// What it says of itself over what its parent decides. In a stack there

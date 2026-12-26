@@ -438,6 +438,48 @@ fn record_list_reply_keeps_action_locals_and_retires_a_complete_call_without_can
 }
 
 #[test]
+fn records_go_to_a_controller_as_they_were_when_it_was_called() {
+    compare_replies(
+        "records_sent",
+        r#"
+    let mut view = View::default();
+    let line = |name: &str, qty, price| Data::Record(vec![
+        ("name".into(), Data::Str(name.into())), ("qty".into(), Data::Int(qty)),
+        ("price".into(), Data::Float(price)),
+    ]);
+    let names = ["bolt", "nut"].map(|name| Data::Str(name.into()));
+    let lines = [line("bolt", 2, 0.5), line("nut", 4, 1.0)];
+    fn same(a: &Data, b: &Data) -> bool {
+        match (a, b) {
+            (Data::Int(a), Data::Int(b)) => a == b,
+            (Data::Float(a), Data::Float(b)) => a == b,
+            (Data::Str(a), Data::Str(b)) => a == b,
+            (Data::List(a), Data::List(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+            (Data::Record(a), Data::Record(b)) => a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && same(&a.1, &b.1)),
+            _ => false,
+        }
+    }
+    match view.take_orders().as_slice() {
+        [Order::Start{id:1,call:Call::M0{p0,p1}}, Order::Start{id:2,call:Call::M1{p0:kept}}] => {
+            assert!(same(p0, &Data::List(lines.into())));
+            assert!(same(p1, &Data::List(names.into())));
+            assert!(same(kept, &line("nut", 4, 1.0)));
+        }
+        _ => panic!("not what was called"),
+    }
+    show(&view);
+    view.advance(100);
+    assert!(view.answer(vec![(1, Answer::M0(Ok(5.0)))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(2, Answer::M1(Ok(4)))]).unwrap().changed);
+    show(&view);
+"#,
+    );
+}
+
+#[test]
 fn a_typed_failure_can_leave_a_route_and_cancel_the_other_call() {
     compare_replies(
         "route_reply",

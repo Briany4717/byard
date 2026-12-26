@@ -6,7 +6,6 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Any
 
 # Support an isolated bundle with the SDK beside the controller.
 _HERE = Path(__file__).resolve().parent
@@ -35,8 +34,24 @@ class Row:
     updated: str
 
 
-class IoError(byard.Error):
-    kind = "io"
+@byard.record
+class Exported:
+    path: str
+    rows: int
+
+
+class NoFolder(byard.Error):
+    """cannot create the folder: {why}"""
+
+    kind = "no_folder"
+    why: str
+
+
+class NotWritten(byard.Error):
+    """cannot write the file: {why}"""
+
+    kind = "not_written"
+    why: str
 
 
 def _csv_field(text: str) -> str:
@@ -71,18 +86,18 @@ class Stockroom:
     def __init__(self, out_dir: Path) -> None:
         self._dir = out_dir
 
-    @byard.method(err=Any)
-    def export_csv(self, rows: list[Row]) -> Any:
+    @byard.method(errors=(NoFolder, NotWritten))
+    def export_csv(self, rows: list[Row]) -> Exported:
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise IoError(f"cannot create the folder: {exc}") from exc
+            raise NoFolder(why=str(exc)) from exc
         path = self._dir / EXPORT_FILE
         try:
             path.write_text(_to_csv(rows), encoding="utf-8")
         except OSError as exc:
-            raise IoError(f"cannot write the file: {exc}") from exc
-        return {"path": str(path), "rows": len(rows)}
+            raise NotWritten(why=str(exc)) from exc
+        return Exported(path=str(path), rows=len(rows))
 
 
 def main() -> None:

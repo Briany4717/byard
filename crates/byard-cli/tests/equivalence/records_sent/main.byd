@@ -1,0 +1,27 @@
+type Line = { name: Str, qty: Int, price: Float }
+
+View Main() {
+    inject Till as till
+    var lines: List<Line> = [
+        { name: "bolt", qty: 2, price: 0.5 },
+        { name: "nut", qty: 4, price: 1 },
+    ]
+    var said = ""
+    Column {
+        Text("{said}")
+        on mount => {
+            till.charge(lines, lines.map(l => l.name)) ok total => { said = "{said} {total}" }
+            till.keep(lines[1] ?? { name: "none", qty: 0, price: 0 }) ok n => {
+                said = "{said} {n}"
+            }
+            lines = []
+        }
+        for line in lines key line.name { Text("{line.name} {line.qty}") }
+    }
+}
+
+preview "till" {
+    answer Till.charge(_, _) after 100 => ok(5.0)
+    answer Till.keep(_) after 200 => ok(4)
+    Main()
+}

@@ -158,9 +158,14 @@ impl<'a> Expressions<'a> {
                 value.kind == wanted.kind && value.optional == wanted.optional
             });
             if !fits {
+                let missing = value.optional && wanted.is_some_and(|ty| ty.kind == value.kind);
                 return Err((
                     arg.span(),
-                    "this value is not of the type the callback takes",
+                    if missing {
+                        "this may be nothing, and the callback takes a value: say what it is then, with `??`"
+                    } else {
+                        "this value is not of the type the callback takes"
+                    },
                 ));
             }
             // A whole number given for a decimal becomes one.

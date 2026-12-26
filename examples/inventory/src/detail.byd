@@ -76,7 +76,7 @@ View ProductDetail(
     when found && (dialog == "in" || dialog == "out" || dialog == "adjust") {
         MoveDialog(
             kind: dialog,
-            on_hand: product.qty,
+            on_hand: product.qty ?? 0,
             name: product.name,
             on_close: { dialog = "" },
             on_confirm: {|qty, note|

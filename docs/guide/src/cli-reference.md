@@ -404,9 +404,10 @@ order to `view.answer(Vec<(u64, Answer)>)`. A batch of late replies returns
 The last field gives the source range of the first failure without an error
 arm. The view settles its scopes once per batch.
 
-The current subset takes positional scalar arguments. For an `Any` or
-`Any?` parameter you can also pass a flat record, a list of scalars or a
-list of flat records. Supply the fallback explicitly in `store.get("rows", [])`.
+The current subset takes positional arguments: scalars, flat records, and lists
+of either, also where the parameter is an `Any`. A record is checked field by
+field against the descriptor when it is compiled, and goes as it was when the
+call was made. Supply the fallback explicitly in `store.get("rows", [])`.
 Replies can also be flat records and lists of scalars or flat records.
 For a method returning
 `Any`, start the `ok` arm with a binding or assignment such as

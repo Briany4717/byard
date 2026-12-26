@@ -6,7 +6,7 @@ use super::{
     Symbol, root_view,
 };
 use crate::resolve::{ControllerCallSite, controller_calls, controller_interface};
-use byard_core::bridge::contract::{Answer, Interface, Method, Mode, Range, Type};
+use byard_core::bridge::contract::{Answer, Interface, Method, Mode, Range, Shape, Type};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
@@ -140,13 +140,68 @@ pub(super) fn scalar(ty: &Type) -> Option<(Kind, &'static str)> {
     }
 }
 
+/// Whether an argument of this type is sent as `Data`, rather than as a
+/// value of its own type.
 fn data_parameter(ty: &Type) -> bool {
-    matches!(ty, Type::Any) || matches!(ty, Type::Optional(t) if **t == Type::Any)
+    scalar(ty).is_none()
+}
+
+/// Whether native views can send a value of this type: anything, or lists and
+/// records of plain values, which may be nothing.
+fn sendable(api: &Interface, ty: &Type) -> bool {
+    match ty {
+        Type::Any => true,
+        Type::Optional(inner) | Type::List(inner) => {
+            **inner != Type::Nothing && sendable(api, inner)
+        }
+        Type::Named(index) => match &api.types[*index].1 {
+            Shape::Record(fields) => fields
+                .iter()
+                .all(|f| plain(&f.ty).is_some_and(|ty| plain_kind(ty).is_some())),
+            _ => false,
+        },
+        ty => scalar(ty).is_some(),
+    }
+}
+
+/// `ty`, without what says that it may be nothing.
+fn plain(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Optional(inner) if matches!(**inner, Type::Optional(_)) => None,
+        Type::Optional(inner) => Some(inner),
+        ty => Some(ty),
+    }
+}
+
+/// The kind of a value a record or a list is sent with. One that takes only some
+/// numbers would have to be asked for each.
+fn plain_kind(ty: &Type) -> Option<Kind> {
+    if matches!(ty, Type::Int(range) if *range != Range::FULL) {
+        return None;
+    }
+    scalar(ty)
+        .map(|(kind, _)| kind)
+        .filter(|kind| *kind != Kind::None)
+}
+
+/// The type of what a list has, or the type itself.
+fn innermost(ty: &Type) -> &Type {
+    match ty {
+        Type::Optional(inner) | Type::List(inner) => innermost(inner),
+        ty => ty,
+    }
 }
 
 impl<'a> Lower<'a> {
-    fn data_argument(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
-        if matches!(expr, Expr::Array(items, _) if items.is_empty()) {
+    fn data_argument(
+        &mut self,
+        expr: &'a Expr,
+        wanted: (&Interface, &Type),
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        if matches!(expr, Expr::Array(items, _) if items.is_empty())
+            && matches!(plain(wanted.1), Some(Type::Any | Type::List(_)))
+        {
             return Ok("Data::List(Vec::new())".into());
         }
         let value = self.expressions.compile_in(expr, &env.values, None)?;
@@ -155,8 +210,36 @@ impl<'a> Lower<'a> {
             kind: value.kind,
             optional: value.optional,
         };
+        if !self.fits(wanted, ty) {
+            return Err((expr.span(), "this is not what the controller takes"));
+        }
         self.encode_argument(ty, &format!("&({code})"), true)
             .ok_or((expr.span(), "unsupported native data argument"))
+    }
+
+    /// Whether a value of type `ty` is one that a controller's parameter takes.
+    fn fits(&self, (api, wanted): (&Interface, &Type), ty: ValType) -> bool {
+        match (wanted, ty.kind) {
+            (Type::Any, _) | (Type::Optional(_), Kind::None) => true,
+            (Type::Optional(inner), _) => self.fits((api, inner), ValType::plain(ty.kind)),
+            _ if ty.optional => false,
+            (Type::List(inner), Kind::List(elem)) => self.fits((api, inner), elem.to_val()),
+            (Type::Named(index), Kind::Record(record)) => {
+                let Shape::Record(fields) = &api.types[*index].1 else {
+                    return false;
+                };
+                let given = &self.expressions.records()[record].fields;
+                fields.iter().all(|field| {
+                    let may_miss = matches!(field.ty, Type::Optional(_));
+                    let given = given.iter().find(|g| *g.name == *field.name);
+                    given.map_or(may_miss, |given| {
+                        let kind = plain(&field.ty).and_then(plain_kind);
+                        kind == Some(given.kind) && (may_miss || !given.optional)
+                    })
+                })
+            }
+            (ty, kind) => plain_kind(ty) == Some(kind),
+        }
     }
 
     // Borrow the view's list and records. Only the outgoing data owns strings.
@@ -271,7 +354,7 @@ impl<'a> Lower<'a> {
             .params
             .iter()
             .map(|p| &p.ty)
-            .find(|ty| !data_parameter(ty) && scalar(ty).is_none())
+            .find(|ty| !sendable(api, ty))
             .or_else(|| {
                 (*item != Type::Any && !super::controller_values::supported(api, item))
                     .then_some(item)
@@ -315,7 +398,7 @@ impl<'a> Lower<'a> {
         let mut values = String::new();
         for (i, (arg, param)) in args.iter().zip(&method.params).enumerate() {
             if data_parameter(&param.ty) && arg.name.is_none() && !arg.bind {
-                let value = self.data_argument(&arg.value, env)?;
+                let value = self.data_argument(&arg.value, (api, &param.ty), env)?;
                 let _ = writeln!(fields, "/// {:?}\np{i}: Data,", param.name);
                 let _ = write!(values, "p{i}: {value},");
                 continue;
@@ -635,7 +718,11 @@ impl Calls<'_> {
                 if let byard_core::bridge::contract::Shape::Record(fields) = shape
                     && self.methods.iter().any(|(a, m)| {
                         let (Answer::Each(t) | Answer::Once(t)) = &m.answer;
-                        *a == api && super::controller_values::element(t) == &Type::Named(idx)
+                        let sent = m.params.iter().map(|param| &param.ty);
+                        *a == api
+                            && std::iter::once(t)
+                                .chain(sent)
+                                .any(|t| innermost(t) == &Type::Named(idx))
                     })
                 {
                     for f in fields {

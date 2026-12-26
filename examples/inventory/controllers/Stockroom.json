@@ -1,0 +1,34 @@
+{
+  "format": [1, 0],
+  "name": "Stockroom",
+  "version": 1,
+  "digest": "07de5dac898ea029f703af393b2a2770",
+  "needs": [],
+  "types": {
+    "Row": {
+      "record": {
+        "id": "Int",
+        "sku": "Str",
+        "name": "Str",
+        "category": "Str",
+        "qty": "Int",
+        "min": "Int",
+        "price": "Float",
+        "location": "Str?",
+        "updated": "Str"
+      }
+    },
+    "Exported": { "record": { "path": "Str", "rows": "Int" } },
+    "StockroomExportCsvError": {
+      "error": { "no_folder": { "why": "Str" }, "not_written": { "why": "Str" } }
+    }
+  },
+  "methods": {
+    "exportCsv": {
+      "doc": "Writes `rows` as CSV into the data directory. Answers with the file's `path` and how many `rows` it holds.",
+      "params": [{ "name": "rows", "type": "List<Row>" }],
+      "ok": "Exported",
+      "err": "StockroomExportCsvError"
+    }
+  }
+}

@@ -3311,7 +3311,14 @@ impl<'a> Expressions<'a> {
         let val = self.compile_in(value_expr, scope, Some(wanted))?;
         let val = self.coerce(val, Some(wanted));
         if val.kind != wanted.kind || (val.optional && !wanted.optional) {
-            return Err((value_expr.span(), "record field type mismatch"));
+            return Err((
+                value_expr.span(),
+                if val.kind == wanted.kind {
+                    "this may be nothing, and the field takes a value: say what it is then, with `??`"
+                } else {
+                    "record field type mismatch"
+                },
+            ));
         }
         Ok(val)
     }

@@ -1,0 +1,9 @@
+{
+  "format": [1, 0],
+  "name": "Till",
+  "types": {"Line": {"record": {"name":"Str","qty":"Int","price":"Float"}}},
+  "methods": {
+    "charge": {"params": [{"name":"lines","type":"List<Line>"},{"name":"notes","type":"List<Str>"}], "ok":"Float"},
+    "keep": {"params": [{"name":"line","type":"Line"}], "ok":"Int"}
+  }
+}

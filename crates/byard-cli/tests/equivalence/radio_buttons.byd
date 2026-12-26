@@ -42,7 +42,12 @@ View Main() {
         }
         Row #[gap: 8] {
             RadioButton #[value: "s", bind: order.size, a11y_label: "Small"]
-            RadioButton #[value: "m", bind: order.size, a11y_label: "Medium", disabled: plan == "free"]
+            RadioButton #[
+                value: "m",
+                bind: order.size,
+                a11y_label: "Medium",
+                disabled: plan == "free",
+            ]
             RadioButton #[value: "l", bind: order.size, a11y_label: "Large", bg: 0x3FB950]
         }
         Text("{plan} {order.size}, told {told} {times}")

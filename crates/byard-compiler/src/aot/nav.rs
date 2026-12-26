@@ -229,7 +229,7 @@ impl<'a> Lower<'a> {
                 },
             ));
         }
-        let props = self.props_from(&layout_attrs, Role::Container("Box"), env)?;
+        let props = self.props_from(&layout_attrs, Role::Container("Box"), el, env)?;
 
         // Shared cell when driven by a writable `var`.
         let shared = if let Expr::Ident(var_name, _) = &arg.value
@@ -375,7 +375,7 @@ impl<'a> Lower<'a> {
 
         let _ = writeln!(
             self.scopes[parent].visit_body,
-            "send(Node::Open {{ props: &{props} }});\nif let Some(_ne_{nav_id}) = {parent_prefix}n_{nav_id}.entries.get({parent_prefix}n_{nav_id}.current) {{\nmatch &_ne_{nav_id}.body {{"
+            "send(Node::Open {{ props: &{props} }});\nif let Some(_ne_{nav_id}) = {parent_prefix}n_{nav_id}.entries.get({parent_prefix}n_{nav_id}.current) {{\nsend(Node::Open {{ props: &Props {{ grow: 1.0, ..Props::DEFAULT }} }});\nmatch &_ne_{nav_id}.body {{"
         );
         for (case_idx, case) in self.navs[nav_id].cases.iter().enumerate() {
             let sid = case.scope_id;
@@ -398,7 +398,7 @@ impl<'a> Lower<'a> {
         }
         self.scopes[parent]
             .visit_body
-            .push_str("}\n}\nsend(Node::Close);\n");
+            .push_str("}\nsend(Node::Close);\n}\nsend(Node::Close);\n");
 
         self.emit_sync_nav(nav_id, parent, &env.lets);
         Ok(())

@@ -70,6 +70,17 @@ pub enum Outcome {
     Value(String),
 }
 
+/// The largest char boundary in `text` at or before `at`, so an IME's byte
+/// offset that lands inside a character (or past the end) still slices.
+#[must_use]
+pub fn floor_char_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 /// The font a field's text is measured in. Part of what a cached width is
 /// valid for, with the value.
 #[derive(Clone, Debug, PartialEq)]

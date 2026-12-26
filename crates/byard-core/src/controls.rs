@@ -6,6 +6,28 @@
 
 use crate::frame::{BoxInstance, DecoratedBox, RenderFrame, Transform};
 
+mod field;
+pub use field::{Field, PAD, PLACEHOLDER_ALPHA, Preedit, SELECTION_ALPHA, field, indicator};
+
+/// The least width and height a finger is given to press, in logical pixels
+/// (RFC-0003 E8).
+pub const HIT_MIN: f32 = 44.0;
+
+/// Where a press counts as one on the element at `rect`: at least
+/// [`HIT_MIN`] both ways, around the middle of it and inside `parent`.
+#[must_use]
+pub fn hit_area([x, y, w, h]: [f32; 4], [px, py, pw, ph]: [f32; 4]) -> [f32; 4] {
+    let (wide, tall) = (w.max(HIT_MIN), h.max(HIT_MIN));
+    let left = x + w / 2.0 - wide / 2.0;
+    let top = y + h / 2.0 - tall / 2.0;
+    [
+        left.clamp(px, (px + pw - wide).max(px)),
+        top.clamp(py, (py + ph - tall).max(py)),
+        wide,
+        tall,
+    ]
+}
+
 /// A linear RGBA colour.
 type Color = [f32; 4];
 
@@ -29,7 +51,9 @@ pub struct Spot {
 }
 
 impl Spot {
-    fn color(&self, mut color: Color) -> Color {
+    /// `color` as faded as the control is.
+    #[must_use]
+    pub fn color(&self, mut color: Color) -> Color {
         color[3] *= self.opacity;
         color
     }

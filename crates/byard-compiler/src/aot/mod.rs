@@ -1904,7 +1904,12 @@ impl<'a> Lower<'a> {
         }
         self.model.sites.push(("node", member_span(member)));
         match member {
-            Member::Element(el) if matches!(el.name.as_str(), "Row" | "Column" | "Box") => {
+            Member::Element(el)
+                if matches!(
+                    el.name.as_str(),
+                    "Row" | "Column" | "Box" | "ZStack" | "Clip"
+                ) =>
+            {
                 self.container(el, env)?;
             }
             Member::Element(el) if el.name.as_str() == "Spacer" => {
@@ -2476,6 +2481,8 @@ impl<'a> Lower<'a> {
         let shape = match el.name.as_str() {
             "Row" => "Row",
             "Box" => "Box",
+            "Clip" => "Clip",
+            "ZStack" => "ZStack",
             _ => "Column",
         };
         let props = self.props(el, layout::Role::Container(shape), env)?;
@@ -3271,7 +3278,16 @@ impl<'a> Lower<'a> {
         } else {
             layout::Role::Button
         };
-        let props = self.props(el, role, env)?;
+        let mut disabled = None;
+        let mut rest = Vec::with_capacity(el.attrs.len());
+        for attr in &el.attrs {
+            if role == layout::Role::Button && attr.name.as_str() == "disabled" {
+                disabled = Some(self.compile_bool_prop(attr, env)?);
+            } else {
+                rest.push(attr);
+            }
+        }
+        let props = self.props_from(&rest, role, el, env)?;
         let mut args = String::new();
         let mut count = 0usize;
         if let Expr::StrLit(items, _) = &arg.value {
@@ -3314,7 +3330,14 @@ impl<'a> Lower<'a> {
             }
             ("Button", Some(action)) => {
                 let id = self.model.actions.len();
-                let body = self.handler(action, env)?;
+                let mut body = self.handler(action, env)?;
+                let enabled = disabled.as_deref().map_or_else(
+                    || "true".to_owned(),
+                    |disabled| {
+                        body.insert_str(0, &format!("if {disabled} {{ return None; }}\n"));
+                        format!("!{disabled}")
+                    },
+                );
                 let (dynamic, code) = self.build_action_code(&body, env);
                 self.model.actions.push((dynamic, code));
                 let cur = self.cur_scope;
@@ -3329,7 +3352,9 @@ impl<'a> Lower<'a> {
                         ScopeKind::Root => unreachable!(),
                     }
                 };
-                format!("Node::Button {{ label: {label}, action: {action_id}, props: &{props} }}")
+                format!(
+                    "Node::Button {{ label: {label}, action: {action_id}, enabled: {enabled}, props: &{props} }}"
+                )
             }
             _ => {
                 return Err((

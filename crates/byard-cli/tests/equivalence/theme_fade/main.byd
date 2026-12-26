@@ -40,7 +40,10 @@ View Main() {
     let ground = t.dark ? 0x05070A : 0xFFFFFF
 
     Column #[bg: t.paper, radius: t.card, p: t.cornerSm] {
-        Text("The scheme is {t.mode}, {t.dark}, {t.durationBlink}") #[color: t.ink, size: t.titleLarge]
+        Text("The scheme is {t.mode}, {t.dark}, {t.durationBlink}") #[
+            color: t.ink,
+            size: t.titleLarge,
+        ]
         Text("The same in both") #[color: t.same]
         Row #[bg: t.veil.alpha(0.5)] {
             Box #[bg: ground, width: 20, height: 20]

@@ -1,123 +1,31 @@
-//! Tree builder and flex layout for compiled views.
+//! What a compiled view drew, and where each element of it is.
 //!
-//! The generated visitor streams container, label and spacer events into a
-//! [`Column`]; [`Scene`] then places every node. Text is not measured: a
-//! label without an explicit width is sized from its character count, which
-//! is enough to keep a row of buttons readable and deterministic.
+//! The generated visitor streams container, label and control events into a
+//! [`Column`], and [`Scene`] lays them out: with the engine's own atlas and
+//! text measurer, so an element is where the interpreter puts it. The tree is
+//! kept from one visit to the next, and only what changed is measured again.
 
+use std::borrow::Cow;
 use std::fmt::{Arguments, Write as _};
 
-/// Cross-axis alignment of a container's children.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Align {
-    /// Pack against the start of the cross axis.
-    Start,
-    /// Center on the cross axis.
-    Center,
-    /// Pack against the end of the cross axis.
-    End,
-    /// Fill the cross axis.
-    #[default]
-    Stretch,
-}
+use byard_core::atlas::{
+    Align, AtlasError, AtlasNodeId, ContainerStyle, FlexDir, LayoutAtlas, LeafSize, TextBox,
+    TextLeaf,
+};
+use byard_core::frame::Viewport;
+use byard_core::text::TextMeasurer;
 
-/// Main-axis distribution of a container's children.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Justify {
-    /// Pack against the start.
-    #[default]
-    Start,
-    /// Center.
-    Center,
-    /// Pack against the end.
-    End,
-    /// Even space between children.
-    Between,
-    /// Even space around children.
-    Around,
-    /// Even space including both ends.
-    Evenly,
-}
-
-/// Layout and paint data of one node, as the generated view wrote it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Style {
-    /// Whether children flow horizontally.
-    pub row: bool,
-    /// Explicit width in logical pixels.
-    pub width: Option<f32>,
-    /// Explicit height in logical pixels.
-    pub height: Option<f32>,
-    /// Space between children.
-    pub gap: Option<f32>,
-    /// Padding as top, right, bottom, left.
-    pub padding: Option<[f32; 4]>,
-    /// Margin as top, right, bottom, left.
-    pub margin: [f32; 4],
-    /// Cross-axis alignment of children.
-    pub align: Align,
-    /// Main-axis distribution of children.
-    pub justify: Justify,
-    /// Share of the parent's free main-axis space.
-    pub grow: f32,
-    /// Size along the parent's main axis before growing.
-    pub basis: Option<f32>,
-    /// Background fill in linear RGBA.
-    pub bg: Option<[f32; 4]>,
-    /// Corner radii of the background.
-    pub radius: [f32; 4],
-    /// Text color in linear RGBA.
-    pub color: Option<[f32; 4]>,
-    /// Font size.
-    pub size: Option<f32>,
-}
-
-impl Default for Style {
-    fn default() -> Self {
-        Self {
-            row: false,
-            width: None,
-            height: None,
-            gap: None,
-            padding: None,
-            margin: [0.0; 4],
-            align: Align::Stretch,
-            justify: Justify::Start,
-            grow: 0.0,
-            basis: None,
-            bg: None,
-            radius: [0.0; 4],
-            color: None,
-            size: None,
-        }
-    }
-}
-
-const PAGE_PADDING: f32 = 20.0;
-const PAGE_GAP: f32 = 8.0;
-/// Height of a label row without an explicit height.
-pub(super) const ROW_HEIGHT: f32 = 44.0;
-/// Horizontal text inset inside a button.
-pub(super) const BUTTON_INSET: f32 = 12.0;
-/// Horizontal text inset inside a text field.
-pub(super) const FIELD_INSET: f32 = 10.0;
-/// Default size of a toggle control.
-const TOGGLE_SIZE: (f32, f32) = (50.0, 30.0);
-/// Default size of a checkbox control.
-const CHECKBOX_SIZE: (f32, f32) = (18.0, 18.0);
-/// Default size of a slider control.
-const SLIDER_SIZE: (f32, f32) = (200.0, 24.0);
-/// Default size of a text field control.
-const FIELD_SIZE: (f32, f32) = (200.0, 36.0);
-/// Approximate glyph advance ratio for unsized labels and text field carets.
-pub(super) const GLYPH: f32 = 0.55;
+use super::style::{Flow, Style, spacing};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
     Container,
     Spacer,
     Text,
-    Button(usize),
+    Button {
+        action: usize,
+        enabled: bool,
+    },
     TextField {
         control: usize,
         enabled: bool,
@@ -143,66 +51,118 @@ pub(super) enum Kind {
     },
 }
 
+/// A piece of [`Tree::words`].
+#[derive(Clone, Copy, Default)]
+pub(super) struct Words {
+    start: usize,
+    end: usize,
+}
+
 pub(super) struct Item {
     pub style: Style,
     pub kind: Kind,
-    pub label: String,
-    pub placeholder: String,
-    pub children: Vec<usize>,
+    pub label: Words,
+    pub placeholder: Words,
+    /// One past the last item inside it.
+    pub end: usize,
+    /// Its box in the window: x, y, width and height.
+    pub rect: [f32; 4],
+}
+
+/// The elements of one visit, each container before what is in it.
+#[derive(Default)]
+pub(super) struct Tree {
+    pub items: Vec<Item>,
+    words: String,
+}
+
+impl Tree {
+    pub fn text(&self, of: Words) -> &str {
+        self.words.get(of.start..of.end).unwrap_or_default()
+    }
+
+    /// The items directly inside `at`, by their place.
+    pub fn children(&self, at: usize) -> impl Iterator<Item = usize> + '_ {
+        let end = self.items.get(at).map_or(0, |item| item.end);
+        self.siblings(at + 1, end)
+    }
+
+    /// The items from `at` to `end` that are not inside one another.
+    pub fn siblings(&self, at: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
+        let next = move |&at: &usize| self.items.get(at).map(|item| item.end);
+        std::iter::successors(Some(at), next).take_while(move |&at| at < end)
+    }
+
+    fn say(&mut self, words: Arguments<'_>) -> Words {
+        let start = self.words.len();
+        let _ = self.words.write_fmt(words);
+        let end = self.words.len();
+        Words { start, end }
+    }
 }
 
 /// Collects the node events of one visit into a tree.
 pub struct Column<'a> {
-    items: &'a mut Vec<Item>,
-    stack: Vec<usize>,
-    roots: Vec<usize>,
+    tree: &'a mut Tree,
+    /// The containers that are open, the innermost last.
+    open: &'a mut Vec<usize>,
 }
 
 impl Column<'_> {
-    fn push(&mut self, style: &Style, kind: Kind, label: String, placeholder: String) -> usize {
-        let id = self.items.len();
-        self.items.push(Item {
+    fn push(&mut self, style: &Style, kind: Kind, label: Words, placeholder: Words) -> usize {
+        let id = self.tree.items.len();
+        self.tree.items.push(Item {
             style: *style,
             kind,
             label,
             placeholder,
-            children: Vec::new(),
+            end: id + 1,
+            rect: [0.0; 4],
         });
-        match self.stack.last() {
-            Some(&parent) => self.items[parent].children.push(id),
-            None => self.roots.push(id),
-        }
         id
+    }
+
+    fn control(&mut self, style: &Style, kind: Kind) {
+        self.push(style, kind, Words::default(), Words::default());
     }
 
     /// Start a container; its children follow until [`close`](Self::close).
     pub fn open(&mut self, style: &Style) {
-        let id = self.push(style, Kind::Container, String::new(), String::new());
-        self.stack.push(id);
+        let none = Words::default();
+        let id = self.push(style, Kind::Container, none, none);
+        self.open.push(id);
     }
 
     /// End the innermost open container.
     pub fn close(&mut self) {
-        self.stack.pop();
+        if let Some(id) = self.open.pop() {
+            self.tree.items[id].end = self.tree.items.len();
+        }
     }
 
     /// Add a flexible gap.
     pub fn spacer(&mut self, style: &Style) {
-        self.push(style, Kind::Spacer, String::new(), String::new());
+        self.control(style, Kind::Spacer);
     }
 
     /// Add a noninteractive label.
     pub fn text(&mut self, label: Arguments<'_>, style: &Style) {
-        let mut text = String::new();
-        let _ = text.write_fmt(label);
-        self.push(style, Kind::Text, text, String::new());
+        let label = self.tree.say(label);
+        self.push(style, Kind::Text, label, Words::default());
     }
 
-    /// Add a focusable button.
-    pub fn button(&mut self, label: Arguments<'_>, action: usize, style: &Style) {
-        let mut text = String::new();
-        let _ = text.write_fmt(label);
-        self.push(style, Kind::Button(action), text, String::new());
+    /// Add a focusable button: a box with its label inside, set as the
+    /// button's text is.
+    pub fn button(&mut self, label: Arguments<'_>, enabled: bool, action: usize, style: &Style) {
+        let label = self.tree.say(label);
+        let kind = Kind::Button { action, enabled };
+        let id = self.push(style, kind, label, Words::default());
+        let inside = Style {
+            text: style.text,
+            ..Style::default()
+        };
+        self.push(&inside, Kind::Text, label, Words::default());
+        self.tree.items[id].end = self.tree.items.len();
     }
 
     /// Add a single-line editable text field.
@@ -214,28 +174,19 @@ impl Column<'_> {
         control: usize,
         style: &Style,
     ) {
-        let mut hint = String::new();
-        let _ = hint.write_fmt(placeholder);
-        self.push(
-            style,
-            Kind::TextField { control, enabled },
-            value.to_owned(),
-            hint,
-        );
+        let value = self.tree.say(format_args!("{value}"));
+        let hint = self.tree.say(placeholder);
+        self.push(style, Kind::TextField { control, enabled }, value, hint);
     }
 
     /// Add a binary toggle switch.
     pub fn toggle(&mut self, checked: bool, enabled: bool, control: usize, style: &Style) {
-        self.push(
-            style,
-            Kind::Toggle {
-                control,
-                checked,
-                enabled,
-            },
-            String::new(),
-            String::new(),
-        );
+        let kind = Kind::Toggle {
+            control,
+            checked,
+            enabled,
+        };
+        self.control(style, kind);
     }
 
     /// Add a checkbox.
@@ -247,17 +198,13 @@ impl Column<'_> {
         control: usize,
         style: &Style,
     ) {
-        self.push(
-            style,
-            Kind::Checkbox {
-                control,
-                checked: Some(checked),
-                indeterminate,
-                enabled,
-            },
-            String::new(),
-            String::new(),
-        );
+        let kind = Kind::Checkbox {
+            control,
+            checked: Some(checked),
+            indeterminate,
+            enabled,
+        };
+        self.control(style, kind);
     }
 
     /// Draw a checkbox without binding, focus or input actions.
@@ -268,17 +215,13 @@ impl Column<'_> {
         control: usize,
         style: &Style,
     ) {
-        self.push(
-            style,
-            Kind::Checkbox {
-                control,
-                checked: None,
-                indeterminate,
-                enabled,
-            },
-            String::new(),
-            String::new(),
-        );
+        let kind = Kind::Checkbox {
+            control,
+            checked: None,
+            indeterminate,
+            enabled,
+        };
+        self.control(style, kind);
     }
 
     /// Add a numeric slider.
@@ -293,292 +236,252 @@ impl Column<'_> {
         control: usize,
         style: &Style,
     ) {
-        self.push(
-            style,
-            Kind::Slider {
-                control,
-                value,
-                min,
-                max,
-                step,
-                enabled,
-            },
-            String::new(),
-            String::new(),
-        );
+        let kind = Kind::Slider {
+            control,
+            value,
+            min,
+            max,
+            step,
+            enabled,
+        };
+        self.control(style, kind);
     }
 }
 
-/// A placed tree: `rects` holds `[x, y, width, height]` per item in content
-/// coordinates.
+/// The last tree drawn, and what places it.
+#[derive(Default)]
 pub(super) struct Scene {
-    pub items: Vec<Item>,
-    pub rects: Vec<[f32; 4]>,
-    pub root: usize,
+    pub tree: Tree,
+    pub measurer: Option<TextMeasurer>,
+    atlas: LayoutAtlas,
+    /// The window the atlas was last computed for.
+    size: Option<(f32, f32)>,
+    /// The node of each item, in the same order.
+    nodes: Vec<Option<AtlasNodeId>>,
+    // Kept for the room they have.
+    open: Vec<usize>,
+    pending: Vec<AtlasNodeId>,
+    marks: Vec<(usize, usize)>,
 }
 
 impl Scene {
-    pub fn build(size: (f32, f32), draw: impl FnOnce(&mut Column<'_>)) -> Self {
-        let mut items = Vec::new();
-        let roots = {
-            let mut column = Column {
-                items: &mut items,
-                stack: Vec::new(),
-                roots: Vec::new(),
-            };
-            draw(&mut column);
-            column.roots
+    /// Visits the view with `draw` and places what it drew in a window of
+    /// `size`.
+    pub fn update(&mut self, size: (f32, f32), draw: impl FnOnce(&mut Column<'_>)) {
+        self.tree.items.clear();
+        self.tree.words.clear();
+        self.open.clear();
+        let mut column = Column {
+            tree: &mut self.tree,
+            open: &mut self.open,
         };
-        let root = match roots.as_slice() {
-            [only] if items[*only].kind == Kind::Container => *only,
-            _ => {
-                items.push(Item {
-                    style: Style::default(),
-                    kind: Kind::Container,
-                    label: String::new(),
-                    placeholder: String::new(),
-                    children: roots,
-                });
-                items.len() - 1
-            }
-        };
-        let style = &mut items[root].style;
-        style.padding.get_or_insert([PAGE_PADDING; 4]);
-        style.gap.get_or_insert(PAGE_GAP);
-        let mut scene = Self {
-            rects: vec![[0.0; 4]; items.len()],
-            items,
-            root,
-        };
-        // Column appends parents before children, except for a synthetic root
-        // appended last. Measure that root separately. Each rectangle holds
-        // its natural size until the parent places it, so no scratch tree or
-        // per-container allocation is needed.
-        for id in (0..scene.items.len()).rev() {
-            if id != root {
-                let (w, h) = scene.natural(id);
-                scene.rects[id] = [0.0, 0.0, w, h];
-            }
+        draw(&mut column);
+        while !column.open.is_empty() {
+            column.close();
         }
-        let style = scene.items[root].style;
-        let width = style.width.unwrap_or(size.0).max(0.0);
-        let height = style
-            .height
-            .unwrap_or_else(|| scene.natural(root).1.max(size.1))
-            .max(0.0);
-        scene.place(root, [0.0, 0.0, width, height]);
-        scene
-    }
-
-    fn natural(&self, id: usize) -> (f32, f32) {
-        let item = &self.items[id];
-        let style = &item.style;
-        match item.kind {
-            Kind::Spacer => (0.0, 0.0),
-            Kind::TextField { .. } => (
-                style.width.unwrap_or(FIELD_SIZE.0).max(0.0),
-                style.height.unwrap_or(FIELD_SIZE.1).max(0.0),
-            ),
-            Kind::Toggle { .. } => (
-                style.width.unwrap_or(TOGGLE_SIZE.0).max(0.0),
-                style.height.unwrap_or(TOGGLE_SIZE.1).max(0.0),
-            ),
-            Kind::Checkbox { .. } => (
-                style.width.unwrap_or(CHECKBOX_SIZE.0).max(0.0),
-                style.height.unwrap_or(CHECKBOX_SIZE.1).max(0.0),
-            ),
-            Kind::Slider { .. } => (
-                style.width.unwrap_or(SLIDER_SIZE.0).max(0.0),
-                style.height.unwrap_or(SLIDER_SIZE.1).max(0.0),
-            ),
-            Kind::Text | Kind::Button(_) => {
-                let inset = if matches!(item.kind, Kind::Button(_)) {
-                    BUTTON_INSET
-                } else {
-                    0.0
-                };
-                let size = style.size.unwrap_or(17.0).max(0.0);
-                #[allow(clippy::cast_precision_loss)]
-                let estimate = item.label.chars().count() as f32 * size * GLYPH + 2.0 * inset;
-                (
-                    style.width.unwrap_or(estimate).max(0.0),
-                    style.height.unwrap_or(ROW_HEIGHT).max(0.0),
-                )
-            }
-            Kind::Container => {
-                let pad = style.padding.unwrap_or([0.0; 4]).map(|v| v.max(0.0));
-                let gap = style.gap.unwrap_or(0.0).max(0.0);
-                let (mut main, mut cross) = (0.0_f32, 0.0_f32);
-                for (n, &child) in item.children.iter().enumerate() {
-                    let [_, _, nat_w, nat_h] = self.rects[child];
-                    let margin = self.items[child].style.margin.map(|v| v.max(0.0));
-                    let (w, h) = (nat_w + margin[1] + margin[3], nat_h + margin[0] + margin[2]);
-                    let (m, c) = if style.row { (w, h) } else { (h, w) };
-                    main += m + if n > 0 { gap } else { 0.0 };
-                    cross = cross.max(c);
-                }
-                let (w, h) = if style.row {
-                    (main, cross)
-                } else {
-                    (cross, main)
-                };
-                (
-                    style.width.unwrap_or(w + pad[1] + pad[3]).max(0.0),
-                    style.height.unwrap_or(h + pad[0] + pad[2]).max(0.0),
-                )
-            }
+        // A scene that cannot be laid out is drawn where it was: nowhere.
+        if self.place(size).is_err() {
+            self.atlas.clear();
+            self.size = None;
         }
     }
 
-    fn child_main(item: &Item, (nat_w, nat_h): (f32, f32), row: bool) -> (f32, f32, [f32; 4]) {
-        let natural = if row { nat_w } else { nat_h };
-        let base = if item.kind == Kind::Spacer {
-            item.style.basis.unwrap_or(0.0)
-        } else {
-            item.style.basis.unwrap_or(natural)
+    fn place(&mut self, size: (f32, f32)) -> Result<(), AtlasError> {
+        let viewport = Viewport::new(size.0, size.1);
+        // Only what differs from the last tree is laid out again, unless it
+        // has another shape.
+        let mut kept = self.size == Some(size) && self.atlas.node_count() > 0;
+        if kept {
+            self.atlas.begin_retained_build();
+            let built = self.build(size);
+            kept = self.atlas.end_retained_build() && built.is_ok();
         }
-        .max(0.0);
-        let margin = item.style.margin.map(|v| v.max(0.0));
-        let margin_main = if row {
-            margin[1] + margin[3]
-        } else {
-            margin[0] + margin[2]
-        };
-        (base, margin_main, margin)
+        if !kept {
+            self.atlas.clear();
+            self.build(size)?;
+        }
+        self.size = Some(size);
+        let measurer = self.measurer.get_or_insert_with(TextMeasurer::new);
+        if kept {
+            self.atlas.recompute_dirty_with_text(viewport, measurer)?;
+        } else if self.atlas.root().is_some() {
+            self.atlas.compute_with_text(viewport, measurer)?;
+        }
+        for (item, node) in self.tree.items.iter_mut().zip(&self.nodes) {
+            if let Some(node) = node
+                && let Some(rect) = self.atlas.resolved_rect(*node)?
+            {
+                item.rect = [rect.x, rect.y, rect.width, rect.height];
+            }
+        }
+        Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn place(&mut self, id: usize, rect: [f32; 4]) {
-        self.rects[id] = rect;
-        if self.items[id].kind != Kind::Container {
-            return;
+    fn build(&mut self, size: (f32, f32)) -> Result<(), AtlasError> {
+        self.nodes.clear();
+        self.nodes.resize(self.tree.items.len(), None);
+        self.pending.clear();
+        self.marks.clear();
+        Build {
+            tree: &self.tree,
+            measurer: self.measurer.get_or_insert_with(TextMeasurer::new),
+            atlas: &mut self.atlas,
+            nodes: &mut self.nodes,
+            pending: &mut self.pending,
+            marks: &mut self.marks,
         }
-        let style = self.items[id].style;
-        let children = std::mem::take(&mut self.items[id].children);
-        let pad = style.padding.unwrap_or([0.0; 4]).map(|v| v.max(0.0));
-        let gap = style.gap.unwrap_or(0.0).max(0.0);
-        let inner = [
-            rect[0] + pad[3],
-            rect[1] + pad[0],
-            (rect[2] - pad[1] - pad[3]).max(0.0),
-            (rect[3] - pad[0] - pad[2]).max(0.0),
-        ];
-        let (inner_main, inner_cross) = if style.row {
-            (inner[2], inner[3])
-        } else {
-            (inner[3], inner[2])
-        };
-        let mut total = 0.0_f32;
-        let mut weights = 0.0_f32;
-        for (n, &child) in children.iter().enumerate() {
-            let item = &self.items[child];
-            let (base, margin_main, _) = Self::child_main(
-                item,
-                (self.rects[child][2], self.rects[child][3]),
-                style.row,
-            );
-            total += base + margin_main + if n > 0 { gap } else { 0.0 };
-            weights += item.style.grow.max(0.0);
-        }
-        let free = (inner_main - total).max(0.0);
-        let (lead, between) = if weights > 0.0 {
-            (0.0, 0.0)
-        } else {
-            let n = children.len();
-            #[allow(clippy::cast_precision_loss)]
-            let count = n as f32;
-            match style.justify {
-                Justify::Center => (free / 2.0, 0.0),
-                Justify::End => (free, 0.0),
-                Justify::Between if n > 1 => (0.0, free / (count - 1.0)),
-                Justify::Around if n > 0 => (free / count / 2.0, free / count),
-                Justify::Start | Justify::Between | Justify::Around => (0.0, 0.0),
-                Justify::Evenly => (free / (count + 1.0), free / (count + 1.0)),
-            }
-        };
-        let mut cursor = (if style.row { inner[0] } else { inner[1] }) + lead;
-        for &child in &children {
-            let item = &self.items[child];
-            let c = item.style;
-            let [_, _, nat_w, nat_h] = self.rects[child];
-            let (base, margin_main, m) = Self::child_main(item, (nat_w, nat_h), style.row);
-            let extra = if weights > 0.0 {
-                free * c.grow.max(0.0) / weights
-            } else {
-                0.0
-            };
-            let main = base + extra;
-            let (nat_cross, explicit, margin_lead, margin_cross) = if style.row {
-                (nat_h, c.height, m[0], m[0] + m[2])
-            } else {
-                (nat_w, c.width, m[3], m[1] + m[3])
-            };
-            let is_spacer = item.kind == Kind::Spacer;
-            let cross = if is_spacer || (explicit.is_none() && style.align == Align::Stretch) {
-                (inner_cross - margin_cross).max(0.0)
-            } else {
-                nat_cross
-            };
-            let slack = (inner_cross - margin_cross - cross).max(0.0);
-            let offset = match style.align {
-                Align::Start | Align::Stretch => 0.0,
-                Align::Center => slack / 2.0,
-                Align::End => slack,
-            };
-            let lead_margin = if style.row { m[3] } else { m[0] };
-            let main_pos = cursor + lead_margin;
-            let cross_pos = (if style.row { inner[1] } else { inner[0] }) + margin_lead + offset;
-            let child_rect = if style.row {
-                [main_pos, cross_pos, main, cross]
-            } else {
-                [cross_pos, main_pos, cross, main]
-            };
-            self.place(child, child_rect);
-            cursor += base + margin_main + gap + between + extra;
-        }
-        self.items[id].children = children;
+        .run(size)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// A tree on its way into the atlas, children first, as it wants them.
+struct Build<'a> {
+    tree: &'a Tree,
+    measurer: &'a mut TextMeasurer,
+    atlas: &'a mut LayoutAtlas,
+    nodes: &'a mut Vec<Option<AtlasNodeId>>,
+    /// The nodes that have no parent yet.
+    pending: &'a mut Vec<AtlasNodeId>,
+    /// The containers that are open, with how many were pending before each.
+    marks: &'a mut Vec<(usize, usize)>,
+}
 
-    #[test]
-    fn a_synthetic_root_measures_nested_rows_before_placing_them() {
-        let scene = Scene::build((200.0, 0.0), |column| {
-            column.open(&Style {
-                row: true,
-                gap: Some(4.0),
-                ..Style::default()
-            });
-            column.open(&Style {
-                padding: Some([2.0; 4]),
-                margin: [1.0; 4],
-                ..Style::default()
-            });
-            column.toggle(
-                false,
-                true,
-                0,
-                &Style {
-                    width: Some(60.0),
-                    height: Some(20.0),
-                    ..Style::default()
-                },
-            );
-            column.close();
-            column.spacer(&Style {
-                grow: 1.0,
-                ..Style::default()
-            });
-            column.close();
-            column.spacer(&Style::default());
-        });
-        let pad = PAGE_PADDING;
-        assert_eq!(scene.rects[0], [pad, pad, 200.0 - 2.0 * pad, 26.0]);
-        assert_eq!(scene.rects[2], [pad + 3.0, pad + 3.0, 60.0, 20.0]);
-        assert_eq!(scene.rects[3], [pad + 70.0, pad, 130.0 - 2.0 * pad, 26.0]);
-        assert_eq!(scene.rects[scene.root][3], 2.0 * pad + 26.0 + PAGE_GAP);
+impl Build<'_> {
+    fn run(mut self, (width, height): (f32, f32)) -> Result<(), AtlasError> {
+        for (at, item) in self.tree.items.iter().enumerate() {
+            self.close(at)?;
+            if matches!(item.kind, Kind::Container | Kind::Button { .. }) {
+                self.marks.push((at, self.pending.len()));
+                continue;
+            }
+            let node = leaf(self.atlas, self.measurer, item, self.tree.text(item.label))?;
+            // A text sits where its stack puts it, whatever it says.
+            let stacked = self.stacked() && item.kind != Kind::Text;
+            self.add(at, node, stacked)?;
+        }
+        self.close(self.tree.items.len())?;
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let window = ContainerStyle::new(Some(width), Some(height)).with_direction(FlexDir::Column);
+        let root = self.atlas.add_container(window, self.pending)?;
+        self.atlas.set_root(root)
     }
+
+    /// Makes the containers that end at `at`.
+    fn close(&mut self, at: usize) -> Result<(), AtlasError> {
+        while let Some(&(open, first)) = self.marks.last()
+            && self.tree.items[open].end <= at
+        {
+            self.marks.pop();
+            let style = &self.tree.items[open].style;
+            let (base, inside) = (style.container(), &self.pending[first..]);
+            let node = match style.flow {
+                Flow::Stack(place) => self.atlas.add_stack_container(base, place, inside)?,
+                Flow::Row | Flow::Column => self.atlas.add_container(base, inside)?,
+            };
+            self.pending.truncate(first);
+            let stacked = self.stacked();
+            self.add(open, node, stacked)?;
+        }
+        Ok(())
+    }
+
+    /// Whether what comes next is put over what came before.
+    fn stacked(&self) -> bool {
+        let inside = self.marks.last().map(|&(at, _)| &self.tree.items[at]);
+        inside.is_some_and(|item| matches!(item.style.flow, Flow::Stack(_)))
+    }
+
+    /// Takes `node` for the item `at`, with what that says of itself laid
+    /// over it.
+    fn add(&mut self, at: usize, node: AtlasNodeId, stacked: bool) -> Result<(), AtlasError> {
+        let item = self.tree.items[at].style.item(stacked);
+        if !item.is_default() || self.atlas.has_flex_items() {
+            self.atlas.set_flex_item(node, item)?;
+        }
+        self.nodes[at] = Some(node);
+        self.pending.push(node);
+        Ok(())
+    }
+}
+
+/// The node of an item with nothing inside it.
+fn leaf(
+    atlas: &mut LayoutAtlas,
+    measurer: &mut TextMeasurer,
+    item: &Item,
+    label: &str,
+) -> Result<AtlasNodeId, AtlasError> {
+    let style = &item.style;
+    let sized = |w: f32, h: f32| LeafSize::new(style.width.unwrap_or(w), style.height.unwrap_or(h));
+    let spans = style.width.is_none() && style.align_self == Some(Align::Stretch);
+    match item.kind {
+        Kind::Spacer => atlas.add_flex_leaf(style.grow, style.basis.unwrap_or(0.0)),
+        Kind::Toggle { .. } => atlas.add_leaf(sized(50.0, 30.0)),
+        Kind::Checkbox { .. } => atlas.add_leaf(sized(18.0, 18.0)),
+        Kind::Slider { .. } if spans && style.grow <= 0.0 => {
+            atlas.add_stretched_leaf(sized(200.0, 24.0))
+        }
+        Kind::Slider { .. } => atlas.add_growing_leaf(sized(200.0, 24.0), style.grow),
+        // One that grows and says no width has none of its own, so it cannot
+        // squeeze what is beside it.
+        Kind::TextField { .. } if style.width.is_none() && style.grow > 0.0 => {
+            atlas.add_fill_leaf(style.height.unwrap_or(36.0), style.grow)
+        }
+        Kind::TextField { .. } if spans => atlas.add_stretched_leaf(sized(200.0, 36.0)),
+        Kind::TextField { .. } => atlas.add_growing_leaf(sized(200.0, 36.0), style.grow),
+        Kind::Text | Kind::Container | Kind::Button { .. } => {
+            text_leaf(atlas, measurer, style, label)
+        }
+    }
+}
+
+fn text_leaf(
+    atlas: &mut LayoutAtlas,
+    measurer: &mut TextMeasurer,
+    style: &Style,
+    label: &str,
+) -> Result<AtlasNodeId, AtlasError> {
+    let text = &style.text;
+    let face = text.face();
+    let boxed = TextBox {
+        height: style.height,
+        grow: style.grow,
+        basis: style.basis,
+        padding: spacing(style.padding),
+        margin: spacing(style.margin),
+        min_height: None,
+        max_height: None,
+    };
+    let (w, h) = if text.wrap && style.width.is_none() {
+        measurer.measure_intrinsic(label, text.size, face, None)
+    } else {
+        measurer.measure(label, text.size, face, None)
+    };
+    let [top, right, bottom, left] = style.padding;
+    let natural = (w + left + right, h + top + bottom);
+    if !text.wrap {
+        let size = LeafSize::new(
+            style.width.unwrap_or(natural.0),
+            style.height.unwrap_or(natural.1),
+        );
+        return if boxed == TextBox::default() {
+            atlas.add_leaf(size)
+        } else {
+            atlas.add_fixed_text_leaf(size, boxed)
+        };
+    }
+    let leaf = TextLeaf {
+        content: Cow::Borrowed(label),
+        font_size: text.size,
+        weight: face.weight,
+        spacing: face.spacing,
+        axes: None,
+        family: None,
+        width: style.width,
+        fallback: natural,
+        max_lines: (text.max_lines > 0).then_some(u32::from(text.max_lines)),
+    };
+    atlas.add_text_leaf_cow(leaf, boxed)
 }

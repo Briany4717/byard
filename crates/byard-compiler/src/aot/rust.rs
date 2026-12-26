@@ -641,6 +641,33 @@ pub enum Shape {
     Row,
     /// A general container; vertical unless its direction says otherwise.
     Box,
+    /// One child over the other.
+    ZStack,
+    /// A container that cuts what is in it at its edge.
+    Clip,
+}
+/// Where a stack puts what does not fill it.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// In the middle.
+    Center,
+    /// At the top left.
+    TopStart,
+    /// At the top right.
+    TopEnd,
+    /// At the bottom left.
+    BottomStart,
+    /// At the bottom right.
+    BottomEnd,
+    /// In the middle of the top.
+    Top,
+    /// In the middle of the bottom.
+    Bottom,
+    /// In the middle of the left.
+    Start,
+    /// In the middle of the right.
+    End,
 }
 /// Cross-axis alignment of a container's children.
 #[allow(dead_code)]
@@ -672,8 +699,22 @@ pub enum Justify {
     /// Even space including both ends.
     Evenly,
 }
-/// Layout and paint data of one node, as written; `None` means unwritten.
-/// Lengths are logical pixels, colors are linear RGBA.
+/// Where the lines of a text sit in its width.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    /// Where a line begins.
+    Start,
+    /// In the middle.
+    Center,
+    /// Where a line ends.
+    End,
+    /// From one edge to the other.
+    Justify,
+}
+/// Layout and paint data of one node, with what it leaves unsaid as the theme
+/// has it. Lengths are logical pixels, colors are linear RGBA, and sides go
+/// from the top round to the left.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Props {
@@ -681,51 +722,126 @@ pub struct Props {
     pub shape: Shape,
     /// Whether children flow horizontally.
     pub row: bool,
+    /// Where a stack puts its children.
+    pub place: Place,
+    /// Whether the children of a row go on to another line.
+    pub wrap: bool,
     /// Explicit width.
     pub width: Option<f32>,
     /// Explicit height.
     pub height: Option<f32>,
+    /// Least width.
+    pub min_width: Option<f32>,
+    /// Least height.
+    pub min_height: Option<f32>,
+    /// Most width.
+    pub max_width: Option<f32>,
+    /// Most height.
+    pub max_height: Option<f32>,
     /// Space between children.
-    pub gap: Option<f32>,
-    /// Padding as top, right, bottom, left.
-    pub padding: Option<[f32; 4]>,
-    /// Margin as top, right, bottom, left.
+    pub gap: f32,
+    /// Space between the lines of a row that wraps, when it is not the gap.
+    pub row_gap: Option<f32>,
+    /// Space inside its edges.
+    pub padding: [f32; 4],
+    /// Space around it.
     pub margin: [f32; 4],
     /// Cross-axis alignment of children.
     pub align: Align,
     /// Main-axis distribution of children.
     pub justify: Justify,
+    /// Its own cross-axis alignment, over its parent's.
+    pub align_self: Option<Align>,
     /// Share of the parent's free main-axis space.
     pub grow: f32,
     /// Size along the parent's main axis before growing.
     pub basis: Option<f32>,
-    /// Background fill of a container or button.
+    /// Share of what does not fit that it gives up.
+    pub shrink: Option<f32>,
+    /// Background fill, or the accent of a control.
     pub bg: Option<[f32; 4]>,
-    /// Corner radii of the background.
+    /// Corner radii, from the top left one round.
     pub radius: [f32; 4],
+    /// How far its corners are from circular to continuous.
+    pub smooth: f32,
+    /// The line along its edge.
+    pub border: Option<[f32; 4]>,
+    /// How thick that line is.
+    pub border_width: f32,
+    /// What the alpha of all it draws is multiplied by.
+    pub opacity: f32,
+    /// Whether it draws nothing but the one element in it.
+    pub carries: bool,
+    /// The corners of the edge what is in it is cut at, when it is.
+    pub cut: Option<[f32; 4]>,
     /// Text color.
     pub color: Option<[f32; 4]>,
     /// Font size.
-    pub size: Option<f32>,
+    pub size: f32,
+    /// Font weight, from 100 to 900.
+    pub weight: u16,
+    /// Height of a line, as a part of the font size.
+    pub line: f32,
+    /// Space after each letter, as a part of the font size.
+    pub tracking: f32,
+    /// Whether text goes on to another line where it does not fit.
+    pub text_wrap: bool,
+    /// The most lines text takes, 0 for as many as there are.
+    pub max_lines: u16,
+    /// Whether text past the last line is cut with no ellipsis.
+    pub clip: bool,
+    /// Where the lines of the text sit.
+    pub text_align: TextAlign,
+    /// Color of a field's placeholder.
+    pub hint: Option<[f32; 4]>,
+    /// Color behind what is selected in a field.
+    pub selection: Option<[f32; 4]>,
+    /// Whether a field that has the keyboard has a line under it.
+    pub indicator: bool,
 }
 #[allow(dead_code)]
 impl Props {
     const DEFAULT: Self = Self {
         shape: Shape::Column,
         row: false,
+        place: Place::Center,
+        wrap: false,
         width: None,
         height: None,
-        gap: None,
-        padding: None,
+        min_width: None,
+        min_height: None,
+        max_width: None,
+        max_height: None,
+        gap: 0.0,
+        row_gap: None,
+        padding: [0.0; 4],
         margin: [0.0; 4],
         align: Align::Stretch,
         justify: Justify::Start,
+        align_self: None,
         grow: 0.0,
         basis: None,
+        shrink: None,
         bg: None,
         radius: [0.0; 4],
+        smooth: 0.0,
+        border: None,
+        border_width: 2.0,
+        opacity: 1.0,
+        carries: false,
+        cut: None,
         color: None,
-        size: None,
+        size: 16.0,
+        weight: 400,
+        line: 1.2,
+        tracking: 0.0,
+        text_wrap: true,
+        max_lines: 0,
+        clip: false,
+        text_align: TextAlign::Start,
+        hint: None,
+        selection: None,
+        indicator: true,
     };
 }
 /// One event of the compiled view tree, in source order.
@@ -758,6 +874,8 @@ pub enum Node<'a> {
         label: std::fmt::Arguments<'a>,
         /// Identifier passed to the tap handler.
         action: usize,
+        /// Whether it takes a press.
+        enabled: bool,
         /// Layout and paint data.
         props: &'a Props,
     },
@@ -877,6 +995,8 @@ pub struct Look {
     pub ink: [f32; 4],
     /// What is on, held or chosen.
     pub accent: [f32; 4],
+    /// What is drawn on the accent, when the theme says so.
+    pub on_accent: Option<[f32; 4]>,
 }
 ",
     );
@@ -1533,20 +1653,44 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
 const WINDOW: &str = r"
     fn draw(&self, column: &mut byard_platform::aot::Column<'_>) {
         use byard_platform::aot as host;
+        fn align(align: Align) -> host::Align {
+            match align {
+                Align::Start => host::Align::Start,
+                Align::Center => host::Align::Center,
+                Align::End => host::Align::End,
+                Align::Stretch => host::Align::Stretch,
+            }
+        }
+        fn place(place: Place) -> host::StackAlign {
+            match place {
+                Place::Center => host::StackAlign::Center,
+                Place::TopStart => host::StackAlign::TopStart,
+                Place::TopEnd => host::StackAlign::TopEnd,
+                Place::BottomStart => host::StackAlign::BottomStart,
+                Place::BottomEnd => host::StackAlign::BottomEnd,
+                Place::Top => host::StackAlign::Top,
+                Place::Bottom => host::StackAlign::Bottom,
+                Place::Start => host::StackAlign::Start,
+                Place::End => host::StackAlign::End,
+            }
+        }
         fn style(props: &Props) -> host::Style {
             host::Style {
-                row: props.row,
+                flow: match props.shape {
+                    Shape::ZStack => host::Flow::Stack(place(props.place)),
+                    _ if props.row => host::Flow::Row,
+                    _ => host::Flow::Column,
+                },
+                wrap: props.wrap,
                 width: props.width,
                 height: props.height,
+                min: [props.min_width, props.min_height],
+                max: [props.max_width, props.max_height],
                 gap: props.gap,
+                row_gap: props.row_gap,
                 padding: props.padding,
                 margin: props.margin,
-                align: match props.align {
-                    Align::Start => host::Align::Start,
-                    Align::Center => host::Align::Center,
-                    Align::End => host::Align::End,
-                    Align::Stretch => host::Align::Stretch,
-                },
+                align: align(props.align),
                 justify: match props.justify {
                     Justify::Start => host::Justify::Start,
                     Justify::Center => host::Justify::Center,
@@ -1555,12 +1699,37 @@ const WINDOW: &str = r"
                     Justify::Around => host::Justify::Around,
                     Justify::Evenly => host::Justify::Evenly,
                 },
+                align_self: props.align_self.map(align),
                 grow: props.grow,
                 basis: props.basis,
+                shrink: props.shrink,
                 bg: props.bg,
                 radius: props.radius,
-                color: props.color,
-                size: props.size,
+                smooth: props.smooth,
+                border: props.border,
+                border_width: props.border_width,
+                opacity: props.opacity,
+                carries: props.carries,
+                cut: props.cut,
+                text: host::Lettering {
+                    size: props.size,
+                    weight: props.weight,
+                    line: props.line,
+                    tracking: props.tracking,
+                    color: props.color,
+                    wrap: props.text_wrap,
+                    max_lines: props.max_lines,
+                    clip: props.clip,
+                    align: match props.text_align {
+                        TextAlign::Start => host::TextAlign::Start,
+                        TextAlign::Center => host::TextAlign::Center,
+                        TextAlign::End => host::TextAlign::End,
+                        TextAlign::Justify => host::TextAlign::Justify,
+                    },
+                },
+                hint: props.hint,
+                selection: props.selection,
+                indicator: props.indicator,
             }
         }
         self.visit(|node| match node {
@@ -1568,7 +1737,9 @@ const WINDOW: &str = r"
             Node::Close => column.close(),
             Node::Spacer { props } => column.spacer(&style(props)),
             Node::Text { label, props, .. } => column.text(label, &style(props)),
-            Node::Button { label, action, props } => column.button(label, action, &style(props)),
+            Node::Button { label, action, enabled, props } => {
+                column.button(label, enabled, action, &style(props));
+            }
             Node::TextField { value, placeholder, enabled, control, props } => {
                 column.text_field(value, placeholder, enabled, control, &style(props));
             }
@@ -1589,8 +1760,8 @@ const WINDOW: &str = r"
     }
 
     fn look(&self) -> byard_platform::aot::Look {
-        let Look { ground, ink, accent } = View::look(self);
-        byard_platform::aot::Look { ground, ink, accent }
+        let Look { ground, ink, accent, on_accent } = View::look(self);
+        byard_platform::aot::Look { ground, ink, accent, on_accent }
     }
 
     fn animates(&self) -> bool {

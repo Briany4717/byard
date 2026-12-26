@@ -4,6 +4,7 @@
 mod compare;
 mod equivalence;
 mod harness;
+mod picture;
 
 use std::fs;
 use std::process::Command;
@@ -127,7 +128,7 @@ fn unsupported_views_fail_with_a_location_and_no_partial_module() {
     let project = Project::new("unsupported");
     let output = project.emit(
         "2026",
-        "View Main() {\n    Column { Text(\"Hello\") #[weight: bold] }\n}",
+        "View Main() {\n    Column { Text(\"Hello\") #[rotate: 5deg] }\n}",
     );
     assert!(!output.status.success());
     assert_eq!(output.stdout, b"");
@@ -2519,16 +2520,19 @@ fn unsupported_layout_properties_fail_strictly() {
     let project = Project::new("layout-reject");
     for (body, reason) in [
         (
-            "Row #[wrap: true] { Text(\"a\") }",
+            "Row #[blur: 4.0] { Text(\"a\") }",
             "unsupported native property",
         ),
         (
-            "Box #[p: (1, 2)] { Text(\"a\") }",
-            "unsupported native expression",
+            "Box #[outline: 0xFF0000] { Text(\"a\") }",
+            "unsupported native property",
         ),
-        ("Box #[align: sideways] { Text(\"a\") }", "start, center"),
         (
-            "Box #[opacity: 0.5] { Text(\"a\") }",
+            "Box #[align: sideways] { Text(\"a\") }",
+            "the words of this property",
+        ),
+        (
+            "Box #[translate: (4, 4)] { Text(\"a\") }",
             "unsupported native property",
         ),
         ("Box #[bg: 1.5] { Text(\"a\") }", "color"),
@@ -3085,8 +3089,8 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
             "Int or Float",
         ),
         (
-            "View Main() { var on = false\n Column { Toggle #[bind: on, opacity: 0.5] } }",
-            "unsupported native Toggle attribute",
+            "View Main() { var on = false\n Column { Toggle #[bind: on, rotate: 5deg] } }",
+            "unsupported native property",
         ),
     ] {
         let output = project.emit("2026", source);
@@ -3469,14 +3473,12 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         // Unsupported lifecycle variants
         "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
         "View Main() {\n var x = \"\"\n on notification_click(id) => x = id\n Column { Text(\"{x}\") }\n}",
-        // on memory_pressure, on change, on measure, shortcut, style, fn, provide, route, on leave, key_down
+        // on memory_pressure, on measure, shortcut, style, fn, route, on leave, key_down
         "View Main() {\n var x = \"\"\n on memory_pressure(level) => x = \"low\"\n Column { Text(\"{x}\") }\n}",
-        "View Main() {\n var n = 0\n var c = 0\n on change(n) => c += 1\n Column { Text(\"{c}\") }\n}",
         "View Main() {\n var w = 0.0\n Column {\n on measure => w = it.w\n Text(\"{w}\")\n }\n}",
         "View Main() {\n var n = 0\n shortcut \"mod+k\" => n += 1\n Column { Text(\"{n}\") }\n}",
         "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
         "View Main() {\n fn double(x: Int) -> Int => x * 2\n Column { Text(\"{double(2)}\") }\n}",
-        "context Ctx {\n v: Int = 0\n}\nView Main() {\n provide Ctx(v: 1)\n Column { Text(\"hi\") }\n}",
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
         "View Main() {\n var n = 0\n Column #[key_down(e) => n += 1] { Text(\"{n}\") }\n}",
         "View Main() {\n var show = true\n Column {\n when show {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
@@ -3542,7 +3544,7 @@ fn a_bound_name_hides_the_package_of_its_name() {
         "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(project.0.join("kit/lib.byd"), "let gap = 77\n").unwrap();
+    fs::write(project.0.join("kit/lib.byd"), "let gap = 424242\n").unwrap();
     fs::write(
         project.0.join("byard.toml"),
         "[project]\nname = \"counter\"\nentry = \"main.byd\"\n\n[dependencies]\nkit = { path = \"kit\" }\n",
@@ -3572,7 +3574,7 @@ View Main() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     let module = String::from_utf8_lossy(&output.stdout);
-    assert!(!module.contains("77"), "{module}");
+    assert!(!module.contains("424242"), "{module}");
 }
 
 /// Prints every label of three turns, and presses the first button between
@@ -4521,7 +4523,7 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
             "max_depth",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, opacity: 0.5] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, scale: 0.5] { route "/" { Text("a") } } }"#,
             "unsupported native property",
         ),
         (

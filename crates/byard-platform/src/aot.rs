@@ -4,14 +4,9 @@
 
 use crate::WinitHost;
 use crate::clipboard::SystemClipboard;
-use byard_core::access::{
-    AccessAction, AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRequest,
-    AccessRole, AccessSelection, AccessText, AccessValue,
-};
+use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
 use byard_core::edit::{EditStore, FieldFont, Keymap, Outcome, access_runs};
-use byard_core::frame::{
-    BoxInstance, Rect, RenderFrame, TargetId, TextAlign, TextInputState, TextLine, Transform,
-};
+use byard_core::frame::{PaintDigest, RenderFrame, TargetId, TextInputState};
 use byard_core::{
     ByardError, Clipboard, Engine, EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers,
     LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState, SurfaceId,
@@ -21,12 +16,14 @@ mod controllers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
 mod look;
+mod paint;
 mod scene;
-use byard_core::text::TypeSpacing;
+mod style;
 pub use look::Look;
-use look::Palette;
-pub use scene::{Align, Column, Justify, Style};
-use scene::{BUTTON_INSET, FIELD_INSET, GLYPH, Kind, Scene};
+use paint::{Painter, measure};
+pub use scene::Column;
+use scene::Scene;
+pub use style::{Align, Flow, Justify, Lettering, StackAlign, Style, TextAlign};
 
 /// Typed input delivered to a compiled control.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,7 +157,6 @@ const NO_TIMER: std::time::Duration = std::time::Duration::MAX;
 
 const CONTROL_ID_BASE: u32 = 1 << 30;
 const BUTTON_ID_BASE: u32 = 1 << 31;
-const CONTROL_FONT_SIZE: f32 = 16.0;
 
 fn button_access_id(action: usize) -> Option<AccessId> {
     let action = u32::try_from(action).ok()?;
@@ -172,58 +168,24 @@ fn control_access_id(control: usize) -> Option<AccessId> {
     (control < CONTROL_ID_BASE).then_some(AccessId(CONTROL_ID_BASE | control))
 }
 
-fn field_font(size: f32) -> FieldFont {
-    FieldFont {
-        size,
-        face: 400.into(),
-        family: None,
-    }
-}
-
-fn measure_text(text: &str, font_size: f32) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
-    {
-        text.chars().count() as f32 * font_size * GLYPH
-    }
-}
-
 fn slider_key_step(min: f64, max: f64, step: Option<f64>) -> f64 {
     step.filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or((max - min) / 10.0)
-}
-
-fn slider_ratio(value: f64, min: f64, max: f64) -> f32 {
-    let span = max - min;
-    if span.abs() > f64::EPSILON {
-        #[allow(clippy::cast_possible_truncation)]
-        {
-            ((value - min) / span).clamp(0.0, 1.0) as f32
-        }
-    } else {
-        0.0
-    }
-}
-
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
-fn dim_alpha(color: [f32; 4], enabled: bool) -> [f32; 4] {
-    if enabled {
-        color
-    } else {
-        [color[0], color[1], color[2], color[3] * 0.45]
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FocusTarget {
     Button(usize),
     Control(usize),
+}
+
+impl FocusTarget {
+    fn access_id(self) -> Option<AccessId> {
+        match self {
+            Self::Button(action) => button_access_id(action),
+            Self::Control(control) => control_access_id(control),
+        }
+    }
 }
 
 enum FocusKind {
@@ -233,7 +195,9 @@ enum FocusKind {
     TextField {
         control: usize,
         value: String,
-        font_size: f32,
+        font: FieldFont,
+        /// The space before its text.
+        pad: f32,
     },
     Toggle {
         control: usize,
@@ -250,906 +214,52 @@ enum FocusKind {
     },
 }
 
+impl FocusKind {
+    fn target(&self) -> FocusTarget {
+        match self {
+            Self::Button { action } => FocusTarget::Button(*action),
+            Self::TextField { control, .. }
+            | Self::Toggle { control }
+            | Self::Checkbox { control }
+            | Self::Slider { control, .. } => FocusTarget::Control(*control),
+        }
+    }
+}
+
 struct FocusItem {
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-    row: u32,
+    /// Where it is seen.
+    rect: [f32; 4],
+    /// Where a press counts as one on it, which is more for a small one.
+    area: [f32; 4],
     enabled: bool,
     kind: FocusKind,
 }
 
+fn holds([x, y, w, h]: [f32; 4], (px, py): (f32, f32)) -> bool {
+    px >= x && px < x + w && py >= y && py < y + h
+}
+
+/// Whether all of `inner` is in `outer`.
+fn encloses(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    let along =
+        |i: usize| outer[i] <= inner[i] && inner[i] + inner[i + 2] <= outer[i] + outer[i + 2];
+    along(0) && along(1)
+}
+
 impl FocusItem {
     fn target(&self) -> FocusTarget {
-        match &self.kind {
-            FocusKind::Button { action } => FocusTarget::Button(*action),
-            FocusKind::TextField { control, .. }
-            | FocusKind::Toggle { control }
-            | FocusKind::Checkbox { control }
-            | FocusKind::Slider { control, .. } => FocusTarget::Control(*control),
-        }
+        self.kind.target()
     }
 
     fn access_id(&self) -> Option<AccessId> {
-        match &self.kind {
-            FocusKind::Button { action } => button_access_id(*action),
-            FocusKind::TextField { control, .. }
-            | FocusKind::Toggle { control }
-            | FocusKind::Checkbox { control }
-            | FocusKind::Slider { control, .. } => control_access_id(*control),
-        }
+        self.target().access_id()
     }
-
-    fn contains(&self, x: f32, y: f32, scroll: f32) -> bool {
-        x >= self.left
-            && x < self.left + self.width
-            && y + scroll >= self.top
-            && y + scroll < self.top + self.height
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Row {
-    top: f32,
-    height: f32,
 }
 
 struct Composition {
     owner: usize,
     text: String,
     cursor: Option<(usize, usize)>,
-}
-
-fn push_stroke_quad(frame: &mut RenderFrame, a: [f32; 2], b: [f32; 2], t: f32, color: [f32; 4]) {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len = (dx * dx + dy * dy).sqrt();
-    let cx = f32::midpoint(a[0], b[0]);
-    let cy = f32::midpoint(a[1], b[1]);
-    let transform = Transform {
-        rotate: dy.atan2(dx),
-        origin: [cx, cy],
-        ..Transform::IDENTITY
-    };
-    frame.push_instance(BoxInstance {
-        rect: [cx - len / 2.0, cy - t / 2.0, len, t],
-        color,
-        radii: [t / 2.0; 4],
-        transform,
-        smooth: 0.0,
-    });
-}
-
-/// Paints a placed scene and records what the runtime hit-tests.
-struct Painter<'a> {
-    palette: Palette,
-    frame: Option<&'a mut RenderFrame>,
-    items: &'a mut Vec<FocusItem>,
-    rows: &'a mut Vec<Row>,
-    edit: &'a mut EditStore,
-    composition: Option<&'a Composition>,
-    size: (f32, f32),
-    focus: Option<FocusTarget>,
-    pressed: Option<FocusTarget>,
-    scroll: f32,
-    row: u32,
-    seq: u64,
-}
-
-impl Painter<'_> {
-    fn push_access(&mut self, mut node: AccessNode, focused: bool) {
-        let Some(frame) = self.frame.as_deref_mut() else {
-            return;
-        };
-        if !frame.access_wanted() {
-            return;
-        }
-        let Some(tree) = frame.access_mut() else {
-            return;
-        };
-        if focused {
-            tree.focus = Some(node.id);
-            node.flags.insert(AccessFlags::FOCUSED);
-        }
-        tree.nodes.push(node);
-    }
-
-    fn visible(&self, y: f32, height: f32) -> bool {
-        y < self.size.1 && y + height > 0.0
-    }
-
-    fn node(&mut self, scene: &Scene, id: usize) {
-        let item = &scene.items[id];
-        let [x, top, width, height] = scene.rects[id];
-        let y = top - self.scroll;
-        match item.kind {
-            Kind::Spacer => {}
-            Kind::Container => {
-                if let (Some(bg), Some(frame)) = (item.style.bg, self.frame.as_deref_mut())
-                    && width > 0.0
-                    && height > 0.0
-                    && y < self.size.1
-                    && y + height > 0.0
-                {
-                    frame.push_instance(BoxInstance {
-                        rect: [x, y, width, height],
-                        color: bg,
-                        radii: item.style.radius.map(|r| r.max(0.0)),
-                        transform: Transform::IDENTITY,
-                        smooth: 0.0,
-                    });
-                }
-                for &child in &item.children {
-                    self.node(scene, child);
-                }
-            }
-            Kind::Text | Kind::Button(_) => self.label(item, [x, top, width, height]),
-            Kind::TextField { control, enabled } => {
-                self.text_field(item, control, enabled, [x, top, width, height]);
-            }
-            Kind::Toggle {
-                control,
-                checked,
-                enabled,
-            } => self.toggle(control, checked, enabled, [x, top, width, height]),
-            Kind::Checkbox {
-                control,
-                checked,
-                indeterminate,
-                enabled,
-            } => self.checkbox(
-                item,
-                control,
-                checked,
-                indeterminate,
-                enabled,
-                [x, top, width, height],
-            ),
-            Kind::Slider {
-                control,
-                value,
-                min,
-                max,
-                step,
-                enabled,
-            } => self.slider(
-                control,
-                value,
-                min,
-                max,
-                step,
-                enabled,
-                [x, top, width, height],
-            ),
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn label(&mut self, item: &scene::Item, [x, top, width, height]: [f32; 4]) {
-        let action = match item.kind {
-            Kind::Button(action) => Some(action),
-            _ => None,
-        };
-        let row = self.row;
-        self.row = self.row.saturating_add(1);
-        self.rows.push(Row { top, height });
-        let y = top - self.scroll;
-        if let Some(id) = action {
-            self.items.push(FocusItem {
-                top,
-                left: x,
-                width,
-                height,
-                row,
-                enabled: true,
-                kind: FocusKind::Button { action: id },
-            });
-        }
-        if let Some(id) = action.map_or(Some(AccessId(row)), button_access_id) {
-            let mut text = String::with_capacity(item.label.len());
-            text.push_str(&item.label);
-            let mut actions = AccessActions::SCROLL_INTO_VIEW;
-            let mut flags = AccessFlags::empty();
-            if action.is_some() {
-                flags.insert(AccessFlags::FOCUSABLE);
-                actions.insert(AccessActions::PRESS);
-                actions.insert(AccessActions::FOCUS);
-            }
-            let focused = action.is_some() && self.focus == action.map(FocusTarget::Button);
-            self.push_access(
-                AccessNode {
-                    id,
-                    parent: None,
-                    role: if action.is_some() {
-                        AccessRole::Button
-                    } else {
-                        AccessRole::Label
-                    },
-                    name: Some(text),
-                    description: None,
-                    value: None,
-                    text: None,
-                    bounds: Rect::new(x, y, width, height),
-                    flags,
-                    actions,
-                    live: AccessLive::Off,
-                    described_by: None,
-                    foreign: None,
-                },
-                focused,
-            );
-        }
-        if !self.visible(y, height) || width <= 0.0 {
-            return;
-        }
-        let pressed = self.pressed;
-        let focus = self.focus;
-        let Some(frame) = self.frame.as_deref_mut() else {
-            return;
-        };
-        if let Some(id) = action {
-            let target = FocusTarget::Button(id);
-            let color = if pressed == Some(target) {
-                self.palette.pressed
-            } else if focus == Some(target) {
-                self.palette.focus
-            } else {
-                item.style.bg.unwrap_or(self.palette.look.accent)
-            };
-            frame.push_instance(BoxInstance {
-                rect: [x, y, width, height],
-                color,
-                radii: item.style.radius.map(|r| r.max(0.0)),
-                transform: Transform::IDENTITY,
-                smooth: 0.0,
-            });
-        }
-        let inset = if action.is_some() { BUTTON_INSET } else { 0.0 };
-        if width <= 2.0 * inset {
-            return;
-        }
-        let size = item.style.size.unwrap_or(17.0);
-        let mut text = frame.text_buffer();
-        text.push_str(&item.label);
-        frame.push_text_wrapped(
-            TextLine {
-                x: x + inset,
-                y: y + ((height - TypeSpacing::default().line_px(size)) / 2.0).max(0.0),
-                text,
-                font_size: size,
-                weight: if action.is_some() { 600 } else { 400 },
-                family: None,
-                variations: None,
-                spacing: TypeSpacing::default(),
-                color: if let Some(color) = item.style.color {
-                    color
-                } else if action.is_some() {
-                    self.palette.mark
-                } else {
-                    self.palette.look.ink
-                },
-                align: if action.is_some() {
-                    TextAlign::Center
-                } else {
-                    TextAlign::Start
-                },
-                max_lines: 1,
-                ellipsis: true,
-                dirty: true,
-            },
-            Some(width - 2.0 * inset),
-        );
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn text_field(
-        &mut self,
-        item: &scene::Item,
-        control: usize,
-        enabled: bool,
-        [x, top, width, height]: [f32; 4],
-    ) {
-        let row = self.row;
-        self.row = self.row.saturating_add(1);
-        self.rows.push(Row { top, height });
-        let y = top - self.scroll;
-        let font_size = item.style.size.unwrap_or(CONTROL_FONT_SIZE).max(1.0);
-        let mut stored_value = String::with_capacity(item.label.len());
-        stored_value.push_str(&item.label);
-        self.items.push(FocusItem {
-            top,
-            left: x,
-            width,
-            height,
-            row,
-            enabled,
-            kind: FocusKind::TextField {
-                control,
-                value: stored_value,
-                font_size,
-            },
-        });
-        let focused = enabled && self.focus == Some(FocusTarget::Control(control));
-        let key = u32::try_from(control).ok();
-        let preedit = self
-            .composition
-            .filter(|c| focused && c.owner == control && !c.text.is_empty());
-
-        let mut caret_rel = 0.0_f32;
-        let mut selection: Option<(f32, f32)> = None;
-        let mut scroll_x = 0.0_f32;
-        let mut caret_at = item.label.len();
-        let mut preedit_w = 0.0_f32;
-        let mut preedit_cursor: Option<(f32, f32)> = None;
-        let view_w = (width - FIELD_INSET * 2.0).max(1.0);
-        let font = field_font(font_size);
-        let mut measure = |t: &str| measure_text(t, font_size);
-
-        if let Some(elem) = key {
-            if focused {
-                if let Some(comp) = preedit {
-                    preedit_w = measure(&comp.text);
-                    preedit_cursor = comp.cursor.map(|(b, e)| {
-                        let at = |upto: usize| {
-                            measure(&comp.text[..floor_char_boundary(&comp.text, upto)])
-                        };
-                        (at(b), at(e))
-                    });
-                }
-                let state = self.edit.state(elem);
-                state.multiline = false;
-                state.sync_and_select(&item.label);
-                state.seen = self.seq;
-                caret_at = state.caret;
-                caret_rel = state.x_of(&item.label, &font, state.caret, &mut measure);
-                let total_w = state.x_of(&item.label, &font, item.label.len(), &mut measure);
-                if state.has_selection() && preedit.is_none() {
-                    let (lo, hi) = state.range();
-                    selection = Some((
-                        state.x_of(&item.label, &font, lo, &mut measure),
-                        state.x_of(&item.label, &font, hi, &mut measure),
-                    ));
-                }
-                let cursor_x = caret_rel + preedit_cursor.map_or(preedit_w, |(_, e)| e);
-                state.follow_caret(cursor_x, total_w + preedit_w, view_w);
-                scroll_x = state.scroll;
-            } else if !self.edit.is_empty() {
-                self.edit.touch(elem, self.seq);
-            }
-        }
-
-        if let Some(id) = control_access_id(control) {
-            let mut flags = AccessFlags::empty();
-            let mut actions = AccessActions::SCROLL_INTO_VIEW;
-            if enabled {
-                flags.insert(AccessFlags::FOCUSABLE);
-                actions.insert(AccessActions::FOCUS);
-                actions.insert(AccessActions::SET_VALUE);
-                actions.insert(AccessActions::SET_SELECTION);
-            } else {
-                flags.insert(AccessFlags::DISABLED);
-            }
-            let mut access_text = AccessText {
-                runs: access_runs(&item.label, &[0]),
-                selection: None,
-            };
-            if let Some(elem) = key
-                && let Some((anchor, caret)) = self.edit.get(elem).map(|s| s.ends_in(&item.label))
-            {
-                access_text.selection = Some(AccessSelection {
-                    anchor: access_text.point(anchor),
-                    focus: access_text.point(caret),
-                });
-            }
-            let name = (!item.placeholder.is_empty()).then(|| {
-                let mut hint = String::with_capacity(item.placeholder.len());
-                hint.push_str(&item.placeholder);
-                hint
-            });
-            let mut value_copy = String::with_capacity(item.label.len());
-            value_copy.push_str(&item.label);
-            self.push_access(
-                AccessNode {
-                    id,
-                    parent: None,
-                    role: AccessRole::TextInput,
-                    name,
-                    description: None,
-                    value: Some(AccessValue::Text(value_copy)),
-                    text: Some(access_text),
-                    bounds: Rect::new(x, y, width, height),
-                    flags,
-                    actions,
-                    live: AccessLive::Off,
-                    described_by: None,
-                    foreign: None,
-                },
-                focused,
-            );
-        }
-
-        if !self.visible(y, height) || width <= 0.0 {
-            return;
-        }
-        let Some(frame) = self.frame.as_deref_mut() else {
-            return;
-        };
-        let border_color = if focused {
-            self.palette.focus
-        } else {
-            dim_alpha(self.palette.muted, enabled)
-        };
-        frame.push_instance(BoxInstance {
-            rect: [x, y, width, height],
-            color: border_color,
-            radii: [6.0; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-        let bg = if enabled {
-            self.palette.field
-        } else {
-            self.palette.field_off
-        };
-        frame.push_instance(BoxInstance {
-            rect: [
-                x + 1.5,
-                y + 1.5,
-                (width - 3.0).max(0.0),
-                (height - 3.0).max(0.0),
-            ],
-            color: bg,
-            radii: [5.0; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-        if focused {
-            frame.push_instance(BoxInstance {
-                rect: [x, y + height - 2.0, width, 2.0],
-                color: self.palette.look.accent,
-                radii: [0.0; 4],
-                transform: Transform::IDENTITY,
-                smooth: 0.0,
-            });
-        }
-        let text_x = x + FIELD_INSET;
-        let origin_x = text_x - scroll_x;
-        let text_y = y + ((height - font_size) / 2.0).max(0.0);
-        let line_y = y + ((height - TypeSpacing::default().line_px(font_size)) / 2.0).max(0.0);
-        frame.begin_clip(Rect::new(text_x, y, view_w, height));
-        if let Some((x0, x1)) = selection.filter(|(a, b)| b > a) {
-            frame.push_instance(BoxInstance {
-                rect: [origin_x + x0, text_y - 1.0, x1 - x0, font_size + 2.0],
-                color: self.palette.selection,
-                radii: [0.0; 4],
-                transform: Transform::IDENTITY,
-                smooth: 0.0,
-            });
-        }
-        let is_placeholder = item.label.is_empty() && preedit.is_none();
-        let value_color = dim_alpha(item.style.color.unwrap_or(self.palette.look.ink), enabled);
-        let text_color = if is_placeholder {
-            [
-                value_color[0],
-                value_color[1],
-                value_color[2],
-                value_color[3] * 0.55,
-            ]
-        } else {
-            value_color
-        };
-        let push_run = |frame: &mut RenderFrame, run_x: f32, content: &str, color: [f32; 4]| {
-            if !content.is_empty() {
-                let mut buf = frame.text_buffer();
-                buf.push_str(content);
-                frame.push_text(TextLine {
-                    x: run_x,
-                    y: line_y,
-                    text: buf,
-                    font_size,
-                    weight: 400,
-                    family: None,
-                    variations: None,
-                    spacing: TypeSpacing::default(),
-                    color,
-                    align: TextAlign::Start,
-                    max_lines: 1,
-                    ellipsis: false,
-                    dirty: true,
-                });
-            }
-        };
-        if let Some(comp) = preedit {
-            let split = caret_at.min(item.label.len());
-            let (head, tail) = item.label.split_at(split);
-            push_run(frame, origin_x, head, text_color);
-            push_run(frame, origin_x + caret_rel, &comp.text, text_color);
-            push_run(frame, origin_x + caret_rel + preedit_w, tail, text_color);
-            frame.push_instance(BoxInstance {
-                rect: [
-                    origin_x + caret_rel,
-                    line_y + font_size + 1.0,
-                    preedit_w,
-                    1.0,
-                ],
-                color: text_color,
-                radii: [0.0; 4],
-                transform: Transform::IDENTITY,
-                smooth: 0.0,
-            });
-            if let Some((b, e)) = preedit_cursor.filter(|(b, e)| e > b) {
-                frame.push_instance(BoxInstance {
-                    rect: [
-                        origin_x + caret_rel + b,
-                        line_y + font_size + 1.0,
-                        e - b,
-                        2.0,
-                    ],
-                    color: text_color,
-                    radii: [0.0; 4],
-                    transform: Transform::IDENTITY,
-                    smooth: 0.0,
-                });
-            }
-        } else if is_placeholder {
-            push_run(frame, origin_x, &item.placeholder, text_color);
-        } else {
-            push_run(frame, origin_x, &item.label, text_color);
-        }
-        if focused {
-            let caret_x = origin_x + caret_rel + preedit_cursor.map_or(preedit_w, |(_, e)| e) - 0.5;
-            let caret_visible = preedit.is_none_or(|c| c.cursor.is_some());
-            if caret_visible {
-                frame.push_instance(BoxInstance {
-                    rect: [caret_x, text_y, 1.5, font_size],
-                    color: value_color,
-                    radii: [0.0; 4],
-                    transform: Transform::IDENTITY,
-                    smooth: 0.0,
-                });
-            }
-            frame.set_text_input(TextInputState {
-                caret: Rect::new(caret_x, text_y, 1.5, font_size),
-            });
-        }
-        frame.end_clip();
-    }
-
-    fn toggle(
-        &mut self,
-        control: usize,
-        checked: bool,
-        enabled: bool,
-        [x, top, width, height]: [f32; 4],
-    ) {
-        let row = self.row;
-        self.row = self.row.saturating_add(1);
-        self.rows.push(Row { top, height });
-        let y = top - self.scroll;
-        self.items.push(FocusItem {
-            top,
-            left: x,
-            width,
-            height,
-            row,
-            enabled,
-            kind: FocusKind::Toggle { control },
-        });
-        let focused = enabled && self.focus == Some(FocusTarget::Control(control));
-        if let Some(id) = control_access_id(control) {
-            let mut flags = AccessFlags::empty();
-            let mut actions = AccessActions::SCROLL_INTO_VIEW;
-            if enabled {
-                flags.insert(AccessFlags::FOCUSABLE);
-                actions.insert(AccessActions::PRESS);
-                actions.insert(AccessActions::FOCUS);
-            } else {
-                flags.insert(AccessFlags::DISABLED);
-            }
-            self.push_access(
-                AccessNode {
-                    id,
-                    parent: None,
-                    role: AccessRole::Switch,
-                    name: None,
-                    description: None,
-                    value: Some(AccessValue::Toggled(checked)),
-                    text: None,
-                    bounds: Rect::new(x, y, width, height),
-                    flags,
-                    actions,
-                    live: AccessLive::Off,
-                    described_by: None,
-                    foreign: None,
-                },
-                focused,
-            );
-        }
-        if !self.visible(y, height) || width <= 0.0 {
-            return;
-        }
-        let Some(frame) = self.frame.as_deref_mut() else {
-            return;
-        };
-        let track_color = if checked {
-            if focused {
-                self.palette.focus
-            } else {
-                self.palette.look.accent
-            }
-        } else {
-            self.palette.muted
-        };
-        let radius = height / 2.0;
-        frame.push_instance(BoxInstance {
-            rect: [x, y, width, height],
-            color: dim_alpha(track_color, enabled),
-            radii: [radius; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-        let pad = (height * 0.12).max(2.0);
-        let thumb_size = (height - pad * 2.0).max(2.0);
-        let thumb_x = if checked {
-            x + width - thumb_size - pad
-        } else {
-            x + pad
-        };
-        frame.push_instance(BoxInstance {
-            rect: [thumb_x, y + pad, thumb_size, thumb_size],
-            color: dim_alpha([1.0; 4], enabled),
-            radii: [thumb_size / 2.0; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn checkbox(
-        &mut self,
-        item: &scene::Item,
-        control: usize,
-        checked: Option<bool>,
-        indeterminate: bool,
-        enabled: bool,
-        [x, top, width, height]: [f32; 4],
-    ) {
-        let row = self.row;
-        self.row = self.row.saturating_add(1);
-        self.rows.push(Row { top, height });
-        let y = top - self.scroll;
-        let interactive = checked.is_some();
-        let checked = checked.unwrap_or(false);
-        if interactive {
-            self.items.push(FocusItem {
-                top,
-                left: x,
-                width,
-                height,
-                row,
-                enabled,
-                kind: FocusKind::Checkbox { control },
-            });
-        }
-        let focused = interactive && enabled && self.focus == Some(FocusTarget::Control(control));
-        if let Some(id) = control_access_id(control) {
-            let mut flags = AccessFlags::empty();
-            let mut actions = AccessActions::empty();
-            if interactive {
-                actions.insert(AccessActions::SCROLL_INTO_VIEW);
-            }
-            if checked {
-                flags.insert(AccessFlags::CHECKED);
-            }
-            if indeterminate {
-                flags.insert(AccessFlags::MIXED);
-            }
-            if interactive && enabled {
-                flags.insert(AccessFlags::FOCUSABLE);
-                actions.insert(AccessActions::PRESS);
-                actions.insert(AccessActions::FOCUS);
-            } else if !enabled {
-                flags.insert(AccessFlags::DISABLED);
-            }
-            self.push_access(
-                AccessNode {
-                    id,
-                    parent: None,
-                    role: AccessRole::CheckBox,
-                    name: None,
-                    description: None,
-                    value: None,
-                    text: None,
-                    bounds: Rect::new(x, y, width, height),
-                    flags,
-                    actions,
-                    live: AccessLive::Off,
-                    described_by: None,
-                    foreign: None,
-                },
-                focused,
-            );
-        }
-        if !self.visible(y, height) || width <= 0.0 {
-            return;
-        }
-        let Some(frame) = self.frame.as_deref_mut() else {
-            return;
-        };
-        let side = width.min(height);
-        let ox = x + (width - side) / 2.0;
-        let oy = y + (height - side) / 2.0;
-        let filled = checked || indeterminate;
-        let fill = if filled {
-            item.style.bg.unwrap_or(if focused {
-                self.palette.focus
-            } else {
-                self.palette.look.accent
-            })
-        } else {
-            self.palette.muted
-        };
-        frame.push_instance(BoxInstance {
-            rect: [ox, oy, side, side],
-            color: dim_alpha(fill, enabled),
-            radii: [(side * 0.18).max(2.0); 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-        let mark_color = dim_alpha(item.style.color.unwrap_or(self.palette.mark), enabled);
-        if indeterminate {
-            let bar_w = side * 0.5;
-            let bar_h = (side * 0.12).max(2.0);
-            frame.push_instance(BoxInstance {
-                rect: [
-                    ox + (side - bar_w) / 2.0,
-                    oy + (side - bar_h) / 2.0,
-                    bar_w,
-                    bar_h,
-                ],
-                color: mark_color,
-                radii: [bar_h / 2.0; 4],
-                transform: Transform::IDENTITY,
-                smooth: 0.0,
-            });
-        } else if checked {
-            let t = (side * 0.13).max(2.0);
-            push_stroke_quad(
-                frame,
-                [ox + side * 0.26, oy + side * 0.52],
-                [ox + side * 0.44, oy + side * 0.70],
-                t,
-                mark_color,
-            );
-            push_stroke_quad(
-                frame,
-                [ox + side * 0.41, oy + side * 0.70],
-                [ox + side * 0.76, oy + side * 0.32],
-                t,
-                mark_color,
-            );
-        }
-    }
-
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    fn slider(
-        &mut self,
-        control: usize,
-        value: f64,
-        min: f64,
-        max: f64,
-        step: Option<f64>,
-        enabled: bool,
-        [x, top, width, height]: [f32; 4],
-    ) {
-        let row = self.row;
-        self.row = self.row.saturating_add(1);
-        self.rows.push(Row { top, height });
-        let y = top - self.scroll;
-        self.items.push(FocusItem {
-            top,
-            left: x,
-            width,
-            height,
-            row,
-            enabled,
-            kind: FocusKind::Slider {
-                control,
-                value,
-                min,
-                max,
-                step,
-            },
-        });
-        let focused = enabled && self.focus == Some(FocusTarget::Control(control));
-        if let Some(id) = control_access_id(control) {
-            let mut flags = AccessFlags::empty();
-            let mut actions = AccessActions::SCROLL_INTO_VIEW;
-            if enabled {
-                flags.insert(AccessFlags::FOCUSABLE);
-                actions.insert(AccessActions::FOCUS);
-                actions.insert(AccessActions::SET_VALUE);
-                actions.insert(AccessActions::INCREMENT);
-                actions.insert(AccessActions::DECREMENT);
-            } else {
-                flags.insert(AccessFlags::DISABLED);
-            }
-            self.push_access(
-                AccessNode {
-                    id,
-                    parent: None,
-                    role: AccessRole::Slider,
-                    name: None,
-                    description: None,
-                    value: Some(AccessValue::Number {
-                        value,
-                        min,
-                        max,
-                        step,
-                    }),
-                    text: None,
-                    bounds: Rect::new(x, y, width, height),
-                    flags,
-                    actions,
-                    live: AccessLive::Off,
-                    described_by: None,
-                    foreign: None,
-                },
-                focused,
-            );
-        }
-        if !self.visible(y, height) || width <= 0.0 {
-            return;
-        }
-        let Some(frame) = self.frame.as_deref_mut() else {
-            return;
-        };
-        let t = slider_ratio(value, min, max);
-        let accent = if focused {
-            self.palette.focus
-        } else {
-            self.palette.look.accent
-        };
-        let track_h = (height * 0.28).clamp(4.0, 8.0);
-        let track_y = y + (height - track_h) / 2.0;
-        let track_r = track_h / 2.0;
-        frame.push_instance(BoxInstance {
-            rect: [x, track_y, width, track_h],
-            color: dim_alpha(self.palette.muted, enabled),
-            radii: [track_r; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-        let fill_w = t * width;
-        if fill_w > 0.0 {
-            frame.push_instance(BoxInstance {
-                rect: [x, track_y, fill_w, track_h],
-                color: dim_alpha(accent, enabled),
-                radii: [track_r; 4],
-                transform: Transform::IDENTITY,
-                smooth: 0.0,
-            });
-        }
-        let thumb_size = (height * 0.85).clamp(14.0, 22.0);
-        let thumb_x = x + t * (width - thumb_size);
-        let thumb_y = y + (height - thumb_size) / 2.0;
-        frame.push_instance(BoxInstance {
-            rect: [thumb_x, thumb_y, thumb_size, thumb_size],
-            color: dim_alpha(accent, enabled),
-            radii: [thumb_size / 2.0; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-        let inner = (thumb_size - 5.0).max(2.0);
-        frame.push_instance(BoxInstance {
-            rect: [thumb_x + 2.5, thumb_y + 2.5, inner, inner],
-            color: dim_alpha([1.0; 4], enabled),
-            radii: [inner / 2.0; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-    }
 }
 
 /// Logic-thread state for a compiled view. Use [`LogicRuntime::evaluate_tick`]
@@ -1159,13 +269,13 @@ pub struct Runtime<V> {
     view: V,
     size: (f32, f32),
     window: Window,
+    scene: Scene,
+    /// What the last frame painted, to tell what the next one changes.
+    paint: PaintDigest,
     items: Vec<FocusItem>,
-    rows: Vec<Row>,
     edit: EditStore,
     clipboard: Box<dyn Clipboard>,
     composition: Option<Composition>,
-    scroll: f32,
-    content_height: f32,
     pressed: Option<(PointerId, FocusTarget)>,
     dragging_field: Option<(PointerId, usize)>,
     dragging_slider: Option<(PointerId, usize)>,
@@ -1197,13 +307,12 @@ impl<V: View> Runtime<V> {
             view,
             size,
             window,
+            scene: Scene::default(),
+            paint: PaintDigest::default(),
             items: Vec::new(),
-            rows: Vec::new(),
             edit: EditStore::default(),
             clipboard: Box::new(MemoryClipboard::new()),
             composition: None,
-            scroll: 0.0,
-            content_height: 0.0,
             pressed: None,
             dragging_field: None,
             dragging_slider: None,
@@ -1244,35 +353,28 @@ impl<V: View> Runtime<V> {
         self.clipboard = clipboard;
     }
 
-    fn hit(&self, (x, y): (f32, f32)) -> Option<usize> {
-        if x < 0.0 || y < 0.0 || y >= self.size.1 {
-            return None;
-        }
-        self.items
+    /// What a press at `at` is on: the last one drawn whose area holds it. An
+    /// area that was grown past its element is only for the space around it,
+    /// so it does not take what is on another, unless that one holds it
+    /// (RFC-0003 E8).
+    fn hit(&self, at: (f32, f32)) -> Option<usize> {
+        let mut under = self
+            .items
             .iter()
-            .position(|item| item.enabled && item.contains(x, y, self.scroll))
+            .enumerate()
+            .rev()
+            .filter(|(_, item)| item.enabled && holds(item.area, at));
+        let (top, item) = under.next()?;
+        if holds(item.rect, at) {
+            return Some(top);
+        }
+        let on = |other: &FocusItem| holds(other.rect, at) && !encloses(other.rect, item.rect);
+        let other = under.find(|(_, other)| on(other));
+        Some(other.map_or(top, |(other, _)| other))
     }
 
     fn find_target(&self, target: FocusTarget) -> Option<usize> {
         self.items.iter().position(|item| item.target() == target)
-    }
-
-    fn reveal(&mut self, row: u32) {
-        let Some(bounds) = self.rows.get(row as usize) else {
-            return;
-        };
-        let prev = self.scroll;
-        if bounds.top < self.scroll {
-            self.scroll = bounds.top;
-        } else if bounds.top + bounds.height > self.scroll + self.size.1 {
-            self.scroll = bounds.top + bounds.height - self.size.1;
-        }
-        self.scroll = self
-            .scroll
-            .clamp(0.0, (self.content_height - self.size.1).max(0.0));
-        if (self.scroll - prev).abs() > f32::EPSILON {
-            self.dirty = true;
-        }
     }
 
     fn focus_item(&mut self, index: usize) {
@@ -1283,12 +385,10 @@ impl<V: View> Runtime<V> {
             return;
         }
         let target = item.target();
-        let row = item.row;
         if self.focus != Some(target) {
             self.focus = Some(target);
             self.dirty = true;
         }
-        self.reveal(row);
     }
 
     fn report_overflow(span: Option<std::ops::Range<u32>>) {
@@ -1319,33 +419,38 @@ impl<V: View> Runtime<V> {
         self.refresh_rows();
     }
 
-    fn refresh_rows(&mut self) {
+    /// Visits the view again and places it, and with a frame paints it too.
+    fn visit(&mut self, mut frame: Option<&mut RenderFrame>) {
         self.seq = self.seq.wrapping_add(1);
         self.items.clear();
-        self.rows.clear();
         self.view
             .pressed_slider(self.dragging_slider.map(|(_, id)| id));
-        let scene = Scene::build(self.size, |column| self.view.draw(column));
-        let mut painter = Painter {
-            palette: self.view.look().into(),
-            frame: None,
+        let view = &self.view;
+        self.scene.update(self.size, |column| view.draw(column));
+        // Read once the view has drawn, which is what moves its colours on.
+        let look = view.look();
+        if let Some(frame) = frame.as_deref_mut() {
+            let [r, g, b, _] = look.ground;
+            frame.set_ground([r, g, b].map(byard_core::color::linear_to_srgb));
+        }
+        Painter {
+            tree: &self.scene.tree,
+            measurer: &mut self.scene.measurer,
+            look,
+            frame,
             items: &mut self.items,
-            rows: &mut self.rows,
             edit: &mut self.edit,
             composition: self.composition.as_ref(),
-            size: self.size,
             focus: self.focus,
-            pressed: None,
-            scroll: self.scroll,
-            row: 0,
+            labels: 0,
             seq: self.seq,
-        };
-        painter.node(&scene, scene.root);
+        }
+        .window(self.size);
         self.edit.sweep(self.seq);
-        self.content_height = scene.rects[scene.root][3];
-        self.scroll = self
-            .scroll
-            .clamp(0.0, (self.content_height - self.size.1).max(0.0));
+    }
+
+    fn refresh_rows(&mut self) {
+        self.visit(None);
         if self
             .focus
             .is_some_and(|t| !self.items.iter().any(|i| i.enabled && i.target() == t))
@@ -1424,8 +529,7 @@ impl<V: View> Runtime<V> {
         let FocusKind::Slider { min, max, .. } = self.items[item].kind else {
             return;
         };
-        let left = self.items[item].left;
-        let width = self.items[item].width;
+        let [left, _, width, _] = self.items[item].rect;
         if width <= 0.0 {
             return;
         }
@@ -1529,9 +633,7 @@ impl<V: View> Runtime<V> {
                     && self.items[index].enabled
                 {
                     let target = self.items[index].target();
-                    let row = self.items[index].row;
                     self.focus = Some(target);
-                    self.reveal(row);
                     match target {
                         FocusTarget::Button(id) => self.activate_button(id),
                         FocusTarget::Control(control) => {
@@ -1607,20 +709,11 @@ impl<V: View> Runtime<V> {
                     let caret = access_text.offset(sel.focus).unwrap_or(value.len());
                     self.edit.state(elem).requested = Some((anchor, caret));
                     let target = FocusTarget::Control(*control);
-                    let row = self.items[index].row;
                     self.focus = Some(target);
-                    self.reveal(row);
                     self.dirty = true;
                 }
             }
-            AccessAction::ScrollIntoView => {
-                if let Some(index) = target_index {
-                    let row = self.items[index].row;
-                    self.reveal(row);
-                } else if *element < CONTROL_ID_BASE {
-                    self.reveal(*element);
-                }
-            }
+            AccessAction::ScrollIntoView => {}
         }
     }
 
@@ -1663,29 +756,6 @@ impl<V: View> Runtime<V> {
                 self.pressed = None;
                 self.dragging_field = None;
                 self.dragging_slider = None;
-                if let Some(target) = self.focus
-                    && let Some(index) = self.find_target(target)
-                {
-                    let row = self.items[index].row;
-                    self.reveal(row);
-                }
-            }
-            EventKind::Scroll | EventKind::Wheel => {
-                let scale = if event.kind == EventKind::Wheel
-                    && !matches!(
-                        event.payload,
-                        Some(InputPayload::Wheel { precise: true, .. })
-                    ) {
-                    40.0
-                } else {
-                    1.0
-                };
-                let prev = self.scroll;
-                self.scroll = (self.scroll - event.delta.1 * scale)
-                    .clamp(0.0, (self.content_height - self.size.1).max(0.0));
-                if (self.scroll - prev).abs() > f32::EPSILON {
-                    self.dirty = true;
-                }
             }
             EventKind::AccessAction => self.access_action(event),
             EventKind::WindowFocus if matches!(event.payload, Some(InputPayload::Bool(false))) => {
@@ -1787,22 +857,21 @@ impl<V: View> Runtime<V> {
                         FocusKind::TextField {
                             control,
                             value,
-                            font_size,
+                            font,
+                            pad,
                         } => {
                             let control = *control;
-                            let left = self.items[index].left;
-                            let font_size = *font_size;
                             self.dragging_field = Some((event.pointer, control));
                             if let Ok(elem) = u32::try_from(control) {
-                                let font = field_font(font_size);
                                 let state = self.edit.state(elem);
                                 state.multiline = false;
                                 state.sync(value);
-                                let at = event.pos.0 - (left + FIELD_INSET) + state.scroll;
-                                let out =
-                                    state.press(value, &font, at, event.mods.shift, &mut |t| {
-                                        measure_text(t, font_size)
-                                    });
+                                let [left, ..] = self.items[index].rect;
+                                let at = event.pos.0 - (left + pad) + state.scroll;
+                                let measurer = &mut self.scene.measurer;
+                                let mut width = |text: &str| measure(measurer, font, text);
+                                let extend = event.mods.shift;
+                                let out = state.press(value, font, at, extend, &mut width);
                                 if !matches!(out, Outcome::None) {
                                     self.dirty = true;
                                 }
@@ -1820,18 +889,17 @@ impl<V: View> Runtime<V> {
                     && pointer == event.pointer
                     && let Some(index) = self.find_target(FocusTarget::Control(control))
                     && let FocusKind::TextField {
-                        value, font_size, ..
+                        value, font, pad, ..
                     } = &self.items[index].kind
                     && let Ok(elem) = u32::try_from(control)
                 {
-                    let left = self.items[index].left;
-                    let font_size = *font_size;
-                    let font = field_font(font_size);
+                    let [left, ..] = self.items[index].rect;
                     let state = self.edit.state(elem);
                     state.sync(value);
-                    let at = event.pos.0 - (left + FIELD_INSET) + state.scroll;
-                    let out =
-                        state.drag(value, &font, at, None, &mut |t| measure_text(t, font_size));
+                    let at = event.pos.0 - (left + pad) + state.scroll;
+                    let measurer = &mut self.scene.measurer;
+                    let mut width = |text: &str| measure(measurer, font, text);
+                    let out = state.drag(value, font, at, None, &mut width);
                     if !matches!(out, Outcome::None) {
                         self.dirty = true;
                     }
@@ -1973,50 +1041,16 @@ impl<V: View> Runtime<V> {
             self.dispatch();
         }
         let needs_draw =
-            self.dirty || saw_access || self.view.animates() || frame.instances().is_empty();
+            self.dirty || saw_access || self.view.animates() || frame.ground()[3] <= 0.0;
         if !needs_draw {
             return;
         }
         self.dirty = false;
-        self.seq = self.seq.wrapping_add(1);
-        self.items.clear();
-        self.rows.clear();
-        frame.request_full_redraw();
         if frame.access_wanted() {
             frame.begin_access();
         }
-        self.view
-            .pressed_slider(self.dragging_slider.map(|(_, id)| id));
-        let scene = Scene::build(self.size, |column| self.view.draw(column));
-        // Read once the view has drawn, which is what moves its colours on.
-        let look = self.view.look();
-        frame.push_instance(BoxInstance {
-            rect: [0.0, 0.0, self.size.0, self.size.1],
-            color: look.ground,
-            radii: [0.0; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
-        let mut painter = Painter {
-            palette: look.into(),
-            frame: Some(frame),
-            items: &mut self.items,
-            rows: &mut self.rows,
-            edit: &mut self.edit,
-            composition: self.composition.as_ref(),
-            size: self.size,
-            focus: self.focus,
-            pressed: self.pressed.map(|(_, t)| t),
-            scroll: self.scroll,
-            row: 0,
-            seq: self.seq,
-        };
-        painter.node(&scene, scene.root);
-        self.edit.sweep(self.seq);
-        self.content_height = scene.rects[scene.root][3];
-        self.scroll = self
-            .scroll
-            .clamp(0.0, (self.content_height - self.size.1).max(0.0));
+        self.visit(Some(&mut *frame));
+        self.paint.apply(frame);
     }
 }
 
@@ -2402,6 +1436,7 @@ impl<V: View> PlatformHost for Host<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use byard_core::access::{AccessActions, AccessFlags, AccessRole, AccessValue};
 
     struct TestView {
         activated: Vec<usize>,
@@ -2410,8 +1445,8 @@ mod tests {
     impl View for TestView {
         fn draw(&self, column: &mut Column<'_>) {
             column.open(&Style {
-                padding: Some([10.0; 4]),
-                gap: Some(5.0),
+                padding: [10.0; 4],
+                gap: 5.0,
                 ..Style::default()
             });
             column.text(format_args!("Counter"), &Style::default());
@@ -2422,11 +1457,11 @@ mod tests {
                 radius: [6.0; 4],
                 ..Style::default()
             };
-            column.button(format_args!("First"), 0, &small);
+            column.button(format_args!("First"), true, 0, &small);
             if self.activated.is_empty() {
-                column.button(format_args!("Conditional"), 1, &Style::default());
+                column.button(format_args!("Conditional"), true, 1, &Style::default());
             }
-            column.button(format_args!("Last"), 2, &Style::default());
+            column.button(format_args!("Last"), true, 2, &Style::default());
             column.close();
         }
 
@@ -2446,44 +1481,36 @@ mod tests {
     }
 
     #[test]
-    fn a_button_uses_its_background_and_still_shows_focus_and_press() {
+    fn a_button_is_drawn_as_it_is_written_whoever_has_the_keyboard() {
         let mut runtime = runtime();
-        let palette = Palette::from(Look::default());
-        let target = FocusTarget::Button(0);
-        for (focus, pressed, expected) in [
-            (None, None, [0.1, 0.2, 0.3, 1.0]),
-            (Some(target), None, palette.focus),
-            (
-                Some(target),
-                Some((PointerId::default(), target)),
-                palette.pressed,
-            ),
-        ] {
+        let mut shown = |focus| {
             runtime.focus = focus;
-            runtime.pressed = pressed;
+            runtime.dirty = true;
             let mut frame = RenderFrame::new();
             runtime.evaluate_tick(&mut frame, &[], &[]);
-            let button = frame
-                .instances()
-                .iter()
-                .find(|item| item.radii.map(f32::to_bits) == [6.0_f32.to_bits(); 4])
-                .unwrap();
-            assert_eq!(button.color.map(f32::to_bits), expected.map(f32::to_bits));
-        }
+            let [button] = frame.instances() else {
+                panic!("only the first button has a background");
+            };
+            assert_eq!(button.radii.map(f32::to_bits), [6.0_f32.to_bits(); 4]);
+            button.color.map(f32::to_bits)
+        };
+        let written = [0.1, 0.2, 0.3, 1.0_f32].map(f32::to_bits);
+        assert_eq!(shown(None), written);
+        assert_eq!(shown(Some(FocusTarget::Button(0))), written);
     }
 
     #[test]
-    fn keyboard_focus_reveals_rows_below_viewport() {
+    fn a_press_beside_a_small_button_is_on_it_and_one_on_another_is_not() {
         let mut runtime = runtime();
         runtime.refresh_rows();
-        runtime.focus_item(2);
-        assert_eq!(runtime.focus, Some(FocusTarget::Button(2)));
-        assert!(runtime.scroll > 0.0);
-        let last = &runtime.items[2];
-        assert_eq!(
-            runtime.hit((last.left + 1.0, last.top - runtime.scroll + 1.0)),
-            Some(2)
-        );
+        let [first, next, _] = runtime.items.as_slice() else {
+            panic!("three buttons");
+        };
+        let ([x, y, _, h], [_, below, ..]) = (first.rect, next.rect);
+        assert!(h < 44.0 && below > y + h);
+        assert_eq!(runtime.hit((x + 1.0, y - 2.0)), Some(0));
+        assert_eq!(runtime.hit((x + 1.0, below + 1.0)), Some(1));
+        assert_eq!(runtime.hit((x + 1.0, y + h - 1.0)), Some(0));
     }
 
     #[test]
@@ -2529,8 +1556,8 @@ mod tests {
     impl View for ControlsView {
         fn draw(&self, column: &mut Column<'_>) {
             column.open(&Style {
-                padding: Some([10.0; 4]),
-                gap: Some(6.0),
+                padding: [10.0; 4],
+                gap: 6.0,
                 ..Style::default()
             });
             column.text_field(
@@ -2560,7 +1587,7 @@ mod tests {
                 3,
                 &Style::default(),
             );
-            column.button(format_args!("Done"), 0, &Style::default());
+            column.button(format_args!("Done"), true, 0, &Style::default());
             column.close();
         }
 
@@ -2733,9 +1760,11 @@ mod tests {
         assert!(!sample.flags.contains(AccessFlags::DISABLED));
         assert!(sample.actions.is_empty());
         assert!(
-            frame.instances().iter().any(
-                |item| item.color.map(f32::to_bits) == [0.25, 0.5, 0.75, 1.0].map(f32::to_bits)
-            )
+            frame
+                .decorated()
+                .iter()
+                .any(|item| item.base.color.map(f32::to_bits)
+                    == [0.25, 0.5, 0.75, 1.0].map(f32::to_bits))
         );
         assert_eq!(check.role, AccessRole::CheckBox);
         assert!(!check.flags.contains(AccessFlags::CHECKED));
@@ -2776,9 +1805,9 @@ mod tests {
 
         // Drag on slider to right edge
         let slider_item = &runtime.items[3];
-        let sl = slider_item.left + 1.0;
-        let sy = slider_item.top + slider_item.height / 2.0;
-        let sx = slider_item.left + slider_item.width;
+        let [left, top, width, height] = slider_item.rect;
+        let (sl, sx) = (left + 1.0, left + width);
+        let sy = top + height / 2.0;
         let _ = tick(
             &mut runtime,
             &[
@@ -2847,13 +1876,7 @@ mod tests {
         assert!(before > 0);
         // Unrelated pointer move without pressing or dragging should not repaint.
         let mut second = RenderFrame::new();
-        second.push_instance(BoxInstance {
-            rect: [0.0, 0.0, 1.0, 1.0],
-            color: [0.0; 4],
-            radii: [0.0; 4],
-            transform: Transform::IDENTITY,
-            smooth: 0.0,
-        });
+        second.set_ground([1.0; 3]);
         runtime.evaluate_tick(
             &mut second,
             &[InputEvent {
@@ -2863,7 +1886,7 @@ mod tests {
             }],
             &[],
         );
-        assert_eq!(second.instances().len(), 1);
+        assert!(second.instances().is_empty());
         assert!(!runtime.wants_another_frame());
         assert!(runtime.next_wake().is_none());
     }
@@ -3026,7 +2049,7 @@ mod tests {
                 } else {
                     column.text_field(&self.text, format_args!("Name"), true, 0, &Style::default());
                 }
-                column.button(format_args!("Switch"), 1, &Style::default());
+                column.button(format_args!("Switch"), true, 1, &Style::default());
             }
             fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
                 if action == 1 {

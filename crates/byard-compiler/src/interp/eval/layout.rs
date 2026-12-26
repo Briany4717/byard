@@ -1879,12 +1879,14 @@ impl Interpreter {
                 let mut temp_flat = Vec::new();
                 for screen in &p.live {
                     let mut child_flat = Vec::new();
+                    let inside = self.record_open();
                     let child_ids =
                         self.build_children(&p.entries[screen.entry].nodes, pools, &mut child_flat);
                     let style = ContainerStyle::default()
                         .with_direction(FlexDir::Column)
                         .with_grow(1.0)
                         .with_absolute(!screen.in_flow);
+                    self.record_close(inside, "Column", &[], &style, 0);
                     let screen_id = self.atlas.add_container(style, &child_ids)?;
                     self.retained.recycle_children(child_ids);
                     temp_flat.push(screen_id);
@@ -2533,6 +2535,7 @@ impl Interpreter {
         pools: Pools<'_>,
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
+        let opened = self.record_open();
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
         let mut placements: Vec<(
@@ -2559,6 +2562,7 @@ impl Interpreter {
         let base = self.eval_container_style("Grid", attrs);
         let (cols, rows) = self.eval_grid_templates(attrs);
         let (col_gap, row_gap) = self.eval_grid_gaps(attrs);
+        self.record_close(opened, "Grid", attrs, &base, 0);
         let id = self
             .atlas
             .add_grid_container(base, &cols, &rows, col_gap, row_gap, &child_ids)?;
@@ -2671,6 +2675,7 @@ impl Interpreter {
         pools: Pools<'_>,
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
+        let opened = self.record_open();
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
         let mut temp_flat = Vec::new();
@@ -2688,6 +2693,7 @@ impl Interpreter {
         let attrs: &[Attr] = &attrs;
         let base = self.eval_container_style("ZStack", attrs);
         let align = self.eval_stack_align(attrs);
+        self.record_close(opened, "ZStack", attrs, &base, 0);
         let id = self.atlas.add_stack_container(base, align, &child_ids)?;
         flat_ids.push(id);
         flat_ids.extend(temp_flat);

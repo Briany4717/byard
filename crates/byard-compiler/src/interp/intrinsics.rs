@@ -3728,8 +3728,7 @@ impl Rect {
     }
 }
 
-/// Minimum hit-target size in logical pixels (RFC-0003 E8).
-pub const HIT_MIN: f32 = 44.0;
+pub use byard_core::controls::HIT_MIN;
 
 /// Default MSDF distance range in atlas texels for a `VectorIcon` (RFC-0009
 /// §2-E), used by the placeholder lowering until the generator bakes a
@@ -3741,12 +3740,10 @@ pub const VECTOR_DEFAULT_PX_RANGE: f32 = 4.0;
 /// on the original rect and clamped to `parent` (RFC-0003 E8).
 #[must_use]
 pub fn inflate_hit_rect(rect: Rect, parent: Rect) -> Rect {
-    let w = rect.w.max(HIT_MIN);
-    let h = rect.h.max(HIT_MIN);
-    let cx = rect.x + rect.w / 2.0;
-    let cy = rect.y + rect.h / 2.0;
-    let x = (cx - w / 2.0).clamp(parent.x, (parent.x + parent.w - w).max(parent.x));
-    let y = (cy - h / 2.0).clamp(parent.y, (parent.y + parent.h - h).max(parent.y));
+    let [x, y, w, h] = byard_core::controls::hit_area(
+        [rect.x, rect.y, rect.w, rect.h],
+        [parent.x, parent.y, parent.w, parent.h],
+    );
     Rect { x, y, w, h }
 }
 

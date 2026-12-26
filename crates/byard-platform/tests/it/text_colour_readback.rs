@@ -194,7 +194,12 @@ fn native_column_paints_and_updates_the_counter() {
     impl View for Counter {
         fn draw(&self, column: &mut Column<'_>) {
             column.text(format_args!("Count {}", self.0), &Style::default());
-            column.button(format_args!("Add one"), 0, &Style::default());
+            let blue = Style {
+                bg: Some([0.04, 0.2, 0.9, 1.0]),
+                padding: [12.0; 4],
+                ..Style::default()
+            };
+            column.button(format_args!("Add one"), true, 0, &blue);
         }
         fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
             assert_eq!(action, 0);
@@ -212,9 +217,11 @@ fn native_column_paints_and_updates_the_counter() {
     let mut frame = RenderFrame::new();
     runtime.evaluate_tick(&mut frame, &[], &[]);
     let first = render(&mut enc, &device, &queue, &frame);
-    let [x, y, w, h] = frame.instances()[1].rect;
-    // Sample inside the button and compare only the first text row.
-    let [red, _, blue] = pixel(&first, 35, 94);
+    let [x, y, w, h] = frame.instances()[0].rect;
+    // Sample inside the button and compare only the text above it.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (left, top) = (x as u32, y as u32);
+    let [red, _, blue] = pixel(&first, left + 4, top + 4);
     assert!(blue > red, "button background missing");
     let click = |kind| InputEvent {
         kind,
@@ -229,6 +236,6 @@ fn native_column_paints_and_updates_the_counter() {
         &[],
     );
     let next = render(&mut enc, &device, &queue, &frame);
-    let end = 64 * SIZE as usize * 4;
+    let end = top as usize * SIZE as usize * 4;
     assert!(first[..end] != next[..end], "the label must change");
 }

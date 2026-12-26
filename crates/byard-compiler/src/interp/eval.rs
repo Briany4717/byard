@@ -3546,15 +3546,7 @@ fn unset_param(param: &Param) -> Value {
     }
 }
 
-/// The largest char boundary in `s` at or before `i`, so an IME's byte
-/// offset that lands inside a character (or past the end) still slices.
-fn floor_char_boundary(s: &str, i: usize) -> usize {
-    let mut i = i.min(s.len());
-    while !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
-}
+use byard_core::edit::floor_char_boundary;
 
 impl Drop for Interpreter {
     fn drop(&mut self) {

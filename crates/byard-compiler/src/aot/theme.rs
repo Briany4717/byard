@@ -107,20 +107,28 @@ pub(super) fn methods(lower: &Lower<'_>, out: &mut String) {
         "    /// What a host paints with where the program names no colour.\n    #[must_use]\n    \
          pub fn look(&self) -> Look {\n        Look {\n",
     );
+    let code = |[light, dark]: Pair, read: &str| match state {
+        Some(id) if light != dark => {
+            format!("byld_color(self.vars.f{id}.{read}({light}i64, {dark}i64))")
+        }
+        _ => format!(
+            "byld_color({}i64)",
+            if theme.active_dark { dark } else { light }
+        ),
+    };
     for (name, colors, read) in [
         ("ground", ground, "color"),
         ("ink", named("onSurface"), "pick"),
         ("accent", named("primary"), "pick"),
     ] {
-        let [light, dark] = colors.unwrap_or_default();
-        let code = match state {
-            Some(id) if light != dark => {
-                format!("self.vars.f{id}.{read}({light}i64, {dark}i64)")
-            }
-            _ => format!("{}i64", if theme.active_dark { dark } else { light }),
-        };
-        let _ = writeln!(out, "            {name}: byld_color({code}),");
+        let color = code(colors.unwrap_or_default(), read);
+        let _ = writeln!(out, "            {name}: {color},");
     }
+    let mark = pair(theme, "onPrimary").map_or_else(
+        || "None".to_owned(),
+        |colors| format!("Some({})", code(colors, "pick")),
+    );
+    let _ = writeln!(out, "            on_accent: {mark},");
     out.push_str("        }\n    }\n");
     let moving = match state.filter(|_| fades(theme)) {
         Some(id) => format!("self.vars.f{id}.mix() < 1.0"),

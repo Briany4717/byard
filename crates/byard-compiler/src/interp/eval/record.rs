@@ -8,7 +8,7 @@
 
 use super::Interpreter;
 use crate::interp::env::{SignalId, Value};
-use crate::interp::intrinsics::{color_rgba_auto, color_to_rgba};
+use crate::interp::intrinsics::color_rgba_auto;
 use crate::interp::reactive::ScopeId;
 use crate::parser::ast::Attr;
 use byard_core::atlas::layout::{ContainerStyle, FlexDir};
@@ -178,12 +178,11 @@ impl Interpreter {
             .ctx
             .binding_value(content)
             .map_or_else(String::new, |shown| shown.to_text());
-        let written = attrs.iter().any(|a| a.name.as_str() == "size");
         let line = format!(
             "Text {text:?} w={:?} h={:?} size={:?} color={:?}",
             self.eval_px_prop(attrs, "width"),
             self.eval_px_prop(attrs, "height"),
-            written.then_some(size),
+            size,
             self.eval_color_prop(attrs, "color").map(color_rgba_auto),
         );
         if let Some(log) = &mut self.layout_records {
@@ -203,9 +202,7 @@ impl Interpreter {
             self.eval_px_prop(attrs, "width"),
             self.eval_px_prop(attrs, "height"),
         );
-        let accent = self
-            .eval_color_prop(attrs, "bg")
-            .map(|c| color_to_rgba(c, false));
+        let accent = self.eval_color_prop(attrs, "bg").map(color_rgba_auto);
         let color = self.eval_color_prop(attrs, "color").map(color_rgba_auto);
         let on = matches!(value, Value::Bool(true));
         let mut range = (0.0, 0.0);
@@ -215,8 +212,7 @@ impl Interpreter {
                     Value::Str(text) => text.as_str(),
                     _ => "",
                 };
-                let written = attrs.iter().any(|a| a.name.as_str() == "size");
-                let size = written.then(|| self.field_font_size(attrs));
+                let size = self.field_font_size(attrs);
                 let placeholder = self.eval_str_prop(attrs, "placeholder").unwrap_or_default();
                 let line = format!(
                     "TextField {typed:?} placeholder={placeholder:?} enabled={enabled} w={w:?} h={h:?} size={size:?} color={color:?}"

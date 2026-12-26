@@ -4,7 +4,7 @@
 use super::action::{Place, write_target};
 use super::expr::{Kind, ValType};
 use super::flow::Flow;
-use super::layout::{prop, put};
+use super::layout::{Role, prop};
 use super::{Bindings, Failure, Lower, ScopeKind};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, StrPart};
 use crate::symbol::Symbol;
@@ -77,7 +77,11 @@ impl<'a> Lower<'a> {
         Ok((place, ty))
     }
 
-    fn compile_bool_prop(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn compile_bool_prop(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
         let expr = prop(attr)?;
         let val = self.expressions.compile_in(expr, &env.values, None)?;
         if val.optional || val.kind != Kind::Bool {
@@ -150,15 +154,6 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn finish_props(&self, fields: &[(&'static str, String)]) -> String {
-        let mut literal = String::from("Props { ");
-        for (name, body) in fields {
-            let _ = write!(literal, "{name}: {body}, ");
-        }
-        literal.push_str("..Props::DEFAULT }");
-        literal
-    }
-
     fn compile_text_handler(
         &mut self,
         payload: Option<&'a Symbol>,
@@ -180,7 +175,7 @@ impl<'a> Lower<'a> {
         let mut bind_attr: Option<&'a Attr> = None;
         let mut placeholder: Option<String> = None;
         let mut disabled: Option<String> = None;
-        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+        let mut rest: Vec<&'a Attr> = Vec::new();
         let mut edited_handlers: Vec<(Option<&'a Symbol>, &'a Expr)> = Vec::new();
         let mut submit_handlers: Vec<(Option<&'a Symbol>, &'a Expr)> = Vec::new();
 
@@ -199,22 +194,6 @@ impl<'a> Lower<'a> {
                 (AttrKind::Prop { .. }, "disabled") => {
                     disabled = Some(self.compile_bool_prop(attr, env)?);
                 }
-                (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "width", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "height", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "size") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "size", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "color") => {
-                    let value = self.color(attr, env)?;
-                    put(&mut style_fields, "color", format!("Some({value})"));
-                }
                 (AttrKind::Event { payload, action }, "input" | "change") => {
                     edited_handlers.push((payload.as_ref(), action));
                 }
@@ -227,7 +206,10 @@ impl<'a> Lower<'a> {
                         "multiline TextField is not supported in native views",
                     ));
                 }
-                _ => return Err((attr.span, "unsupported native TextField attribute")),
+                (AttrKind::Event { .. }, _) => {
+                    return Err((attr.span, "unsupported native TextField event"));
+                }
+                _ => rest.push(attr),
             }
         }
 
@@ -243,7 +225,7 @@ impl<'a> Lower<'a> {
         let enabled_expr = disabled
             .as_deref()
             .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.finish_props(&style_fields);
+        let props = self.props_from(&rest, Role::TextField, el, env)?;
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
 
@@ -362,7 +344,7 @@ impl<'a> Lower<'a> {
         let mut bind_attr: Option<&'a Attr> = None;
         let mut disabled: Option<String> = None;
         let mut indeterminate: Option<String> = None;
-        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+        let mut rest: Vec<&'a Attr> = Vec::new();
 
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -380,39 +362,17 @@ impl<'a> Lower<'a> {
                 (AttrKind::Prop { .. }, "indeterminate") if checkbox => {
                     indeterminate = Some(self.compile_bool_prop(attr, env)?);
                 }
-                (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "width", format!("Some({value})"));
+                (AttrKind::Event { .. }, _) => {
+                    return Err((attr.span, "unsupported native event"));
                 }
-                (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "height", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "bg") => {
-                    let value = self.color(attr, env)?;
-                    put(&mut style_fields, "bg", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "color") if checkbox => {
-                    let value = self.color(attr, env)?;
-                    put(&mut style_fields, "color", format!("Some({value})"));
-                }
-                _ => {
-                    return Err((
-                        attr.span,
-                        if checkbox {
-                            "unsupported native Checkbox attribute"
-                        } else {
-                            "unsupported native Toggle attribute"
-                        },
-                    ));
-                }
+                _ => rest.push(attr),
             }
         }
 
         let enabled_expr = disabled
             .as_deref()
             .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.finish_props(&style_fields);
+        let props = self.props_from(&rest, Role::Drawn, el, env)?;
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
         let Some(bind_attr) = bind_attr else {
@@ -493,7 +453,7 @@ impl<'a> Lower<'a> {
         let mut min_expr: Option<String> = None;
         let mut max_expr: Option<String> = None;
         let mut step_expr: Option<String> = None;
-        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+        let mut rest: Vec<&'a Attr> = Vec::new();
 
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -517,19 +477,10 @@ impl<'a> Lower<'a> {
                 (AttrKind::Prop { .. }, "step") => {
                     step_expr = Some(self.compile_f64_prop(attr, env)?);
                 }
-                (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "width", format!("Some({value})"));
+                (AttrKind::Event { .. }, _) => {
+                    return Err((attr.span, "unsupported native event"));
                 }
-                (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "height", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "bg") => {
-                    let value = self.color(attr, env)?;
-                    put(&mut style_fields, "bg", format!("Some({value})"));
-                }
-                _ => return Err((attr.span, "unsupported native Slider attribute")),
+                _ => rest.push(attr),
             }
         }
 
@@ -556,7 +507,7 @@ impl<'a> Lower<'a> {
         let enabled_expr = disabled
             .as_deref()
             .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.finish_props(&style_fields);
+        let props = self.props_from(&rest, Role::Drawn, el, env)?;
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
         let target = place_code(&place, &self.expressions);

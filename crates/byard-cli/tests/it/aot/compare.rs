@@ -35,8 +35,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use byard_compiler::aot::compile;
 use byard_compiler::diagnostics::{CompileError, Span};
@@ -47,7 +47,8 @@ use byard_compiler::interp::events::EventKind as Handled;
 use byard_compiler::interp::theme::Theme;
 use byard_compiler::resolve::{ResolvedProgram, SourceFile, resolve_program_in};
 
-use super::harness::{Session, finished, rustc};
+use super::harness::{Session, WINDOW, finished, rustc};
+use super::picture::{Host, described};
 use crate::guide::NoPackages;
 
 /// The time of day every program starts at.
@@ -197,6 +198,11 @@ struct Expected {
     /// The `Int` state of the scopes that are always mounted.
     state: Vec<i64>,
     lines: Vec<String>,
+    /// The size of the window.
+    size: (f32, f32),
+    /// What the frame shows, unless the caret is in it: who has the keyboard
+    /// is the window's to know, and no script takes the compiled view's.
+    drawn: Option<Arc<Vec<String>>>,
 }
 
 /// A program in the interpreter, and what it has shown so far.
@@ -240,7 +246,15 @@ impl<'a> Reference<'a> {
                 overflow.push((span.start, span.end));
             }
         }
-        self.session.frame();
+        let frame = self.session.frame();
+        let drawn = frame.text_input().is_none().then(|| {
+            let now = described(&frame);
+            let last = self.shown.iter().rev().find_map(|s| s.drawn.as_ref());
+            match last.filter(|last| ***last == now) {
+                Some(same) => Arc::clone(same),
+                None => Arc::new(now),
+            }
+        });
         let interp = &mut self.session.interp;
         let changed = interp.take_state_changed();
         self.screen = interp.take_layout_records();
@@ -263,6 +277,8 @@ impl<'a> Reference<'a> {
             wake,
             state,
             lines,
+            size: self.session.size,
+            drawn,
         });
     }
 
@@ -498,13 +514,18 @@ struct Actual<'a> {
     wake: Option<u64>,
     state: Vec<i64>,
     lines: Vec<&'a str>,
+    look: &'a str,
+    /// Each element it sent, or nothing when they are those of the last step.
+    picture: Option<&'a [&'a str]>,
     fault: Option<&'a str>,
 }
 
 /// Reads the steps of one entry from the lines the program printed for it.
-fn actual<'a>(printed: &[&'a str]) -> Vec<Actual<'a>> {
+fn actual<'a>(printed: &'a [&'a str]) -> Vec<Actual<'a>> {
     let mut steps: Vec<Actual<'a>> = Vec::new();
-    for &line in printed {
+    let mut rest = printed;
+    while let [line, after @ ..] = rest {
+        rest = after;
         if let Some(step) = line.strip_prefix("@step ") {
             steps.push(Actual {
                 step,
@@ -527,6 +548,13 @@ fn actual<'a>(printed: &[&'a str]) -> Vec<Actual<'a>> {
             now.wake = rest.parse().ok();
         } else if let Some(rest) = line.strip_prefix("@state") {
             now.state = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
+        } else if let Some(at) = line.strip_prefix("@look ") {
+            now.look = at;
+        } else if let Some(count) = line.strip_prefix("@picture ") {
+            let (sent, after) = rest.split_at(count.parse().unwrap());
+            now.picture = Some(sent);
+            rest = after;
+        } else if *line == "@still" {
         } else if let Some(rest) = line.strip_prefix("@fault ") {
             now.fault.get_or_insert(rest);
         } else {
@@ -548,6 +576,8 @@ fn difference(expected: &[Expected], actual: &[Actual<'_>], edition: Edition) ->
         l.map_or("nothing", str::trim)
     }
     let mut told: HashSet<(u32, u32)> = HashSet::new();
+    let mut host = Host::new(WINDOW);
+    let mut sent: &[&str] = &[];
     for (i, want) in expected.iter().enumerate() {
         let at = |what: String| Some(format!("step {i} (`{}`): {what}", want.step));
         let Some(got) = actual.get(i) else {
@@ -607,6 +637,21 @@ fn difference(expected: &[Expected], actual: &[Actual<'_>], edition: Edition) ->
                 "the module's state {:?} is not in the interpreter's {:?}",
                 got.state, want.state
             ));
+        }
+        sent = got.picture.unwrap_or(sent);
+        let drawn = host.draw(got.look, sent, want.size);
+        let Some(want) = &want.drawn else {
+            continue;
+        };
+        for n in 0..want.len().max(drawn.len()) {
+            let (w, g) = (want.get(n), drawn.get(n));
+            if w != g {
+                return at(format!(
+                    "piece {n} of the picture\n      interpreter: {}\n      native:      {}",
+                    line(w.map(String::as_str)),
+                    line(g.map(String::as_str))
+                ));
+            }
         }
     }
     (actual.len() > expected.len()).then(|| "the compiled view ran more steps".to_owned())

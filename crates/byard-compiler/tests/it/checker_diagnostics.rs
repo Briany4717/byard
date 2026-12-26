@@ -611,6 +611,26 @@ fn lines_on_a_text_is_an_unknown_attribute() {
     assert_eq!(said, ["UnknownAttribute"], "{said:?}");
 }
 
+/// `on ? rows : []` is a list of rows: its first one may not be there, which
+/// can be asked, and what is done with one is checked as ever.
+#[test]
+fn a_choice_of_a_list_and_an_empty_one_is_that_list() {
+    let with = |choice: &str, line: &str| {
+        check(&format!(
+            "type Row2 = {{ name: Str }}\n\
+             View Main() {{\n    var all: List<Row2> = []\n    var on = false\n    \
+             let some = {choice}\n    let first = some.get(0)\n    Column {{\n        \
+             {line}\n    }}\n}}"
+        ))
+    };
+    for choice in ["on ? all : []", "on ? [] : all"] {
+        let asked = "when first != none { Text(first.name) }";
+        assert_eq!(with(choice, asked), Vec::<String>::new(), "{choice}");
+        let wrong = with(choice, "for r in some { Text(r.nam) }");
+        assert_eq!(wrong.len(), 1, "{choice}: {wrong:?}");
+    }
+}
+
 // ── what a program puts over its theme's colours (RFC-0086) ─────────────
 
 #[test]

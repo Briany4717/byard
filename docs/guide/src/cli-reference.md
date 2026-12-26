@@ -386,7 +386,9 @@ and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION`
 ### Call a controller from native Byld
 
 In edition 2027, put the [controller descriptor](rust-controllers.md#controller-descriptors)
-in `controllers/<Name>.json`. A missing descriptor stops the build at `inject`.
+in `controllers/<Name>.json`. The compiler already knows the interfaces of
+`Store`, `Http`, `Json` and `System`. The host must provide the services the
+view uses. A missing application descriptor stops the build at `inject`.
 Use `ok` and `err` for a call and `each`, `done` and `err` for a stream.
 A call with no arms can outlive the row or branch that started it. A stream
 or a call marked `latest` stays tied to its scope. Repeating a `latest` call
@@ -402,11 +404,15 @@ order to `view.answer(Vec<(u64, Answer)>)`. A batch of late replies returns
 The last field gives the source range of the first failure without an error
 arm. The view settles its scopes once per batch.
 
-The current subset takes positional scalar arguments. Replies can also be
-flat records and lists of scalars or flat records. For a method returning
+The current subset takes positional scalar arguments. For an `Any` or
+`Any?` parameter you can also pass a flat record, a list of scalars or a
+list of flat records. Supply the fallback explicitly in `store.get("rows", [])`.
+Replies can also be flat records and lists of scalars or flat records.
+For a method returning
 `Any`, start the `ok` arm with a binding or assignment such as
-`let reading = raw as Reading`. The decoder accepts `Bool`, `Int`, `Str`
-and flat records of those types. A wrong shape runs `err` with kind
+`let reading = raw as Reading` or `rows = raw as List<Product>`.
+The decoder accepts `Bool`, `Int`, `Float`, `Str`, flat records of those types
+and lists of those scalars or records. A wrong shape runs `err` with kind
 `shape`. Other uses of `Any` and calls with arms in `on unmount` stop the build.
 
 ### Native language support

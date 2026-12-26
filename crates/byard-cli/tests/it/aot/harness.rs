@@ -148,6 +148,11 @@ impl Session {
             .iter()
             .filter_map(|v| program.source_map.controllers_at(v.span))
             .flat_map(|table| table.keys().map(String::as_str))
+            .chain(
+                byard_core::cap::interfaces()
+                    .iter()
+                    .map(|api| api.name.as_ref()),
+            )
             .collect();
         controllers.sort_unstable();
         controllers.dedup();

@@ -213,6 +213,7 @@ impl Value {
 
 #[derive(Clone, Copy)]
 enum Slot {
+    Missing,
     Value(Value),
     Local(usize),
 }
@@ -3134,7 +3135,11 @@ impl<'a> Expressions<'a> {
         };
         let is_const = fields.iter().all(|(_, v)| is_const_item(v));
         let (rec_id, in_order, compiled) = if let Some(rec_id) = declared {
-            if fields.len() != self.records[rec_id].fields.len() {
+            if self.records[rec_id]
+                .fields
+                .iter()
+                .any(|f| !f.optional && !seen.contains(f.name))
+            {
                 return Err((span, "record literal does not match expected type"));
             }
             let in_order = fields
@@ -3173,7 +3178,7 @@ impl<'a> Expressions<'a> {
         if !in_order {
             self.reordered_records.insert(rec_id);
         }
-        let mut by_slot = vec![Slot::Local(0); compiled.len()];
+        let mut by_slot = vec![Slot::Missing; self.records[rec_id].fields.len()];
         let mut bindings = String::new();
         for (step, (name, val)) in compiled.iter().enumerate() {
             let (idx, _) = self
@@ -3192,6 +3197,12 @@ impl<'a> Expressions<'a> {
                 init.push_str(", ");
             }
             match slot {
+                Slot::Missing => {
+                    if !self.records[rec_id].fields[idx].optional {
+                        return Err((span, "missing required record field"));
+                    }
+                    let _ = write!(init, "f{idx}: None");
+                }
                 Slot::Value(val) => {
                     let _ = write!(init, "f{idx}: {}", self.owned(val));
                 }

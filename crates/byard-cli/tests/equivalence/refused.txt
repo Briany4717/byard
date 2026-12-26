@@ -16,29 +16,11 @@
 `Drums` has no descriptor: run `byard controllers`: `inject`
     examples/pulse
 
-`Http` has no descriptor: run `byard controllers`: `inject`
-    crates/byard-cli/examples/weather
-    docs/guide/src/data-and-io.md#asking-and-being-answered
-    docs/guide/src/data-and-io.md#data-and-io
-    docs/guide/src/data-and-io.md#http
-    docs/guide/src/data-and-io.md#late-answers
-    docs/guide/src/language-reference.md#previews
-    docs/guide/src/learn/principles.md#a-view-never-waits
-    examples/aura_weather
-
-`Json` has no descriptor: run `byard controllers`: `inject`
-    docs/guide/src/data-and-io.md#json
-
-`Store` has no descriptor: run `byard controllers`: `inject`
-    docs/guide/src/data-and-io.md#store
-    examples/inventory
-    examples/plan
-
-`System` has no descriptor: run `byard controllers`: `inject`
-    docs/guide/src/data-and-io.md#system
-
 a NavStack slides unless it says otherwise, and native views switch screens at once; write `transition: none`: `NavStack`
     docs/guide/src/navigation.md#navstack
+
+a lambda is only supported in a list method
+    examples/aura_weather (2027)
 
 animated properties are not supported: `radius`
     docs/guide/src/motion.md#a-view-you-call-more-than-once
@@ -55,6 +37,7 @@ expected a layout container without content, action or anchor: `Column`
 
 expected a list of integers, floats, booleans, strings, enums or records: `List`
     crates/byard-cli/examples/todo
+    docs/guide/src/data-and-io.md#store
     docs/guide/src/state.md#let-a-value-worked-out-from-other-values
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
@@ -132,12 +115,14 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `for`
     docs/guide/src/controls.md#radiobutton
+    docs/guide/src/expressions.md#record-types
     docs/guide/src/language-reference.md#record-types
     docs/guide/src/language-reference.md#record-types-2
     docs/guide/src/motion.md#lists-that-arrive-in-turn
     docs/guide/src/views-and-parameters.md#leaving-a-value-out-2
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
+    docs/guide/src/data-and-io.md#late-answers
     docs/guide/src/events-and-actions.md#events-of-a-view
     docs/guide/src/events-and-actions.md#memory-pressure
     docs/guide/src/layout.md#knowing-your-own-size
@@ -167,6 +152,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     crates/byard-cli/examples/theme
     docs/guide/src/views-and-parameters.md#context-values-for-everything-a-view-draws
     examples/controller_demo
+    examples/inventory (2027)
     examples/sparkline_view
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `shortcut`
@@ -215,6 +201,14 @@ native controller calls require edition 2027: `files`
 native controller calls require edition 2027: `history`
     examples/aot_counter (2026)
 
+native controller calls require edition 2027: `http`
+    docs/guide/src/data-and-io.md#data-and-io (2026)
+    docs/guide/src/data-and-io.md#http (2026)
+    docs/guide/src/language-reference.md#previews (2026)
+
+native controller calls require edition 2027: `json`
+    docs/guide/src/data-and-io.md#json (2026)
+
 native controller calls require edition 2027: `media`
     docs/guide/src/desktop.md#media (2026)
 
@@ -235,8 +229,18 @@ native controller calls require edition 2027: `server`
 native controller calls require edition 2027: `sockets`
     docs/guide/src/desktop.md#sockets (2026)
 
+native controller calls require edition 2027: `store`
+    examples/aura_weather (2026)
+    examples/inventory (2026)
+
+native controller calls require edition 2027: `system`
+    docs/guide/src/data-and-io.md#system (2026)
+
 native views switch screens at once; write `transition: none`: `transition`
     docs/guide/src/navigation.md#navigation
+
+nested lists are not supported: `List`
+    examples/plan
 
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
@@ -248,12 +252,12 @@ package cannot serialize controller descriptors: `clock`
     docs/guide/src/desktop.md#desktop-services (2027)
     docs/guide/src/desktop.md#one-state-for-every-screen (2027)
 
+package cannot serialize controller descriptors: `system`
+    docs/guide/src/data-and-io.md#system (2027)
+
 persisted stores are not supported in native views: `inject`
     docs/guide/src/language-reference.md#stores-2
     examples/web_shell
-
-record literal does not match expected type
-    docs/guide/src/expressions.md#record-types
 
 style state blocks are not supported in native views: `on`
     docs/guide/src/motion.md#where-with-goes
@@ -271,6 +275,9 @@ style state blocks are not supported in native views: `style`
     docs/guide/src/styling.md#states
     docs/guide/src/styling.md#states-2
     docs/guide/src/styling.md#styling
+
+this value is not of the type the callback takes: `places`
+    crates/byard-cli/examples/weather
 
 unknown native binding: `footer`
     docs/guide/src/language-reference.md#slots
@@ -315,6 +322,9 @@ unsupported native TextField attribute: `grow`
 unsupported native TextField attribute: `typo`
     docs/guide/src/controls.md#textfield-2
 
+unsupported native controller type `Any` in `Json.parse`: `json`
+    docs/guide/src/data-and-io.md#json (2027)
+
 unsupported native controller type `AudioDevice?` in `Audio.output`: `audio`
     docs/guide/src/desktop.md#audio
 
@@ -326,6 +336,12 @@ unsupported native controller type `Command` in `Commands.on`: `commands`
 
 unsupported native controller type `Connection?` in `Network.connection`: `network`
     docs/guide/src/desktop.md#network (2027)
+
+unsupported native controller type `HttpResponse` in `Http.get`: `http`
+    docs/guide/src/data-and-io.md#data-and-io (2027)
+    docs/guide/src/data-and-io.md#http (2027)
+    docs/guide/src/language-reference.md#previews (2027)
+    docs/guide/src/learn/principles.md#a-view-never-waits
 
 unsupported native controller type `JsonFile` in `Files.json`: `files`
     crates/byard-cli/examples/desk_bar (2027)

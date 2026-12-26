@@ -5,7 +5,7 @@ use super::{
     Bindings, Edition, EffectKind, EffectMeta, Expr, Failure, Kind, Lower, ResolvedProgram, Span,
     Symbol, root_view,
 };
-use crate::resolve::{ControllerCallSite, controller_calls};
+use crate::resolve::{ControllerCallSite, controller_calls, controller_interface};
 use byard_core::bridge::contract::{Answer, Interface, Method, Mode, Range, Type};
 use std::fmt::Write as _;
 
@@ -48,9 +48,18 @@ impl<'a> Calls<'a> {
             .any(|(_, m)| matches!(m.answer, Answer::Once(Type::Any)))
     }
 
+    fn has_data_arguments(&self) -> bool {
+        self.methods
+            .iter()
+            .any(|(_, m)| m.params.iter().any(|p| data_parameter(&p.ty)))
+    }
+
     pub fn emit(&self, out: &mut String) {
-        if self.uses_data() {
+        if self.uses_data() || self.has_data_arguments() {
             out.push_str(include_str!("data.in"));
+        }
+        if self.uses_data() {
+            out.push_str(include_str!("data_cast.in"));
         }
         let _ = writeln!(
             out,
@@ -130,14 +139,61 @@ pub(super) fn scalar(ty: &Type) -> Option<(Kind, &'static str)> {
     }
 }
 
+fn data_parameter(ty: &Type) -> bool {
+    matches!(ty, Type::Any) || matches!(ty, Type::Optional(t) if **t == Type::Any)
+}
+
 impl<'a> Lower<'a> {
+    fn data_argument(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+        if matches!(expr, Expr::Array(items, _) if items.is_empty()) {
+            return Ok("Data::List(Vec::new())".into());
+        }
+        let value = self.expressions.compile_in(expr, &env.values, None)?;
+        let code = self.expressions.code(value);
+        let ty = ValType {
+            kind: value.kind,
+            optional: value.optional,
+        };
+        self.encode_argument(ty, &format!("&({code})"), true)
+            .ok_or((expr.span(), "unsupported native data argument"))
+    }
+
+    // Borrow the view's list and records. Only the outgoing data owns strings.
+    fn encode_argument(&self, ty: ValType, src: &str, composite: bool) -> Option<String> {
+        if ty.optional && ty.kind != Kind::None {
+            let inner = self.encode_argument(ValType::plain(ty.kind), "v", composite)?;
+            return Some(format!("({src}).as_ref().map_or(Data::Unit, |v| {inner})"));
+        }
+        Some(match ty.kind {
+            Kind::None => "Data::Unit".into(),
+            Kind::Bool => format!("Data::Bool(*({src}))"),
+            Kind::Int => format!("Data::Int(*({src}))"),
+            Kind::Float => format!("Data::Float(*({src}))"),
+            Kind::Str => format!("Data::Str(({src}).to_string())"),
+            Kind::List(elem) if composite => {
+                let inner = self.encode_argument(elem.to_val(), "item", true)?;
+                format!("Data::List(({src}).iter().map(|item| {inner}).collect())")
+            }
+            Kind::Record(index) if composite => {
+                let mut code = format!("{{ let row = {src}; Data::Record(vec![");
+                for (i, field) in self.expressions.records()[index].fields.iter().enumerate() {
+                    let field_type = ValType {
+                        kind: field.kind,
+                        optional: field.optional,
+                    };
+                    let data = self.encode_argument(field_type, &format!("&row.f{i}"), false)?;
+                    let _ = write!(code, "({:?}.into(),{data}),", field.name);
+                }
+                code.push_str("]) }");
+                code
+            }
+            _ => return None,
+        })
+    }
+
     pub(super) fn check_controller(&mut self, name: &Symbol, span: Span) -> Result<(), Failure> {
-        if !self
-            .program
-            .source_map
-            .controllers_at(span)
-            .is_some_and(|table| table.contains_key(name.as_str()))
-        {
+        let table = self.program.source_map.controllers_at(span);
+        if controller_interface(table, name.as_str()).is_none() {
             self.calls.reason = Some(format!(
                 "`{name}` has no descriptor: run `byard controllers`"
             ));
@@ -180,11 +236,8 @@ impl<'a> Lower<'a> {
         if root_view(&self.program.views).is_none_or(|v| v.editions.at(*span) == Edition::E2026) {
             return Err((*span, "native controller calls require edition 2027"));
         }
-        let api = self
-            .program
-            .source_map
-            .controllers_at(*span)
-            .and_then(|table| table.get(&site.controller))
+        let table = self.program.source_map.controllers_at(*span);
+        let api = controller_interface(table, &site.controller)
             .ok_or((*span, "missing controller descriptor"))?;
         let method = api
             .methods
@@ -217,7 +270,7 @@ impl<'a> Lower<'a> {
             .params
             .iter()
             .map(|p| &p.ty)
-            .find(|ty| scalar(ty).is_none())
+            .find(|ty| !data_parameter(ty) && scalar(ty).is_none())
             .or_else(|| {
                 (*item != Type::Any && !super::controller_values::supported(api, item))
                     .then_some(item)
@@ -260,6 +313,12 @@ impl<'a> Lower<'a> {
         let mut fields = String::new();
         let mut values = String::new();
         for (i, (arg, param)) in args.iter().zip(&method.params).enumerate() {
+            if data_parameter(&param.ty) && arg.name.is_none() && !arg.bind {
+                let value = self.data_argument(&arg.value, env)?;
+                let _ = writeln!(fields, "/// {:?}\np{i}: Data,", param.name);
+                let _ = write!(values, "p{i}: {value},");
+                continue;
+            }
             let (wanted, ty) = scalar(&param.ty).ok_or((*span, "unsupported argument"))?;
             if arg.name.is_some() || arg.bind || wanted == Kind::None {
                 return Err((arg.value.span(), "unsupported controller argument"));
@@ -635,7 +694,24 @@ impl Calls<'_> {
             r"] }
         fn take_orders(&mut self) -> Vec<byard_platform::aot::Order> {
             use byard_platform::aot as host;
-            View::take_orders(self).into_iter().map(|order| match order {
+",
+        );
+        if self.has_data_arguments() {
+            out.push_str(r"fn host_data(value: Data) -> host::HostValue {
+                use host::HostValue;
+                match value {
+                    Data::Unit => HostValue::Unit,
+                    Data::Bool(v) => HostValue::Bool(v),
+                    Data::Int(v) => HostValue::Int(v),
+                    Data::Float(v) => HostValue::Float(v),
+                    Data::Str(v) => HostValue::Str(v),
+                    Data::List(v) => HostValue::List(v.into_iter().map(host_data).collect()),
+                    Data::Record(v) => HostValue::Record(v.into_iter().map(|(k,v)|(k,host_data(v))).collect()),
+                }
+            }");
+        }
+        out.push_str(
+            r"View::take_orders(self).into_iter().map(|order| match order {
                 Order::Cancel{id} => host::Order::Cancel(id),
 ",
         );
@@ -652,7 +728,11 @@ impl Calls<'_> {
                 matches!(m.answer, Answer::Each(_))
             );
             for (j, p) in m.params.iter().enumerate() {
-                let _ = write!(out, "host::HostValue::{}(p{j}),", host_kind(&p.ty));
+                if data_parameter(&p.ty) {
+                    let _ = write!(out, "host_data(p{j}),");
+                } else {
+                    let _ = write!(out, "host::HostValue::{}(p{j}),", host_kind(&p.ty));
+                }
             }
             out.push_str("]},");
         }

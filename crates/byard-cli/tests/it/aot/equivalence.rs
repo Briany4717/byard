@@ -494,3 +494,45 @@ fn main(){
 }
 "#);
 }
+
+#[test]
+fn built_in_store_uses_its_real_contract_without_a_descriptor_file() {
+    compare_replies(
+        "store_data",
+        r#"
+    let mut view = View::default();
+    assert_eq!(CONTRACTS.len(), 1);
+    assert_eq!(CONTRACTS[0].name, "Store");
+    assert!(matches!(view.take_orders().as_slice(), [
+        Order::Start{id:1,call:Call::M0{p0:key,p1:Data::Bool(false)}},
+        Order::Start{id:2,call:Call::M1{p0:_,p1:Data::Int(5)}},
+        Order::Start{id:3,call:Call::M1{p0:_,p1:Data::List(items)}},
+        Order::Start{id:4,call:Call::M1{p0:_,p1:Data::Str(label)}},
+        Order::Start{id:5,call:Call::M1{p0:_,p1:Data::Unit}},
+        Order::Start{id:6,call:Call::M1{p0:_,p1:Data::List(rows)}},
+        Order::Start{id:7,call:Call::M0{p0:_,p1:Data::List(_)}},
+        Order::Start{id:8,call:Call::M0{p0:_,p1:Data::List(_)}},
+    ] if key == "seeded" && items.is_empty() && label == "Stockroom"
+        && matches!(rows.as_slice(), [Data::Record(fields)] if matches!(fields.as_slice(),
+            [(sku, Data::Str(s)), (qty, Data::Int(2)), (price, Data::Float(1.5)), (location, Data::Unit)]
+            if sku == "sku" && s == "B" && qty == "qty" && price == "price" && location == "location"))));
+    show(&view);
+    view.advance(100);
+    let row = |sku: &str, qty, price| Data::Record(vec![
+        ("sku".into(), Data::Str(sku.into())), ("qty".into(), qty), ("price".into(), Data::Float(price))
+    ]);
+    let list = |rows| Answer::M0(Ok(Data::List(rows)));
+    assert!(view.answer(vec![(1,Answer::M0(Ok(Data::Bool(true)))), (7,list(vec![row("A",Data::Int(1),3.5)]))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    let bad = Data::Record(vec![
+        ("sku".into(), Data::Str("Y".into())),
+        ("qty".into(), Data::Int(3)),
+        ("price".into(), Data::Float(2.0)),
+        ("location".into(), Data::Int(10)),
+    ]);
+    assert!(view.answer(vec![(8, list(vec![bad]))]).unwrap().changed);
+    show(&view);
+"#,
+    );
+}

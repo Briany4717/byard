@@ -229,14 +229,31 @@ impl Lower<'_> {
         }
         let kind = self.expressions.kind_from_type(ty).ok()?;
         let mut projection = String::from("(|| -> Result<_,Failure> {");
-        if let Kind::Record(rec) = kind {
-            let crate::parser::ast::Type::Named { name, .. } = ty else {
+        let (item, item_ty) = if let Kind::List(elem) = kind {
+            let crate::parser::ast::Type::Named { args, .. } = ty else {
+                return None;
+            };
+            if elem.optional {
+                return None;
+            }
+            projection.push_str(r#"let Data::List(items)=_value else {return Err(_value.mismatch("","a list"))};
+                let mut decoded=Vec::with_capacity(items.len());
+                for (index,_value) in items.into_iter().enumerate() {
+                    let path=|field:&str| if field.is_empty() {format!("[{index}]")} else {format!("[{index}].{field}")};
+                    decoded.push({"#);
+            (elem.to_kind(), args.first()?)
+        } else {
+            projection.push_str("let path=|field:&str|field.to_owned(); Ok({");
+            (kind, ty)
+        };
+        if let Kind::Record(rec) = item {
+            let crate::parser::ast::Type::Named { name, .. } = item_ty else {
                 return None;
             };
             let wanted = format!("a `{name}`");
             let _ = write!(
                 projection,
-                "let Data::Record(mut fields)=_value else {{return Err(_value.mismatch(\"\",{wanted:?}))}}; Ok(ByldRec{rec}{{"
+                "let Data::Record(mut fields)=_value else {{return Err(_value.mismatch(&path(\"\"),{wanted:?}))}}; ByldRec{rec}{{"
             );
             for (j, f) in self.expressions.records()[rec].fields.iter().enumerate() {
                 let key = f.name;
@@ -247,20 +264,22 @@ impl Lower<'_> {
                 if f.optional {
                     projection.push_str("None|Some(Data::Unit)=>None,Some(v)=>Some(");
                 } else {
-                    let message = format!("`{key}` has no `{key}`");
                     let _ = write!(
                         projection,
-                        "None|Some(Data::Unit)=>return Err(Failure{{kind:\"shape\".into(),message:{message:?}.into()}}),Some(v)=>("
+                        "None|Some(Data::Unit)=>return Err(Failure{{kind:\"shape\".into(),message:format!(\"`{{}}` has no `{key}`\",path({key:?}))}}),Some(v)=>("
                     );
                 }
                 decode_scalar(f.kind, key, &mut projection)?;
                 projection.push_str(")}},");
             }
-            projection.push_str("})");
+            projection.push('}');
         } else {
-            projection.push_str("let v=_value;Ok(");
-            decode_scalar(kind, "", &mut projection)?;
-            projection.push(')');
+            projection.push_str("let v=_value;");
+            decode_scalar(item, "", &mut projection)?;
+        }
+        projection.push_str("})");
+        if matches!(kind, Kind::List(_)) {
+            projection.push_str(";} Ok(std::borrow::Cow::Owned(decoded))");
         }
         projection.push_str("})()");
         Some((
@@ -279,12 +298,13 @@ fn decode_scalar(kind: Kind, path: &str, out: &mut String) -> Option<()> {
     let (pattern, wanted) = match kind {
         Kind::Bool => ("Data::Bool(b)=>b", "true or false"),
         Kind::Int => ("Data::Int(n)=>n", "a number"),
+        Kind::Float => ("Data::Float(n)=>n,Data::Int(n)=>n as f64", "a number"),
         Kind::Str => ("Data::Str(s)=>Str::Owned(s)", "text"),
         _ => return None,
     };
     let _ = write!(
         out,
-        "match v {{{pattern},other=>return Err(other.mismatch({path:?},{wanted:?}))}}"
+        "match v {{{pattern},other=>return Err(other.mismatch(&path({path:?}),{wanted:?}))}}"
     );
     Some(())
 }

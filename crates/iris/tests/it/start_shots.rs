@@ -1,6 +1,7 @@
-//! What a person meets first, drawn by `App::shot`: the form of a new project and
-//! the first steps. Where there is no GPU the shot cannot be taken and the test
-//! says so and passes. With `IRIS_SHOTS` set, the pictures are written there to be looked at.
+//! What a person meets first, drawn by `App::shot`: the form of a new project,
+//! the first steps, and the form to say what they think. Where there is no GPU
+//! the shot cannot be taken and the test says so and passes. With `IRIS_SHOTS`
+//! set, the pictures are written there to be looked at.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -78,4 +79,27 @@ fn the_first_step_is_beside_the_first_picture_of_a_new_project() {
         (1280, 720),
         &plan,
     );
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "minutes on a software GPU; Linux and macOS draw it")]
+fn the_form_to_say_what_one_thinks_shows_the_numbers_that_go_with_it() {
+    let _gpu = crate::common::shot_turn();
+    let base = scratch("say-what-you-think");
+    let data = base.join("data");
+    iris::layout::Shelf::at(&data).keep_steps(6).unwrap();
+    let (mods, key) = byard_core::KeyModifiers::parse_chord("mod+shift+p").unwrap();
+    let plan = Shot::after(3000)
+        .system_dark(true)
+        .wait(1500)
+        .key_with(&key, mods)
+        .wait(1000)
+        .type_text("say what")
+        .wait(1500)
+        .key("Enter")
+        .wait(1500)
+        .type_text("The canvas went white when I pressed Split.")
+        .wait(500)
+        .scale(1.0);
+    shoot("say-what-you-think", &data, made(&base), (1280, 720), &plan);
 }

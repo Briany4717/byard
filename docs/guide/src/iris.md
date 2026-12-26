@@ -74,8 +74,8 @@ beside the last project you opened, or in `Byard` in your own folder if it is th
 `byard new --starter` writes the same ones from a terminal.
 
 The first project you open shows the first steps: five tips, one at a time, each beside what it is
-about. One gives way to the next when you do what it says, or with **Next**, and **Skip** puts them
-away for good. **First steps**, in the menu under the project's name, shows them again.
+about, and a question. One gives way to the next when you do what it says, or with **Next**, and
+**Skip** puts them away for good. **First steps**, in the menu under the project's name, shows them again.
 
 ## The canvas
 
@@ -366,6 +366,17 @@ What `rust-analyzer` can be told goes in your settings, with the names Zed gives
   }
 }
 ```
+
+## Saying what you think
+
+**Say what you think**, in the menu under the project's name, makes a page with your words, the
+pictures you add and, if you leave them in, some numbers. The numbers are on the form as they are
+written: Iris's version, your system, the memory it has and what went wrong inside it. The page is
+one HTML file that you save where you want and give to whom you want.
+
+Iris sends nothing. It counts how many times you run, save or search only if you say yes, in the
+first steps, on that form or in **Settings** as **Count how I use Iris** (`telemetry.metrics`). The
+counts are in `usage.json`, in Iris's own folder, and turning them off takes the file away.
 
 ## With your editor
 

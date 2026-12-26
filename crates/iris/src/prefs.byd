@@ -91,6 +91,7 @@ type Prefs = {
     confirmQuit: Bool,
     closeDeleted: Bool,
     editorCommand: Str,
+    metrics: Bool,
     scanExclusions: List<Str>,
     readOnlyFiles: List<Str>,
     tabBar: Bool,
@@ -268,6 +269,7 @@ let usualPrefs: Prefs = {
     confirmQuit: false,
     closeDeleted: false,
     editorCommand: "",
+    metrics: false,
     scanExclusions: [
         "**/.git", "**/.svn", "**/.hg", "**/.jj", "**/.DS_Store", "**/Thumbs.db", "**/target",
         "**/node_modules", "**/.byard", "**/.idea",

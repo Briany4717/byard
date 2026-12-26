@@ -29,13 +29,16 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     match parse(std::env::args().skip(1)) {
-        Ok(start) => match iris::app(start).run() {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("iris: {e}");
-                std::process::ExitCode::FAILURE
+        Ok(start) => {
+            iris::usage::note_trouble(&byard::data_dir(iris::APP_ID));
+            match iris::app(start).run() {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("iris: {e}");
+                    std::process::ExitCode::FAILURE
+                }
             }
-        },
+        }
         Err(message) => {
             eprintln!("iris: {message}\n{USAGE}");
             std::process::ExitCode::from(2)

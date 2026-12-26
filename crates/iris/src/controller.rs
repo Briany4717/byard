@@ -11,6 +11,7 @@ use crate::debug::{DebugNow, Debugger};
 use crate::editor::{CommandEditor, Editor};
 use crate::editor_link::view::LinkView;
 use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
+use crate::feedback::{self, Told};
 use crate::files;
 use crate::layout::{Layout, Recent, Shelf};
 use crate::live::{Live, Sessions};
@@ -27,6 +28,7 @@ use crate::settings::{self, Choice, SettingRow, Settings, SettingsNow};
 use crate::source::{self, Source};
 use crate::themes::{Themes, Wardrobe, Worn};
 use crate::tree::{self, Listed, TreeRow};
+use crate::usage::Usage;
 use crate::watch::Changed;
 
 /// Declares [`Failure`]: each case with the function that makes it, all of them
@@ -183,6 +185,7 @@ pub struct Start {
 /// What the controller was made with.
 struct Parts {
     shelf: Shelf,
+    usage: Usage,
     settings: Arc<Settings>,
     wardrobe: Arc<Wardrobe>,
     plugins: Arc<Plugins>,
@@ -218,7 +221,7 @@ pub struct Iris {
 }
 
 /// How many first steps there are: past the last, none is shown.
-const STEPS: i64 = 5;
+const STEPS: i64 = 6;
 
 impl Iris {
     /// The controller for this user: its data in `data_dir`, the running
@@ -301,6 +304,7 @@ impl Iris {
                 wardrobe,
                 plugins,
                 panels: Arc::new(panels),
+                usage: Usage::at(&data_dir),
                 shelf: Shelf::at(data_dir),
                 apps,
                 sessions,
@@ -326,6 +330,13 @@ impl Iris {
         }
     }
 
+    /// Counts that `what` was done, when the person said it may be.
+    fn count(&self, what: &str) {
+        if self.parts.settings.prefs().metrics {
+            self.parts.usage.did(what);
+        }
+    }
+
     fn trusted(&self) -> Result<(), Failure> {
         if self.parts.buffers.servers().is_trusted() {
             return Ok(());
@@ -339,6 +350,9 @@ impl Iris {
     ) -> Result<SettingsNow, Failure> {
         let settings = &self.parts.settings;
         settings.set(chosen).map_err(Failure::io)?;
+        if !settings.prefs().metrics {
+            self.parts.usage.forget();
+        }
         Ok(SettingsNow::of(settings, &self.parts.wardrobe))
     }
 
@@ -400,6 +414,7 @@ impl Iris {
     // The controller macro converts only owned arguments.
     #[allow(clippy::needless_pass_by_value)]
     fn open_project(&self, path: String) -> Result<Project, Failure> {
+        let began = std::time::Instant::now();
         let given = PathBuf::from(&path);
         let path = given
             .canonicalize()
@@ -438,6 +453,9 @@ impl Iris {
             })
             .unwrap_or_default();
         let layout = self.parts.shelf.layout(&root);
+        if prefs.metrics {
+            self.parts.usage.opened(began.elapsed());
+        }
         Ok(Project {
             layout: layout.unwrap_or_else(|| Layout::first(&prefs)),
             unsaved: self.parts.buffers.restore(&root.to_string_lossy()),
@@ -460,6 +478,43 @@ impl Iris {
         let _ = self.parts.shelf.keep_steps(seen);
     }
 
+    /// Counts that `what` was done, when the person said it may be.
+    #[allow(clippy::needless_pass_by_value)]
+    fn did(&self, what: String) {
+        self.count(&what);
+    }
+
+    /// The numbers that may go with what a person thinks: this Iris, and what
+    /// was counted.
+    fn numbers(&self) -> String {
+        self.parts.usage.said(self.parts.settings.prefs().metrics)
+    }
+
+    /// Writes a page at `path` with what a person thinks: what it is `about`,
+    /// their `words`, the `numbers` they let in and their `pictures`. Gives where
+    /// it is.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    #[byard(complete)]
+    fn write_feedback(
+        &self,
+        path: String,
+        about: String,
+        words: String,
+        numbers: String,
+        pictures: Vec<String>,
+    ) -> Result<String, Failure> {
+        let told = Told {
+            about: &about,
+            words: &words,
+            numbers: &numbers,
+            pictures: &pictures,
+        };
+        let path = Path::new(&path);
+        feedback::write(path, told)
+            .map_err(|e| Failure::io(format!("the page was not written: {e}")))?;
+        Ok(tree::home_relative(path))
+    }
+
     /// Where a project called `title` would go in the folder `within`, and why it
     /// cannot. An empty `within` is where the last one is.
     #[allow(clippy::needless_pass_by_value)]
@@ -469,7 +524,7 @@ impl Iris {
 
     /// Makes the project called `title` in the folder `within`, beginning as
     /// `starter`, and gives its folder.
-    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn create_project(
         &self,
@@ -478,15 +533,17 @@ impl Iris {
         starter: String,
     ) -> Result<String, Failure> {
         let folder = projects::create(&title, &within, &starter).map_err(Failure::io)?;
+        self.count("create");
         Ok(folder.to_string_lossy().into_owned())
     }
 
     /// Makes the file `name` in the folder `within` of the project at `root`, and
     /// gives its id. A `.byd` file, which one with no ending is, begins with a
     /// view.
-    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn make_file(&self, root: String, within: String, name: String) -> Result<String, Failure> {
+        self.count("new file");
         files::make(Path::new(&root), &within, &name)
     }
 
@@ -954,6 +1011,7 @@ impl Iris {
     #[byard(complete)]
     fn save_document(&self, key: String) -> Result<bool, Failure> {
         let written = self.parts.buffers.save(&key)?;
+        self.count("save");
         self.saved(Path::new(&key));
         Ok(written)
     }
@@ -1422,6 +1480,7 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn run_app(&self, root: String, trace: bool) -> Result<Started, Failure> {
+        self.count("run");
         let root = PathBuf::from(&root);
         let trace_file = trace.then(|| self.parts.shelf.trace_file(&root));
         if let Some(parent) = trace_file.as_deref().and_then(Path::parent) {

@@ -18,6 +18,7 @@ enum Behavior {
     Normal,
     Silent,
     ExitOnStart,
+    ExitOnSecondStart,
     BadHelloJson,
     WrongDescriptor,
     IgnoreBye,
@@ -79,6 +80,7 @@ impl Config {
                         "normal" => Behavior::Normal,
                         "silent" => Behavior::Silent,
                         "exit-on-start" => Behavior::ExitOnStart,
+                        "exit-on-second-start" => Behavior::ExitOnSecondStart,
                         "bad-hello-json" => Behavior::BadHelloJson,
                         "wrong-descriptor" => Behavior::WrongDescriptor,
                         "ignore-bye" => Behavior::IgnoreBye,
@@ -753,7 +755,10 @@ fn send_hello(cfg: &mut Config, writer: &Writer) -> bool {
             return false;
         }
         Behavior::ExitOnStart => return false,
-        Behavior::Normal | Behavior::WrongDescriptor | Behavior::IgnoreBye => {}
+        Behavior::Normal
+        | Behavior::ExitOnSecondStart
+        | Behavior::WrongDescriptor
+        | Behavior::IgnoreBye => {}
     }
 
     let mut hello = Map::new();
@@ -931,6 +936,9 @@ fn main() {
 
     let log = Arc::new(EventLog::open(cfg.log_path.as_deref()));
     let boot = bump_boot_counter(cfg.boot_counter.as_deref());
+    if cfg.behavior == Behavior::ExitOnSecondStart && boot == 2 {
+        return;
+    }
 
     if cfg.behavior == Behavior::ExitOnStart {
         log.write("exit");

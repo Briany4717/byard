@@ -358,7 +358,34 @@ impl State {
     }
 
     fn set_status(&self, status: Status) {
-        self.status.store(status as u8, Ordering::Release);
+        // Shutdown is terminal even if a handshake completes concurrently.
+        let mut old = self.status.load(Ordering::Acquire);
+        while old != Status::Stopped as u8 {
+            match self.status.compare_exchange_weak(
+                old,
+                status as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(current) => old = current,
+            }
+        }
+    }
+
+    // A reopened state stream keeps its wire id. Check the session while
+    // holding the same lock that moves the subscription to the next child.
+    fn take_reply(&self, session: u64, id: u64) -> Option<InFlightEntry> {
+        let mut entries = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.current_session.load(Ordering::Acquire) != session
+            || entries.get(&id)?.session != session
+        {
+            return None;
+        }
+        entries.remove(&id)
     }
 
     fn active_interface(&self) -> Option<Arc<Interface>> {
@@ -546,6 +573,9 @@ impl State {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         for entry in map.values_mut() {
+            if entry.session == new_session {
+                continue;
+            }
             if let EntryKind::Stream {
                 is_state: true,
                 reopen_line: Some(line),
@@ -554,8 +584,9 @@ impl State {
             } = &mut entry.kind
             {
                 entry.session = new_session;
-                credit_pending.store(0, Ordering::Release);
-                credit_dirty.store(false, Ordering::Release);
+                // A guard for a previous session may still be held by the view.
+                *credit_pending = Arc::new(AtomicU32::new(0));
+                *credit_dirty = Arc::new(AtomicBool::new(false));
                 lines.push((new_session, Arc::clone(line)));
             }
         }
@@ -956,14 +987,21 @@ fn spawn_reader_thread(
 }
 
 fn handle_peer_message(state: &Arc<State>, session: u64, msg: protocol::PeerMessage) {
+    if session != state.current_session.load(Ordering::Acquire) {
+        return;
+    }
     let Some(io_tx) = state.io_tx.get() else {
         return;
     };
     match msg {
-        protocol::PeerMessage::Ok { id, value } => handle_peer_ok(state, io_tx, id, value),
-        protocol::PeerMessage::Item { id, value } => handle_peer_item(state, io_tx, id, value),
-        protocol::PeerMessage::Done { id } => handle_peer_done(state, io_tx, id),
-        protocol::PeerMessage::Err { id, error } => handle_peer_err(state, io_tx, id, error),
+        protocol::PeerMessage::Ok { id, value } => handle_peer_ok(state, io_tx, session, id, value),
+        protocol::PeerMessage::Item { id, value } => {
+            handle_peer_item(state, io_tx, session, id, value);
+        }
+        protocol::PeerMessage::Done { id } => handle_peer_done(state, io_tx, session, id),
+        protocol::PeerMessage::Err { id, error } => {
+            handle_peer_err(state, io_tx, session, id, error);
+        }
         protocol::PeerMessage::Unknown { of } => {
             eprintln!("[{}] peer reported unknown message `{of}`", state.spec.name);
         }
@@ -977,12 +1015,14 @@ fn handle_peer_message(state: &Arc<State>, session: u64, msg: protocol::PeerMess
     }
 }
 
-fn handle_peer_ok(state: &State, io_tx: &IoSender, id: u64, value: serde_json::Value) {
-    let entry = state
-        .in_flight
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&id);
+fn handle_peer_ok(
+    state: &State,
+    io_tx: &IoSender,
+    session: u64,
+    id: u64,
+    value: serde_json::Value,
+) {
+    let entry = state.take_reply(session, id);
     let Some(entry) = entry else {
         return;
     };
@@ -1031,13 +1071,19 @@ fn handle_peer_ok(state: &State, io_tx: &IoSender, id: u64, value: serde_json::V
     };
 }
 
-fn handle_peer_item(state: &Arc<State>, io_tx: &IoSender, id: u64, value: serde_json::Value) {
+fn handle_peer_item(
+    state: &Arc<State>,
+    io_tx: &IoSender,
+    session: u64,
+    id: u64,
+    value: serde_json::Value,
+) {
     let (continuation_id, method, credit_pending, credit_dirty) = {
         let map = state
             .in_flight
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(entry) = map.get(&id) else {
+        let Some(entry) = map.get(&id).filter(|entry| entry.session == session) else {
             return;
         };
         let EntryKind::Stream {
@@ -1073,6 +1119,9 @@ fn handle_peer_item(state: &Arc<State>, io_tx: &IoSender, id: u64, value: serde_
     };
     match decoded {
         Ok(item) => {
+            if session != state.current_session.load(Ordering::Acquire) {
+                return;
+            }
             let guard = CreditGuard {
                 pending: credit_pending,
                 dirty: credit_dirty,
@@ -1085,11 +1134,7 @@ fn handle_peer_item(state: &Arc<State>, io_tx: &IoSender, id: u64, value: serde_
             )));
         }
         Err(error) => {
-            let removed = state
-                .in_flight
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
+            let removed = state.take_reply(session, id);
             if removed.is_some() {
                 state.release_slot();
                 let _ = io_tx.send(Box::new(StreamError {
@@ -1101,12 +1146,8 @@ fn handle_peer_item(state: &Arc<State>, io_tx: &IoSender, id: u64, value: serde_
     }
 }
 
-fn handle_peer_done(state: &State, io_tx: &IoSender, id: u64) {
-    let entry = state
-        .in_flight
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&id);
+fn handle_peer_done(state: &State, io_tx: &IoSender, session: u64, id: u64) {
+    let entry = state.take_reply(session, id);
     let Some(entry) = entry else {
         return;
     };
@@ -1118,12 +1159,8 @@ fn handle_peer_done(state: &State, io_tx: &IoSender, id: u64) {
     }
 }
 
-fn handle_peer_err(state: &State, io_tx: &IoSender, id: u64, error: HostValue) {
-    let entry = state
-        .in_flight
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&id);
+fn handle_peer_err(state: &State, io_tx: &IoSender, session: u64, id: u64, error: HostValue) {
+    let entry = state.take_reply(session, id);
     let Some(entry) = entry else {
         return;
     };
@@ -1170,16 +1207,29 @@ fn install_child_pipes(
     drain_lazy: bool,
 ) -> u64 {
     let session = state.next_session_id.fetch_add(1, Ordering::Relaxed) + 1;
-    *state
-        .active_child
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some((session, child));
+    {
+        let mut active = state
+            .active_child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.shutting_down.load(Ordering::Acquire) {
+            drop(active);
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+            return 0;
+        }
+        *active = Some((session, child));
+    }
     {
         let mut map = state
             .in_flight
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut writer = state.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.shutting_down.load(Ordering::Acquire) {
+            return 0;
+        }
         state.current_session.store(session, Ordering::Release);
         state.set_status(Status::Running);
         if let Some(pipe) = stdin {
@@ -1288,6 +1338,8 @@ fn start_supervisor(
                     if session != current_session || state.shutting_down.load(Ordering::Acquire) {
                         continue;
                     }
+                    // Both pipes can report the same death. Count it once.
+                    current_session = 0;
                     state.detach_active_child();
                     state.fail_non_state_in_flight(Some(session), "disconnected", &reason);
                     restart_at = schedule_death(&state, &reason);
@@ -1303,7 +1355,7 @@ fn start_supervisor(
                         .unwrap_or_else(PoisonError::into_inner)
                         .clear();
                     let prev = current_session;
-                    current_session = prev.wrapping_add(1);
+                    current_session = 0;
                     state.detach_active_child();
                     state.fail_non_state_in_flight(
                         Some(prev),
@@ -1313,7 +1365,10 @@ fn start_supervisor(
                     state.set_status(Status::Restarting);
                     match spawn_and_reopen(&state, false).await {
                         SpawnOutcome::Running(session) => current_session = session,
-                        SpawnOutcome::Retry | SpawnOutcome::Stop => {}
+                        SpawnOutcome::Retry => {
+                            restart_at = schedule_death(&state, "manual restart failed");
+                        }
+                        SpawnOutcome::Stop => {}
                     }
                 }
                 SupervisorEvent::ExitReads => handle_exit_reads(&state),
@@ -1374,6 +1429,9 @@ async fn spawn_and_reopen(state: &Arc<State>, drain_lazy: bool) -> SpawnOutcome 
     match spawn_child_blocking(Arc::clone(state)).await {
         Ok(live) => {
             let session = install_live_child(state, live, drain_lazy);
+            if session == 0 {
+                return SpawnOutcome::Stop;
+            }
             let reopens = state.prepare_state_reopens(session);
             if !reopens.is_empty() {
                 let mut writer = state.writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1449,7 +1507,9 @@ async fn spawn_child_blocking(state: Arc<State>) -> Result<LiveChild, HandshakeE
             shutdown_grace: state.spec.shutdown_grace,
             parse_descriptor: &state.spec.parse_descriptor,
         });
-        let _ = tx.send(result);
+        if let Err(Ok(live)) = tx.send(result) {
+            live.shutdown(state.spec.shutdown_grace);
+        }
     });
     if let Err(e) = spawned {
         return Err(HandshakeError::Spawn(format!(
@@ -1908,6 +1968,50 @@ mod tests {
         assert_eq!(strict::MAX_DEPTH, 32);
         assert_eq!(strict::MAX_MESSAGE_BYTES, 16 * 1024 * 1024);
         assert_eq!(strict::MAX_IN_FLIGHT, 1024);
+    }
+
+    #[test]
+    fn a_reopened_stream_rejects_old_replies_and_credit() {
+        let pc = ProcessController::start(ProcessSpec::new(
+            "test".to_owned(),
+            vec!["unused".to_owned()],
+            PathBuf::from("."),
+            StartMode::Lazy,
+            "0.2.0".to_owned(),
+            None,
+            Arc::new(|_| Err("unused".to_owned())),
+        ))
+        .unwrap();
+        let state = &pc.state;
+        let pending = Arc::new(AtomicU32::new(0));
+        let dirty = Arc::new(AtomicBool::new(false));
+        let old = CreditGuard {
+            pending: Arc::clone(&pending),
+            dirty: Arc::clone(&dirty),
+            state: Arc::clone(state),
+        };
+        state.in_flight.lock().unwrap().insert(
+            42,
+            InFlightEntry {
+                session: 7,
+                continuation_id: 1,
+                method: Arc::from("watch"),
+                kind: EntryKind::Stream {
+                    is_state: true,
+                    reopen_line: Some(Arc::from(&b"start"[..])),
+                    credit_pending: pending,
+                    credit_dirty: dirty,
+                },
+            },
+        );
+        state.current_session.store(8, Ordering::Release);
+        assert!(state.take_reply(7, 42).is_none());
+        assert_eq!(state.prepare_state_reopens(8).len(), 1);
+        assert_eq!(state.prepare_state_reopens(8), []);
+        drop(old);
+        assert_eq!(collect_pending_credits(state, 8), []);
+        assert!(state.take_reply(7, 42).is_none());
+        assert!(state.take_reply(8, 42).is_some());
     }
 
     #[test]

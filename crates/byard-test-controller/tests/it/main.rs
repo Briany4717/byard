@@ -1033,11 +1033,30 @@ fn lazy_start_and_mismatch() {
 
 #[test]
 fn manual_restart_reopens_state_stream() {
-    let tmp = TempDir::new("manual-restart");
+    check_manual_restart(false);
+}
+
+#[test]
+fn manual_restart_retries_a_failed_handshake() {
+    check_manual_restart(true);
+}
+
+fn check_manual_restart(fail_second: bool) {
+    let tmp = TempDir::new(if fail_second {
+        "manual-retry"
+    } else {
+        "manual-restart"
+    });
     let counter = tmp.file("boot.count");
+    let mut args = vec!["--boot-counter".to_owned(), path_arg(&counter)];
+    if fail_second {
+        args.push("--behavior".to_owned());
+        args.push("exit-on-second-start".to_owned());
+    }
+    let expected = if fail_second { "boot-3" } else { "boot-2" };
     let spec = make_spec(
         "TestCtrl".to_owned(),
-        vec!["--boot-counter".to_owned(), path_arg(&counter)],
+        args,
         &tmp.path,
         StartMode::First,
         None,
@@ -1053,7 +1072,7 @@ fn manual_restart_reopens_state_stream() {
 
     let boot2 = recv_stream_item(&relay, Duration::from_secs(5));
     assert_eq!(boot2.continuation_id, 1);
-    assert_eq!(boot2.item, HostValue::Str("boot-2".to_owned()));
+    assert_eq!(boot2.item, HostValue::Str(expected.to_owned()));
     drop(boot2);
     ctrl.shutdown();
 }

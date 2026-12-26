@@ -42,7 +42,7 @@ pub enum ReadLine {
 }
 
 /// Reads one `\n`-terminated line into `buf`, rejecting lines longer than
-/// `limit` bytes before allocating past `limit`.
+/// `limit` bytes excluding the optional `\r` and final newline.
 ///
 /// Strips a single trailing `\r` when present (`\r\n`). Leaves `buf` cleared on
 /// [`ReadLine::Eof`].
@@ -62,7 +62,13 @@ pub fn read_line_limited<R: BufRead>(
             };
         }
         if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
-            if buf.len().saturating_add(pos) > limit {
+            let payload = buf.len().saturating_add(pos);
+            let crlf = if pos == 0 {
+                buf.last()
+            } else {
+                chunk.get(pos - 1)
+            } == Some(&b'\r');
+            if payload.saturating_sub(usize::from(crlf)) > limit {
                 reader.consume(pos + 1);
                 buf.clear();
                 return Ok(ReadLine::TooLong);
@@ -75,7 +81,8 @@ pub fn read_line_limited<R: BufRead>(
             return Ok(ReadLine::Line);
         }
         let len = chunk.len();
-        if buf.len().saturating_add(len) > limit {
+        let payload = buf.len().saturating_add(len);
+        if payload.saturating_sub(usize::from(chunk.last() == Some(&b'\r'))) > limit {
             reader.consume(len);
             buf.clear();
             return Ok(ReadLine::TooLong);
@@ -390,6 +397,14 @@ mod tests {
         );
         assert_eq!(buf, [] as [u8; 0]);
 
+        for capacity in [1, 3, 4, 5] {
+            let mut reader = std::io::BufReader::with_capacity(capacity, &b"abc\r\n"[..]);
+            assert_eq!(
+                read_line_limited(&mut reader, &mut buf, 3).unwrap(),
+                ReadLine::Line
+            );
+            assert_eq!(buf, b"abc");
+        }
         let mut too_long = Cursor::new(b"0123456789\nok\n".as_slice());
         assert_eq!(
             read_line_limited(&mut too_long, &mut buf, 5).ok(),

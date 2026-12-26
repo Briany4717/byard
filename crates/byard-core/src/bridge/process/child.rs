@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -91,13 +91,25 @@ fn spawn_stderr_drain(controller_name: &str, stderr: ChildStderr, tail: StderrTa
     let _ = thread::Builder::new()
         .name(format!("byard-proc-err-{controller_name}"))
         .spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                let Ok(line) = line else {
-                    break;
-                };
-                eprintln!("{prefix} {line}");
-                tail.push(line);
+            let mut reader = BufReader::new(stderr);
+            // Drain even binary output and lines with no terminator. A single
+            // write to stderr must not make the reader allocate without bound.
+            let mut bytes = Vec::new();
+            loop {
+                bytes.clear();
+                match reader
+                    .by_ref()
+                    .take(STDERR_TAIL_BYTES as u64)
+                    .read_until(b'\n', &mut bytes)
+                {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        let line = text.trim_end_matches(['\r', '\n']);
+                        eprintln!("{prefix} {line}");
+                        tail.push(line.to_owned());
+                    }
+                }
             }
         });
 }

@@ -310,6 +310,7 @@ const HELPER_SORT_BY: u16 = 1 << 7;
 const HELPER_REPLACE: u16 = 1 << 8;
 const HELPER_SPLIT: u16 = 1 << 9;
 const HELPER_URL: u16 = 1 << 10;
+const HELPER_DATES: u16 = 1 << 11;
 
 /// Every occurrence, left to right. Nothing is found where nothing is looked for.
 const REPLACE: &str = r"
@@ -1412,9 +1413,9 @@ impl<'a> Expressions<'a> {
                     }
                     (UnOp::Neg, Kind::Float) => {
                         let negated = if value.optional {
-                            self.value_opt(Kind::Float, format!("({code}).map(|_v| -_v)"))
+                            self.value_opt(Kind::Float, format!("({code}).map(|_v| -_v + 0.0)"))
                         } else {
-                            self.value(Kind::Float, format!("(-({code}))"))
+                            self.value(Kind::Float, format!("(-({code}) + 0.0)"))
                         };
                         Ok(negated.with_decimal(value.decimal))
                     }
@@ -1866,9 +1867,9 @@ impl<'a> Expressions<'a> {
             let decimal = left.decimal || right.decimal;
             left = self.widen(left, Some(Kind::Float));
             right = self.widen(right, Some(Kind::Float));
-            // Two whole numbers kept as decimals divide as whole numbers, and
-            // have no `-0`. A sum comes out the same either way.
-            if !decimal && matches!(op, BinOp::Mul | BinOp::Div | BinOp::Rem) {
+            // Two whole numbers kept as decimals divide as whole numbers. The
+            // rest comes out the same either way, as nothing gives a `-0`.
+            if !decimal && op == BinOp::Div {
                 return Err((
                     span,
                     "whether this is whole number or decimal arithmetic is only known at run time: give one side a type with `let x: Float = …`, or write it as a decimal",
@@ -1886,10 +1887,12 @@ impl<'a> Expressions<'a> {
                     BinOp::Rem => "%",
                     _ => unreachable!(),
                 };
-                let body = if matches!(op, BinOp::Div | BinOp::Rem) {
-                    format!("if _b == 0.0 {{ 0.0 }} else {{ _a {sym} _b }}")
-                } else {
-                    format!("(_a {sym} _b)")
+                let body = match op {
+                    BinOp::Div | BinOp::Rem => {
+                        format!("if _b == 0.0 {{ 0.0 }} else {{ _a {sym} _b + 0.0 }}")
+                    }
+                    BinOp::Mul => String::from("(_a * _b + 0.0)"),
+                    _ => format!("(_a {sym} _b)"),
                 };
                 if left.optional || right.optional {
                     let (a_pre, a_post) = if left.optional {
@@ -2427,6 +2430,7 @@ impl<'a> Expressions<'a> {
                 | "replace"
                 | "split"
                 | "urlEncoded"
+                | "formatDate"
         ) {
             return Ok(None);
         }
@@ -2459,6 +2463,41 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    /// A method of a text that may be nothing: it is nothing then, or what asks
+    /// about the text says no, and a list of its pieces has none.
+    fn compile_text_method(
+        &mut self,
+        base: Value,
+        method: &str,
+        args: &[crate::parser::ast::Arg],
+        span: Span,
+        scope: &Scope<'_>,
+    ) -> Result<Option<Value>, Failure> {
+        let text = self.place(Kind::Str, String::from("_s"));
+        let Some(made) = self.compile_scalar_method(text, method, args, span, scope)? else {
+            return Ok(None);
+        };
+        let (from, body) = (self.code(base), self.code(made));
+        Ok(Some(match (made.kind, made.optional) {
+            (Kind::Str, false) => {
+                let code = format!("({from}).as_ref().map(|_s| {body})");
+                self.value_opt(Kind::Str, code)
+            }
+            (Kind::Str, true) => {
+                let code = format!("({from}).as_ref().and_then(|_s| {body})");
+                self.value_opt(Kind::Str, code)
+            }
+            (Kind::Bool, _) => {
+                let code = format!("({from}).as_ref().is_some_and(|_s| {body})");
+                self.value(Kind::Bool, code)
+            }
+            (kind, _) => {
+                let code = format!("({from}).as_ref().map_or_else(Default::default, |_s| {body})");
+                self.value(kind, code)
+            }
+        }))
+    }
+
     fn compile_method_value(
         &mut self,
         base_val: Value,
@@ -2467,6 +2506,21 @@ impl<'a> Expressions<'a> {
         span: Span,
         scope: &Scope<'_>,
     ) -> Result<Option<Value>, Failure> {
+        let of_text = matches!(
+            method,
+            "trim"
+                | "toUpper"
+                | "toLower"
+                | "startsWith"
+                | "endsWith"
+                | "replace"
+                | "split"
+                | "urlEncoded"
+                | "formatDate"
+        );
+        if of_text && base_val.optional && base_val.kind == Kind::Str {
+            return self.compile_text_method(base_val, method, args, span, scope);
+        }
         let is_scalar_method = matches!(
             method,
             "trim"
@@ -2487,6 +2541,7 @@ impl<'a> Expressions<'a> {
                 | "replace"
                 | "split"
                 | "urlEncoded"
+                | "formatDate"
         );
         if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
             return Err((span, "unsupported method argument"));
@@ -2937,6 +2992,16 @@ impl<'a> Expressions<'a> {
                 let text = format!("byld_url(&({code}))");
                 self.value(Kind::Str, text)
             }
+            (Kind::Str, "formatDate") if !base.optional => {
+                let [arg] = args else { return Err(err) };
+                let pattern = self.text_argument(arg, scope)?;
+                self.helpers |= HELPER_DATES;
+                let text = format!(
+                    "byld_dates::format_date(({}).as_ref(), ({pattern}).as_ref()).map(Str::Owned)",
+                    self.codes[base.code]
+                );
+                self.value_opt(Kind::Str, text)
+            }
             (Kind::Str, "contains") => {
                 let [arg] = args else { return Err(err) };
                 let needle = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Str)))?;
@@ -3097,6 +3162,17 @@ impl<'a> Expressions<'a> {
             if self.helpers & helper != 0 {
                 out.push_str(code);
             }
+        }
+        if self.helpers & HELPER_DATES != 0 {
+            // The interpreter's own, which is all standard library.
+            let code = include_str!("../interp/dates.rs");
+            let code = code
+                .split_once("#[cfg(test)]")
+                .map_or(code, |(code, _)| code);
+            let _ = writeln!(
+                out,
+                "#[allow(dead_code, clippy::pedantic)]\nmod byld_dates {{\n{code}}}"
+            );
         }
     }
 

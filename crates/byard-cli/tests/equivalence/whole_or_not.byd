@@ -1,0 +1,23 @@
+//# tap: On
+//# tap: On
+//# tap: On
+
+// Whole numbers kept where a decimal is declared, and what is made of them.
+type Part = { id: Int, price: Float, left: Int }
+
+View Main() {
+    var id = 1
+    let parts: List<Part> = [
+        { id: 1, price: 2.5, left: 4 },
+        { id: 2, price: 0, left: -3 },
+        { id: 3, price: 0.0, left: -3 },
+    ]
+    let one = parts.find(p => p.id == id)
+
+    Column #[gap: 4] {
+        Text("{one.left * one.price} {one.price * one.left} {-one.price}")
+        Text("{one.price % 2} {one.left % 3} {one.price - one.left}")
+        Text("{-1.0 * (one.left ?? 0) * 0.0} {-(one.price ?? 0.0)}")
+        Button("On") => id += 1
+    }
+}

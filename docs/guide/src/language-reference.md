@@ -336,6 +336,7 @@ it meant.
   is `-3`.
 - **`%` is the remainder**, with the sign of the left side: `7 % 3` is `1`, `-7 % 3` is
   `-1`, `7 % -3` is `1`. On `Float`s too: `7.5 % 2` is `1.5`.
+- **No arithmetic gives a negative zero**: `-x` of a `0.0`, or `0.0 * -3`, is `0`.
 - **Division and remainder by zero are `0`**, of an `Int` and of a `Float`, and the program
   goes on. A zero written as the divisor, `n / 0`, is the warning `DivisionByZero`.
 - **An `Int` that overflows wraps around** in edition 2026: one more than the largest `Int`

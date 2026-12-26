@@ -417,26 +417,29 @@ pub(super) fn index_value(base: &Value, index: &Value, graphemes: bool) -> Value
 /// The Float leg of [`eval_binary`]. `x / 0.0` yields `0.0`, not an
 /// IEEE infinity/NaN, a NaN sweep or width would poison layout and paint.
 fn eval_binary_f(op: BinOp, a: f64, b: f64) -> Value {
-    Value::Float(match op {
-        BinOp::Add => a + b,
-        BinOp::Sub => a - b,
-        BinOp::Mul => a * b,
-        BinOp::Div => {
-            if b == 0.0 {
-                0.0
-            } else {
-                a / b
+    // Added to `0.0`, a `-0.0` is the zero a person means.
+    Value::Float(
+        0.0 + match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Div => {
+                if b == 0.0 {
+                    0.0
+                } else {
+                    a / b
+                }
             }
-        }
-        BinOp::Rem => {
-            if b == 0.0 {
-                0.0
-            } else {
-                a % b
+            BinOp::Rem => {
+                if b == 0.0 {
+                    0.0
+                } else {
+                    a % b
+                }
             }
-        }
-        _ => 0.0,
-    })
+            _ => 0.0,
+        },
+    )
 }
 
 /// `value` as a decimal, where it is a whole number.
@@ -904,7 +907,7 @@ impl Interpreter {
                     (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
                     (UnOp::Neg, Value::Int(n)) if saturate => Value::Int(n.saturating_neg()),
                     (UnOp::Neg, Value::Int(n)) => Value::Int(n.wrapping_neg()),
-                    (UnOp::Neg, Value::Float(f)) => Value::Float(-f),
+                    (UnOp::Neg, Value::Float(f)) => Value::Float(0.0 - f),
                     _ => Value::Unit,
                 })
             }

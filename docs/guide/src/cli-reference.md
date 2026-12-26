@@ -440,7 +440,7 @@ Native schema 15 accepts the following constructs.
   scalar float comparison is `NaN`, every comparison including `!=` yields
   `false`. Numeric and text conversion methods (`abs`, `round`, `floor`,
   `ceil`, `sin`, `cos`, `sqrt`, `atan2`, two-argument `min`/`max`,
-  `Int.toFloat`, `Str.toInt`, `Str.toFloat`) match the interpreter, returning
+  `Int.toFloat`, `Str.toInt`, `Str.toFloat`) and `Str.formatDate` match the interpreter, returning
   optional values where the interpreter may return nothing (`round`, `floor`,
   `ceil` on `NaN` or out-of-range floats, `Str.toInt`, `Str.toFloat`).
   Interpolated strings and `+` with a string operand build new text, formatting
@@ -733,8 +733,7 @@ This backend still lacks overlays, images, recursive and uninstantiated generic 
 anonymous shapes (`enumerate`, `zip`),
 deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record
-elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
-whole number where the checker does not know the type of the value read
+elements. An `Int` kept in a list of `Float`s is divided as a whole number where the checker does not know the type of the value read
 (`xs.max() / 2`), which only the running program can tell, so such an operation
 stops the build unless one side is surely a decimal: write `xs.max() / 2.0`, or
 name the value with its type, `let top: Float = xs.max() ?? 0`. In a list

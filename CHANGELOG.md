@@ -92,6 +92,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Motion, transforms, gradients and shadows in native Byld.** A view compiled with `byard build --aot` moves a value `with` a curve, turns, grows and moves its elements, and paints gradients, shadows, overlays and outlines, with the engine's own code and as the interpreter does. An animation that repeats, waits or has keyframes still stops the build.
 - **Screens that move in native Byld.** A `NavStack` slides and a `NavHost` fades in a view compiled with `byard build --aot`, by every `transition` and with the finger: `swipe_back` from the edge and `gestures` with two fingers, by the clock and the geometry `byard dev` uses.
+- **`formatDate` in native Byld**, and every method of a text that may be nothing.
 - **A `var` that is given nothing, in native Byld.** `picked = names[i]` compiles, and holds nothing when `i` is past the end, as it does in `byard dev`.
 - **`ScrollView` in native Byld.** A view compiled with `byard build --aot` scrolls what does not fit, sideways and down: with the wheel, a drag, Tab or a screen reader, one inside another, where an `offset` says or where the person left it. With `windowed` and `row_height` it visits only the rows in view, however long the list.
 - **Records without a `type`, and ranges, in native Byld.** `{ name: "Ada", score: 3 }` needs no declaration in a view compiled with `byard build --aot`, and `a..b` is a list wherever one is read. A colour or a size read from a list past its end is as if it was not written.
@@ -251,6 +252,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Arithmetic no longer writes `-0`.** `{-x}` of a zero, and a zero multiplied by a negative number, read as `0`.
 - **Letting go of a swipe back does not undo another navigation.** One that a program began while a finger had the screen was put back when the finger was lifted.
 - **A `ScrollView` inside another is pressed only where both show.** What it had below the edge of the one around it was not drawn, and a press there was still on it.
 - **An `align` before the `axis` of a `ScrollView` is kept.** `align: center, axis: horizontal` was laid out from the start, and written the other way round it was centred.

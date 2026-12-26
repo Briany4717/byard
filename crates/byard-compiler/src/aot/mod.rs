@@ -1972,7 +1972,7 @@ impl<'a> Lower<'a> {
             Member::Element(el)
                 if matches!(
                     el.name.as_str(),
-                    "TextField" | "Toggle" | "Checkbox" | "Slider"
+                    "TextField" | "Toggle" | "Checkbox" | "RadioButton" | "Slider"
                 ) =>
             {
                 self.control(el, env)?;
@@ -3454,7 +3454,13 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
                 || area::is_own(&el.attrs, own_styles)
                 || matches!(
                     el.name.as_str(),
-                    "TextField" | "Toggle" | "Checkbox" | "Slider" | "NavStack" | "NavHost"
+                    "TextField"
+                        | "Toggle"
+                        | "Checkbox"
+                        | "RadioButton"
+                        | "Slider"
+                        | "NavStack"
+                        | "NavHost"
                 )
         }
         _ => false,

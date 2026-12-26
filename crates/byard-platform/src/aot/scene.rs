@@ -40,6 +40,13 @@ pub(super) enum Kind {
         checked: bool,
         enabled: bool,
     },
+    Radio {
+        control: usize,
+        /// What tells its group from the others of a visit.
+        group: usize,
+        picked: bool,
+        enabled: bool,
+    },
     Checkbox {
         control: usize,
         checked: Option<bool>,
@@ -372,6 +379,25 @@ impl Column<'_> {
         self.control(style, kind);
     }
 
+    /// Add a radio button. The ones with the same `group` are one group, of which
+    /// an arrow picks another.
+    pub fn radio(
+        &mut self,
+        picked: bool,
+        group: usize,
+        enabled: bool,
+        control: usize,
+        style: &Style,
+    ) {
+        let kind = Kind::Radio {
+            control,
+            group,
+            picked,
+            enabled,
+        };
+        self.control(style, kind);
+    }
+
     /// Draw a checkbox without binding, focus or input actions.
     pub fn checkbox_sample(
         &mut self,
@@ -629,6 +655,7 @@ fn leaf(
         Kind::Spacer => atlas.add_flex_leaf(style.grow, style.basis.unwrap_or(0.0)),
         Kind::Toggle { .. } => atlas.add_leaf(sized(50.0, 30.0)),
         Kind::Checkbox { .. } => atlas.add_leaf(sized(18.0, 18.0)),
+        Kind::Radio { .. } => atlas.add_leaf(sized(20.0, 20.0)),
         Kind::Slider { .. } if spans && style.grow <= 0.0 => {
             atlas.add_stretched_leaf(sized(200.0, 24.0))
         }

@@ -557,9 +557,9 @@ Native schema 15 accepts the following constructs.
   action, a function given by name (`xs.map(double)`) and `groupBy`, which gives
   a map, stop the build, as does a lambda that is neither for a list method nor a
   callback.
-- Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
-  emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
-  `Node::Slider` and driven through `View::input(Input::...)`. By default a control
+- Editable single-line controls `TextField`, `Toggle`, `Checkbox`, `RadioButton`
+  and `Slider`, emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox`,
+  `Node::Radio` and `Node::Slider` and driven through `View::input(Input::...)`. By default a control
   requires a `bind` (or `value`) pointing to writable view state, component
   state inside a keyed `for` loop or `when` branch, a record field of writable
   state, or a component's `bind` parameter; any other target fails strictly with
@@ -572,6 +572,9 @@ Native schema 15 accepts the following constructs.
   bind, `disabled`, `width`, `height` and `bg`. `Checkbox` adds `indeterminate`
   and `color`. Without `bind` or `value`, a checkbox displays its state without
   accepting focus or input. Omit `change` on these display-only checkboxes.
+  A `RadioButton` takes a `Str` for its `value` and a `Str` bind. The ones that
+  bind one place have the same `group`, which a host reads to move among them
+  with the arrows, and `Input::Toggle` picks one.
   `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
   `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
   to `step` (or 3 decimal places without one), matching the interpreter.
@@ -579,11 +582,11 @@ Native schema 15 accepts the following constructs.
   this lets `value:` read an expression without writing it. A controlled
   slider in a dynamic scope is rejected at build time.
 
-  `CodeEditor`, `RadioButton` and any unsupported control attribute stop the
+  `CodeEditor` and any unsupported control attribute stop the
   build with an `error[aot]` diagnostic. The native window host reuses
   `byard_core::edit` for text field focus, typing, caret, selection, clipboard,
   IME composition and commit, Backspace/Delete/arrows/Home/End, Space/click for
-  toggles and checkboxes, drag/arrow keys for sliders, and exposes matching
+  toggles, checkboxes and radio buttons, drag/arrow keys for sliders, and exposes matching
   accessibility roles, values and actions while staying idle when nothing
   changes.
 - A grid accepts column and row templates, including fractions, pixels, auto

@@ -25,6 +25,7 @@
 //! ```
 
 mod declared;
+pub mod radios;
 pub mod walk;
 
 use std::cell::Cell;

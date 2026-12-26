@@ -622,6 +622,11 @@ impl View for Remote {
                         None => column.checkbox_sample(mixed, enabled, control, &style),
                     }
                 }
+                "radio" => {
+                    let (picked, group) = (words.read(), words.read());
+                    let (enabled, control) = (words.read(), words.read());
+                    column.radio(picked, group, enabled, control, &words.style());
+                }
                 "slider" => {
                     let (value, min, max) = (words.read(), words.read(), words.read());
                     let step = words.maybe();

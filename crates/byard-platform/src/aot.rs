@@ -55,9 +55,9 @@ pub enum Input<'a> {
         /// Identifier emitted on the text field node.
         control: usize,
     },
-    /// Flip a toggle or checkbox.
+    /// Flip a toggle or checkbox, or pick a radio button.
     Toggle {
-        /// Identifier emitted on the toggle or checkbox node.
+        /// Identifier emitted on the node of the control.
         control: usize,
     },
     /// Set a slider's value (clamped to its range and rounded to its step).
@@ -218,6 +218,8 @@ pub struct Runtime<V> {
     sizes: Sizes,
     /// What a reader is told as the view is painted.
     walk: Walk,
+    /// The radio buttons it is told of, to be put in their groups.
+    radios: Vec<(usize, usize)>,
     edit: EditStore,
     clipboard: Box<dyn Clipboard>,
     composition: Option<Composition>,
@@ -270,6 +272,7 @@ impl<V: View> Runtime<V> {
             items: Vec::new(),
             sizes: Sizes::default(),
             walk: Walk::default(),
+            radios: Vec::new(),
             edit: EditStore::default(),
             clipboard: Box::new(MemoryClipboard::new()),
             composition: None,
@@ -408,6 +411,7 @@ impl<V: View> Runtime<V> {
             focus: self.focus,
             caret: self.window.focused,
             walk: &mut self.walk,
+            radios: &mut self.radios,
             labels: 0,
             seq: self.seq,
         }
@@ -847,7 +851,12 @@ impl<V: View> Runtime<V> {
                         };
                         self.send_input(Input::Slide { control, value });
                     }
-                    Use::Slider { .. } | Use::Toggle | Use::Actions => {}
+                    Use::Radio { group, .. }
+                        if !event.mods.ctrl && !event.mods.alt && !event.mods.meta =>
+                    {
+                        self.radio_key(group, key);
+                    }
+                    Use::Slider { .. } | Use::Toggle | Use::Radio { .. } | Use::Actions => {}
                 }
             }
             _ => {}

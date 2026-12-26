@@ -1,0 +1,51 @@
+// Radio buttons: one of a group is picked, with the pointer and with the keys.
+
+//# toggle: 1
+//# toggle: 1
+//# key: Tab
+//# key: ArrowDown
+//# key: ArrowDown
+//# key: ArrowUp
+//# key: Space
+//# key: Tab
+//# key: Space
+//# toggle: 3
+//# key: ArrowRight
+//# key: ArrowLeft
+//# tap: Free
+//# toggle: 5
+//# key: ArrowRight
+
+type Order = { size: Str, gift: Bool }
+
+View Main() {
+    var plan = "pro"
+    var order: Order = { size: "m", gift: false }
+    var told = ""
+    var times = 0
+
+    Column #[p: 20, gap: 10] {
+        for option in ["free", "pro", "team"] key option {
+            Row #[gap: 12, align: center] {
+                RadioButton #[
+                    value: option,
+                    bind: plan,
+                    width: 22,
+                    height: 22,
+                    change(v) => {
+                        told = v
+                        times += 1
+                    },
+                ]
+                Text(option)
+            }
+        }
+        Row #[gap: 8] {
+            RadioButton #[value: "s", bind: order.size, a11y_label: "Small"]
+            RadioButton #[value: "m", bind: order.size, a11y_label: "Medium", disabled: plan == "free"]
+            RadioButton #[value: "l", bind: order.size, a11y_label: "Large", bg: 0x3FB950]
+        }
+        Text("{plan} {order.size}, told {told} {times}")
+        Button("Free") => plan = "free"
+    }
+}

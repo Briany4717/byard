@@ -61,7 +61,7 @@ pub(super) struct AccessScratch {
 
 /// The bit that tells a view-described node's id from an element's: elements
 /// are indices of the lowered tree, far below it. A radio group's synthetic id
-/// takes the bit above it (`radio_tree::GROUP_ID`), so the two cannot meet.
+/// takes the bit above it (`radios::GROUP_ID`), so the two cannot meet.
 pub(super) const FOREIGN_NODE: u32 = 1 << 30;
 
 impl AccessScratch {
@@ -242,7 +242,7 @@ impl Interpreter {
         }
         let focused = self.router.focused().map(AccessId);
         if let Some(tree) = frame.access_mut() {
-            super::radio_tree::group(tree, &self.access.radios);
+            byard_core::access::radios::group(tree, &self.access.radios);
             tree.focus = focused.filter(|id| tree.node(*id).is_some());
         }
     }

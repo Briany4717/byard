@@ -12,6 +12,8 @@ use crate::interp::env::{SignalId, Value};
 use crate::interp::reactive::ReactiveCtx;
 use crate::parser::ast::{Attr, AttrKind, Expr};
 use byard_core::controls;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Decimal places a `Slider` without an explicit `step` quantises its value to.
 ///
@@ -23,7 +25,22 @@ const SLIDER_DEFAULT_DECIMALS: i32 = 3;
 /// The key names a focused checkbox flips on, every spelling of Space.
 const SPACE_KEYS: &[&str] = &[" ", "Space", "Spacebar"];
 
-/// The key names a focused radio button or slider steps on.
+/// The key names a focused radio button picks one with.
+const RADIO_KEYS: &[&str] = &[
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "ArrowDown",
+    " ",
+    "Space",
+    "Spacebar",
+];
+
+/// The buttons that share a var, in the order they are drawn: the value of each
+/// and what picks it.
+pub(super) type RadioGroup = Rc<RefCell<Vec<(String, Rc<RefCell<super::events::Action>>)>>>;
+
+/// The key names a focused slider steps on.
 const ARROW_KEYS: &[&str] = &["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
 
 /// Whether the element wrote a `key_down` of its own. It then claims every key
@@ -416,13 +433,13 @@ impl Interpreter {
 
     /// Renders a `RadioButton` widget (RFC-0018): an outer ring plus an inner
     /// filled dot when selected. Selection is `bind == value`: the bound group
-    /// `var`'s current string equals this button's `value`. Tapping writes this
-    /// button's `value` to the group var, so the previously selected sibling
-    /// deselects reactively (automatic mutual exclusion, every radio in the
-    /// group reads the same var). Registers the group ordering for arrow-key
-    /// navigation, a Tap handler, arrow KeyDown handlers (move selection within
-    /// the group, wrapping), a `change` write-back (RFC-0003 E1), and a focus
-    /// target so Tab/click reach it. Owns its visuals, `bg` is the selected
+    /// `var`'s current string equals this button's `value`. A tap, or Space,
+    /// writes this button's `value` to the group var, so the previously selected
+    /// sibling deselects reactively (automatic mutual exclusion, every radio in
+    /// the group reads the same var), and tells its `change`. Registers the group
+    /// ordering for arrow-key navigation, a Tap handler, a KeyDown handler (the
+    /// arrows move the selection within the group, wrapping), a `change`
+    /// write-back (RFC-0003 E1), and a focus target so Tab/click reach it. Owns its visuals, `bg` is the selected
     /// accent. The ring is the radio's defining affordance (unlike `Checkbox`,
     /// whose square border was dropped); its interior is transparent so the dot
     /// shows through and it composes over any background.
@@ -454,17 +471,31 @@ impl Interpreter {
 
         // ── Group registration + handlers ────────────────────────────────────
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
-            // Record this button's value in its group's ordered list (shared via
-            // an Rc so the arrow handlers below see the whole group once the
-            // render has finished populating it).
-            let group = self.radio_groups.entry(sig).or_default().clone();
-            group.borrow_mut().push(value.clone());
-
-            // Tap → select this button (write its value to the group var).
-            let val = value;
-            let select: super::events::Action = Box::new(move |ctx, _| {
-                ctx.write_signal(sig, Value::Str(val.clone()));
+            // Picks this button: what is written for a `change` hears of it, and
+            // its value goes to the group's var. Nothing when it is the one
+            // picked already.
+            let mut told = self.composed(
+                attrs,
+                "change",
+                super::events::EventKind::Change,
+                rect,
+                super::events::write_back_action(sig),
+            );
+            let mine = Value::Str(String::clone(&value));
+            let pick: super::events::Action = Box::new(move |ctx, _| {
+                if ctx.peek_signal(sig) != mine {
+                    told(ctx, Some(&mine));
+                }
             });
+            let pick = Rc::new(RefCell::new(pick));
+            // The buttons of the group, in the order they are drawn. The arrows
+            // see all of them, as they are pressed when the drawing is over, and
+            // go past one that takes no input.
+            let group = Rc::clone(self.radio_groups.entry(sig).or_default());
+            if self.eval_bool_prop(attrs, "disabled") != Some(true) {
+                group.borrow_mut().push((value, Rc::clone(&pick)));
+            }
+
             self.register_event_attrs_except(
                 attrs,
                 hit_rect,
@@ -472,54 +503,51 @@ impl Interpreter {
                 elem_idx,
                 &["tap", "key_down", "change"],
             );
+            let space = Rc::clone(&pick);
+            let select: super::events::Action = Box::new(move |ctx, _| {
+                (pick.borrow_mut())(ctx, None);
+            });
             let select = self.composed(attrs, "tap", super::events::EventKind::Tap, rect, select);
             self.router
                 .on(idx, hit_rect, super::events::EventKind::Tap, select);
 
-            // Arrow keys → move selection to the next/previous value in the group,
-            // wrapping at both ends (WAI-ARIA radio group). Down/Right advance;
-            // Up/Left retreat.
-            let grp = group;
-            let arrows: super::events::Action = Box::new(move |ctx, payload| {
+            // The arrows pick the next button or the one before, and Space the
+            // one that has the keyboard (WAI-ARIA radio group).
+            let keys: super::events::Action = Box::new(move |ctx, payload| {
                 let Some(Value::Str(key)) = payload else {
                     return;
                 };
                 let forward = match key.as_str() {
                     "ArrowDown" | "ArrowRight" => true,
                     "ArrowUp" | "ArrowLeft" => false,
+                    " " | "Space" | "Spacebar" => {
+                        (space.borrow_mut())(ctx, None);
+                        return;
+                    }
                     _ => return,
                 };
-                let vals = grp.borrow();
-                let n = vals.len();
-                if n == 0 {
-                    return;
+                let buttons = group.borrow();
+                let picked = ctx.peek_signal(sig);
+                let picked = buttons
+                    .iter()
+                    .position(|(value, _)| matches!(&picked, Value::Str(now) if now == value));
+                let next = controls::next_radio(picked, buttons.len(), forward);
+                if let Some((_, pick)) = next.map(|at| &buttons[at]) {
+                    (pick.borrow_mut())(ctx, None);
                 }
-                let cur = match ctx.peek_signal(sig) {
-                    Value::Str(s) => s,
-                    _ => String::new(),
-                };
-                let here = vals.iter().position(|v| *v == cur).unwrap_or(0);
-                // Wrap-around in unsigned arithmetic (no signed casts): forward is
-                // `+1`, backward is `+ (n − 1)`, both mod `n`.
-                let next = if forward {
-                    (here + 1) % n
-                } else {
-                    (here + n - 1) % n
-                };
-                ctx.write_signal(sig, Value::Str(vals[next].clone()));
             });
-            let arrows = self.composed(
+            let keys = self.composed(
                 attrs,
                 "key_down",
                 super::events::EventKind::KeyDown,
                 rect,
-                arrows,
+                keys,
             );
             if has_key_down(attrs) {
                 self.router
-                    .on(idx, hit_rect, super::events::EventKind::KeyDown, arrows);
+                    .on(idx, hit_rect, super::events::EventKind::KeyDown, keys);
             } else {
-                self.router.on_named_key(idx, hit_rect, ARROW_KEYS, arrows);
+                self.router.on_named_key(idx, hit_rect, RADIO_KEYS, keys);
             }
 
             // Change write-back from the platform (RFC-0003 E1).

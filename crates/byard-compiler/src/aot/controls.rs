@@ -54,6 +54,7 @@ impl<'a> Lower<'a> {
             "TextField" => self.lower_text_field(el, env),
             "Toggle" => self.lower_toggle(el, env, false),
             "Checkbox" => self.lower_toggle(el, env, true),
+            "RadioButton" => self.lower_radio(el, env),
             "Slider" => self.lower_slider(el, env),
             _ => Err((el.span, "unsupported native control")),
         }
@@ -249,6 +250,7 @@ impl<'a> Lower<'a> {
             disabled: disabled.as_deref(),
             checked: None,
             mixed: None,
+            picked: None,
         };
         let (props, enabled_expr) = self.held_props(el, &rest, held, Role::TextField, env)?;
 
@@ -394,6 +396,7 @@ impl<'a> Lower<'a> {
             disabled: disabled.as_deref(),
             checked: None,
             mixed: indeterminate.as_deref(),
+            picked: None,
         };
         let Some(bind_attr) = bind_attr else {
             if !checkbox {
@@ -454,6 +457,70 @@ impl<'a> Lower<'a> {
             let _ = writeln!(body, "{target} = _payload;\nupdate.changed = true;");
         }
 
+        let (dynamic, code) = self.build_action_code(&body, env);
+        self.model.controls.push(ControlCode {
+            kind: ControlKind::Toggle,
+            dynamic,
+            code,
+            submit: String::new(),
+        });
+        self.site += 1;
+        Ok(())
+    }
+
+    /// One of a group of radio buttons, which are the ones that bind one `var`.
+    fn lower_radio(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
+        let (mut bind, mut mine, mut disabled) = (None, None, None);
+        let mut rest: Vec<&'a Attr> = Vec::new();
+        for attr in &el.attrs {
+            match (&attr.kind, attr.name.as_str()) {
+                (AttrKind::Event { .. }, "change") => {}
+                (AttrKind::Prop { .. }, "bind") => bind = Some(attr),
+                (AttrKind::Prop { value }, "value") => mine = Some(value),
+                (AttrKind::Prop { .. }, "disabled") => {
+                    disabled = Some(self.compile_bool_prop(attr, env)?);
+                }
+                _ => rest.push(attr),
+            }
+        }
+        let (Some(bind), Some(mine)) = (bind, mine) else {
+            return Err((el.span, "RadioButton requires a bind and a value attribute"));
+        };
+        let (place, ty) = self.resolve_bind(bind, env)?;
+        let value = self.expressions.compile_in(mine, &env.values, None)?;
+        if ty.kind != Kind::Str || value.optional || value.kind != Kind::Str {
+            return Err((
+                bind.span,
+                "a RadioButton binds a Str and has one for its value",
+            ));
+        }
+        let handlers = self.change_handlers(el, env, Kind::Str)?;
+        let target = place_code(&place, &self.expressions).to_owned();
+        let mine = self.expressions.code(value).to_owned();
+        let taken = self.expressions.owned(value).into_owned();
+        let picked = format!("(AsRef::<str>::as_ref(&{target}) == AsRef::<str>::as_ref(&{mine}))");
+
+        let control = self.control_id_expr(self.model.controls.len());
+        let held = Held {
+            number: &control,
+            disabled: disabled.as_deref(),
+            checked: None,
+            mixed: None,
+            picked: Some(&picked),
+        };
+        let (props, enabled) = self.held_props(el, &rest, held, Role::Drawn, env)?;
+        // The ones of a group are the ones that bind the same place.
+        let node = props.sent(|props| format!("send(Node::Radio {{ picked: {picked}, group: std::ptr::from_ref(&{target}).addr(), enabled: {enabled}, control: {control}, props: {props} }});"));
+        self.scopes[self.cur_scope].visit_body.push_str(&node);
+
+        let mut body = String::new();
+        if let Some(disabled) = &disabled {
+            let _ = writeln!(body, "if {disabled} {{ return None; }}");
+        }
+        let _ = writeln!(
+            body,
+            "if {picked} {{ return None; }}\nlet _payload = {taken};\n{handlers}{target} = _payload;\nupdate.changed = true;"
+        );
         let (dynamic, code) = self.build_action_code(&body, env);
         self.model.controls.push(ControlCode {
             kind: ControlKind::Toggle,
@@ -526,6 +593,7 @@ impl<'a> Lower<'a> {
             disabled: disabled.as_deref(),
             checked: None,
             mixed: None,
+            picked: None,
         };
         let (props, enabled_expr) = self.held_props(el, &rest, held, Role::Drawn, env)?;
         let target = place_code(&place, &self.expressions);

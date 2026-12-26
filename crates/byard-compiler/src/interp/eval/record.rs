@@ -229,6 +229,12 @@ impl Interpreter {
                     format!("Checkbox on={on} mixed={mixed} enabled={enabled} w={w:?} h={h:?}");
                 ("Checkbox", line)
             }
+            "RadioButton" => {
+                let mine = self.eval_str_prop(attrs, "value").unwrap_or_default();
+                let on = matches!(&value, Value::Str(picked) if *picked == mine);
+                let line = format!("Radio on={on} enabled={enabled} w={w:?} h={h:?}");
+                ("RadioButton", line)
+            }
             "Slider" => {
                 range = (
                     self.eval_float_prop(attrs, "min").unwrap_or(0.0),

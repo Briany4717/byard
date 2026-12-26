@@ -1050,6 +1050,19 @@ pub enum Node<'a> {
         /// Layout and paint data.
         props: &'a Props<'a>,
     },
+    /// A radio button.
+    Radio {
+        /// Whether it is the one picked.
+        picked: bool,
+        /// The same for all of its group, and for no others of the visit.
+        group: usize,
+        /// Whether it accepts input.
+        enabled: bool,
+        /// Identifier passed to the input handler, as of a toggle.
+        control: usize,
+        /// Layout and paint data.
+        props: &'a Props<'a>,
+    },
     /// A numeric range slider.
     Slider {
         /// Current numeric value.
@@ -2089,6 +2102,9 @@ const WINDOW: &str = r"
                 } else {
                     column.checkbox_sample(indeterminate, enabled, control, &style(props));
                 }
+            }
+            Node::Radio { picked, group, enabled, control, props } => {
+                column.radio(picked, group, enabled, control, &style(props));
             }
             Node::Slider { value, min, max, step, enabled, control, props } => {
                 column.slider(value, min, max, step, enabled, control, &style(props));

@@ -3057,7 +3057,7 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
     for (source, reason) in [
         ("View Main() { Column { CodeEditor #[] } }", "error[aot]"),
         (
-            "View Main() { var s = \"a\"\n Column { RadioButton #[bind: s, value: \"a\"] } }",
+            "View Main() { var s = \"a\"\n Column { RadioButton #[bind: s] } }",
             "error[aot]",
         ),
         (

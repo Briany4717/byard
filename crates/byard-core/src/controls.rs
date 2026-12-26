@@ -229,6 +229,20 @@ pub fn radio(frame: &mut RenderFrame, spot: &Spot, picked: bool, accent: Color) 
     });
 }
 
+/// Which of the `count` buttons of a group an arrow picks when the one at `picked`
+/// is: the next or the one before, and round from the last to the first. With
+/// none picked it is the first it comes to.
+#[must_use]
+pub fn next_radio(picked: Option<usize>, count: usize, forward: bool) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(match (picked, forward) {
+        (Some(at), true) if at < last => at + 1,
+        (Some(at), false) if at > 0 => at - 1,
+        (_, true) => 0,
+        (_, false) => last,
+    })
+}
+
 /// How far along its range `value` is, from 0 to 1.
 #[must_use]
 pub fn along(value: f32, min: f32, max: f32) -> f32 {

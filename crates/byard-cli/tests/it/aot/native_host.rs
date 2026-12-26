@@ -460,6 +460,14 @@ macro_rules! mounted {
                             p.width, p.height
                         ));
                     }
+                    Node::Radio { picked, group, enabled, control, props: p } => {
+                        let said = none().say(picked).say(group).say(enabled).say(control);
+                        screen.sent("radio", &said.also(all(p)));
+                        screen.control("toggle", control, format_args!(
+                            "Radio on={picked} enabled={enabled} w={:?} h={:?}",
+                            p.width, p.height
+                        ));
+                    }
                     Node::Slider { value, min, max, step, enabled, control, props: p } => {
                         let said = none().say(value).say(min).say(max).say(step);
                         screen.sent("slider", &said.say(enabled).say(control).also(all(p)));

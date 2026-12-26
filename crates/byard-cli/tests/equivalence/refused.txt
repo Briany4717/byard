@@ -78,13 +78,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
     docs/guide/src/rust-native-views.md#commands
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `RadioButton`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/controls
-    docs/guide/src/accessibility.md#names
-    docs/guide/src/controls.md#controls
-    docs/guide/src/controls.md#radiobutton
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ScrollView`
     crates/byard-cli/examples/scrolling
     crates/byard-cli/examples/surfaces
@@ -283,6 +276,7 @@ unsupported helper signature: `total`
     docs/guide/src/language-reference.md#shared-functions-3
 
 unsupported native canvas shape: `text`
+    crates/byard-cli/examples/controls
     docs/guide/src/drawing.md#drawing
     docs/guide/src/drawing.md#the-shapes
 

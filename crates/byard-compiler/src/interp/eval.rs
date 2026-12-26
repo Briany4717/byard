@@ -72,7 +72,6 @@ mod platform_views;
 mod popups;
 mod preview;
 mod props;
-mod radio_tree;
 mod reach;
 mod record;
 mod retire;
@@ -1413,7 +1412,7 @@ pub struct Interpreter {
     /// selection to the next/previous value with wrap-around (WAI-ARIA radio
     /// group pattern). `Rc`/`RefCell` are sound here: the interpreter and its
     /// event closures are single-threaded logic-thread state (`!Send`).
-    radio_groups: std::collections::HashMap<SignalId, std::rc::Rc<std::cell::RefCell<Vec<String>>>>,
+    radio_groups: std::collections::HashMap<SignalId, controls::RadioGroup>,
     /// RFC-0032 §R4 retained-path state.
     retained: RetainedLayout,
     /// RFC-0032 §R3 step 6: the hash of every primitive this frame emitted, in

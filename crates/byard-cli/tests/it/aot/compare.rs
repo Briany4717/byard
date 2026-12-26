@@ -13,7 +13,7 @@
 //! | Line | Step |
 //! |------|------|
 //! | `//# tap: Add` | Presses the first button labelled `Add`. |
-//! | `//# toggle: 0` | Flips the first `Toggle` or `Checkbox`. |
+//! | `//# toggle: 0` | Flips the first `Toggle` or `Checkbox`, or picks a `RadioButton`. |
 //! | `//# append: 0 text` | Types at the end of the first `TextField`. |
 //! | `//# clear: 0` | Deletes all the first `TextField` holds. |
 //! | `//# submit: 0` | Presses Enter in it. |
@@ -440,7 +440,7 @@ impl<'a> Reference<'a> {
                 self.act(at, "tap", "", 0.0)
             }
             Step::Toggle(n) => {
-                let at = nth(self, &["Toggle", "Checkbox"], *n)?;
+                let at = nth(self, &["Toggle", "Checkbox", "RadioButton"], *n)?;
                 self.act(at, "toggle", "", 0.0)
             }
             Step::Append(n, text) => self.act(field(self, *n)?, "append", text, 0.0),

@@ -51,6 +51,8 @@ pub(super) enum Use {
     },
     /// A switch or a checkbox.
     Toggle,
+    /// One of the buttons of a group, which has a number.
+    Radio { group: usize, picked: bool },
     Slider {
         value: f64,
         min: f64,
@@ -151,7 +153,7 @@ impl<V: View> Runtime<V> {
 
     fn answers(&self, item: &Item, what: Event) -> bool {
         match item.kind {
-            Use::Toggle if what == Event::Tap => true,
+            Use::Toggle | Use::Radio { .. } if what == Event::Tap => true,
             _ => self.action(item, what).is_some(),
         }
     }
@@ -240,9 +242,13 @@ impl<V: View> Runtime<V> {
             return;
         };
         match (&item.kind, item.target) {
-            (Use::Toggle, Target::Control(control)) if what == Event::Tap => {
+            (Use::Toggle | Use::Radio { picked: false, .. }, Target::Control(control))
+                if what == Event::Tap =>
+            {
                 self.send_input(Input::Toggle { control });
             }
+            // The one that is picked already.
+            (Use::Radio { .. }, _) if what == Event::Tap => {}
             _ => {
                 if let Some(action) = self.action(item, what) {
                     let with = self.details(item);
@@ -425,7 +431,7 @@ impl<V: View> Runtime<V> {
                     self.dragging_field = Some((event.pointer, control));
                     self.press_field(at, control, event);
                 }
-                Use::Toggle | Use::Actions => {}
+                Use::Toggle | Use::Radio { .. } | Use::Actions => {}
             }
         }
         // A press on nothing that takes the keyboard leaves it where it is.
@@ -583,6 +589,32 @@ impl<V: View> Runtime<V> {
             press.long = true;
             let at = press.pos;
             self.happen_at(at, Event::LongPress);
+        }
+    }
+
+    /// Picks the next button of the group `group`, or the one before, of those
+    /// that take input.
+    pub(super) fn radio_key(&mut self, group: usize, key: &str) {
+        let forward = match key {
+            "ArrowRight" | "ArrowDown" => true,
+            "ArrowLeft" | "ArrowUp" => false,
+            _ => return,
+        };
+        let one_of = |item: &Item| {
+            matches!(item.kind, Use::Radio { group: of, .. } if of == group) && item.enabled
+        };
+        let (mut count, mut picked) = (0, None);
+        for item in self.items.iter().filter(|item| one_of(item)) {
+            if matches!(item.kind, Use::Radio { picked: true, .. }) {
+                picked = Some(count);
+            }
+            count += 1;
+        }
+        let next = byard_core::controls::next_radio(picked, count, forward);
+        let mut buttons = (0..self.items.len()).filter(|&at| one_of(&self.items[at]));
+        if let Some(at) = next.and_then(|at| buttons.nth(at)) {
+            self.happen(at, Event::Tap);
+            self.touched();
         }
     }
 

@@ -329,6 +329,8 @@ pub(super) struct Held<'h> {
     pub disabled: Option<&'h str>,
     pub checked: Option<&'h str>,
     pub mixed: Option<&'h str>,
+    /// Whether it is the one picked of its group.
+    pub picked: Option<&'h str>,
 }
 
 impl<'a> Lower<'a> {
@@ -539,6 +541,7 @@ impl<'a> Lower<'a> {
             states.disabled = held.disabled.map(str::to_owned);
             states.checked = held.checked.map(str::to_owned);
             states.mixed = held.mixed.map(str::to_owned);
+            states.selected = held.picked.map(str::to_owned);
         }
         for attr in attrs {
             if self.told(attr, env, &mut told)? {

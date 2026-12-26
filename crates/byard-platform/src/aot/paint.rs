@@ -77,6 +77,9 @@ pub(super) struct Painter<'a> {
     pub caret: bool,
     /// What encloses what is painted, for a reader.
     pub walk: &'a mut Walk,
+    /// The radio buttons a reader is told of: the place of each in what it is
+    /// told, and its group.
+    pub radios: &'a mut Vec<(usize, usize)>,
     /// How many there were so far that only a reader is told of.
     pub labels: u32,
     pub seq: u64,
@@ -157,6 +160,7 @@ impl Painter<'_> {
         if let Some(told) = self.told() {
             told.nodes.clear();
             self.walk.begin();
+            self.radios.clear();
         }
         let under = Under {
             transform: Transform::IDENTITY,
@@ -169,6 +173,11 @@ impl Painter<'_> {
         for at in tree.siblings(0, tree.items.len()) {
             self.node(at, &under);
         }
+        let radios = std::mem::take(self.radios);
+        if let Some(told) = self.told() {
+            byard_core::access::radios::group(told, &radios);
+        }
+        *self.radios = radios;
         let focus = self.focus.and_then(Target::access_id);
         if let Some(told) = self.told() {
             told.focus = focus.filter(|&id| told.nodes.iter().any(|node| node.id == id));
@@ -246,6 +255,14 @@ impl Painter<'_> {
                     (false, _) => Mark::Off,
                 };
                 self.checkbox(at, &spot, under, (control, enabled), checked, mark);
+            }
+            Kind::Radio {
+                control,
+                group,
+                picked,
+                enabled,
+            } => {
+                self.radio(at, &spot, under, (control, enabled), group, picked);
             }
             Kind::Slider {
                 control,
@@ -454,6 +471,9 @@ impl Painter<'_> {
             | Kind::Checkbox {
                 control, enabled, ..
             }
+            | Kind::Radio {
+                control, enabled, ..
+            }
             | Kind::Slider {
                 control, enabled, ..
             } => (Some(Target::Control(control)), enabled),
@@ -561,7 +581,7 @@ impl Painter<'_> {
         (role, kind): (AccessRole, Use),
     ) -> Usable {
         let target = Target::Control(control);
-        let taps = matches!(kind, Use::Toggle);
+        let taps = matches!(kind, Use::Toggle | Use::Radio { .. });
         let tree = self.tree;
         let area = tree.items[at].area.map(|area| &tree.areas[area]);
         self.keep(
@@ -627,6 +647,7 @@ impl Painter<'_> {
                 Kind::TextField { control, .. }
                 | Kind::Toggle { control, .. }
                 | Kind::Checkbox { control, .. }
+                | Kind::Radio { control, .. }
                 | Kind::Slider { control, .. } => Some(Target::Control(control)),
                 _ => area.and_then(|area| area.id).map(Target::Action),
             };
@@ -750,6 +771,41 @@ impl Painter<'_> {
         self.veil(at, spot);
         if let Some(frame) = self.frame.as_deref_mut() {
             controls::checkbox(frame, spot, mark, accent, border, ink);
+        }
+    }
+
+    fn radio(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (usize, bool),
+        group: usize,
+        picked: bool,
+    ) {
+        let kind = (AccessRole::RadioButton, Use::Radio { group, picked });
+        let used = self.control(at, spot, under, (control, enabled), kind);
+        let place = self.told().map(|tree| tree.nodes.len());
+        let scope = self.tell(
+            at,
+            spot,
+            Some(AccessRole::RadioButton),
+            Some(used),
+            |node| {
+                if picked {
+                    node.flags.insert(AccessFlags::CHECKED);
+                }
+            },
+        );
+        self.untell(scope);
+        let told = place.filter(|&place| self.told().is_some_and(|tree| tree.nodes.len() > place));
+        if let Some(place) = told {
+            self.radios.push((place, group));
+        }
+        let accent = self.accent(&self.tree.items[at].style);
+        self.veil(at, spot);
+        if let Some(frame) = self.frame.as_deref_mut() {
+            controls::radio(frame, spot, picked, accent);
         }
     }
 

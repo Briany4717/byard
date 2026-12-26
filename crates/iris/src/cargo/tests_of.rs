@@ -135,12 +135,18 @@ impl Results {
     /// `cargo` runs another program: `Running unittests src/lib.rs (…)`,
     /// `Running tests/it/main.rs (…)` or `Doc-tests iris`.
     pub(super) fn program(&mut self, said: &str) {
-        let mut words = said.split_whitespace();
-        let name = match (words.next(), words.next()) {
-            (Some("Doc-tests"), Some(package)) => format!("doc {package}"),
-            (_, Some("unittests")) => words.next().unwrap_or_default().to_owned(),
-            (_, Some(path)) => path.to_owned(),
-            _ => String::new(),
+        let name = if let Some(package) = said.strip_prefix("Doc-tests ") {
+            format!("doc {}", package.trim())
+        } else {
+            // Cargo writes native separators. The test list uses this label as
+            // part of its key, alongside the test name.
+            let target = said
+                .strip_prefix("Running ")
+                .unwrap_or_default()
+                .trim_start();
+            let path = target.strip_prefix("unittests ").unwrap_or(target);
+            let path = path.split_once(" (").map_or(path, |(path, _)| path);
+            path.replace('\\', "/")
         };
         self.programs.push(name);
     }
@@ -322,6 +328,35 @@ mod other;
                 row(20, "test", "a::b::tests::two"),
             ]
         );
+    }
+
+    #[test]
+    fn cargo_test_programs_have_the_same_key_on_windows_and_unix() {
+        for (header, expected) in [
+            (
+                r"Running unittests src\lib.rs (target\debug\deps\a.exe)",
+                "src/lib.rs",
+            ),
+            (
+                "Running unittests src/lib.rs (target/debug/deps/a)",
+                "src/lib.rs",
+            ),
+            (
+                r"Running tests\with spaces\main.rs (target\debug\deps\b.exe)",
+                "tests/with spaces/main.rs",
+            ),
+            (
+                "Running tests/with spaces/main.rs (target/debug/deps/b)",
+                "tests/with spaces/main.rs",
+            ),
+            ("Doc-tests demo", "doc demo"),
+        ] {
+            let mut results = Results::default();
+            results.program(header);
+            results.line("running 1 test");
+            results.line("test example ... ok");
+            assert_eq!(results.rows()[0].program, expected, "{header}");
+        }
     }
 
     #[test]

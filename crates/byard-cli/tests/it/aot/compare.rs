@@ -18,7 +18,7 @@
 //! | `//# submit: 0` | Presses Enter in it. |
 //! | `//# slide: 0 0.25` | Presses the first `Slider` a quarter of the way along. |
 //! | `//# wait: 300` | Lets that many milliseconds pass. |
-//! | `//# system: dark` | Turns the system dark, or `light`. |
+//! | `//# window: width=480 dark=1` | Changes the window: `width`, `height`, and with 1 or 0 `focused`, `dark` and `calm` (less motion). |
 //!
 //! # What is compared
 //!
@@ -143,7 +143,7 @@ pub(super) enum Step {
     Submit(usize),
     Slide(usize, f32),
     Wait(u64),
-    System(bool),
+    Window(Vec<(String, f32)>),
 }
 
 /// The steps and the editions a fixture's `//#` lines name.
@@ -168,7 +168,13 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
             "submit" => Step::Submit(index()),
             "slide" => Step::Slide(index(), more.parse().unwrap_or_else(|_| wrong())),
             "wait" => Step::Wait(at.parse().unwrap_or_else(|_| wrong())),
-            "system" if matches!(rest, "dark" | "light") => Step::System(rest == "dark"),
+            "window" => {
+                let said = rest.split(' ').map(|word| {
+                    let (what, value) = word.split_once('=').unwrap_or_else(|| wrong());
+                    (what.to_owned(), value.parse().unwrap_or_else(|_| wrong()))
+                });
+                Step::Window(said.collect())
+            }
             "edition" => {
                 editions.retain(|e| e.as_str() == rest);
                 continue;
@@ -201,6 +207,9 @@ struct Reference<'a> {
     fixed: usize,
     screen: Vec<Recorded>,
     shown: Vec<Expected>,
+    /// Whether the window has the keyboard, the system is dark and the person
+    /// asked it for less motion.
+    is: [bool; 3],
 }
 
 impl<'a> Reference<'a> {
@@ -214,6 +223,7 @@ impl<'a> Reference<'a> {
             fixed,
             screen: Vec::new(),
             shown: Vec::new(),
+            is: [true, false, false],
         };
         reference.show("mount".to_owned(), Some(()));
         reference
@@ -381,15 +391,36 @@ impl<'a> Reference<'a> {
                 self.wait_until(self.session.now_ms() + ms);
                 Ok(())
             }
-            Step::System(dark) => {
-                let interp = &mut self.session.interp;
-                let was = interp.theme_is_dark();
-                interp.set_system_dark(*dark);
-                let ran = (interp.theme_is_dark() != was).then_some(());
-                self.show(format!("system {}", u8::from(*dark)), ran);
+            Step::Window(said) => {
+                let was = self.is;
+                for (what, value) in said {
+                    match what.as_str() {
+                        "width" => self.session.size.0 = *value,
+                        "height" => self.session.size.1 = *value,
+                        "focused" => self.is[0] = *value > 0.0,
+                        "dark" => self.is[1] = *value > 0.0,
+                        "calm" => self.is[2] = *value > 0.0,
+                        _ => return Err(format!("a window has no {what:?}")),
+                    }
+                }
+                self.tell_window(was);
                 Ok(())
             }
         }
+    }
+
+    /// Tells the program what its window is like now, and was. A system says
+    /// that it is dark as it goes dark, and no window says it again.
+    fn tell_window(&mut self, was: [bool; 3]) {
+        let [focused, dark, calm] = self.is;
+        self.session.focus_window(focused);
+        if was[1] != dark {
+            self.session.interp.set_system_dark(dark);
+        }
+        self.session.interp.set_reduced_motion(calm);
+        let (w, h) = self.session.size;
+        let [focused, dark, calm] = self.is.map(u8::from);
+        self.show(format!("window {w} {h} {focused} {dark} {calm}"), None);
     }
 
     /// Uses what is on screen, whatever it is: each control in its turn, by
@@ -425,6 +456,11 @@ impl<'a> Reference<'a> {
                 let wake = self.session.interp.next_virtual_timer_ms();
                 self.wait_until(wake.unwrap_or(now + 1000).max(now + 1));
             }
+        }
+        for (width, away) in [(480.0, true), (1280.0, false)] {
+            self.session.size.0 = width;
+            let was = std::mem::replace(&mut self.is, [!away, away, away]);
+            self.tell_window(was);
         }
         Ok(())
     }
@@ -533,8 +569,10 @@ fn difference(expected: &[Expected], actual: &[Actual<'_>], edition: Edition) ->
                 ));
             }
         }
-        // The mount has no update to answer with.
-        if i > 0 && got.update != want.update {
+        // The mount has no update to answer with, and what a window says is
+        // news to a view that reads it and to no other.
+        let answers = i > 0 && !want.step.starts_with("window");
+        if answers && got.update != want.update {
             let word = |u: Option<bool>| match u {
                 None => "nothing to run",
                 Some(true) => "a change",

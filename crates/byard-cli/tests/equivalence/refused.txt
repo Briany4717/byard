@@ -107,12 +107,22 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     examples/platform_view_probe
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `ZStack`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/dev_loop
+    crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/my_example
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/performance
+    crates/byard-cli/examples/shape_morph
     docs/guide/src/events-and-actions.md#the-events
     docs/guide/src/layout.md#zstack
     docs/guide/src/layout.md#zstack-2
     docs/guide/src/motion.md#colours-and-gradients
     docs/guide/src/styling.md#frosted-glass-and-ripple
+    examples/controller_demo
     examples/inventory (2027)
+    examples/sparkline_view
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `fn`
     docs/guide/src/state.md#fn-a-function-inside-a-view
@@ -303,20 +313,6 @@ unknown native binding: `tag`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
     docs/guide/src/learn/byld.md#step-2-state
 
-unknown native binding: `window`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/checkbox
-    crates/byard-cli/examples/dev_loop
-    crates/byard-cli/examples/modal_dialog
-    crates/byard-cli/examples/my_example
-    crates/byard-cli/examples/navigation
-    crates/byard-cli/examples/performance
-    crates/byard-cli/examples/shape_morph
-    docs/guide/src/motion.md#someone-who-asked-for-less-motion
-    docs/guide/src/styling.md#the-window-as-a-value
-    examples/controller_demo
-    examples/sparkline_view
-
 unsupported helper signature: `total`
     docs/guide/src/language-reference.md#shared-functions-3
 
@@ -469,6 +465,7 @@ unsupported native property: `p`
 
 unsupported native property: `scale`
     docs/guide/src/motion.md#named-motion
+    docs/guide/src/motion.md#someone-who-asked-for-less-motion
 
 unsupported native property: `shadow`
     docs/guide/src/styling.md#shadows

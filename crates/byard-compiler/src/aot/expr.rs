@@ -47,7 +47,7 @@ impl ScalarKind {
             Kind::Str => Some(Self::Str),
             Kind::Record(id) => Some(Self::Record(id)),
             Kind::Enum(id) => Some(Self::Enum(id)),
-            Kind::List(_) | Kind::Theme | Kind::None => None,
+            Kind::List(_) | Kind::Theme | Kind::Window | Kind::None => None,
         }
     }
 }
@@ -103,6 +103,8 @@ pub(super) enum Kind {
     List(ElemKind),
     /// The theme of the project, which no program can name the type of.
     Theme,
+    /// The window the view is in, which none can either.
+    Window,
     None,
 }
 
@@ -333,6 +335,7 @@ pub(super) struct Expressions<'a> {
     /// What a refusal says when it names something of the program's.
     pub(super) reason: Option<String>,
     pub(super) colors: super::color::Used,
+    pub(super) window: super::window::Reads,
     /// What is known of the integers with a name, by their code.
     bounds: HashMap<usize, pick::Bounds>,
     desugared: &'a Desugared,
@@ -372,6 +375,7 @@ impl<'a> Expressions<'a> {
             theme,
             reason: None,
             colors: super::color::Used::default(),
+            window: super::window::Reads::default(),
             bounds: HashMap::new(),
             desugared,
             checked_reply: None,
@@ -474,6 +478,11 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    /// The constants of the program.
+    pub(super) fn consts(&self) -> &[crate::parser::ast::ConstDecl] {
+        &self.root.consts
+    }
+
     /// The id the next code gets, for a name no other code has.
     pub fn next_code(&self) -> usize {
         self.codes.len()
@@ -530,7 +539,7 @@ impl<'a> Expressions<'a> {
         match kind {
             Kind::Str | Kind::Record(_) | Kind::List(_) => true,
             Kind::Enum(id) => !self.enums[id].is_plain(),
-            Kind::Int | Kind::Float | Kind::Bool | Kind::Theme | Kind::None => false,
+            Kind::Int | Kind::Float | Kind::Bool | Kind::Theme | Kind::Window | Kind::None => false,
         }
     }
 
@@ -619,7 +628,7 @@ impl<'a> Expressions<'a> {
             Kind::List(elem) => self.has_float_at(elem.base.to_kind(), depth + 1),
             Kind::Record(id) => self.record_has_float_at(id, depth + 1),
             Kind::Enum(id) => self.enum_has_float_at(id, depth + 1),
-            Kind::Int | Kind::Bool | Kind::Str | Kind::Theme | Kind::None => false,
+            Kind::Int | Kind::Bool | Kind::Str | Kind::Theme | Kind::Window | Kind::None => false,
         }
     }
 
@@ -688,6 +697,7 @@ impl<'a> Expressions<'a> {
                 format!("std::borrow::Cow<'static, [{}]>", self.rust_elem_type(elem))
             }
             Kind::Theme => "ByldTheme".to_owned(),
+            Kind::Window => "Window".to_owned(),
             Kind::None => "()".to_owned(),
         }
     }
@@ -3092,6 +3102,9 @@ impl<'a> Expressions<'a> {
         if base.kind == Kind::Theme {
             return self.token(base, field, span);
         }
+        if base.kind == Kind::Window {
+            return self.window_field(base, field, span);
+        }
         if base.kind == Kind::Str && field == "len" {
             if self.root.editions.at(span) >= Edition::E2027 {
                 return Err((span, CLUSTERS));
@@ -3531,7 +3544,7 @@ impl<'a> Expressions<'a> {
         let shows = match value.kind {
             Kind::Int | Kind::Float | Kind::Bool | Kind::Str | Kind::Enum(_) => true,
             Kind::Record(_) | Kind::List(_) => shows_collections,
-            Kind::Theme | Kind::None => false,
+            Kind::Theme | Kind::Window | Kind::None => false,
         };
         if !shows {
             out.push_str("\"\"");
@@ -3601,7 +3614,7 @@ impl<'a> Expressions<'a> {
                         "byld_format(match ({code}) {{ Some(_v) => ByldArg::Str(_v.byld_text()), None => ByldArg::None }}, {spec_code})"
                     );
                 }
-                Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::None => {
+                Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::Window | Kind::None => {
                     let _ = write!(out, "byld_format(ByldArg::None, {spec_code})");
                 }
             }
@@ -3624,7 +3637,7 @@ impl<'a> Expressions<'a> {
             Kind::Enum(_) => {
                 let _ = write!(out, "ByldArg::Str(({code}).byld_text())");
             }
-            Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::None => {
+            Kind::Record(_) | Kind::List(_) | Kind::Theme | Kind::Window | Kind::None => {
                 out.push_str("ByldArg::Str(\"\")");
             }
         }

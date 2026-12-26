@@ -96,7 +96,7 @@ fn pair(theme: &Theme, token: &str) -> Option<Pair> {
 }
 
 /// Writes what a host asks of a view besides what it draws.
-pub(super) fn methods(lower: &Lower<'_>, unhandled: &str, out: &mut String) {
+pub(super) fn methods(lower: &Lower<'_>, out: &mut String) {
     let theme = lower.expressions.theme;
     let state = lower.model.theme;
     // A theme that names one of these colours nowhere has the engine's own.
@@ -131,27 +131,8 @@ pub(super) fn methods(lower: &Lower<'_>, unhandled: &str, out: &mut String) {
         "    /// Whether what was last drawn is on its way somewhere: draw it again at the next frame.
     #[must_use]
     pub fn animates(&self) -> bool {{ {moving} }}
-    /// Take whether the system is dark, which a theme that follows it takes over.
-    #[allow(unused_mut)]
-    pub fn system_scheme(&mut self, dark: bool) -> Option<Update> {{
 "
     );
-    match state.filter(|_| theme.follows_system) {
-        Some(id) => {
-            let _ = writeln!(
-                out,
-                "if self.vars.f{id}.dark == dark {{ return None; }}\nself.vars.f{id}.dark = dark;\nlet mut update = Update {{ changed: true, overflow: None{unhandled} }};"
-            );
-            if lower.has_effects {
-                out.push_str("self.settle(&mut update);\n");
-            } else if lower.model.has_dynamic() {
-                out.push_str("self.sync_rows();\n");
-            }
-            out.push_str("Some(update)\n");
-        }
-        None => out.push_str("let _ = dark;\nNone\n"),
-    }
-    out.push_str("}\n");
 }
 
 impl<'a> Lower<'a> {

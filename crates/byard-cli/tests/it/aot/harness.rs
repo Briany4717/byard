@@ -114,12 +114,13 @@ pub(super) fn finished(exe: &Path, args: &[impl AsRef<OsStr>]) -> String {
 
 /// How wide the interpreter's window is, and how tall: tall enough for a long
 /// page to lay out without squeezing what is on it.
-const WINDOW: (f32, f32) = (800.0, 8000.0);
+pub(super) const WINDOW: (f32, f32) = (800.0, 8000.0);
 
 /// A program running in the interpreter. Its input goes through the events a
 /// window sends, so hit-testing, focus and editing are the interpreter's own.
 pub(super) struct Session {
     pub(super) interp: Interpreter,
+    pub(super) size: (f32, f32),
     tree: Vec<RenderNode>,
     app_ms: u64,
     /// The time of the last input. Each comes well after the one before, so
@@ -164,6 +165,7 @@ impl Session {
         let tree = interp.lower_view(root, &known);
         Self {
             interp,
+            size: WINDOW,
             tree,
             app_ms: 0,
             input_ms: 0,
@@ -192,7 +194,7 @@ impl Session {
         self.interp.tick();
         let mut frame = RenderFrame::new();
         self.interp
-            .render(&self.tree, &mut frame, WINDOW.0, WINDOW.1);
+            .render(&self.tree, &mut frame, self.size.0, self.size.1);
         frame
     }
 
@@ -265,6 +267,16 @@ impl Session {
             kind,
             mods,
             payload: Some(InputPayload::Key(payload.to_owned())),
+            time_ms: self.input_ms,
+            ..InputEvent::default()
+        }]);
+    }
+
+    /// Gives the window the keyboard, or takes it away.
+    pub(super) fn focus_window(&mut self, focused: bool) {
+        self.interp.dispatch_events(&[InputEvent {
+            kind: EventKind::WindowFocus,
+            payload: Some(InputPayload::Bool(focused)),
             time_ms: self.input_ms,
             ..InputEvent::default()
         }]);

@@ -66,6 +66,33 @@ pub struct Update {
     pub overflow: Option<std::ops::Range<u32>>,
 }
 
+/// What a view is told of the window it is in, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    /// How wide it is.
+    pub width: f64,
+    /// How tall it is.
+    pub height: f64,
+    /// Whether it has the keyboard.
+    pub focused: bool,
+    /// Whether the system is dark.
+    pub system_dark: bool,
+    /// Whether the person asked the system for less motion.
+    pub reduced_motion: bool,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            height: 0.0,
+            focused: true,
+            system_dark: false,
+            reduced_motion: false,
+        }
+    }
+}
+
 /// Current local wall clock formatted for Byld's `now()` (`YYYY-MM-DDTHH:MM:SS`).
 #[must_use]
 pub fn local_now() -> String {
@@ -101,8 +128,9 @@ pub trait View: Send + 'static {
     fn animates(&self) -> bool {
         false
     }
-    /// Take whether the system is dark.
-    fn system_scheme(&mut self, _dark: bool) -> Option<Update> {
+    /// Take what is so of the window now. `None` when nothing the view draws
+    /// or keeps is by it.
+    fn window(&mut self, _window: Window) -> Option<Update> {
         None
     }
     /// Keep a controlled thumb under the pointer while its owner replies.
@@ -1130,6 +1158,7 @@ pub struct Runtime<V> {
     controllers: Option<controllers::Controllers>,
     view: V,
     size: (f32, f32),
+    window: Window,
     items: Vec<FocusItem>,
     rows: Vec<Row>,
     edit: EditStore,
@@ -1150,10 +1179,24 @@ pub struct Runtime<V> {
 impl<V: View> Runtime<V> {
     /// Set the initial viewport in logical pixels.
     pub fn new(view: V, size: (f32, f32)) -> Self {
+        Self::within(view, size, Window::default())
+    }
+
+    /// [`new`](Self::new), with what is known already of what is around it.
+    fn within(mut view: V, size: (f32, f32), window: Window) -> Self {
+        let window = Window {
+            width: f64::from(size.0),
+            height: f64::from(size.1),
+            ..window
+        };
+        if let Some(update) = view.window(window) {
+            Self::report_overflow(update.overflow);
+        }
         Self {
             controllers: None,
             view,
             size,
+            window,
             items: Vec::new(),
             rows: Vec::new(),
             edit: EditStore::default(),
@@ -1581,11 +1624,40 @@ impl<V: View> Runtime<V> {
         }
     }
 
+    /// Tells the view of its window, if anything is new.
+    fn tell(&mut self, window: Window) {
+        if std::mem::replace(&mut self.window, window) == window {
+            return;
+        }
+        if let Some(update) = self.view.window(window) {
+            Self::report_overflow(update.overflow);
+            self.dirty |= update.changed;
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn input_event(&mut self, event: &InputEvent) {
+        if let Some(InputPayload::Bool(is)) = event.payload {
+            let mut window = self.window;
+            let said = match event.kind {
+                EventKind::SystemScheme => Some(&mut window.system_dark),
+                EventKind::ReducedMotion => Some(&mut window.reduced_motion),
+                EventKind::WindowFocus => Some(&mut window.focused),
+                _ => None,
+            };
+            if let Some(said) = said {
+                *said = is;
+                self.tell(window);
+            }
+        }
         match event.kind {
             EventKind::SurfaceResized => {
                 self.size = event.pos;
+                self.tell(Window {
+                    width: f64::from(event.pos.0),
+                    height: f64::from(event.pos.1),
+                    ..self.window
+                });
                 self.dirty = true;
                 self.refresh_rows();
                 self.pressed = None;
@@ -1616,14 +1688,6 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::AccessAction => self.access_action(event),
-            EventKind::SystemScheme => {
-                if let Some(InputPayload::Bool(dark)) = event.payload
-                    && let Some(update) = self.view.system_scheme(dark)
-                {
-                    Self::report_overflow(update.overflow);
-                    self.dirty = true;
-                }
-            }
             EventKind::WindowFocus if matches!(event.payload, Some(InputPayload::Bool(false))) => {
                 if self.pressed.is_some()
                     || self.focus.is_some()
@@ -2033,6 +2097,7 @@ pub fn run(
         engine: None,
         view: Some(view),
         registry,
+        asked: Window::default(),
         mods: KeyModifiers::default(),
     };
     // As `App::run` does: Byard's own backend in a Wayland session, which winit
@@ -2062,6 +2127,8 @@ struct Host<V> {
     registry: ControllerRegistry,
     engine: Option<Engine>,
     view: Option<V>,
+    /// What the system said, before there is a window as well.
+    asked: Window,
     mods: KeyModifiers,
 }
 
@@ -2201,8 +2268,9 @@ impl<V: View> PlatformHost for Host<V> {
         engine.set_frame_waker(waker);
         let dispatcher = (!self.registry.is_empty())
             .then(|| engine.dispatcher(std::mem::take(&mut self.registry)));
+        let asked = self.asked;
         engine.start_logic_from_view(move |_| {
-            let mut runtime = Runtime::new(view, logical(size));
+            let mut runtime = Runtime::within(view, logical(size), asked);
             runtime.controllers = dispatcher.map(controllers::Controllers::new);
             runtime.dispatch();
             runtime.set_clipboard(Box::new(SystemClipboard::new()));
@@ -2300,26 +2368,34 @@ impl<V: View> PlatformHost for Host<V> {
         self.engine.as_ref()?.text_input()
     }
     fn on_system_scheme(&mut self, dark: bool) {
-        // Told before there is a window, it is what the view opens in.
-        if let Some(view) = &mut self.view {
-            let _ = view.system_scheme(dark);
-        }
+        self.asked.system_dark = dark;
         self.send(InputEvent {
             kind: EventKind::SystemScheme,
             payload: Some(InputPayload::Bool(dark)),
             ..Default::default()
         });
     }
+    fn on_reduced_motion(&mut self, reduced: bool) {
+        // Asked again each time the window comes to the front.
+        if std::mem::replace(&mut self.asked.reduced_motion, reduced) == reduced {
+            return;
+        }
+        self.send(InputEvent {
+            kind: EventKind::ReducedMotion,
+            payload: Some(InputPayload::Bool(reduced)),
+            ..Default::default()
+        });
+    }
     fn on_window_focus(&mut self, surface: SurfaceId, focused: bool) {
         if !focused {
             self.mods = KeyModifiers::default();
-            self.send(InputEvent {
-                surface,
-                kind: EventKind::WindowFocus,
-                payload: Some(InputPayload::Bool(false)),
-                ..Default::default()
-            });
         }
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::WindowFocus,
+            payload: Some(InputPayload::Bool(focused)),
+            ..Default::default()
+        });
     }
 }
 
@@ -2845,6 +2921,7 @@ mod tests {
             registry: ControllerRegistry::new(),
             engine: None,
             view: None,
+            asked: Window::default(),
             mods: KeyModifiers::default(),
         };
         assert!(!host.wants_frames());

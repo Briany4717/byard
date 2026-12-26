@@ -31,7 +31,8 @@ pub trait Mounted {
     fn next_wake(&self) -> Option<u64>;
     /// Whether the picture is still on its way somewhere.
     fn animates(&self) -> bool;
-    fn system_scheme(&mut self, dark: bool) -> Answer;
+    /// Tells it `[width, height]` and `[focused, dark, less motion]`.
+    fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> Answer;
     fn state(&self) -> &[i64];
 }
 
@@ -181,8 +182,16 @@ macro_rules! mounted {
                 Self::animates(self)
             }
 
-            fn system_scheme(&mut self, dark: bool) -> $crate::host::Answer {
-                Self::system_scheme(self, dark).map(|u| (u.changed, u.overflow))
+            fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> $crate::host::Answer {
+                let ([width, height], [focused, system_dark, reduced_motion]) = (size, is);
+                let window = $crate::$module::Window {
+                    width,
+                    height,
+                    focused,
+                    system_dark,
+                    reduced_motion,
+                };
+                Self::window(self, window).map(|u| (u.changed, u.overflow))
             }
 
             fn state(&self) -> &[i64] {
@@ -234,8 +243,13 @@ fn step(view: &mut dyn Mounted, screen: &Screen, line: &str) -> Result<Answer, S
         let now = at.parse().map_err(|e| format!("{line}: {e}"))?;
         return Ok(view.advance(now));
     }
-    if verb == "system" {
-        return Ok(view.system_scheme(at == "1"));
+    if verb == "window" {
+        let mut said = [0.0; 5];
+        for (value, word) in said.iter_mut().zip(line.split(' ').skip(1)) {
+            *value = word.parse().map_err(|e| format!("{line}: {e}"))?;
+        }
+        let [width, height, is @ ..] = said;
+        return Ok(view.window([width, height], is.map(|is| is > 0.0)));
     }
     let at: usize = at.parse().map_err(|e| format!("{line}: {e}"))?;
     let control = screen
@@ -276,6 +290,7 @@ fn report(view: &dyn Mounted) -> Screen {
 
 fn play(entry: &Entry, clock: &str, script: &[&str]) -> Result<(), String> {
     let mut view = (entry.mount)(clock)?;
+    view.window([800.0, 8000.0], [true, false, false]);
     println!("@step mount");
     let mut screen = report(&*view);
     let mut seen = Vec::new();

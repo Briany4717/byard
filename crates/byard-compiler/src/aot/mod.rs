@@ -14,6 +14,7 @@ mod nav;
 mod rust;
 mod theme;
 mod types;
+mod window;
 
 use crate::Span;
 use crate::diagnostics::CompileError;
@@ -435,6 +436,13 @@ fn lower_with_scopes<'a>(
     if theme.follows_system {
         // Its window takes the system's scheme, whatever the program reads.
         lower.theme_state();
+    }
+    if lower.keeps_window() {
+        let local = "_if_window".to_owned();
+        let init = format!("let {local} = Window::default();\n");
+        lower.scopes[0].init_stmts.insert_str(0, &init);
+        let ty = lower.expressions.rust_type(Kind::Window);
+        lower.model.fields.push(("window".to_owned(), ty, local));
     }
     lower.finalize();
     Ok(lower)
@@ -1304,6 +1312,7 @@ impl<'a> Lower<'a> {
             lets: copy_ids(&parent.lets),
             ..Bindings::default()
         };
+        self.bind_window(&mut env);
         let args = call.map_or(&[][..], |el| el.content.as_slice());
         if args.len() > view.params.len() {
             return Err((view.span, "too many component arguments"));

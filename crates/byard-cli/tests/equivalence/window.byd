@@ -1,0 +1,35 @@
+//# window: width=500
+//# window: height=300
+//# window: focused=0
+//# window: dark=1 calm=1
+//# tap: Open
+//# window: width=900 focused=1
+//# tap: Open
+//# window: width=200
+//# window: dark=0 calm=0
+// A name of the program's own hides the window's.
+View Own(window: Int) { Text("own {window}") }
+
+View Halves() {
+    let half = window.width / 2
+
+    Column { Text("half {half:.1}") }
+}
+
+View Main() {
+    var open = false
+    let wide = window.width >= 600
+    let columns = wide ? 3 : 1
+
+    Column #[p: wide ? 24 : 8, width: window.width - 100] {
+        Text("{window.width} by {window.height}, {columns}")
+        Text("focused {window.focused} dark {window.system_dark} calm {window.reduced_motion}")
+        when wide { Text("wide") } else { Text("narrow") }
+        for i, name in ["a", "b", "c"] key name {
+            when i < columns { Text(name) }
+        }
+        when open { Halves() }
+        Own(3)
+        Button("Open") => open = !open
+    }
+}

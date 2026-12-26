@@ -862,7 +862,11 @@ pub struct Update {
 /// Text that borrows literals and owns computed strings.
 #[allow(dead_code)]
 pub type Str = std::borrow::Cow<'static, str>;
-/// What a host paints with where the program names no colour, in linear RGBA.
+",
+    );
+    out.push_str(super::window::WINDOW);
+    out.push_str(
+        "/// What a host paints with where the program names no colour, in linear RGBA.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
@@ -1214,7 +1218,8 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     }
     out.push_str(&model.visit);
     out.push_str("}\n");
-    super::theme::methods(lower, unhandled, &mut out);
+    super::theme::methods(lower, &mut out);
+    lower.window_method(unhandled, &mut out);
     if model.has_dynamic() {
         let _ = writeln!(out, "fn sync_rows(&mut self) {{ {} }}", model.sync_root);
     }
@@ -1545,8 +1550,10 @@ const WINDOW: &str = r"
         View::animates(self)
     }
 
-    fn system_scheme(&mut self, dark: bool) -> Option<byard_platform::aot::Update> {
-        View::system_scheme(self, dark).map(|update| byard_platform::aot::Update {
+    fn window(&mut self, window: byard_platform::aot::Window) -> Option<byard_platform::aot::Update> {
+        let byard_platform::aot::Window { width, height, focused, system_dark, reduced_motion } = window;
+        let window = Window { width, height, focused, system_dark, reduced_motion };
+        View::window(self, window).map(|update| byard_platform::aot::Update {
             changed: update.changed,
             overflow: update.overflow,
         })

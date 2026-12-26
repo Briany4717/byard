@@ -11,10 +11,10 @@
 //# toggle: 0
 //# wait: 150
 //# wait: 600
-//# system: light
+//# window: dark=1
 //# wait: 200
-//# system: dark
-//# system: dark
+//# window: dark=0
+//# window: width=300
 //# wait: 1000
 context Tint {
     ink: Color = #808080

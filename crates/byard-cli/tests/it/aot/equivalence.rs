@@ -258,14 +258,38 @@ fn native_byld_matches_the_interpreter_or_refuses() {
     }
     let started = std::time::Instant::now();
     let tally = run("equivalence", &entries);
-    let refused: usize = tally.refused.values().map(BTreeMap::len).sum();
+    let refused: BTreeSet<_> = tally.refused.values().flat_map(BTreeMap::keys).collect();
     println!(
-        "{} programs, compiled {:?}, {refused} refused for {} reasons, in {:.1} s",
+        "{} programs, {} refused in at least one edition, {} distinct reasons, in {:.1} s",
         entries.len(),
-        tally.compiled,
+        refused.len(),
         tally.refused.len(),
         started.elapsed().as_secs_f32()
     );
+    for edition in byard_compiler::edition::Edition::ALL {
+        let eligible = entries
+            .iter()
+            .filter(|entry| entry.editions.contains(&edition))
+            .count();
+        let compiled = tally
+            .compiled
+            .get(edition.as_str())
+            .copied()
+            .unwrap_or_default();
+        let rejected = tally
+            .refused
+            .values()
+            .flat_map(BTreeMap::values)
+            .filter(|editions| editions.contains(&edition))
+            .count();
+        println!(
+            "edition {}: {compiled}/{eligible} compiled, {rejected} refused",
+            edition.as_str()
+        );
+        if tally.problems.is_empty() {
+            assert_eq!(compiled + rejected, eligible, "missing edition outcome");
+        }
+    }
     assert!(
         tally.problems.is_empty(),
         "native Byld and the interpreter differ, or a program is neither compiled nor refused:\n\n{}\n",

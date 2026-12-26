@@ -22,9 +22,9 @@ pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
 mod look;
 mod scene;
+use byard_core::text::TypeSpacing;
 pub use look::Look;
 use look::Palette;
-use byard_core::text::TypeSpacing;
 pub use scene::{Align, Column, Justify, Style};
 use scene::{BUTTON_INSET, FIELD_INSET, GLYPH, Kind, Scene};
 
@@ -700,10 +700,7 @@ impl Painter<'_> {
             });
         }
         let is_placeholder = item.label.is_empty() && preedit.is_none();
-        let value_color = dim_alpha(
-            item.style.color.unwrap_or(self.palette.look.ink),
-            enabled,
-        );
+        let value_color = dim_alpha(item.style.color.unwrap_or(self.palette.look.ink), enabled);
         let text_color = if is_placeholder {
             [
                 value_color[0],
@@ -848,7 +845,11 @@ impl Painter<'_> {
             return;
         };
         let track_color = if checked {
-            if focused { self.palette.focus } else { self.palette.look.accent }
+            if focused {
+                self.palette.focus
+            } else {
+                self.palette.look.accent
+            }
         } else {
             self.palette.muted
         };
@@ -953,9 +954,11 @@ impl Painter<'_> {
         let oy = y + (height - side) / 2.0;
         let filled = checked || indeterminate;
         let fill = if filled {
-            item.style
-                .bg
-                .unwrap_or(if focused { self.palette.focus } else { self.palette.look.accent })
+            item.style.bg.unwrap_or(if focused {
+                self.palette.focus
+            } else {
+                self.palette.look.accent
+            })
         } else {
             self.palette.muted
         };
@@ -1075,7 +1078,11 @@ impl Painter<'_> {
             return;
         };
         let t = slider_ratio(value, min, max);
-        let accent = if focused { self.palette.focus } else { self.palette.look.accent };
+        let accent = if focused {
+            self.palette.focus
+        } else {
+            self.palette.look.accent
+        };
         let track_h = (height * 0.28).clamp(4.0, 8.0);
         let track_y = y + (height - track_h) / 2.0;
         let track_r = track_h / 2.0;

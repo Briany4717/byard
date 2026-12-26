@@ -186,12 +186,7 @@ impl<'a> Lower<'a> {
 
 impl Expressions<'_> {
     /// `t.token`, for the theme at `base`.
-    pub(super) fn token(
-        &mut self,
-        base: Value,
-        token: &str,
-        span: Span,
-    ) -> Result<Value, Failure> {
+    pub(super) fn token(&mut self, base: Value, token: &str, span: Span) -> Result<Value, Failure> {
         let theme = self.theme;
         let place = self.code(base).to_owned();
         match token {

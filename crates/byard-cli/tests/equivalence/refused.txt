@@ -112,6 +112,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/layout.md#zstack-2
     docs/guide/src/motion.md#colours-and-gradients
     docs/guide/src/styling.md#frosted-glass-and-ripple
+    examples/inventory (2027)
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `fn`
     docs/guide/src/state.md#fn-a-function-inside-a-view
@@ -234,31 +235,20 @@ nested lists are not supported: `List`
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
 
-optional value cannot be used for a non-optional type: `Color`
-    crates/byard-cli/examples/accessibility
-    crates/byard-cli/examples/checkbox
+optional value cannot be used for a non-optional type: `Str`
     crates/byard-cli/examples/colour
     crates/byard-cli/examples/components
     crates/byard-cli/examples/controls
     crates/byard-cli/examples/data
-    crates/byard-cli/examples/dev_loop
     crates/byard-cli/examples/drawing
     crates/byard-cli/examples/forms
     crates/byard-cli/examples/layout
-    crates/byard-cli/examples/modal_dialog
     crates/byard-cli/examples/motion
-    crates/byard-cli/examples/my_example
-    crates/byard-cli/examples/navigation
     crates/byard-cli/examples/overlays
-    crates/byard-cli/examples/performance
     crates/byard-cli/examples/scrolling
-    crates/byard-cli/examples/shape_morph
     crates/byard-cli/examples/surfaces
     crates/byard-cli/examples/text
     crates/byard-cli/examples/theme
-    examples/controller_demo
-    examples/inventory (2027)
-    examples/sparkline_view
 
 package cannot serialize controller descriptors: `bluetooth`
     docs/guide/src/desktop.md#bluetooth (2027)
@@ -314,8 +304,18 @@ unknown native binding: `tag`
     docs/guide/src/learn/byld.md#step-2-state
 
 unknown native binding: `window`
+    crates/byard-cli/examples/accessibility
+    crates/byard-cli/examples/checkbox
+    crates/byard-cli/examples/dev_loop
+    crates/byard-cli/examples/modal_dialog
+    crates/byard-cli/examples/my_example
+    crates/byard-cli/examples/navigation
+    crates/byard-cli/examples/performance
+    crates/byard-cli/examples/shape_morph
     docs/guide/src/motion.md#someone-who-asked-for-less-motion
     docs/guide/src/styling.md#the-window-as-a-value
+    examples/controller_demo
+    examples/sparkline_view
 
 unsupported helper signature: `total`
     docs/guide/src/language-reference.md#shared-functions-3

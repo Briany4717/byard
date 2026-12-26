@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 mod lambda;
+mod pick;
 
 use self::lambda::LambdaCall;
 use super::callback::{Callback, Runs};
@@ -324,8 +325,7 @@ fn byld_url(text: &str) -> Str {
 "#;
 
 /// What stands in the way of counting text.
-const CLUSTERS: &str =
-    "from edition 2027 text is counted by what a reader sees as one character, which native views do not do";
+const CLUSTERS: &str = "from edition 2027 text is counted by what a reader sees as one character, which native views do not do";
 
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
@@ -333,6 +333,8 @@ pub(super) struct Expressions<'a> {
     /// What a refusal says when it names something of the program's.
     pub(super) reason: Option<String>,
     pub(super) colors: super::color::Used,
+    /// What is known of the integers with a name, by their code.
+    bounds: HashMap<usize, pick::Bounds>,
     desugared: &'a Desugared,
     pub(super) checked_reply: Option<(Span, Value)>,
     codes: Vec<String>,
@@ -370,6 +372,7 @@ impl<'a> Expressions<'a> {
             theme,
             reason: None,
             colors: super::color::Used::default(),
+            bounds: HashMap::new(),
             desugared,
             checked_reply: None,
             codes: Vec::new(),
@@ -2206,6 +2209,11 @@ impl<'a> Expressions<'a> {
         span: Span,
         scope: &Scope<'_>,
     ) -> Result<Value, Failure> {
+        if let Expr::Array(items, _) = base
+            && let Some(picked) = self.compile_pick(items, index, scope)?
+        {
+            return Ok(picked);
+        }
         let base_val = self.compile_in(base, scope, None)?;
         let Kind::List(elem) = base_val.kind else {
             return Err((span, "expected a list to index"));
@@ -3854,7 +3862,7 @@ mod tests {
             ));
             let desugared = Desugared::default();
             let theme = Theme::byard_base();
-        let mut expressions = Expressions::new(&view, &desugared, &theme);
+            let mut expressions = Expressions::new(&view, &desugared, &theme);
             let on = Symbol::intern("on");
             let mut scope = Scope::default();
             let slot = expressions.place(Kind::Bool, "state");
@@ -3920,7 +3928,7 @@ mod tests {
             ));
             let desugared = Desugared::default();
             let theme = Theme::byard_base();
-        let mut expressions = Expressions::new(&view, &desugared, &theme);
+            let mut expressions = Expressions::new(&view, &desugared, &theme);
             let slot = expressions.place(Kind::Int, "state[0]");
             let name = Symbol::intern("n");
             let mut scope = Scope::default();

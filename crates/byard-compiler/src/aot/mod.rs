@@ -1398,6 +1398,10 @@ impl<'a> Lower<'a> {
                     self.expressions
                         .compile_in(&arg.value, &parent.init_values, expected)?;
                 let init_val = self.expressions.coerce(init_val, expected);
+                if !param.bind {
+                    self.expressions
+                        .keep_bounds(&arg.value, &parent.values, &[val, init_val]);
+                }
                 (val, init_val)
             } else if let Some(default) = &param.default {
                 let val = self
@@ -1408,6 +1412,8 @@ impl<'a> Lower<'a> {
                     .expressions
                     .compile_in(default, &env.init_values, expected)?;
                 let init_val = self.expressions.coerce(init_val, expected);
+                self.expressions
+                    .keep_bounds(default, &env.values, &[val, init_val]);
                 (val, init_val)
             } else if param.optional
                 && let Some(ty) = expected
@@ -1697,6 +1703,9 @@ impl<'a> Lower<'a> {
             return Err((init.span(), "none binding requires an optional type"));
         }
         let (let_id, live_val) = self.hold_let(value, narrowed);
+        if expected.is_none_or(|ty| ty.kind == Kind::Int) {
+            self.expressions.keep_bounds(init, &env.values, &[live_val]);
+        }
         env.writable.remove(name);
         env.values
             .insert(name, live_val.with_decimal(value.decimal));
@@ -1706,6 +1715,10 @@ impl<'a> Lower<'a> {
                 .compile_in(init, &env.init_values, expected)?;
             let init_val = self.expressions.coerce(init_val, expected);
             let init_place = self.hold_init(let_id, init_val, narrowed, env);
+            if expected.is_none_or(|ty| ty.kind == Kind::Int) {
+                self.expressions
+                    .keep_bounds(init, &env.init_values, &[init_place]);
+            }
             env.init_values.insert(name, init_place);
         }
         if let Expr::Array(items, _) = init {

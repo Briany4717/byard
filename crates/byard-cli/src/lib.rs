@@ -225,6 +225,12 @@ enum Command {
         #[arg(long, value_name = "PID")]
         attach: Option<u32>,
     },
+    /// Start Estela, the studio for icons and drawings, on a file or on the
+    /// start screen. Says the command that installs it when it is missing.
+    Estela {
+        /// The drawing file to open. Defaults to the start screen.
+        file: Option<PathBuf>,
+    },
     /// Render the project to a PNG, headlessly (no window).
     Shot {
         /// The project directory, `byard.toml` or `.byd`. Defaults to the
@@ -774,6 +780,9 @@ pub fn main(runner: Runner) {
         Command::Iris { path, attach } => commands::iris::run(&commands::iris::IrisArgs {
             path: path.as_deref(),
             attach,
+        }),
+        Command::Estela { file } => commands::estela::run(&commands::estela::EstelaArgs {
+            file: file.as_deref(),
         }),
         Command::Doc { path, out } => commands::doc::run(path.as_deref(), out.as_deref()),
         Command::Explain { name } => commands::explain::run(&name),

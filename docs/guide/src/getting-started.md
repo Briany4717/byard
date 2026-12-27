@@ -64,26 +64,48 @@ runs. `edition` is the version of byld the files are written in, and `byard new`
 writes the newest, `2027`. A few things mean something else in `2026`, and the
 chapters say where; [editions](language-reference.md#editions) lists them all.
 
-The second file is `main.byd`, a starter that counts taps and edits a label:
+The second file is `main.byd`, a starter with a view that counts taps, and two previews of it:
 
 ```byld
-// hello, starter view
-// Edit and save; the window updates instantly.
+// The view named Main is what the window shows. Save, and it follows.
 View Main() {
-    var count = 0
-    var label = "hello"
+    inject Theme as t
 
-    Column #[gap: 20, p: 32, align: center, justify: center] {
-        Text("{label}, tapped {count} times") #[size: 24]
+    var taps = 0
 
-        Button("Tap me") #[bg: 0x3B82F6, radius: 8, p: (vertical: 10, horizontal: 20),
-                           color: 0xFFFFFF, weight: bold] => count++
-
-        TextField #[bg: 0x374151, radius: 6, p: (horizontal: 12), height: 36,
-                    color: 0xFFFFFF, bind: label]
+    Column #[grow: 1, bg: t.surface, gap: 24, p: 32, align: center, justify: center] {
+        Text("Hello") #[size: 32, weight: bold, color: t.onSurface]
+        Counter(count: taps, on_tap: { taps++ })
     }
 }
+
+// A view of yours is used like any element. What it is given goes between the
+// parentheses, and it calls `on_tap` when it is pressed.
+View Counter(count: Int, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[gap: 16, align: center] {
+        Text(count == 1 ? "1 tap" : "{count} taps") #[size: 18, color: t.onSurface]
+        Button("Tap me") #[
+            p: (horizontal: 20, vertical: 10),
+            radius: 12,
+            bg: t.primary,
+            color: t.onPrimary,
+        ] => on_tap()
+    }
+}
+
+// Each preview is a picture of a view with values you choose. Iris draws them
+// side by side, with no need to run the app.
+preview "none yet" #[size: (260, 72)] { Counter(count: 0) }
+
+preview "many" #[size: (260, 72)] { Counter(count: 1280) }
 ```
+
+The colours come from the [theme](theming.md), so the app follows light and dark. A
+[preview](dev-loop.md#a-preview) is a picture of a view that the tools draw with no app running.
+`byard new --starter list` begins with a list that is kept between runs instead, and
+`--starter blank` with the window and a word in it.
 
 The third, `.gitignore`, holds one line, `/target`, for the day you add Rust.
 
@@ -94,11 +116,10 @@ cd hello
 byard dev
 ```
 
-A window opens. Tap the button and the count goes up. Type in the field and the
-words at the top change as you type.
+A window opens. Tap the button and the count goes up.
 
-Now leave the window open, change `"hello"` to `"hi there"` in `main.byd` and
-save. The window updates without closing, and `count` keeps its value. This is
+Now leave the window open, change `"Hello"` to `"Hi there"` in `main.byd` and
+save. The window updates without closing, and `taps` keeps its value. This is
 hot reload, and it is how you will spend most of your time. The
 [next chapter](dev-loop.md) covers it, and the other two commands you will use
 all the time.

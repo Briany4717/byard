@@ -228,6 +228,8 @@ store Desk {
     notice: Str = ""
     // The folder being opened, by its name, or "".
     opening: Str = ""
+    // Whether the start screen has the form of a new project.
+    making: Bool = false
 
     // The project that is open.
     name: Str = ""
@@ -346,6 +348,8 @@ context Do {
     openProject: Fn(Str) = none
     // Asks for a folder with the system's panel, and opens it.
     openFolder: Fn() = none
+    // Goes to the start screen, to create a project.
+    newProject: Fn() = none
     closeProject: Fn() = none
     openFile: Fn(Str) = none
     // Opens a file in the tab for the ones that are only looked at.
@@ -792,6 +796,7 @@ View Main() {
         iris.openProject(path)
             ok reply => {
                 desk.opening = ""
+                desk.making = false
                 let p = reply as Project
                 desk.byard = p.byard
                 desk.cargo = p.cargo
@@ -1206,6 +1211,10 @@ View Main() {
     provide Do(
         openProject: {|path| openProject(path) },
         openFolder: { openFolder() },
+        newProject: {
+            closeProject()
+            desk.making = true
+        },
         runPlugin: {|id| runPlugin(id) },
         closeProject: { closeProject() },
         openFile: {|id| openFile(id) },

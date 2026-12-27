@@ -63,6 +63,16 @@ With no project it opens a small window with the ones you had open, a folder to 
 apps that run now. The project's own window takes its place, and **Close the project**, in the
 menu under its name, brings the small one back.
 
+**Create a project**, in the same window, asks for a name and shows the folder it would go in:
+beside the last project you opened, or in `Byard` in your own folder if it is the first.
+**Change** picks another. Choose what it begins as and it opens with its `main.byd` drawn:
+
+- **A screen** has a view of yours in the window and two previews of it.
+- **A list** has things to do, kept for the next time in a store.
+- **Nothing yet** has the window and a word in it.
+
+`byard new --starter` writes the same ones from a terminal.
+
 ## The canvas
 
 A file is shown as its **Design**, the canvas, as its **Code**, or as both in **Split**. On the

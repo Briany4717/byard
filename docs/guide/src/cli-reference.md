@@ -39,15 +39,17 @@ A command that fails exits with status 1 and says why. `check` exits 1 when it f
 ## `byard new`
 
 ```text
-byard new <NAME>
+byard new [OPTIONS] <NAME>
 ```
 
 Scaffolds a project in a new directory called `NAME`: a `byard.toml`, a starter `main.byd` and a
-`.gitignore`. The manifest names the newest [edition](language-reference.md#editions).
+`.gitignore`. The manifest names the newest [edition](language-reference.md#editions). Iris makes
+the same projects from its [start screen](iris.md#starting-it).
 
 | Argument | |
 |----------|-|
 | `<NAME>` | The project's name, which is also the directory's. ASCII letters, digits, `-` and `_`, not starting with `.` or `-`. |
+| `--starter <STARTER>` | What `main.byd` begins as: `screen`, a view of yours with two previews (the default), `list`, a list that is kept between runs, or `blank`, the window and a word in it. |
 
 It refuses a directory that exists, and removes what it made if it fails part way.
 

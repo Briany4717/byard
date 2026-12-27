@@ -18,6 +18,7 @@ pub mod icon;
 pub mod live;
 pub mod manifest;
 pub mod solve;
+pub mod starter;
 
 pub use byard_compiler::check;
 pub use error::{ProjectError, ResolveError};

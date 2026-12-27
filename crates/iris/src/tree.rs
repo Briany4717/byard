@@ -402,13 +402,19 @@ fn plain(text: &str) -> String {
     }
 }
 
+/// The folder of whoever runs Iris.
+#[must_use]
+pub fn home() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    home.map(PathBuf::from)
+}
+
 /// `path` with the home folder written `~`, as the Project window's root
 /// row shows it.
 #[must_use]
 pub fn home_relative(path: &Path) -> String {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let path = PathBuf::from(shown(path));
-    if let Some(home) = home {
+    if let Some(home) = home() {
         if let Ok(rest) = path.strip_prefix(&home) {
             return if rest.as_os_str().is_empty() {
                 "~".to_string()

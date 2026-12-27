@@ -177,6 +177,7 @@ pub fn frame(
     tones: &Tones,
     icon: Option<&Shown>,
     family: Option<&Arc<str>>,
+    skip_paper: bool,
 ) -> RenderFrame {
     let mut out = RenderFrame::new();
     meshes.begin();
@@ -185,7 +186,7 @@ pub fn frame(
     };
     let way = inner.camera.way();
     let area = way.transform_rect_bbox(Rect::new(0.0, 0.0, board.width, board.height));
-    ground(&mut out, inner, &board, area, tones);
+    ground(&mut out, inner, &board, area, tones, skip_paper);
     let document = Arc::clone(inner.session.document());
     let dark = inner.looks.dark;
     let color = |ink: &Ink| document.color(ink, dark);
@@ -209,8 +210,16 @@ pub fn frame(
     out
 }
 
-/// The board itself, with its grid.
-fn ground(out: &mut RenderFrame, inner: &Inner, board: &Board, area: Rect, tones: &Tones) {
+/// The board itself, with its grid. When `skip_paper` is set, the board paper fill is
+/// already drawn behind a persistent trace texture so the picture shows through.
+fn ground(
+    out: &mut RenderFrame,
+    inner: &Inner,
+    board: &Board,
+    area: Rect,
+    tones: &Tones,
+    skip_paper: bool,
+) {
     let document = inner.session.document();
     let dark = inner.looks.dark;
     let mut pen = Pen {
@@ -224,29 +233,31 @@ fn ground(out: &mut RenderFrame, inner: &Inner, board: &Board, area: Rect, tones
         Rgba::rgb(0xFF, 0xFF, 0xFF)
     };
     let edge = faded(tones.ink, 0.14);
-    match &board.ground {
-        Paint::None => pen.rect(area, 0.0, paper, none, 0.0),
-        Paint::Flat(ink) => pen.rect(area, 0.0, document.color(ink, dark), none, 0.0),
-        Paint::Gradient(g) => {
-            pen.rect(area, 0.0, paper, none, 0.0);
-            let rect = Rect::new(0.0, 0.0, board.width, board.height);
-            let whole = rect.to_path(0.1);
-            let mesh = fill(&whole, Winding::NonZero, 0.15, rect);
-            if !mesh.indices.is_empty() {
-                let [zoom, _, _, _, x, y] = inner.camera.way().as_coeffs();
-                let transform = Transform {
-                    translate: [f(x), f(y)],
-                    scale: [f(zoom); 2],
-                    ..Transform::IDENTITY
-                };
-                pen.frame.push_fill(CanvasFill {
-                    mesh,
-                    color: linear(Rgba::BLACK),
-                    gradient: Some(ramp(g, &|ink| document.color(ink, dark))),
-                    transform,
-                    opacity: 1.0,
-                    dirty: true,
-                });
+    if !skip_paper {
+        match &board.ground {
+            Paint::None => pen.rect(area, 0.0, paper, none, 0.0),
+            Paint::Flat(ink) => pen.rect(area, 0.0, document.color(ink, dark), none, 0.0),
+            Paint::Gradient(g) => {
+                pen.rect(area, 0.0, paper, none, 0.0);
+                let rect = Rect::new(0.0, 0.0, board.width, board.height);
+                let whole = rect.to_path(0.1);
+                let mesh = fill(&whole, Winding::NonZero, 0.15, rect);
+                if !mesh.indices.is_empty() {
+                    let [zoom, _, _, _, x, y] = inner.camera.way().as_coeffs();
+                    let transform = Transform {
+                        translate: [f(x), f(y)],
+                        scale: [f(zoom); 2],
+                        ..Transform::IDENTITY
+                    };
+                    pen.frame.push_fill(CanvasFill {
+                        mesh,
+                        color: linear(Rgba::BLACK),
+                        gradient: Some(ramp(g, &|ink| document.color(ink, dark))),
+                        transform,
+                        opacity: 1.0,
+                        dirty: true,
+                    });
+                }
             }
         }
     }

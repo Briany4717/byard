@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Estela",
   "version": 1,
-  "digest": "f031751169f7147528acff0ff00832a1",
+  "digest": "c568b3763cddfb53c694423113109823",
   "needs": [],
   "types": {
     "Launch": {
@@ -410,6 +410,13 @@
       "doc": "Places the drawings at `paths` on the board in front. In a family each is an icon of its own.",
       "params": [{ "name": "paths", "type": "List<Str>" }],
       "ok": "Int",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "setTrace": {
+      "doc": "Sets a picture under the board in front to trace.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": null,
       "err": "Failure",
       "mode": "complete"
     },

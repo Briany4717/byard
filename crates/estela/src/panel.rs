@@ -868,6 +868,9 @@ fn of_board(inner: &Inner) -> Panel {
             switch("grid.snap", "Settle on it", inner.looks.snap_grid),
         ],
     ));
+    if let Some(trace) = &board.trace {
+        groups.push(of_trace(inner, board, trace));
+    }
     Panel {
         title: studio::text(&board.name),
         note: if board.icon { "Icon" } else { "Board" }.into(),
@@ -876,6 +879,57 @@ fn of_board(inner: &Inner) -> Panel {
         named: true,
         groups,
     }
+}
+
+fn of_trace(
+    inner: &Inner,
+    board: &estela_core::doc::Board,
+    trace: &estela_core::doc::Trace,
+) -> Group {
+    let step = if board.icon { 0.05 } else { 1.0 };
+    let mut rows = Vec::new();
+    if let Some(missing) = inner.trace_missing(trace) {
+        rows.push(Row {
+            key: "trace.missing".into(),
+            label: "Missing".into(),
+            kind: "note".into(),
+            value: missing,
+            ..Row::default()
+        });
+    }
+    rows.push(numbers(
+        "Position",
+        vec![
+            cell("trace.x", "X", Some(trace.x), step),
+            cell("trace.y", "Y", Some(trace.y), step),
+        ],
+    ));
+    rows.push(numbers(
+        "Size",
+        vec![
+            cell("trace.width", "W", Some(trace.width), step),
+            cell("trace.height", "H", Some(trace.height), step),
+        ],
+    ));
+    rows.push(numbers(
+        "Seen",
+        vec![cell("trace.opacity", "%", Some(trace.opacity * 100.0), 0.5)],
+    ));
+    rows.push(switch("trace.hidden", "Hidden", trace.hidden));
+    rows.push(switch("trace.locked", "Locked", trace.locked));
+    rows.push(Row {
+        key: "trace.remove".into(),
+        label: "Remove".into(),
+        kind: "actions".into(),
+        options: vec![Choice {
+            key: "trace.remove".into(),
+            name: "Remove".into(),
+            icon: "delete".into(),
+            says: "Remove the trace picture".into(),
+        }],
+        ..Row::default()
+    });
+    group("trace", "Trace", rows)
 }
 
 /// What a person typed as a number: one, or a sum of them. `24*2+1` is one too.
@@ -1262,6 +1316,7 @@ fn says(key: &str) -> &'static str {
         "name" => "Rename",
         "knot" => "Change the points",
         "board" => "Change the board",
+        "trace" => "Change the trace",
         "family" => "Change every icon",
         "symmetry" => "Change the symmetry",
         "joint" => "Put together",
@@ -1300,6 +1355,9 @@ pub fn write(inner: &mut Inner, key: &str, value: &str, gesture: i64) -> bool {
     }
     if key.starts_with("board.") || key.starts_with("family.") || key.starts_with("symmetry.") {
         return board_into(inner, key, value, step);
+    }
+    if key.starts_with("trace.") {
+        return trace_into(inner, key, value, step);
     }
     if let Some(what) = key.strip_prefix("ground.") {
         let new = ink(inner, value, 1.0);
@@ -1451,6 +1509,31 @@ fn rename(inner: &mut Inner, value: &str, step: &str) -> bool {
         }
         for id in chosen.iter() {
             board.change(*id, |n| n.name = name.to_string());
+        }
+    })
+}
+
+fn trace_into(inner: &mut Inner, key: &str, value: &str, step: &str) -> bool {
+    let number = sum(value);
+    let truth = value == "true";
+    let name = says(key);
+    inner.edit(name, step, |board, _, _| {
+        if key == "trace.remove" {
+            board.trace = None;
+            return;
+        }
+        let Some(trace) = &mut board.trace else {
+            return;
+        };
+        match (key, number) {
+            ("trace.x", Some(v)) => trace.x = v,
+            ("trace.y", Some(v)) => trace.y = v,
+            ("trace.width", Some(v)) => trace.width = v.max(1.0),
+            ("trace.height", Some(v)) => trace.height = v.max(1.0),
+            ("trace.opacity", Some(v)) => trace.opacity = (v / 100.0).clamp(0.0, 1.0),
+            ("trace.hidden", _) => trace.hidden = truth,
+            ("trace.locked", _) => trace.locked = truth,
+            _ => {}
         }
     })
 }

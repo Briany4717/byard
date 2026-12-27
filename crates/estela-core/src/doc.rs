@@ -295,6 +295,59 @@ impl Symmetry {
     }
 }
 
+/// A picture laid under a board to trace. Never leaves the editor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trace {
+    /// Where the picture lives.
+    pub path: String,
+    /// Left edge on the board.
+    pub x: f64,
+    /// Top edge on the board.
+    pub y: f64,
+    /// How wide it is drawn.
+    pub width: f64,
+    /// How high it is drawn.
+    pub height: f64,
+    /// How much of it is seen, from 0 to 1.
+    pub opacity: f64,
+    /// Whether it is not drawn.
+    pub hidden: bool,
+    /// Whether it cannot be moved or resized on the sheet.
+    pub locked: bool,
+}
+
+impl Trace {
+    /// A picture at the origin with half opacity.
+    #[must_use]
+    pub fn new(path: impl Into<String>, width: f64, height: f64) -> Self {
+        Self {
+            path: path.into(),
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            opacity: 0.5,
+            hidden: false,
+            locked: false,
+        }
+    }
+
+    /// A copy of this trace.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            path: crate::paint::copy_text(&self.path),
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+            opacity: self.opacity,
+            hidden: self.hidden,
+            locked: self.locked,
+        }
+    }
+}
+
 /// One drawing: an icon, a picture, a screen's ornament.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Board {
@@ -318,6 +371,8 @@ pub struct Board {
     pub symmetry: Symmetry,
     /// Its poses and the way through them.
     pub motion: Motion,
+    /// An optional picture under the sheet to trace.
+    pub trace: Option<Trace>,
 }
 
 impl Board {
@@ -335,6 +390,7 @@ impl Board {
             nodes: Vec::new(),
             symmetry: Symmetry::default(),
             motion: Motion::default(),
+            trace: None,
         }
     }
 

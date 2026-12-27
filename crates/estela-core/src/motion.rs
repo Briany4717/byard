@@ -408,6 +408,7 @@ fn copy_board(board: &Board) -> Board {
             steps: Vec::from(board.motion.steps.as_slice()),
             loops: board.motion.loops,
         },
+        trace: board.trace.as_ref().map(crate::doc::Trace::duplicate),
     }
 }
 

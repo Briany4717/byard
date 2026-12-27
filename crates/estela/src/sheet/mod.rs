@@ -8,22 +8,34 @@ pub mod tools;
 use std::sync::Arc;
 
 use byard::render::{
-    AttachCtx, CursorIcon, Event, EventCtx, FrameSize, Handled, Layout, NativeView, RenderCtx,
+    AttachCtx, BoxInstance, ClipShape, CursorIcon, Event, EventCtx, FrameSize, Handled, ImageFit,
+    Layout, NativeView, PersistentTexture, RenderCtx, SolidBoxPipeline, TextureDesc, TextureFormat,
     TextureKey,
 };
 use byard_core::platform::{EventKind, InputPayload, PointerButton};
 use estela_core::doc::Id;
-use estela_core::paint::Rgba;
-use kurbo::{Point, Size, Vec2};
+use estela_core::paint::{Paint, Rgba};
+use kurbo::{Point, Rect, Size, Vec2};
 
 use crate::icons::Workshop;
 use crate::studio::{Inner, Studio};
+use crate::trace::{self, TraceCache, UploadedTrace};
 use draw::Tones;
 use mesh::Meshes;
 use tools::{Drag, Grip, Mods, Tool};
 
 /// The one texture the sheet draws into.
 const TEXTURE: TextureKey = TextureKey::new(1);
+
+/// The persistent texture holding the trace picture under the sheet.
+const TRACE_TEXTURE: TextureKey = TextureKey::new(2);
+
+struct PreparedTrace {
+    persistent: PersistentTexture,
+    dest: Layout,
+    paper_rect: [f32; 4],
+    paper_color: [f32; 4],
+}
 
 /// What the body of the icon that is shown was asked for with.
 #[derive(Default)]
@@ -55,6 +67,7 @@ pub struct Easel {
     wake: Option<byard::Wake>,
     meshes: Meshes,
     asked: Asked,
+    trace_cache: TraceCache,
 }
 
 fn tone(color: u32) -> Rgba {
@@ -140,6 +153,114 @@ impl Easel {
         self.asked = now;
     }
 
+    #[allow(clippy::cast_possible_truncation, reason = "screen pixel coordinates")]
+    fn prepare_trace(
+        &mut self,
+        inner: &mut Inner,
+        sheet_size: (f32, f32),
+        layout: Layout,
+        cx: &mut RenderCtx<'_>,
+    ) -> Option<PreparedTrace> {
+        if !inner.open {
+            return None;
+        }
+        let board = inner.session.board()?;
+        let trace = board.trace.as_ref()?;
+        if trace.hidden || trace.opacity <= 0.0 {
+            return None;
+        }
+        let resolved = trace::resolve_path(&trace.path, inner.file.as_deref());
+        let resolved_key = resolved.display().to_string();
+        if self.trace_cache.decoded_path.as_deref() != Some(resolved.as_path()) {
+            self.trace_cache.decoded_path = Some(crate::studio::path_copy(&resolved));
+            self.trace_cache.invalidate_gpu();
+            match trace::decode(&resolved) {
+                Ok(img) => {
+                    self.trace_cache.decoded = Some(img);
+                    self.trace_cache.error = None;
+                    if inner
+                        .trace_error
+                        .as_ref()
+                        .is_some_and(|(p, _)| p == &resolved_key)
+                    {
+                        inner.trace_error = None;
+                    }
+                }
+                Err(err) => {
+                    self.trace_cache.decoded = None;
+                    self.trace_cache.error = Some(crate::studio::text(&err));
+                    inner.trace_error = Some((resolved_key, crate::studio::text(&err)));
+                    inner.say(err, true);
+                    return None;
+                }
+            }
+        }
+        let img = self.trace_cache.decoded.as_ref()?;
+        let way = inner.camera.way();
+        let trace_rect = way.transform_rect_bbox(Rect::new(
+            trace.x,
+            trace.y,
+            trace.x + trace.width,
+            trace.y + trace.height,
+        ));
+        let (tex_w, tex_h) = trace::texture_size(
+            (img.width(), img.height()),
+            trace_rect.width(),
+            trace_rect.height(),
+            f64::from(sheet_size.0),
+            f64::from(sheet_size.1),
+        );
+        let opacity_bits = trace.opacity.to_bits();
+        let desc = TextureDesc::new((tex_w, tex_h), TextureFormat::Rgba8Srgb);
+        let persistent = cx.texture(TRACE_TEXTURE, desc);
+        let same_upload = self.trace_cache.uploaded.as_ref().is_some_and(|u| {
+            u.path == resolved
+                && u.tex_w == tex_w
+                && u.tex_h == tex_h
+                && u.opacity_bits == opacity_bits
+        });
+        if !same_upload {
+            let pixels = trace::resize_with_opacity(img, tex_w, tex_h, trace.opacity);
+            cx.write_texture(TRACE_TEXTURE, (0, 0, tex_w, tex_h), pixels);
+            self.trace_cache.uploaded = Some(UploadedTrace {
+                path: resolved,
+                tex_w,
+                tex_h,
+                opacity_bits,
+            });
+            self.trace_cache.has_gpu_texture = true;
+        }
+        let place = Layout::new([
+            layout.rect[0] + trace_rect.x0 as f32,
+            layout.rect[1] + trace_rect.y0 as f32,
+            trace_rect.width() as f32,
+            trace_rect.height() as f32,
+        ]);
+        let board_area = way.transform_rect_bbox(Rect::new(0.0, 0.0, board.width, board.height));
+        let paper_rect = [
+            layout.rect[0] + board_area.x0 as f32,
+            layout.rect[1] + board_area.y0 as f32,
+            board_area.width() as f32,
+            board_area.height() as f32,
+        ];
+        let dark = inner.looks.dark;
+        let default_paper = if dark {
+            Rgba::rgb(0x0E, 0x12, 0x18)
+        } else {
+            Rgba::rgb(0xFF, 0xFF, 0xFF)
+        };
+        let paper_color = match &board.ground {
+            Paint::Flat(ink) => mesh::linear(inner.session.document().color(ink, dark)),
+            Paint::None | Paint::Gradient(_) => mesh::linear(default_paper),
+        };
+        Some(PreparedTrace {
+            persistent,
+            dest: place,
+            paper_rect,
+            paper_color,
+        })
+    }
+
     fn wheel(inner: &mut Inner, event: &Event) {
         let p = at(event.local);
         let by = Vec2::new(f64::from(event.delta.0), f64::from(event.delta.1));
@@ -197,17 +318,37 @@ impl NativeView for Easel {
             guide: tone(self.guide),
             ink: tone(self.ink),
         };
+        let trace_draw = self.prepare_trace(&mut inner, (w, h), layout, cx);
+        if trace_draw.is_none() && self.trace_cache.has_gpu_texture {
+            cx.drop_texture(TRACE_TEXTURE);
+            self.trace_cache.invalidate_gpu();
+        }
         let frame = draw::frame(
             &mut inner,
             &mut self.meshes,
             &tones,
             icon.as_deref(),
             crate::face(),
+            trace_draw.is_some(),
         );
         drop(inner);
         if fits {
             // How near it is is said beside it.
             studio.touch();
+        }
+        if let Some(trace_draw) = trace_draw {
+            cx.clip(ClipShape::Rect(layout.rect), |cx| {
+                let paper_pipe = cx.pipeline::<SolidBoxPipeline>();
+                cx.emit(
+                    paper_pipe,
+                    &[BoxInstance {
+                        rect: trace_draw.paper_rect,
+                        color: trace_draw.paper_color,
+                        ..BoxInstance::default()
+                    }],
+                );
+                cx.draw_texture(trace_draw.persistent, trace_draw.dest, ImageFit::Fill);
+            });
         }
         cx.draw_frame(
             TEXTURE,
@@ -287,7 +428,10 @@ impl NativeView for Easel {
         handled
     }
 
-    fn on_texture_lost(&mut self, _key: TextureKey) {
+    fn on_texture_lost(&mut self, key: TextureKey) {
+        if key == TRACE_TEXTURE {
+            self.trace_cache.invalidate_gpu();
+        }
         if let Some(wake) = &self.wake {
             wake.view();
         }

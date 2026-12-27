@@ -171,6 +171,8 @@ pub struct Inner {
     pub disk_bytes: Option<Vec<u8>>,
     /// A newer version of [`Inner::watched`] waiting while unsaved edits are open.
     pub pending_disk: Option<PendingDisk>,
+    /// Last missing/unreadable trace picture message: `(resolved_path, message)`.
+    pub trace_error: Option<(String, String)>,
     /// The tool in hand.
     pub tool: Tool,
     /// The tool to go back to when the space bar is let go.
@@ -228,6 +230,7 @@ impl Inner {
             watched: None,
             disk_bytes: None,
             pending_disk: None,
+            trace_error: None,
             tool: Tool::Select,
             held: None,
             camera: Camera {
@@ -266,6 +269,7 @@ impl Inner {
         self.watched = None;
         self.disk_bytes = None;
         self.pending_disk = None;
+        self.trace_error = None;
         self.tool = Tool::Select;
         self.drag = Drag::None;
         (self.hover, self.pen, self.writing) = (0, 0, 0);
@@ -425,6 +429,59 @@ impl Inner {
             says: says.into(),
             wrong,
         };
+    }
+
+    /// Sets a trace picture under the board in front, fitted to the board and stored
+    /// relative to the open document file when it has one.
+    ///
+    /// # Errors
+    /// When the path is not a supported image or cannot be decoded.
+    pub fn set_trace(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if !crate::trace::is_trace_image(path) {
+            return Err("Trace picture must be a PNG, JPEG, or WebP file".into());
+        }
+        let Some((board_w, board_h)) = self.session.board().map(|b| (b.width, b.height)) else {
+            return Err("There is no board to trace on".into());
+        };
+        let image = crate::trace::decode(path)?;
+        let (x, y, width, height) = crate::trace::fit_to_board(
+            f64::from(image.width()),
+            f64::from(image.height()),
+            board_w,
+            board_h,
+        );
+        let stored = crate::trace::relative_path(path, self.file.as_deref());
+        let trace = estela_core::doc::Trace {
+            path: stored,
+            x,
+            y,
+            width,
+            height,
+            opacity: 0.5,
+            hidden: false,
+            locked: false,
+        };
+        self.edit("Trace picture", "", |b, _, _| {
+            b.trace = Some(trace);
+        });
+        self.trace_error = None;
+        Ok(())
+    }
+
+    /// Returns a clear user-facing message when `trace`'s file is missing or unreadable.
+    #[must_use]
+    pub fn trace_missing(&self, trace: &estela_core::doc::Trace) -> Option<String> {
+        let resolved = crate::trace::resolve_path(&trace.path, self.file.as_deref());
+        let key = resolved.display().to_string();
+        if let Some((err_path, msg)) = &self.trace_error {
+            if err_path == &key {
+                return Some(text(msg));
+            }
+        }
+        if !resolved.exists() {
+            return Some(format!("Trace picture not found: {key}"));
+        }
+        None
     }
 
     /// The name of what is open.

@@ -99,6 +99,9 @@ fn moves(i: &Inner) -> bool {
 fn has_pose(i: &Inner) -> bool {
     board(i) && i.session.view.pose != REST
 }
+fn has_trace(i: &Inner) -> bool {
+    i.open && i.session.board().is_some_and(|b| b.trace.is_some())
+}
 const fn nothing(_: &mut Inner) {}
 
 /// An edit of the whole document, with the board in front.
@@ -802,6 +805,27 @@ commands! {
         "board.next" "Next board" "" "pagedown" boards => |i| go(i, 1);
         "board.previous" "Previous board" "" "pageup" boards => |i| go(i, -1);
         "board.hug" "Fit the board to the drawing" "" "" |i| board(i) && !icon(i) => hug;
+        "trace.toggle" "Show or hide trace" "eye-off" "" has_trace => |i| {
+            let hidden = i.session.board().and_then(|b| b.trace.as_ref()).is_some_and(|t| t.hidden);
+            i.edit(if hidden { "Show trace" } else { "Hide trace" }, "", |b, _, _| {
+                if let Some(t) = &mut b.trace {
+                    t.hidden = !hidden;
+                }
+            });
+        };
+        "trace.lock" "Lock or unlock trace" "lock" "" has_trace => |i| {
+            let locked = i.session.board().and_then(|b| b.trace.as_ref()).is_some_and(|t| t.locked);
+            i.edit(if locked { "Unlock trace" } else { "Lock trace" }, "", |b, _, _| {
+                if let Some(t) = &mut b.trace {
+                    t.locked = !locked;
+                }
+            });
+        };
+        "trace.remove" "Remove trace" "delete" "" has_trace => |i| {
+            i.edit("Remove trace", "", |b, _, _| {
+                b.trace = None;
+            });
+        };
     }
     "File" {
         "window.new" "New" "file" "mod+n" always => nothing;
@@ -809,6 +833,7 @@ commands! {
         "window.save" "Save" "save" "mod+s" open => nothing;
         "window.save.as" "Save as" "" "mod+shift+s" open => nothing;
         "window.import" "Place an SVG" "download" "" board => nothing;
+        "window.trace.open" "Trace a picture" "image" "" board => nothing;
         "window.export" "Export" "share" "mod+shift+e" open => nothing;
         "window.close" "Close" "" "mod+w" open => nothing;
         "window.actions" "Quick actions" "search" "mod+k" open => nothing;

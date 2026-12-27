@@ -485,7 +485,8 @@ pub fn same_document(a: &Document, b: &Document) -> bool {
                     && a.ground == b.ground
                     && a.symmetry == b.symmetry
                     && same_nodes(&a.nodes, &b.nodes)
-                    && a.motion == b.motion)
+                    && a.motion == b.motion
+                    && a.trace == b.trace)
         })
 }
 

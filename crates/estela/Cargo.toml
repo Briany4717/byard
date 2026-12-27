@@ -31,10 +31,10 @@ notify         = { workspace = true }
 # What was open, kept between runs.
 serde          = { workspace = true }
 serde_json     = { workspace = true }
+# Trace pictures under the sheet, and shot tests read the pictures they took.
+image          = { workspace = true, features = ["png", "jpeg", "webp"] }
 
 [dev-dependencies]
-# The shot tests read the pictures they took.
-image          = { workspace = true, features = ["png"] }
 # What comes out as byld goes through the compiler.
 byard-compiler = { workspace = true }
 byard-project  = { workspace = true }

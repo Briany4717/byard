@@ -132,6 +132,22 @@ View PanelRowView(row: PanelRow) {
         "text" => {
             Labelled(label: row.label) { WordField(row: row) }
         }
+        "note" => {
+            Text(row.value) #[typo: t.note, color: t.bad, p: (vertical: 4)]
+        }
+        "actions" => {
+            Row #[gap: 6, p: (vertical: 4), justify: end] {
+                for o in row.options key o.key {
+                    Action(
+                        label: o.name,
+                        name: o.icon,
+                        says: o.says,
+                        height: 30,
+                        on_tap: { act.run(o.key) },
+                    )
+                }
+            }
+        }
         "paint" => { PaintRow(row: row) }
         "effect" => { EffectHead(row: row) }
         "adds" => { AddEffect(row: row) }

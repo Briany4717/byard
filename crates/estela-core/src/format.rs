@@ -11,7 +11,7 @@ use std::sync::Arc;
 use kurbo::{BezPath, Point, Rect, Vec2};
 use toml::{Table, Value};
 
-use crate::doc::{Board, Body, Document, Family, Id, Joint, Node, Role, Swatch, Symmetry};
+use crate::doc::{Board, Body, Document, Family, Id, Joint, Node, Role, Swatch, Symmetry, Trace};
 use crate::effect::{Effect, Kind};
 use crate::geom::{Cap, Join, Winding};
 use crate::motion::{Ease, Motion, Pose, REST, Step};
@@ -86,6 +86,23 @@ fn write_board(out: &mut String, board: &Board) {
             "symmetry = {{ around = {}, mirror = {} }}",
             board.symmetry.around, board.symmetry.mirror
         );
+    }
+    if let Some(trace) = &board.trace {
+        let mut parts = vec![
+            format!("path = {}", quoted(&trace.path)),
+            format!("at = {}", list(&[trace.x, trace.y])),
+            format!("size = {}", list(&[trace.width, trace.height])),
+        ];
+        if !usual(trace.opacity, 0.5) {
+            parts.push(format!("opacity = {}", n(trace.opacity)));
+        }
+        if trace.hidden {
+            parts.push("hidden = true".into());
+        }
+        if trace.locked {
+            parts.push("locked = true".into());
+        }
+        let _ = writeln!(out, "trace = {{ {} }}", parts.join(", "));
     }
     // A node has an id in the file only when a pose speaks of it, counted as they are
     // on the board, so a drawing that was read is written the same.
@@ -640,6 +657,7 @@ fn read_board(document: &mut Document, value: Value, notes: &mut Vec<String>) ->
         board.ground = read_paint(&value).map_err(|e| format!("{where_at}, ground: {e}"))?;
     }
     let symmetry = reader.table("symmetry")?;
+    let trace = reader.table("trace")?;
     let nodes = reader.array("nodes")?;
     let poses = reader.array("pose")?;
     let motion = reader.table("motion")?;
@@ -652,6 +670,21 @@ fn read_board(document: &mut Document, value: Value, notes: &mut Vec<String>) ->
             mirror: reader.flag("mirror")?,
         };
         reader.done();
+    }
+    if let Some(table) = trace {
+        let trace_place = format!("{place}, trace");
+        let mut reader = Reader::new(table, &trace_place, notes);
+        let path = reader.text("path")?.unwrap_or_default();
+        let [x, y] = reader.numbers("at")?.unwrap_or([0.0, 0.0]);
+        let [tw, th] = reader.numbers("size")?.unwrap_or([width, height]);
+        let mut t = Trace::new(path, tw, th);
+        t.x = x;
+        t.y = y;
+        t.opacity = reader.number_or("opacity", 0.5)?.clamp(0.0, 1.0);
+        t.hidden = reader.flag("hidden")?;
+        t.locked = reader.flag("locked")?;
+        reader.done();
+        board.trace = Some(t);
     }
     // The ids of the file, and the ones they have here.
     let mut ids: HashMap<i64, Id> = HashMap::new();
@@ -1122,5 +1155,34 @@ steps = [
         assert!(wrong("\"#102030\"", "\"blue-ish\"").contains("fill: \"blue-ish\" is no colour"));
         assert!(wrong("to = \"Far\"", "to = \"Near\"").contains("no pose \"Near\""));
         assert!(wrong("[palette]", "[palette").contains("line 10"));
+    }
+
+    #[test]
+    fn board_trace_round_trips_and_omits_when_none() {
+        let (mut document, notes) = read(ALL).unwrap();
+        assert_eq!(notes, Vec::<String>::new());
+        assert_eq!(document.boards[0].trace, None);
+        let without = write(&document);
+        assert!(!without.contains("trace"));
+
+        let mut trace = Trace::new("ref/sketch.png", 120.5, 80.25);
+        trace.x = -10.0;
+        trace.y = 20.5;
+        trace.opacity = 0.35;
+        trace.hidden = true;
+        trace.locked = true;
+        Arc::make_mut(&mut document.boards[0]).trace = Some(trace.duplicate());
+
+        let with_trace = write(&document);
+        assert!(with_trace.contains("trace = { path = \"ref/sketch.png\""));
+        let (again, notes) = read(&with_trace).unwrap();
+        assert_eq!(notes, Vec::<String>::new());
+        assert_eq!(again.boards[0].trace.as_ref(), Some(&trace));
+        assert_eq!(with_trace, write(&again));
+
+        // Removing trace returns the written TOML to byte-for-byte identical output.
+        let mut cleared = document;
+        Arc::make_mut(&mut cleared.boards[0]).trace = None;
+        assert_eq!(write(&cleared), without);
     }
 }

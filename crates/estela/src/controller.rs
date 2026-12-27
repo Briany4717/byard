@@ -470,6 +470,14 @@ impl Estela {
                     crate::studio::text(first)
                 };
                 i.say(says, false);
+            } else if let Some(trace) = i.session.board().and_then(|b| b.trace.as_ref()) {
+                let resolved = crate::trace::resolve_path(&trace.path, i.file.as_deref());
+                if !resolved.exists() {
+                    let msg = format!("Trace picture not found: {}", resolved.display());
+                    i.trace_error =
+                        Some((resolved.display().to_string(), crate::studio::text(&msg)));
+                    i.say(msg, true);
+                }
             }
         });
         self.parts.shelf.opened(path);
@@ -481,6 +489,11 @@ impl Estela {
         let p = &self.parts;
         let mut inner = p.studio.lock();
         inner.still();
+        if crate::trace::has_absolute_path(inner.session.document()) {
+            inner.session.edit("Relativize trace paths", "", |d, _, _| {
+                crate::trace::relativize_document(d, path);
+            });
+        }
         let document = Arc::clone(inner.session.document());
         let (notes, bytes) = files::save_bytes(path, &document, inner.session.evaluator())?;
         inner.session.saved();
@@ -1038,6 +1051,19 @@ impl Estela {
         }
         self.parts.studio.touch();
         Ok(done)
+    }
+
+    /// Sets a picture under the board in front to trace.
+    ///
+    /// # Errors
+    /// When the file cannot be read as a PNG, JPEG, or WebP picture.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn set_trace(&self, path: String) -> Result<(), Failure> {
+        self.parts
+            .studio
+            .change(|i| i.set_trace(std::path::Path::new(&path)))
+            .map_err(failed)
     }
 
     /// Writes the board in front to the file `to`, or with `every` all of them into the

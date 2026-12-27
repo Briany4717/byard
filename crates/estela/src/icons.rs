@@ -227,7 +227,7 @@ impl Drop for Workshop {
 }
 
 enum Next {
-    Body(BodyJob),
+    Body(Box<BodyJob>),
     Picture(Order, Job),
 }
 
@@ -245,7 +245,7 @@ fn work(inner: &Weak<Inner>, letters: Arc<Letters>) {
                 }
                 // What the hand is on comes first.
                 if let Some(body) = state.body.take() {
-                    break Next::Body(body);
+                    break Next::Body(Box::new(body));
                 }
                 if let Some(order) = state.waiting.pop_front() {
                     if let Some(job) = state.jobs.remove(&order) {

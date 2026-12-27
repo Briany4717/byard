@@ -170,10 +170,10 @@ pub fn note_trouble(data: &Path) {
     }));
 }
 
-/// Writes in `data` that Iris could not open, and why: there is no window to
+/// Writes in `data` why Iris could not open or go on: there is no window to
 /// say it in and, on Windows, no console.
-pub fn note_not_opened(data: &Path, why: &dyn std::fmt::Display) {
-    note(&data.join(TROUBLE), &format!("Iris did not open: {why}"));
+pub fn note_stopped(data: &Path, why: &dyn std::fmt::Display) {
+    note(&data.join(TROUBLE), &format!("Iris stopped: {why}"));
 }
 
 /// Adds `what` to `file`, once however often it goes wrong.
@@ -213,13 +213,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn why_it_did_not_open_is_told_the_first_time_too() {
-        let data = std::env::temp_dir().join(format!("iris-not-opened-{}", std::process::id()));
+    fn why_it_stopped_is_told_the_first_time_too() {
+        let data = std::env::temp_dir().join(format!("iris-stopped-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        note_not_opened(&data, &"there is nothing to draw with\nat all");
+        note_stopped(&data, &"there is nothing to draw with\nat all");
         let said = Usage::at(&data).said(false);
         assert!(
-            said.contains("Iris did not open: there is nothing to draw with"),
+            said.contains("Iris stopped: there is nothing to draw with"),
             "{said}"
         );
         std::fs::remove_dir_all(&data).unwrap();

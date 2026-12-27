@@ -38,7 +38,7 @@ fn main() -> std::process::ExitCode {
             match iris::app(start).run() {
                 Ok(()) => std::process::ExitCode::SUCCESS,
                 Err(e) => {
-                    iris::usage::note_not_opened(&data, &e);
+                    iris::usage::note_stopped(&data, &e);
                     eprintln!("iris: {e}");
                     std::process::ExitCode::FAILURE
                 }

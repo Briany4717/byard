@@ -27,7 +27,7 @@ glibc=$(objdump -T "$root"/usr/bin/* | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tai
 # A `-` in a version orders after its release and a `~` before it.
 cat > "$work/control/control" <<CONTROL
 Package: byard-iris
-Version: ${version//-/\~}
+Version: $(tr - "~" <<< "$version")
 Architecture: amd64
 Maintainer: Byard contributors <noreply@byard.dev>
 Installed-Size: $(du -sk "$root" | cut -f 1)

@@ -125,6 +125,8 @@ pub struct App {
     /// Whether the running app follows its project's files: see
     /// [`hot_reload`](App::hot_reload).
     hot_reload: bool,
+    /// The language the program is in: see [`words`](App::words).
+    pub(crate) words: Option<Arc<Words>>,
     /// Whether a tool may attach to the running app: see
     /// [`inspect`](App::inspect).
     #[cfg(feature = "inspect")]
@@ -202,6 +204,7 @@ impl App {
             duplicate_views: Vec::new(),
             shared: byard_core::render::Shared::new(),
             hot_reload: false,
+            words: None,
             #[cfg(feature = "inspect")]
             inspect: false,
             trace: None,
@@ -426,6 +429,37 @@ impl App {
         self
     }
 
+    /// Shows the program in the language `words` says, now and each time that
+    /// changes, with its state kept.
+    ///
+    /// The views are written in one language, and a [`Catalog`] has what each
+    /// of their texts is in another. A text it does not have stays as it is
+    /// written, and so do those of packages. What the Rust half says is its own
+    /// to translate: [`Catalog::get`] has the same words for it.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// use std::sync::Arc;
+    ///
+    /// let spanish = [
+    ///     ("Save", "Guardar"),
+    ///     ("{files.len} files", "{files.len} archivos"),
+    /// ];
+    /// let words = Arc::new(byard::Words::new(Some(Arc::new(
+    ///     spanish.into_iter().collect(),
+    /// ))));
+    /// byard::App::new("src/main.byd").words(&words).run()
+    /// # }
+    /// ```
+    ///
+    /// [`Catalog`]: crate::Catalog
+    /// [`Catalog::get`]: crate::Catalog::get
+    #[must_use]
+    pub fn words(mut self, words: &Arc<Words>) -> Self {
+        self.words = Some(Arc::clone(words));
+        self
+    }
+
     /// Registers a native view so `byld` can name it as an element
     /// (RFC-0039).
     ///
@@ -644,7 +678,9 @@ impl App {
         if crate::controllers::maybe_describe(&self.provided)? {
             return Ok(());
         }
-        let program = load_program_and_previews(&self.entry, Some(&self.provided), self.check())
+        let words = self.words.as_deref();
+        let provided = Some(self.provided.as_slice());
+        let program = load_program_and_previews(&self.entry, words, provided, self.check())
             .map(|(program, _)| program)
             .map_err(announced)?;
         self.extend(&program.assets, program.desktop.as_deref())?;
@@ -708,8 +744,11 @@ impl App {
         let reloads = if self.hot_reload {
             Some(self.follow_project()?)
         } else {
-            None
+            self.words.as_ref().map(|_| Reloads::default())
         };
+        if let (Some(words), Some(reloads)) = (&self.words, &reloads) {
+            self.follow_words(words, reloads)?;
+        }
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
         byard_core::cap::configure_system(&mut registry, &system.open_schemes);
@@ -791,9 +830,7 @@ impl App {
         // Images the app draws are decoded by the engine, which a running app
         // already re-reads when they change; only the program is followed here.
         let (assets, _ignored) = crossbeam_channel::unbounded();
-        let mut project = byard_project::live::Reader::new(Some(&self.entry))
-            .since(&manifest)
-            .checked(self.check());
+        let mut project = self.reader(&manifest);
         let mut files = manifest.watch_files;
         if let Some(one) = &self.stands_in {
             project = project.beside(one.file.as_deref(), &one.read_again);
@@ -809,6 +846,28 @@ impl App {
         .map_err(|e| ByardError::Platform(format!("hot reload: {e}")))?;
         std::mem::forget(watcher);
         Ok(reloads)
+    }
+
+    /// What reads the project of `manifest` again while the app runs.
+    fn reader(&self, manifest: &byard_project::manifest::Manifest) -> byard_project::live::Reader {
+        byard_project::live::Reader::new(Some(&self.entry))
+            .since(manifest)
+            .checked(self.check())
+            .in_words(self.words.as_ref())
+    }
+
+    /// Sends the program to `reloads` each time `words` changes, in the new ones.
+    fn follow_words(&self, words: &Words, reloads: &Reloads) -> Result<(), ByardError> {
+        let manifest = byard_project::manifest::Manifest::discover(Some(&self.entry))?;
+        let project = std::sync::Mutex::new(self.reader(&manifest));
+        let reloads = Arc::clone(reloads);
+        words.on_change(move || {
+            let mut project = project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            reloads.publish(project.read());
+        });
+        Ok(())
     }
 }
 
@@ -1008,17 +1067,19 @@ pub(crate) fn announced(error: ByardError) -> ByardError {
 pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
     // A running app draws no preview (RFC-0077 §7): they are dropped here,
     // right after the program is read.
-    load_program_and_previews(entry, None, None).map(|(program, _)| program)
+    load_program_and_previews(entry, None, None, None).map(|(program, _)| program)
 }
 
 /// [`load_program`], with the project's previews (RFC-0077 §7), for a shot of
 /// one of them. One in which `check` finds an error is not loaded.
 pub(crate) fn load_program_and_previews(
     entry: &Path,
+    words: Option<&Words>,
     provided: Option<&[Arc<dyn Controller>]>,
     check: Option<byard_project::live::Check>,
 ) -> Result<(Program, Vec<byard_compiler::preview::Preview>), ByardError> {
-    let manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
+    let mut manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
+    manifest.words = words.and_then(Words::catalog);
     let (mut program, packages) = byard_project::deps::resolve_project(&manifest)?;
     if let Some(check) = check {
         program.errors = check(&program, &manifest);

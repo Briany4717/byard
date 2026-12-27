@@ -453,7 +453,8 @@ impl App {
                 ..
             },
             previews,
-        ) = load_program_and_previews(&self.entry, provided, None).map_err(announced)?;
+        ) = load_program_and_previews(&self.entry, self.words.as_deref(), provided, None)
+            .map_err(announced)?;
         let preview = plan
             .preview
             .as_deref()

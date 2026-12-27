@@ -185,6 +185,10 @@ pub struct Manifest {
     /// dev runner watches besides the sources, so editing either applies
     /// live. Empty for bare-file usage.
     pub watch_files: Vec<PathBuf>,
+    /// The words the project's own sources are read with, when they are not to
+    /// be the ones it is written in. The file says nothing of it: who reads the
+    /// project does.
+    pub words: Option<Arc<byard_compiler::words::Catalog>>,
     /// The `[native_views]` table (RFC-0039): the elements the app's Rust
     /// half draws, declared so that tools which cannot link that Rust
     /// (`byard check`, `byard dev`, the editor) still know them.
@@ -497,6 +501,7 @@ impl Manifest {
                 system: SystemConfig::default(),
                 desktop: None,
                 watch_files: Vec::new(),
+                words: None,
                 native_views: Vec::new(),
                 platform_views: Vec::new(),
                 icon: None,
@@ -533,6 +538,7 @@ impl Manifest {
             system: SystemConfig::default(),
             desktop: None,
             watch_files: Vec::new(),
+            words: None,
             native_views: Vec::new(),
             platform_views: Vec::new(),
             icon: None,
@@ -649,6 +655,7 @@ impl Manifest {
             system,
             desktop,
             watch_files,
+            words: None,
             native_views,
             platform_views,
             icon,

@@ -1539,6 +1539,10 @@ pub fn project_source_files(manifest: &Manifest) -> Result<Vec<SourceFile>, Proj
         .into_iter()
         .map(|(name, path)| {
             let source = std::fs::read_to_string(&path).map_err(|e| ProjectError::io(&path, e))?;
+            let source = match &manifest.words {
+                Some(words) => words.put_in(&source).into_owned(),
+                None => source,
+            };
             Ok(SourceFile { name, source })
         })
         .collect()

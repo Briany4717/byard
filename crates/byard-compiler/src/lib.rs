@@ -45,6 +45,7 @@ pub mod symbol;
 pub mod util;
 pub mod vector;
 pub mod wire;
+pub mod words;
 
 pub use diagnostics::{CompileError, Span};
 pub use lexer::Token;

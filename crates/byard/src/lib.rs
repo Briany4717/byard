@@ -67,6 +67,10 @@ pub use byard_project::extension::{Extension, Setup};
 /// What a [`ByardError::Project`] holds when [`Shot::preview`] names no
 /// preview of the app (RFC-0077 §7): the address, and the closest ones.
 pub use byard_compiler::preview::PreviewNotFound;
+/// What an app is read in, in a language other than the one it is written in, and
+/// what says which: see [`App::words`].
+pub use byard_compiler::words::Catalog;
+pub use byard_project::words::Words;
 
 /// Re-exported so an app's `main` can name the error `App::run` returns
 /// without depending on `byard-core` directly.

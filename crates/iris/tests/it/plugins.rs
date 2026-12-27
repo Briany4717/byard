@@ -80,7 +80,7 @@ fn put(folder: &Path, file: &str, text: &str) {
 /// Iris on a project of one file with the plugin in its folder, and the file.
 fn with_plugin(name: &str) -> (Glow, PathBuf, PathBuf) {
     let root = project(name, &[("main.byd", MAIN)]).canonicalize().unwrap();
-    let plugin = root.parent().unwrap().join(format!("{name}-plugin"));
+    let plugin = scratch(name).join("plugin");
     put(&plugin, "plugin.toml", PLUGIN);
     put(&plugin, "src/notes.byd", PANEL);
     let snippet = r#"{"Line": {"prefix": "line", "body": "Text(\"${1:one}\", ${2:two})$0"}}"#;
@@ -277,7 +277,7 @@ fn an_action_is_found_and_changes_the_file() {
 #[test]
 fn a_panel_is_drawn_with_the_icons_of_iris() {
     let root = project("plugin-shot", &[("main.byd", MAIN)]);
-    let plugin = root.parent().unwrap().join("plugin-shot-plugin");
+    let plugin = scratch("plugin-shot").join("plugin");
     put(&plugin, "plugin.toml", PLUGIN);
     let panel = PANEL.replace(
         "        Text(\"Pressed",

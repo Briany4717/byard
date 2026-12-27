@@ -242,6 +242,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A reply that does not fit its type names the field.** `state as Launch` says `Launch.recent[].path` is another type or is not there, where it printed both types whole, and a record with no name is shown by its first six fields.
 - **A choice of a list and an empty one is that list.** `let some = on ? rows : []` was of no known type to `byard check`, so `some.get(0) != none` was refused as never absent and a wrong field of a row was not told.
 - **A hidden window's graphics memory is given back.** It was let go of, but the driver was not asked to free it until the next frame, which a hidden window has none of.
 - **An app built with `byard build --aot` opens in a Wayland session** without XWayland, and gives memory back when it is hidden or the system asks, as any other.

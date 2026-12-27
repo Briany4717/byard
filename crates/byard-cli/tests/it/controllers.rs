@@ -191,3 +191,51 @@ fn bin_flag_selects_the_binary_to_run() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A reply read as a type it does not fit is told by the field that is not
+/// there or is another, not by the two whole types.
+#[test]
+fn a_reply_that_does_not_fit_a_type_names_the_field() {
+    let dir = scratch("reply-type");
+    write(
+        &dir.join("byard.toml"),
+        "[project]\nname = \"app\"\nentry = \"src/main.byd\"\nedition = \"2027\"\n",
+    );
+    write(
+        &dir.join("controllers/Stock.json"),
+        include_str!("../../../../docs/language/controller-contract/controllers/Stock.json"),
+    );
+    for (ty, read, says) in [
+        (
+            "{ sku: Str, qty: Str }",
+            "rows as List<Shelf>",
+            "`Shelf.qty` is a `Str`, and in the reply it is a `Int`",
+        ),
+        (
+            "{ sku: Str, place: Int }",
+            "rows as List<Shelf>",
+            "`Shelf.place` is a `Int`, and the reply does not have it",
+        ),
+        (
+            "{ sku: Str, note: Str }",
+            "rows[0] as Shelf",
+            "`Shelf.note` is a `Str`, and in the reply it is a `Str?`",
+        ),
+        (
+            "{ sku: Str }",
+            "rows as Str",
+            "a reply of type `List<{ sku: Str, name: Str, qty: Int, note: Str? }>` cannot be read as `Str`",
+        ),
+    ] {
+        write(
+            &dir.join("src/main.byd"),
+            &format!(
+                "type Shelf = {ty}\n\nView Main() {{\n    inject Stock as stock\n    on mount => \
+                 stock.list(\"\") ok rows => {{ let held = {read} }}\n    Text(\"hi\")\n}}\n"
+            ),
+        );
+        let out = byard(&dir, &["check", "--short"]);
+        assert!(text(&out).contains(says), "{read}: {}", text(&out));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

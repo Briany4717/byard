@@ -222,6 +222,69 @@ impl Region {
         }
     }
 
+    /// This and `other`, without consuming `self`.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        if other.is_empty() {
+            return self.copy();
+        }
+        if self.is_empty() {
+            return other.copy();
+        }
+        self.overlay(other, OverlayRule::Union)
+    }
+
+    /// This but for what `other` covers, without consuming `self`.
+    #[must_use]
+    pub fn difference(&self, other: &Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return self.copy();
+        }
+        self.overlay(other, OverlayRule::Difference)
+    }
+
+    /// What both cover, without consuming `self`.
+    #[must_use]
+    pub fn intersection(&self, other: &Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return Self::empty(self.tolerance);
+        }
+        self.overlay(other, OverlayRule::Intersect)
+    }
+
+    /// Its edge moved out by `by`, or in when it is under zero, without consuming
+    /// `self`.
+    #[must_use]
+    pub fn offset(&self, by: f64) -> Self {
+        if self.is_empty() || by.abs() < 1e-9 {
+            return self.copy();
+        }
+        let rim = self.rim(by.abs());
+        if by > 0.0 {
+            self.union(&rim)
+        } else {
+            self.difference(&rim)
+        }
+    }
+
+    /// A copy of this region's outlines and holes.
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        Self {
+            shapes: self
+                .shapes
+                .iter()
+                .map(|shape| {
+                    shape
+                        .iter()
+                        .map(|ring| Vec::from(ring.as_slice()))
+                        .collect()
+                })
+                .collect(),
+            tolerance: self.tolerance,
+        }
+    }
+
     /// This and `other`.
     #[must_use]
     pub fn with(self, other: &Self) -> Self {
@@ -854,9 +917,9 @@ mod tests {
             0.01,
         );
         let area = |r: Region| r.area().round();
-        assert!((area(a.clone().with(&b)) - 150.0).abs() < 0.1);
-        assert!((area(a.clone().without(&b)) - 50.0).abs() < 0.1);
-        assert!((area(a.clone().within(&b)) - 50.0).abs() < 0.1);
+        assert!((area(a.union(&b)) - 150.0).abs() < 0.1);
+        assert!((area(a.difference(&b)) - 50.0).abs() < 0.1);
+        assert!((area(a.intersection(&b)) - 50.0).abs() < 0.1);
         assert!((area(a.either(&b)) - 100.0).abs() < 0.1);
     }
 

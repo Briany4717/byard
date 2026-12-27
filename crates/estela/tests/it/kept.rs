@@ -45,12 +45,12 @@ fn a_drawing_is_the_same_after_it_is_saved_and_opened() {
 #[test]
 fn what_was_not_saved_is_there_the_next_time() {
     let folder = scratch("draft");
-    let shelf = Shelf::at(folder.clone());
+    let file = folder.join("wake.estela");
+    let shelf = Shelf::at(folder);
     assert!(shelf.left().is_none());
     let document = samples::make("wake");
-    let file = folder.join("wake.estela");
     shelf.draft(&document, Some(&file)).unwrap();
-    let (left, of) = Shelf::at(folder).left().unwrap();
+    let (left, of) = Shelf::at(file.parent().unwrap().into()).left().unwrap();
     assert_eq!(format::write(&left), format::write(&document));
     assert_eq!(of.as_deref(), Some(&*file));
     shelf.saved();
@@ -108,27 +108,30 @@ fn a_family_goes_out_a_file_for_each_icon() {
 #[test]
 fn what_follows_a_drawing_is_written_each_time_it_is_saved() {
     let parts = open("follows", "wake");
-    let folder = scratch("follows-out");
-    let file = scratch("follows-file").join("wake.estela");
     {
         let mut i = parts.studio.lock();
-        i.file = Some(file.clone());
+        i.file = Some(scratch("follows-file").join("wake.estela"));
         let how = How {
             kind: Kind::Svg,
             ..How::default()
         };
-        i.follows = Some((folder.clone(), how));
+        i.follows = Some((scratch("follows-out"), how));
     }
     let mut hand = Hand::on(parts);
     hand.key("mod+s");
-    assert!(file.exists());
-    let out = names(&folder);
-    let read = || std::fs::read_to_string(folder.join(&out[0])).unwrap();
-    let was = read();
+    assert!(hand.look(|i| i.file.as_ref().unwrap().exists()));
+    let read = |hand: &Hand| {
+        hand.look(|i| {
+            let folder = &i.follows.as_ref().unwrap().0;
+            let out = names(folder);
+            std::fs::read_to_string(folder.join(&out[0])).unwrap()
+        })
+    };
+    let was = read(&hand);
     hand.key("r");
     hand.draw_on((200.0, 200.0), (500.0, 400.0), "");
     assert!(hand.look(|i| i.session.is_changed()));
     hand.key("mod+s");
     assert!(!hand.look(|i| i.session.is_changed()));
-    assert_ne!(read(), was);
+    assert_ne!(read(&hand), was);
 }

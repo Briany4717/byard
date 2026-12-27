@@ -12,6 +12,7 @@ use kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use crate::doc::{Board, Body, Document, Id, Joint, Node, find};
 use crate::eval::{Evaluator, Piece};
 use crate::geom::{self, Region, Winding};
+use crate::paint::Stroke;
 use crate::shape::{Shape, Sub};
 
 /// The point `node` turns about.
@@ -586,15 +587,15 @@ pub fn flatten(document: &mut Document, board: Id, ids: &[Id], evaluator: &mut E
                 continue;
             }
             made.push(Node {
-                fill: piece.fill.clone(),
-                stroke: piece.stroke.clone(),
+                fill: piece.fill.duplicate(),
+                stroke: piece.stroke.as_ref().map(Stroke::duplicate),
                 opacity: piece.opacity,
                 glow: piece.glow,
                 role: node.role,
                 delay: node.delay,
                 ..Node::new(
                     id,
-                    node.name.clone(),
+                    crate::paint::copy_text(&node.name),
                     Body::Shape(Shape::Path {
                         subs,
                         winding: piece.winding,
@@ -613,7 +614,7 @@ pub fn flatten(document: &mut Document, board: Id, ids: &[Id], evaluator: &mut E
                     role: node.role,
                     ..Node::new(
                         id,
-                        node.name.clone(),
+                        crate::paint::copy_text(&node.name),
                         Body::Group {
                             nodes: made.into_iter().map(Arc::new).collect(),
                             joint: Joint::None,
@@ -637,7 +638,7 @@ fn clipped(piece: &Piece, tolerance: f64) -> BezPath {
         Some(clip) => Region::of(&piece.path, piece.winding, tolerance)
             .within(&Region::of(clip, Winding::NonZero, tolerance))
             .path(),
-        None => piece.path.clone(),
+        None => crate::eval::copy_path(&piece.path),
     }
 }
 
@@ -659,14 +660,14 @@ pub fn outline(document: &mut Document, board: Id, ids: &[Id], evaluator: &mut E
             .filter_map(|p| p.stroke.as_ref().map(|s| p.line_region(s, tolerance)))
             .fold(Region::empty(tolerance), |all, one| all.with(&one));
         let line = Node {
-            fill: stroke.paint.clone(),
+            fill: stroke.paint.duplicate(),
             stroke: None,
             role: node.role,
             opacity: node.opacity,
             glow: node.glow,
             ..Node::new(
                 id,
-                node.name.clone(),
+                crate::paint::copy_text(&node.name),
                 Body::Shape(Shape::Path {
                     subs: Sub::all_of(&region.path()),
                     winding: Winding::NonZero,
@@ -685,7 +686,7 @@ pub fn outline(document: &mut Document, board: Id, ids: &[Id], evaluator: &mut E
                 role: node.role,
                 ..Node::new(
                     id,
-                    node.name.clone(),
+                    crate::paint::copy_text(&node.name),
                     Body::Group {
                         nodes: vec![Arc::new(body), Arc::new(line)],
                         joint: Joint::None,
@@ -760,20 +761,28 @@ pub fn join(board: &mut Board, ids: &[Id], evaluator: &mut Evaluator) -> Option<
     let first = *ids.first()?;
     let mut lines: Vec<Sub> = Vec::new();
     for id in &ids {
-        let node = board.node(*id)?.clone();
+        let node = Arc::clone(board.node(*id)?);
         // Turns are done first, so all are in one space.
-        let flat = mapped(&node, way_to(board, *id, evaluator), false, evaluator);
+        let flat = Arc::new(mapped(
+            &node,
+            way_to(board, *id, evaluator),
+            false,
+            evaluator,
+        ));
         let shape = flat.shape()?;
-        let way = Affine::rotate_about(
-            flat.turn.to_radians(),
-            pivot(&Arc::new(flat.clone()), evaluator),
-        );
+        let way = Affine::rotate_about(flat.turn.to_radians(), pivot(&flat, evaluator));
         let mut path = BezPath::new();
-        for sub in match shape {
-            Shape::Path { subs, .. } => subs.clone(),
-            other => Sub::all_of(&other.path()),
-        } {
-            sub.draw(&mut path);
+        match shape {
+            Shape::Path { subs, .. } => {
+                for sub in subs {
+                    sub.draw(&mut path);
+                }
+            }
+            other => {
+                for sub in Sub::all_of(&other.path()) {
+                    sub.draw(&mut path);
+                }
+            }
         }
         lines.extend(Sub::all_of(&(way * path)));
     }
@@ -866,7 +875,10 @@ pub fn split(document: &mut Document, board: Id, ids: &[Id]) -> Vec<Id> {
                     out.push(one.id);
                 }
                 one.body = Body::Shape(Shape::Path {
-                    subs: vec![sub.clone()],
+                    subs: vec![Sub {
+                        knots: Vec::from(sub.knots.as_slice()),
+                        closed: sub.closed,
+                    }],
                     winding: *winding,
                 });
                 Arc::new(one)

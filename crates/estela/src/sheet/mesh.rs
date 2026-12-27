@@ -21,7 +21,6 @@ use lyon_tessellation::{
 };
 
 /// Triangles with the paint they get.
-#[derive(Clone)]
 struct Part {
     mesh: Arc<FillMesh>,
     paint: Coat,
@@ -30,12 +29,12 @@ struct Part {
 }
 
 /// What a part is painted with, before the scheme is known.
-#[derive(Clone)]
 enum Coat {
     Flat(Ink),
+    Glow(Arc<Ink>),
     Ramp(Box<Gradient>),
     /// Where on a ramp along a line a part is.
-    Along(Box<Gradient>, f64),
+    Along(Arc<Gradient>, f64),
 }
 
 /// What a piece is painted as, one part over the other.
@@ -273,30 +272,31 @@ fn band(ribbon: &Ribbon, stroke: &Stroke, tolerance: f64) -> Vec<(Arc<FillMesh>,
 }
 
 impl Coat {
-    fn of(paint: &Paint, turned: f64) -> Option<Self> {
+    fn of(paint: Paint, turned: f64) -> Option<Self> {
         match paint {
             Paint::None => None,
-            Paint::Flat(ink) => Some(Self::Flat(ink.clone())),
-            Paint::Gradient(g) => Some(Self::Ramp(Box::new(Gradient {
-                angle: g.angle + turned,
-                ..g.clone()
-            }))),
+            Paint::Flat(ink) => Some(Self::Flat(ink)),
+            Paint::Gradient(mut g) => {
+                g.angle += turned;
+                Some(Self::Ramp(Box::new(g)))
+            }
         }
     }
 }
 
-fn whole_of(piece: &Piece, tolerance: f64) -> Whole {
+fn whole_of(piece: Piece, tolerance: f64) -> Whole {
+    let opacity = piece.opacity;
     let mut parts = Vec::new();
     let goes = paint_in(piece, tolerance, &mut parts);
     Whole {
         parts,
-        opacity: f(piece.opacity),
-        apart: goes > 1 && piece.opacity < 0.999,
+        opacity: f(opacity),
+        apart: goes > 1 && opacity < 0.999,
     }
 }
 
 /// Puts what `piece` is painted as in `out`, and says in how many goes it is.
-fn paint_in(piece: &Piece, tolerance: f64, out: &mut Vec<Part>) -> u32 {
+fn paint_in(piece: Piece, tolerance: f64, out: &mut Vec<Part>) -> u32 {
     let mut goes = 0;
     // The finest a region is cut, which is on whole numbers of its own.
     let fine = tolerance.max(1e-4);
@@ -321,75 +321,117 @@ fn paint_in(piece: &Piece, tolerance: f64, out: &mut Vec<Part>) -> u32 {
             piece.stroke.as_ref().map(|s| &s.paint)
         };
         if let Some(ink) = paint.and_then(Paint::first) {
-            let body = piece.region(fine);
+            let ink = Arc::new(ink.at_alpha(ink.alpha()));
             goes += 1;
             for (wide, share) in rings(piece.glow, ring_count(piece.glow)) {
-                let ring = seen(body.clone().grown(wide / 2.0)).polygons();
+                let ring = seen(piece.region(fine).grown(wide / 2.0)).polygons();
                 let mesh = fill(&ring, Winding::NonZero, tolerance, whole);
-                put(mesh, Coat::Flat(ink.clone()), f(share));
+                put(mesh, Coat::Glow(Arc::clone(&ink)), f(share));
             }
         }
     }
-    if let Some(coat) = Coat::of(&piece.fill, piece.turned) {
-        let mesh = if clip.is_some() {
+    let fill_mesh = piece.fill.is_some().then(|| {
+        if clip.is_some() {
             let cut = seen(Region::of(&piece.path, piece.winding, fine)).polygons();
             fill(&cut, Winding::NonZero, tolerance, whole)
         } else {
             fill(&piece.path, piece.winding, tolerance, whole)
-        };
+        }
+    });
+    let has_stroke = piece
+        .stroke
+        .as_ref()
+        .is_some_and(|s| s.width > 0.0 && s.paint.is_some());
+    let reach = if has_stroke {
+        piece.reach().unwrap_or(whole)
+    } else {
+        whole
+    };
+    let stroke_mesh = if has_stroke && !piece.stroke.as_ref().is_some_and(|s| goes_along(&s.paint))
+    {
+        piece.stroke.as_ref().map(|stroke| {
+            // The triangles of a line lie over each other at its corners, which shows when
+            // light comes through them. Its outline has none.
+            let sheer = piece.opacity < 0.999
+                || match &stroke.paint {
+                    Paint::Flat(ink) => ink.alpha() < 0.999,
+                    Paint::Gradient(g) => g.stops.iter().any(|s| s.ink.alpha() < 0.999),
+                    Paint::None => false,
+                };
+            if stroke.side != Side::Center || clip.is_some() || sheer {
+                let outline = seen(piece.line_region(stroke, fine)).polygons();
+                fill(&outline, Winding::NonZero, tolerance, reach)
+            } else if let Some(dash) = stroke.dash {
+                let dashed = estela_core::eval::dashes(&piece.path, dash, stroke.offset);
+                line(&dashed, stroke, tolerance, reach)
+            } else {
+                line(&piece.path, stroke, tolerance, reach)
+            }
+        })
+    } else {
+        None
+    };
+    if let (Some(mesh), Some(coat)) = (fill_mesh, Coat::of(piece.fill, piece.turned)) {
         goes += 1;
         put(mesh, coat, 1.0);
     }
-    let Some(stroke) = piece
-        .stroke
-        .as_ref()
-        .filter(|s| s.width > 0.0 && s.paint.is_some())
-    else {
+    if !has_stroke {
+        return goes;
+    }
+    let Some(stroke) = piece.stroke else {
         return goes;
     };
-    let reach = piece.reach().unwrap_or(whole);
     if goes_along(&stroke.paint) {
-        if let Paint::Gradient(g) = &stroke.paint {
-            let dash = stroke.dash.map(|d| (d, stroke.offset));
-            if clip.is_some() || stroke.side != Side::Center {
-                let parts = estela_core::eval::along(&piece.path, dash, PARTS, tolerance);
-                for (path, t) in parts {
-                    let line = Region::stroked(&path, stroke.width, stroke.cap, stroke.join, fine);
-                    let mesh = fill(&seen(line).polygons(), Winding::NonZero, tolerance, reach);
-                    put(mesh, Coat::Along(Box::new(g.clone()), t), 1.0);
-                }
-                return goes + 2;
+        return goes + paint_along(&piece.path, stroke, clip.as_ref(), reach, tolerance, out);
+    }
+    if let (Some(mesh), Some(coat)) = (stroke_mesh, Coat::of(stroke.paint, piece.turned)) {
+        put(mesh, coat, 1.0);
+        goes += 1;
+    }
+    goes
+}
+
+fn paint_along(
+    path: &BezPath,
+    mut stroke: Stroke,
+    clip: Option<&Region>,
+    reach: Rect,
+    tolerance: f64,
+    out: &mut Vec<Part>,
+) -> u32 {
+    let fine = tolerance.max(1e-4);
+    let mut put = |mesh: Arc<FillMesh>, paint: Coat| {
+        if !mesh.indices.is_empty() {
+            out.push(Part {
+                mesh,
+                paint,
+                much: 1.0,
+            });
+        }
+    };
+    if let Paint::Gradient(g) = std::mem::replace(&mut stroke.paint, Paint::None) {
+        let g = Arc::new(g);
+        let dash = stroke.dash.map(|d| (d, stroke.offset));
+        if clip.is_some() || stroke.side != Side::Center {
+            let parts = estela_core::eval::along(path, dash, PARTS, tolerance);
+            for (path, t) in parts {
+                let line = Region::stroked(&path, stroke.width, stroke.cap, stroke.join, fine);
+                let seen = match clip {
+                    Some(clip) => line.within(clip),
+                    None => line,
+                };
+                let mesh = fill(&seen.polygons(), Winding::NonZero, tolerance, reach);
+                put(mesh, Coat::Along(Arc::clone(&g), t));
             }
-            for ribbon in ribbons(&piece.path, dash, PARTS, tolerance) {
-                for (mesh, t) in band(&ribbon, stroke, tolerance) {
-                    put(mesh, Coat::Along(Box::new(g.clone()), t), 1.0);
-                }
+            return 2;
+        }
+        for ribbon in ribbons(path, dash, PARTS, tolerance) {
+            for (mesh, t) in band(&ribbon, &stroke, tolerance) {
+                put(mesh, Coat::Along(Arc::clone(&g), t));
             }
         }
-        return goes + 1;
     }
-    let Some(coat) = Coat::of(&stroke.paint, piece.turned) else {
-        return goes;
-    };
-    // The triangles of a line lie over each other at its corners, which shows when
-    // light comes through them. Its outline has none.
-    let sheer = piece.opacity < 0.999
-        || match &stroke.paint {
-            Paint::Flat(ink) => ink.alpha() < 0.999,
-            Paint::Gradient(g) => g.stops.iter().any(|s| s.ink.alpha() < 0.999),
-            Paint::None => false,
-        };
-    let mesh = if stroke.side != Side::Center || clip.is_some() || sheer {
-        let outline = seen(piece.line_region(stroke, fine)).polygons();
-        fill(&outline, Winding::NonZero, tolerance, reach)
-    } else if let Some(dash) = stroke.dash {
-        let dashed = estela_core::eval::dashes(&piece.path, dash, stroke.offset);
-        line(&dashed, stroke, tolerance, reach)
-    } else {
-        line(&piece.path, stroke, tolerance, reach)
-    };
-    put(mesh, coat, 1.0);
-    goes + 1
+    1
 }
 
 impl Meshes {
@@ -423,7 +465,7 @@ impl Meshes {
             // In pixels at that zoom, which is what the engine's soft edge and its thin
             // lines are measured in.
             let large = |piece: &Piece| piece.copied(Affine::scale(right), 1.0);
-            let wholes = pieces.iter().map(|p| whole_of(&large(p), 0.15)).collect();
+            let wholes = pieces.iter().map(|p| whole_of(large(p), 0.15)).collect();
             self.known.insert(
                 key,
                 Kept {
@@ -449,6 +491,7 @@ impl Meshes {
             for part in &whole.parts {
                 let (flat, gradient) = match &part.paint {
                     Coat::Flat(ink) => (color(ink), None),
+                    Coat::Glow(ink) => (color(ink), None),
                     Coat::Ramp(g) => (Rgba::BLACK, Some(ramp(g, color))),
                     Coat::Along(g, t) => {
                         let ramp = estela_core::paint::Ramp::new(g, Rect::ZERO, 0.0, color);
@@ -473,7 +516,7 @@ impl Meshes {
 }
 
 /// A gradient as the engine has it.
-fn ramp(g: &Gradient, color: &impl Fn(&Ink) -> Rgba) -> frame::Gradient {
+pub(super) fn ramp(g: &Gradient, color: &impl Fn(&Ink) -> Rgba) -> frame::Gradient {
     let stops: Vec<([f32; 4], f32)> = g
         .stops
         .iter()

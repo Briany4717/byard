@@ -82,7 +82,11 @@ fn parse(args: &[String]) -> Result<Ask, String> {
                 kind = Some(Kind::named(word).ok_or_else(|| format!("there is no `{word}`"))?);
             }
             "--to" => to = Some(PathBuf::from(next()?)),
-            "--board" => board = Some(next()?.clone()),
+            "--board" => {
+                let mut name = String::new();
+                name.push_str(next()?);
+                board = Some(name);
+            }
             "--scale" => how.scale = number(next()?)?,
             "--weight" => how.weight = number(next()?)?,
             "--light" => how.dark = false,

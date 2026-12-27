@@ -16,18 +16,21 @@ fn cells(inner: &mut Inner) -> Vec<Cell> {
 
 /// Every board of a few drawings with nothing chosen, each node of it and all of them.
 fn each_choice(studio: &Studio, mut see: impl FnMut(&mut Inner, &str)) {
+    let some = ["Wake", "Drawing", "bell", "gear", "file", "search"];
     for start in ["wake", "byard", "drawing"] {
-        let mut document = samples::make(start);
-        let some = ["Wake", "Drawing", "bell", "gear", "file", "search"];
-        document.boards.retain(|b| some.contains(&&*b.name));
-        let boards = document.boards.clone();
-        for board in &boards {
+        let make = || {
+            let mut document = samples::make(start);
+            document.boards.retain(|b| some.contains(&&*b.name));
+            document
+        };
+        for board in make().boards {
             let nodes: Vec<Id> = board.nodes.iter().map(|n| n.id).collect();
-            let mut choices = vec![Vec::new(), nodes.clone()];
+            let mut choices = vec![Vec::new()];
             choices.extend(nodes.iter().map(|id| vec![*id]));
+            choices.push(nodes);
             for ids in choices {
                 let mut i = studio.lock();
-                i.show(document.clone(), None);
+                i.show(make(), None);
                 i.bring(board.id);
                 let what = format!("{} {ids:?}", board.name);
                 i.session.look(|v, _| v.choose(ids));

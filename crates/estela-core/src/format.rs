@@ -429,14 +429,14 @@ pub const fn side_name(side: Side) -> &'static str {
 pub(crate) struct Reader<'a> {
     table: Table,
     /// Where it is, to say in what a mistake is.
-    place: String,
+    place: &'a str,
     notes: &'a mut Vec<String>,
 }
 
 type Read<T> = Result<T, String>;
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(table: Table, place: String, notes: &'a mut Vec<String>) -> Self {
+    pub(crate) fn new(table: Table, place: &'a str, notes: &'a mut Vec<String>) -> Self {
         Self {
             table,
             place,
@@ -555,7 +555,7 @@ pub(crate) fn as_number(value: &Value) -> Option<f64> {
 pub fn read(text: &str) -> Result<(Document, Vec<String>), String> {
     let table: Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let mut notes = Vec::new();
-    let mut top = Reader::new(table, "the file".into(), &mut notes);
+    let mut top = Reader::new(table, "the file", &mut notes);
     match top.take("estela") {
         Some(Value::Integer(v)) if v <= VERSION => {}
         Some(Value::Integer(v)) => {
@@ -577,7 +577,7 @@ pub fn read(text: &str) -> Result<(Document, Vec<String>), String> {
         document.family = read_family(table, "family", &mut notes)?;
     }
     if let Some(table) = palette {
-        document.palette = read_palette(&table)?;
+        document.palette = read_palette(table)?;
     }
     for board in boards {
         let board = read_board(&mut document, board, &mut notes)?;
@@ -587,7 +587,7 @@ pub fn read(text: &str) -> Result<(Document, Vec<String>), String> {
 }
 
 pub(crate) fn read_family(table: Table, place: &str, notes: &mut Vec<String>) -> Read<Family> {
-    let mut reader = Reader::new(table, place.into(), notes);
+    let mut reader = Reader::new(table, place, notes);
     let was = Family::default();
     let family = Family {
         grid: reader.number_or("grid", was.grid)?,
@@ -602,21 +602,21 @@ pub(crate) fn read_family(table: Table, place: &str, notes: &mut Vec<String>) ->
     Ok(family)
 }
 
-fn read_palette(table: &Table) -> Read<Vec<Swatch>> {
-    let one = |(name, value): (&String, &Value)| {
+fn read_palette(table: Table) -> Read<Vec<Swatch>> {
+    let one = |(name, value): (String, Value)| {
         let color = |v: &Value| v.as_str().and_then(Rgba::parse);
         let both = match value {
             Value::Array(pair) if pair.len() == 2 => color(&pair[0]).zip(color(&pair[1])),
-            other => color(other).map(|c| (c, c)),
+            other => color(&other).map(|c| (c, c)),
         };
-        both.map(|(light, dark)| Swatch {
-            name: name.clone(),
-            light,
-            dark,
-        })
-        .ok_or_else(|| format!("palette: `{name}` has to be two colours, light and dark"))
+        match both {
+            Some((light, dark)) => Ok(Swatch { name, light, dark }),
+            None => Err(format!(
+                "palette: `{name}` has to be two colours, light and dark"
+            )),
+        }
     };
-    table.iter().map(one).collect()
+    table.into_iter().map(one).collect()
 }
 
 fn read_board(document: &mut Document, value: Value, notes: &mut Vec<String>) -> Read<Board> {
@@ -626,7 +626,7 @@ fn read_board(document: &mut Document, value: Value, notes: &mut Vec<String>) ->
     let name = table.get("name").and_then(Value::as_str).unwrap_or("Board");
     let place = format!("board \"{name}\"");
     let mut board = Board::new(document.fresh(), name, 0.0, 0.0);
-    let mut reader = Reader::new(table, place.clone(), notes);
+    let mut reader = Reader::new(table, &place, notes);
     reader.take("name");
     let [width, height] = reader.numbers("size")?.unwrap_or([512.0, 512.0]);
     if !(1.0..=100_000.0).contains(&width) || !(1.0..=100_000.0).contains(&height) {
@@ -636,7 +636,8 @@ fn read_board(document: &mut Document, value: Value, notes: &mut Vec<String>) ->
     board.group = reader.text("group")?.unwrap_or_default();
     board.icon = reader.flag("icon")?;
     if let Some(value) = reader.take("ground") {
-        board.ground = read_paint(&value).map_err(|e| format!("{place}, ground: {e}"))?;
+        let where_at = format!("board \"{}\"", board.name);
+        board.ground = read_paint(&value).map_err(|e| format!("{where_at}, ground: {e}"))?;
     }
     let symmetry = reader.table("symmetry")?;
     let nodes = reader.array("nodes")?;
@@ -644,7 +645,8 @@ fn read_board(document: &mut Document, value: Value, notes: &mut Vec<String>) ->
     let motion = reader.table("motion")?;
     reader.done();
     if let Some(table) = symmetry {
-        let mut reader = Reader::new(table, format!("{place}, symmetry"), notes);
+        let sym_place = format!("{place}, symmetry");
+        let mut reader = Reader::new(table, &sym_place, notes);
         board.symmetry = Symmetry {
             around: count(reader.number_or("around", 1.0)?, 64),
             mirror: reader.flag("mirror")?,
@@ -676,7 +678,8 @@ fn read_motion(
         let Value::Table(table) = value else {
             return Err(format!("{place}: a `pose` has to be a table"));
         };
-        let mut reader = Reader::new(table, format!("{place}, pose"), notes);
+        let pose_place = format!("{place}, pose");
+        let mut reader = Reader::new(table, &pose_place, notes);
         let mut pose = Pose {
             id: document.fresh(),
             name: reader.text("name")?.unwrap_or_else(|| "Pose".into()),
@@ -699,7 +702,7 @@ fn read_motion(
         return Ok(out);
     };
     let place = format!("{place}, motion");
-    let mut reader = Reader::new(table, place.clone(), notes);
+    let mut reader = Reader::new(table, &place, notes);
     out.loops = reader.flag("loop")?;
     let steps = reader.array("steps")?;
     reader.done();
@@ -707,7 +710,7 @@ fn read_motion(
         let Value::Table(table) = value else {
             return Err(format!("{place}: a step has to be a table"));
         };
-        let mut reader = Reader::new(table, place.clone(), notes);
+        let mut reader = Reader::new(table, &place, notes);
         let to = reader.text("to")?.unwrap_or_else(|| "rest".into());
         let pose = match out.poses.iter().find(|p| p.name == to) {
             Some(pose) => pose.id,
@@ -748,7 +751,7 @@ fn read_node(
     let Value::Table(table) = value else {
         return Err(format!("{place} has to be a table"));
     };
-    let mut reader = Reader::new(table, place.to_string(), notes);
+    let mut reader = Reader::new(table, place, notes);
     if let Some(Value::Integer(own)) = reader.take("id") {
         ids.insert(own, id);
     }
@@ -812,7 +815,7 @@ fn read_effect(value: Value, place: &str, notes: &mut Vec<String>) -> Read<Effec
     let Value::Table(table) = value else {
         return Err(format!("{place}: each has to be a table"));
     };
-    let mut reader = Reader::new(table, place.to_string(), notes);
+    let mut reader = Reader::new(table, place, notes);
     let kind = reader.text("do")?.unwrap_or_default();
     let Some(kind) = Kind::named(&kind) else {
         return Err(format!("{place}: there is no \"{kind}\""));
@@ -832,7 +835,7 @@ fn read_stroke(value: Value, place: &str, notes: &mut Vec<String>) -> Read<Strok
     let Value::Table(table) = value else {
         return Err(format!("{place} has to be a table"));
     };
-    let mut reader = Reader::new(table, place.to_string(), notes);
+    let mut reader = Reader::new(table, place, notes);
     let mut stroke = Stroke::new(Ink::Own(Rgba::BLACK), 1.0);
     if let Some(value) = reader.take("paint") {
         stroke.paint = read_paint(&value).map_err(|e| format!("{place}: {e}"))?;

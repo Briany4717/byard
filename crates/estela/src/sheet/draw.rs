@@ -16,8 +16,8 @@ use estela_core::shape::{Shape, Sub};
 use estela_core::snap::Guide;
 use kurbo::{Affine, BezPath, Circle, Line, Point, Rect, Shape as _};
 
-use super::mesh::{Meshes, fill, line, linear};
-use super::tools::{Drag, GRIPS, Tool, bent, grip_at, ramp_ends, round_at};
+use super::mesh::{Meshes, fill, line, linear, ramp};
+use super::tools::{Drag, GRIPS, Tool, bent_node, grip_at, path_subs, ramp_ends, round_at};
 use crate::icons::Shown;
 use crate::studio::Inner;
 
@@ -158,7 +158,7 @@ impl Pen<'_> {
             text,
             font_size: 11.0,
             weight: 500,
-            family: family.cloned(),
+            family: family.map(Arc::clone),
             variations: None,
             spacing: TypeSpacing::default(),
             color: linear(color),
@@ -229,15 +229,25 @@ fn ground(out: &mut RenderFrame, inner: &Inner, board: &Board, area: Rect, tones
         Paint::Flat(ink) => pen.rect(area, 0.0, document.color(ink, dark), none, 0.0),
         Paint::Gradient(g) => {
             pen.rect(area, 0.0, paper, none, 0.0);
-            let whole = Rect::new(0.0, 0.0, board.width, board.height).to_path(0.1);
-            let piece = estela_core::eval::Piece::new(0, whole, Paint::Gradient(g.clone()));
-            // It is one rectangle, so it is not worth keeping.
-            Meshes::default().draw(
-                pen.frame,
-                &Arc::new(vec![piece]),
-                inner.camera.way(),
-                &|ink| document.color(ink, dark),
-            );
+            let rect = Rect::new(0.0, 0.0, board.width, board.height);
+            let whole = rect.to_path(0.1);
+            let mesh = fill(&whole, Winding::NonZero, 0.15, rect);
+            if !mesh.indices.is_empty() {
+                let [zoom, _, _, _, x, y] = inner.camera.way().as_coeffs();
+                let transform = Transform {
+                    translate: [f(x), f(y)],
+                    scale: [f(zoom); 2],
+                    ..Transform::IDENTITY
+                };
+                pen.frame.push_fill(CanvasFill {
+                    mesh,
+                    color: linear(Rgba::BLACK),
+                    gradient: Some(ramp(g, &|ink| document.color(ink, dark))),
+                    transform,
+                    opacity: 1.0,
+                    dirty: true,
+                });
+            }
         }
     }
     grid(&mut pen, inner, board, area, dark);
@@ -323,24 +333,25 @@ fn draw_icon(
     } else {
         tones.accent
     };
-    for (id, path) in outlines(inner, board) {
+    for (id, pieces) in outlines(inner, board) {
         let own = inner.session.view.chosen.contains(&id);
         let color = if own { tones.accent } else { faded(thin, 0.55) };
-        pen.path(&(way * path), color, if own { 1.5 } else { 1.0 });
+        let width = if own { 1.5 } else { 1.0 };
+        for piece in pieces.iter() {
+            pen.path(&(way * &piece.path), color, width);
+        }
     }
 }
 
-/// The bare lines of every shape at the top of the board, with its node.
-fn outlines(inner: &mut Inner, board: &Board) -> Vec<(Id, BezPath)> {
+/// The evaluated pieces of every shape at the top of the board, with its node.
+fn outlines(inner: &mut Inner, board: &Board) -> Vec<(Id, Arc<Vec<estela_core::eval::Piece>>)> {
     let tolerance = Evaluator::tolerance(board);
     let evaluator = inner.session.evaluator();
-    let mut out = Vec::new();
-    for node in &board.nodes {
-        for piece in evaluator.node(node, tolerance).iter() {
-            out.push((node.id, piece.path.clone()));
-        }
-    }
-    out
+    board
+        .nodes
+        .iter()
+        .map(|node| (node.id, evaluator.node(node, tolerance)))
+        .collect()
 }
 
 fn wires(out: &mut RenderFrame, inner: &mut Inner, board: &Board, way: Affine, tones: &Tones) {
@@ -353,8 +364,10 @@ fn wires(out: &mut RenderFrame, inner: &mut Inner, board: &Board, way: Affine, t
     } else {
         tones.ink
     };
-    for (_, path) in outlines(inner, board) {
-        pen.path(&(way * path), ink, 1.0);
+    for (_, pieces) in outlines(inner, board) {
+        for piece in pieces.iter() {
+            pen.path(&(way * &piece.path), ink, 1.0);
+        }
     }
 }
 
@@ -372,7 +385,7 @@ fn over(
     let dragging = !matches!(inner.drag, Drag::None);
     // What a press would choose.
     if inner.hover != 0 && !dragging && !inner.session.view.chosen.contains(&inner.hover) {
-        if let Some(node) = board.node(inner.hover).cloned() {
+        if let Some(node) = board.node(inner.hover).map(Arc::clone) {
             let above = ops::way_to(board, inner.hover, inner.session.evaluator());
             let pieces = inner
                 .session
@@ -383,8 +396,10 @@ fn over(
             }
         }
     }
-    if let Some((subs, own)) = bent(inner) {
-        knots(pen, inner, &subs, way * own, tones);
+    if let Some((node, own)) = bent_node(inner) {
+        if let Some(subs) = path_subs(&node) {
+            knots(pen, inner, subs, way * own, tones);
+        }
     } else {
         chosen(pen, inner, board, way, tones, family);
     }
@@ -456,14 +471,16 @@ fn chosen(
     family: Option<&Arc<str>>,
 ) {
     let accent = tones.accent;
-    let ids = inner.session.view.chosen.clone();
-    if ids.is_empty() {
+    if inner.session.view.chosen.is_empty() {
         return;
     }
+    let count = inner.session.view.chosen.len();
+    let first = inner.session.view.chosen[0];
     // Of several, each has its own thin line.
-    if ids.len() > 1 || board.node(ids[0]).is_some_and(|n| n.shape().is_none()) {
-        for id in &ids {
-            if let Some(r) = ops::node_bounds(board, *id, inner.session.evaluator()) {
+    if count > 1 || board.node(first).is_some_and(|n| n.shape().is_none()) {
+        for i in 0..count {
+            let id = inner.session.view.chosen[i];
+            if let Some(r) = ops::node_bounds(board, id, inner.session.evaluator()) {
                 let r = way.transform_rect_bbox(r);
                 pen.rect(r, 0.0, accent.faded(0.0), faded(accent, 0.55), 1.0);
             }

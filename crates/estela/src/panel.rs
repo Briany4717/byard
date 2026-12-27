@@ -17,7 +17,7 @@ use estela_core::shape::{Align, Face, Shape, Tie};
 use estela_core::write::number;
 use kurbo::{Affine, Rect, Vec2};
 
-use crate::studio::Inner;
+use crate::studio::{self, Inner};
 
 /// Everything the panel shows.
 #[derive(Debug, Clone, PartialEq, Default, byard::IntoHostValue)]
@@ -169,7 +169,10 @@ fn cell(key: impl Into<String>, label: &str, value: Option<f64>, step: f64) -> C
 
 fn numbers(label: &str, cells: Vec<Cell>) -> Row {
     Row {
-        key: cells.first().map(|c| c.key.clone()).unwrap_or_default(),
+        key: cells
+            .first()
+            .map(|c| studio::text(&c.key))
+            .unwrap_or_default(),
         label: label.into(),
         kind: "numbers".into(),
         cells,
@@ -263,8 +266,10 @@ pub fn read(inner: &mut Inner) -> Panel {
     let Some(board) = inner.session.seen() else {
         return Panel::default();
     };
-    let ids = inner.session.view.chosen.clone();
-    let nodes: Vec<Arc<Node>> = ids
+    let nodes: Vec<Arc<Node>> = inner
+        .session
+        .view
+        .chosen
         .iter()
         .filter_map(|id| board.node(*id).cloned())
         .collect();
@@ -324,7 +329,7 @@ pub fn read(inner: &mut Inner) -> Panel {
         ));
     }
     let (title, icon) = match &one {
-        Some(n) => (n.name.clone(), crate::layers::icon_of(n).to_string()),
+        Some(n) => (studio::text(&n.name), crate::layers::icon_of(n).into()),
         None => (format!("{} chosen", nodes.len()), "layers".to_string()),
     };
     Panel {
@@ -591,7 +596,7 @@ fn paint_row(inner: &Inner, key: &str, label: &str, paint: Option<&Paint>) -> Ro
     let dark = inner.looks.dark;
     let stop = |ink: &Ink, at: f64| {
         let name = match ink {
-            Ink::Named(name, _) => Some(name.clone()),
+            Ink::Named(name, _) => Some(studio::text(name)),
             Ink::Own(_) => None,
         };
         StopRow {
@@ -651,15 +656,22 @@ fn paint_row(inner: &Inner, key: &str, label: &str, paint: Option<&Paint>) -> Ro
     }
 }
 
+fn same_paint<'a>(nodes: &'a [Arc<Node>], of: fn(&'a Node) -> &'a Paint) -> Option<&'a Paint> {
+    let first = of(nodes.first()?);
+    nodes.iter().all(|n| of(n) == first).then_some(first)
+}
+
+fn node_line(n: &Node) -> &Paint {
+    n.stroke.as_ref().map_or(&Paint::None, |s| &s.paint)
+}
+
 fn of_look(inner: &Inner, nodes: &[Arc<Node>]) -> Group {
     let mut all = Vec::new();
     painted(nodes, &mut all);
-    let fill = same(&all, |n| n.fill.clone());
-    let mut rows = vec![paint_row(inner, "fill", "Fill", fill.as_ref())];
-    let line = same(&all, |n| {
-        n.stroke.as_ref().map_or(Paint::None, |s| s.paint.clone())
-    });
-    rows.push(paint_row(inner, "stroke", "Line", line.as_ref()));
+    let fill = same_paint(&all, |n| &n.fill);
+    let mut rows = vec![paint_row(inner, "fill", "Fill", fill)];
+    let line = same_paint(&all, node_line);
+    rows.push(paint_row(inner, "stroke", "Line", line));
     let strokes: Vec<&Stroke> = all.iter().filter_map(|n| n.stroke.as_ref()).collect();
     if let Some(first) = strokes.first().copied() {
         let every = |f: &dyn Fn(&Stroke) -> bool| strokes.iter().all(|s| f(s));
@@ -857,7 +869,7 @@ fn of_board(inner: &Inner) -> Panel {
         ],
     ));
     Panel {
-        title: board.name.clone(),
+        title: studio::text(&board.name),
         note: if board.icon { "Icon" } else { "Board" }.into(),
         icon: if board.icon { "design" } else { "image" }.into(),
         board: true,
@@ -1149,10 +1161,10 @@ fn paint_into(paint: &mut Paint, what: &str, value: &str, new: Option<&Ink>) {
                 match paint {
                     Paint::Gradient(g) => {
                         if let Some(s) = g.stops.first_mut() {
-                            s.ink = ink.clone();
+                            s.ink = studio::ink_copy(ink);
                         }
                     }
-                    _ => *paint = Paint::Flat(ink.clone()),
+                    _ => *paint = Paint::Flat(studio::ink_copy(ink)),
                 }
             }
         }
@@ -1190,7 +1202,9 @@ fn gradient_into(g: &mut Gradient, what: &str, number: Option<f64>, new: Option<
                     .filter(|s| if up { s.at >= at } else { s.at <= at })
                     .min_by(|a, b| (a.at - at).abs().total_cmp(&(b.at - at).abs()))
             };
-            let ink = near(false).or_else(|| near(true)).map(|s| s.ink.clone());
+            let ink = near(false)
+                .or_else(|| near(true))
+                .map(|s| studio::ink_copy(&s.ink));
             if let Some(ink) = new.cloned().or(ink) {
                 g.add_stop(at.clamp(0.0, 1.0), ink);
             }
@@ -1214,7 +1228,7 @@ fn gradient_into(g: &mut Gradient, what: &str, number: Option<f64>, new: Option<
                 }
                 "color" => {
                     if let Some(ink) = new {
-                        g.stops[i].ink = ink.clone();
+                        g.stops[i].ink = studio::ink_copy(ink);
                     }
                 }
                 "alpha" => {
@@ -1346,11 +1360,11 @@ fn look_into(inner: &mut Inner, fill: bool, what: &str, value: &str, step: &str)
         // The colour changes and not how much of it is seen.
         let panel = inner.one().and_then(|n| {
             let paint = if fill {
-                n.fill.clone()
+                &n.fill
             } else {
-                n.stroke.as_ref()?.paint.clone()
+                &n.stroke.as_ref()?.paint
             };
-            match &paint {
+            match paint {
                 Paint::Gradient(g) => {
                     let i = what.strip_prefix("stop.")?.split_once('.')?.0;
                     Some(g.stops.get(i.parse::<usize>().ok()?)?.ink.alpha())
@@ -1389,7 +1403,7 @@ fn look_into(inner: &mut Inner, fill: bool, what: &str, value: &str, step: &str)
     // What is drawn next looks like this.
     if let Some(node) = inner.one() {
         if node.shape().is_some() {
-            inner.look.fill = node.fill.clone();
+            inner.look.fill = studio::paint_copy(&node.fill);
             inner.look.stroke.clone_from(&node.stroke);
         }
     }
@@ -1405,7 +1419,7 @@ fn add_effect(inner: &mut Inner, value: &str) -> bool {
     let name = format!("Add {}", kind.spec().name.to_lowercase());
     inner.edit(&name, "", |board, chosen, e| {
         let center = board.center();
-        let ids = chosen.clone();
+        let ids = studio::ids_copy(chosen);
         for id in ids {
             // Copies go round the middle of the board, which is where a pattern is
             // drawn from, and the rest is about the thing itself.

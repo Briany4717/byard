@@ -39,7 +39,7 @@ impl Drawn {
     /// Both, as it is with one colour.
     #[must_use]
     pub fn whole(&self) -> Region {
-        self.ink.clone().with(&self.drop)
+        self.ink.union(&self.drop)
     }
 }
 
@@ -83,7 +83,7 @@ impl Icon {
                         let bare = pieces.iter().fold(empty(), |all, p| {
                             all.with(&Region::of(&p.path, p.winding, tolerance))
                         });
-                        body = Some((bare.clone().with(&of(&pieces, tolerance)), bare));
+                        body = Some((bare.union(&of(&pieces, tolerance)), bare));
                     }
                     ink = ink.with(&of(&pieces, tolerance));
                 }
@@ -98,7 +98,7 @@ impl Icon {
                         all.with(&Region::of(&p.path, p.winding, tolerance))
                     });
                     if let Some((whole, bare)) = &body {
-                        ink = ink.with(&shape.clone().within(bare));
+                        ink = ink.with(&shape.intersection(bare));
                         joined = joined.with(&shape.within(whole));
                     }
                 }
@@ -130,11 +130,11 @@ impl Icon {
     pub fn at(&self, weight: f64) -> Drawn {
         let weight = weight.clamp(WEIGHTS[0], WEIGHTS[WEIGHTS.len() - 1]);
         let by = self.stroke * BY_WEIGHT * (weight - 400.0) / 100.0 / 2.0;
-        let mut ink = self.ink.clone().grown(by);
-        let mut drop = self.joined.clone().grown(by);
+        let mut ink = self.ink.offset(by);
+        let mut drop = self.joined.offset(by);
         if !self.clear.is_empty() {
-            let clear = self.clear.clone().grown(by);
-            ink = ink.without(&clear.clone().grown(self.moat));
+            let clear = self.clear.offset(by);
+            ink = ink.without(&clear.offset(self.moat));
             drop = drop.with(&clear);
         }
         Drawn { ink, drop }
@@ -168,10 +168,10 @@ impl Icon {
             });
         }
         // A gap that is not there once every edge has come a quarter of a unit nearer.
-        let near = heavy.clone().melted(0.25);
+        let near = heavy.offset(0.25).grown(-0.25);
         if near.parts(least) != heavy.parts(least) || heavy.parts(least) != regular.parts(least) {
             let filled = if near.parts(least) == heavy.parts(least) {
-                heavy.clone().without(&regular)
+                heavy.difference(&regular)
             } else {
                 near.without(&heavy)
             };

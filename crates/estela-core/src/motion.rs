@@ -264,6 +264,153 @@ pub fn at(board: &Board, ms: f64) -> Cow<'_, Board> {
     })
 }
 
+fn copy_sub(sub: &Sub) -> Sub {
+    Sub {
+        knots: Vec::from(sub.knots.as_slice()),
+        closed: sub.closed,
+    }
+}
+
+fn copy_text(text: &Text) -> Text {
+    Text {
+        at: text.at,
+        text: crate::paint::copy_text(&text.text),
+        size: text.size,
+        weight: text.weight,
+        face: text.face,
+        align: text.align,
+    }
+}
+
+fn copy_shape(shape: &Shape) -> Shape {
+    match shape {
+        Shape::Rect {
+            rect,
+            radii,
+            smooth,
+        } => Shape::Rect {
+            rect: *rect,
+            radii: *radii,
+            smooth: *smooth,
+        },
+        Shape::Ellipse {
+            center,
+            radii,
+            start,
+            sweep,
+            hole,
+        } => Shape::Ellipse {
+            center: *center,
+            radii: *radii,
+            start: *start,
+            sweep: *sweep,
+            hole: *hole,
+        },
+        Shape::Ngon {
+            center,
+            radius,
+            n,
+            corner,
+            inner,
+            notch,
+        } => Shape::Ngon {
+            center: *center,
+            radius: *radius,
+            n: *n,
+            corner: *corner,
+            inner: *inner,
+            notch: *notch,
+        },
+        Shape::Lobes {
+            center,
+            radius,
+            n,
+            depth,
+        } => Shape::Lobes {
+            center: *center,
+            radius: *radius,
+            n: *n,
+            depth: *depth,
+        },
+        Shape::Tear {
+            center,
+            radius,
+            tip,
+        } => Shape::Tear {
+            center: *center,
+            radius: *radius,
+            tip: *tip,
+        },
+        Shape::Path { subs, winding } => Shape::Path {
+            subs: subs.iter().map(copy_sub).collect(),
+            winding: *winding,
+        },
+        Shape::Text(text) => Shape::Text(copy_text(text)),
+    }
+}
+
+fn copy_body(body: &Body, keep_children: bool) -> Body {
+    match body {
+        Body::Shape(shape) => Body::Shape(copy_shape(shape)),
+        Body::Group { nodes, joint } => Body::Group {
+            nodes: if keep_children {
+                nodes.iter().map(Arc::clone).collect()
+            } else {
+                Vec::new()
+            },
+            joint: *joint,
+        },
+    }
+}
+
+fn copy_node(node: &Node, keep_children: bool) -> Node {
+    Node {
+        id: node.id,
+        name: crate::paint::copy_text(&node.name),
+        body: copy_body(&node.body, keep_children),
+        fill: node.fill.duplicate(),
+        stroke: node.stroke.as_ref().map(Stroke::duplicate),
+        turn: node.turn,
+        scale: node.scale,
+        pivot: node.pivot,
+        opacity: node.opacity,
+        glow: node.glow,
+        effects: Vec::from(node.effects.as_slice()),
+        role: node.role,
+        delay: node.delay,
+        hidden: node.hidden,
+        locked: node.locked,
+    }
+}
+
+fn copy_board(board: &Board) -> Board {
+    Board {
+        id: board.id,
+        name: crate::paint::copy_text(&board.name),
+        group: crate::paint::copy_text(&board.group),
+        width: board.width,
+        height: board.height,
+        ground: board.ground.duplicate(),
+        icon: board.icon,
+        nodes: board.nodes.iter().map(Arc::clone).collect(),
+        symmetry: board.symmetry,
+        motion: Motion {
+            poses: board
+                .motion
+                .poses
+                .iter()
+                .map(|p| Pose {
+                    id: p.id,
+                    name: crate::paint::copy_text(&p.name),
+                    nodes: p.nodes.iter().map(|(&id, n)| (id, Arc::clone(n))).collect(),
+                })
+                .collect(),
+            steps: Vec::from(board.motion.steps.as_slice()),
+            loops: board.motion.loops,
+        },
+    }
+}
+
 /// `board` on its way from a pose to another, each node as far as `far` says of its
 /// delay.
 #[must_use]
@@ -275,7 +422,7 @@ pub fn between(board: &Board, from: Id, to: Id, far: impl Fn(f64) -> f64) -> Cow
     if a.is_empty() && b.is_empty() {
         return Cow::Borrowed(board);
     }
-    let mut out = board.clone();
+    let mut out = copy_board(board);
     for id in a.keys().chain(b.keys().filter(|id| !a.contains_key(id))) {
         let Some(rest) = board.node(*id) else {
             continue;
@@ -283,9 +430,9 @@ pub fn between(board: &Board, from: Id, to: Id, far: impl Fn(f64) -> f64) -> Cow
         let (from, to) = (a.get(id).unwrap_or(rest), b.get(id).unwrap_or(rest));
         let t = far(rest.delay);
         let mixed = if Arc::ptr_eq(from, to) || t <= 0.0 {
-            (**from).clone()
+            copy_node(from, false)
         } else if (t - 1.0).abs() < 1e-9 {
-            (**to).clone()
+            copy_node(to, false)
         } else {
             mixed(from, to, t)
         };
@@ -311,11 +458,7 @@ pub fn wear(node: &mut Node, pose: Node) {
 /// `node` as a pose keeps it: without what it holds.
 #[must_use]
 pub fn kept(node: &Node) -> Node {
-    let mut kept = node.clone();
-    if let Body::Group { nodes, .. } = &mut kept.body {
-        nodes.clear();
-    }
-    kept
+    copy_node(node, false)
 }
 
 fn mix(a: f64, b: f64, t: f64) -> f64 {
@@ -350,7 +493,7 @@ pub fn mixed(a: &Node, b: &Node, t: f64) -> Node {
         effects: mix_effects(&a.effects, &b.effects, t),
         hidden: a.hidden && b.hidden || near.hidden && a.hidden != b.hidden,
         id: a.id,
-        name: a.name.clone(),
+        name: crate::paint::copy_text(&a.name),
         role: a.role,
         delay: a.delay,
         locked: a.locked,
@@ -385,10 +528,12 @@ fn mix_ink(a: &Ink, b: &Ink, t: f64) -> Ink {
 }
 
 fn mix_paint(a: &Paint, b: &Paint, t: f64) -> Paint {
+    // The shorter one repeats its last colour.
+    fn stop_at(g: &Gradient, i: usize) -> &Stop {
+        &g.stops[i.min(g.stops.len() - 1)]
+    }
     let ramp = |g: &Gradient, h: &Gradient| {
         let count = g.stops.len().max(h.stops.len());
-        // The shorter one repeats its last colour.
-        let stop = |g: &Gradient, i: usize| g.stops[i.min(g.stops.len() - 1)].clone();
         Gradient {
             sweep: if t < 0.5 { g.sweep } else { h.sweep },
             angle: mix(g.angle, h.angle, t),
@@ -398,7 +543,7 @@ fn mix_paint(a: &Paint, b: &Paint, t: f64) -> Paint {
             ),
             radius: mix(g.radius, h.radius, t),
             stops: (0..count)
-                .map(|i| (stop(g, i), stop(h, i)))
+                .map(|i| (stop_at(g, i), stop_at(h, i)))
                 .map(|(a, b)| Stop {
                     at: mix(a.at, b.at, t).clamp(0.0, 1.0),
                     ink: mix_ink(&a.ink, &b.ink, t),
@@ -407,15 +552,18 @@ fn mix_paint(a: &Paint, b: &Paint, t: f64) -> Paint {
         }
     };
     let flat = |ink: &Ink, g: &Gradient| Gradient {
+        sweep: g.sweep,
+        angle: g.angle,
+        center: g.center,
+        radius: g.radius,
         stops: g
             .stops
             .iter()
             .map(|s| Stop {
                 at: s.at,
-                ink: ink.clone(),
+                ink: ink.duplicate(),
             })
             .collect(),
-        ..g.clone()
     };
     match (a, b) {
         (Paint::None, Paint::None) => Paint::None,
@@ -432,7 +580,7 @@ fn mix_paint(a: &Paint, b: &Paint, t: f64) -> Paint {
 }
 
 fn faded(paint: &Paint, much: f64) -> Paint {
-    let mut out = paint.clone();
+    let mut out = paint.duplicate();
     for ink in out.inks_mut() {
         *ink = ink.at_alpha(ink.alpha() * much.clamp(0.0, 1.0));
     }
@@ -466,7 +614,7 @@ fn mix_stroke(a: Option<&Stroke>, b: Option<&Stroke>, t: f64) -> Option<Stroke> 
 fn thin(stroke: &Stroke) -> Stroke {
     Stroke {
         width: 0.0,
-        ..stroke.clone()
+        ..stroke.duplicate()
     }
 }
 
@@ -500,7 +648,7 @@ fn mix_body(a: &Body, b: &Body, t: f64) -> Body {
             };
             Body::Group { nodes, joint }
         }
-        (a, b) => if t < 0.5 { a } else { b }.clone(),
+        (a, b) => copy_body(if t < 0.5 { a } else { b }, true),
     }
 }
 
@@ -623,16 +771,18 @@ fn mix_shape(a: &Shape, b: &Shape, t: f64) -> Shape {
             at: mix_point(a.at, b.at, t),
             size: mix(a.size, b.size, t).max(0.1),
             weight: mix(a.weight, b.weight, t).clamp(100.0, 900.0),
-            ..if t < 0.5 { a } else { b }.clone()
+            ..copy_text(if t < 0.5 { a } else { b })
         }),
-        (Shape::Text(_), _) | (_, Shape::Text(_)) => if t < 0.5 { a } else { b }.clone(),
+        (Shape::Text(_), _) | (_, Shape::Text(_)) => copy_shape(if t < 0.5 { a } else { b }),
         (a, b) => {
-            let subs = |s: &Shape| match s {
-                Shape::Path { subs, .. } => subs.clone(),
-                other => Sub::all_of(&other.path()),
-            };
+            fn shape_subs(s: &Shape) -> Cow<'_, [Sub]> {
+                match s {
+                    Shape::Path { subs, .. } => Cow::Borrowed(subs.as_slice()),
+                    other => Cow::Owned(Sub::all_of(&other.path())),
+                }
+            }
             Shape::Path {
-                subs: mix_subs(&subs(a), &subs(b), t),
+                subs: mix_subs(&shape_subs(a), &shape_subs(b), t),
                 winding: if t < 0.5 { a } else { b }.winding(),
             }
         }
@@ -691,7 +841,7 @@ pub fn gathered(sub: &Sub) -> Sub {
 #[must_use]
 pub fn matched(a: &Sub, b: &Sub) -> (Sub, Sub) {
     if a.closed == b.closed && a.knots.len() == b.knots.len() {
-        return (a.clone(), b.clone());
+        return (copy_sub(a), copy_sub(b));
     }
     let (a, mut b) = (baked(a), baked(b));
     if a.knots.len() < 2 || b.knots.len() < 2 {
@@ -764,7 +914,7 @@ const EVEN: u32 = 72;
 /// `sub` with its round corners as curves.
 fn baked(sub: &Sub) -> Sub {
     if sub.knots.iter().all(|k| k.round <= 0.0) {
-        return sub.clone();
+        return copy_sub(sub);
     }
     let mut path = BezPath::new();
     sub.draw(&mut path);

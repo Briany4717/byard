@@ -240,15 +240,16 @@ fn follow<T>(
     of: impl Fn(&mut Inner) -> T + Send + Sync + 'static,
 ) -> impl byard::Stream<Item = T>
 where
-    T: PartialEq + Clone + Send + 'static,
+    T: std::fmt::Debug + Send + 'static,
 {
     byard::feed(move |tx| async move {
         let mut changes = studio.watch();
-        let mut last: Option<T> = None;
+        let mut last: Option<String> = None;
         while changes.changed().await.is_ok() {
             let now = of(&mut studio.lock());
-            if last.as_ref() != Some(&now) {
-                last = Some(now.clone());
+            let mark = format!("{now:?}");
+            if last.as_deref() != Some(mark.as_str()) {
+                last = Some(mark);
                 if tx.send(now).await.is_err() {
                     return;
                 }
@@ -303,10 +304,10 @@ fn desk(i: &mut Inner) -> Desk {
         inside = ids
             .iter()
             .filter_map(|id| b.node(*id))
-            .map(|n| n.name.clone())
+            .map(|n| crate::studio::text(&n.name))
             .collect();
     }
-    let written = i.written().map(|t| t.text.clone());
+    let written = i.written().map(|t| crate::studio::text(&t.text));
     let beside = beside_text(i).unwrap_or_default();
     Desk {
         open: i.open,
@@ -322,7 +323,7 @@ fn desk(i: &mut Inner) -> Desk {
         weight: i.looks.weight,
         lit: i.looks.lit,
         board: i64::from(view.board),
-        board_name: board.map_or_else(String::new, |b| b.name.clone()),
+        board_name: board.map_or_else(String::new, |b| crate::studio::text(&b.name)),
         icon: board.is_some_and(|b| b.icon),
         around: board.map_or(1, |b| i64::from(b.symmetry.around.max(1))),
         mirror: board.is_some_and(|b| b.symmetry.mirror),
@@ -340,7 +341,7 @@ fn desk(i: &mut Inner) -> Desk {
         undo: i.session.can_undo().unwrap_or_default().into(),
         said: Said {
             id: i.notice.id,
-            text: i.notice.says.clone(),
+            text: crate::studio::text(&i.notice.says),
             wrong: i.notice.wrong,
         },
     }
@@ -355,7 +356,7 @@ fn moves(i: &mut Inner) -> Moves {
     let name = |id: Id| {
         motion
             .pose(id)
-            .map_or_else(|| String::from("Drawing"), |p| p.name.clone())
+            .map_or_else(|| String::from("Drawing"), |p| crate::studio::text(&p.name))
     };
     let mut poses = vec![PoseRow {
         id: 0,
@@ -364,7 +365,7 @@ fn moves(i: &mut Inner) -> Moves {
     }];
     poses.extend(motion.poses.iter().map(|p| PoseRow {
         id: i64::from(p.id),
-        name: p.name.clone(),
+        name: crate::studio::text(&p.name),
         front: p.id == front,
     }));
     let steps = motion
@@ -460,7 +461,7 @@ impl Estela {
                 let says = if more > 0 {
                     format!("{first}, and {more} more")
                 } else {
-                    first.clone()
+                    crate::studio::text(first)
                 };
                 i.say(says, false);
             }
@@ -484,7 +485,10 @@ impl Estela {
                 false,
             );
         }
-        let follows = inner.follows.clone();
+        let follows = inner
+            .follows
+            .as_ref()
+            .map(|(folder, how)| (crate::studio::path_copy(folder), *how));
         let done = follows.map(|(folder, how)| {
             let done = files::every(&document, how, &folder, inner.session.evaluator());
             (folder, done)
@@ -562,7 +566,7 @@ impl Estela {
         follow(Arc::clone(&self.parts.studio), |i| {
             let palette = &i.session.document().palette;
             let row = |s: &Swatch| SwatchRow {
-                name: s.name.clone(),
+                name: crate::studio::text(&s.name),
                 light: panel::whole(s.light),
                 dark: panel::whole(s.dark),
             };
@@ -611,7 +615,7 @@ impl Estela {
         let workshop = Arc::clone(&self.parts.workshop);
         let studio = Arc::clone(&self.parts.studio);
         byard::feed(move |tx| async move {
-            let mut last: Option<Checks> = None;
+            let mut last: Option<String> = None;
             let mut changes = studio.watch();
             loop {
                 if changes.changed().await.is_err() {
@@ -631,8 +635,9 @@ impl Estela {
                     }
                 }
                 let now = Checks { warnings };
-                if last.as_ref() != Some(&now) {
-                    last = Some(now.clone());
+                let mark = format!("{now:?}");
+                if last.as_deref() != Some(mark.as_str()) {
+                    last = Some(mark);
                     if tx.send(now).await.is_err() {
                         return;
                     }
@@ -648,7 +653,7 @@ impl Estela {
         let studio = Arc::clone(&self.parts.studio);
         byard::feed(move |tx| async move {
             let mut changes = studio.watch();
-            let mut last: Option<Code> = None;
+            let mut last: Option<String> = None;
             while changes.changed().await.is_ok() {
                 // While a hand drags it changes too often to be read.
                 tokio::time::sleep(std::time::Duration::from_millis(60)).await;
@@ -660,8 +665,9 @@ impl Estela {
                     written(&mut i, &kind, names)
                 };
                 let now = code::shown(&kind, &text);
-                if last.as_ref() != Some(&now) {
-                    last = Some(now.clone());
+                let mark = format!("{now:?}");
+                if last.as_deref() != Some(mark.as_str()) {
+                    last = Some(mark);
                     if tx.send(now).await.is_err() {
                         return;
                     }
@@ -699,7 +705,7 @@ impl Estela {
                     let Some(from) = panel::value(i, &key) else {
                         return false;
                     };
-                    i.scrub = Some((gesture, key.clone(), from));
+                    i.scrub = Some((gesture, crate::studio::text(&key), from));
                     from
                 }
             };
@@ -802,7 +808,7 @@ impl Estela {
                     Some(s) if dark => s.dark = color,
                     Some(s) => s.light = color,
                     None => d.palette.push(Swatch {
-                        name: name.clone(),
+                        name: crate::studio::text(&name),
                         light: color,
                         dark: color,
                     }),
@@ -952,7 +958,12 @@ impl Estela {
     #[byard(complete)]
     fn save(&self, path: String) -> Result<String, Failure> {
         let path = if path.is_empty() {
-            self.parts.studio.lock().file.clone()
+            self.parts
+                .studio
+                .lock()
+                .file
+                .as_deref()
+                .map(crate::studio::path_copy)
         } else {
             Some(PathBuf::from(path))
         };
@@ -1012,8 +1023,9 @@ impl Estela {
         let document = Arc::clone(i.session.document());
         if ask.every {
             let n = files::every(&document, how, &to, i.session.evaluator()).map_err(failed)?;
-            i.follows = ask.keep.then(|| (to.clone(), how));
-            return Ok(format!("{n} files in {}", files::shown(&to)));
+            let shown = files::shown(&to);
+            i.follows = ask.keep.then_some((to, how));
+            return Ok(format!("{n} files in {shown}"));
         }
         let board = i
             .session
@@ -1031,7 +1043,7 @@ impl Estela {
     fn copy_chosen(&self, cut: bool) {
         let text = self.parts.studio.change(|i| {
             let document = Arc::clone(i.session.document());
-            let view = i.session.view.clone();
+            let view = view_copy(&i.session.view);
             let copied = session::copy(&document, &view, i.session.evaluator())?;
             // For another program it is an SVG of only that.
             let text = svg_of(&copied, i);
@@ -1061,16 +1073,19 @@ impl Estela {
             .unwrap_or_default();
         let own = *p.put.lock().unwrap_or_else(PoisonError::into_inner) == text;
         let mut i = p.studio.lock();
-        let from = if !own && estela_core::svg::is_svg(&text) {
+        let (from, kept) = if !own && estela_core::svg::is_svg(&text) {
             let opened = files::read(&text, "Pasted", i.session.evaluator()).map_err(failed)?;
-            Some(opened.document)
+            (Some(opened.document), None)
         } else {
-            i.clipboard.clone()
+            (i.clipboard.take(), Some(()))
         };
         let done = from.is_some();
         if let Some(from) = &from {
             let at = i.menu.take().map(|m| i.camera.board(m));
             i.paste_at(from, at);
+        }
+        if kept.is_some() {
+            i.clipboard = from;
         }
         drop(i);
         p.studio.touch();
@@ -1102,6 +1117,17 @@ pub struct Export {
     pub names: bool,
     /// Again each time the document is saved.
     pub keep: bool,
+}
+
+fn view_copy(v: &session::View) -> session::View {
+    session::View {
+        board: v.board,
+        pose: v.pose,
+        chosen: crate::studio::ids_copy(&v.chosen),
+        inside: v.inside,
+        bent: v.bent,
+        knots: Vec::from(v.knots.as_slice()),
+    }
 }
 
 fn svg_of(document: &Document, i: &mut Inner) -> String {

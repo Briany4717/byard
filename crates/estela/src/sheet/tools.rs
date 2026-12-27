@@ -319,26 +319,89 @@ pub fn ramp_ends(g: &estela_core::paint::Gradient, area: Rect) -> Option<(Point,
 /// The path that is worked on: its lines, and the way from its space to the board.
 #[must_use]
 pub fn bent(inner: &mut Inner) -> Option<(Vec<Sub>, Affine)> {
+    let (node, way) = bent_node(inner)?;
+    let subs = path_subs(&node)?;
+    Some((copy_subs(subs), way))
+}
+
+/// The path node that is worked on, and the way from its space to the board.
+#[must_use]
+pub(super) fn bent_node(inner: &mut Inner) -> Option<(Arc<Node>, Affine)> {
     let id = inner.session.view.bent;
     if id == 0 {
         return None;
     }
     let board = inner.session.seen()?;
-    path_of(&board, id, inner.session.evaluator())
+    node_way(&board, id, inner.session.evaluator())
 }
 
-/// The lines of path `id` and the way from its space to the board.
-fn path_of(board: &Board, id: Id, evaluator: &mut Evaluator) -> Option<(Vec<Sub>, Affine)> {
+/// The `Sub` slice inside a path node.
+pub(super) fn path_subs(node: &Node) -> Option<&[Sub]> {
+    match node.shape() {
+        Some(Shape::Path { subs, .. }) => Some(subs.as_slice()),
+        _ => None,
+    }
+}
+
+/// Path node `id` and the way from its space to the board.
+fn node_way(board: &Board, id: Id, evaluator: &mut Evaluator) -> Option<(Arc<Node>, Affine)> {
     let node = board.node(id)?;
-    let Some(Shape::Path { subs, .. }) = node.shape() else {
+    if !matches!(node.shape(), Some(Shape::Path { .. })) {
         return None;
-    };
+    }
+    let node = Arc::clone(node);
     let above = ops::way_to(board, id, evaluator);
     let own = evaluator
-        .frame(node, Evaluator::tolerance(board))
+        .frame(&node, Evaluator::tolerance(board))
         .map(|(_, way)| way)
         .unwrap_or_default();
-    Some((subs.clone(), above * own))
+    Some((node, above * own))
+}
+
+fn copy_subs(subs: &[Sub]) -> Vec<Sub> {
+    subs.iter()
+        .map(|s| Sub {
+            knots: Vec::from(s.knots.as_slice()),
+            closed: s.closed,
+        })
+        .collect()
+}
+
+fn copy_ink(ink: &Ink) -> Ink {
+    ink.at_alpha(ink.alpha())
+}
+
+fn copy_paint(paint: &Paint) -> Paint {
+    match paint {
+        Paint::None => Paint::None,
+        Paint::Flat(ink) => Paint::Flat(copy_ink(ink)),
+        Paint::Gradient(g) => Paint::Gradient(estela_core::paint::Gradient {
+            sweep: g.sweep,
+            angle: g.angle,
+            center: g.center,
+            radius: g.radius,
+            stops: g
+                .stops
+                .iter()
+                .map(|s| estela_core::paint::Stop {
+                    at: s.at,
+                    ink: copy_ink(&s.ink),
+                })
+                .collect(),
+        }),
+    }
+}
+
+fn copy_stroke(stroke: &Stroke) -> Stroke {
+    Stroke {
+        paint: copy_paint(&stroke.paint),
+        width: stroke.width,
+        cap: stroke.cap,
+        join: stroke.join,
+        side: stroke.side,
+        dash: stroke.dash,
+        offset: stroke.offset,
+    }
 }
 
 /// Changes the lines of path `id` with `change`, keeping the rest of it where it is
@@ -460,8 +523,10 @@ impl Inner {
         });
         let mut out = Vec::new();
         for id in ids {
-            if let Some((subs, way)) = path_of(&board, id, evaluator) {
-                out.extend(subs.iter().flat_map(|s| &s.knots).map(|k| way * k.at));
+            if let Some((node, way)) = node_way(&board, id, evaluator) {
+                if let Some(subs) = path_subs(&node) {
+                    out.extend(subs.iter().flat_map(|s| &s.knots).map(|k| way * k.at));
+                }
             }
         }
         out
@@ -619,7 +684,7 @@ impl Inner {
                         }
                     });
                 }
-                let ids = self.session.view.chosen.clone();
+                let ids = Vec::from(self.session.view.chosen.as_slice());
                 let targets = self.targets(&ids);
                 let bounds = self.session.chosen_bounds().unwrap_or(Rect::ZERO);
                 self.drag = Drag::Move {
@@ -632,7 +697,7 @@ impl Inner {
             }
             None => {
                 let with = if mods.shift {
-                    self.session.view.chosen.clone()
+                    Vec::from(self.session.view.chosen.as_slice())
                 } else {
                     Vec::new()
                 };
@@ -654,7 +719,7 @@ impl Inner {
 
     /// A double click: a group opens, a path shows its knots and a text is written.
     fn enter(&mut self, at: Point, found: Option<Id>) {
-        let Some(node) = found.and_then(|id| self.session.board()?.node(id).cloned()) else {
+        let Some(node) = found.and_then(|id| self.session.board()?.node(id).map(Arc::clone)) else {
             return;
         };
         self.drag = Drag::None;
@@ -740,12 +805,12 @@ impl Inner {
     }
 
     fn press_grip(&mut self, grip: Grip, on_board: Point) {
-        let ids = self.session.view.chosen.clone();
         let Some((frame, way)) = self.session.frame() else {
             return;
         };
         match grip {
             Grip::Size(x, y) => {
+                let ids = Vec::from(self.session.view.chosen.as_slice());
                 let targets = self.targets(&ids);
                 self.drag = Drag::Size {
                     side: (x, y),
@@ -774,12 +839,15 @@ impl Inner {
     fn press_bend(&mut self, at: Point, mods: Mods) {
         self.still();
         let slack = self.slack();
-        if let Some((subs, way)) = bent(self) {
+        if let Some((node, way)) = bent_node(self) {
+            let Some(subs) = path_subs(&node) else {
+                self.press_beside_knots(at, mods);
+                return;
+            };
             let own = way.inverse() * at;
             let near = slack / way.determinant().abs().sqrt().max(1e-9);
             // The handles of the chosen knots are over the rest.
-            let chosen = self.session.view.knots.clone();
-            for (s, k) in &chosen {
+            for (s, k) in &self.session.view.knots {
                 let Some(knot) = subs.get(*s).and_then(|s| s.knots.get(*k)) else {
                     continue;
                 };
@@ -794,7 +862,7 @@ impl Inner {
                     }
                 }
             }
-            if let Some(knot) = knot_near(&subs, own, near * 1.2) {
+            if let Some(knot) = knot_near(subs, own, near * 1.2) {
                 if mods.clicks >= 2 || mods.alt {
                     // A corner becomes smooth, and the other way round.
                     let smooth = subs[knot.0].knots[knot.1].tie == Tie::Corner;
@@ -829,7 +897,7 @@ impl Inner {
                 };
                 return;
             }
-            if let Some((s, k, t)) = side_near(&subs, own, near) {
+            if let Some((s, k, t)) = side_near(subs, own, near) {
                 if mods.clicks >= 2 {
                     let id = self.session.view.bent;
                     self.session.edit("Add a knot", "", |d, v, e| {
@@ -859,7 +927,7 @@ impl Inner {
     fn press_beside_knots(&mut self, at: Point, mods: Mods) {
         let slack = self.slack();
         let found = self.session.pick(at, slack * 0.5, true);
-        let node = found.and_then(|id| self.session.board()?.node(id).cloned());
+        let node = found.and_then(|id| self.session.board()?.node(id).map(Arc::clone));
         match node {
             Some(node) if node.id != self.session.view.bent => {
                 if !matches!(
@@ -912,10 +980,10 @@ impl Inner {
         key: &str,
         change: impl FnOnce(&mut Vec<Sub>, &[KnotAt]),
     ) {
-        let (id, knots) = (self.session.view.bent, self.session.view.knots.clone());
         self.session.edit(says, key, |d, v, e| {
+            let id = v.bent;
             if let Some(board) = d.board_mut(v.board) {
-                change_path(board, id, e, |subs| change(subs, &knots));
+                change_path(board, id, e, |subs| change(subs, &v.knots));
                 let empty = matches!(
                     board.node(id).and_then(|n| n.shape()),
                     Some(Shape::Path { subs, .. }) if subs.is_empty()
@@ -935,9 +1003,9 @@ impl Inner {
         let board = self.session.seen();
         let drawn = board
             .as_ref()
-            .and_then(|b| path_of(b, pen, self.session.evaluator()));
+            .and_then(|b| node_way(b, pen, self.session.evaluator()));
         let slack = self.slack();
-        let Some((subs, way)) = drawn else {
+        let Some((node, way)) = drawn else {
             // A press on an end of a line goes on with it.
             if let Some(id) = self.end_at(at, slack * 1.3) {
                 self.pen = id;
@@ -950,6 +1018,9 @@ impl Inner {
             let at = self.settle(&targets, at, mods.command);
             self.start_line(vec![Knot::corner(at)]);
             self.drag = Drag::Pull { knot: (0, 0) };
+            return;
+        };
+        let Some(subs) = path_subs(&node) else {
             return;
         };
         let last = subs.len() - 1;
@@ -1011,7 +1082,10 @@ impl Inner {
             }
         });
         for id in ids.into_iter().rev() {
-            let Some((subs, way)) = path_of(&board, id, self.session.evaluator()) else {
+            let Some((node, way)) = node_way(&board, id, self.session.evaluator()) else {
+                continue;
+            };
+            let Some(subs) = path_subs(&node) else {
                 continue;
             };
             let Some(sub) = subs.last().filter(|s| !s.closed && subs.len() == 1) else {
@@ -1062,9 +1136,9 @@ impl Inner {
     /// The paint a line gets: the one in hand, or the ink when that is of a fill.
     fn line_look(&self) -> Stroke {
         if let Some(stroke) = &self.look.stroke {
-            return stroke.clone();
+            return copy_stroke(stroke);
         }
-        let ink = self.look.fill.first().cloned();
+        let ink = self.look.fill.first().map(copy_ink);
         let ink = ink.unwrap_or_else(|| Ink::Named("ink".into(), 255));
         Stroke::new(ink, self.line_width())
     }
@@ -1093,7 +1167,7 @@ impl Inner {
             return;
         }
         let fill = if self.look.fill.is_some() {
-            self.look.fill.clone()
+            copy_paint(&self.look.fill)
         } else {
             Paint::Flat(Ink::Named("ink".into(), 255))
         };
@@ -1132,17 +1206,16 @@ impl Inner {
         let Some(id) = self.session.pick(at, slack, true) else {
             return;
         };
-        let Some(node) = self.session.seen().and_then(|b| b.node(id).cloned()) else {
+        let Some(node) = self.session.seen().and_then(|b| b.node(id).map(Arc::clone)) else {
             return;
         };
-        self.look.fill = node.fill.clone();
-        self.look.stroke.clone_from(&node.stroke);
-        let look = self.look.clone();
+        self.look.fill = copy_paint(&node.fill);
+        self.look.stroke = node.stroke.as_ref().map(copy_stroke);
         self.edit("Take the paint", "", |board, chosen, _| {
             for id in chosen.iter() {
                 board.change(*id, |n| {
-                    n.fill = look.fill.clone();
-                    n.stroke.clone_from(&look.stroke);
+                    n.fill = copy_paint(&node.fill);
+                    n.stroke = node.stroke.as_ref().map(copy_stroke);
                 });
             }
         });
@@ -1226,10 +1299,9 @@ impl Inner {
                 by = ((was + by) / step).round() * step - was;
                 let turn = Affine::rotate_about(by.to_radians(), center);
                 self.session.preview(|d, v, e| {
-                    let ids = v.chosen.clone();
                     if let Some(board) = d.board_mut(v.board) {
-                        ops::map(board, &ids, turn, false, e);
-                        for id in ids {
+                        ops::map(board, &v.chosen, turn, false, e);
+                        for &id in &v.chosen {
                             board.change(id, |n| {
                                 let short = (n.turn + 180.0).rem_euclid(360.0) - 180.0;
                                 n.turn = (short * 1000.0).round() / 1000.0;
@@ -1244,21 +1316,24 @@ impl Inner {
             } => {
                 let area = Rect::from_points(from, on_board);
                 if knots {
-                    if let Some((subs, way)) = bent(self) {
-                        let mut found = Vec::new();
-                        for (s, sub) in subs.iter().enumerate() {
-                            for (k, knot) in sub.knots.iter().enumerate() {
-                                if area.contains(way * knot.at) {
-                                    found.push((s, k));
+                    if let Some((node, way)) = bent_node(self) {
+                        if let Some(subs) = path_subs(&node) {
+                            let mut found = Vec::new();
+                            for (s, sub) in subs.iter().enumerate() {
+                                for (k, knot) in sub.knots.iter().enumerate() {
+                                    if area.contains(way * knot.at) {
+                                        found.push((s, k));
+                                    }
                                 }
                             }
+                            self.session.look(|v, _| v.knots = found);
                         }
-                        self.session.look(|v, _| v.knots = found);
                     }
                 } else {
                     // With Alt only what is all in it.
                     let found = self.session.within(area, mods.alt);
-                    let mut all = with.clone();
+                    let mut all = Vec::with_capacity(with.len() + found.len());
+                    all.extend_from_slice(&with);
                     all.extend(found.into_iter().filter(|id| !with.contains(id)));
                     self.session.look(|v, _| v.choose(all));
                 }
@@ -1299,7 +1374,7 @@ impl Inner {
                 let pen = self.pen;
                 self.session.preview(|d, v, e| {
                     if let Some(board) = d.board_mut(v.board) {
-                        let Some((_, way)) = path_of(board, pen, e) else {
+                        let Some((_, way)) = node_way(board, pen, e) else {
                             return;
                         };
                         let own = way.inverse() * on_board;
@@ -1334,9 +1409,11 @@ impl Inner {
             Drag::Handle { knot, hand, way } => {
                 let mut to = way.inverse() * on_board;
                 if mods.shift {
-                    if let Some((subs, _)) = bent(self) {
-                        let at = subs[knot.0].knots[knot.1].at;
-                        to = at + straight(to - at, 8);
+                    if let Some((node, _)) = bent_node(self) {
+                        if let Some(subs) = path_subs(&node) {
+                            let at = subs[knot.0].knots[knot.1].at;
+                            to = at + straight(to - at, 8);
+                        }
                     }
                 }
                 self.preview_path(|subs, _| bend::pull(subs, knot, hand, to, mods.alt));
@@ -1350,9 +1427,8 @@ impl Inner {
             Drag::Round { way } => {
                 let own = way.inverse() * on_board;
                 self.session.preview(|d, v, _| {
-                    let ids = v.chosen.clone();
                     if let Some(board) = d.board_mut(v.board) {
-                        for id in ids {
+                        for &id in &v.chosen {
                             board.change(id, |n| {
                                 if let Body::Shape(Shape::Rect { rect, radii, .. }) = &mut n.body {
                                     let most = rect.width().min(rect.height()) / 2.0;
@@ -1376,9 +1452,9 @@ impl Inner {
 
     fn preview_path(&mut self, change: impl FnOnce(&mut Vec<Sub>, &[KnotAt])) {
         self.session.preview(|d, v, e| {
-            let (id, knots) = (v.bent, v.knots.clone());
+            let id = v.bent;
             if let Some(board) = d.board_mut(v.board) {
-                change_path(board, id, e, |subs| change(subs, &knots));
+                change_path(board, id, e, |subs| change(subs, &v.knots));
             }
         });
     }
@@ -1399,12 +1475,11 @@ impl Inner {
         self.guides = snap.guides;
         let copy = mods.alt;
         self.session.preview(|d, v, e| {
-            let ids = v.chosen.clone();
             if copy {
-                let made = ops::duplicate(d, v.board, &ids, way, e);
+                let made = ops::duplicate(d, v.board, &v.chosen, way, e);
                 v.choose(made);
             } else if let Some(board) = d.board_mut(v.board) {
-                ops::shift(board, &ids, way, e);
+                ops::shift(board, &v.chosen, way, e);
             }
         });
     }
@@ -1506,9 +1581,8 @@ impl Inner {
             * Affine::translate(-held.to_vec2());
         let by = way * own * way.inverse();
         self.session.preview(|d, v, e| {
-            let ids = v.chosen.clone();
             if let Some(board) = d.board_mut(v.board) {
-                ops::map(board, &ids, by, false, e);
+                ops::map(board, &v.chosen, by, false, e);
             }
         });
     }
@@ -1516,11 +1590,10 @@ impl Inner {
     fn pull_ramp(&mut self, end: bool, own: Point, mods: Mods) {
         use estela_core::paint::Sweep;
         self.session.preview(|d, v, _| {
-            let ids = v.chosen.clone();
             let Some(board) = d.board_mut(v.board) else {
                 return;
             };
-            for id in ids {
+            for &id in &v.chosen {
                 board.change(id, |n| {
                     let Some(area) = n.shape().map(Shape::path_bounds) else {
                         return;
@@ -1573,11 +1646,15 @@ impl Inner {
 
     #[allow(clippy::too_many_lines, reason = "one arm for each shape")]
     fn draw_shape(&mut self, from: Point, to: Point, mods: Mods) {
-        let (tool, line) = (self.tool, self.line_look());
-        let mut look = self.look.clone();
-        if !look.fill.is_some() && look.stroke.is_none() {
-            look = crate::studio::Look::default();
-        }
+        let tool = self.tool;
+        let line = (tool == Tool::Line).then(|| self.line_look());
+        let default_look;
+        let look = if self.look.fill.is_some() || self.look.stroke.is_some() {
+            &self.look
+        } else {
+            default_look = crate::studio::Look::default();
+            &default_look
+        };
         let mut way = to - from;
         if tool == Tool::Line {
             if mods.shift {
@@ -1669,15 +1746,15 @@ impl Inner {
             let icon = d.board(v.board).is_some_and(|b| b.icon);
             let made = put(d, v.board, v.inside, |id| {
                 let mut node = Node::new(id, name, Body::Shape(shape));
-                if tool == Tool::Line {
+                if let Some(line) = line {
                     node.stroke = Some(line);
                 } else if tool == Tool::Drop && icon {
                     // The part of an icon that takes a light.
                     node.role = Role::Drop;
                     node.fill = Paint::Flat(Ink::Named("azure".into(), 255));
                 } else {
-                    node.fill = look.fill;
-                    node.stroke = look.stroke;
+                    node.fill = copy_paint(&look.fill);
+                    node.stroke = look.stroke.as_ref().map(copy_stroke);
                 }
                 node
             });
@@ -1733,7 +1810,7 @@ impl Inner {
                     self.pen = 0;
                     self.tool = Tool::Select;
                     self.session.look(|v, _| {
-                        let ids = v.chosen.clone();
+                        let ids = std::mem::take(&mut v.chosen);
                         v.choose(ids);
                     });
                 }
@@ -1763,7 +1840,7 @@ impl Inner {
             path = geom::fit_open(points, slack);
         }
         let subs = Sub::all_of(&path);
-        let (stroke, fill) = (self.line_look(), self.look.fill.clone());
+        let (stroke, fill) = (self.line_look(), copy_paint(&self.look.fill));
         let only_fill = closes && self.look.stroke.is_none() && fill.is_some();
         self.session.edit("Draw by hand", "", |d, v, _| {
             let made = put(d, v.board, v.inside, |id| {
@@ -1810,7 +1887,7 @@ impl Inner {
         if self.tool != Tool::Select {
             self.tool = Tool::Select;
             self.session.look(|v, _| {
-                let ids = v.chosen.clone();
+                let ids = std::mem::take(&mut v.chosen);
                 v.choose(ids);
             });
             return;
@@ -1850,7 +1927,7 @@ impl Inner {
             self.session.undo();
         } else {
             self.session.look(|v, _| {
-                let ids = v.chosen.clone();
+                let ids = std::mem::take(&mut v.chosen);
                 v.choose(ids);
             });
         }

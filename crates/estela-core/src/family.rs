@@ -1,5 +1,6 @@
 //! A family of icons as RFC-0091 keeps it, in and out.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -38,7 +39,7 @@ pub fn read(text: &str, name: &str) -> Read<(Document, Vec<String>)> {
         name: name.to_string(),
         ..Document::default()
     };
-    let mut top = Reader::new(table, "the file".into(), &mut notes);
+    let mut top = Reader::new(table, "the file", &mut notes);
     let set = top.table("set")?;
     let icons = top.table("icon")?.unwrap_or_default();
     top.done();
@@ -51,7 +52,7 @@ pub fn read(text: &str, name: &str) -> Read<(Document, Vec<String>)> {
         let Value::Table(table) = value else {
             return Err(format!("{place} has to be a table"));
         };
-        let mut reader = Reader::new(table, place.clone(), &mut notes);
+        let mut reader = Reader::new(table, &place, &mut notes);
         if let Some(other) = reader.text("same_as")? {
             same.push((name, other, document.boards.len()));
             reader.done();
@@ -252,10 +253,11 @@ fn read_node(
     let Value::Table(table) = value else {
         return Err(format!("{place}: a shape has to be a table"));
     };
-    let mut reader = Reader::new(table, place.to_string(), notes);
+    let mut reader = Reader::new(table, place, notes);
     if let Some(inner) = reader.table("inside")? {
         reader.done();
-        let mut reader = Reader::new(inner, format!("{place}, inside"), notes);
+        let inside_place = format!("{place}, inside");
+        let mut reader = Reader::new(inner, &inside_place, notes);
         let (_, shape, turn) = read_shape(&mut reader)?;
         reader.done();
         return Ok(Node {
@@ -311,9 +313,9 @@ pub fn write(document: &Document, evaluator: &mut Evaluator) -> (String, Vec<Str
         }
         let key = if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !name.is_empty()
         {
-            name.clone()
+            Cow::Borrowed(name.as_str())
         } else {
-            quoted(name)
+            Cow::Owned(quoted(name))
         };
         let _ = write!(out, "\n[icon.{key}]\n");
         if !board.group.is_empty() {
@@ -360,14 +362,15 @@ fn write_node(
         .filter(|_| plain)
         .and_then(|s| own_words(node, s));
     let pieces;
-    let shapes: Vec<(String, &Piece)> = {
+    let shapes: Vec<(Cow<'_, str>, &Piece)> = {
         pieces = evaluator.node(node, tolerance);
         pieces
             .iter()
             .map(|p| {
-                let d = as_is
-                    .clone()
-                    .unwrap_or_else(|| format!("path = {}", quoted(&path_text(&p.path, 3))));
+                let d = match &as_is {
+                    Some(text) => Cow::Borrowed(text.as_str()),
+                    None => Cow::Owned(format!("path = {}", quoted(&path_text(&p.path, 3)))),
+                };
                 (d, p)
             })
             .collect()
@@ -379,19 +382,26 @@ fn write_node(
             continue;
         }
         let stroke = piece.stroke.as_ref().filter(|s| s.paint.is_some());
-        if piece.fill.is_some() || stroke.is_none() {
-            out.push(if drop {
-                shape.clone()
-            } else {
-                format!("{shape}, fill = true")
-            });
-        }
+        let fill_out = piece.fill.is_some() || stroke.is_none();
         if let Some(stroke) = stroke {
+            if fill_out {
+                out.push(if drop {
+                    format!("{shape}")
+                } else {
+                    format!("{shape}, fill = true")
+                });
+            }
             let usual = !drop && (stroke.width - family.stroke).abs() < 1e-3;
             out.push(if usual {
-                shape
+                shape.into_owned()
             } else {
                 format!("{shape}, stroke = {}", n(stroke.width))
+            });
+        } else if fill_out {
+            out.push(if drop {
+                shape.into_owned()
+            } else {
+                format!("{shape}, fill = true")
             });
         }
     }

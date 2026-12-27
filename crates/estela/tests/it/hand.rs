@@ -56,7 +56,7 @@ impl Hand {
         assert!(told.is_empty(), "{told:?}");
 
         register();
-        let relay = Relay::new().expect("a relay");
+        let relay = Relay::new().unwrap();
         let mut registry = byard_core::cap::default_registry(estela::APP_ID);
         registry.insert(Arc::new(Estela::new(
             Arc::clone(&parts.studio),
@@ -255,18 +255,20 @@ impl Hand {
 
     /// Presses the keys `chord`, as `mod+z`.
     pub fn key(&mut self, chord: &str) {
-        let (mods, name) = KeyModifiers::parse_chord(chord).unwrap();
-        let down = InputEvent {
-            surface: self.window(),
-            kind: EventKind::KeyDown,
-            payload: Some(InputPayload::Key(name)),
-            time_ms: u64::from(self.now),
-            mods,
-            ..InputEvent::default()
+        let surface = self.window();
+        let time_ms = u64::from(self.now);
+        let event = |kind| {
+            let (mods, name) = KeyModifiers::parse_chord(chord).unwrap();
+            InputEvent {
+                surface,
+                kind,
+                payload: Some(InputPayload::Key(name)),
+                time_ms,
+                mods,
+                ..InputEvent::default()
+            }
         };
-        let mut up = down.clone();
-        up.kind = EventKind::KeyUp;
-        self.step(&[down, up]);
+        self.step(&[event(EventKind::KeyDown), event(EventKind::KeyUp)]);
         self.rest();
     }
 
@@ -296,7 +298,7 @@ impl Hand {
         self.interp.tick();
         self.draw(true);
         self.now += 16;
-        let tree = self.frame.access().expect("a tree");
+        let tree = self.frame.access().unwrap();
         let named = tree
             .nodes
             .iter()
@@ -305,10 +307,13 @@ impl Hand {
     }
 
     /// The names of all there is.
-    pub fn names(&mut self) -> Vec<String> {
+    pub fn names(&mut self) -> Vec<&str> {
         let _ = self.find("");
-        let tree = self.frame.access().expect("a tree");
-        tree.nodes.iter().filter_map(|n| n.name.clone()).collect()
+        let tree = self.frame.access().unwrap();
+        tree.nodes
+            .iter()
+            .filter_map(|n| n.name.as_deref())
+            .collect()
     }
 
     /// The middle of the last control named `name`.
@@ -328,10 +333,7 @@ impl Hand {
 
     /// Where the point (x, y) of the board is in the window.
     pub fn on_board(&mut self, x: f64, y: f64) -> (f32, f32) {
-        let board = format!(
-            "The board {}",
-            self.look(|i| i.session.board().unwrap().name.clone())
-        );
+        let board = self.look(|i| format!("The board {}", i.session.board().unwrap().name));
         let sheet = self.find(&board)[0];
         let at = self.look(|i| i.camera.sheet(Point::new(x, y)));
         #[allow(clippy::cast_possible_truncation)]

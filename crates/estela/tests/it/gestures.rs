@@ -146,7 +146,7 @@ fn layers_are_chosen_and_put_elsewhere_by_their_rows() {
     };
     let (first, last) = (row(&mut hand, 0), row(&mut hand, 2));
     hand.press(first, "");
-    assert_eq!(hand.look(|i| i.session.view.chosen.clone()), [ids[2]]);
+    hand.look(|i| assert_eq!(i.session.view.chosen, [ids[2]]));
     hand.press(last, "shift");
     assert_eq!(
         hand.look(|i| i.session.view.chosen.len()),
@@ -225,12 +225,13 @@ fn a_group_is_gone_into_and_out_of() {
     hand.key("mod+g");
     let group = nodes(&hand);
     assert_eq!(group.len(), 1);
-    assert_eq!(hand.look(|i| i.session.view.chosen.clone()), [group[0].id]);
+    hand.look(|i| assert_eq!(i.session.view.chosen, [group[0].id]));
     let at = hand.on_board(250.0, 250.0);
     hand.double(at);
-    let (inside, chosen) = hand.look(|i| (i.session.view.inside, i.session.view.chosen.clone()));
-    assert_eq!(inside, group[0].id);
-    assert_eq!(chosen, [group[0].children()[0].id]);
+    hand.look(|i| {
+        assert_eq!(i.session.view.inside, group[0].id);
+        assert_eq!(i.session.view.chosen, [group[0].children()[0].id]);
+    });
     hand.key("Escape");
     hand.key("Escape");
     hand.key("Escape");
@@ -265,11 +266,11 @@ fn a_drawing_is_saved_and_found_again() {
     hand.draw_on((200.0, 200.0), (300.0, 300.0), "");
     assert!(hand.look(|i| i.session.is_changed()));
     // Where it goes is asked by the system, so it is given one here.
-    hand.parts.studio.change(|i| i.file = Some(file.clone()));
+    hand.parts.studio.change(|i| i.file = Some(file));
     hand.rest();
     hand.key("mod+s");
     assert!(!hand.look(|i| i.session.is_changed()), "it is saved");
-    let text = std::fs::read_to_string(&file).unwrap();
+    let text = hand.look(|i| std::fs::read_to_string(i.file.as_ref().unwrap()).unwrap());
     let (document, _) = estela_core::format::read(&text).unwrap();
     assert_eq!(document.boards[0].nodes.len(), 1);
     // Nothing is lost by closing it, so nothing is asked.

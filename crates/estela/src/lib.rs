@@ -150,7 +150,10 @@ fn keep_drafts(parts: &Parts) {
                         continue;
                     }
                     kept = version;
-                    (Arc::clone(i.session.document()), i.file.clone())
+                    (
+                        Arc::clone(i.session.document()),
+                        i.file.as_deref().map(studio::path_copy),
+                    )
                 };
                 // The next one may get through.
                 let _ = shelf.draft(&document, file.as_deref());

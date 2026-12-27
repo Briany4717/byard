@@ -26,12 +26,12 @@ impl NativeProps for Mark {
 
 impl NativeView for Mark {
     fn render(&mut self, layout: Layout, _cx: &mut RenderCtx<'_>) {
-        *DRAWN.lock().expect("where it is") = layout.rect;
+        *DRAWN.lock().unwrap() = layout.rect;
     }
 
     fn on_event(&mut self, event: &Event, _layout: Layout, _cx: &mut EventCtx) -> Handled {
         if event.kind == EventKind::PointerDown {
-            *PRESSED.lock().expect("where it was pressed") = Some(event.local);
+            *PRESSED.lock().unwrap() = Some(event.local);
         }
         Handled::No
     }
@@ -70,8 +70,8 @@ fn drawn_and_pressed(source: &str, at: (f32, f32)) -> ([f32; 4], Option<(f32, f3
         0,
         KeyModifiers::default(),
     )]);
-    let drawn = *DRAWN.lock().expect("where it is");
-    (drawn, PRESSED.lock().expect("where it was pressed").take())
+    let drawn = *DRAWN.lock().unwrap();
+    (drawn, PRESSED.lock().unwrap().take())
 }
 
 #[test]

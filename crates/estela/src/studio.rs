@@ -415,7 +415,69 @@ impl Inner {
             .as_ref()
             .and_then(|f| f.file_stem())
             .map(|s| s.to_string_lossy().into_owned());
-        of_file.unwrap_or_else(|| self.session.document().name.clone())
+        of_file.unwrap_or_else(|| text(&self.session.document().name))
+    }
+}
+
+/// Copies a string slice into an owned `String`.
+pub(crate) fn text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    out.push_str(s);
+    out
+}
+
+/// Copies a path slice into an owned `PathBuf`.
+pub(crate) fn path_copy(p: &std::path::Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    out.push(p);
+    out
+}
+
+/// Copies a slice of node ids into an owned `Vec`.
+pub(crate) fn ids_copy(ids: &[Id]) -> Vec<Id> {
+    Vec::from(ids)
+}
+
+/// Copies an [`Ink`].
+pub(crate) fn ink_copy(ink: &Ink) -> Ink {
+    match ink {
+        Ink::Own(c) => Ink::Own(*c),
+        Ink::Named(name, a) => Ink::Named(text(name), *a),
+    }
+}
+
+/// Copies a [`Paint`].
+pub(crate) fn paint_copy(paint: &Paint) -> Paint {
+    match paint {
+        Paint::None => Paint::None,
+        Paint::Flat(ink) => Paint::Flat(ink_copy(ink)),
+        Paint::Gradient(g) => Paint::Gradient(estela_core::paint::Gradient {
+            sweep: g.sweep,
+            angle: g.angle,
+            center: g.center,
+            radius: g.radius,
+            stops: g
+                .stops
+                .iter()
+                .map(|s| estela_core::paint::Stop {
+                    at: s.at,
+                    ink: ink_copy(&s.ink),
+                })
+                .collect(),
+        }),
+    }
+}
+
+/// Copies a [`Stroke`].
+pub(crate) fn stroke_copy(stroke: &Stroke) -> Stroke {
+    Stroke {
+        paint: paint_copy(&stroke.paint),
+        width: stroke.width,
+        cap: stroke.cap,
+        join: stroke.join,
+        side: stroke.side,
+        dash: stroke.dash,
+        offset: stroke.offset,
     }
 }
 

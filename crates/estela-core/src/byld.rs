@@ -131,7 +131,7 @@ impl Writer<'_> {
             return String::new();
         };
         if values.iter().all(|v| v == first) {
-            return first.clone();
+            return crate::paint::copy_text(first);
         }
         let mut out = String::new();
         if self.poses.len() == 2 {
@@ -150,7 +150,7 @@ impl Writer<'_> {
 
     fn curve_after(&self, delay: f64) -> String {
         if delay < 0.5 {
-            return self.curve.clone();
+            return crate::paint::copy_text(&self.curve);
         }
         let open = self.curve.trim_end_matches(')');
         let comma = if open.ends_with('(') { "" } else { ", " };
@@ -284,6 +284,9 @@ impl Writer<'_> {
 
     /// The paths a piece is drawn as, the ones at the back first, each with its paint.
     fn parts(&mut self, pieces: &[Piece], still: bool, delay: f64) -> Vec<(Vec<BezPath>, String)> {
+        fn line_of<'a>(p: &'a Piece, fallback: &'a Stroke) -> &'a Stroke {
+            p.stroke.as_ref().unwrap_or(fallback)
+        }
         let first = &pieces[0];
         let tolerance = self.tolerance;
         let mut out = Vec::new();
@@ -329,7 +332,7 @@ impl Writer<'_> {
                 }
                 let path = paths(&|p| match p.clip {
                     Some(_) => clip(p, Region::of(&p.path, p.winding, tolerance)).path(),
-                    None => p.path.clone(),
+                    None => crate::eval::copy_path(&p.path),
                 });
                 out.push((path, args));
             }
@@ -345,7 +348,6 @@ impl Writer<'_> {
             .iter()
             .map(|p| p.stroke.as_ref().unwrap_or(stroke))
             .collect();
-        let line_of = |p: &Piece| p.stroke.clone().unwrap_or_else(|| stroke.clone());
         let ramp = matches!(&stroke.paint, Paint::Gradient(_));
         if goes_along(&stroke.paint) {
             self.parts_along(pieces, &strokes, still, delay, &mut out);
@@ -360,7 +362,7 @@ impl Writer<'_> {
                 .collect();
             let paints = if still { &paints[..1] } else { &paints };
             if let Some(args) = self.fill_args("gradient", paints, delay) {
-                let path = paths(&|p| clip(p, p.line_region(&line_of(p), tolerance)).path());
+                let path = paths(&|p| clip(p, p.line_region(line_of(p, stroke), tolerance)).path());
                 out.push((path, args));
             }
             return out;
@@ -373,9 +375,9 @@ impl Writer<'_> {
             return out;
         };
         args += &self.pen(stroke, widths, delay);
-        let path = paths(&|p| match line_of(p).dash {
-            Some(dash) => crate::eval::dashes(&p.path, dash, line_of(p).offset),
-            None => p.path.clone(),
+        let path = paths(&|p| match line_of(p, stroke).dash {
+            Some(dash) => crate::eval::dashes(&p.path, dash, line_of(p, stroke).offset),
+            None => crate::eval::copy_path(&p.path),
         });
         out.push((path, args));
         out
@@ -852,7 +854,7 @@ pub fn write(
                     d.get(j).cloned().or_else(|| {
                         some.map(|p| Piece {
                             opacity: 0.0,
-                            ..p.clone()
+                            ..p.duplicate()
                         })
                     })
                 })

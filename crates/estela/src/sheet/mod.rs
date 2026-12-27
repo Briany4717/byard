@@ -12,8 +12,7 @@ use byard::render::{
     TextureKey,
 };
 use byard_core::platform::{EventKind, InputPayload, PointerButton};
-use estela_core::doc::{Board, Id};
-use estela_core::motion::REST;
+use estela_core::doc::Id;
 use estela_core::paint::Rgba;
 use kurbo::{Point, Size, Vec2};
 
@@ -135,12 +134,7 @@ impl Easel {
         if same {
             return;
         }
-        let shown = if now.pose == REST && inner.now().is_none() {
-            Some(Board::clone(board))
-        } else {
-            inner.seen()
-        };
-        if let Some(shown) = shown {
+        if let Some(shown) = inner.seen() {
             workshop.body(inner.session.document(), shown, now.weight);
         }
         self.asked = now;
@@ -178,7 +172,10 @@ impl NativeView for Easel {
     }
 
     fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
-        let (Some(studio), Some(workshop)) = (self.studio.clone(), self.workshop.clone()) else {
+        let (Some(studio), Some(workshop)) = (
+            self.studio.as_ref().map(Arc::clone),
+            self.workshop.as_ref().map(Arc::clone),
+        ) else {
             return;
         };
         let (w, h) = (layout.width(), layout.height());

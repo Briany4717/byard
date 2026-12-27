@@ -214,6 +214,13 @@ impl fmt::Display for Rgba {
     }
 }
 
+/// A copy of `text` without cloning its buffer through `Clone`.
+pub(crate) fn copy_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    out.push_str(text);
+    out
+}
+
 /// A colour of a drawing: its own, or one of the document's by its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ink {
@@ -235,6 +242,15 @@ impl Ink {
         (!name.is_empty()).then(|| Self::Named(name.to_string(), byte(much / 100.0)))
     }
 
+    /// A copy of this ink.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        match self {
+            Self::Own(c) => Self::Own(*c),
+            Self::Named(name, a) => Self::Named(copy_text(name), *a),
+        }
+    }
+
     /// It with `alpha` of it, from 0 to 1, whatever it had.
     #[must_use]
     pub fn at_alpha(&self, alpha: f64) -> Self {
@@ -243,7 +259,7 @@ impl Ink {
                 a: byte(alpha),
                 ..*c
             }),
-            Self::Named(name, _) => Self::Named(name.clone(), byte(alpha)),
+            Self::Named(name, _) => Self::Named(copy_text(name), byte(alpha)),
         }
     }
 
@@ -274,6 +290,17 @@ pub struct Stop {
     pub at: f64,
     /// What.
     pub ink: Ink,
+}
+
+impl Stop {
+    /// A copy of this stop.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            at: self.at,
+            ink: self.ink.duplicate(),
+        }
+    }
 }
 
 /// The way a gradient goes.
@@ -368,6 +395,18 @@ impl Gradient {
         }
     }
 
+    /// A copy of this gradient.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            sweep: self.sweep,
+            angle: self.angle,
+            center: self.center,
+            radius: self.radius,
+            stops: self.stops.iter().map(Stop::duplicate).collect(),
+        }
+    }
+
     /// Adds a colour at `at`, the one that is there already.
     pub fn add_stop(&mut self, at: f64, ink: Ink) -> Option<usize> {
         if self.stops.len() >= MOST_STOPS {
@@ -403,7 +442,7 @@ impl Ramp {
             stops,
             gradient: Gradient {
                 angle: gradient.angle + turned,
-                ..gradient.clone()
+                ..gradient.duplicate()
             },
             area,
         }
@@ -456,6 +495,16 @@ pub enum Paint {
 }
 
 impl Paint {
+    /// A copy of this paint.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Flat(ink) => Self::Flat(ink.duplicate()),
+            Self::Gradient(g) => Self::Gradient(g.duplicate()),
+        }
+    }
+
     /// Whether it paints anything.
     #[must_use]
     pub const fn is_some(&self) -> bool {
@@ -515,6 +564,20 @@ pub struct Stroke {
 }
 
 impl Stroke {
+    /// A copy of this stroke.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            paint: self.paint.duplicate(),
+            width: self.width,
+            cap: self.cap,
+            join: self.join,
+            side: self.side,
+            dash: self.dash,
+            offset: self.offset,
+        }
+    }
+
     /// A round line of one colour.
     #[must_use]
     pub const fn new(ink: Ink, width: f64) -> Self {

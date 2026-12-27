@@ -170,7 +170,7 @@ impl<F: Fn(&Ink) -> Rgba> Writer<'_, F> {
     fn conic(&mut self, path: &BezPath, gradient: &Gradient, area: Rect, turned: f64) {
         const SLICES: u32 = 90;
         let ramp = Ramp::new(gradient, area, turned, self.color);
-        let g = ramp.gradient().clone();
+        let g = ramp.gradient();
         let clip = self.clip(path);
         let center = Point::new(
             area.x0 + g.center.0 * area.width(),
@@ -300,7 +300,7 @@ impl<F: Fn(&Ink) -> Rgba> Writer<'_, F> {
                 let ramp = Ramp::new(g, Rect::ZERO, 0.0, self.color);
                 let round = Stroke {
                     dash: None,
-                    ..stroke.clone()
+                    ..stroke.duplicate()
                 };
                 let attrs = self.line_attrs(&round, stroke.width);
                 let _ = write!(self.body, "<g fill=\"none\"{attrs}>");
@@ -360,7 +360,11 @@ pub fn write(
     let ground;
     if options.ground && board.ground.is_some() {
         let whole = Rect::new(0.0, 0.0, board.width, board.height);
-        ground = Piece::new(0, kurbo::Shape::to_path(&whole, 0.1), board.ground.clone());
+        ground = Piece::new(
+            0,
+            kurbo::Shape::to_path(&whole, 0.1),
+            board.ground.duplicate(),
+        );
         all.insert(0, &ground);
     }
     let color = |ink: &Ink| document.color(ink, options.dark);
@@ -428,6 +432,36 @@ enum Source {
     Ramp(String),
 }
 
+impl Source {
+    fn duplicate(&self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Flat(c) => Self::Flat(*c),
+            Self::Current => Self::Current,
+            Self::Ramp(id) => Self::Ramp(crate::paint::copy_text(id)),
+        }
+    }
+}
+
+impl Style {
+    fn duplicate(&self) -> Self {
+        Self {
+            fill: self.fill.duplicate(),
+            stroke: self.stroke.duplicate(),
+            color: self.color,
+            fill_opacity: self.fill_opacity,
+            stroke_opacity: self.stroke_opacity,
+            width: self.width,
+            cap: self.cap,
+            join: self.join,
+            winding: self.winding,
+            dash: self.dash,
+            offset: self.offset,
+            hidden: self.hidden,
+        }
+    }
+}
+
 impl Default for Style {
     fn default() -> Self {
         Self {
@@ -447,12 +481,14 @@ impl Default for Style {
     }
 }
 
+type Decls = Arc<[(String, String)]>;
+
 struct Reading<'a, 'i, 'd> {
     document: &'d mut Document,
     evaluator: &'d mut Evaluator,
     ids: HashMap<&'a str, Element<'a, 'i>>,
     /// The rules of its `<style>`, a selector of one class, tag or id each.
-    rules: Vec<(String, Vec<(String, String)>)>,
+    rules: Vec<(String, Decls)>,
     left_out: BTreeSet<&'static str>,
     /// How deep `<use>` has gone, since one can use itself.
     deep: usize,
@@ -558,15 +594,15 @@ fn declarations(text: &str) -> Vec<(String, String)> {
 }
 
 /// The rules of a style sheet that say one class, tag or id.
-fn sheet(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+fn sheet(text: &str) -> Vec<(String, Decls)> {
     let mut out = Vec::new();
     for rule in text.split('}') {
         let Some((selectors, body)) = rule.split_once('{') else {
             continue;
         };
-        let said = declarations(body);
+        let said: Decls = declarations(body).into();
         for one in selectors.split(',') {
-            out.push((one.trim().to_string(), said.clone()));
+            out.push((one.trim().to_string(), Arc::clone(&said)));
         }
     }
     out
@@ -683,7 +719,7 @@ impl<'a, 'i> Reading<'a, 'i, '_> {
             };
             if meets {
                 if let Some((_, v)) = said.iter().rev().find(|(k, _)| k == key) {
-                    out = Some(v.clone());
+                    out = Some(crate::paint::copy_text(v));
                 }
             }
         }
@@ -696,7 +732,7 @@ impl<'a, 'i> Reading<'a, 'i, '_> {
     }
 
     fn style(&mut self, element: Element<'a, 'i>, over: &Style) -> Style {
-        let mut s = over.clone();
+        let mut s = over.duplicate();
         let number = |v: String| v.trim().trim_end_matches('%').parse::<f64>().ok();
         let share = |v: String| {
             let whole = if v.trim_end().ends_with('%') {
@@ -1111,7 +1147,7 @@ impl<'a, 'i> Reading<'a, 'i, '_> {
             thin_out(&mut stops);
         }
         if stops.len() == 1 {
-            stops.push(stops[0].clone());
+            stops.push(stops[0].duplicate());
         }
         let user = said("gradientUnits") == Some("userSpaceOnUse");
         let own_way = said("gradientTransform").map_or(Affine::IDENTITY, transform);
@@ -1187,7 +1223,9 @@ fn through(path: &BezPath, winding: Winding) -> Shape {
 fn thin_out(stops: &mut Vec<Stop>) {
     let last = stops.len() - 1;
     let most = crate::paint::MOST_STOPS - 1;
-    *stops = (0..=most).map(|i| stops[i * last / most].clone()).collect();
+    *stops = (0..=most)
+        .map(|i| stops[i * last / most].duplicate())
+        .collect();
 }
 
 /// Moves stops that were from 0 to 1 of a line to where they are when its ends are at

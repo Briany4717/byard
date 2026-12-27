@@ -39,6 +39,19 @@ pub struct View {
 }
 
 impl View {
+    /// A copy of this view state.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            board: self.board,
+            pose: self.pose,
+            chosen: Vec::from(self.chosen.as_slice()),
+            inside: self.inside,
+            bent: self.bent,
+            knots: Vec::from(self.knots.as_slice()),
+        }
+    }
+
     /// Chooses `ids` and nothing else.
     pub fn choose(&mut self, ids: Vec<Id>) {
         self.chosen = ids;
@@ -165,7 +178,7 @@ impl Session {
         change: impl FnOnce(&mut Document, &mut View, &mut Evaluator),
     ) -> bool {
         self.drop_hold();
-        let (from, was) = (Arc::clone(&self.document), self.view.clone());
+        let (from, was) = (Arc::clone(&self.document), self.view.duplicate());
         let Some((document, view)) = self.changed(&from, &was, change) else {
             return false;
         };
@@ -178,10 +191,13 @@ impl Session {
     /// Changes the document with `change`, from where it was when the drag started and
     /// not from where the last one left it. [`Session::commit`] makes it a step.
     pub fn preview(&mut self, change: impl FnOnce(&mut Document, &mut View, &mut Evaluator)) {
-        let (from, was) = self
-            .held
-            .get_or_insert_with(|| (Arc::clone(&self.document), self.view.clone()))
-            .clone();
+        let (from, was) = if let Some((from, was)) = self.held.as_ref() {
+            (Arc::clone(from), was.duplicate())
+        } else {
+            let held = (Arc::clone(&self.document), self.view.duplicate());
+            self.held = Some((Arc::clone(&held.0), held.1.duplicate()));
+            held
+        };
         let (document, view) = match self.changed(&from, &was, change) {
             Some(new) => new,
             None => (from, was),
@@ -253,7 +269,7 @@ impl Session {
         change: impl FnOnce(&mut Document, &mut View, &mut Evaluator),
     ) -> Option<(Arc<Document>, View)> {
         let mut document = Document::clone(from);
-        let mut view = was.clone();
+        let mut view = was.duplicate();
         let rest = document.board(view.board).cloned();
         let pose = rest
             .as_ref()
@@ -322,7 +338,7 @@ impl Session {
 
     /// Changes what is in front or chosen, which is no step.
     pub fn look(&mut self, change: impl FnOnce(&mut View, &Document)) {
-        let was = self.view.clone();
+        let was = self.view.duplicate();
         let document = Arc::clone(&self.document);
         change(&mut self.view, &document);
         tidy(&document, &mut self.view);
@@ -524,7 +540,12 @@ pub fn copy(document: &Document, view: &View, evaluator: &mut Evaluator) -> Opti
     if ids.is_empty() {
         return None;
     }
-    let mut out = Board::new(1, seen.name.clone(), seen.width, seen.height);
+    let mut out = Board::new(
+        1,
+        crate::paint::copy_text(&seen.name),
+        seen.width,
+        seen.height,
+    );
     out.icon = seen.icon;
     for id in &ids {
         let node = seen.node(*id)?;
@@ -536,8 +557,19 @@ pub fn copy(document: &Document, view: &View, evaluator: &mut Evaluator) -> Opti
         });
     }
     Some(Document {
+        name: crate::paint::copy_text(&document.name),
+        family: document.family,
+        palette: document
+            .palette
+            .iter()
+            .map(|s| crate::doc::Swatch {
+                name: crate::paint::copy_text(&s.name),
+                light: s.light,
+                dark: s.dark,
+            })
+            .collect(),
         boards: vec![Arc::new(out)],
-        ..document.clone()
+        next: document.next,
     })
 }
 
@@ -556,7 +588,11 @@ pub fn paste(
     // The colours it is painted with come along when there are none of their name.
     for swatch in &from.palette {
         if !document.palette.iter().any(|s| s.name == swatch.name) && uses(source, &swatch.name) {
-            document.palette.push(swatch.clone());
+            document.palette.push(crate::doc::Swatch {
+                name: crate::paint::copy_text(&swatch.name),
+                light: swatch.light,
+                dark: swatch.dark,
+            });
         }
     }
     let mut was = BTreeMap::new();
@@ -612,13 +648,25 @@ pub fn paste(
 }
 
 fn uses(board: &Board, name: &str) -> bool {
-    let mut one = Document {
-        boards: vec![Arc::new(board.clone())],
-        ..Document::default()
+    let paint_uses = |paint: &crate::paint::Paint| match paint {
+        crate::paint::Paint::None => false,
+        crate::paint::Paint::Flat(ink) => {
+            matches!(ink, crate::paint::Ink::Named(n, _) if n == name)
+        }
+        crate::paint::Paint::Gradient(g) => g
+            .stops
+            .iter()
+            .any(|s| matches!(&s.ink, crate::paint::Ink::Named(n, _) if n == name)),
     };
-    let mut found = false;
-    one.each_ink(&mut |ink| {
-        found |= matches!(ink, crate::paint::Ink::Named(n, _) if n == name);
+    let mut found = paint_uses(&board.ground);
+    board.walk(&mut |node: &std::sync::Arc<crate::doc::Node>| {
+        if found {
+            return;
+        }
+        found |= paint_uses(&node.fill);
+        if let Some(stroke) = &node.stroke {
+            found |= paint_uses(&stroke.paint);
+        }
     });
     found
 }
@@ -805,7 +853,7 @@ mod tests {
     fn what_is_copied_lands_on_another_board_with_its_colours() {
         let mut s = session();
         s.look(|v, _| v.chosen = vec![2]);
-        let view = s.view.clone();
+        let view = s.view.duplicate();
         let document = Arc::clone(s.document());
         let held = copy(&document, &view, s.evaluator()).unwrap();
         s.edit("Paste", "", |d, v, e| {

@@ -156,7 +156,7 @@ impl Lister<'_> {
                 group && (self.inner.opened.contains(&node.id) || self.above.contains(&node.id));
             self.rows.push(LayerRow {
                 id: i64::from(node.id),
-                name: node.name.clone(),
+                name: crate::studio::text(&node.name),
                 icon: icon_of(node).into(),
                 depth,
                 group,
@@ -199,12 +199,12 @@ pub fn boards(inner: &Inner) -> Boards {
         .iter()
         .map(|b| {
             if !sections.contains(&b.group) {
-                sections.push(b.group.clone());
+                sections.push(crate::studio::text(&b.group));
             }
             BoardRow {
                 id: i64::from(b.id),
-                name: b.name.clone(),
-                section: b.group.clone(),
+                name: crate::studio::text(&b.name),
+                section: crate::studio::text(&b.group),
                 icon: b.icon,
                 width: b.width,
                 height: b.height,
@@ -306,7 +306,7 @@ impl Inner {
         let chosen = self.session.view.chosen.contains(&node);
         self.take(Tool::Select);
         self.session.look(|v, d| {
-            let mut ids = v.chosen.clone();
+            let mut ids = crate::studio::ids_copy(&v.chosen);
             if let Some((a, b)) = between {
                 let all = rows[a.min(b)..=a.max(b)].iter();
                 let all = all.filter_map(|r| Id::try_from(r.id).ok());
@@ -361,7 +361,7 @@ impl Inner {
         let Some((to, at)) = self.carried.take() else {
             return;
         };
-        let mut ids = self.session.view.chosen.clone();
+        let mut ids = crate::studio::ids_copy(&self.session.view.chosen);
         if !ids.contains(&node) {
             ids = vec![node];
         }

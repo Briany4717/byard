@@ -329,7 +329,8 @@ fn draw(
     let color = |ink: &Ink| document.color(ink, dark);
     if board.ground.is_some() {
         let whole = kurbo::Shape::to_path(&Rect::new(0.0, 0.0, board.width, board.height), 0.1);
-        let ground = estela_core::eval::Piece::new(0, whole, board.ground.clone());
+        let ground =
+            estela_core::eval::Piece::new(0, whole, crate::studio::paint_copy(&board.ground));
         meshes.draw(&mut out, &Arc::new(vec![ground]), by, &color);
     }
     for pieces in evaluator.board(board) {

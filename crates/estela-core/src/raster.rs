@@ -234,8 +234,11 @@ pub fn draw(
     let tolerance = Evaluator::tolerance(board).min(0.1 / options.scale.max(1e-6));
     if options.ground && board.ground.is_some() {
         let whole = Rect::new(0.0, 0.0, board.width, board.height);
-        let mut piece = Piece::new(0, kurbo::Shape::to_path(&whole, 0.1), board.ground.clone());
-        piece.fill = board.ground.clone();
+        let piece = Piece::new(
+            0,
+            kurbo::Shape::to_path(&whole, 0.1),
+            board.ground.duplicate(),
+        );
         paint_piece(&mut canvas, &piece, tolerance, &color);
     }
     for pieces in evaluator.board(board) {
@@ -296,7 +299,7 @@ fn paint_whole(
         if let Some(ink) = paint.and_then(Paint::first) {
             let pixels = canvas.to.as_coeffs()[0];
             for (wide, much) in rings(piece.glow, ring_count(piece.glow * pixels)) {
-                let ring = seen(whole.clone().grown(wide / 2.0));
+                let ring = seen(whole.offset(wide / 2.0));
                 canvas.paint(&ring, &Ink::Flat(color(ink)), opacity * much);
             }
         }
@@ -513,7 +516,12 @@ mod tests {
         let mut back = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut back).unwrap();
         assert_eq!(back, p.rgba);
-        let moving = pngs(&[p.clone(), p], 40).unwrap();
+        let other = Picture {
+            width: p.width,
+            height: p.height,
+            rgba: Vec::from(p.rgba.as_slice()),
+        };
+        let moving = pngs(&[other, p], 40).unwrap();
         assert!(moving.windows(4).any(|w| w == b"acTL"));
     }
 }

@@ -113,16 +113,19 @@ pub fn add(subs: &mut [Sub], (s, k): KnotAt, t: f64) -> Option<KnotAt> {
 /// where a knot was.
 pub fn remove(subs: &mut Vec<Sub>, knots: &[KnotAt], cut: bool) {
     let mut out: Vec<Sub> = Vec::new();
-    for (s, sub) in subs.iter().enumerate() {
+    for (s, sub) in std::mem::take(subs).into_iter().enumerate() {
         let gone = |k: usize| knots.contains(&(s, k));
         if !(0..sub.knots.len()).any(gone) {
-            out.push(sub.clone());
+            out.push(sub);
             continue;
         }
         if !cut {
-            let left: Vec<Knot> = (0..sub.knots.len())
-                .filter(|k| !gone(*k))
-                .map(|k| sub.knots[k])
+            let left: Vec<Knot> = sub
+                .knots
+                .into_iter()
+                .enumerate()
+                .filter(|(k, _)| !gone(*k))
+                .map(|(_, knot)| knot)
                 .collect();
             out.push(Sub {
                 closed: sub.closed && left.len() > 1,

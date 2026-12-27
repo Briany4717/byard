@@ -109,10 +109,7 @@ fn an_icon_has_its_weights_and_its_drop() {
     hand.press(field, "");
     hand.types("heart");
     hand.tap("heart");
-    assert_eq!(
-        hand.look(|i| i.session.board().unwrap().name.clone()),
-        "heart"
-    );
+    hand.look(|i| assert_eq!(i.session.board().unwrap().name, "heart"));
 }
 
 #[test]
@@ -127,7 +124,7 @@ fn what_can_be_done_is_found_by_its_name() {
         first(&hand).turn
     );
     assert!(
-        !hand.names().iter().any(|n| n == "Turn a quarter left"),
+        !hand.names().contains(&"Turn a quarter left"),
         "it is closed"
     );
 }
@@ -168,8 +165,8 @@ fn two_boxes_are_joined_by_their_keys_and_come_apart() {
 #[test]
 fn a_text_is_written_on_the_sheet_and_is_one_step() {
     let mut hand = Hand::on(open("text", "drawing"));
-    let says = |hand: &Hand| match first(hand).shape() {
-        Some(Shape::Text(text)) => text.text.clone(),
+    let says = |hand: &Hand| match first(hand).body {
+        Body::Shape(Shape::Text(text)) => text.text,
         other => panic!("not a text: {other:?}"),
     };
     let nodes = |hand: &Hand| hand.look(|i| i.session.board().unwrap().nodes.len());

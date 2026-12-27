@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use kurbo::{BezPath, PathEl, Point};
 
-use crate::shape::Sub;
+use crate::shape::{Knot, Sub};
 
 /// `v` with at most `places` decimals and no more of it than needed.
 #[must_use]
@@ -64,10 +64,17 @@ pub fn path_text(path: &BezPath, places: usize) -> String {
 pub fn bare(subs: &[Sub]) -> BezPath {
     let mut path = BezPath::new();
     for sub in subs {
-        let mut sharp = sub.clone();
-        for knot in &mut sharp.knots {
-            knot.round = 0.0;
-        }
+        let sharp = Sub {
+            knots: sub
+                .knots
+                .iter()
+                .map(|knot| Knot {
+                    round: 0.0,
+                    ..*knot
+                })
+                .collect(),
+            closed: sub.closed,
+        };
         sharp.draw(&mut path);
     }
     path

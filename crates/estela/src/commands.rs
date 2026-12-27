@@ -13,7 +13,7 @@ use estela_core::shape::{Shape, Tie};
 use kurbo::{Affine, Vec2};
 
 use crate::sheet::tools::Tool;
-use crate::studio::{Inner, Look, Playing};
+use crate::studio::{Inner, Look, Playing, ids_copy, paint_copy, stroke_copy, text};
 
 /// Something that can be done.
 pub struct Command {
@@ -131,7 +131,7 @@ fn join(i: &mut Inner, says: &str, joint: Joint) {
                 return;
             }
         }
-        let ids = v.chosen.clone();
+        let ids = ids_copy(&v.chosen);
         if let Some(id) = ops::group(d, v.board, &ids, joint, e) {
             v.choose(vec![id]);
         }
@@ -232,8 +232,8 @@ fn add_effect(i: &mut Inner, key: &str) {
 fn copy_look(i: &mut Inner) {
     if let Some(n) = i.one() {
         let look = Look {
-            fill: n.fill.clone(),
-            stroke: n.stroke.clone(),
+            fill: paint_copy(&n.fill),
+            stroke: n.stroke.as_ref().map(stroke_copy),
         };
         i.copied_look = Some((look, n.opacity, n.glow));
         i.say("Its paint was copied", false);
@@ -241,14 +241,15 @@ fn copy_look(i: &mut Inner) {
 }
 
 fn paste_look(i: &mut Inner) {
-    let Some((look, opacity, glow)) = i.copied_look.clone() else {
+    let Some((look, opacity, glow)) = i.copied_look.take() else {
         return;
     };
     each(i, "Paste the paint", |n| {
-        n.fill = look.fill.clone();
-        n.stroke.clone_from(&look.stroke);
+        n.fill = paint_copy(&look.fill);
+        n.stroke = look.stroke.as_ref().map(stroke_copy);
         (n.opacity, n.glow) = (opacity, glow);
     });
+    i.copied_look = Some((look, opacity, glow));
 }
 
 /// Every node with the same paint as the chosen one, or the same kind.
@@ -297,10 +298,10 @@ fn select_all(i: &mut Inner) {
 }
 
 fn invert(i: &mut Inner) {
-    let chosen = i.session.view.chosen.clone();
     let Some(board) = i.session.board() else {
         return;
     };
+    let chosen = &i.session.view.chosen;
     let rest = board
         .nodes
         .iter()
@@ -330,7 +331,12 @@ fn new_pose(i: &mut Inner) {
     i.session.edit("New pose", "", |d, v, _| {
         let id = d.fresh();
         if let Some(b) = d.board_mut(board) {
-            let nodes = b.motion.pose(pose).map(|p| p.nodes.clone());
+            let nodes = b.motion.pose(pose).map(|p| {
+                p.nodes
+                    .iter()
+                    .map(|(k, v)| (*k, std::sync::Arc::clone(v)))
+                    .collect()
+            });
             let name = format!("Pose {}", b.motion.poses.len() + 1);
             b.motion.poses.push(Pose {
                 id,
@@ -363,7 +369,7 @@ fn delete_pose(i: &mut Inner) {
 
 /// What the pose has of what is chosen goes, so that it is as the drawing has it.
 fn forget_pose(i: &mut Inner) {
-    let (pose, ids) = (i.session.view.pose, i.session.view.chosen.clone());
+    let (pose, ids) = (i.session.view.pose, ids_copy(&i.session.view.chosen));
     let board = i.session.view.board;
     let rest = |v: &mut View| v.pose = REST;
     i.still();
@@ -396,7 +402,7 @@ fn spread_colors(i: &mut Inner) {
         .palette
         .iter()
         .filter(|s| s.name != "ink" && s.name != "ground")
-        .map(|s| s.name.clone())
+        .map(|s| text(&s.name))
         .collect();
     if names.is_empty() {
         return;
@@ -422,7 +428,7 @@ fn swap(i: &mut Inner) {
         let line = n.stroke.take();
         let fill = std::mem::replace(
             &mut n.fill,
-            line.as_ref().map_or(Paint::None, |s| s.paint.clone()),
+            line.as_ref().map_or(Paint::None, |s| paint_copy(&s.paint)),
         );
         if fill.is_some() {
             let mut s = line.unwrap_or_else(|| {
@@ -451,7 +457,7 @@ fn hug(i: &mut Inner) {
 fn offset_copy(i: &mut Inner) {
     let far = if icon(i) { 1.0 } else { 16.0 };
     edit(i, "Duplicate", |d, v, e| {
-        let ids = v.chosen.clone();
+        let ids = ids_copy(&v.chosen);
         let made = ops::duplicate(d, v.board, &ids, Vec2::new(far, far), e);
         v.choose(made);
     });
@@ -683,11 +689,11 @@ commands! {
         "join.blend" "Blend from one to the other" "steps" "mod+alt+b" |i| several(i) || grouped(i) => |i| join(i, "Blend", Joint::Blend(6));
         "join.mask" "Use the bottom one as a mask" "mask" "mod+alt+k" |i| several(i) || grouped(i) => |i| join(i, "Mask", Joint::Mask);
         "flatten" "Flatten to one path" "" "mod+e" some => |i| edit(i, "Flatten", |d, v, e| {
-            let ids = v.chosen.clone();
+            let ids = ids_copy(&v.chosen);
             ops::flatten(d, v.board, &ids, e);
         });
         "outline" "Make the line a shape" "" "mod+shift+o" some => |i| edit(i, "Outline the line", |d, v, e| {
-            let ids = v.chosen.clone();
+            let ids = ids_copy(&v.chosen);
             ops::outline(d, v.board, &ids, e);
         });
     }
@@ -705,7 +711,7 @@ commands! {
             });
         };
         "path.split" "Split into its parts" "" "" some => |i| edit(i, "Split", |d, v, _| {
-            let ids = v.chosen.clone();
+            let ids = ids_copy(&v.chosen);
             let made = ops::split(d, v.board, &ids);
             v.choose(made);
         });
@@ -741,7 +747,7 @@ commands! {
         "effect.wave" "Make waves" "" "" some => |i| add_effect(i, "wave");
         "effect.twist" "Twist" "" "" some => |i| add_effect(i, "twist");
         "effect.bake" "Keep the effects as shapes" "" "" some => |i| edit(i, "Keep the effects", |d, v, e| {
-            let ids = v.chosen.clone();
+            let ids = ids_copy(&v.chosen);
             ops::flatten(d, v.board, &ids, e);
         });
         "symmetry.none" "Draw with no symmetry" "" "" board => |i| symmetry(i, 1, false);

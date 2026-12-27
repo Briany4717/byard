@@ -65,18 +65,34 @@ impl Piece {
             width: s.width * size,
             dash: s.dash.map(|(a, b)| (a * size, b * size)),
             offset: s.offset * size,
-            ..s.clone()
+            ..s.duplicate()
         });
         let [a, b, ..] = by.as_coeffs();
         Self {
             path: by * &self.path,
             stroke,
-            fill: self.fill.clone(),
+            fill: self.fill.duplicate(),
             opacity: self.opacity * much,
             glow: self.glow * size,
             turned: self.turned + b.atan2(a).to_degrees(),
             clip: self.clip.as_ref().map(|c| Arc::new(by * &**c)),
             ..*self
+        }
+    }
+
+    /// A copy of this piece, sharing any clip path behind its `Arc`.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            node: self.node,
+            path: copy_path(&self.path),
+            winding: self.winding,
+            fill: self.fill.duplicate(),
+            stroke: self.stroke.as_ref().map(Stroke::duplicate),
+            opacity: self.opacity,
+            glow: self.glow,
+            turned: self.turned,
+            clip: self.clip.as_ref().map(Arc::clone),
         }
     }
 
@@ -292,9 +308,9 @@ impl Evaluator {
                 };
                 vec![Piece {
                     winding: shape.winding(),
-                    stroke: node.stroke.clone(),
+                    stroke: node.stroke.as_ref().map(Stroke::duplicate),
                     glow: node.glow,
-                    ..Piece::new(node.id, path, node.fill.clone())
+                    ..Piece::new(node.id, path, node.fill.duplicate())
                 }]
             }
             Body::Group { nodes, joint } => self.joined(node, nodes, *joint, tolerance),
@@ -343,11 +359,11 @@ impl Evaluator {
                     .map(|piece| {
                         let seen = match &piece.clip {
                             Some(own) => Region::of(own, Winding::NonZero, tolerance).within(&mask),
-                            None => mask.clone(),
+                            None => mask.copy(),
                         };
                         Piece {
                             clip: Some(Arc::new(seen.path())),
-                            ..piece.clone()
+                            ..piece.duplicate()
                         }
                     })
                     .collect()
@@ -374,19 +390,19 @@ impl Evaluator {
                 let first = every().next();
                 let own = group.fill.is_some() || group.stroke.is_some();
                 let fill = if own {
-                    group.fill.clone()
+                    group.fill.duplicate()
                 } else {
                     first.map_or(Paint::None, |p| {
-                        let line = || p.stroke.as_ref().map(|s| s.paint.clone());
+                        let line = || p.stroke.as_ref().map(|s| s.paint.duplicate());
                         if p.fill.is_some() {
-                            p.fill.clone()
+                            p.fill.duplicate()
                         } else {
                             line().unwrap_or_default()
                         }
                     })
                 };
                 vec![Piece {
-                    stroke: group.stroke.clone(),
+                    stroke: group.stroke.as_ref().map(Stroke::duplicate),
                     glow: group.glow.max(first.map_or(0.0, |p| p.glow)),
                     ..Piece::new(group.id, region.path(), fill)
                 }]
@@ -437,6 +453,11 @@ impl Evaluator {
                 .fold(None, geom::joined),
         }
     }
+}
+
+/// A copy of `path`.
+pub(crate) fn copy_path(path: &BezPath) -> BezPath {
+    path.elements().iter().copied().collect()
 }
 
 /// All that `pieces` cover.
@@ -740,15 +761,25 @@ mod tests {
 
     #[test]
     fn a_node_turns_about_its_middle_and_its_effects_come_after() {
-        let mut node = Node {
+        let turned_square = || Node {
             turn: 45.0,
-            ..(*square(1, 0.0, 0.0, 10.0)).clone()
+            fill: ink(),
+            ..Node::new(
+                1,
+                "Box",
+                Body::Shape(Shape::Rect {
+                    rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+                    radii: [0.0; 4],
+                    smooth: 0.0,
+                }),
+            )
         };
         let mut e = evaluator();
         let bounds = |pieces: &[Piece]| pieces[0].path.bounding_box();
-        let one = Arc::new(node.clone());
+        let one = Arc::new(turned_square());
         let diagonal = 10.0 * 2.0_f64.sqrt();
         assert!((bounds(&e.node(&one, 0.01)).width() - diagonal).abs() < 1e-6);
+        let mut node = turned_square();
         node.effects.push(Effect::new(Kind::Grid, Point::ZERO));
         let many = e.node(&Arc::new(node), 0.01);
         assert_eq!(many.len(), 9);
@@ -775,7 +806,7 @@ mod tests {
         let mut piece = Piece::new(1, Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1), Paint::None);
         let mut stroke = Stroke::new(Ink::Own(Rgba::BLACK), 1.0);
         stroke.side = Side::Inside;
-        piece.stroke = Some(stroke.clone());
+        piece.stroke = Some(stroke.duplicate());
         assert!((piece.region(0.01).area() - 36.0).abs() < 0.05);
         assert!(piece.is_at(Point::new(0.3, 5.0), 0.0) && !piece.is_at(Point::new(5.0, 5.0), 0.0));
         stroke.dash = Some((2.0, 2.0));

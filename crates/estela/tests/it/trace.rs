@@ -260,9 +260,7 @@ fn one_that_is_not_there_is_said_once_and_in_the_panel() {
 
 /// How many pixels of the picture `name` are of `color`, within two of each of its parts.
 fn count(name: &str, color: [u8; 3]) -> f64 {
-    let folder = std::env::var_os("ESTELA_SHOTS")
-        .map_or_else(|| env!("CARGO_TARGET_TMPDIR").into(), PathBuf::from);
-    let all = image::open(folder.join(format!("{name}.png")))
+    let all = image::open(crate::common::shot_path(name))
         .unwrap()
         .into_rgb8();
     let near = |p: &&image::Rgb<u8>| p.0.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 2);

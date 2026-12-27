@@ -50,22 +50,6 @@ impl Place {
 /// # Errors
 ///
 /// Why it could not be run, or what it said when it failed.
-#[cfg(test)]
-pub fn run(
-    command: &[String],
-    folder: &Path,
-    place: &Place,
-    input: &str,
-    most: Duration,
-) -> Result<String, String> {
-    run_in(Language::En, command, folder, place, input, most)
-}
-
-/// Runs `command` like [`run`], reporting errors in `lang`.
-///
-/// # Errors
-///
-/// Why it could not be run, or what it said when it failed.
 pub fn run_in(
     lang: Language,
     command: &[String],
@@ -193,9 +177,27 @@ fn program(name: &str, folder: &Path) -> Option<PathBuf> {
     }
 }
 
+#[test]
+fn an_empty_command_reports_the_selected_language_without_starting_a_process() {
+    for (lang, expected) in [
+        (Language::En, "there is nothing to run"),
+        (Language::Es, "no hay nada que ejecutar"),
+    ] {
+        let result = run_in(
+            lang,
+            &[],
+            Path::new("."),
+            &Place::default(),
+            "",
+            Duration::ZERO,
+        );
+        assert_eq!(result.unwrap_err(), expected);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Place, run};
+    use super::{Language, Place, run_in};
     use std::path::Path;
     use std::time::Duration;
 
@@ -208,7 +210,8 @@ mod tests {
             column: 9,
         };
         let command = ["sh", "-c", script, "sh", "{file}:{line}:{column}"].map(str::to_owned);
-        run(
+        run_in(
+            Language::En,
             &command,
             Path::new("/tmp"),
             &place,
@@ -255,7 +258,8 @@ mod tests {
         );
         let none = ["byard-has-no-such".to_owned()];
         assert_eq!(
-            run(
+            run_in(
+                Language::En,
                 &none,
                 Path::new("/tmp"),
                 &Place::default(),

@@ -14,9 +14,14 @@ pub fn turn() -> MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Concurrent runs can share Cargo's target directory.
+fn run_dir() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("estela-{}", std::process::id()))
+}
+
 /// An empty folder for the test `name`.
 pub fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("estela-{name}"));
+    let dir = run_dir().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -40,11 +45,8 @@ pub fn shot(parts: &Parts, name: &str, plan: &Shot) -> bool {
 /// [`shot`] of a window `size` large.
 pub fn shot_at(parts: &Parts, name: &str, size: (u32, u32), plan: &Shot) -> bool {
     let _turn = turn();
-    let folder = std::env::var_os("ESTELA_SHOTS").map_or_else(
-        || Path::new(env!("CARGO_TARGET_TMPDIR")).to_path_buf(),
-        PathBuf::from,
-    );
-    let png = folder.join(format!("{name}.png"));
+    let png = shot_path(name);
+    std::fs::create_dir_all(png.parent().unwrap()).unwrap();
     let done = estela::with(parts).size(size.0, size.1).shot(&png, plan);
     if let Err(ByardError::Platform(says)) = &done {
         if says.starts_with("no GPU") {
@@ -54,4 +56,10 @@ pub fn shot_at(parts: &Parts, name: &str, size: (u32, u32), plan: &Shot) -> bool
     }
     done.unwrap();
     true
+}
+
+/// The file written by the renderer and read back by the pixel tests.
+pub fn shot_path(name: &str) -> PathBuf {
+    let dir = std::env::var_os("ESTELA_SHOTS").map_or_else(run_dir, PathBuf::from);
+    dir.join(format!("{name}.png"))
 }

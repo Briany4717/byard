@@ -1358,7 +1358,10 @@ impl Interpreter {
                 // Clips are cut where their content is stored: inside a rotated
                 // group that is upright, and the composite turns clip and content
                 // together (RFC-0011 text transforms).
-                let clip_transform = frame.upright(inherited_transform);
+                // The transform is the element's own over its ancestors': a clip that
+                // is itself turned or scaled goes with what it holds.
+                let clip_transform = frame.upright(child_transform);
+                let own_scale = child_transform.scale;
                 let mask_clip = if name.as_str() == "Clip" && clip_transform.rotate != 0.0 {
                     // RFC-0011: under a rotated ancestor the clip's outline is
                     // a rotated rectangle, which neither the scissor nor an
@@ -1373,14 +1376,8 @@ impl Interpreter {
                     let outline = transformed_rrect_outline(current_rect, radii, &clip_transform);
                     let opened = self.begin_clip_commands(&outline, frame);
                     let pathed = clip_path.as_ref().is_some_and(|p| {
-                        let tl = clip_transform.apply_point([current_rect.x, current_rect.y]);
-                        let rect = byard_core::frame::Rect::new(
-                            tl[0],
-                            tl[1],
-                            current_rect.w * clip_transform.scale[0],
-                            current_rect.h * clip_transform.scale[1],
-                        );
-                        self.begin_clip_path_mask(p, rect, frame)
+                        let corner = [current_rect.x, current_rect.y];
+                        self.begin_clip_path_mask(p, corner, &clip_transform, frame)
                     });
                     match (opened, pathed) {
                         (true, pathed) => Some(pathed),
@@ -1410,9 +1407,10 @@ impl Interpreter {
                     // coverages multiply and `rrect` still means what it says
                     // on a clip that also has a path. Two entries, closed in
                     // reverse below.
-                    let pathed = clip_path
-                        .as_ref()
-                        .is_some_and(|p| self.begin_clip_path_mask(p, rect, frame));
+                    let corner = [current_rect.x, current_rect.y];
+                    let pathed = clip_path.as_ref().is_some_and(|p| {
+                        self.begin_clip_path_mask(p, corner, &clip_transform, frame)
+                    });
                     Some(pathed)
                 } else {
                     None
@@ -1432,13 +1430,13 @@ impl Interpreter {
                         *r *= clip_transform.scale[0];
                     }
                     frame.begin_clip_rounded(clip, radii);
-                    child_transform.translate[0] -= ox * inherited_transform.scale[0];
-                    child_transform.translate[1] -= oy * inherited_transform.scale[1];
+                    child_transform.translate[0] -= ox * own_scale[0];
+                    child_transform.translate[1] -= oy * own_scale[1];
                     // Hit rects travel with the content (paint rides the
                     // transform above; hit-testing rides this, see the
                     // `scroll_shift` parameter docs).
-                    child_scroll_shift.0 -= ox * inherited_transform.scale[0];
-                    child_scroll_shift.1 -= oy * inherited_transform.scale[1];
+                    child_scroll_shift.0 -= ox * own_scale[0];
+                    child_scroll_shift.1 -= oy * own_scale[1];
                     // RFC-0021 pull-to-refresh: shift the content down by the pull
                     // region and draw the default indicator in the revealed gap.
                     let pull_elem = self.atlas.node_index(atlas_node);
@@ -1446,7 +1444,7 @@ impl Interpreter {
                         .and_then(|e| self.pull_distance.get(&e).copied())
                         .unwrap_or(0.0);
                     if pull > 0.0 {
-                        let gap_px = pull * inherited_transform.scale[1];
+                        let gap_px = pull * own_scale[1];
                         child_transform.translate[1] += gap_px;
                         child_scroll_shift.1 += gap_px;
                         let progress = (pull / PULL_THRESHOLD).clamp(0.0, 1.0);
@@ -1483,7 +1481,7 @@ impl Interpreter {
                             self.ctx
                                 .write_signal(frac_sig, Value::Float(f64::from(frac)));
                         }
-                        header_pin = Some(oy * inherited_transform.scale[1]);
+                        header_pin = Some(oy * own_scale[1]);
                     }
                     // Record a wheel/drag scroll target for whichever of
                     // `offset.x`/`offset.y` is a writable signal (e.g.

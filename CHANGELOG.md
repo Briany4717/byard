@@ -258,6 +258,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A `Clip` that is turned or scaled cuts what it holds where it is drawn.** It was cut where the `Clip` would be with no transform of its own, and its `path` did not grow with an ancestor's `scale`.
 - **What has left goes when its motion ends.** A window that was at rest kept the last frame of an `on leave` until something else drew it, and a `ScrollView` on its way out still followed the wheel.
 - **The page under a modal `Overlay` stays still.** A wheel scrolled it and a swipe from the edge went back in it.
 - **`on hover` works inside a modal `Overlay`** on an element that only looks another way and handles nothing.

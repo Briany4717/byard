@@ -40,6 +40,20 @@ pub fn flatness(scale: f32) -> f32 {
     SEEN / scale.clamp(1.0 / 16.0, 64.0).log2().ceil().exp2()
 }
 
+impl PathCommand {
+    /// The command with each of its points taken `to` another place.
+    #[must_use]
+    pub fn map(self, to: impl Fn([f32; 2]) -> [f32; 2]) -> Self {
+        match self {
+            Self::Move(at) => Self::Move(to(at)),
+            Self::Line(at) => Self::Line(to(at)),
+            Self::Quad(control, at) => Self::Quad(to(control), to(at)),
+            Self::Cubic(first, second, at) => Self::Cubic(to(first), to(second), to(at)),
+            Self::Close => Self::Close,
+        }
+    }
+}
+
 /// Geometry key for a mesh, independent of paint and position.
 #[must_use]
 pub fn path_fingerprint(commands: &[PathCommand], tolerance: f32, even_odd: bool) -> u64 {

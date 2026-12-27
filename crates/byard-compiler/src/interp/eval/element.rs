@@ -565,7 +565,8 @@ impl Interpreter {
     ///
     /// The commands are measured from the `Clip`'s own top-left, the way a
     /// `Canvas`'s are from its own, so a mask is written in the same
-    /// coordinates as the content it cuts. Tessellated through the same
+    /// coordinates as the content it cuts, and is moved, scaled and turned by
+    /// `transform` as that content is. Tessellated through the same
     /// cache a filled path uses and keyed the same way, so a mask whose
     /// commands have not changed costs a lookup and not a tessellation.
     ///
@@ -576,12 +577,16 @@ impl Interpreter {
     pub(super) fn begin_clip_path_mask(
         &mut self,
         mask: &ElementNode,
-        rect: byard_core::frame::Rect,
+        corner: [f32; 2],
+        transform: &byard_core::frame::Transform,
         frame: &mut byard_core::frame::RenderFrame,
     ) -> bool {
-        let commands = self.eval_path_commands(&mask.children, [rect.x, rect.y]);
+        let mut commands = self.eval_path_commands(&mask.children, corner);
         if commands.len() < 2 {
             return false;
+        }
+        for command in &mut commands {
+            *command = command.map(|at| transform.apply_point(at));
         }
         let even_odd = Self::shape_token(mask, "winding").as_deref() == Some("even_odd");
         self.open_mask(&commands, even_odd, frame)

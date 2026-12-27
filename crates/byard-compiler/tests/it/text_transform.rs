@@ -108,6 +108,29 @@ fn a_clip_inside_a_rotated_card_is_cut_upright() {
     }
 }
 
+/// A clip that is itself turned or scaled cuts what it holds where that is
+/// drawn, by its box and by the path it is given.
+#[test]
+fn a_clip_goes_with_its_own_transform() {
+    let cuts = |attrs: &str, path: &str| {
+        let frame = frame_of(&format!(
+            "View Main() {{ Column {{ Clip #[width: 100, height: 60, origin: top_left{attrs}] {{
+                {path} Box #[width: 200, height: 90, bg: 0xFF0000] {{}}
+            }} }} }}"
+        ));
+        assert!(frame.clip_masks().len() <= 1);
+        let cut = frame.clips().last().unwrap().rect;
+        [cut.x, cut.y, cut.width, cut.height].map(f32::round)
+    };
+    let corner = "path { move(10, 10) line(50, 10) line(50, 40) close() }";
+    assert_eq!(cuts("", ""), [0.0, 0.0, 100.0, 60.0]);
+    assert_eq!(cuts(", scale: 2", ""), [0.0, 0.0, 200.0, 120.0]);
+    assert_eq!(cuts(", rotate: 30deg", ""), [0.0, 0.0, 100.0, 60.0]);
+    assert_eq!(cuts("", corner), [10.0, 10.0, 40.0, 30.0]);
+    assert_eq!(cuts(", scale: 2", corner), [20.0, 20.0, 80.0, 60.0]);
+    assert_eq!(cuts(", rotate: 30deg", corner), [10.0, 10.0, 40.0, 30.0]);
+}
+
 /// An icon goes where its ancestors' transform puts it, scaled with them, as
 /// a picture does. It used to stay where layout had put it.
 #[test]
